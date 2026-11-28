@@ -85,7 +85,6 @@ pub const PORTED: &[&str] = &[
     "select.quickMask",
     "select.load",
     "select.save",
-    "paths.fromSelection",
 ];
 
 /// `layer.adjust.<Kind>`: New Adjustment Layer, a command per kind of its menu (`AdjustmentLayerGroups`).
@@ -181,7 +180,7 @@ pub fn can_execute(id: &str, doc: Option<&PhotoDocument>) -> bool {
         "layer.toBackground" => active.is_some_and(|l| l.is_raster() && !l.is_background),
         "select.reselect" => can_reselect(doc),
         "select.load" => !doc.channels.is_empty(),
-        "select.save" | "paths.fromSelection" => has_selection,
+        "select.save" => has_selection,
         _ => true,
     }
 }
@@ -213,12 +212,21 @@ fn could_not(action: &str) -> String {
     tr(s::EditorCommands_CouldNotActionReason).replacen("{0}", action, 1).replacen("{1}", OUT_OF_MEMORY, 1)
 }
 
+/// Whether a bitmap covering both rectangles (left, top, width, height, in wide arithmetic: a layer's offset can be
+/// anywhere an `i32` goes) can be made.
+fn union_fits(a: (i64, i64, i64, i64), b: (i64, i64, i64, i64)) -> bool {
+    let (left, top) = (a.0.min(b.0), a.1.min(b.1));
+    let (right, bottom) = ((a.0 + a.2).max(b.0 + b.2), (a.1 + a.3).max(b.1 + b.3));
+    let (width, height) = (right - left, bottom - top);
+    width > 0 && height > 0 && width * 4 <= i32::MAX as i64 && width * height * 4 <= i32::MAX as i64
+}
+
 /// Whether the raster `layer` can grow to cover the document (`EnsureCovers`).
 fn can_cover(doc: &PhotoDocument, layer: LayerId) -> bool {
     match doc.find_layer(layer).map(|l| &l.content) {
         Some(LayerContent::Raster(r)) => {
-            let union = RectI::union(r.surface_bounds(), doc.bounds());
-            fits_bitmap(union.width(), union.height())
+            let surface = (r.offset.x as i64, r.offset.y as i64, r.surface.width() as i64, r.surface.height() as i64);
+            union_fits(surface, (0, 0, doc.width() as i64, doc.height() as i64))
         }
         _ => true,
     }
@@ -418,14 +426,6 @@ impl PhotoEditorWindow {
                     }
                     None => CommandOutcome::Message(s::EditorCommands_MakeSelectionFirst),
                 },
-                "paths.fromSelection" => {
-                    // `SelectionToPath`: the selection's outline as the work path, made the active path.
-                    let Some(mask) = doc.selection() else { return };
-                    let path = mask_ops::to_path(mask.as_data(), 1.5);
-                    doc.work_path = Some(path);
-                    doc.active_path = Some(sharex_photo_editor::document::ActivePath::Work);
-                    commit(doc, s::EditorCommands_MakeWorkPath)
-                }
                 "select.allLayers" => {
                     // Not a history step: the Layers panel shows the selection.
                     let ids: Vec<LayerId> = doc.all_layers().into_iter().filter(|l| !l.is_background).map(|l| l.id()).collect();
@@ -451,7 +451,7 @@ impl PhotoEditorWindow {
                     let history = format1(tr(s::EditorCommands_RotateCanvasDegrees), &degrees.to_string());
                     return self.edit_document(tr(s::EditorCommands_ActionRotateCanvas), &history, move |d| {
                         transforms::rotate(d, degrees, background);
-                        true
+                        Ok(true)
                     }, window, cx);
                 }
                 "image.flipH" | "image.flipV" => {
@@ -459,7 +459,7 @@ impl PhotoEditorWindow {
                     let history = tr(if horizontal { s::EditorCommands_FlipCanvasHorizontal } else { s::EditorCommands_FlipCanvasVertical });
                     return self.edit_document(tr(s::EditorCommands_ActionFlipCanvas), history, move |d| {
                         transforms::flip(d, horizontal);
-                        true
+                        Ok(true)
                     }, window, cx);
                 }
                 "image.crop" => {
@@ -467,18 +467,23 @@ impl PhotoEditorWindow {
                     return self.edit_document(tr(s::EditorCommands_ActionCropImage), tr(s::EditorCommands_Crop), move |d| {
                         d.set_selection_live(None);
                         transforms::crop(d, bounds, true, background);
-                        true
+                        Ok(true)
                     }, window, cx);
                 }
                 "image.revealAll" => {
                     return self.edit_document(tr(s::EditorCommands_ActionRevealAll), tr(s::EditorCommands_RevealAll), move |d| {
                         let bounds = transforms::content_bounds(d);
                         if bounds == d.bounds() {
-                            return false;
+                            return Ok(false);
+                        }
+                        // The canvas it would make has to be one a bitmap can hold: checked before anything moves.
+                        let (l, t) = (bounds.left as i64, bounds.top as i64);
+                        if !union_fits((l, t, bounds.right as i64 - l, bounds.bottom as i64 - t), (l, t, 1, 1)) {
+                            return Err(OUT_OF_MEMORY.to_string());
                         }
                         let matrix = Matrix::translation(-bounds.left as f32, -bounds.top as f32);
                         transforms::apply_matrix(d, &matrix, bounds.width(), bounds.height(), sharex_photo_editor::ResampleMethod::NearestNeighbor, Some(background), true);
-                        true
+                        Ok(true)
                     }, window, cx);
                 }
                 "image.duplicate" => return self.duplicate_document(cx),
@@ -548,7 +553,7 @@ impl PhotoEditorWindow {
     /// `EditDocumentAsync`: a whole-document edit on a copy, swapped in only when it did something, the view fitted to
     /// the result. `edit` returns false when it found nothing to do. (The reference runs documents of 3 million layer
     /// pixels or more on a background thread behind its busy overlay, which comes with the dialogs, #122.)
-    fn edit_document(&mut self, action: &str, history: &str, edit: impl FnOnce(&mut PhotoDocument) -> bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_document(&mut self, action: &str, history: &str, edit: impl FnOnce(&mut PhotoDocument) -> Result<bool, String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.active_entry() else { return };
         let doc = &mut entry.doc;
         let before = doc.capture_state();
@@ -556,12 +561,14 @@ impl PhotoEditorWindow {
         work.restore_state(&before);
         // The reference catches what the edit throws (out of memory, a size too big for a bitmap) and says so, the
         // document untouched; the edit runs on the copy, so nothing is half done.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || edit(&mut work).then(|| (work.capture_state(), (work.width(), work.height())))));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || edit(&mut work).map(|done| done.then(|| (work.capture_state(), (work.width(), work.height()))))));
+        let failed = |reason: &str| tr(s::EditorCommands_CouldNotActionReason).replacen("{0}", action, 1).replacen("{1}", reason, 1);
         let after = match result {
             // A canvas no bitmap can hold isn't taken: the reference's edit fails making it.
-            Ok(Some((_, (w, h)))) if !fits_bitmap(w, h) => return self.show_message(could_not(action), window, cx),
-            Ok(Some((after, _))) => after,
-            Ok(None) => return,
+            Ok(Ok(Some((_, (w, h))))) if !fits_bitmap(w, h) => return self.show_message(could_not(action), window, cx),
+            Ok(Ok(Some((after, _)))) => after,
+            Ok(Ok(None)) => return,
+            Ok(Err(reason)) => return self.show_message(failed(&reason), window, cx),
             Err(panic) => {
                 let reason = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
                 let message = tr(s::EditorCommands_CouldNotActionReason).replacen("{0}", action, 1).replacen("{1}", &reason, 1);
@@ -654,6 +661,12 @@ mod tests {
         let mask = doc.selection().map(Mask::deep_clone).expect("selected");
         doc.channels.push(sharex_photo_editor::items::AlphaChannel { name: "Alpha 1".into(), mask, visible: false });
         assert!(can_execute("select.load", Some(&doc)));
+    }
+
+    #[test]
+    fn growth_checks_do_not_overflow() {
+        assert!(!union_fits((i32::MIN as i64, 0, 16, 16), (0, 0, 128, 128)));
+        assert!(union_fits((-10, -10, 16, 16), (0, 0, 128, 128)));
     }
 
     #[test]

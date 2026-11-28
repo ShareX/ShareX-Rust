@@ -65,7 +65,17 @@ pub struct CanvasFrame {
 #[derive(Clone)]
 pub struct SelectionEdges {
     pub segments: Arc<Vec<(sharex_photo_editor::geometry::Point, sharex_photo_editor::geometry::Point)>>,
+    /// The edges' bounds in document pixels (left, top, right, bottom).
+    pub bounds: (f32, f32, f32, f32),
     pub phase: u8,
+}
+
+impl SelectionEdges {
+    /// The traced edges and their bounds.
+    pub fn new(segments: Vec<(sharex_photo_editor::geometry::Point, sharex_photo_editor::geometry::Point)>) -> Self {
+        let bounds = segments.iter().flat_map(|(a, b)| [*a, *b]).fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(l, t, r, b), p| (l.min(p.x), t.min(p.y), r.max(p.x), b.max(p.y)));
+        SelectionEdges { segments: Arc::new(segments), bounds, phase: 0 }
+    }
 }
 
 /// `MaxAnimatedSegments`: a selection with more edges than this is drawn without dashes and doesn't animate.
@@ -104,9 +114,10 @@ fn paint_selection(f: &CanvasFrame, edges: &SelectionEdges, clip: Bounds<Pixels>
     }
     let animated = edges.segments.len() <= MAX_ANIMATED_SEGMENTS;
     if !animated {
-        let white = Rgba8 { a: 128, ..Rgba8::rgb(0xFFFFFF) };
+        // A solid white pen half as wide.
+        let white = Rgba8::rgb(0xFFFFFF);
         for &(vertical, center, _, from, to) in &visible {
-            line(window, vertical, center, from, to - from, white);
+            sharex_ui::hairline::line_width(window, vertical, center, from, to - from, 0.5, white);
         }
         return;
     }

@@ -240,6 +240,8 @@ impl PhotoEditorWindow {
             return;
         }
         let mut entry = self.docs.remove(index);
+        // The traced selection goes with its document (the start screen draws no canvas to drop it).
+        self.outline = None;
         if entry.task {
             self.task_result = Some(entry.flattened());
         }
@@ -372,10 +374,10 @@ impl PhotoEditorWindow {
         };
         if !self.outline.as_ref().is_some_and(|(m, _)| m.ptr_eq(&mask)) {
             let segments = sharex_photo_editor::imaging::mask_ops::trace_outline(mask.as_data(), 400_000);
-            self.outline = Some((mask, canvas::SelectionEdges { segments: Arc::new(segments), phase: 0 }));
+            self.outline = Some((mask, canvas::SelectionEdges::new(segments)));
         }
         let (_, edges) = self.outline.as_ref()?;
-        Some(canvas::SelectionEdges { segments: edges.segments.clone(), phase: self.ants_phase })
+        Some(canvas::SelectionEdges { phase: self.ants_phase, ..edges.clone() })
     }
 
     /// The ants timer's tick.
@@ -390,8 +392,8 @@ impl PhotoEditorWindow {
         if edges.segments.is_empty() || edges.segments.len() > canvas::MAX_ANIMATED_SEGMENTS {
             return;
         }
-        let b = doc.selection_bounds();
-        let (x, y, w, h) = entry.view.doc_to_screen().transform_rect((b.left as f64, b.top as f64, b.width() as f64, b.height() as f64));
+        let (l, t, r, b) = edges.bounds;
+        let (x, y, w, h) = entry.view.doc_to_screen().transform_rect((l as f64, t as f64, (r - l) as f64, (b - t) as f64));
         let (vw, vh) = entry.view.viewport;
         if x > vw + 1.0 || y > vh + 1.0 || x + w < -1.0 || y + h < -1.0 {
             return;
