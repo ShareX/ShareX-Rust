@@ -8,7 +8,7 @@ use sharex_l10n::tr;
 use super::{EditorHost, OptionValue, Overlay, OverlayPen, Tool, ToolId, ToolInput, ToolOption, drag_rect, push_history};
 use crate::color::Color;
 use crate::document::format1;
-use crate::geometry::{Matrix, Point, Rect, RectI, round_i};
+use crate::geometry::{Matrix, Point, Rect, RectI};
 use crate::layer::{Layer, LayerContent, LayerId};
 use crate::resample::ResampleMethod;
 use crate::transforms;
@@ -95,8 +95,10 @@ impl ArtboardTool {
         let root = doc.root().id();
         let active = doc.active_layer.and_then(|id| doc.find_layer(id));
         let take_in = active.filter(|a| {
-            !a.as_group().is_some_and(|g| g.is_artboard())
-                && !(matches!(a.content, LayerContent::Raster(_)) && a.is_background)
+            let artboard = a.as_group().is_some_and(|g| g.is_artboard());
+            let background = matches!(a.content, LayerContent::Raster(_)) && a.is_background;
+            !artboard
+                && !background
                 && doc.parent_of(a.id()) == Some(root)
                 && intersects(a.content_bounds(), bounds.to_rect())
         });
@@ -244,9 +246,4 @@ impl Tool for ArtboardTool {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
-}
-
-#[allow(dead_code)]
-fn _round(v: f32) -> i32 {
-    round_i(v)
 }

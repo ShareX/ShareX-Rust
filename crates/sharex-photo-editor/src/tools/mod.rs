@@ -3,6 +3,7 @@
 //! back as an [`Overlay`] list, and its options bar as a list of [`ToolOption`]s; the window draws both.
 
 mod annotation;
+mod artboard;
 mod auto_selection;
 mod brush;
 mod crop;
@@ -10,11 +11,14 @@ mod paint;
 mod retouch;
 mod stamp;
 mod fill;
+mod frame;
 mod lasso;
 mod manager;
 mod navigation;
+mod ruler;
 mod sampling;
 mod selection;
+mod slice;
 pub mod view;
 
 use std::any::Any;
@@ -22,6 +26,7 @@ use std::any::Any;
 use tiny_skia::Pixmap;
 
 pub use annotation::{CountTool, NoteTool};
+pub use artboard::ArtboardTool;
 pub use brush::{
     AdjustmentBrushKind, AdjustmentBrushTool, BrushBase, BrushKind, BrushKindBrush, BrushTool, ColorReplacementKind, ColorReplacementTool, MixerBrushTool, MixerKind,
     PaintSurface, PaintTarget, Painting, PencilKind, PencilTool, picker_size_text,
@@ -35,12 +40,15 @@ pub use retouch::{ContentAwareMoveTool, PatchTool, RedEyeTool, SelectionDrag};
 pub use stamp::{CloneStampKind, CloneStampTool, HealType, HealingBrushKind, HealingBrushTool, PatternStampKind, PatternStampTool, SpotHealingKind, SpotHealingTool};
 pub use crop::{CropTool, PerspectiveCropTool};
 pub use fill::{GradientTool, MagicEraserTool, PaintBucketTool};
+pub use frame::FrameTool;
 pub use auto_selection::{MagicWandTool, ObjectSelectionTool, QuickSelectionTool, SelectionBrushTool};
 pub use lasso::{LassoTool, MagneticLassoTool, PolygonalLassoTool};
 pub use selection::{MarqueeStyle, MarqueeTool, SELECTION_MODES, SelectionBase, SingleLineMarqueeTool, selection_mode_tip};
 pub use manager::{ToolGroup, ToolManager, default_layout, shortcut};
 pub use navigation::{HandTool, RotateViewTool, ZoomTool};
+pub use ruler::RulerTool;
 pub use sampling::{ColorSamplerTool, EyedropperTool};
+pub use slice::{SliceSelectTool, SliceTool};
 pub use view::{DocumentView, ScreenPoint};
 
 use crate::blend::LayerBlendMode;
