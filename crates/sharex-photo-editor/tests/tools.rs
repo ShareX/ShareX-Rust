@@ -15,7 +15,8 @@ use sharex_photo_editor::tools::*;
 use sharex_photo_editor::imaging::mask_ops;
 use sharex_photo_editor::resources::{FOREGROUND_TO_BACKGROUND, GradientDefinition, PatternDefinition};
 use sharex_photo_editor::items::AlphaChannel;
-use sharex_photo_editor::{BrushPreset, LayerContent, PhotoDocument, Point, RectI, compositor};
+use sharex_photo_editor::items::Guide;
+use sharex_photo_editor::{BrushPreset, Layer, LayerContent, PhotoDocument, Point, RectI, compositor};
 
 fn d(v: f64) -> String {
     format!("d{:016x}", v.to_bits())
@@ -451,6 +452,71 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                 let options = manager.get(tool.unwrap()).unwrap().options(&host);
                 extra = Some(format!("options {}", flatten(&options).into_iter().map(|(_, t, _)| t).collect::<Vec<_>>().join(" / ")));
             }
+            "guide" => {
+                host.document.as_mut().unwrap().guides.push(Guide { horizontal: a[1] == "h", position: a[2].parse().unwrap() });
+                continue;
+            }
+            "layer" => {
+                // A pattern layer of a size at an offset, added above the active one.
+                let doc = host.document.as_mut().unwrap();
+                let n: Vec<i32> = a[1..6].iter().map(|v| v.parse().unwrap()).collect();
+                let name = format!("Layer {}", doc.all_layers().len());
+                doc.add_layer(raster_at(&name, n[0], n[1], n[2], n[3], n[4]), None);
+                continue;
+            }
+            "select" => {
+                let doc = host.document.as_mut().unwrap();
+                doc.active_layer = Some(doc.all_layers()[a[1].parse::<usize>().unwrap()].id());
+                continue;
+            }
+            "dumpdoc" => {
+                let doc = host.document.as_ref().unwrap();
+                let slices: Vec<String> = doc
+                    .slices
+                    .iter()
+                    .map(|s| {
+                        let b = s.bounds;
+                        format!("{},{},{},{},{},{},{}", b.left, b.top, b.right, b.bottom, q(Some(&s.name)), q(Some(&s.url)), s.user_slice as i32)
+                    })
+                    .collect();
+                let guides: Vec<String> = doc.guides.iter().map(|g| format!("{}{}", if g.horizontal { "h" } else { "v" }, bits(g.position))).collect();
+                let pending = manager.get(tool.unwrap()).unwrap().has_pending_operation(&host) as i32;
+                let active = doc.active().map(|l| l.name.as_str());
+                extra = Some(format!(
+                    "doc={}x{} pending={pending} slices=[{}] guides=[{}] tree={} active={}",
+                    doc.width(),
+                    doc.height(),
+                    slices.join(";"),
+                    guides.join(";"),
+                    tree(doc.root()),
+                    q(active)
+                ));
+            }
+            "dumptool" => {
+                let t = manager.get(tool.unwrap()).unwrap();
+                let any = t.as_any();
+                extra = Some(if let Some(crop) = any.downcast_ref::<CropTool>() {
+                    let (c, s, angle) = crop.crop_box();
+                    format!(
+                        "crop {} {} {} active={} pending={}",
+                        bits_all(&[c.x, c.y]),
+                        bits_all(&[s.width, s.height]),
+                        bits(angle),
+                        crop.is_active() as i32,
+                        t.has_pending_operation(&host) as i32
+                    )
+                } else if let Some(p) = any.downcast_ref::<PerspectiveCropTool>() {
+                    let quad = p.quad().map_or("-".to_string(), |q| bits_all(&q.iter().flat_map(|c| [c.x, c.y]).collect::<Vec<_>>()));
+                    format!("quad {quad} pending={}", t.has_pending_operation(&host) as i32)
+                } else if let Some(r) = any.downcast_ref::<RulerTool>() {
+                    let (a, b) = r.line().map_or(("-".to_string(), "-".to_string()), |(a, b)| (bits_all(&[a.x, a.y]), bits_all(&[b.x, b.y])));
+                    format!("ruler {a} {b} {} {}", bits(r.angle()), bits(r.length()))
+                } else if let Some(s) = any.downcast_ref::<SliceSelectTool>() {
+                    format!("selected={}", s.selected(host.document.as_ref().unwrap()).map_or(-1, |i| i as i64))
+                } else {
+                    panic!("{raw}")
+                });
+            }
             "answer" => {
                 host.prompt = None;
                 manager.answer_prompt(&mut host, tool.unwrap(), Some(raw[7..].to_string()));
@@ -463,6 +529,10 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
         }
         if let Some((t, result)) = host.pending.take() {
             manager.busy_finished(&mut host, t, result);
+        }
+        // The window keeps the view's copy of the document's size up to date; C#'s view reads the document's.
+        if let (Some(doc), Some(view)) = (&host.document, &mut host.view) {
+            (view.document_width, view.document_height) = (doc.width(), doc.height());
         }
         let view = host.view.as_ref().unwrap();
         let doc = host.document.as_ref().unwrap();
@@ -520,6 +590,31 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
         }
         out.push('\n');
     }
+}
+
+/// The layer tree for `dumpdoc`: each layer's name and kind, with what the geometry tools change.
+fn tree(group: &Layer) -> String {
+    format!("[{}]", group.children().iter().map(describe).collect::<Vec<_>>().join(","))
+}
+
+fn describe(layer: &Layer) -> String {
+    let what = match &layer.content {
+        LayerContent::Raster(r) => {
+            let p = r.surface.pixmap();
+            format!("raster:{}@{},{},{}x{}", hash(p.data()), r.offset.x, r.offset.y, p.width(), p.height())
+        }
+        LayerContent::Group(g) => {
+            let art = g.artboard_bounds.map_or("-".to_string(), |b| format!("{},{},{},{}", b.left, b.top, b.right, b.bottom));
+            format!("group:{art}:{}:{:?}:{}", hex(g.artboard_background), layer.blend_mode, tree(layer))
+        }
+        LayerContent::Frame(f) => {
+            let content = f.content.as_ref().map_or("-".to_string(), |c| format!("{}@{}x{}", hash(c.pixmap().data()), c.width(), c.height()));
+            let (r, c) = (f.frame, f.content_rect);
+            format!("frame:{}:{}:{content}:{}", bits_all(&[r.left, r.top, r.right, r.bottom]), f.ellipse as i32, bits_all(&[c.left, c.top, c.right, c.bottom]))
+        }
+        _ => layer.kind().id().to_string(),
+    };
+    format!("{}:{what}", q(Some(&layer.name)))
 }
 
 /// A stand-in for a tool not ported yet, with C#'s name, for the manager's cases.
@@ -778,15 +873,29 @@ fn mask_tolerance(name: &str) -> (u8, usize) {
 
 /// Whether a golden comes from a Gradient tool scenario.
 fn in_gradient_scenario(name: &str) -> bool {
+    in_scenario_with(name, "tool Gradient;")
+}
+
+fn in_scenario_with(name: &str, step: &str) -> bool {
     let n: usize = name.split('/').nth(1).and_then(|s| s.split('.').next()).and_then(|s| s.parse().ok()).unwrap();
-    read_text("tools_cases.txt").lines().any(|l| l.starts_with(&format!("tools {n}|")) && l.contains("tool Gradient;"))
+    read_text("tools_cases.txt").lines().any(|l| l.starts_with(&format!("tools {n}|")) && l.contains(step))
 }
 
 /// The largest level difference and the number of differing values allowed in a layer a tool changed, as measured:
-/// C# dithers Skia's gradient shaders and tiny-skia draws the radial ones, so gradients land a level apart here and
-/// there. The rest is exact.
+/// - C# dithers Skia's gradient shaders and tiny-skia draws the radial ones, so gradients land a level apart here
+///   and there.
+/// - A rotated crop draws the layer through a rotation, whose edges Skia antialiases with its analytic rasterizer
+///   (#732): measured, 101 values up to 7 levels apart along the rotated edges.
+///
+/// The rest is exact.
 fn layer_tolerance(name: &str) -> (u8, usize) {
-    if in_gradient_scenario(name) { (1, 400) } else { (0, 0) }
+    if in_gradient_scenario(name) {
+        (1, 400)
+    } else if in_scenario_with(name, "tool Crop;") {
+        (8, 128)
+    } else {
+        (0, 0)
+    }
 }
 
 /// The same lines apart from the selection's hash (its mask is compared on its own).
@@ -1030,4 +1139,63 @@ fn the_pattern_stamp_needs_a_pattern() {
     stamp.pointer_down(&mut host, &at(16.0, 12.0));
     stamp.pointer_up(&mut host, &at(16.0, 12.0));
     assert_eq!(host.document.as_ref().unwrap().history().current().unwrap().name, "Open");
+}
+
+/// Straighten Layer and Place Image... are the window's commands (C#'s tools call `EditorCommands` on the window, so
+/// the parity harness can't run them): the tools ask for them with the C# arguments.
+#[test]
+fn the_ruler_and_frame_run_the_window_commands() {
+    let mut host = one_layer_host();
+    host.view = Some(DocumentView::new(32, 24));
+    let mut manager = ToolManager::new(&host);
+    let at = |x: f32, y: f32| ToolInput { doc: Point::new(x, y), left_button: true, ..ToolInput::default() };
+    let ruler = manager.get_mut(ToolId::Ruler).unwrap();
+    ruler.pointer_down(&mut host, &at(2.0, 20.0));
+    ruler.pointer_move(&mut host, &at(30.0, 4.0));
+    ruler.pointer_up(&mut host, &at(30.0, 4.0));
+    let angle = ruler.as_any().downcast_ref::<RulerTool>().unwrap().angle();
+    ruler.set_option(&mut host, "straighten", OptionValue::Click);
+    // 29.7 degrees counter-clockwise levels by turning the layer back the same, as C#'s `RotateCanvasOrLayer`.
+    assert_eq!(host.commands, vec![EditorCommand::RotateCanvasOrLayer { degrees: angle, canvas: false }]);
+    assert!(ruler.as_any().downcast_ref::<RulerTool>().unwrap().line().is_none(), "the line is cleared");
+    // A steep line levels to the vertical; a background layer rotates the canvas.
+    host.document.as_mut().unwrap().active_mut().unwrap().is_background = true;
+    ruler.pointer_down(&mut host, &at(10.0, 2.0));
+    ruler.pointer_move(&mut host, &at(12.0, 22.0));
+    ruler.pointer_up(&mut host, &at(12.0, 22.0));
+    let angle = ruler.as_any().downcast_ref::<RulerTool>().unwrap().angle();
+    ruler.set_option(&mut host, "straighten", OptionValue::Click);
+    assert_eq!(host.commands[1], EditorCommand::RotateCanvasOrLayer { degrees: angle + 90.0, canvas: true });
+    // Too short to measure: nothing.
+    ruler.pointer_down(&mut host, &at(5.0, 5.0));
+    ruler.pointer_up(&mut host, &at(5.0, 5.0));
+    ruler.set_option(&mut host, "straighten", OptionValue::Click);
+    assert_eq!(host.commands.len(), 2);
+    manager.get_mut(ToolId::Frame).unwrap().set_option(&mut host, "place", OptionValue::Click);
+    assert_eq!(host.commands[2], EditorCommand::PlaceIntoFrame);
+}
+
+/// The Crop tool's overlay: the shade outside the box (even-odd, black at 140), the box, the thirds and its eight
+/// handles.
+#[test]
+fn the_crop_overlay_shades_outside_the_box() {
+    let mut host = one_layer_host();
+    let mut view = DocumentView::new(32, 24);
+    (view.viewport_width, view.viewport_height) = (320.0, 240.0);
+    view.zoom = 4.0;
+    host.view = Some(view);
+    let mut manager = ToolManager::new(&host);
+    let crop = manager.get_mut(ToolId::Crop).unwrap();
+    crop.activate(&mut host);
+    let view = host.view.clone().unwrap();
+    let mut overlay = Overlay::new(&view);
+    crop.draw_overlay(&host, &mut overlay);
+    let OverlayItem::Area { figures, color } = &overlay.items[0] else { panic!("{:?}", overlay.items[0]) };
+    assert_eq!(*color, Color::rgba(0, 0, 0, 140));
+    assert_eq!(figures.len(), 2);
+    assert_eq!((figures[0][0].x, figures[0][0].y), (96.0, 72.0));
+    let lines = |pen: OverlayPen| overlay.items.iter().filter(|i| matches!(i, OverlayItem::Line { pen: p, .. } if *p == pen)).count();
+    assert_eq!(lines(OverlayPen::White), 4);
+    assert_eq!(lines(OverlayPen::Solid { color: Color::rgba(255, 255, 255, 150), width: 0.75 }), 4);
+    assert_eq!(overlay.items.iter().filter(|i| matches!(i, OverlayItem::Handle { size: 7.0, filled: false, .. })).count(), 8);
 }

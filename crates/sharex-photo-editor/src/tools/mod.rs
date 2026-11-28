@@ -313,6 +313,8 @@ pub trait EditorHost {
     /// The document for writing. Tools edit its masks in place between events (the Selection Brush), so the window
     /// should not keep clones of them across pointer events, or each edit copies the whole mask.
     fn document_mut(&mut self) -> Option<&mut PhotoDocument>;
+    /// The view. The window keeps its `document_width` and `document_height` equal to the document's after each
+    /// event, as C#'s view reads them from the document.
     fn view(&self) -> Option<&DocumentView>;
     fn view_mut(&mut self) -> Option<&mut DocumentView>;
     /// The flattened image of all visible layers the canvas shows (`View.Composite`), when it has one.
@@ -656,6 +658,17 @@ pub fn base_key_down<T: Tool + ?Sized>(tool: &mut T, host: &mut dyn EditorHost, 
         return true;
     }
     false
+}
+
+/// `View.FitOnScreen()` after the canvas changed size. C#'s view reads the document's size; this one keeps a copy,
+/// which the window brings up to date after each event, so a tool that fits the view right after resizing the canvas
+/// updates it first.
+pub(crate) fn fit_view(host: &mut dyn EditorHost) {
+    let Some((w, h)) = host.document().map(|d| (d.width(), d.height())) else { return };
+    if let Some(view) = host.view_mut() {
+        (view.document_width, view.document_height) = (w, h);
+        view.fit_on_screen();
+    }
 }
 
 /// `SKPath.AddPoly(points, true).Contains(x, y)`: whether a point is inside a closed polygon, by the non-zero rule.

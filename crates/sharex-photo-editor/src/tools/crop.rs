@@ -6,7 +6,7 @@ use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
 
 use super::view::ScreenPoint;
-use super::{EditorHost, OptionValue, Overlay, OverlayItem, OverlayPen, Tool, ToolId, ToolInput, ToolOption, drag_rect, format_args, polygon_contains, push_history};
+use super::{EditorHost, OptionValue, Overlay, OverlayItem, OverlayPen, Tool, ToolId, ToolInput, ToolOption, drag_rect, fit_view, format_args, polygon_contains, push_history};
 use crate::color::Color;
 use crate::geometry::{Matrix, Point, Rect, Size};
 use crate::transforms;
@@ -79,6 +79,11 @@ impl CropTool {
     /// The box, as its center, size and angle in degrees.
     pub fn crop_box(&self) -> (Point, Size, f32) {
         (self.center, self.size, self.angle)
+    }
+
+    /// Whether the box is shown (from the first activation or press on).
+    pub fn is_active(&self) -> bool {
+        self.active
     }
 
     /// `IsModified`: the box differs from the whole canvas.
@@ -281,9 +286,7 @@ impl Tool for CropTool {
         let doc = host.document_mut().unwrap();
         transforms::crop_rotated(doc, self.center, self.size, self.angle, self.delete_cropped_pixels, background, resample);
         push_history(host, tr(s::EditorCommands_Crop));
-        if let Some(view) = host.view_mut() {
-            view.fit_on_screen();
-        }
+        fit_view(host);
         self.reset(host);
         host.invalidate_canvas(None);
     }
@@ -492,9 +495,7 @@ impl Tool for PerspectiveCropTool {
         transforms::perspective_crop(host.document_mut().unwrap(), &q, width, height, resample);
         self.quad = None;
         push_history(host, tr(s::CropTools_PerspectiveCrop));
-        if let Some(view) = host.view_mut() {
-            view.fit_on_screen();
-        }
+        fit_view(host);
         host.invalidate_canvas(None);
     }
 
