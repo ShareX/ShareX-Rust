@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use sharex_photo_editor::imaging::image_ops;
+use sharex_photo_editor::imaging::{image_ops, mask_ops};
 use sharex_photo_editor::tiny_skia::Pixmap;
 use sharex_photo_editor::tools::*;
 use sharex_photo_editor::{Color, Layer, PhotoDocument, Point, PointI, RectI, Surface, color, compositor};
@@ -80,6 +80,11 @@ impl EditorHost for BenchHost {
 
 /// Times a tool's events on a fresh 1920 x 1080 document at 100%, best of `runs` after one warm-up.
 fn tool(image: &Pixmap, name: &str, id: ToolId, runs: usize, run: &dyn Fn(&mut dyn Tool, &mut dyn EditorHost)) {
+    managed(image, name, runs, &|m, h| run(m.get_mut(id).unwrap(), h));
+}
+
+/// [`tool`] through the manager, for the tools that hand events to each other.
+fn managed(image: &Pixmap, name: &str, runs: usize, run: &dyn Fn(&mut ToolManager, &mut dyn EditorHost)) {
     let mut best = f64::MAX;
     for r in 0..=runs {
         let mut doc = PhotoDocument::with_options(W, H, 72.0, false, None);
@@ -94,7 +99,7 @@ fn tool(image: &Pixmap, name: &str, id: ToolId, runs: usize, run: &dyn Fn(&mut d
         let mut host = BenchHost { document: Some(doc), view: Some(view), busy: None };
         let mut manager = ToolManager::new(&host);
         let start = Instant::now();
-        run(manager.get_mut(id).unwrap(), &mut host);
+        run(&mut manager, &mut host);
         if let Some((t, result)) = host.busy.take() {
             manager.busy_finished(&mut host, t, result);
         }
@@ -251,6 +256,36 @@ fn main() {
         t.pointer_down(h, &ctrl(100.0, 100.0));
         t.pointer_move(h, &ctrl(1800.0, 1000.0));
         t.pointer_up(h, &ctrl(1800.0, 1000.0));
+    });
+    managed(&image, "move layer, 100 steps", 3, &|m, h| {
+        m.pointer_down(h, &at(900.0, 500.0));
+        for i in 1..=100 {
+            m.pointer_move(h, &at(900.0 + i as f32 * 3.0, 500.0 + i as f32));
+        }
+        m.pointer_up(h, &at(1200.0, 600.0));
+    });
+    managed(&image, "move selection 400 x 300, 100 steps", 3, &|m, h| {
+        h.document_mut().unwrap().set_selection(Some(mask_ops::from_rect(RectI::new(700, 400, 1100, 700), W, H)));
+        m.pointer_down(h, &at(900.0, 500.0));
+        for i in 1..=100 {
+            m.pointer_move(h, &at(900.0 + i as f32 * 3.0, 500.0 + i as f32));
+        }
+        m.pointer_up(h, &at(1200.0, 600.0));
+    });
+    managed(&image, "free transform scale, 10 moves, commit", 3, &|m, h| {
+        m.begin_transform(h, TransformMode::Free, None);
+        m.pointer_down(h, &at(1920.0, 1080.0));
+        for i in 1..=10 {
+            m.pointer_move(h, &at(1920.0 - i as f32 * 20.0, 1080.0 - i as f32 * 12.0));
+        }
+        m.pointer_up(h, &at(1720.0, 960.0));
+        m.commit(h);
+    });
+    managed(&image, "free transform rotate 10 degrees, commit", 3, &|m, h| {
+        m.begin_transform(h, TransformMode::Free, None);
+        let _ = m.active().options(h);
+        m.set_option(h, "angle", OptionValue::Number(10.0));
+        m.commit(h);
     });
     tool(&image, "artboard around the layer", ToolId::Artboard, 3, &|t, h| {
         t.pointer_down(h, &at(0.0, 0.0));
