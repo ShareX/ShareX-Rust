@@ -310,7 +310,7 @@ impl VideoThumbnailerWindow {
     }
 
     fn video_path(&self) -> Option<PathBuf> {
-        Some(PathBuf::from(&self.options.last_video_path)).filter(|p| !self.options.last_video_path.trim().is_empty())
+        (!self.options.last_video_path.trim().is_empty()).then(|| PathBuf::from(&self.options.last_video_path))
     }
 
     /// `CanStart`.
