@@ -29,6 +29,45 @@ named_enum! {
     pub enum RegionCaptureMagnifierScrollAction { Resize, Zoom }
 }
 
+named_enum! {
+    /// How Scrolling capture scrolls the window (`ScrollMethod`).
+    pub enum ScrollMethod { MouseWheel, DownArrow, PageDown, ScrollMessage }
+}
+
+/// Scrolling capture's options (`ScrollingCaptureOptions`), in the capture settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ScrollingCaptureOptions {
+    /// Milliseconds between activating the window and the first capture.
+    pub start_delay: i32,
+    pub auto_scroll_top: bool,
+    /// Milliseconds between scrolling and the next capture.
+    pub scroll_delay: i32,
+    pub scroll_method: ScrollMethod,
+    pub scroll_amount: i32,
+    pub auto_ignore_bottom_edge: bool,
+    pub auto_upload: bool,
+    pub show_region: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for ScrollingCaptureOptions {
+    fn default() -> Self {
+        Self {
+            start_delay: 300,
+            auto_scroll_top: false,
+            scroll_delay: 300,
+            scroll_method: ScrollMethod::MouseWheel,
+            scroll_amount: 2,
+            auto_ignore_bottom_edge: true,
+            auto_upload: false,
+            show_region: true,
+            other: Other::new(),
+        }
+    }
+}
+
 /// A per-task or per-hotkey destination route override (ShareX#8868, R008 §3.4).
 /// `instance_id: None` inherits the default route for `file_type` ("Use default").
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -733,6 +772,8 @@ pub struct TaskSettingsCapture {
     pub screen_record_duration: f32,
     pub screen_record_two_pass_encoding: bool,
     pub screen_record_ask_confirmation_on_abort: bool,
+    #[serde(deserialize_with = "null_as_default")]
+    pub scrolling_capture_options: ScrollingCaptureOptions,
     #[serde(rename = "OCROptions", deserialize_with = "null_as_default")]
     pub ocr_options: OcrOptions,
     #[serde(flatten)]
@@ -754,6 +795,7 @@ impl Default for TaskSettingsCapture {
             capture_custom_region: DRect::default(),
             capture_custom_window: String::new(),
             region_capture_options: RegionCaptureOptions::default(),
+            scrolling_capture_options: ScrollingCaptureOptions::default(),
             ffmpeg_options: FFmpegOptions::default(),
             screen_record_use_native: true,
             screen_record_show_bar: true,
@@ -1809,6 +1851,26 @@ mod image_capture_tools_tests {
         assert!(rc.show_fps);
         assert!(!rc.other.contains_key("ShowFPS"));
         assert_eq!(serde_json::to_value(&rc).unwrap()["ShowFPS"], true);
+    }
+
+    #[test]
+    fn scrolling_capture_options_read_and_write_sharex_json() {
+        let d = ScrollingCaptureOptions::default();
+        assert_eq!((d.start_delay, d.scroll_delay, d.scroll_amount), (300, 300, 2));
+        assert_eq!(d.scroll_method, ScrollMethod::MouseWheel);
+        assert!(d.auto_ignore_bottom_edge && d.show_region && !d.auto_upload && !d.auto_scroll_top);
+        let cap: TaskSettingsCapture = serde_json::from_value(serde_json::json!({
+            "ScrollingCaptureOptions": { "StartDelay": 800, "AutoScrollTop": true, "ScrollMethod": "PageDown", "ScrollAmount": 4, "ShowRegion": false, "Extra": 1 }
+        }))
+        .unwrap();
+        let o = &cap.scrolling_capture_options;
+        assert_eq!((o.start_delay, o.scroll_amount, o.scroll_method), (800, 4, ScrollMethod::PageDown));
+        assert!(o.auto_scroll_top && !o.show_region);
+        let back = serde_json::to_value(&cap).unwrap();
+        assert_eq!(back["ScrollingCaptureOptions"]["ScrollMethod"], "PageDown");
+        assert_eq!(back["ScrollingCaptureOptions"]["Extra"], 1);
+        let null: TaskSettingsCapture = serde_json::from_value(serde_json::json!({ "ScrollingCaptureOptions": null })).unwrap();
+        assert_eq!(null.scrolling_capture_options, ScrollingCaptureOptions::default());
     }
 
     #[test]

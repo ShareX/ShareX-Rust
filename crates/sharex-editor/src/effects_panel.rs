@@ -725,9 +725,11 @@ impl EditorView {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
+                    // The row is the `ToggleButton`: its pointer-over and pressed show on the switch.
+                    .group(sharex_ui::form::SWITCH_GROUP)
                     .cursor_pointer()
                     .child(div().flex_1().child(label))
-                    .child(sharex_ui::form::switch_pill(on, p))
+                    .child(sharex_ui::form::switch_pill(on, true, p))
                     .on_click(cx.listener(move |this, _, window, cx| this.set_effect_value(i, Value::Bool(!on), false, window, cx)))
                     .into_any_element(),
                 (ParamKind::Choice { options, .. }, Value::Choice(selected)) => {

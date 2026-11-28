@@ -1252,18 +1252,10 @@ impl FlyoutMenu {
     }
 }
 
-/// A full-window layer that closes the menu when clicked outside it; render it with the menu.
-pub fn dismiss_layer(on_close: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
-    gpui::deferred(
-        div()
-            .id("flyout-dismiss")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| on_close(w, cx))
-            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation()),
-    )
-    .with_priority(2)
+/// The full-window layer under a popup of `kind` that `on_close` closes ([`crate::dismiss::layer`]); render it with
+/// the popup, in the window's root, under popups deferred at priority 3 and up.
+pub fn dismiss_layer(kind: crate::dismiss::Kind, on_close: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    crate::dismiss::layer(kind, 2, on_close)
 }
 
 /// Whether an item of the menu has an icon. Without any, the icon column is left out, as the `MenuItem` template's

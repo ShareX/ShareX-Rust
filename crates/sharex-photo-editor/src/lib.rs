@@ -1,6 +1,49 @@
 //! The Photo editor's core, ported from `legacy/ShareX.PhotoEditor/Core` (PE-01, #121): the document, layers, blend
-//! modes, the compositor, history (undo and redo), the project file, image import and export, vector paths and the
-//! text and shape layers. It has no window, no UI framework and no async runtime, so it builds and tests the same on
-//! Windows, Linux and macOS. The window (PE-02) and the tools and imaging (PE-03) build on it.
+//! modes, the compositor, history (undo and redo) and the layer commands. It has no window, no UI framework and no
+//! async runtime, so it builds and tests the same on Windows, Linux and macOS. The window (PE-02) and the tools and
+//! imaging (PE-03) build on it.
 //!
-//! Empty for now: the parts land one pull request at a time.
+//! - [`PhotoDocument`] holds the layer tree, the selection, the overlay items and the [`History`]; its methods are
+//!   the document operations and the Layer menu's commands ([`commands`]).
+//! - [`compositor`] flattens a document or a set of layers into a premultiplied RGBA [`tiny_skia::Pixmap`].
+//! - [`blend`] has the blend modes and the CPU blend maths painting tools use; [`layer_ops`] paints onto and erases
+//!   pixel layers through a coverage mask and the selection.
+//!
+//! Pixels are premultiplied RGBA. Surfaces are shared between the document and its history until written
+//! ([`Surface::make_mut`]), as the C# copy-on-write surfaces are. Names shown to the user come from the C#
+//! `ShareX.PhotoEditor` catalog through `sharex-l10n`.
+//!
+//! `scripts/photo-editor-parity` runs the C# core on fixed documents and writes the golden files the tests in
+//! `tests/` compare against.
+
+pub mod blend;
+pub mod color;
+pub mod commands;
+pub mod compositor;
+pub mod document;
+pub mod font;
+pub mod geometry;
+pub mod history;
+pub mod items;
+pub mod layer;
+pub mod layer_ops;
+pub mod skia;
+pub mod shape;
+pub mod surface;
+pub mod text;
+pub mod vector;
+
+pub use blend::LayerBlendMode;
+pub use color::Color;
+pub use commands::{CommandOutcome, DropPosition, LayerAlignment, MaskMode};
+pub use document::{Changes, Invalidation, PhotoDocument};
+pub use geometry::{Matrix, Point, PointI, Rect, RectI, Size};
+pub use history::{DocumentState, EntryId, History, HistoryEntry};
+pub use layer::{GroupContent, Layer, LayerContent, LayerId, LayerKind, RasterContent};
+pub use shape::{ShapeContent, StrokeCap, StrokeJoin, StrokePosition};
+pub use surface::{Mask, Surface};
+pub use text::{TextAlignment, TextAntiAlias, TextContent};
+pub use vector::{FillType, NamedPath, PathAnchor, SubPath, VectorPath};
+
+/// tiny-skia, whose `Pixmap` the compositor renders into.
+pub use tiny_skia;
