@@ -11,7 +11,7 @@ use gpui::{
 };
 use sharex_core::settings::ClipboardFormat;
 use sharex_icons::app as i;
-use sharex_l10n::{helpers as h, main as m, tr};
+use sharex_l10n::{main as m, tr};
 use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
 use sharex_ui::form::{compact_button, hint, text_box_frame_for};
 use sharex_ui::scroll_bar::ScrollBarExt;
@@ -38,20 +38,12 @@ pub const RESULT_TOKENS: [&str; 13] = [
 ];
 
 /// `CodeMenuEntryFilename`, grouped by category in declaration order (`GroupBy` keeps the first appearance);
-/// `%n` has no category and sits at the root of the menu.
+/// `%n` has no category and sits at the root of the menu. The same list as the name pattern boxes' menus.
 pub fn filename_token_groups() -> Vec<(Option<sharex_l10n::Key>, Vec<&'static str>)> {
-    vec![
-        (Some(h::ReplCodeMenuCategory_Window), vec!["%t", "%pn"]),
-        (
-            Some(h::ReplCodeMenuCategory_Date_and_Time),
-            vec!["%y", "%yy", "%mo", "%mon", "%mon2", "%w", "%w2", "%wy", "%d", "%h", "%mi", "%s", "%ms", "%pm", "%unix"],
-        ),
-        (Some(h::ReplCodeMenuCategory_Incremental), vec!["%i", "%ia", "%iAa", "%ib", "%ix"]),
-        (Some(h::ReplCodeMenuCategory_Random), vec!["%rn", "%ra", "%rna", "%rx", "%guid", "%radjective", "%ranimal", "%remoji", "%rf"]),
-        (Some(h::ReplCodeMenuCategory_Image), vec!["%width", "%height"]),
-        (Some(h::ReplCodeMenuCategory_Computer), vec!["%un", "%uln", "%cn"]),
-        (None, vec!["%n"]),
-    ]
+    sharex_ui::code_menu::groups(&sharex_ui::code_menu::FILENAME)
+        .into_iter()
+        .map(|(category, entries)| (category, entries.iter().map(|e| e.pattern).collect()))
+        .collect()
 }
 
 /// The editor's "Supported variables: ..." line.

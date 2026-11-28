@@ -293,6 +293,10 @@ pub struct FlyoutMenu {
     menu_flyout: bool,
     /// The menu is the whole of a popup window of its own ([`FlyoutMenu::in_own_window`]).
     own_window: bool,
+    /// The menu never takes the keyboard focus ([`FlyoutMenu::unfocusable`]).
+    unfocusable: bool,
+    /// The deferred draw priority its submenus start from ([`FlyoutMenu::priority`]).
+    priority: usize,
     /// Where the menu was in the window in the last frame.
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The level: 0 for the menu itself, one more for each submenu.
@@ -389,6 +393,16 @@ pub fn has_focus(window: &Window) -> bool {
     RESTORE.with(|r| r.borrow().iter().any(|(menu, _)| menu.upgrade().is_some_and(|m| m.is_focused(window))))
 }
 
+/// The focus the menu that has it now gives back when it goes: what it took the focus from. The window's root takes
+/// the focus when the focused element goes from the window ([`crate::focus::initial_focus`]); a menu that has just
+/// closed went from the window before it is released (the release gives the focus back too, but only while nothing
+/// else took it), so the root gives it to this instead (#648: after Escape closed a text box's flyout, the keys went to
+/// the root, not to the box).
+pub fn focus_to_give_back(window: &Window, cx: &App) -> Option<FocusHandle> {
+    let focused = window.focused(cx)?;
+    RESTORE.with(|r| r.borrow().iter().find(|(menu, _)| *menu == focused).and_then(|(_, previous)| previous.as_ref()?.upgrade()))
+}
+
 /// The focus a menu taking it from `focused` gives back: what `focused` had, when it is a menu itself (one menu
 /// replacing another).
 fn focus_to_restore(focused: Option<FocusHandle>) -> Option<WeakFocusHandle> {
@@ -473,6 +487,8 @@ impl FlyoutMenu {
             plain_separators: false,
             menu_flyout: false,
             own_window: false,
+            unfocusable: false,
+            priority: 3,
             bounds: Default::default(),
         }
     }
@@ -494,6 +510,21 @@ impl FlyoutMenu {
     /// popup: it may be as tall as the window, without the 4px it keeps from the edges of a window it is drawn in.
     pub fn in_own_window(mut self) -> Self {
         self.own_window = true;
+        self
+    }
+
+    /// A menu that never takes the keyboard focus, as a C# `ContextMenu` with `Focusable = false` (the name pattern
+    /// boxes' variables menus): the keys go on to the control that has the focus, and only the pointer works the menu.
+    pub fn unfocusable(mut self) -> Self {
+        self.unfocusable = true;
+        self
+    }
+
+    /// The deferred draw priority the menu itself is drawn at, so its submenus are drawn over it (they go above
+    /// `base` and above one another). A menu drawn at a higher priority than the default needs it, or the menu covers
+    /// the side of its submenus that overlaps it.
+    pub fn priority(mut self, base: usize) -> Self {
+        self.priority = base;
         self
     }
 
@@ -580,6 +611,8 @@ impl FlyoutMenu {
                     plain_separators: self.plain_separators,
                     menu_flyout: self.menu_flyout,
                     own_window: false,
+                    unfocusable: false,
+                    priority: self.priority,
                     bounds: Default::default(),
                     depth,
                     shared: self.shared.clone(),
@@ -615,7 +648,7 @@ impl FlyoutMenu {
     /// ([`crate::scroll_bar`]): a focus that moves mid-frame, after an element has reported the focus to screen
     /// readers, leaves two focused nodes in that frame.
     pub(crate) fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.depth > 0 || self.passive || self.focus.is_some() {
+        if self.depth > 0 || self.passive || self.unfocusable || self.focus.is_some() {
             return;
         }
         let handle = cx.focus_handle();
@@ -1104,7 +1137,7 @@ impl Render for FlyoutMenu {
                             };
                             wrapper = wrapper.child(
                                 anchor.child(
-                                    gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(child.view())).with_priority(3 + self.id.len()),
+                                    gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(child.view())).with_priority(self.priority + self.id.len()),
                                 ),
                             );
                         }
