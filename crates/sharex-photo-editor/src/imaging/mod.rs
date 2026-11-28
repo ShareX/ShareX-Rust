@@ -11,6 +11,8 @@ pub mod adjustments;
 pub mod color_lut;
 pub mod color_match;
 pub mod color_math;
+pub mod dotnet_random;
+pub mod filter_ops;
 pub mod flood_fill;
 pub mod hdr_toning;
 pub mod image_ops;
