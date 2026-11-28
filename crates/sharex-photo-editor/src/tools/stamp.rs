@@ -7,7 +7,7 @@ use sharex_l10n::tr;
 use tiny_skia::Pixmap;
 
 use super::brush::{BrushBase, BrushKind, Painting, check};
-use super::{BusyJob, BusyResult, EditorHost, OptionValue, Overlay, OverlayPen, ToolId, ToolInput, ToolOption, dotnet_fixed, format_args, push_history};
+use super::{BusyJob, BusyResult, EditorHost, OptionValue, Overlay, OverlayPen, ToolId, ToolInput, ToolOption, dotnet_fixed, format_args, push_history, report_failure};
 use crate::blend::LayerBlendMode;
 use crate::color::{self, Color};
 use crate::geometry::{Point, RectI};
@@ -266,8 +266,14 @@ impl BrushKind for HealingBrushKind {
             let mut original = stroke.base_pixmap();
             let mask = stroke.local_coverage_mask(8);
             let local = local_dirty(&stroke, base);
+            let mut fits = true;
             base.with_target(host, |t| {
+                // An undo since the press may have resized the layer: C#'s stroke kept the old surface.
+                fits = stroke.fits(t);
                 let StrokeTarget::Color(pixels) = t else { return };
+                if !fits {
+                    return;
+                }
                 retouch::poisson_blend(&mut original, pixels, &mask, Some(local));
                 // `DrawBitmap` with Src, clipped to the area: the blended pixels replace the painted ones.
                 let area = RectI::intersection(local, RectI::new(0, 0, pixels.width() as i32, pixels.height() as i32));
@@ -281,6 +287,9 @@ impl BrushKind for HealingBrushKind {
                 }
             });
             base.stroke = Some(stroke);
+            if !fits {
+                return;
+            }
         }
         base.apply_target(host);
         push_history(host, &self.history_name());
@@ -313,7 +322,9 @@ const HEAL_TYPES: [HealType; 3] = [HealType::ContentAware, HealType::CreateTextu
 /// A Spot Healing fill waiting for its busy job.
 struct PendingHeal {
     target: super::PaintTarget,
+    /// The stroke's area and the grown hole, in document coordinates.
     dirty: RectI,
+    message: String,
 }
 
 /// The Spot Healing Brush and the Remove tool (`SpotHealingTool`): paint over a blemish, and on release it is
@@ -364,7 +375,10 @@ impl BrushKind for SpotHealingKind {
         let local = local_dirty(&stroke, base);
         let mut pixels = None;
         base.with_target(host, |t| {
-            if let StrokeTarget::Color(p) = t {
+            // An undo since the press may have resized the layer: C#'s stroke kept the old surface.
+            if stroke.fits(t)
+                && let StrokeTarget::Color(p) = t
+            {
                 stroke.restore_base(p, local);
                 pixels = Some((*p).clone());
             }
@@ -379,10 +393,14 @@ impl BrushKind for SpotHealingKind {
         };
         let dirty = stroke.dirty();
         base.stroke = Some(stroke);
-        host.invalidate_canvas(Some(dirty));
         let (Some(mut bitmap), Some(target)) = (pixels, base.target.clone()) else { return };
-        self.pending = Some(PendingHeal { target, dirty });
+        // The grown hole can reach past the stroke.
+        let mut hole = grown.bounds();
+        hole.offset(target.offset.x, target.offset.y);
+        let dirty = if hole.is_empty() { dirty } else { RectI::union(dirty, hole) };
+        host.invalidate_canvas(Some(dirty));
         let message = tr(if self.remove { s::StampTools_Removing } else { s::StampTools_Healing }).to_string();
+        self.pending = Some(PendingHeal { target, dirty, message: message.clone() });
         host.run_busy(BusyJob {
             tool: self.id(),
             message,
@@ -394,16 +412,26 @@ impl BrushKind for SpotHealingKind {
     }
     fn busy_finished(&mut self, base: &mut BrushBase, host: &mut dyn EditorHost, result: BusyResult) {
         let Some(pending) = self.pending.take() else { return };
-        // A failed fill (no source pixels) stops here, as C#'s exception does; the window reports it.
-        let Ok(Ok(filled)) = result.downcast::<Result<Pixmap, inpainting::FillError>>().map(|r| *r) else { return };
-        let saved = base.target.replace(pending.target);
-        base.with_target(host, |t| {
-            if let StrokeTarget::Color(p) = t
-                && (p.width(), p.height()) == (filled.width(), filled.height())
-            {
-                p.data_mut().copy_from_slice(filled.data());
+        let Ok(result) = result.downcast::<Result<Pixmap, inpainting::FillError>>() else { return };
+        // A failed fill (no source pixels) is reported as C#'s window reports the exception, and the tool goes on
+        // with the pixels restored.
+        let filled = match *result {
+            Ok(filled) => Some(filled),
+            Err(e) => {
+                report_failure(host, &pending.message, e.message());
+                None
             }
-        });
+        };
+        let saved = base.target.replace(pending.target);
+        if let Some(filled) = filled {
+            base.with_target(host, |t| {
+                if let StrokeTarget::Color(p) = t
+                    && (p.width(), p.height()) == (filled.width(), filled.height())
+                {
+                    p.data_mut().copy_from_slice(filled.data());
+                }
+            });
+        }
         base.apply_target(host);
         base.target = saved;
         push_history(host, &self.history_name());

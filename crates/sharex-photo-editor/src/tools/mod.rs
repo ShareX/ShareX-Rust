@@ -693,6 +693,13 @@ pub(crate) fn dotnet_fixed(v: f32, decimals: usize) -> String {
     if decimals == 0 { format!("{sign}{whole}") } else { format!("{sign}{whole}.{fraction}") }
 }
 
+/// How C#'s window reports busy work that failed (`RunBusyAsync`'s catch): "{0} failed: {1}" with the busy message
+/// less its trailing periods.
+pub(crate) fn report_failure(host: &mut dyn EditorHost, busy_message: &str, reason: &str) {
+    let text = format_args(sharex_l10n::tr(sharex_l10n::photo_editor::PhotoEditorWindow_OperationFailed), &[busy_message.trim_end_matches('.'), reason]);
+    host.show_message(text);
+}
+
 /// The C# `string.Format` of a catalog string: each `{n}` or `{n:format}` replaced by `args[n]`, already formatted.
 pub(crate) fn format_args(template: &str, args: &[&str]) -> String {
     let mut out = String::new();

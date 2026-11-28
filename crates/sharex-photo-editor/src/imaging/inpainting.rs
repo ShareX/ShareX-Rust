@@ -17,6 +17,15 @@ pub enum FillError {
     NoSource,
 }
 
+impl FillError {
+    /// What C#'s window shows after "failed:" for it: the null reference's message.
+    pub fn message(self) -> &'static str {
+        match self {
+            FillError::NoSource => "Object reference not set to an instance of an object.",
+        }
+    }
+}
+
 /// One level of the pyramid (`Inpainting.Level`).
 struct Level {
     w: i32,

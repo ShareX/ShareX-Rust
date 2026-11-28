@@ -7,7 +7,9 @@ use sharex_l10n::tr;
 use tiny_skia::Pixmap;
 
 use super::selection::poly;
-use super::{BusyJob, BusyResult, EditorHost, OptionValue, Overlay, OverlayPen, Tool, ToolId, ToolInput, ToolOption, drag_rect, push_history, require_editable_layer};
+use super::{
+    BusyJob, BusyResult, EditorHost, OptionValue, Overlay, OverlayPen, Tool, ToolId, ToolInput, ToolOption, drag_rect, push_history, report_failure, require_editable_layer,
+};
 use crate::color;
 use crate::geometry::{Point, PointI, Rect};
 use crate::imaging::{SelectionMode, color_math, image_ops, inpainting, mask_ops, retouch};
@@ -298,7 +300,7 @@ impl ContentAwareMoveTool {
                 if filled.is_ok() {
                     retouch::poisson_blend(&mut bitmap, &moved, &moved_mask, None);
                 }
-                Box::new(bitmap) as BusyResult
+                Box::new((bitmap, filled.err())) as BusyResult
             }),
         });
     }
@@ -327,7 +329,11 @@ impl Tool for ContentAwareMoveTool {
     }
     fn busy_finished(&mut self, host: &mut dyn EditorHost, result: BusyResult) {
         let Some(pending) = self.pending.take() else { return };
-        let Ok(bitmap) = result.downcast::<Pixmap>() else { return };
+        let Ok(result) = result.downcast::<(Pixmap, Option<inpainting::FillError>)>() else { return };
+        let (bitmap, error) = *result;
+        if let Some(e) = error {
+            report_failure(host, tr(s::RetouchTools_ContentAwareMoveEllipsis), e.message());
+        }
         if let Some((pixels, _)) = layer_pixels(host, pending.layer)
             && (pixels.width(), pixels.height()) == (bitmap.width(), bitmap.height())
         {
