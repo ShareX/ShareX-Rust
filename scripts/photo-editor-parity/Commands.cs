@@ -412,6 +412,85 @@ static class Commands
         if (w.Document.ActiveLayer is RasterLayer r) { LayerOps.UnlockBackground(r); w.Commit(Strings.EditorCommands_LayerFromBackground); }
     }
 
+    // NewFillLayerAsync after its picker, NewAdjustmentLayer, ConvertToSmartObject, Rasterize and the style commands.
+    public static void NewFillLayer(Host w, FillLayer layer)
+    {
+        PhotoDocument doc = w.Document;
+        if (doc.Selection != null) layer.Mask = doc.Selection.Clone();
+        doc.AddLayer(layer);
+        w.Commit(Strings.EditorCommands_NewFillLayer);
+    }
+
+    public static FillLayer FillOf(FillKind kind) => new(kind switch { FillKind.Gradient => Strings.EditorCommands_GradientFill, FillKind.Pattern => Strings.EditorCommands_PatternFill, _ => Strings.EditorCommands_ColorFill }) { FillKind = kind };
+
+    public static void NewAdjustmentLayer(Host w, AdjustmentKind kind, SKColor foreground, SKColor background)
+    {
+        PhotoDocument doc = w.Document;
+        AdjustmentSettings settings = new(kind);
+        if (kind == AdjustmentKind.GradientMap) settings.Gradient = GradientDefinition.CreateDefault(foreground, background);
+        AdjustmentLayer layer = new(AdjustmentSettings.GetName(kind) + " 1", settings);
+        if (doc.Selection != null) layer.Mask = doc.Selection.Clone();
+        else layer.Mask = PixelSurface.CreateMask(doc.Width, doc.Height, 255);
+        doc.AddLayer(layer);
+        w.Commit(string.Format(Strings.EditorCommands_NewAdjustmentLayerHistory, AdjustmentSettings.GetName(kind)));
+    }
+
+    public static void ConvertToSmartObject(Host w)
+    {
+        PhotoDocument doc = w.Document;
+        Layer layer = doc.ActiveLayer!;
+        if (layer is SmartObjectLayer) return;
+        using SKBitmap rendered = Compositor.RenderLayer(doc, layer, false);
+        SKRectI bounds = ImageOps.GetOpaqueBounds(rendered);
+        if (bounds.IsEmpty)
+        {
+            w.ShowMessage(Strings.EditorCommands_CannotConvertEmptyToSmartObject);
+            return;
+        }
+        SmartObjectLayer smart = new(layer.Name, new PixelSurface(ImageOps.Crop(rendered, bounds)))
+        {
+            Transform = SKMatrix.CreateTranslation(bounds.Left, bounds.Top),
+            Opacity = layer.Opacity,
+            BlendMode = layer.BlendMode == LayerBlendMode.PassThrough ? LayerBlendMode.Normal : layer.BlendMode,
+            Mask = layer.Mask,
+            Visible = layer.Visible,
+            IsClipped = layer.IsClipped
+        };
+        ReplaceLayer(doc, layer, smart);
+        w.Commit(Strings.EditorCommands_ConvertToSmartObject);
+    }
+
+    public static void Rasterize(Host w, bool includeStyle)
+    {
+        PhotoDocument doc = w.Document;
+        Layer layer = doc.ActiveLayer!;
+        if (layer is GroupLayer or AdjustmentLayer) return;
+        LayerStyle? style = layer.Style;
+        float fill = layer.FillOpacity;
+        if (!includeStyle) layer.Style = null;
+        layer.FillOpacity = includeStyle ? fill : 1;
+        using SKBitmap rendered = Compositor.RenderLayer(doc, layer, false);
+        layer.Style = style;
+        layer.FillOpacity = fill;
+        RasterLayer raster = new(layer.Name, PixelSurface.FromBitmap(rendered))
+        {
+            Opacity = layer.Opacity,
+            FillOpacity = includeStyle ? 1 : fill,
+            BlendMode = layer.BlendMode,
+            Mask = layer.Mask,
+            MaskEnabled = layer.MaskEnabled,
+            IsClipped = layer.IsClipped,
+            Visible = layer.Visible,
+            Style = includeStyle ? null : style
+        };
+        ReplaceLayer(doc, layer, raster);
+        w.Commit(includeStyle ? Strings.EditorCommands_RasterizeLayerStyle : Strings.EditorCommands_RasterizeLayer);
+    }
+
+    public static void PasteStyle(Host w, LayerStyle? copied) { foreach (Layer l in w.Document.SelectedLayers) l.Style = copied?.Clone(); w.Commit(Strings.EditorCommands_PasteLayerStyle); }
+
+    public static void ClearStyle(Host w) { w.Document.ActiveLayer!.Style = null; w.Commit(Strings.EditorCommands_ClearLayerStyle); }
+
     // The one-line commands of RegisterLayer.
     public static void ToggleMaskEnabled(Host w) { Layer l = w.Document.ActiveLayer!; l.MaskEnabled = !l.MaskEnabled; w.Commit(l.MaskEnabled ? Strings.EditorCommands_EnableLayerMask : Strings.EditorCommands_DisableLayerMask); }
 

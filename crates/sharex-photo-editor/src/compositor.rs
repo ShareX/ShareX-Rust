@@ -92,6 +92,13 @@ fn render_children(children: &[&Layer], accumulator: &mut Pixmap, context: &Rend
             continue;
         }
 
+        if layer.is_adjustment() {
+            // Applying the adjustment comes with the imaging port (PE-03); layers clipped to it render normally.
+            render_clipped_to_adjustment(&clipped, accumulator, context);
+            i = j;
+            continue;
+        }
+
         if let LayerContent::Group(group) = &layer.content
             && layer.blend_mode == LayerBlendMode::PassThrough
             && !group.is_artboard()
@@ -122,7 +129,7 @@ fn render_children(children: &[&Layer], accumulator: &mut Pixmap, context: &Rend
 /// document-sized bitmap per layer (`TryDrawRasterDirect`).
 fn try_draw_raster_direct(layer: &Layer, accumulator: &mut Pixmap, context: &RenderContext) -> bool {
     let LayerContent::Raster(raster) = &layer.content else { return false };
-    if layer.mask.is_some() && layer.mask_enabled {
+    if layer.active_style().is_some() || layer.mask.is_some() && layer.mask_enabled {
         return false;
     }
     if layer.blend_mode == LayerBlendMode::Dissolve {
@@ -144,9 +151,21 @@ fn render_clipped_run(clipped: &[&Layer], base_content: &mut Pixmap, context: &R
     let clip_alpha = base_content.clone();
     let full = RectI::new(0, 0, base_content.width() as i32, base_content.height() as i32);
     for layer in clipped.iter().filter(|l| l.visible) {
+        if layer.is_adjustment() {
+            // An adjustment clipped to a layer applies to the base content (PE-03).
+            continue;
+        }
         let mut content = render_layer_content(layer, context, true);
         draw(&mut content, &clip_alpha, 0, 0, SkBlend::DstIn, 255);
         blend::blend_bitmaps(base_content, &content, layer.blend_mode, layer.opacity, full, true);
+    }
+}
+
+/// Layers clipped to an adjustment layer render normally (`RenderClippedRun` without a clip source).
+fn render_clipped_to_adjustment(clipped: &[&Layer], target: &mut Pixmap, context: &RenderContext) {
+    for layer in clipped.iter().filter(|l| l.visible) {
+        let content = render_layer_content(layer, context, true);
+        composite(target, &content, layer.blend_mode, layer.opacity);
     }
 }
 
@@ -210,23 +229,38 @@ fn composite(destination: &mut Pixmap, source: &Pixmap, mode: LayerBlendMode, op
     }
 }
 
-/// A layer's content as an area-sized bitmap, with fill opacity and its mask (`RenderLayerContent`).
+/// A layer's content as an area-sized bitmap, with fill opacity, its style and its mask (`RenderLayerContent`).
+/// With a style the content is rendered over an area grown by the style's reach, then cut back.
 fn render_layer_content(layer: &Layer, context: &RenderContext, apply_mask: bool) -> Pixmap {
     let area = context.area;
-    let render_area = area;
+    let style = layer.active_style();
+    let extent = style.map_or(0, |s| s.extent().ceil() as i32);
+    let mut render_area = area;
+    render_area.inflate(extent, extent);
     let mut content = new_pixmap(render_area.width(), render_area.height());
+    let offset = Transform::from_translate(-render_area.left as f32, -render_area.top as f32);
     match &layer.content {
         LayerContent::Group(group) => render_group_isolated(group, &mut content, context, render_area),
         // Source-over onto transparent pixels is a copy.
         LayerContent::Raster(raster) => {
             copy_into(&mut content, raster.surface.pixmap(), raster.offset.x - render_area.left, raster.offset.y - render_area.top)
         }
-        LayerContent::Shape(shape) => shape.render(&mut content, Transform::from_translate(-render_area.left as f32, -render_area.top as f32)),
+        LayerContent::Shape(shape) => shape.render(&mut content, offset),
         LayerContent::Text(text) => text.render(&mut content, -render_area.left, -render_area.top),
+        LayerContent::Fill(fill) => fill.render(&mut content, context.document_width, context.document_height, offset),
+        LayerContent::Frame(frame) => frame.render(&mut content, offset),
+        LayerContent::SmartObject(smart) => smart.render(&mut content, offset),
+        LayerContent::Adjustment(_) => {}
     }
 
-    let mut result = content;
-    if layer.fill_opacity < 1.0 && !layer.is_group() {
+    let mut result = match style {
+        Some(style) => {
+            let styled = style.apply(&content, layer.fill_opacity);
+            if extent > 0 { crate::surface::crop(&styled, RectI::from_xywh(extent, extent, area.width(), area.height())) } else { styled }
+        }
+        None => content,
+    };
+    if style.is_none() && layer.fill_opacity < 1.0 && !layer.is_group() {
         scale_alpha(&mut result, |_, _| layer.fill_opacity);
     }
 
