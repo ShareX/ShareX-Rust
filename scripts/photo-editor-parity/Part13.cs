@@ -187,6 +187,13 @@ static class Part13
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Dodge; options; down 110 90 - 1 1; move 180 140 - 1 1; up 180 140 - 1 1; option range 2 i:0; down 120 100 A 1 1; move 160 120 A 1 1; up 160 120 A 1 1; tool Burn; option protect 8 b:0; down 200 100 - 1 1; move 130 150 - 1 1; up 130 150 - 1 1; tool Sponge; options; option saturate 2 i:1; down 120 80 - 1 1; move 170 120 - 1 1; up 170 120 - 1 1",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; fg #ffffffff; tool Brush; brushsize 60; down 160 120 - 1 1; up 160 120 - 1 1; tool HistoryBrush; options; down 110 90 - 1 1; move 180 140 - 1 1; up 180 140 - 1 1; tool Eraser; down 150 100 A 1 1; move 190 110 A 1 1; up 190 110 A 1 1; nosource; tool HistoryBrush; down 160 120 - 1 1; tool ArtHistoryBrush; options; down 160 120 - 1 1",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Brush; lockpixels; down 110 90 - 1 1; tool Blur; down 110 90 - 1 1; unlock; hide; tool Brush; down 110 90 - 1 1; show; addmask; tool Smudge; down 110 90 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool CloneStamp; options; down 120 100 - 1 1; down 110 90 A 1 1; brushsize 8; down 180 140 - 1 1; move 200 150 - 1 1; up 200 150 - 1 1; down 150 100 - 1 1; move 170 110 - 1 1; up 170 110 - 1 1; option aligned 18 b:0; down 120 150 - 1 1; move 140 150 - 1 1; up 140 150 - 1 1; option sample 20 i:1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool PatternStamp; options; brushsize 10; down 120 100 - 1 1; move 180 140 - 1 1; up 180 140 - 1 1; option aligned 20 b:0; down 200 100 - 1 1; move 150 150 - 1 1; up 150 150 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool HealingBrush; options; down 120 100 - 1 1; down 110 90 A 1 1; brushsize 6; down 180 140 - 1 1; move 200 150 - 1 1; up 200 150 - 1 1; option aligned 1 b:0; down 140 110 - 1 1; up 140 110 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool SpotHealingBrush; options; brushsize 6; down 150 110 - 1 1; move 160 115 - 1 1; up 160 115 - 1 1; option type 2 i:1; down 120 140 - 1 1; up 120 140 - 1 1; tool Remove; options; brushsize 8; down 200 100 - 1 1; move 210 105 - 1 1; up 210 105 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Patch; options; selrect 6 7 16 15; down 140 115 - 1 1; move 170 130 - 1 1; up 170 130 - 1 1; option patch 1 i:1; down 140 115 - 1 1; move 120 100 - 1 1; up 120 100 - 1 1; option transparent 2 b:1; down 135 110 - 1 1; move 180 150 - 1 1; up 180 150 - 1 1; down 100 80 S 1 1; move 110 80 S 1 1; move 110 90 S 1 1; up 110 90 S 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool ContentAwareMove; options; selrect 6 7 14 13; down 135 112 - 1 1; move 175 140 - 1 1; up 175 140 - 1 1; option extend 1 i:1; option structure 3 n:6; down 175 140 - 1 1; move 145 150 - 1 1; up 145 150 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool RedEye; options; down 180 100 - 1 1; move 220 130 - 1 1; up 220 130 - 1 1; option pupil 1 n:80; option darken 5 n:90; down 200 120 - 1 1; up 200 120 - 1 1; down 100 80 - 1 1; up 100 80 - 1 1",
     ];
 
     /// <summary>The manager's cases, over every C# tool.</summary>
@@ -480,6 +487,8 @@ static class Part13
 /// <summary>Tool timings at 1920 x 1080: `regenerate.sh bench tools`.</summary>
 static class Part13Bench
 {
+    static IEditorHost Host(this ToolBase tool) => (IEditorHost)typeof(ToolBase).GetProperty("Host", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(tool)!;
+
     public static void Run()
     {
         const int w = 1920, h = 1080;
@@ -554,6 +563,20 @@ static class Part13Bench
         Tool("blur, 60 px, 40 points", ToolId.Blur, (t, at) => Stroke(t, at, 60));
         Tool("dodge, 60 px, 40 points", ToolId.Dodge, (t, at) => Stroke(t, at, 60));
         Tool("history brush, 60 px, 40 points", ToolId.HistoryBrush, (t, at) => Stroke(t, at, 60));
+        Tool("clone stamp, 60 px, 40 points", ToolId.CloneStamp, (t, at) => { t.PointerDown(at(100, 100, KeyModifiers.Alt)); Stroke(t, at, 60); });
+        Tool("healing brush, 30 px, 40 points", ToolId.HealingBrush, (t, at) => { t.PointerDown(at(100, 100, KeyModifiers.Alt)); Stroke(t, at, 30); }, 3);
+        Tool("spot healing, 25 px, 10 points", ToolId.SpotHealingBrush, (t, at) =>
+        {
+            t.PointerDown(at(900, 500, 0));
+            for (int i = 1; i <= 10; i++) t.PointerMove(at(900 + i * 4, 500, 0));
+            t.PointerUp(at(940, 500, 0));
+        }, 3);
+        Tool("patch, 200 x 150 dragged 300 px", ToolId.Patch, (t, at) =>
+        {
+            t.Host().Document!.SetSelection(MaskOps.FromRect(new SKRectI(800, 400, 1000, 550), w, h));
+            t.PointerDown(at(900, 475, 0)); t.PointerMove(at(1200, 475, 0)); t.PointerUp(at(1200, 475, 0));
+        }, 3);
+        Tool("red eye click", ToolId.RedEye, (t, at) => { t.PointerDown(at(1700, 300, 0)); t.PointerUp(at(1700, 300, 0)); });
         Tool("selection brush, 100 steps", ToolId.SelectionBrush, (t, at) =>
         {
             t.PointerDown(at(400, 400, 0));

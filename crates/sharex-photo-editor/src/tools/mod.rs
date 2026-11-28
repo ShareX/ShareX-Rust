@@ -6,6 +6,8 @@ mod annotation;
 mod auto_selection;
 mod brush;
 mod paint;
+mod retouch;
+mod stamp;
 mod fill;
 mod lasso;
 mod manager;
@@ -28,6 +30,8 @@ pub use paint::{
     EraserKind, EraserMode, EraserSampling, EraserTool, HistoryBrushKind, HistoryBrushTool, SharpenKind, SharpenTool, SmudgeKind, SmudgeTool, SpongeKind,
     SpongeTool, history_sampler,
 };
+pub use retouch::{ContentAwareMoveTool, PatchTool, RedEyeTool, SelectionDrag};
+pub use stamp::{CloneStampKind, CloneStampTool, HealType, HealingBrushKind, HealingBrushTool, PatternStampKind, PatternStampTool, SpotHealingKind, SpotHealingTool};
 pub use fill::{GradientTool, MagicEraserTool, PaintBucketTool};
 pub use auto_selection::{MagicWandTool, ObjectSelectionTool, QuickSelectionTool, SelectionBrushTool};
 pub use lasso::{LassoTool, MagneticLassoTool, PolygonalLassoTool};
@@ -687,6 +691,13 @@ pub(crate) fn dotnet_fixed(v: f32, decimals: usize) -> String {
     let (whole, fraction) = digits.split_at(digits.len() - decimals);
     let sign = if v.is_sign_negative() { "-" } else { "" };
     if decimals == 0 { format!("{sign}{whole}") } else { format!("{sign}{whole}.{fraction}") }
+}
+
+/// How C#'s window reports busy work that failed (`RunBusyAsync`'s catch): "{0} failed: {1}" with the busy message
+/// less its trailing periods.
+pub(crate) fn report_failure(host: &mut dyn EditorHost, busy_message: &str, reason: &str) {
+    let text = format_args(sharex_l10n::tr(sharex_l10n::photo_editor::PhotoEditorWindow_OperationFailed), &[busy_message.trim_end_matches('.'), reason]);
+    host.show_message(text);
 }
 
 /// The C# `string.Format` of a catalog string: each `{n}` or `{n:format}` replaced by `args[n]`, already formatted.

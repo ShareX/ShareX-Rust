@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use super::{EditorHost, Key, Modifiers, Tool, ToolId};
 use super::{
     AdjustmentBrushKind, ArtHistoryBrushTool, BackgroundEraserTool, BlurKind, BrushKindBrush, ColorReplacementTool, DodgeBurnTool, EraserTool,
-    HistoryBrushKind, MixerKind, Painting, PencilTool, SharpenKind, SmudgeTool, SpongeTool,
+    CloneStampKind, ContentAwareMoveTool, HealingBrushTool, HistoryBrushKind, MixerKind, PatchTool, PatternStampKind, RedEyeTool, SpotHealingTool, Painting, PencilTool, SharpenKind, SmudgeTool, SpongeTool,
     ColorSamplerTool, CountTool, EyedropperTool, GradientTool, HandTool, MagicEraserTool, PaintBucketTool, LassoTool, MagicWandTool, MagneticLassoTool, MarqueeTool, NoteTool, ObjectSelectionTool,
     PolygonalLassoTool, QuickSelectionTool, RotateViewTool, SelectionBrushTool, SingleLineMarqueeTool, ZoomTool,
 };
@@ -113,6 +113,14 @@ fn create_all(host: &dyn EditorHost) -> Vec<Box<dyn Tool>> {
         Box::new(DodgeBurnTool::dodge_burn(true)),
         Box::new(DodgeBurnTool::dodge_burn(false)),
         Box::new(SpongeTool::sponge()),
+        Box::new(Painting::new(CloneStampKind::default())),
+        Box::new(Painting::new(PatternStampKind::default())),
+        Box::new(HealingBrushTool::healing_brush()),
+        Box::new(SpotHealingTool::spot_healing(false)),
+        Box::new(SpotHealingTool::spot_healing(true)),
+        Box::new(PatchTool::default()),
+        Box::new(ContentAwareMoveTool::default()),
+        Box::new(RedEyeTool::default()),
         Box::new(EyedropperTool::default()),
         Box::new(GradientTool::default()),
         Box::new(PaintBucketTool::default()),
