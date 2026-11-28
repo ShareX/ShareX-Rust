@@ -7978,6 +7978,7 @@ name = "sharex-pixel-editor"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "flate2",
  "image",
  "serde",
  "serde_json",
