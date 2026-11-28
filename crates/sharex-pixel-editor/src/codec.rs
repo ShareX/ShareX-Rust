@@ -58,7 +58,9 @@ pub fn decode(bytes: &[u8]) -> Result<PixelBuffer> {
 /// format or header is unreadable; C# throws), `None` when the header reads but the pixels do not (C# gets null).
 ///
 /// Skia sets no size limit, so neither does this: the `image` crate's default 512 MiB cap would turn a large tileset
-/// strip into "no pixels" and lose it on the next save. Running out of memory, or any limit still hit, is an error.
+/// strip into "no pixels" and lose it on the next save. The `image` crate allocates the size the header declares
+/// without a way to fail, so the memory is reserved (and given back) first: when it cannot be had, or a limit is
+/// still hit, opening fails with an error instead of aborting the app, as C# gets an `OutOfMemoryException`.
 pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().context("reading the image")?;
     if reader.format().is_none() {
@@ -67,9 +69,10 @@ pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
     reader.no_limits();
     let mut header = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().context("reading the image")?;
     header.no_limits();
-    if header.into_dimensions().is_err() {
+    let Ok(decoder) = header.into_decoder() else {
         anyhow::bail!("the image's header cannot be read");
-    }
+    };
+    reserve_for(&decoder)?;
     let image = match reader.decode() {
         Ok(image) => image,
         Err(image::ImageError::Limits(e)) => return Err(anyhow::Error::new(e).context("the image is too large to decode")),
@@ -81,6 +84,17 @@ pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
         *p = skia_premultiply_round_trip(*p);
     }
     Ok(Some(buffer))
+}
+
+/// Checks the memory decoding needs can be had: the decoder's own buffer, the RGBA copy and the pixel buffer.
+fn reserve_for(decoder: &impl image::ImageDecoder) -> Result<()> {
+    let (w, h) = decoder.dimensions();
+    let pixels = u64::from(w) * u64::from(h);
+    let needed = decoder.total_bytes().saturating_add(pixels.saturating_mul(8));
+    let needed = usize::try_from(needed).ok().context("the image is too large to decode")?;
+    let mut probe: Vec<u8> = Vec::new();
+    probe.try_reserve_exact(needed).ok().context("not enough memory to decode the image")?;
+    Ok(())
 }
 
 /// A PNG of the buffer (straight alpha, 8 bits per channel). C# writes it with Skia, so the bytes differ; the pixels
@@ -102,6 +116,27 @@ pub fn encode_png(buffer: &PixelBuffer) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_too_large_for_memory_is_an_error() {
+        // A PNG header declaring 2^31 x 2^31 pixels: reserving the memory fails, so opening fails instead of aborting.
+        let mut png = encode_png(&PixelBuffer::new(1, 1)).unwrap();
+        png[16..24].copy_from_slice(&[0x7F, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF]);
+        let crc = crc32(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert!(decode_bitmap(&png).is_err());
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { 0xEDB8_8320 ^ (crc >> 1) } else { crc >> 1 };
+            }
+        }
+        crc ^ 0xFFFF_FFFF
+    }
 
     #[test]
     fn premultiply_round_trip_matches_skia() {
