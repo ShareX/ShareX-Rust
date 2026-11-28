@@ -65,7 +65,7 @@ pub fn card() -> Card {
                     }))
                     .into_any_element()
             })),
-            Row::Buttons(vec![
+            Row::buttons(vec![
                 (tr(m::ApplicationSettingsWindow_Export).into(), Rc::new(|_, cx| export(cx))),
                 (tr(m::ApplicationSettingsWindow_Import).into(), Rc::new(|_, cx| import(cx))),
                 (tr(m::ApplicationSettingsWindow_ResetSettings).into(), Rc::new(reset)),
