@@ -6,6 +6,7 @@
 #   scripts/photo-editor-parity/regenerate.sh bench    # C# and Rust compositor timings instead
 #   scripts/photo-editor-parity/regenerate.sh bench imaging   # C# and Rust imaging timings (1920 x 1080)
 #   scripts/photo-editor-parity/regenerate.sh bench adjustments   # the same for the adjustments and flood fill
+#   scripts/photo-editor-parity/regenerate.sh bench filters   # the same for the Filter menu
 #
 # Needs the .NET SDK and Windows (the legacy project targets net11.0-windows). The cases are in Program.cs and
 # Commands.cs; the Rust side builds the same documents in crates/sharex-photo-editor/tests.
@@ -16,6 +17,11 @@ EXE="$OUT/PhotoEditorRef"; [ -f "$EXE.exe" ] && EXE="$EXE.exe"
 mkdir -p "$OUT"
 dotnet build "$ROOT/scripts/photo-editor-parity/PhotoEditorRef.csproj" -c Release -o "$OUT" -v q > "$OUT/build.log" 2>&1 || { cat "$OUT/build.log"; exit 1; }
 EXE="$OUT/PhotoEditorRef"; [ -f "$EXE.exe" ] && EXE="$EXE.exe"
+if [ "${1:-}" = bench ] && [ "${2:-}" = filters ]; then
+    echo "C#:";   "$EXE" . bench filters
+    echo "Rust:"; cargo run -q --release -p sharex-photo-editor --example bench_filters --manifest-path "$ROOT/Cargo.toml"
+    exit
+fi
 if [ "${1:-}" = bench ] && [ "${2:-}" = adjustments ]; then
     echo "C#:";   "$EXE" "$ROOT/crates/sharex-photo-editor/tests/golden" bench adjustments
     echo "Rust:"; cargo run -q --release -p sharex-photo-editor --example bench_adjustments --manifest-path "$ROOT/Cargo.toml"

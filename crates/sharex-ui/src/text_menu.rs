@@ -722,6 +722,10 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
                 let (target, weak) = (target.clone(), weak.clone());
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |_, window, cx| {
+                        // GPUI Kit's insert doesn't check that the box is enabled.
+                        if (target.snapshot)(cx).is_none_or(|now| now.disabled) {
+                            return;
+                        }
                         (target.insert)(pattern, window, cx);
                         let _ = weak.update(cx, |s, _| s.focused = true);
                         if let Some(focus) = (target.focus)(cx) {
@@ -916,6 +920,12 @@ impl Element for TextBoxMenu {
             s.ever_focused |= focused;
             gained
         });
+        let disabled = (self.target.snapshot)(cx).is_none_or(|s| s.disabled);
+        // A box disabled with its menu open (its check box turned off from the keyboard) closes it: a disabled
+        // control has no menu, and its commands would still write to it.
+        if disabled && slot.read(cx).menu.is_some() {
+            slot.update(cx, |s, _| s.menu = None);
+        }
         if let Kind::Code(_) = &self.kind {
             // A change of the text closes the code menu, and the box getting the focus opens it (`GotFocus`), however
             // it gets it. The menu never takes the focus, so it can't take it from the box and open again.
@@ -923,7 +933,6 @@ impl Element for TextBoxMenu {
             if slot.read(cx).menu.as_ref().is_some_and(|m| m.code.is_some() && m.code != now) {
                 slot.update(cx, |s, _| s.menu = None);
             }
-            let disabled = (self.target.snapshot)(cx).is_none_or(|s| s.disabled);
             if code_menu_opens_on_focus(gained, slot.read(cx).menu.is_some(), disabled) {
                 open(slot, &self.target, &self.kind, Origin::Focus, view, window, cx);
             }
