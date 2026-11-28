@@ -205,7 +205,8 @@ pub fn window_info(handle: u64) -> Option<(WindowInfo, PixelRect)> {
 }
 
 /// `NativeMethods.SearchWindow`: the window titled exactly `title` (`FindWindow`), else the first visible top-level
-/// window whose title contains it, ignoring case (ShareX looks through the processes' main windows).
+/// window in z-order whose title contains it, ignoring case. ShareX looks through the processes' main windows in
+/// process order instead, so with several matches it can pick another one.
 pub fn find_window(title: &str) -> Option<u64> {
     use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
     let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();

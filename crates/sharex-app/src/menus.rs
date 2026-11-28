@@ -129,7 +129,9 @@ fn window_menu(_: &App, hide: bool) -> Vec<FlyoutEntry> {
             let handle = w.handle;
             let entry = FlyoutEntry::item(title, "", move |cx| {
                 let task = AppState::get(cx).default_task_settings();
-                jobs::capture(CaptureKind::Window(handle), task, hide, cx);
+                // `AllowAutoHideForm`: the main window is not hidden when it is the window captured.
+                let own = crate::main_window::native_handle(cx).is_some_and(|h| h as u64 == handle);
+                jobs::capture(CaptureKind::Window(handle), task, hide && !own, cx);
             });
             match sharex_tools::inspect_window::icon(handle as isize) {
                 Some(icon) => entry.image_icon(crate::main_window::thumbnails::to_render_image(icon)),
