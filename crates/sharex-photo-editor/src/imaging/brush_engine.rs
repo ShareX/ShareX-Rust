@@ -247,7 +247,9 @@ impl BrushStroke {
             for x in 0..w {
                 let px = (rect.left + x) as f32 + 0.5 - center.x;
                 let py = (rect.top + y) as f32 + 0.5 - center.y;
-                // Rotate into tip space and stretch by roundness.
+                // Rotate into tip space and stretch by roundness. `cos` and `sin` come from the platform's maths
+                // library, as in C#: on Linux glibc can round them a bit apart from the Windows CRT, which can move
+                // a turned sampled tip onto the neighbouring texel at the odd pixel.
                 let u = px * cos + py * sin;
                 let v = (-px * sin + py * cos) / roundness;
                 let value = if let Some(tip) = sampled {
