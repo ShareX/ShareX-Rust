@@ -3,9 +3,12 @@
 //! back as an [`Overlay`] list, and its options bar as a list of [`ToolOption`]s; the window draws both.
 
 mod annotation;
+mod auto_selection;
+mod lasso;
 mod manager;
 mod navigation;
 mod sampling;
+mod selection;
 pub mod view;
 
 use std::any::Any;
@@ -13,6 +16,9 @@ use std::any::Any;
 use tiny_skia::Pixmap;
 
 pub use annotation::{CountTool, NoteTool};
+pub use auto_selection::{MagicWandTool, ObjectSelectionTool, QuickSelectionTool, SelectionBrushTool};
+pub use lasso::{LassoTool, MagneticLassoTool, PolygonalLassoTool};
+pub use selection::{MarqueeStyle, MarqueeTool, SELECTION_MODES, SelectionBase, SingleLineMarqueeTool, selection_mode_tip};
 pub use manager::{ToolGroup, ToolManager, default_layout, shortcut};
 pub use navigation::{HandTool, RotateViewTool, ZoomTool};
 pub use sampling::{ColorSamplerTool, EyedropperTool};
@@ -241,6 +247,30 @@ pub struct TextPrompt {
     pub multiline: bool,
 }
 
+/// An editor command a tool runs from its options bar (`EditorCommands`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EditorCommand {
+    /// Select > Select and Mask...
+    SelectAndMask,
+    /// Select > Subject.
+    SelectSubject,
+}
+
+/// The result of a [`BusyJob`].
+pub type BusyResult = Box<dyn Any + Send>;
+
+/// A [`BusyJob`]'s work: it gets a progress callback (0..1).
+pub type BusyWork = Box<dyn FnOnce(&mut dyn FnMut(f32)) -> BusyResult + Send>;
+
+/// Slow work a tool hands to the window (`RunBusyAsync`): the window runs `work` off the UI thread under a busy
+/// indicator with `message`, reporting 0..1 progress, then hands the result to [`ToolManager::busy_finished`]. Like
+/// C#'s busy overlay it is modal.
+pub struct BusyJob {
+    pub tool: ToolId,
+    pub message: String,
+    pub work: BusyWork,
+}
+
 /// What the editor gives its tools (`IEditorHost`). The window implements it; tests use a plain struct.
 pub trait EditorHost {
     fn document(&self) -> Option<&PhotoDocument>;
@@ -268,6 +298,8 @@ pub trait EditorHost {
     fn prompt_text(&mut self, prompt: TextPrompt);
     /// The signed-in user's name, a new note's author (`Environment.UserName`).
     fn user_name(&self) -> String;
+    fn run_command(&mut self, command: EditorCommand);
+    fn run_busy(&mut self, job: BusyJob);
 }
 
 /// A pen for the overlay's outlines. The window draws each line or outline with a halo under it first, black or
@@ -397,7 +429,20 @@ pub enum ToolOption {
     Label { text: String, tooltip: Option<String> },
     Separator,
     /// `Number`: a numeric box with a scrubby label, and a slider flyout when `max - min <= 5000`.
-    Number { id: &'static str, label: String, min: f64, max: f64, value: f64, format: &'static str, suffix: Option<String>, increment: f64, width: f64, tooltip: Option<String> },
+    Number {
+        id: &'static str,
+        label: String,
+        min: f64,
+        max: f64,
+        value: f64,
+        format: &'static str,
+        suffix: Option<String>,
+        increment: f64,
+        width: f64,
+        tooltip: Option<String>,
+        /// Whether the box takes input (C# sets `IsEnabled` on the box only).
+        enabled: bool,
+    },
     /// `Combo` (and `EnumCombo`, `BlendMode`): the items' texts; the value set is the chosen index.
     Combo { id: &'static str, label: Option<String>, items: Vec<String>, selected: usize, width: f64, tooltip: Option<String> },
     Check { id: &'static str, text: String, value: bool, tooltip: Option<String> },
@@ -430,7 +475,31 @@ pub enum OptionValue {
 impl ToolOption {
     /// `Number` with C#'s defaults for the increment (1) and the width (50).
     pub fn number(id: &'static str, label: String, min: f64, max: f64, value: f64, format: &'static str, suffix: Option<String>) -> ToolOption {
-        ToolOption::Number { id, label, min, max, value: value.clamp(min, max), format, suffix, increment: 1.0, width: 50.0, tooltip: None }
+        ToolOption::Number { id, label, min, max, value: value.clamp(min, max), format, suffix, increment: 1.0, width: 50.0, tooltip: None, enabled: true }
+    }
+
+    /// A number box's step (`increment`).
+    pub fn with_increment(mut self, step: f64) -> ToolOption {
+        if let ToolOption::Number { increment, .. } = &mut self {
+            *increment = step;
+        }
+        self
+    }
+
+    /// A number box's width.
+    pub fn with_width(mut self, w: f64) -> ToolOption {
+        if let ToolOption::Number { width, .. } = &mut self {
+            *width = w;
+        }
+        self
+    }
+
+    /// A number box that takes input or not (`IsEnabled`).
+    pub fn with_enabled(mut self, on: bool) -> ToolOption {
+        if let ToolOption::Number { enabled, .. } = &mut self {
+            *enabled = on;
+        }
+        self
     }
 
     pub fn button(id: &'static str, text: impl Into<String>) -> ToolOption {
@@ -484,6 +553,8 @@ pub trait Tool: Any {
     fn set_option(&mut self, _host: &mut dyn EditorHost, _id: &str, _value: OptionValue) {}
     /// The answer to a [`TextPrompt`] this tool asked (`None`: cancelled).
     fn prompt_answered(&mut self, _host: &mut dyn EditorHost, _answer: Option<String>) {}
+    /// The result of a [`BusyJob`] this tool started.
+    fn busy_finished(&mut self, _host: &mut dyn EditorHost, _result: BusyResult) {}
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -536,4 +607,75 @@ pub fn drag_rect(start: Point, end: Point, square: bool, from_center: bool) -> R
 
 fn min_nan(a: f32, b: f32) -> f32 {
     if a.is_nan() || b.is_nan() { f32::NAN } else { a.min(b) }
+}
+
+/// A float in a .NET custom format of `decimals` places (`{0:0}`, `{0:0.0}`): .NET first rounds a float to 7
+/// significant digits, then rounds those half away from zero.
+pub(crate) fn dotnet_fixed(v: f32, decimals: usize) -> String {
+    if !v.is_finite() {
+        return crate::imaging::filters::dotnet_float(v);
+    }
+    // The 7 significant digits as an integer `n`, worth n x 10^(exponent - 6).
+    let sci = format!("{:.6e}", v.abs());
+    let (mantissa, exponent) = sci.split_once('e').unwrap();
+    let exponent: i32 = exponent.parse().unwrap();
+    let n: u128 = mantissa.replace('.', "").parse().unwrap();
+    // Scaled by 10^decimals and rounded half away from zero.
+    let p = exponent - 6 + decimals as i32;
+    let r = if p >= 0 {
+        n * 10u128.pow(p as u32)
+    } else if p < -30 {
+        0
+    } else {
+        let q = 10u128.pow((-p) as u32);
+        n / q + u128::from(n % q * 2 >= q)
+    };
+    let digits = format!("{r:0>width$}", width = decimals + 1);
+    let (whole, fraction) = digits.split_at(digits.len() - decimals);
+    let sign = if v.is_sign_negative() { "-" } else { "" };
+    if decimals == 0 { format!("{sign}{whole}") } else { format!("{sign}{whole}.{fraction}") }
+}
+
+/// The C# `string.Format` of a catalog string: each `{n}` or `{n:format}` replaced by `args[n]`, already formatted.
+pub(crate) fn format_args(template: &str, args: &[&str]) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let Some(end) = rest[start..].find('}') else { break };
+        let inner = &rest[start + 1..start + end];
+        let index: Option<usize> = inner.split(':').next().and_then(|n| n.parse().ok());
+        match index.and_then(|i| args.get(i)) {
+            Some(arg) => out.push_str(arg),
+            None => out.push_str(&rest[start..=start + end]),
+        }
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dotnet_fixed;
+
+    #[test]
+    fn floats_format_as_dotnet_custom_formats() {
+        for (v, d, s) in [
+            (0.0, 0, "0"),
+            (2.5, 0, "3"),
+            (-2.5, 0, "-3"),
+            (0.4, 0, "0"),
+            (-0.4, 0, "-0"),
+            (9.96, 1, "10.0"),
+            (123.45, 1, "123.5"),
+            (0.05, 1, "0.1"),
+            (1234567.9, 0, "1234568"),
+            (99.95, 1, "100.0"),
+            (45.0, 1, "45.0"),
+            (0.001, 1, "0.0"),
+        ] {
+            assert_eq!(dotnet_fixed(v, d), s, "{v} to {d}");
+        }
+    }
 }

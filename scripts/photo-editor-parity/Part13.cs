@@ -28,7 +28,7 @@ static class Part13
     static string Hex(SKColor c) => $"{c.Red:x2}{c.Green:x2}{c.Blue:x2}{c.Alpha:x2}";
 
     /// <summary>A host that records what tools ask of it.</summary>
-    sealed class TestHost : IEditorHost
+    internal sealed class TestHost : IEditorHost
     {
         public PhotoDocument? Document { get; set; }
         public DocumentView? View { get; set; }
@@ -55,7 +55,15 @@ static class Part13
         public void BeginTextEditing(TextLayer layer, bool isNew) { }
         public void EndTextEditing(bool commit) { }
         public bool IsTextEditing => false;
-        public Task RunBusyAsync(string message, Func<IProgress<float>?, Task> work) => work(null);
+        public string? Busy;
+
+        // Finished before it returns, so the tool carries on at once (the window would show a busy overlay).
+        public Task RunBusyAsync(string message, Func<IProgress<float>?, Task> work)
+        {
+            Busy = message;
+            work(null).Wait();
+            return Task.CompletedTask;
+        }
         public void ShowMessage(string text) { Messages++; LastMessage = text; }
 
         public Task<string?> PromptTextAsync(string title, string label, string initial, bool multiline = false)
@@ -82,7 +90,7 @@ static class Part13
                     list.Add((c, (tb.Classes.Contains("dim") ? "suffix " : "text ") + Q(tb.Text) + " tip=" + tip));
                     break;
                 case NumericUpDown n:
-                    list.Add((c, $"number {D((double)n.Minimum)} {D((double)n.Maximum)} {D((double)(n.Value ?? 0))} {n.FormatString} {D((double)n.Increment)} {D(n.Width)} tip={tip}"));
+                    list.Add((c, $"number {D((double)n.Minimum)} {D((double)n.Maximum)} {D((double)(n.Value ?? 0))} {n.FormatString} {D((double)n.Increment)} {D(n.Width)} tip={tip}{(n.IsEnabled ? "" : " disabled")}"));
                     break;
                 case CheckBox cb:
                     list.Add((c, $"check {Q(cb.Content as string)} {(cb.IsChecked == true ? 1 : 0)} tip={tip}"));
@@ -141,6 +149,17 @@ static class Part13
         "doc 32 24; viewport 320 240 2; view 4 0 0 0; tool Note; option author 1 t:Someone; down 60 60 - 1 1; answer First; down 61 61 - 1 1; up 61 61 - 1 1; cancel; option clear 3 click; options",
         // Count.
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Count; options; down 100 100 - 1 1; up 100 100 - 1 1; down 140 100 - 1 1; up 140 100 - 1 1; down 101 101 - 1 1; move 180 180 - 1 1; up 180 180 - 1 1; options; option add 3 click; options; down 60 60 - 1 1; options; option group 2 i:0; options; option marker 6 n:7; option label 10 n:20; options; option clear 13 click; options; down 140 100 A 1 1; options",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool RectangularMarquee; options; down 104 80 - 1 1; move 130 100 - 1 1; move 160 120 - 1 1; up 160 120 - 1 1; down 150 110 S 1 1; move 190 150 S 1 1; up 190 150 S 1 1; down 120 90 - 1 1; move 129 101 - 1 1; up 129 101 - 1 1; down 300 60 - 1 1; up 300 60 - 1 1; down 104 80 - 1 1; move 200 150 A 1 1; up 200 150 A 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool RectangularMarquee; option style 11 i:1; options; down 110 90 - 1 1; move 170 100 - 1 1; up 170 100 - 1 1; option style 11 i:2; option width 13 n:9; option height 15 n:5; options; down 110 90 - 1 1; move 130 120 A 1 1; up 130 120 A 1 1; option style 11 i:0; option feather 6 n:2.5; down 100 76 - 1 1; move 150 110 - 1 1; up 150 110 - 1 1; option mode 2 click; options; down 120 90 - 1 1; move 140 100 - 1 1; up 140 100 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool EllipticalMarquee; options; down 104 80 - 1 1; move 150 100 S 1 1; move 170 130 S 1 1; up 170 130 S 1 1; down 200 160 - 1 1; move 230 180 A 1 1; up 230 180 A 1 1; option antialias 9 b:0; down 110 90 S 1 1; move 150 130 S 1 1; up 150 130 S 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool SingleRowMarquee; options; move 130 101 - 1 1; down 130 101 - 1 1; down 130 141 S 1 1; tool SingleColumnMarquee; down 150 100 A 1 1; down 150 100 S 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Lasso; options; down 100 80 - 1 1; move 100.2 80.1 - 1 1; move 160 84 - 1 1; move 170 130 - 1 1; move 120 140 - 1 1; up 120 140 - 1 1; down 300 200 - 1 1; up 300 200 - 1 1; selrect 4 4 12 12; down 120 100 - 1 1; move 141 112 - 1 1; up 141 112 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool PolygonalLasso; options; down 100 80 - 1 1; move 150 90 - 1 1; down 150 90 - 1 1; move 160 150 S 1 1; down 160 150 S 1 1; key Back -; down 170 140 - 1 1; down 110 140 - 1 1; key Enter -; down 100 80 - 1 1; down 180 90 - 1 1; down 150 150 - 1 1; down 101 81 - 1 1; down 120 90 - 1 1; down 160 100 - 1 1; key Escape -; down 120 90 - 1 1; down 160 100 - 1 1; down 140 130 - 1 1; down 140 130 - 2 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool MagneticLasso; options; down 112 100 - 1 1; move 150 100 - 1 1; move 180 120 - 1 1; down 180 120 - 1 1; move 150 160 - 1 1; down 150 160 - 1 1; key Back -; down 130 150 - 1 1; down 130 150 - 2 1; option width 12 n:4; option frequency 20 n:90; options; down 100 80 - 1 1; move 200 160 - 1 1; key Escape -",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool MagicWand; options; down 101 77 - 1 1; down 141 101 S 1 1; option tolerance 8 n:5; option contiguous 11 b:0; down 101 77 - 1 1; option size 6 i:2; option antialias 10 b:0; down 160 120 A 1 1; options; down 5 5 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool ObjectSelection; options; down 100 76 - 1 1; move 180 160 - 1 1; up 180 160 - 1 1; down 100 76 - 1 1; move 105 79 - 1 1; up 105 79 - 1 1; option lasso 6 i:1; options; down 100 76 - 1 1; move 200 80 - 1 1; move 210 150 - 1 1; move 110 160 - 1 1; up 110 160 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool QuickSelection; options; move 130 100 - 1 1; down 130 100 - 1 1; move 134 101 - 1 1; move 160 120 - 1 1; up 160 120 - 1 1; down 200 150 A 1 1; move 210 160 A 1 1; up 210 160 A 1 1; key OemOpenBrackets -; key OemCloseBrackets -; key OemCloseBrackets -; options",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool SelectionBrush; options; move 130 100 - 1 1; down 130 100 - 1 1; move 160 120 - 1 1; up 160 120 - 1 1; option hardness 7 n:35; option size 3 n:15; down 150 110 A 1 1; move 170 110 A 1 1; up 170 110 A 1 1; option mode 1 i:1; options; down 120 90 - 1 1; up 120 90 - 1 1",
     ];
 
     /// <summary>The manager's cases, over every C# tool.</summary>
@@ -187,10 +206,11 @@ static class Part13
         }
 
         StringBuilder cases = new();
+        using PixelWriter masks = new(Path.Combine(output, "tools_masks.bin"));
         for (int n = 0; n < Scenarios.Length; n++)
         {
             cases.Append($"tools {n}|{Scenarios[n]}\n");
-            RunTools(n, Scenarios[n], sb);
+            RunTools(n, Scenarios[n], sb, masks);
         }
         for (int n = 0; n < ManagerScenarios.Length; n++)
         {
@@ -204,8 +224,9 @@ static class Part13
     static KeyModifiers Mods(string m) =>
         (m.Contains('S') ? KeyModifiers.Shift : 0) | (m.Contains('C') ? KeyModifiers.Control : 0) | (m.Contains('A') ? KeyModifiers.Alt : 0);
 
-    static void RunTools(int n, string script, StringBuilder sb)
+    static void RunTools(int n, string script, StringBuilder sb, PixelWriter masks)
     {
+        string? lastSelection = null;
         TestHost host = new();
         ToolManager manager = new(host);
         host.Tools = manager;
@@ -259,6 +280,9 @@ static class Part13
                         break;
                     }
                 case "tool": tool = manager.Get(Enum.Parse<ToolId>(a[1])); continue;
+                case "selrect":
+                    host.Document!.SetSelection(MaskOps.FromRect(new SKRectI(int.Parse(a[1]), int.Parse(a[2]), int.Parse(a[3]), int.Parse(a[4])), host.Document.Width, host.Document.Height));
+                    continue;
                 case "down" or "move" or "up":
                     {
                         Point screen = new(double.Parse(a[1], CultureInfo.InvariantCulture), double.Parse(a[2], CultureInfo.InvariantCulture));
@@ -319,6 +343,11 @@ static class Part13
             sb.Append($" groups=[{string.Join(";", d0.CountGroups.Select(g => $"{Q(g.Name)},{Hex(g.Color)},{Bits(g.MarkerSize)},{Bits(g.LabelSize)}"))}]");
             sb.Append($" notes=[{string.Join(";", d0.Notes.Select(o => $"{Bits(o.Position.X, o.Position.Y)},{Q(o.Author)},{Q(o.Text)},{Hex(o.Color)}"))}]");
             sb.Append($" history={d0.History.Entries.Count}:{d0.History.Index}:{Q(d0.History.Current?.Name)}");
+            // The selection by its hash; each new one is in tools_masks.bin too.
+            string selection = d0.Selection == null ? "-" : Hash(MaskBytes(d0.Selection));
+            if (d0.Selection != null && selection != lastSelection) masks.Add($"tools/{n}.{step - 1}", d0.Width, d0.Height, MaskBytes(d0.Selection));
+            lastSelection = selection;
+            sb.Append($" sel={selection} busy={Q(host.Busy)}");
             sb.Append($" prompt={(host.Prompt is var (t, l, i, m) ? $"{Q(t)},{Q(l)},{Q(i)},{(m ? 1 : 0)}" : "-")}");
             if (extra != null) sb.Append(' ').Append(extra);
             sb.Append('\n');
@@ -386,5 +415,48 @@ static class Part13Bench
         double sum = 0;
         for (int i = 0; i < 100000; i++) sum += view.ScreenToDoc(new Point(i % 1600, i % 900)).X;
         Console.WriteLine($"view screen to document, 100000 points: {t.Elapsed.TotalMilliseconds:0.0} ms ({sum:0})");
+
+        // Selection tools on a 1920 x 1080 document at 100%, events in document pixels.
+        void Tool(string name, ToolId id, Action<ToolBase, Func<float, float, KeyModifiers, ToolInput>> run, int runs = 3)
+        {
+            double best = double.MaxValue;
+            for (int r = 0; r < runs + 1; r++)
+            {
+                Part13.TestHost host = new();
+                PhotoDocument d = new(w, h, 72, createBackground: false);
+                d.Root.Add(Raster("Base", 0, w, h));
+                d.ActiveLayer = d.Root.Children[0];
+                d.History.Initialize("Open");
+                host.Document = d;
+                host.View = new DocumentView(d) { Viewport = new Size(w, h) };
+                ToolManager tools = new(host);
+                ToolInput At(float x, float y, KeyModifiers m) => new() { Doc = new SKPoint(x, y), Screen = new Point(x, y), LeftButton = true, IsPressed = true, Modifiers = m };
+                Stopwatch sw = Stopwatch.StartNew();
+                run(tools.Get(id), At);
+                if (r > 0) best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
+            }
+            Console.WriteLine($"{name}: {best:0.0} ms");
+        }
+        Tool("rectangular marquee, 800 x 600", ToolId.RectangularMarquee, (t, at) => { t.PointerDown(at(300, 200, 0)); t.PointerMove(at(1100, 800, 0)); t.PointerUp(at(1100, 800, 0)); });
+        Tool("elliptical marquee, 800 x 600", ToolId.EllipticalMarquee, (t, at) => { t.PointerDown(at(300, 200, 0)); t.PointerMove(at(1100, 800, 0)); t.PointerUp(at(1100, 800, 0)); });
+        Tool("lasso, 200 points", ToolId.Lasso, (t, at) =>
+        {
+            t.PointerDown(at(960, 140, 0));
+            for (int i = 1; i < 200; i++) t.PointerMove(at(960 + MathF.Sin(i * MathF.PI / 100) * 600, 540 - MathF.Cos(i * MathF.PI / 100) * 400, 0));
+            t.PointerUp(at(960, 140, 0));
+        });
+        Tool("magic wand click", ToolId.MagicWand, (t, at) => t.PointerDown(at(500, 300, 0)));
+        Tool("quick selection, 10 steps", ToolId.QuickSelection, (t, at) =>
+        {
+            t.PointerDown(at(600, 500, 0));
+            for (int i = 1; i <= 10; i++) t.PointerMove(at(600 + i * 10, 500, 0));
+            t.PointerUp(at(700, 500, 0));
+        }, 1);
+        Tool("selection brush, 100 steps", ToolId.SelectionBrush, (t, at) =>
+        {
+            t.PointerDown(at(400, 400, 0));
+            for (int i = 1; i <= 100; i++) t.PointerMove(at(400 + i * 8, 400 + i * 3, 0));
+            t.PointerUp(at(1200, 700, 0));
+        });
     }
 }
