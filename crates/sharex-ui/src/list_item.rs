@@ -205,7 +205,11 @@ pub fn pointer_area(key: SharedString, state: &Entity<ListPointer>) -> impl Into
             // A layout change under a resting pointer (a scroll, a filter) moves it onto another item, whatever the last
             // input was. Checked once this frame is the rendered one: before then the hit test is the last frame's, whose
             // hitbox ids don't match this frame's. It keeps whatever blocks the pointer (a scroll bar over the list).
-            {
+            // Only the item whose visible part has the pointer and the one marked under it can change, so only they
+            // hit-test (a list that draws every row would otherwise test every row each frame).
+            let pointer = window.mouse_position();
+            let inside = hitbox.bounds.intersect(&hitbox.content_mask.bounds).contains(&pointer);
+            if inside || state.read(cx).over.as_ref() == Some(&key) {
                 let (state, key, hitbox) = (state.clone(), key.clone(), hitbox.clone());
                 window.defer(cx, move |window, cx| {
                     let now = !cx.has_active_drag() && hitbox.is_hovered_at(window.mouse_position(), window);
