@@ -585,6 +585,13 @@ impl Sprite {
         self.images.get_mut(&id)
     }
 
+    /// The pixels of an image to paint on, copied first when the history still shares them. Unlike
+    /// [`Sprite::get_writable`] it doesn't count as a change ([`Sprite::version`]): a stroke takes its buffer once,
+    /// then keeps painting on it (the C# painter holds the buffer object).
+    pub fn image_buffer_mut(&mut self, id: CelImageId) -> Option<&mut PixelBuffer> {
+        self.images.get_mut(&id).map(|image| Arc::make_mut(&mut image.buffer))
+    }
+
     /// `CelImage.Share` on an image of this sprite: a new image with the same pixels and tiles.
     pub fn share_image(&mut self, id: CelImageId) -> Option<CelImageId> {
         let shared = self.images.get(&id)?.share();

@@ -33,9 +33,13 @@ struct OnionKey {
     looped: bool,
 }
 
+/// Hands out [`SpriteView::id`]s.
+static NEXT_VIEW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// An open sprite and how it is shown.
 #[derive(Debug)]
 pub struct SpriteView {
+    id: u64,
     pub sprite: Sprite,
     zoom: f64,
     pan_x: f64,
@@ -67,6 +71,7 @@ impl SpriteView {
     pub fn new(sprite: Sprite) -> Self {
         let (w, h) = (sprite.width(), sprite.height());
         Self {
+            id: NEXT_VIEW.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             sprite,
             zoom: 1.0,
             pan_x: 0.0,
@@ -87,6 +92,11 @@ impl SpriteView {
             shown_frame: -1,
             shown_onion: false,
         }
+    }
+
+    /// Tells this view apart from every other one, for edits that must stay with the document they began on.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     pub fn zoom(&self) -> f64 {

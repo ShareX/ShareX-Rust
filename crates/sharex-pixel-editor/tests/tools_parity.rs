@@ -18,7 +18,7 @@ use sharex_pixel_editor::{PointI, RectI, SelectionMask, project};
 
 fn mods(step: &Value) -> Modifiers {
     let text = step["mods"].as_str().unwrap_or("");
-    Modifiers { shift: text.contains('S'), control: text.contains('C'), alt: text.contains('A') }
+    Modifiers { shift: text.contains('S'), control: text.contains('C'), alt: text.contains('A'), meta: false }
 }
 
 fn pointer(step: &Value) -> ToolPointer {
@@ -245,6 +245,7 @@ fn run(fixture: &str, steps: &[Value]) -> Value {
                 tools.paste_floating(e, image, x, y, tr(text::Tool_Text));
             }
             "commitFloating" => e.commit_floating(),
+            "frame" => e.go_to_frame(step["frame"].as_i64().unwrap() as i32, false),
             "snap" => snaps.push(snapshot(e, &tools)),
             other => panic!("step {other}"),
         }

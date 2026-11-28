@@ -74,6 +74,7 @@ public static class ToolScenarios
         public Script CustomTip(params (int X, int Y)[] points) => Add("customTip", new JsonObject { ["points"] = new JsonArray([.. points.Select(p => (JsonNode)new JsonArray(p.X, p.Y))]) });
         public Script Paste(int x, int y, int w, int h, uint seed) => Add("paste", new JsonObject { ["x"] = x, ["y"] = y, ["w"] = w, ["h"] = h, ["seed"] = seed });
         public Script CommitFloating() => Add("commitFloating");
+        public Script Frame(int frame) => Add("frame", new JsonObject { ["frame"] = frame });
         public Script Snap() => Add("snap");
     }
 
@@ -152,7 +153,7 @@ public static class ToolScenarios
         yield return ("pencil_locked_layer", "blocks", S().LayerFlags("Layer 1", true, true).Stroke((3.5, 3.5)));
         yield return ("pencil_hidden_layer", "blocks", S().LayerFlags("Layer 1", false, false).Stroke((3.5, 3.5)));
         yield return ("pencil_custom_tip", "blank", S().CustomTip((0, 0), (2, 0), (1, 1), (-1, 2)).Stroke((5.5, 5.5), (9.5, 6.5)));
-        yield return ("pencil_second_frame_cancel", "blocks", S().Down(3.5, 3.5).Drag(8.5, 9.5).Cancel().Snap().Stroke((10.5, 10.5)));
+        yield return ("pencil_second_frame_cancel", "blocks", S().Frame(1).Down(3.5, 3.5).Drag(8.5, 9.5).Cancel().Snap().Stroke((10.5, 10.5)));
         yield return ("pencil_nothing_changed", "blocks", S().Fg(0xFF204080).Stroke((0.5, 0.5)));
 
         // Eraser, spray, shade, colour replace
@@ -177,7 +178,7 @@ public static class ToolScenarios
 
         // Eyedropper
         yield return ("eyedropper", "blocks", S().Tool(ToolId.Eyedropper).Update().Down(10.5, 3.5).Drag(12.5, 4.5).Up(12.5, 4.5).Snap()
-            .Set("EyedropperAllLayers", false).Down(12.5, 4.5, "", true).Up(12.5, 4.5, "", true).Snap().Down(7.5, 7.5).Down(30, 30));
+            .Set("EyedropperAllLayers", false).Down(12.5, 4.5, "", true).Up(12.5, 4.5, "", true).Snap().Stroke((7.5, 7.5)).Stroke((30, 30)));
 
         // Shapes
         yield return ("line", "blank", S().Tool(ToolId.Line).Fg(red).Stroke((1.5, 1.5), (8.5, 3.5), (13.5, 6.5)).Stroke("S", false, (2.5, 14.5), (14.5, 9.5)));
@@ -367,6 +368,7 @@ public static class ToolScenarios
                     w.PasteFloating(rng.Buffer((int)step["w"]!, (int)step["h"]!), (int)step["x"]!, (int)step["y"]!, ShareX.PixelEditor.Localization.Strings.Tool_Text);
                     break;
                 case "commitFloating": w.CommitFloating(); break;
+                case "frame": w.GoToFrame((int)step["frame"]!); break;
                 case "snap": snaps.Add(Snapshot(w)); break;
                 default: throw new InvalidOperationException($"Unknown step {step["op"]}");
             }

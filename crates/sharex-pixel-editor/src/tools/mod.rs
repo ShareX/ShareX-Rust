@@ -200,11 +200,13 @@ pub struct Modifiers {
     pub shift: bool,
     pub control: bool,
     pub alt: bool,
+    /// Command on macOS, the Windows key elsewhere (`KeyModifiers.Meta`).
+    pub meta: bool,
 }
 
 impl Modifiers {
-    pub const NONE: Modifiers = Modifiers { shift: false, control: false, alt: false };
-    pub const SHIFT: Modifiers = Modifiers { shift: true, control: false, alt: false };
+    pub const NONE: Modifiers = Modifiers { shift: false, control: false, alt: false, meta: false };
+    pub const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };
 
     pub fn is_none(self) -> bool {
         self == Self::NONE
@@ -524,9 +526,10 @@ impl ToolManager {
             group.current = id;
         }
         self.active_mut().activate(editor);
-        // `OnToolChanged`: the new tool's hint replaces any message.
+        // `OnToolChanged`: the new tool's hint replaces any message, and the cursor and brush preview change.
         editor.set_status(None);
         editor.panels_changed();
+        editor.invalidate_overlay();
         self.revision += 1;
     }
 
@@ -664,6 +667,7 @@ mod tests {
         assert_eq!(tools.active_id(), ToolId::Rectangle);
         assert_eq!(tools.group_of(ToolId::Ellipse).current, ToolId::Rectangle);
         assert!(!tools.handle_shortcut(&mut e, Key::Letter('U'), Modifiers { control: true, ..Modifiers::NONE }));
+        assert!(!tools.handle_shortcut(&mut e, Key::Letter('U'), Modifiers { meta: true, ..Modifiers::NONE }));
         assert!(!tools.handle_shortcut(&mut e, Key::Letter('X'), Modifiers::NONE));
         assert!(!tools.handle_shortcut(&mut e, Key::Enter, Modifiers::NONE));
         assert_eq!(ToolId::ALL.len(), tools.all().count());
@@ -785,7 +789,8 @@ mod overlay_tests {
             [Overlay::Slice { index: 0, selected: false }, Overlay::Slice { index: 1, selected: false }, Overlay::Slice { index: 1, selected: true }]
         );
         assert!(tools.active_mut().double_click(&mut e, p(9.0, 9.0)));
-        assert_eq!(e.take_requests(), [EditorRequest::SliceProperties { slice: 1 }]);
+        let list = e.sprite().unwrap().slice_list_id();
+        assert_eq!(e.take_requests(), [EditorRequest::SliceProperties { slice: 1, list }]);
         // Undo gives the sprite new slice objects: the tool finds its slice again by name while drawing.
         e.sprite_mut().unwrap().undo();
         e.sprite_mut().unwrap().redo();

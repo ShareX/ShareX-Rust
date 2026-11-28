@@ -14,7 +14,7 @@ use crate::argb;
 use crate::buffer::PixelBuffer;
 use crate::effects;
 use crate::geometry::{PointI, RectI};
-use crate::layers::LayerId;
+use crate::layers::{CelImageId, LayerId};
 use crate::painter::Painter;
 use crate::palettes;
 use crate::selection::SelectionMask;
@@ -63,35 +63,28 @@ impl Floating {
 pub enum EditorRequest {
     /// The Text tool was clicked: ask for the text (`TextDialog`) and paste it at this pixel.
     TextDialog { x: i32, y: i32 },
-    /// The Slice tool wants the properties of a slice edited (`SliceDialog`).
-    SliceProperties { slice: usize },
+    /// The Slice tool wants the properties of a slice edited (`SliceDialog`). `list` is the sprite's
+    /// [`Sprite::slice_list_id`] at the time: apply the result only while it still matches (C#'s `Slices.Contains`).
+    SliceProperties { slice: usize, list: u64 },
 }
 
-/// An edit of one cel in progress: the painter and the cel it paints on.
+/// An edit of one cel in progress: the painter and the cel image it paints on. Like the C# painter, which holds its
+/// target buffer, the stroke keeps painting that image of that document whatever happens to the frame or layer it
+/// began on (a timeline drag can move the frame while a curve waits for its bend).
 pub struct Stroke {
     pub painter: Painter,
-    layer: LayerId,
-    frame: i32,
+    view: u64,
+    image: CelImageId,
 }
 
 impl Stroke {
-    pub fn layer(&self) -> LayerId {
-        self.layer
-    }
-
-    pub fn frame(&self) -> i32 {
-        self.frame
-    }
-
-    /// Runs a painter call on the cel's writable buffer. Does nothing when the cel went away (another sprite became
-    /// active, or the layer was removed) and the C# painter would be drawing on a detached buffer.
+    /// Runs a painter call on the cel image's pixels. Does nothing when the document was closed or the image is gone
+    /// (dropped by the history), where the C# painter would be drawing on a buffer nothing shows.
     pub fn paint<R>(&mut self, editor: &mut Editor, f: impl FnOnce(&mut Painter, &mut PixelBuffer) -> R) -> Option<R> {
-        let sprite = editor.sprite_mut()?;
-        let size_matches = sprite.width() == self.painter.original().width() && sprite.height() == self.painter.original().height();
-        if sprite.pixel_layer(self.layer).is_none() || self.frame >= sprite.frame_count() || !size_matches {
-            return None;
-        }
-        let target = sprite.get_writable(self.layer, self.frame);
+        let view = editor.views.iter_mut().find(|v| v.id() == self.view)?;
+        let original = self.painter.original();
+        let (w, h) = (original.width(), original.height());
+        let target = view.sprite.image_buffer_mut(self.image).filter(|t| t.width() == w && t.height() == h)?;
         Some(f(&mut self.painter, target))
     }
 }
@@ -364,7 +357,7 @@ impl Editor {
         let color = if secondary { self.background } else { self.foreground };
         let (symmetry, tiled, lock) = (self.settings.symmetry, self.settings.tiled, self.settings.lock_to_palette);
         let view = self.view_mut()?;
-        let (axis_x2, axis_y2) = (view.axis_x2, view.axis_y2);
+        let (axis_x2, axis_y2, view_id) = (view.axis_x2, view.axis_y2, view.id());
         let sprite = &mut view.sprite;
         let frame = sprite.active_frame();
         let original = match sprite.get_buffer(layer, frame) {
@@ -372,6 +365,7 @@ impl Editor {
             None => Arc::new(PixelBuffer::new(sprite.width(), sprite.height())),
         };
         sprite.get_writable(layer, frame);
+        let image = sprite.get_cel(layer, frame).expect("get_writable makes the cel").image;
         let mut painter = Painter::new(original);
         painter.color = color;
         painter.clip = sprite.selection.clone();
@@ -382,7 +376,7 @@ impl Editor {
         painter.tiled_y = tiled.vertical();
         painter.palette = Some(sprite.palette.clone());
         painter.snap_palette = lock.then(|| sprite.palette.iter().copied().filter(|c| c >> 24 != 0).collect());
-        Some(Stroke { painter, layer, frame })
+        Some(Stroke { painter, view: view_id, image })
     }
 
     /// Records a history state after a change and refreshes the interface.
@@ -443,6 +437,19 @@ impl Editor {
             Some(layer) if !all_layers => Some(sprite.get_buffer(layer, sprite.active_frame()).map_or(0, |b| b.get(x, y))),
             _ => Some(view.composite().get(x, y)),
         }
+    }
+
+    /// Shows another frame (`GoToFrame`), dropping floating pixels first.
+    pub fn go_to_frame(&mut self, frame: i32, extend_range: bool) {
+        if self.sprite().is_none() {
+            return;
+        }
+        self.commit_floating();
+        let sprite = self.sprite_mut().expect("checked");
+        let frame = frame.clamp(0, sprite.frame_count() - 1);
+        sprite.set_active_frame(frame, extend_range);
+        self.invalidate_canvas(None);
+        self.panels_changed();
     }
 
     /// Makes a layer the active one (`SetActiveLayer`), dropping floating pixels first.
@@ -698,6 +705,39 @@ mod tests {
         e.set_selection(None);
         let names: Vec<&str> = e.sprite().unwrap().history().names().collect();
         assert_eq!(names, [tr(text::History_Open), tr(text::History_Select), tr(text::History_ModifySelection), tr(text::History_Deselect)]);
+    }
+
+    #[test]
+    fn a_waiting_curve_keeps_painting_its_cel_when_the_frame_moves() {
+        use crate::tools::{Modifiers, ToolId, ToolManager, ToolPointer};
+        let mut e = Editor::new(EditorSettings::default());
+        let mut tools = ToolManager::new();
+        let mut sprite = Sprite::create(8, 8, "t", "Layer 1", 0);
+        sprite.insert_frame(1, None, false);
+        let layer = sprite.active_layer().unwrap();
+        sprite.get_writable(layer, 1).fill(0xFF44_5566);
+        tools.open_sprite(&mut e, sprite, None);
+        tools.select(&mut e, ToolId::Curve);
+        let p = |x: f64, y: f64| ToolPointer::at(x, y, false, Modifiers::NONE);
+        tools.active_mut().down(&mut e, p(0.5, 0.5));
+        tools.active_mut().drag(&mut e, p(6.5, 0.5));
+        tools.active_mut().up(&mut e, p(6.5, 0.5));
+        // The timeline drags frame 0 behind frame 1 while the curve waits for its bend, and records it.
+        let version = e.sprite().unwrap().version();
+        e.sprite_mut().unwrap().move_frames(0, 0, 2);
+        e.commit("Move Frames");
+        tools.active_mut().hover(&mut e, p(3.5, 5.5));
+        let sprite = e.sprite().unwrap();
+        // The frame now in slot 0 is untouched; the curve's cel (now frame 1) shows the bent curve.
+        assert!(sprite.get_buffer(layer, 0).unwrap().pixels().iter().all(|&c| c == 0xFF44_5566));
+        assert_eq!(sprite.get_buffer(layer, 1).unwrap().get(3, 5), argb::BLACK);
+        // Painting doesn't count as a change of the sprite: onion skins aren't rebuilt for every move.
+        assert!(sprite.version() <= version + 2);
+        // The recorded move kept the straight curve: the history's copy wasn't painted on.
+        e.sprite_mut().unwrap().revert();
+        let sprite = e.sprite().unwrap();
+        assert_eq!(sprite.get_buffer(layer, 1).unwrap().get(3, 0), argb::BLACK);
+        assert_eq!(sprite.get_buffer(layer, 1).unwrap().get(3, 5), 0);
     }
 
     #[test]

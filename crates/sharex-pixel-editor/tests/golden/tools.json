@@ -2830,6 +2830,10 @@
         "fixture": "blocks",
         "steps": [
           {
+            "frame": 1,
+            "op": "frame"
+          },
+          {
             "fx": 3.5,
             "fy": 3.5,
             "mods": "",
@@ -5344,11 +5348,25 @@
             "op": "down"
           },
           {
+            "fx": 7.5,
+            "fy": 7.5,
+            "mods": "",
+            "right": false,
+            "op": "up"
+          },
+          {
             "fx": 30,
             "fy": 30,
             "mods": "",
             "right": false,
             "op": "down"
+          },
+          {
+            "fx": 30,
+            "fy": 30,
+            "mods": "",
+            "right": false,
+            "op": "up"
           }
         ],
         "snaps": [

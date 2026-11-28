@@ -227,7 +227,8 @@ impl Tool for SliceTool {
         }
         // The C# dialog for a slice that no longer belongs to the sprite drops its edits; it isn't opened here.
         if let Some(index) = self.current(sprite) {
-            editor.request(EditorRequest::SliceProperties { slice: index });
+            let list = sprite.slice_list_id();
+            editor.request(EditorRequest::SliceProperties { slice: index, list });
         }
         editor.invalidate_overlay();
         true
