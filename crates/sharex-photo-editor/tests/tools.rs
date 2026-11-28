@@ -468,10 +468,52 @@ fn tools_match_csharp() {
     }
 
     let (actual, expected): (Vec<&str>, Vec<&str>) = (out.lines().collect(), golden.lines().collect());
+    let mut inexact = 0;
     for (a, e) in actual.iter().zip(&expected) {
-        assert_eq!(a, e);
+        if a == e {
+            continue;
+        }
+        // Windows is bit-exact. Elsewhere the C library's sin, cos and atan2 can round a view's matrix a bit apart,
+        // which moves points by far less than a pixel.
+        assert!(!cfg!(windows) && close(a, e), "
+  left: {a}
+ right: {e}");
+        inexact += 1;
     }
+    println!("{inexact} lines within rounding of C#");
     assert_eq!(actual.len(), expected.len());
+}
+
+/// The text with its `f`/`d` hex floats taken out, and their values.
+fn floats(line: &str) -> (String, Vec<f64>) {
+    let (mut skeleton, mut values, mut rest) = (String::new(), Vec::new(), line);
+    while let Some(i) = rest.find(['f', 'd']) {
+        let (kind, after) = (rest.as_bytes()[i], &rest[i + 1..]);
+        let n = if kind == b'f' { 8 } else { 16 };
+        let hex = after.get(..n).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        let boundary = after.as_bytes().get(n).is_none_or(|b| !b.is_ascii_alphanumeric()) && (i == 0 || !rest.as_bytes()[i - 1].is_ascii_alphanumeric());
+        match hex {
+            Some(h) if boundary => {
+                skeleton.push_str(&rest[..i]);
+                skeleton.push('#');
+                let bits = u64::from_str_radix(h, 16).unwrap();
+                values.push(if kind == b'f' { f32::from_bits(bits as u32) as f64 } else { f64::from_bits(bits) });
+                rest = &after[n..];
+            }
+            _ => {
+                skeleton.push_str(&rest[..=i]);
+                rest = after;
+            }
+        }
+    }
+    skeleton.push_str(rest);
+    (skeleton, values)
+}
+
+/// The same apart from floats within 1e-9 of each other, or 1e-6 relative.
+fn close(a: &str, e: &str) -> bool {
+    let ((sa, va), (se, ve)) = (floats(a), floats(e));
+    sa == se && va.len() == ve.len() && va.iter().zip(&ve).all(|(x, y)| (x - y).abs() <= 1e-9 || (x - y).abs() <= 1e-6 * y.abs())
 }
 
 /// What the tools draw over the canvas.
