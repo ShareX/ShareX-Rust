@@ -7,6 +7,7 @@
 use anyhow::{Context, Result};
 use image::RgbaImage;
 
+pub mod hdr;
 pub mod input;
 pub mod scrolling;
 mod sys;
@@ -521,4 +522,34 @@ pub fn desktop_wallpaper() -> Option<std::path::PathBuf> {
 /// Whether [`desktop_wallpaper`] can work on this platform (`IsSupported`), so the wallpaper background is offered.
 pub fn desktop_wallpaper_supported() -> bool {
     cfg!(target_os = "windows")
+}
+
+/// HDR screenshot colour correction (`HDRScreenshotColorCorrection`): the parts of `image` (whose top left pixel is at
+/// `origin` on the desktop) on HDR displays are redone from those displays' own frames, so bright content is
+/// tone-mapped instead of clipped and SDR content has its real brightness ([`hdr`]). Whether anything was corrected;
+/// nothing is on SDR displays and on systems without it (Windows only, as in ShareX).
+pub fn correct_hdr(image: &mut RgbaImage, origin: (i32, i32)) -> bool {
+    let rect = PixelRect { x: origin.0, y: origin.1, width: image.width(), height: image.height() };
+    if rect.width == 0 || rect.height == 0 {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let outputs = sys::windows::hdr::corrected_outputs(rect);
+        for output in &outputs {
+            hdr::merge(image, rect, output);
+        }
+        !outputs.is_empty()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+impl Screenshot {
+    /// [`correct_hdr`] on the whole virtual screen.
+    pub fn correct_hdr(&mut self) -> bool {
+        correct_hdr(&mut self.image, self.origin)
+    }
 }
