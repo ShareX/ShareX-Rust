@@ -46,16 +46,6 @@ impl SpriteState {
     }
 }
 
-/// A layer taken out of a sprite by [`Sprite::remove_layer`], holding the images its cels use. Put it back with
-/// [`Sprite::reattach_layer`]; its image ids only mean something in the sprite it came from.
-#[derive(Clone, Debug)]
-pub struct DetachedLayer {
-    pub layer: Layer,
-    images: BTreeMap<CelImageId, CelImage>,
-    /// The sprite's restore count when the layer was taken out.
-    restores: u64,
-}
-
 /// A pixel art document.
 #[derive(Debug)]
 pub struct Sprite {
@@ -78,9 +68,6 @@ pub struct Sprite {
     pub file_path: Option<PathBuf>,
     history: History,
     version: u64,
-    /// How many times a state was restored. Only a restore brings back image ids that were in use before, giving them
-    /// new image objects as C# does; between restores an id always means the same image.
-    restores: u64,
 }
 
 impl Sprite {
@@ -108,7 +95,6 @@ impl Sprite {
             file_path: None,
             history: History::new(),
             version: 0,
-            restores: 0,
         }
     }
 
@@ -349,10 +335,18 @@ impl Sprite {
         self.touch();
     }
 
-    /// Takes a layer out of the sprite and gives it back with the images its cels use, so it keeps its pixels while it is
-    /// out (history states recorded meanwhile drop images no cel in the sprite uses). When the active layer is the layer
-    /// or inside it, the top row becomes active.
-    pub fn remove_layer(&mut self, id: LayerId) -> Option<DetachedLayer> {
+    /// Removes a layer (and everything in it) from the sprite, as C# `RemoveLayer` does for deleting, merging and
+    /// flattening. When the active layer is the layer or inside it, the top row becomes active. False when the layer is
+    /// not in the sprite.
+    ///
+    /// The removed layer is not handed back: its cels name images by id, and history changes drop or bring back images,
+    /// so a layer kept outside the sprite could come back with the wrong pixels. Every C# caller that puts a removed
+    /// layer back does it within the same command; [`Sprite::move_layer`] is that.
+    pub fn remove_layer(&mut self, id: LayerId) -> bool {
+        self.take_layer(id).is_some()
+    }
+
+    fn take_layer(&mut self, id: LayerId) -> Option<Layer> {
         let was_active_inside = self.active_layer.is_some_and(|a| a == id || self.is_descendant_of(a, id));
         let removed = self.parent_of(id).and_then(|parent| {
             let group = self.group_mut(parent)?;
@@ -363,46 +357,22 @@ impl Sprite {
             self.active_layer = self.root.rows(true).first().map(|l| l.id);
         }
         self.touch();
-        removed.map(|layer| {
-            let mut images = BTreeMap::new();
-            let mut ids = Vec::new();
-            layer.cel_images(&mut ids);
-            for image in ids {
-                if let Some(found) = self.images.get(&image) {
-                    images.entry(image).or_insert_with(|| found.clone());
-                }
-            }
-            DetachedLayer { layer, images, restores: self.restores }
-        })
+        removed
     }
 
-    /// Puts a layer taken out of this sprite back into a group at an index (clamped). When no state was restored since it
-    /// was taken out, its cels keep their images, so links with cels that stayed (C# `MoveCels` can move one of two
-    /// linked cels to another layer) hold as they did. After an undo, redo or revert, the restored images are other
-    /// objects in C#, so the layer's cels get new image ids, linked to each other as before. Panics where
-    /// [`Sprite::insert_layer`] does.
-    pub fn reattach_layer(&mut self, detached: DetachedLayer, parent: LayerId, index: i32) {
-        let DetachedLayer { mut layer, images, restores } = detached;
-        if restores == self.restores {
-            for (id, image) in images {
-                self.images.entry(id).or_insert(image);
-            }
-        } else {
-            let mut map: HashMap<CelImageId, CelImageId> = HashMap::new();
-            for (old, image) in images {
-                map.insert(old, self.add_image(image));
-            }
-            layer.visit_mut(&mut |l| {
-                if let Some(p) = l.as_pixel_mut() {
-                    for cel in p.cels.iter_mut().flatten() {
-                        if let Some(&id) = map.get(&cel.image) {
-                            cel.image = id;
-                        }
-                    }
-                }
-            });
+    /// Moves a layer into a group at an index counted without the layer, as the C# callers do with `RemoveLayer` then
+    /// `InsertLayer` (dragging in the Layers panel, New group). The active layer stays as it was. False, with nothing
+    /// changed, when the layer or the group is not in the sprite, or the group is the layer or inside it.
+    pub fn move_layer(&mut self, id: LayerId, parent: LayerId, index: i32) -> bool {
+        let parent_is_group = parent == LayerId::ROOT || self.find_layer(parent).is_some_and(Layer::is_group);
+        if id == LayerId::ROOT || id == parent || self.parent_of(id).is_none() || !parent_is_group || self.is_descendant_of(parent, id) {
+            return false;
         }
+        let active = self.active_layer;
+        let layer = self.take_layer(id).expect("the layer is in the sprite");
         self.insert_layer(layer, parent, index);
+        self.active_layer = active;
+        true
     }
 
     /// Gives a copied layer tree fresh ids so it can live next to the original.
@@ -556,7 +526,6 @@ impl Sprite {
 
     /// Puts the sprite back to a snapshot.
     pub fn restore(&mut self, state: &SpriteState) {
-        self.restores += 1;
         self.width = state.width;
         self.height = state.height;
         self.root = state.root.clone();
@@ -696,22 +665,6 @@ pub(crate) fn visit_drawing_order_mut(group: &mut GroupLayer, f: &mut impl FnMut
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compositor;
-
-    #[test]
-    fn a_detached_layer_keeps_its_pixels_across_history() {
-        let mut sprite = Sprite::create(4, 3, "Detach", "Layer 1", 0xFF12_3456);
-        let id = sprite.active_layer().unwrap();
-        let before = compositor::flatten(&sprite, 0, false, None);
-        let detached = sprite.remove_layer(id).unwrap();
-        sprite.init_history("New");
-        sprite.reattach_layer(detached, LayerId::ROOT, 0);
-        assert_eq!(compositor::flatten(&sprite, 0, false, None), before);
-        sprite.get_writable(id, 0).set(0, 0, 0xFF00_0000);
-        sprite.push_history("Pencil");
-        sprite.undo();
-        assert!(sprite.find_layer(id).is_none(), "the layer was out when the history started");
-    }
 
     /// Layers A and B whose frame-0 cels share one image, as after C# `MoveCels` moved one of two linked cels.
     fn linked_across_layers() -> (Sprite, LayerId, LayerId) {
@@ -729,29 +682,39 @@ mod tests {
     }
 
     #[test]
-    fn moving_a_layer_keeps_links_to_other_layers() {
+    fn moving_a_layer_keeps_its_pixels_and_links() {
         let (mut sprite, a, b) = linked_across_layers();
-        let detached = sprite.remove_layer(a).unwrap();
-        sprite.push_history("Move Layer");
-        sprite.reattach_layer(detached, LayerId::ROOT, 2);
+        let group = sprite.create_group("Group");
+        let group_id = group.id;
+        sprite.add_layer(group, Some(b));
+        sprite.set_active_layer(Some(a));
+        assert!(sprite.move_layer(a, group_id, 0));
+        sprite.push_history("Reorder Layer");
+        assert_eq!(sprite.parent_of(a), Some(group_id));
+        assert_eq!(sprite.active_layer(), Some(a));
         assert_eq!(sprite.get_cel(a, 0).unwrap().image, sprite.get_cel(b, 0).unwrap().image);
         sprite.get_writable(b, 0).fill(0xFF00_0000);
         assert_eq!(sprite.get_buffer(a, 0).unwrap().get(0, 0), 0xFF00_0000, "linked cels share their pixels");
+        sprite.undo();
+        assert_eq!(sprite.parent_of(a), Some(LayerId::ROOT));
+        assert_eq!(sprite.get_buffer(a, 0).unwrap().get(0, 0), 0xFFFF_FFFF);
     }
 
     #[test]
-    fn a_layer_detached_across_an_undo_keeps_its_own_pixels() {
-        // Painted black while linked to B, detached, then undo brings back the white image under the same id: in C# B
-        // then has a new image object, so A keeps its black pixels and is no longer linked to B.
-        let (mut sprite, a, b) = linked_across_layers();
-        sprite.get_writable(a, 0).fill(0xFF00_0000);
-        sprite.push_history("Fill");
-        let detached = sprite.remove_layer(a).unwrap();
-        sprite.undo();
-        sprite.remove_layer(a);
-        sprite.reattach_layer(detached, LayerId::ROOT, 0);
-        assert_eq!(sprite.get_buffer(a, 0).unwrap().get(0, 0), 0xFF00_0000);
-        assert_eq!(sprite.get_buffer(b, 0).unwrap().get(0, 0), 0xFFFF_FFFF);
-        assert_ne!(sprite.get_cel(a, 0).unwrap().image, sprite.get_cel(b, 0).unwrap().image);
+    fn a_group_cannot_move_into_itself() {
+        let mut sprite = Sprite::new(2, 2);
+        let outer = sprite.create_group("Outer");
+        let outer_id = outer.id;
+        sprite.add_layer(outer, None);
+        let inner = sprite.create_group("Inner");
+        let inner_id = inner.id;
+        sprite.insert_layer(inner, outer_id, 0);
+        let version = sprite.version();
+        assert!(!sprite.move_layer(outer_id, inner_id, 0));
+        assert!(!sprite.move_layer(outer_id, outer_id, 0));
+        assert!(!sprite.move_layer(LayerId(99), LayerId::ROOT, 0));
+        assert_eq!(sprite.version(), version);
+        assert!(sprite.move_layer(inner_id, LayerId::ROOT, 0));
+        assert_eq!(sprite.parent_of(inner_id), Some(LayerId::ROOT));
     }
 }

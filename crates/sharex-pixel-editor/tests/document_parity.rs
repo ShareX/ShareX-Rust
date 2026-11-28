@@ -725,6 +725,38 @@ fn sprite_and_history_match_csharp() {
     linked.replace_content(5, 6, |b| b.flip_horizontal(), None);
     g.check("replace_content_clears_selection", dump(&linked));
 
+    let mut moved = Sprite::create(4, 3, "Moved", "L1", 0xFF10_2030);
+    let l1 = moved.active_layer().unwrap();
+    let l2 = add_new_pixel_layer(&mut moved, "L2", None);
+    let g1_layer = moved.create_group("G1");
+    let g1 = g1_layer.id;
+    moved.add_layer(g1_layer, None);
+    let l3_layer = moved.create_pixel_layer("L3");
+    let l3 = l3_layer.id;
+    moved.insert_layer(l3_layer, g1, 0);
+    paint(&mut moved, l3, 0, &mut rng, 4);
+    moved.init_history("New");
+    moved.set_active_layer(Some(l2));
+    // The index counts the group's children without the moved layer, as C# reads it after RemoveLayer.
+    let after_l3 = moved.find_layer(g1).unwrap().as_group().unwrap().children.iter().position(|c| c.id == l3).unwrap() as i32 + 1;
+    assert!(moved.move_layer(l1, g1, after_l3));
+    moved.set_active_layer(Some(l1));
+    moved.push_history("Reorder Layer");
+    g.check("move_into_group", dump(&moved));
+    let g2_layer = moved.create_group("G2");
+    let g2 = g2_layer.id;
+    moved.add_layer(g2_layer, Some(l2));
+    assert!(moved.move_layer(l2, g2, 0));
+    moved.set_active_layer(Some(l2));
+    moved.push_history("New Group");
+    g.check("move_into_new_group", dump(&moved));
+    assert!(moved.move_layer(g1, LayerId::ROOT, 0));
+    moved.set_active_layer(Some(g1));
+    moved.push_history("Reorder Layer");
+    g.check("move_group_to_bottom", dump(&moved));
+    moved.undo();
+    g.check("move_undo", dump(&moved));
+
     let from_buffer = Sprite::from_buffer(rng.buffer(7, 3, false), "Pasted", "Background");
     g.check("from_buffer", dump(&from_buffer));
     let huge = Sprite::new(9000, -3);

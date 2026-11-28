@@ -28,5 +28,5 @@ pub use geometry::{PointI, RectI};
 pub use history::History;
 pub use layers::{BlendMode, Cel, CelImage, CelImageId, FrameInfo, GroupLayer, Layer, LayerId, LayerKind, PixelLayer, Slice, Tag, TagDirection, Tileset};
 pub use selection::{SelectionMask, SelectionMode};
-pub use sprite::{DetachedLayer, Sprite, SpriteState};
+pub use sprite::{Sprite, SpriteState};
 

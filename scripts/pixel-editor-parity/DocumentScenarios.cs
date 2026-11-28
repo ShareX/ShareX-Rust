@@ -631,6 +631,38 @@ public static class DocumentScenarios
         linked.ReplaceContent(5, 6, b => b.FlipHorizontal());
         g.Add("replace_content_clears_selection", Dump(linked));
 
+        // Moving layers as the Layers panel drag and New group do: RemoveLayer, then InsertLayer, then the layer is active.
+        Sprite moved = Sprite.Create(4, 3, "Moved", "L1", 0xFF102030);
+        PixelLayer l1 = (PixelLayer)moved.ActiveLayer!;
+        PixelLayer l2 = moved.CreatePixelLayer("L2");
+        moved.AddLayer(l2);
+        GroupLayer g1 = moved.CreateGroup("G1");
+        moved.AddLayer(g1);
+        PixelLayer l3 = moved.CreatePixelLayer("L3");
+        moved.InsertLayer(l3, g1, 0);
+        Paint(moved, l3, 0, rng, 4);
+        moved.History.Initialize("New");
+        moved.ActiveLayer = l2;
+        moved.RemoveLayer(l1);
+        moved.InsertLayer(l1, g1, g1.Children.IndexOf(l3) + 1);
+        moved.ActiveLayer = l1;
+        moved.History.Push("Reorder Layer");
+        g.Add("move_into_group", Dump(moved));
+        GroupLayer g2 = moved.CreateGroup("G2");
+        moved.AddLayer(g2, l2);
+        moved.RemoveLayer(l2);
+        moved.InsertLayer(l2, g2, 0);
+        moved.ActiveLayer = l2;
+        moved.History.Push("New Group");
+        g.Add("move_into_new_group", Dump(moved));
+        moved.RemoveLayer(g1);
+        moved.InsertLayer(g1, moved.Root, 0);
+        moved.ActiveLayer = g1;
+        moved.History.Push("Reorder Layer");
+        g.Add("move_group_to_bottom", Dump(moved));
+        moved.History.Undo();
+        g.Add("move_undo", Dump(moved));
+
         Sprite fromBuffer = Sprite.FromBuffer(rng.Buffer(7, 3), "Pasted", "Background");
         g.Add("from_buffer", Dump(fromBuffer));
         Sprite huge = new(9000, -3);

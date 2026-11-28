@@ -4317,6 +4317,588 @@
       }
     },
     {
+      "name": "move_into_group",
+      "value": {
+        "w": 4,
+        "h": 3,
+        "active_layer": 1,
+        "active_pixel_layer": 1,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 2,
+            "name": "L2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 4,
+            "name": "L3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "L1",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "G1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          }
+        ],
+        "rows": [
+          3,
+          1,
+          4,
+          2
+        ],
+        "rows_all": [
+          3,
+          1,
+          4,
+          2
+        ],
+        "images": [
+          "4x3:0000000000000000FF5A902DFF5EC9BD000000000000000000000000000000000000000000000000FF2FF06DFF9130CE",
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "flat": [
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "history": {
+          "index": 1,
+          "count": 2,
+          "names": [
+            "New",
+            "Reorder Layer"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Reorder Layer",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Moved"
+      }
+    },
+    {
+      "name": "move_into_new_group",
+      "value": {
+        "w": 4,
+        "h": 3,
+        "active_layer": 2,
+        "active_pixel_layer": 2,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 2,
+            "name": "L2",
+            "parent": 5,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "G2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 4,
+            "name": "L3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "L1",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "G1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          }
+        ],
+        "rows": [
+          3,
+          1,
+          4,
+          5,
+          2
+        ],
+        "rows_all": [
+          3,
+          1,
+          4,
+          5,
+          2
+        ],
+        "images": [
+          "4x3:0000000000000000FF5A902DFF5EC9BD000000000000000000000000000000000000000000000000FF2FF06DFF9130CE",
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "flat": [
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "history": {
+          "index": 2,
+          "count": 3,
+          "names": [
+            "New",
+            "Reorder Layer",
+            "New Group"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "New Group",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Moved"
+      }
+    },
+    {
+      "name": "move_group_to_bottom",
+      "value": {
+        "w": 4,
+        "h": 3,
+        "active_layer": 3,
+        "active_pixel_layer": -1,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 4,
+            "name": "L3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "L1",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "G1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 2,
+            "name": "L2",
+            "parent": 5,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "G2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          }
+        ],
+        "rows": [
+          5,
+          2,
+          3,
+          1,
+          4
+        ],
+        "rows_all": [
+          5,
+          2,
+          3,
+          1,
+          4
+        ],
+        "images": [
+          "4x3:0000000000000000FF5A902DFF5EC9BD000000000000000000000000000000000000000000000000FF2FF06DFF9130CE",
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "flat": [
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "history": {
+          "index": 3,
+          "count": 4,
+          "names": [
+            "New",
+            "Reorder Layer",
+            "New Group",
+            "Reorder Layer"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Reorder Layer",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Moved"
+      }
+    },
+    {
+      "name": "move_undo",
+      "value": {
+        "w": 4,
+        "h": 3,
+        "active_layer": 2,
+        "active_pixel_layer": 2,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 2,
+            "name": "L2",
+            "parent": 5,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "G2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 4,
+            "name": "L3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "L1",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "G1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          }
+        ],
+        "rows": [
+          3,
+          1,
+          4,
+          5,
+          2
+        ],
+        "rows_all": [
+          3,
+          1,
+          4,
+          5,
+          2
+        ],
+        "images": [
+          "4x3:0000000000000000FF5A902DFF5EC9BD000000000000000000000000000000000000000000000000FF2FF06DFF9130CE",
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "flat": [
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "history": {
+          "index": 2,
+          "count": 4,
+          "names": [
+            "New",
+            "Reorder Layer",
+            "New Group",
+            "Reorder Layer"
+          ],
+          "can_undo": true,
+          "can_redo": true,
+          "undo_name": "New Group",
+          "redo_name": "Reorder Layer",
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Moved"
+      }
+    },
+    {
       "name": "from_buffer",
       "value": {
         "w": 7,
@@ -4364,10 +4946,10 @@
           1
         ],
         "images": [
-          "7x3:BDB158DF7741A629019130CE00000000012FF06D2DE8BF0E80BDB542FE7216E47F62E193805ACE124C855A11BA3953C20195463FFF8B9155D2D231F07F248E0FFF7039C4FEFF5B9180591EEC7FDB48467FA88476"
+          "7x3:FFA077C8FF7B59D300000000FF8D069E012B7EB2BA3953C20195463FFF8B9155D2D231F07F248E0FFF7039C4FEFF5B9180591EEC7FDB48467FA88476FF8180AF00000000FE9CE56D011299E77FCE3D8CB5E15C47"
         ],
         "flat": [
-          "7x3:BDB158DF7741A629019130CE00000000012FF06D2DE8BF0E80BDB542FE7216E47F62E193805ACE124C855A11BA3953C20195463FFF8B9155D2D231F07F248E0FFF7039C4FEFF5B9180591EEC7FDB48467FA88476"
+          "7x3:FFA077C8FF7B59D300000000FF8D069E012B7EB2BA3953C20195463FFF8B9155D2D231F07F248E0FFF7039C4FEFF5B9180591EEC7FDB48467FA88476FF8180AF00000000FE9CE56D011299E77FCE3D8CB5E15C47"
         ],
         "history": {
           "index": -1,
