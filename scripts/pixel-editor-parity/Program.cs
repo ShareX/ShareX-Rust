@@ -32,6 +32,8 @@ Golden[] files =
     OpsScenarios.FontChecks(),
     FileScenarios.ProjectChecks(output),
     FileScenarios.PaletteFileChecks(output),
+    // After the projects: it exports some of them.
+    ExportScenarios.ExportChecks(output),
 ];
 foreach (Golden file in files)
 {

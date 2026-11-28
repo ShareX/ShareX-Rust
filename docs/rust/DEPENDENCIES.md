@@ -33,7 +33,7 @@ workspace `Cargo.toml`.
 | `roxmltree` | Reading RESX catalogs at build time; XMP packets in the Metadata viewer. | Small, read-only XML. |
 | `base64` (`sharex-tools`) | Analyze image: the image inside the AI providers' JSON requests. | The same crate and version `sharex-uploaders` already uses, so it adds no new code. |
 | `notify` (`sharex-app`) | Watch folders: the files created in a watched folder (`FileSystemWatcher.Created`). | The standard cross-platform watcher (ReadDirectoryChangesW on Windows, inotify on Linux, FSEvents on macOS). Already in the build through GPUI Kit at the same version, so it adds no new code. |
-| `flate2` | The Metadata viewer's zlib-compressed PNG chunks (`zTXt`, `iTXt`, `iCCP`). | Already in the build through `png`, `tiff` and `ureq`, so it adds no new code. |
+| `flate2` (`sharex-tools`, `sharex-pixel-editor`) | The Metadata viewer's zlib-compressed PNG chunks (`zTXt`, `iTXt`, `iCCP`). The Pixel editor's animated PNG export (each frame's zlib data). | Already in the build through `png`, `tiff` and `ureq`, so it adds no new code. |
 | `dirs`, `chrono` | Default folders and file names. | |
 | `chrono-tz` | The custom time zone of the file naming patterns (`%y`, `%mo`, ... in the zone `TaskSettingsUpload.CustomTimeZone` names). | Embeds the IANA database, so the same zone ids resolve on Windows, macOS and Linux without system tz files; Windows ids from C#-written settings map through the CLDR table vendored in `crates/sharex-core/src/windows_time_zones.txt`. |
 | `log`, `env_logger`, `anyhow` | Logging and error context. | |
