@@ -408,12 +408,45 @@ pub(crate) fn decode_with(bytes: &[u8], orient: bool, premultiply: Premultiply) 
     Ok(Some(oriented(PixelBuffer::from_pixels(w as i32, h as i32, pixels), orientation)?))
 }
 
-/// Whether a JPEG ends with its end-of-image marker after its last scan. Entropy-coded data stuffs a zero after every
-/// 0xFF, so neither marker can appear inside it; an EXIF thumbnail's markers come before the image's scans.
+/// Whether a JPEG reaches its end-of-image marker, walked from the start: each segment followed by its length, each
+/// scan's data skipped to the next marker that is not a restart (data stuffs a zero after every 0xFF). What comes
+/// after the end marker (a video, another picture) does not count.
 fn jpeg_complete(bytes: &[u8]) -> bool {
-    let last_scan = bytes.windows(2).rposition(|w| w == [0xFF, 0xDA]);
-    let end = bytes.windows(2).rposition(|w| w == [0xFF, 0xD9]);
-    matches!((last_scan, end), (Some(scan), Some(end)) if end > scan)
+    if bytes.get(..2) != Some(&[0xFF, 0xD8][..]) {
+        return false;
+    }
+    let mut at = 2;
+    loop {
+        // A marker, after any fill bytes.
+        if bytes.get(at) != Some(&0xFF) {
+            return false;
+        }
+        while bytes.get(at) == Some(&0xFF) {
+            at += 1;
+        }
+        let Some(&marker) = bytes.get(at) else { return false };
+        at += 1;
+        match marker {
+            0xD9 => return true,
+            0xD0..=0xD7 | 0x01 => continue,
+            _ => {}
+        }
+        let Some(length) = bytes.get(at..at + 2).map(|l| usize::from(u16::from_be_bytes([l[0], l[1]]))) else { return false };
+        at += length;
+        if marker == 0xDA {
+            // The scan's data, up to the next marker that is not a restart.
+            loop {
+                let Some(offset) = bytes.get(at..).and_then(|rest| rest.iter().position(|&b| b == 0xFF)) else { return false };
+                at += offset;
+                match bytes.get(at + 1) {
+                    None => return false,
+                    Some(0x00) | Some(0xD0..=0xD7) => at += 2,
+                    Some(0xFF) => at += 1,
+                    Some(_) => break,
+                }
+            }
+        }
+    }
 }
 
 /// Whether a PNG is interlaced (Adam7): the IHDR's last byte.
