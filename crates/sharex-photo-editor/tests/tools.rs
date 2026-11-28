@@ -15,8 +15,9 @@ use sharex_photo_editor::tools::*;
 use sharex_photo_editor::imaging::mask_ops;
 use sharex_photo_editor::resources::{FOREGROUND_TO_BACKGROUND, GradientDefinition, PatternDefinition};
 use sharex_photo_editor::items::AlphaChannel;
+use sharex_photo_editor::commands::LayerAlignment;
 use sharex_photo_editor::items::Guide;
-use sharex_photo_editor::{BrushPreset, Layer, LayerContent, PhotoDocument, Point, RectI, compositor};
+use sharex_photo_editor::{BrushPreset, Layer, LayerContent, Matrix, PhotoDocument, Point, PointI, RectI, compositor};
 
 fn d(v: f64) -> String {
     format!("d{:016x}", v.to_bits())
@@ -264,6 +265,10 @@ fn key(name: &str) -> Key {
         "Enter" => Key::Enter,
         "Back" => Key::Back,
         "Delete" => Key::Delete,
+        "Left" => Key::Left,
+        "Right" => Key::Right,
+        "Up" => Key::Up,
+        "Down" => Key::Down,
         "OemOpenBrackets" => Key::OpenBracket,
         "OemCloseBrackets" => Key::CloseBracket,
         d if d.len() == 2 && d.starts_with('D') => Key::Digit(d[1..].parse().unwrap()),
@@ -416,20 +421,25 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                     is_pressed: a[0] != "up" && a[5] == "1",
                     ..ToolInput::default()
                 };
-                let t = manager.get_mut(tool.unwrap()).unwrap();
+                // Through the manager, which hands Move's presses on its transform controls to Free Transform and
+                // carries out what the tools ask for, as C#'s tools do through `Host.Tools`.
+                let t = tool.unwrap();
                 match a[0] {
-                    "down" => t.pointer_down(&mut host, &input),
-                    "move" => t.pointer_move(&mut host, &input),
-                    _ => t.pointer_up(&mut host, &input),
+                    "down" => manager.pointer_down_to(&mut host, t, &input),
+                    "move" => {
+                        manager.with_tool(&mut host, t, |t, h| t.pointer_move(h, &input));
+                    }
+                    _ => {
+                        manager.with_tool(&mut host, t, |t, h| t.pointer_up(h, &input));
+                    }
                 }
             }
             "key" => {
-                let used = manager.get_mut(tool.unwrap()).unwrap().key_down(&mut host, key(a[1]), mods(a[2]));
+                let used = manager.with_tool(&mut host, tool.unwrap(), |t, h| t.key_down(h, key(a[1]), mods(a[2]))).unwrap();
                 extra = Some(format!("used={}", used as i32));
             }
             "option" => {
-                let t = manager.get_mut(tool.unwrap()).unwrap();
-                let options = t.options(&host);
+                let options = manager.get(tool.unwrap()).unwrap().options(&host);
                 let flat = flatten(&options);
                 let index: usize = a[2].parse().unwrap();
                 assert_eq!(flat[index].0, a[1], "{raw}: control {index} is {}", flat[index].1);
@@ -445,12 +455,69 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                 };
                 // A box set to the value it shows reports no change.
                 if matches!(value, OptionValue::Click | OptionValue::Selection(_)) || current(&options, a[1]) != Some(value.clone()) {
-                    t.set_option(&mut host, a[1], value);
+                    manager.with_tool(&mut host, tool.unwrap(), |t, h| t.set_option(h, a[1], value));
                 }
             }
             "options" => {
                 let options = manager.get(tool.unwrap()).unwrap().options(&host);
                 extra = Some(format!("options {}", flatten(&options).into_iter().map(|(_, t, _)| t).collect::<Vec<_>>().join(" / ")));
+            }
+            "transform" => {
+                let mode = match a[1] {
+                    "Free" => TransformMode::Free,
+                    "Scale" => TransformMode::Scale,
+                    "Rotate" => TransformMode::Rotate,
+                    "Skew" => TransformMode::Skew,
+                    "Distort" => TransformMode::Distort,
+                    "Perspective" => TransformMode::Perspective,
+                    other => panic!("mode {other}"),
+                };
+                extra = Some(format!("began={}", manager.begin_transform(&mut host, mode, None) as i32));
+            }
+            "flip" => {
+                // `SKMatrix.CreateScale(-1, 1, MidX, MidY)`.
+                let flip = |b: sharex_photo_editor::Rect| Matrix::new([-1.0, 0.0, b.mid_x() - -b.mid_x(), 0.0, 1.0, b.mid_y() - b.mid_y(), 0.0, 0.0, 1.0]);
+                manager.apply_transform(&mut host, &flip, "Flip Horizontal");
+            }
+            "activate" => {
+                manager.select(&mut host, ToolId::parse(a[1]).unwrap());
+            }
+            "undo" => host.document.as_mut().unwrap().undo(),
+            "settings" => {
+                let on = a[2] == "1";
+                let s = &mut host.settings;
+                match a[1] {
+                    "autoselect" => s.move_auto_select = on,
+                    "groups" => s.move_auto_select_groups = on,
+                    "controls" => s.move_show_transform_controls = on,
+                    "lockguides" => s.lock_guides = on,
+                    "showguides" => s.show_guides = on,
+                    other => panic!("setting {other}"),
+                }
+                continue;
+            }
+            "lockposition" | "unlockposition" => {
+                host.document.as_mut().unwrap().active_mut().unwrap().lock_position = a[0] == "lockposition";
+                continue;
+            }
+            "selectlayers" => {
+                // The layers selected in the Layers panel, by their place in all_layers; the last is active.
+                let doc = host.document.as_mut().unwrap();
+                let ids: Vec<_> = a[1..].iter().map(|i| doc.all_layers()[i.parse::<usize>().unwrap()].id()).collect();
+                doc.selected_layer_ids.clear();
+                doc.selected_layer_ids.extend(ids.iter().copied());
+                doc.active_layer = ids.last().copied();
+                continue;
+            }
+            "group" => {
+                // A new group on top holding the layer at that place in all_layers.
+                let doc = host.document.as_mut().unwrap();
+                let layer = doc.all_layers()[a[1].parse::<usize>().unwrap()].clone();
+                let group = Layer::group("Group 1");
+                let (root, group_id) = (doc.root().id(), group.id());
+                doc.add_to_group(root, group, None);
+                doc.add_to_group(group_id, layer, None);
+                continue;
             }
             "guide" => {
                 host.document.as_mut().unwrap().guides.push(Guide { horizontal: a[1] == "h", position: a[2].parse().unwrap() });
@@ -513,6 +580,20 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                     format!("ruler {a} {b} {} {}", bits(r.angle()), bits(r.length()))
                 } else if let Some(s) = any.downcast_ref::<SliceSelectTool>() {
                     format!("selected={}", s.selected(host.document.as_ref().unwrap()).map_or(-1, |i| i as i64))
+                } else if let Some(ft) = any.downcast_ref::<TransformTool>() {
+                    let (q, r) = (ft.quad(), ft.source());
+                    format!(
+                        "transform active={} quad={} source={} mode={:?} interpolation={} tool={:?} previous={}",
+                        ft.is_active() as i32,
+                        q.iter().map(|c| bits_all(&[c.x, c.y])).collect::<Vec<_>>().join(" "),
+                        bits_all(&[r.left, r.top, r.right, r.bottom]),
+                        ft.forced_mode,
+                        ft.interpolation.id(),
+                        manager.active_id(),
+                        manager.previous().map_or("-".to_string(), |p| format!("{p:?}"))
+                    )
+                } else if any.downcast_ref::<MoveTool>().is_some() {
+                    format!("move tool={:?} previous={}", manager.active_id(), manager.previous().map_or("-".to_string(), |p| format!("{p:?}")))
                 } else {
                     panic!("{raw}")
                 });
@@ -1229,4 +1310,86 @@ fn slice_select_lets_go_of_a_replaced_slice() {
     assert_eq!(selected(&manager, &host), None);
     assert!(!manager.get_mut(ToolId::SliceSelect).unwrap().key_down(&mut host, Key::Delete, Modifiers::default()));
     assert_eq!(host.document.as_ref().unwrap().slices.len(), 2);
+}
+
+/// The Move tool's align buttons are the window's Layer > Align (C#'s `EditorCommands.AlignLayers`, which the
+/// harness can't run); its overlay is the transform controls, and Free Transform's the box, handles and center.
+#[test]
+fn move_aligns_through_the_window_and_draws_its_controls() {
+    let mut host = one_layer_host();
+    let mut view = DocumentView::new(32, 24);
+    (view.viewport_width, view.viewport_height, view.zoom) = (320.0, 240.0, 4.0);
+    host.view = Some(view);
+    let mut manager = ToolManager::new(&host);
+    assert_eq!(manager.active_id(), ToolId::Move);
+    for (i, alignment) in [LayerAlignment::Left, LayerAlignment::HorizontalCenter, LayerAlignment::Right, LayerAlignment::Top, LayerAlignment::VerticalCenter, LayerAlignment::Bottom]
+        .into_iter()
+        .enumerate()
+    {
+        let options = manager.active().options(&host);
+        let ToolOption::IconButton { id, .. } = options[4 + i] else { panic!("{:?}", options[4 + i]) };
+        manager.set_option(&mut host, id, OptionValue::Click);
+        assert_eq!(host.commands.last(), Some(&EditorCommand::AlignLayers(alignment)));
+    }
+    let view = host.view.clone().unwrap();
+    let mut overlay = Overlay::new(&view);
+    manager.active().draw_overlay(&host, &mut overlay);
+    assert_eq!(overlay.items.iter().filter(|i| matches!(i, OverlayItem::Line { pen: OverlayPen::Accent, .. })).count(), 4);
+    assert_eq!(overlay.items.iter().filter(|i| matches!(i, OverlayItem::Handle { .. })).count(), 8);
+    assert!(manager.begin_transform(&mut host, TransformMode::Free, None));
+    assert_eq!(manager.active_id(), ToolId::FreeTransform);
+    let mut overlay = Overlay::new(&view);
+    manager.active().draw_overlay(&host, &mut overlay);
+    assert_eq!(overlay.items.iter().filter(|i| matches!(i, OverlayItem::Handle { .. })).count(), 8);
+    assert!(matches!(overlay.items.last(), Some(OverlayItem::Circle { radius: 4.0, pen: OverlayPen::White, fill: None, .. })));
+    // Choosing another tool commits and leaves that tool active, Move as the previous one (C#'s nested select).
+    manager.select(&mut host, ToolId::Brush);
+    assert_eq!((manager.active_id(), manager.previous()), (ToolId::Brush, Some(ToolId::Move)));
+    assert_eq!(host.document.as_ref().unwrap().history().current().unwrap().name, "Free Transform");
+}
+
+/// After an undo the window abandons a Free Transform session through the manager: the document stays as the undo
+/// left it and the tool the session came from is active again, so the next press reaches it. An undo during a Move
+/// drag leaves the restored layers where the undo put them.
+#[test]
+fn an_undo_abandons_a_transform_and_stops_a_move() {
+    let mut host = one_layer_host();
+    let mut view = DocumentView::new(32, 24);
+    (view.viewport_width, view.viewport_height, view.zoom) = (320.0, 240.0, 4.0);
+    host.view = Some(view);
+    let mut manager = ToolManager::new(&host);
+    // The view centres the document: (0, 0) is at (96, 72) on the screen.
+    let at = |x: f32, y: f32| ToolInput {
+        doc: Point::new(x, y),
+        screen: ScreenPoint::new(96.0 + 4.0 * x as f64, 72.0 + 4.0 * y as f64),
+        left_button: true,
+        ..ToolInput::default()
+    };
+    let offset = |h: &TestHost| h.document.as_ref().unwrap().active().unwrap().as_raster().unwrap().offset;
+    manager.key_down(&mut host, Key::Right, Modifiers::default());
+    assert!(manager.begin_transform(&mut host, TransformMode::Free, None));
+    manager.key_down(&mut host, Key::Down, Modifiers::default());
+    host.document.as_mut().unwrap().undo();
+    manager.abandon_transform(&mut host);
+    assert_eq!(manager.active_id(), ToolId::Move);
+    assert_eq!(offset(&host), PointI::new(0, 0), "as the undo left it");
+    // A Move drag that an undo interrupts.
+    manager.key_down(&mut host, Key::Right, Modifiers::default());
+    manager.pointer_down(&mut host, &at(10.0, 10.0));
+    manager.pointer_move(&mut host, &at(14.0, 10.0));
+    assert_eq!(offset(&host), PointI::new(5, 0));
+    host.document.as_mut().unwrap().undo();
+    manager.pointer_move(&mut host, &at(18.0, 10.0));
+    manager.pointer_up(&mut host, &at(18.0, 10.0));
+    assert_eq!(offset(&host), PointI::new(0, 0));
+    // C# still records the move it made on the layers the undo replaced.
+    assert_eq!(host.document.as_ref().unwrap().history().current().unwrap().name, "Move");
+    // An undo that takes away the guide being dragged ends the drag.
+    let doc = host.document.as_mut().unwrap();
+    doc.guides.push(Guide { horizontal: false, position: 10.0 });
+    manager.pointer_down(&mut host, &at(10.0, 5.0));
+    host.document.as_mut().unwrap().guides.clear();
+    manager.pointer_move(&mut host, &at(12.0, 5.0));
+    manager.pointer_up(&mut host, &at(12.0, 5.0));
+    assert!(host.document.as_ref().unwrap().guides.is_empty());
 }

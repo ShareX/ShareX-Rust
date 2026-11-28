@@ -15,6 +15,8 @@
 mod canvas;
 pub mod documents;
 pub mod layout;
+mod options;
+mod options_bar;
 mod overlays;
 pub mod picture;
 mod rulers;
