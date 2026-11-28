@@ -711,6 +711,10 @@
     }
   ],
   "ScreenRecordRegion": "0, 0, 0, 0",
+  "AutoCaptureRegion": "0, 0, 0, 0",
+  "AutoCaptureRepeatTime": 60.0,
+  "AutoCaptureMinimizeToTray": true,
+  "AutoCaptureWaitUpload": true,
   "ApplicationVersion": "18.0.1",
   "ProxySettings": {
     "ProxyMethod": "Manual",
