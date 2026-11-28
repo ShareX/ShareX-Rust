@@ -228,7 +228,8 @@ impl Tool for CountTool {
 
     fn options(&self, host: &dyn EditorHost) -> Vec<ToolOption> {
         let Some(doc) = host.document() else { return Vec::new() };
-        let Some(group) = doc.count_groups.get(doc.active_count_group.clamp(0, doc.count_groups.len() as i32 - 1).max(0) as usize) else { return Vec::new() };
+        // C# throws for a document without count groups; none is built here.
+        let Some(group) = doc.count_groups.get(doc.active_count_group.min(doc.count_groups.len() as i32 - 1).max(0) as usize) else { return Vec::new() };
         let active = doc.active_count_group;
         vec![
             ToolOption::Label { text: format1(tr(s::AnnotationTools_CountLabel), doc.counts.iter().filter(|c| c.group == active).count()), tooltip: None },
@@ -251,8 +252,8 @@ impl Tool for CountTool {
 
     fn set_option(&mut self, host: &mut dyn EditorHost, id: &str, value: OptionValue) {
         let Some(doc) = host.document_mut() else { return };
-        // The group the bar was built for.
-        let group_index = doc.active_count_group.clamp(0, doc.count_groups.len() as i32 - 1).max(0) as usize;
+        // The group the bar was built for (C# builds no bar without one).
+        let group_index = doc.active_count_group.min(doc.count_groups.len() as i32 - 1).max(0) as usize;
         match (id, value) {
             ("group", OptionValue::Index(i)) => {
                 doc.active_count_group = i as i32;

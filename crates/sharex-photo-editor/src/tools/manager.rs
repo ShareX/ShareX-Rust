@@ -239,6 +239,7 @@ impl ToolManager {
             return false;
         }
         let Key::Letter(letter) = key else { return false };
+        let letter = letter.to_ascii_uppercase();
         let matching: Vec<usize> = (0..self.groups.len()).filter(|&g| self.groups[g].tools.iter().any(|&t| shortcut(t) == Some(letter))).collect();
         if matching.is_empty() {
             return false;
@@ -263,6 +264,28 @@ impl ToolManager {
         let target = if shortcut(g.current) == Some(letter) { g.current } else { *g.tools.iter().find(|&&t| shortcut(t) == Some(letter)).unwrap() };
         self.select(host, target);
         true
+    }
+
+    /// Hands a press to the active tool. The window sends every canvas event through these, so tools that hand the
+    /// pointer to another tool (Move to Free Transform, in a later part) can do it here.
+    pub fn pointer_down(&mut self, host: &mut dyn EditorHost, input: &super::ToolInput) {
+        self.active_mut().pointer_down(host, input);
+    }
+
+    pub fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &super::ToolInput) {
+        self.active_mut().pointer_move(host, input);
+    }
+
+    pub fn pointer_up(&mut self, host: &mut dyn EditorHost, input: &super::ToolInput) {
+        self.active_mut().pointer_up(host, input);
+    }
+
+    pub fn key_down(&mut self, host: &mut dyn EditorHost, key: Key, modifiers: Modifiers) -> bool {
+        self.active_mut().key_down(host, key, modifiers)
+    }
+
+    pub fn key_up(&mut self, host: &mut dyn EditorHost, key: Key, modifiers: Modifiers) -> bool {
+        self.active_mut().key_up(host, key, modifiers)
     }
 
     /// Hands the answer to a [`super::TextPrompt`] back to the tool that asked.

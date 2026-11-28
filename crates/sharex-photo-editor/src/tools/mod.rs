@@ -20,6 +20,7 @@ pub use view::{DocumentView, ScreenPoint};
 
 use crate::blend::LayerBlendMode;
 use crate::color::Color;
+pub(crate) use crate::document::format1;
 use crate::document::PhotoDocument;
 use crate::geometry::{Point, PointI, Rect, RectI};
 use crate::imaging::SelectionMode;
@@ -229,7 +230,8 @@ impl ToolInput {
 }
 
 /// A question for the user that a tool waits on (`PromptTextAsync`). The window shows it and hands the answer, or
-/// `None` when cancelled, to [`ToolManager::answer_prompt`].
+/// `None` when cancelled, to [`ToolManager::answer_prompt`]. Like C#'s dialog it must be modal: the tool remembers
+/// what it asked about (a note's index), which canvas input in between could change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextPrompt {
     pub tool: ToolId,
@@ -293,8 +295,9 @@ pub enum OverlayItem {
     Handle { center: ScreenPoint, filled: bool, size: f64 },
     /// `Circle`: a halo ring one unit larger, filled with `fill`, then the pen's ring.
     Circle { center: ScreenPoint, radius: f64, pen: OverlayPen, fill: Option<OverlayFill> },
-    /// `Text`: a label at `at` plus the offset, on a rounded box (default dark grey at 200 alpha).
-    Text { at: ScreenPoint, text: String, offset: ScreenPoint, background: Option<Color> },
+    /// `Text`: a label at `at` plus the offset, on a rounded box (default dark grey at 200 alpha); on a given fill the
+    /// text takes whichever colour reads on it.
+    Text { at: ScreenPoint, text: String, offset: ScreenPoint, background: Option<OverlayFill> },
     /// A plain stroked ring (`DrawEllipse` with no fill).
     Ring { center: ScreenPoint, radius: f64, color: Color, width: f64 },
     /// A plain stroked open polyline (`DrawGeometry` with a pen only).
@@ -376,7 +379,7 @@ impl<'a> Overlay<'a> {
     }
 
     /// `Text` with C#'s default offset of 8, 8.
-    pub fn text(&mut self, at: Point, text: String, background: Option<Color>) {
+    pub fn text(&mut self, at: Point, text: String, background: Option<OverlayFill>) {
         let at = self.to_screen(at);
         self.items.push(OverlayItem::Text { at, text, offset: ScreenPoint::new(8.0, 8.0), background });
     }
@@ -425,11 +428,6 @@ pub enum OptionValue {
 }
 
 impl ToolOption {
-    /// `Percent`: a 0..1 value shown as 0 to 100 %.
-    pub fn percent(id: &'static str, label: String, value: f32, tooltip: Option<String>) -> ToolOption {
-        ToolOption::Number { id, label, min: 0.0, max: 100.0, value: value as f64 * 100.0, format: "0", suffix: Some("%".into()), increment: 1.0, width: 40.0, tooltip }
-    }
-
     /// `Number` with C#'s defaults for the increment (1) and the width (50).
     pub fn number(id: &'static str, label: String, min: f64, max: f64, value: f64, format: &'static str, suffix: Option<String>) -> ToolOption {
         ToolOption::Number { id, label, min, max, value: value.clamp(min, max), format, suffix, increment: 1.0, width: 50.0, tooltip: None }
@@ -538,9 +536,4 @@ pub fn drag_rect(start: Point, end: Point, square: bool, from_center: bool) -> R
 
 fn min_nan(a: f32, b: f32) -> f32 {
     if a.is_nan() || b.is_nan() { f32::NAN } else { a.min(b) }
-}
-
-/// The C# `string.Format` of a one-placeholder string.
-pub(crate) fn format1(template: &str, arg: impl std::fmt::Display) -> String {
-    template.replace("{0}", &arg.to_string())
 }
