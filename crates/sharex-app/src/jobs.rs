@@ -878,8 +878,42 @@ fn strip_metadata(path: std::path::PathBuf, task: TaskSettings, cx: &mut App) {
     .detach();
 }
 
-/// Strips `path`; the error box to show when that fails, None when it worked.
+/// The files a metadata strip is running on, by canonical path, and the signal a waiting strip wakes on.
+static STRIPPING: std::sync::LazyLock<(std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>, std::sync::Condvar)> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Holds one file for a metadata strip; dropping it lets the next strip of that file start.
+pub(crate) struct StripLock(std::path::PathBuf);
+
+impl StripLock {
+    /// Waits until no other strip holds `path` (compared by canonical path, or as given when it cannot be resolved), then
+    /// holds it. The strip runs off the UI thread, so a second press while the first still runs would strip the file
+    /// twice at once; the in-place formats fail the second open. C# strips on the UI thread, so the second press runs
+    /// after the first, and waiting here keeps that order. Blocks: call it off the UI thread.
+    pub(crate) fn acquire(path: &std::path::Path) -> Self {
+        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let (set, signal) = &*STRIPPING;
+        let mut held = set.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while held.contains(&key) {
+            held = signal.wait(held).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        held.insert(key.clone());
+        StripLock(key)
+    }
+}
+
+impl Drop for StripLock {
+    fn drop(&mut self) {
+        let (set, signal) = &*STRIPPING;
+        set.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.0);
+        signal.notify_all();
+    }
+}
+
+/// Strips `path`, after any strip of the same file still running ([`StripLock`]); the error box to show when that
+/// fails, None when it worked.
 fn strip_failure(path: &std::path::Path) -> Option<crate::message_box::MessageBox> {
+    let _lock = StripLock::acquire(path);
     match sharex_tools::metadata::strip(path) {
         Ok(()) => None,
         Err(e) => {
@@ -891,7 +925,7 @@ fn strip_failure(path: &std::path::Path) -> Option<crate::message_box::MessageBo
 
 #[cfg(test)]
 mod strip_metadata_tests {
-    use super::strip_failure;
+    use super::{StripLock, strip_failure};
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("sharex-strip-job-{name}-{}", std::process::id()));
@@ -963,6 +997,85 @@ mod strip_metadata_tests {
         assert!(!has_png_chunk(&file, b"tEXt"));
         assert_eq!(png_text(&file, "Comment"), None);
         assert!(image::open(&file).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A WebP (stripped in place) with a VP8X header and an EXIF chunk of `exif_len` bytes.
+    fn save_webp_with_exif(path: &std::path::Path, exif_len: usize) {
+        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            out.extend_from_slice(kind);
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(data);
+            if data.len() % 2 == 1 {
+                out.push(0);
+            }
+        }
+        let mut body = b"WEBP".to_vec();
+        chunk(&mut body, b"VP8X", &[0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        chunk(&mut body, b"EXIF", &vec![0xAB; exif_len]);
+        let mut riff = b"RIFF".to_vec();
+        riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        riff.extend_from_slice(&body);
+        std::fs::write(path, riff).unwrap();
+    }
+
+    fn has_riff_chunk(path: &std::path::Path, kind: &[u8; 4]) -> bool {
+        let bytes = std::fs::read(path).unwrap();
+        let mut pos = 12;
+        while pos + 8 <= bytes.len() {
+            let len = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            if &bytes[pos..pos + 4] == kind {
+                return true;
+            }
+            pos += 8 + len + (len & 1);
+        }
+        false
+    }
+
+    #[test]
+    fn a_second_strip_of_the_same_file_waits_for_the_first() {
+        let dir = temp_dir("lock");
+        let file = dir.join("a.webp");
+        std::fs::write(&file, b"x").unwrap();
+        let first = StripLock::acquire(&file);
+        let (tx, rx) = std::sync::mpsc::channel();
+        // The same file by another spelling still waits: the lock is by canonical path.
+        let other_spelling = dir.join(".").join("a.webp");
+        let waiter = std::thread::spawn(move || {
+            let _second = StripLock::acquire(&other_spelling);
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(200)).is_err(), "the second strip started while the first held the file");
+        // Another file does not wait.
+        drop(StripLock::acquire(&dir.join("b.webp")));
+        drop(first);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the second strip starts once the first is done");
+        waiter.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_strips_of_one_in_place_file_at_once_both_succeed() {
+        let dir = temp_dir("concurrent");
+        let file = dir.join("a.webp");
+        save_webp_with_exif(&file, 4 * 1024 * 1024);
+        assert!(has_riff_chunk(&file, b"EXIF"));
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let strips: Vec<_> = (0..2)
+            .map(|_| {
+                let (file, barrier) = (file.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    strip_failure(&file).map(|mb| mb.text)
+                })
+            })
+            .collect();
+        for strip in strips {
+            assert_eq!(strip.join().unwrap(), None, "neither strip shows an error box");
+        }
+        assert!(!has_riff_chunk(&file, b"EXIF"));
+        assert!(has_riff_chunk(&file, b"JUNK"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
