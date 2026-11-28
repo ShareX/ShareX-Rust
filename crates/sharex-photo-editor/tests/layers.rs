@@ -329,12 +329,12 @@ fn text_layout_matches_csharp() {
 }
 
 /// The box around the pixels with alpha of at least `threshold`, and the sum of all alpha ("ink").
-fn ink(rgba: &[u8], width: usize, threshold: u8) -> (Option<(usize, usize, usize, usize)>, u64) {
+fn ink(alpha: &[u8], width: usize, threshold: u8) -> (Option<(usize, usize, usize, usize)>, u64) {
     let mut bbox: Option<(usize, usize, usize, usize)> = None;
     let mut total = 0u64;
-    for (i, px) in rgba.chunks_exact(4).enumerate() {
-        total += px[3] as u64;
-        if px[3] >= threshold {
+    for (i, &a) in alpha.iter().enumerate() {
+        total += a as u64;
+        if a >= threshold {
             let (x, y) = (i % width, i / width);
             bbox = Some(bbox.map_or((x, y, x, y), |(l, t, r, b)| (l.min(x), t.min(y), r.max(x), b.max(y))));
         }
@@ -357,16 +357,18 @@ fn text_renders_close_to_csharp() {
     for (name, t) in text_layers() {
         let actual = compositor::flatten(&doc_sized(128, 64, vec![Layer::text("Text", t)]));
         let golden = &goldens.iter().find(|(n, _)| *n == format!("text/{name}")).expect("golden").1;
-        let (ab, ai) = ink(actual.data(), 128, 128);
+        // The golden holds only alpha.
+        let alpha: Vec<u8> = actual.data().chunks_exact(4).map(|p| p[3]).collect();
+        let (ab, ai) = ink(&alpha, 128, 128);
         let (eb, ei) = ink(&golden.rgba, 128, 128);
-        let d = diff(actual.data(), &golden.rgba);
+        let d = diff(&alpha, &golden.rgba);
         let ratio = if ei == 0 { if ai == 0 { 1.0 } else { f64::INFINITY } } else { ai as f64 / ei as f64 };
         let box_off = match (ab, eb) {
             (Some(a), Some(e)) => [a.0.abs_diff(e.0), a.1.abs_diff(e.1), a.2.abs_diff(e.2), a.3.abs_diff(e.3)].into_iter().max().unwrap_or(0),
             (None, None) => 0,
             _ => usize::MAX,
         };
-        println!("text/{name}: box {box_off} px off, ink {:.3} of C#, max {} in {} channels", ratio, d.max, d.channels);
+        println!("text/{name}: box {box_off} px off, ink {:.3} of C#, alpha max {} in {} pixels", ratio, d.max, d.channels);
         if box_off > 1 || !(0.92..=1.30).contains(&ratio) {
             failures.push(format!("text/{name}: box {box_off} px off, ink {ratio:.3} of C#"));
         }

@@ -208,7 +208,9 @@ static class Part2
             PhotoDocument doc = new(128, 64, 72, createBackground: false) { Title = "Test" };
             doc.Root.Add(t);
             using SKBitmap flat = Compositor.Flatten(doc);
-            w.Add($"text/{name}", flat);
+            // Only the alpha, which is what the Rust test compares.
+            byte[] rgba = Rgba(flat);
+            w.Add($"text/{name}", flat.Width, flat.Height, Enumerable.Range(0, rgba.Length / 4).Select(i => rgba[i * 4 + 3]).ToArray());
             doc.Dispose();
         }
     }
