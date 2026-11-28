@@ -8,6 +8,8 @@
 //! - [`compositor`] flattens a document or a set of layers into a premultiplied RGBA [`tiny_skia::Pixmap`].
 //! - [`blend`] has the blend modes and the CPU blend maths painting tools use; [`layer_ops`] paints onto and erases
 //!   pixel layers through a coverage mask and the selection.
+//! - [`transforms`] has the Image menu's transforms (crop, resize, canvas size, rotate, flip, perspective crop),
+//!   which resample through [`resample`] as Skia does.
 //!
 //! Pixels are premultiplied RGBA. Surfaces are shared between the document and its history until written
 //! ([`Surface::make_mut`]), as the C# copy-on-write surfaces are. Names shown to the user come from the C#
@@ -29,10 +31,12 @@ pub mod items;
 pub mod kinds;
 pub mod layer;
 pub mod layer_ops;
+pub mod resample;
 pub mod resources;
 pub mod sample;
 pub mod skia;
 pub mod style;
+pub mod transforms;
 pub mod shape;
 pub mod surface;
 pub mod text;
@@ -47,8 +51,10 @@ pub use history::{DocumentState, EntryId, History, HistoryEntry};
 pub use adjustment::{AdjustmentKind, AdjustmentSettings, ColorLut};
 pub use kinds::{AdjustmentContent, FillContent, FillKind, FrameContent, SmartFilter, SmartFilterRecipe, SmartObjectContent};
 pub use layer::{GroupContent, Layer, LayerContent, LayerId, LayerKind, RasterContent};
+pub use resample::{ResampleMethod, Sampling};
 pub use resources::{GradientDefinition, GradientStop, GradientType, PatternDefinition};
 pub use style::LayerStyle;
+pub use transforms::CanvasAnchor;
 pub use shape::{ShapeContent, StrokeCap, StrokeJoin, StrokePosition};
 pub use surface::{Mask, Surface};
 pub use text::{TextAlignment, TextAntiAlias, TextContent};

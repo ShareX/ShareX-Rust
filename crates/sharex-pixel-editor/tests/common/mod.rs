@@ -4,9 +4,10 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
-use sharex_pixel_editor::{CelImageId, LayerId, LayerKind, PixelBuffer, RectI, SelectionMask, Sprite, argb, compositor};
+use sharex_pixel_editor::{CelImage, CelImageId, LayerId, LayerKind, PixelBuffer, RectI, SelectionMask, Sprite, argb, compositor};
 
 /// The harness's xorshift generator.
 pub struct Rng(u32);
@@ -139,6 +140,12 @@ impl GoldenFile {
     pub fn take(&mut self, name: &str) -> Vec<Value> {
         self.seen.push(name.to_owned());
         self.expected.get(name).and_then(Value::as_array).cloned().unwrap_or_else(|| panic!("{name}: not an array in the golden file"))
+    }
+
+    /// The expected value of a check the test compares itself, as an object.
+    pub fn take_object(&mut self, name: &str) -> serde_json::Map<String, Value> {
+        self.seen.push(name.to_owned());
+        self.expected.get(name).and_then(Value::as_object).cloned().unwrap_or_else(|| panic!("{name}: not an object in the golden file"))
     }
 
     /// Panics with every difference, and with checks the golden file has that the test never made.
@@ -287,3 +294,25 @@ pub fn paint(sprite: &mut Sprite, layer: LayerId, frame: i32, rng: &mut Rng, cou
     }
 }
 
+/// The twin of `OpsScenarios.Dump`.
+pub fn ops_dump(sprite: &Sprite) -> Value {
+    let mut value = dump(sprite);
+    value["total_duration"] = json!(sprite.total_duration());
+    value["tag_at"] = Value::Array((-1..sprite.frame_count() + 1).map(|f| sprite.tag_at(f).map_or(Value::Null, |t| json!(t.name))).collect());
+    let mut tilesets = Vec::new();
+    for id in sprite.pixel_layer_ids() {
+        let layer = sprite.pixel_layer(id).unwrap();
+        let Some(set) = &layer.tileset else { continue };
+        let images: Vec<Option<&CelImage>> = layer.cels.iter().map(|c| c.and_then(|c| sprite.image(c.image))).collect();
+        tilesets.push(json!({
+            "layer": id.0,
+            "tile_width": set.tile_width,
+            "tile_height": set.tile_height,
+            "tiles": Value::Array(set.tiles.iter().map(|t| buffer(t)).collect()),
+            "maps": Value::Array(images.iter().map(|i| i.and_then(|i| i.map.as_ref()).map_or(Value::Null, |m| ints(m.iter().copied()))).collect()),
+            "rendered": Value::Array(images.iter().map(|i| i.map_or(Value::Null, |i| json!(i.rendered.as_ref().is_some_and(|r| Arc::ptr_eq(r, &i.buffer))))).collect()),
+        }));
+    }
+    value["tilesets"] = Value::Array(tilesets);
+    value
+}
