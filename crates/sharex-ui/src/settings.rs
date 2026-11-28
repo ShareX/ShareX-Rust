@@ -48,8 +48,10 @@ pub enum Row {
     /// `Button.compact`s in a row ([`Row::button`], [`Row::buttons`]).
     Buttons { buttons: Vec<(SharedString, Action)>, enabled: Option<Get<bool>> },
     /// A text box with buttons after it (`Grid ColumnDefinitions="*,Auto,Auto"`), like a path with Browse and Open.
-    /// The box follows the value when a button changes it.
-    TextButtons { get: Get<String>, set: Set<String>, buttons: Vec<(SharedString, Action)> },
+    /// The box follows the value when a button changes it. `spacing`: the grid's `ColumnSpacing` (8 unless
+    /// [`Row::column_spacing`] sets it). `height`: the box's height when the grid's row is taller than the box
+    /// ([`Row::box_height`]).
+    TextButtons { get: Get<String>, set: Set<String>, buttons: Vec<(SharedString, Action)>, spacing: f32, height: Option<f32>, enabled: Option<Get<bool>> },
     Hint(SharedString),
     /// A button showing the current value that opens a menu (`TaskMenu`, `TaskFlagsMenu`, `DestinationMenu`).
     Menu { label: Option<SharedString>, icon: Get<&'static str>, text: Get<SharedString>, menu: Rc<dyn Fn(&App) -> Vec<crate::flyout::FlyoutEntry>>, min_width: f32, enabled: Option<Get<bool>> },
@@ -132,7 +134,24 @@ impl Row {
     }
 
     pub fn text_buttons(get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static, buttons: Vec<(SharedString, Action)>) -> Self {
-        Row::TextButtons { get: Rc::new(get), set: Rc::new(set), buttons }
+        Row::TextButtons { get: Rc::new(get), set: Rc::new(set), buttons, spacing: 8.0, height: None, enabled: None }
+    }
+
+    /// The space between a [`Row::TextButtons`] box and its buttons (the grid's `ColumnSpacing`).
+    pub fn column_spacing(self, spacing: f32) -> Self {
+        match self {
+            Row::TextButtons { get, set, buttons, height, enabled, .. } => Row::TextButtons { get, set, buttons, spacing, height, enabled },
+            r => r,
+        }
+    }
+
+    /// The height of a [`Row::TextButtons`] box, which stretches to the grid's row: 40 where the window leaves its
+    /// buttons the global `Button` style's `Height` of 40 (Task settings' `InputWithButton`), with the button centred.
+    pub fn box_height(self, height: f32) -> Self {
+        match self {
+            Row::TextButtons { get, set, buttons, spacing, enabled, .. } => Row::TextButtons { get, set, buttons, spacing, height: Some(height), enabled },
+            r => r,
+        }
     }
 
     pub fn hint(text: impl Into<SharedString>) -> Self {
@@ -180,7 +199,7 @@ impl Row {
     /// Enables the row only while `enabled` is true (`IsEnabled` bindings, and `EnabledCard`, which disables a card's
     /// controls while a hotkey inherits its section). It replaces any condition the row had, so give the whole one.
     /// A disabled row keeps its label's colour: an Avalonia `TextBlock` has no disabled look. Rows built on render
-    /// ([`Row::Custom`], [`Row::LabeledCustom`], [`Row::Color`], [`Row::TextButtons`], [`Row::Hint`]) are left as they are.
+    /// ([`Row::Custom`], [`Row::LabeledCustom`], [`Row::Color`], [`Row::Hint`]) are left as they are.
     pub fn enabled_when(self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
         self.with_enabled(Rc::new(enabled))
     }
@@ -195,6 +214,7 @@ impl Row {
             Row::TextArea { label, get, set, min_height, .. } => Row::TextArea { label, get, set, min_height, enabled: e },
             Row::Number { label, min, max, step, single, get, set, suffix, .. } => Row::Number { label, min, max, step, single, get, set, suffix, enabled: e },
             Row::Buttons { buttons, .. } => Row::Buttons { buttons, enabled: e },
+            Row::TextButtons { get, set, buttons, spacing, height, .. } => Row::TextButtons { get, set, buttons, spacing, height, enabled: e },
             Row::Visible { visible, row } => Row::Visible { visible, row: Box::new(row.with_enabled(enabled)) },
             Row::Searched { texts, row } => Row::Searched { texts, row: Box::new(row.with_enabled(enabled)) },
             r => r,
@@ -978,8 +998,9 @@ impl SettingsView {
                 }
                 row.into_any_element()
             }
-            Row::TextButtons { get, set, buttons } => {
+            Row::TextButtons { get, set, buttons, spacing, height, enabled } => {
                 let value = get(cx);
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let state = self.input(&key, value.clone(), set.clone(), get.clone(), false, None, window, cx);
                 // A button (Browse) changed the value: show it. Only a change of the stored value counts, so text
                 // being composed in the box (IME) is left alone. The value is already stored, and `set_value` sends
@@ -991,10 +1012,13 @@ impl SettingsView {
                         state.update(cx, |s, cx| s.set_value(value, window, cx));
                     }
                 }
-                let mut row = div().flex().items_center().gap(px(8.0)).child(settings_text_box_for(&state.focus_handle(cx), true, &p, &d).min_w(px(300.0)).flex_1().child(crate::text_menu::input(frame_input(&state), &state)).child(reveal_input(&state, cx)));
+                // A disabled box takes no input and no pointer, and Tab passes it by, as a disabled button does.
+                crate::focus::skip_input(&state, !enabled, cx);
+                let input = crate::text_menu::input(frame_input(&state).disabled(!enabled), &state);
+                let mut row = div().flex().items_center().gap(px(*spacing)).child(settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d).min_w(px(300.0)).flex_1().when_some(*height, |b, h| b.h(px(h))).child(input).child(reveal_input(&state, cx)));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
-                    row = row.child(settings_button(SharedString::from(format!("{key}-{i}")), label.clone(), &p, &d, move |w, cx| action(w, cx)));
+                    row = row.child(button(SharedString::from(format!("{key}-{i}")), label.clone(), enabled, &p, &d, move |w, cx| action(w, cx)));
                 }
                 row.into_any_element()
             }
