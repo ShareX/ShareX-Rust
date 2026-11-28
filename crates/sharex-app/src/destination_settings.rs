@@ -2472,7 +2472,7 @@ impl Render for DestinationSettingsWindow {
             )
             .when(self.open_combo.is_some(), |d| {
                 let entity = cx.entity().downgrade();
-                d.child(sharex_ui::flyout::dismiss_layer(move |_, cx| {
+                d.child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
                     let _ = entity.update(cx, |this, cx| {
                         this.open_combo = None;
                         cx.notify();

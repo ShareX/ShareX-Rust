@@ -855,6 +855,16 @@ impl Render for ColorPickerWindow {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(p.text_secondary))
             .bg(hsla(p.background_main))
+            // The Copy menu is a `MenuFlyout`: a press outside it only closes it.
+            .when(self.copy_menu.is_some(), |d| {
+                let view = cx.entity().downgrade();
+                d.child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.copy_menu = None;
+                        cx.notify();
+                    });
+                }))
+            })
             .child(
                 div()
                     .p(px(16.0))

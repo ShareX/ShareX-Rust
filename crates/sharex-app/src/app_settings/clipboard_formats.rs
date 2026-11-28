@@ -482,22 +482,12 @@ impl ClipboardFormatsPage {
             .justify_center()
             .child(dialog)
             .when_some(menu, |d, (position, menu)| {
-                // A press of either button outside the menu closes it, as an Avalonia popup does.
-                let close_right = close_menu.clone();
-                d.child(
-                    div()
-                        .id("clipboard-format-menu-dismiss")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
-                            let _ = close_menu.update(cx, |this, cx| this.close_menu(cx));
-                        })
-                        .on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| {
-                            let _ = close_right.update(cx, |this, cx| this.close_menu(cx));
-                        }),
-                )
-                .child(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu))
+                // The text box's `ContextMenu`: a press of any button outside it closes it and goes on to what is under
+                // it. Over the editor (priority 3), the layer under the menu.
+                d.child(sharex_ui::dismiss::window_layer("clipboard-format-menu-dismiss", sharex_ui::dismiss::Kind::ContextMenu, 4, viewport, move |_, cx| {
+                    let _ = close_menu.update(cx, |this, cx| this.close_menu(cx));
+                }))
+                .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(5))
             });
         gpui::deferred(gpui::anchored().position(point(px(0.0), px(0.0))).child(scrim)).with_priority(3).into_any_element()
     }

@@ -240,6 +240,7 @@ impl MainWindow {
         self.selection.keyboard_focus = None;
         // The release opens the task's menu (MW-04), not the one beside the tasks.
         self.task_area_right_press = false;
+        self.task_right_press = true;
         self.selection.selection.right_press(id);
         cx.stop_propagation();
         cx.notify();

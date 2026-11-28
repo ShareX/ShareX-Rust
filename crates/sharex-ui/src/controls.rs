@@ -134,7 +134,9 @@ impl RenderOnce for IconButton {
             .flex()
             .items_center()
             .justify_center()
-            .child(button_icon(self.icon, self.icon_size, self.active, !self.disabled, &p));
+            .child(button_icon(self.icon, self.icon_size, self.active, !self.disabled, &p))
+            // As in `DropdownButton`: toolbars of icon buttons open popups that note the press that closed them.
+            .child(crate::dismiss::release_watcher());
         if let Some(text) = tooltip {
             el = el.tooltip(move |window, cx| Tooltip::view(text.clone(), window, cx));
         }
@@ -393,7 +395,10 @@ impl RenderOnce for DropdownButton {
             .flex()
             .items_center()
             .map(|d| if self.stretch { d.child(div().flex_1().flex().child(self.content)) } else { d.child(self.content).child(div().flex_1()) })
-            .child(div().ml(px(self.chevron_margin.0)).mr(px(self.chevron_margin.1)).child(chevron));
+            .child(div().ml(px(self.chevron_margin.0)).mr(px(self.chevron_margin.1)).child(chevron))
+            // The popups that close on a press outside them without a dismiss layer note the press for their button
+            // (`crate::dismiss::closed_by_press`); this forgets it once its release has been handled.
+            .child(crate::dismiss::release_watcher());
         if let Some(name) = self.name.clone().or_else(|| self.tooltip.clone()) {
             el = crate::a11y::name(el, name);
         }
