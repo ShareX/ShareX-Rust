@@ -16,6 +16,9 @@ pub enum StrokePosition {
 }
 
 impl StrokePosition {
+    /// Every member, in the C# enum's order (its numbers).
+    pub const ALL: [StrokePosition; 3] = [StrokePosition::Outside, StrokePosition::Inside, StrokePosition::Center];
+
     pub fn id(self) -> &'static str {
         match self {
             StrokePosition::Outside => "Outside",

@@ -15,6 +15,9 @@ pub enum FillType {
 }
 
 impl FillType {
+    /// Every member, in the C# enum's order (its numbers).
+    pub const ALL: [FillType; 4] = [FillType::Winding, FillType::EvenOdd, FillType::InverseWinding, FillType::InverseEvenOdd];
+
     /// The C# enum member name, which the project file stores.
     pub fn id(self) -> &'static str {
         match self {
