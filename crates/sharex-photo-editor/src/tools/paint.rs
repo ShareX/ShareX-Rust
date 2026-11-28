@@ -23,13 +23,10 @@ use crate::resources::BrushPreset;
 /// otherwise of the whole flattened state, by document position.
 pub fn history_sampler(doc: &PhotoDocument, layer: Option<LayerId>) -> Option<Box<dyn Fn(i32, i32) -> u32>> {
     let state: Arc<DocumentState> = doc.history().source()?.state().clone();
-    if let Some(id) = layer
-        && state.find_raster_layer(id).is_some()
-    {
-        return Some(Box::new(move |x, y| {
-            let raster = state.find_raster_layer(id).unwrap();
-            image_ops::get_pixel(raster.surface.pixmap(), x - raster.offset.x, y - raster.offset.y)
-        }));
+    if let Some(raster) = layer.and_then(|id| state.find_raster_layer(id)) {
+        // The layer's pixels, looked up once.
+        let (surface, offset) = (raster.surface.clone(), raster.offset);
+        return Some(Box::new(move |x, y| image_ops::get_pixel(surface.pixmap(), x - offset.x, y - offset.y)));
     }
     Some(Box::new(move |x, y| image_ops::get_pixel(state.composite(), x, y)))
 }
@@ -634,7 +631,7 @@ const ART_STYLES: [ArtStyle; 8] =
     [ArtStyle::TightShort, ArtStyle::TightMedium, ArtStyle::TightLong, ArtStyle::LooseMedium, ArtStyle::LooseLong, ArtStyle::Dab, ArtStyle::TightCurl, ArtStyle::LooseCurl];
 
 /// The Art History Brush (`ArtHistoryBrushTool`): stylised strokes in the history source's colours. C# draws them
-/// with an unseeded `Random`, so they differ every time; this uses the thread's random generator the same way.
+/// with an unseeded `Random`, so they differ every time; this seeds .NET's `Random` from the clock to the same end.
 pub struct ArtHistoryBrushKind {
     pub style: ArtStyle,
     pub area: f32,

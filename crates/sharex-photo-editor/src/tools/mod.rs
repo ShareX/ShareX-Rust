@@ -549,7 +549,7 @@ pub trait Tool: Any {
         ToolCursor::Crosshair
     }
     /// The brush outline's diameter in document pixels, or 0 for none.
-    fn brush_outline_size(&self) -> f32 {
+    fn brush_outline_size(&self, _host: &dyn EditorHost) -> f32 {
         0.0
     }
     /// Whether an interaction is under way that Enter or Escape finishes.

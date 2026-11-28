@@ -173,7 +173,7 @@ impl BrushBase {
 
     /// Runs `f` on the target's pixels (`PaintTarget.Surface`). The quick mask is the base's own copy; the
     /// document gets it back through [`Self::apply_target`].
-    fn with_target<R>(&mut self, host: &mut dyn EditorHost, f: impl FnOnce(&mut StrokeTarget) -> R) -> Option<R> {
+    pub(crate) fn with_target<R>(&mut self, host: &mut dyn EditorHost, f: impl FnOnce(&mut StrokeTarget) -> R) -> Option<R> {
         let target = self.target.clone()?;
         let doc = host.document_mut()?;
         let (w, h) = (doc.width(), doc.height());
@@ -182,9 +182,13 @@ impl BrushBase {
             PaintSurface::LayerMask(id) => f(&mut StrokeTarget::Mask(doc.find_layer_mut(id)?.writable_mask(w, h))),
             PaintSurface::Channel(i) => f(&mut StrokeTarget::Mask(doc.channels.get_mut(i)?.mask.make_mut())),
             PaintSurface::QuickMask => {
-                // The document's copy goes first, so the mask is written in place.
+                // The document's copy goes first, so the mask is written in place, and it comes straight back: C#
+                // paints the live selection itself.
                 doc.set_selection_live(None);
-                f(&mut StrokeTarget::Mask(self.quick_mask.as_mut()?.make_mut()))
+                let mask = self.quick_mask.as_mut()?;
+                let result = f(&mut StrokeTarget::Mask(mask.make_mut()));
+                doc.set_selection_live(Some(mask.clone()));
+                result
             }
         })
     }
@@ -264,7 +268,8 @@ impl BrushBase {
             target = Point::new(self.smoothed.x + dx / distance * step, self.smoothed.y + dy / distance * step);
         }
         let mut stroke = self.stroke.take().unwrap();
-        self.with_target(host, |t| stroke.line_to(t, target, input.pressure));
+        // A stroke left from before a tool switch skips a surface an undo has since resized.
+        self.with_target(host, |t| if stroke.fits(t) { stroke.line_to(t, target, input.pressure) });
         self.stroke = Some(stroke);
         self.smoothed = target;
         self.apply_target(host);
@@ -280,7 +285,7 @@ impl BrushBase {
         let mut stroke = self.stroke.take().unwrap();
         if self.smoothing > 0.0 {
             let (p, pressure) = (self.last_input, self.last_pressure);
-            self.with_target(host, |t| stroke.line_to(t, p, pressure));
+            self.with_target(host, |t| if stroke.fits(t) { stroke.line_to(t, p, pressure) });
         }
         self.last_stroke_end = Some(self.last_input);
         let dirty = stroke.dirty();
@@ -304,7 +309,7 @@ impl BrushBase {
     fn timer_tick(&mut self, host: &mut dyn EditorHost) {
         let Some(mut stroke) = self.stroke.take() else { return };
         let (p, pressure) = (self.smoothed, self.last_pressure);
-        self.with_target(host, |t| stroke.dab(t, p, pressure));
+        self.with_target(host, |t| if stroke.fits(t) { stroke.dab(t, p, pressure) });
         self.stroke = Some(stroke);
         host.invalidate_canvas(Some(self.dab_rect(p)));
     }
@@ -485,8 +490,8 @@ impl<K: BrushKind> Tool for Painting<K> {
     fn cursor(&self) -> ToolCursor {
         ToolCursor::Brush
     }
-    fn brush_outline_size(&self) -> f32 {
-        self.base.size
+    fn brush_outline_size(&self, host: &dyn EditorHost) -> f32 {
+        self.kind.brush_outline_size(&self.base, host)
     }
 
     fn deactivate(&mut self, host: &mut dyn EditorHost) {

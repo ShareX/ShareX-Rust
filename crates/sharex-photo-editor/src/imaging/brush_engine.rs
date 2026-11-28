@@ -145,6 +145,11 @@ impl BrushStroke {
         self.mode
     }
 
+    /// Whether `target` is the size of the one the stroke started on (after an undo it may not be).
+    pub fn fits(&self, target: &StrokeTarget) -> bool {
+        target.size() == (self.width, self.height)
+    }
+
     /// The area painted so far, in document coordinates (`Dirty`).
     pub fn dirty(&self) -> RectI {
         self.dirty

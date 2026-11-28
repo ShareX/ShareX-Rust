@@ -842,3 +842,29 @@ fn the_art_history_brush_paints_from_the_source() {
     assert_ne!(pixels(&host), white, "the art brush painted");
     assert_eq!(host.document.as_ref().unwrap().history().current().unwrap().name, "Art History Brush");
 }
+
+/// Painting the quick mask paints the selection in place: a stroke that paints nothing, off the canvas, leaves it.
+#[test]
+fn a_stroke_off_the_canvas_keeps_the_quick_mask() {
+    let mut host = TestHost::new();
+    let mut doc = PhotoDocument::with_options(32, 24, 72.0, false, None);
+    let root = doc.root().id();
+    let layer = raster_at("Base", 0, 32, 24, 0, 0);
+    let id = layer.id();
+    doc.add_to_group(root, layer, None);
+    doc.active_layer = Some(id);
+    doc.init_history("Open");
+    doc.set_selection(Some(mask_ops::from_rect(RectI::new(4, 4, 20, 20), 32, 24)));
+    doc.quick_mask = true;
+    host.document = Some(doc);
+    host.view = Some(DocumentView::new(32, 24));
+    let mut manager = ToolManager::new(&host);
+    let at = |x: f32, y: f32| ToolInput { doc: Point::new(x, y), left_button: true, ..ToolInput::default() };
+    let brush = manager.get_mut(ToolId::Brush).unwrap();
+    brush.set_option(&mut host, "brushsize", OptionValue::Number(4.0));
+    brush.pointer_down(&mut host, &at(-50.0, -50.0));
+    brush.pointer_move(&mut host, &at(-60.0, -50.0));
+    brush.pointer_up(&mut host, &at(-60.0, -50.0));
+    let selection = host.document.as_ref().unwrap().selection().expect("the quick mask is still there");
+    assert_eq!(selection.bounds(), RectI::new(4, 4, 20, 20));
+}
