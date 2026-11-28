@@ -444,17 +444,20 @@ impl SettingsView {
         self.open_color = Some((key, picker, sub));
     }
 
-    /// A text input bound to a row, created once and kept while the page shows.
-    fn input(&mut self, key: &str, value: String, set: Set<String>, password: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    /// A text input bound to a row, created once and kept while the page shows. `stored` reads the row's value as the
+    /// box shows it, so what typing stored counts as shown ([`stored_changed`]).
+    fn input(&mut self, key: &str, value: String, set: Set<String>, stored: Get<String>, password: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         if let Some((state, _)) = self.inputs.get(key) {
             return state.clone();
         }
         let state = cx.new(|cx| InputState::new(window, cx).default_value(value).masked(password));
         let on_change = self.on_change.clone();
-        let sub = cx.subscribe(&state, move |_, state, e: &InputEvent, cx| {
+        let k = key.to_string();
+        let sub = cx.subscribe(&state, move |view, state, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 let v = state.read(cx).value().to_string();
                 set(v, cx);
+                typed(&mut view.synced, &k, stored(cx));
                 on_change(cx);
                 // Rows built from the value (a preview of a typed path) show it as it is typed.
                 cx.notify();
@@ -467,23 +470,26 @@ impl SettingsView {
     /// Whether the box at `key` should show its stored value because it changed since the box last showed it (its
     /// section was turned on, so it shows the hotkey's own value, or another row or window wrote it). While the box is
     /// being edited (focused in the active window) the change waits, so it is applied once the box loses the focus or
-    /// its window is deactivated; what is typed is stored as typed, so by then it matches the box and nothing moves.
+    /// its window is deactivated. What typing stores counts as shown ([`typed`]), so a box whose text is stored in
+    /// another form (an extension list, a number) isn't rewritten under the caret.
     fn stored_changed(&mut self, key: &str, value: &str, editing: bool) -> bool {
         stored_changed(&mut self.synced, key, value, editing)
     }
 
     /// The state of a [`Row::TextArea`] box, made on its first render: wrapping, and as tall as its lines so the box
     /// can centre them and grow with them ([`crate::text_area::centred`]).
-    fn text_area(&mut self, key: &str, value: String, set: Set<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
+    fn text_area(&mut self, key: &str, value: String, set: Set<String>, stored: Get<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
         if let Some((state, _)) = self.text_areas.get(key) {
             return state.clone();
         }
         let state = cx.new(|cx| crate::text_area::centred(TextareaState::new(window, cx).soft_wrap(true), cx).default_value(value));
         let on_change = self.on_change.clone();
-        let sub = cx.subscribe(&state, move |_, state, e: &InputEvent, cx| {
+        let k = key.to_string();
+        let sub = cx.subscribe(&state, move |view, state, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 let v = state.read(cx).value().to_string();
                 set(v, cx);
+                typed(&mut view.synced, &k, stored(cx));
                 on_change(cx);
                 cx.notify();
             }
@@ -579,7 +585,7 @@ impl SettingsView {
             Row::Text { label, get, set, password, code_menu, enabled } => {
                 let value = get(cx);
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
-                let state = self.input(&key, value.clone(), set.clone(), *password, window, cx);
+                let state = self.input(&key, value.clone(), set.clone(), get.clone(), *password, window, cx);
                 if self.stored_changed(&key, &value, window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
                     state.update(cx, |s, cx| s.set_value(value, window, cx));
                 }
@@ -597,7 +603,7 @@ impl SettingsView {
             Row::TextArea { label, get, set, min_height, enabled } => {
                 let value = get(cx);
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
-                let state = self.text_area(&key, value.clone(), set.clone(), window, cx);
+                let state = self.text_area(&key, value.clone(), set.clone(), get.clone(), window, cx);
                 if self.stored_changed(&key, &value, window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
                     state.update(cx, |s, cx| s.set_value(value, window, cx));
                 }
@@ -638,7 +644,11 @@ impl SettingsView {
                         }
                     })
                 };
-                let state = self.input(&key, format_number(value), set_text, false, window, cx);
+                let stored: Get<String> = {
+                    let get = get.clone();
+                    Rc::new(move |cx: &App| format_number(get(cx)))
+                };
+                let state = self.input(&key, format_number(value), set_text, stored, false, window, cx);
                 if self.stored_changed(&key, &format_number(value), window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != format_number(value) {
                     state.update(cx, |s, cx| s.set_value(format_number(value), window, cx));
                 }
@@ -693,7 +703,7 @@ impl SettingsView {
             }
             Row::TextButtons { get, set, buttons } => {
                 let value = get(cx);
-                let state = self.input(&key, value.clone(), set.clone(), false, window, cx);
+                let state = self.input(&key, value.clone(), set.clone(), get.clone(), false, window, cx);
                 // A button (Browse) changed the value: show it. Only a change of the stored value counts, so text
                 // being composed in the box (IME) is left alone. The value is already stored, and `set_value` sends
                 // no change event.
@@ -860,6 +870,11 @@ fn button(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     crate::flyout::thickness_padding(compact_button(id, label, enabled, p, on_click).h(px(d.settings_control_min_height)), d.settings_button_padding)
+}
+
+/// Typing in the box at `key` stored `stored`: the box shows it, in its own form, so it isn't a change to show.
+fn typed(synced: &mut HashMap<String, String>, key: &str, stored: String) {
+    synced.insert(key.to_string(), stored);
 }
 
 /// [`SettingsView::stored_changed`], over the values each box last showed.
@@ -1158,6 +1173,10 @@ mod tests {
         assert!(stored_changed(&mut synced, "k", "b", false), "the change waits until the box is left");
         assert!(!stored_changed(&mut synced, "k", "b", false));
         assert!(stored_changed(&mut synced, "k", "c", false), "a box that isn't being edited shows a change at once");
+        // Typing `jpg,` in an extension list stores `jpg`: leaving the box doesn't rewrite it.
+        stored_changed(&mut synced, "ext", "jpg, png", false);
+        typed(&mut synced, "ext", "jpg".into());
+        assert!(!stored_changed(&mut synced, "ext", "jpg", false));
     }
 
     #[test]
