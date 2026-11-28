@@ -16,6 +16,9 @@ fixed inputs and writes what it produces to `crates/sharex-pixel-editor/tests/go
 - `ExportScenarios.cs` covers exporting: rendered frames, sprite sheet plans and their JSON, sequence names, and the
   GIF, APNG, JPEG and WebP files in `tests/golden/export`. It exports some of the golden projects, so it runs after
   `FileScenarios.cs`. Its twin is `tests/export_parity.rs`.
+- `ImportScenarios.cs` covers opening images and cutting sheets into frames. It writes its input files (still images
+  with every EXIF orientation, a cut-short PNG, animated GIF and WebP with every disposal and blend) into
+  `tests/golden/import` and records what C# opens from them. Its twin is `tests/import_parity.rs`.
 - Values compare exactly: pixels as `AARRGGBB` hex (large images as their size and an FNV-1a hash), floats as the hex
   of their bits, palette indices and history state as they are, and GIFs byte for byte. The exceptions are measured and
   stated in the tests: the smooth resize, APNG's zlib data (compared once inflated) and JPEG (a different encoder).
