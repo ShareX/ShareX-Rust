@@ -189,7 +189,12 @@ impl PixelEditorWindow {
         let preset = div()
             .relative()
             .child(
-                controls::icon_button("px-options-preset", tr(tool.title()), tool_icon(tool), 20.0, (40.0, 30.0), false)
+                // `Button.icon` with `Padding = new Thickness(5, 3)` round the 20px icon, 3 apart from the 10px chevron.
+                controls::icon_button("px-options-preset", tr(tool.title()), tool_icon(tool), 20.0, (0.0, 0.0), false)
+                    .w_auto()
+                    .h_auto()
+                    .px(px(5.0))
+                    .py(px(3.0))
                     .tooltip(chrome::tooltip(tr(tool.title()).to_owned()))
                     .child(icon(icons::CHEVRON_DOWN, 10.0, c::TEXT))
                     .gap(px(3.0))
@@ -243,8 +248,9 @@ impl PixelEditorWindow {
                     .items_center()
                     .gap(px(6.0))
                     .child(div().whitespace_nowrap().child(label.clone()))
-                    .child(controls::field(("px-option-number", i)).w(px(width)).flex().items_center().px(px(5.0)).when_some(input, |d, state| {
-                        d.child(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().text_size(px(12.0)), label))
+                    // The box is 22 high (`MinHeight = 22`); the input keeps to it.
+                    .child(controls::field(("px-option-number", i)).w(px(width)).h(px(22.0)).flex().items_center().px(px(5.0)).overflow_hidden().when_some(input, |d, state| {
+                        d.child(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().h(px(20.0)).text_size(px(12.0)), label))
                     }))
                     .when_some(suffix, |d, suffix| d.child(div().ml(px(-3.0)).mr(px(2.0)).text_color(hsla(c::TEXT_DIM)).child(suffix)))
                     .into_any_element()

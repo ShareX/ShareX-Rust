@@ -83,6 +83,7 @@ pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_wi
     let text: SharedString = text.into();
     sharex_ui::a11y::name(field(id), text.clone())
         .min_w(px(min_width))
+        .h(px(22.0))
         .pl(px(6.0))
         .pr(px(4.0))
         .flex()
@@ -90,16 +91,19 @@ pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_wi
         .gap(px(4.0))
         .hover(|s| s.bg(hsla(COMBO_HOVER)))
         .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(text))
-        .child(div().mr(px(6.0)).child(icon(sharex_icons::app::CHEVRON_DOWN, 8.0, c::TEXT_DIM)))
+        // Fluent's glyph in an 8px box draws about 10 wide; the icon set's chevron has room round it, so 12.
+        .child(div().mr(px(6.0)).child(icon(sharex_icons::app::CHEVRON_DOWN, 12.0, c::TEXT_DIM)))
 }
 
-/// `CheckBox`: a 14px box (radius 2, the field fill and a grey outline; checked, light with a dark check) in a 20 high
-/// row, 6 before the 12px label.
+/// `CheckBox`: a 20px box (radius 2, the field fill and a grey outline; checked, light with a dark check) in a 20 high
+/// row, 6 before the 12px label. The theme's 14px `NormalRectangle` doesn't take in the C# app: captured, the box is 20
+/// square, Fluent's own size.
 pub fn check_box(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
     let label: SharedString = label.into();
-    let boxed = div().flex_none().size(px(14.0)).rounded(px(2.0)).border_1().flex().items_center().justify_center();
+    let boxed = div().flex_none().size(px(20.0)).rounded(px(2.0)).border_1().flex().items_center().justify_center();
     let boxed = if checked {
-        boxed.bg(hsla(CHECKED)).border_color(hsla(CHECKED)).child(icon(sharex_icons::app::CHECK, 12.0, CHECK_GLYPH))
+        // The glyph draws about 12 wide (`CheckGlyph` 12 in a 16 `Viewbox`); the icon set's check has room round it.
+        boxed.bg(hsla(CHECKED)).border_color(hsla(CHECKED)).child(icon(sharex_icons::app::CHECK, 16.0, CHECK_GLYPH))
     } else {
         boxed.bg(hsla(c::FIELD)).border_color(hsla(CHECK_BORDER))
     };
