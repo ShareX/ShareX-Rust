@@ -19,6 +19,8 @@ pub struct DocumentEntry {
     /// The document an after capture task opened (`TaskDocument`): closing it hands its flattened image back, with no
     /// save prompt.
     pub task: bool,
+    /// The marching ants' dash phase (`DocumentView.AntsPhase`), stepped every 150ms while they show.
+    pub ants_phase: u8,
 }
 
 impl DocumentEntry {
@@ -32,7 +34,7 @@ impl DocumentEntry {
         display.mark_dirty(None, doc.bounds());
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        DocumentEntry { id, doc, view, display, task: false }
+        DocumentEntry { id, doc, view, display, task: false, ants_phase: 0 }
     }
 
     /// Takes the document's pending changes into the display (`Document.Invalidated` → `MarkDirty`, inflated by 2px as

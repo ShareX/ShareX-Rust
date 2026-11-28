@@ -108,6 +108,9 @@ fn channel(id: &str) -> Option<ChannelView> {
 impl PhotoEditorWindow {
     /// `CanExecute`: whether the command runs now. A command whose part isn't ported yet never does.
     pub(crate) fn can_execute(&self, id: &str) -> bool {
+        if crate::doc_commands::ports(id) {
+            return crate::doc_commands::can_execute(id, self.active_doc());
+        }
         if !PORTED.contains(&id) {
             return false;
         }
@@ -139,24 +142,36 @@ impl PhotoEditorWindow {
         if let Some(c) = channel(id) {
             return Some(self.active_doc().is_some_and(|d| d.channel_view == c));
         }
+        if let Some(checked) = crate::doc_commands::is_checked(id, self.active_doc()) {
+            return Some(checked);
+        }
         // The commands C# registers with an `isChecked`, whose parts come later, still show their check column.
         Some(match id {
             "window.tools" => self.settings.toolbar_visible,
             "window.toolsTwoColumns" => self.settings.toolbar_two_columns,
             "window.options" => self.settings.options_visible,
             "window.dock" => self.settings.right_dock_visible,
-            "select.quickMask" => self.active_doc().is_some_and(|d| d.quick_mask),
-            "layer.mask.edit" => self.active_doc().is_some_and(|d| d.editing_mask),
             _ if id.starts_with("window.panel.") => false,
             _ if id.starts_with("type.aa.") || id == "type.horizontal" || id == "type.vertical" => false,
             _ => return None,
         })
     }
 
-    /// `Execute`: runs the command when it can run.
+    /// `Execute`: runs the command when it can run; one that fails (a bitmap too big to make, say) is reported with
+    /// its text and why (`PhotoEditorWindow_CouldNotComplete`), as the reference's try/catch does.
     pub(crate) fn execute(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute_command(id, window, cx)));
+        if let Err(panic) = run {
+            let reason = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            let text = crate::commands::get(id).map(|c| c.text.replace("...", "")).unwrap_or_else(|| id.to_string());
+            let message = tr(s::PhotoEditorWindow_CouldNotComplete).replacen("{0}", &text, 1).replacen("{1}", &reason, 1);
+            self.show_message(message, window, cx);
+        }
+    }
+
+    fn execute_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_execute(id) {
-            if !PORTED.contains(&id) {
+            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) {
                 log::warn!("Photo editor: the {id} command is not ported yet");
             }
             return;
@@ -176,6 +191,9 @@ impl PhotoEditorWindow {
             }
             cx.notify();
             return;
+        }
+        if crate::doc_commands::ports(id) {
+            return self.execute_document_command(id, window, cx);
         }
         match id {
             "file.open" => self.open_dialog(window, cx),
