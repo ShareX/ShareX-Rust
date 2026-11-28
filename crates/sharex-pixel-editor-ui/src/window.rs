@@ -50,6 +50,9 @@ pub struct PixelEditorWindow {
     pub(crate) focus: FocusHandle,
     title_icon: Option<(u32, Option<Arc<RenderImage>>)>,
     pub(crate) start: start_screen::StartState,
+    /// Whether the start screen showed in the last frame: `ApplyVisibility` reads the recent files again each time it
+    /// comes back.
+    start_shown: bool,
     pub(crate) canvas: CanvasState,
     /// A message shown in the status bar instead of the tool's hint (`_statusOverride`).
     status_override: Option<String>,
@@ -196,13 +199,12 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             focus: cx.focus_handle(),
             title_icon: None,
             start: Default::default(),
+            start_shown: false,
             canvas: Default::default(),
             status_override: None,
             zoom_box: zoom_box.clone(),
         });
-        // `ApplyVisibility` refreshes the start screen as it first shows.
         view.update(cx, |v, cx| {
-            v.refresh_start_screen();
             v.track_placement(window);
             cx.observe_window_bounds(window, |v, window, _| v.track_placement(window)).detach();
             cx.subscribe_in(&zoom_box, window, |v, _, e: &InputEvent, window, cx| v.zoom_box_event(e, window, cx)).detach();
@@ -560,7 +562,6 @@ impl PixelEditorWindow {
                     .items_center()
                     .justify_center()
                     .opacity(if is_active { 1.0 } else { pm::TAB_CLOSE_INACTIVE_OPACITY })
-                    .cursor_default()
                     .hover(|s| s.bg(hsla(c::HOVER)))
                     .active(|s| s.bg(hsla(c::PRESSED)))
                     .tooltip(chrome::tooltip(tr(s::Command_Close).to_owned()))
@@ -638,8 +639,13 @@ impl Render for PixelEditorWindow {
         if sharex_ui::pointer_left_window(window) {
             self.canvas_pointer_left(cx);
         }
+        // `ApplyVisibility`: the start screen reads the recent files again as it shows.
+        if vis.start_screen && !self.start_shown {
+            self.refresh_start_screen();
+        }
+        self.start_shown = vis.start_screen;
         let (frame, stale) = self.canvas_frame(scale);
-        let canvas = canvas::element(cx.entity(), frame, self.canvas.geometry.clone(), stale, self.canvas_cursor());
+        let canvas = canvas::element(cx.entity(), frame, self.canvas.geometry.clone(), stale, self.canvas_cursor(), self.is_panning());
         // The canvas under the start screen (`canvasStack`), so it has its size when a sprite opens.
         let canvas_area = div()
             .flex_1()

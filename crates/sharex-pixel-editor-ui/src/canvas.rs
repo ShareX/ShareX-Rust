@@ -53,16 +53,20 @@ impl CanvasImages {
     /// Brings the tiles up to date: the pixels in `changed` (document coordinates) changed since the last frame.
     fn sync(&mut self, view_id: u64, display: &sharex_pixel_editor::PixelBuffer, changed: Option<sharex_pixel_editor::RectI>, place: Placement, checker: Checker) {
         let key = (view_id, place, checker);
-        if self.key == Some(key) {
-            let (Some(p), Some(a)) = (&mut self.picture, changed) else { return };
-            if let Updated::Changed(r) = picture::update(p, display, place, checker, (a.left, a.top, a.right, a.bottom)) {
-                for t in p.tiles_touching(r) {
-                    let fresh = tile_image(p, t);
-                    self.stale.push(std::mem::replace(&mut self.tiles[t], fresh));
-                }
-                return;
-            }
+        if self.key == Some(key) && changed.is_none() {
+            return;
         }
+        if self.key == Some(key)
+            && let (Some(p), Some(a)) = (&mut self.picture, changed)
+            && let Updated::Changed(r) = picture::update(p, display, place, checker, (a.left, a.top, a.right, a.bottom))
+        {
+            for t in p.tiles_touching(r) {
+                let fresh = tile_image(p, t);
+                self.stale.push(std::mem::replace(&mut self.tiles[t], fresh));
+            }
+            return;
+        }
+        // Another placement, or nothing was on the canvas last time (the sprite may have grown onto it): a new picture.
         self.key = Some(key);
         self.stale.append(&mut self.tiles);
         self.picture = picture::visible(display, place, checker);
@@ -218,6 +222,10 @@ impl PixelEditorWindow {
         if self.canvas.space_held || self.canvas.pan_last.is_some() { CursorStyle::OpenHand } else { CursorStyle::Arrow }
     }
 
+    pub(crate) fn is_panning(&self) -> bool {
+        self.canvas.pan_last.is_some()
+    }
+
     /// `SpaceHeld`'s setter.
     pub(crate) fn set_space_held(&mut self, held: bool, cx: &mut Context<Self>) {
         if self.canvas.space_held != held {
@@ -333,8 +341,16 @@ fn rect(origin: Point<Pixels>, (x, y, w, h): (f32, f32, f32, f32)) -> Bounds<Pix
     Bounds::new(point(origin.x + px(x), origin.y + px(y)), size(px(w), px(h)))
 }
 
-/// The canvas. `stale` are tiles replaced since the last frame, dropped from GPUI's atlas as it paints.
-pub(crate) fn element(owner: Entity<PixelEditorWindow>, frame: Option<Frame>, geometry: Rc<Cell<Geometry>>, stale: Vec<Arc<RenderImage>>, cursor: CursorStyle) -> impl IntoElement {
+/// The canvas. `stale` are tiles replaced since the last frame, dropped from GPUI's atlas as it paints. While
+/// `panning`, the cursor is the canvas's over the whole window, as C#'s captured pointer keeps it.
+pub(crate) fn element(
+    owner: Entity<PixelEditorWindow>,
+    frame: Option<Frame>,
+    geometry: Rc<Cell<Geometry>>,
+    stale: Vec<Arc<RenderImage>>,
+    cursor: CursorStyle,
+    panning: bool,
+) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |bounds, hitbox, window, _| {
@@ -364,14 +380,17 @@ pub(crate) fn element(owner: Entity<PixelEditorWindow>, frame: Option<Frame>, ge
                     }
                 }
             });
-            window.set_cursor_style(cursor, &hitbox);
+            if panning {
+                window.set_window_cursor_style(cursor);
+            } else {
+                window.set_cursor_style(cursor, &hitbox);
+            }
 
             let at = move |p: Point<Pixels>| (f32::from(p.x - origin.x) as f64, f32::from(p.y - origin.y) as f64);
             let (o, h) = (owner.clone(), hitbox.clone());
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                // A pan goes on outside the canvas: the move and release listeners are the window's.
                 if phase == DispatchPhase::Bubble && h.is_hovered(window) && o.update(cx, |v, cx| v.canvas_press(e.button, at(e.position), window, cx)) {
-                    // Keeps the pan going outside the canvas until the button is released.
-                    window.capture_pointer(h.id);
                     cx.stop_propagation();
                 }
             });
@@ -390,7 +409,8 @@ pub(crate) fn element(owner: Entity<PixelEditorWindow>, frame: Option<Frame>, ge
             });
             let (o, h) = (owner, hitbox);
             window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble && h.is_hovered(window) {
+                // `is_hovered` is false after a key press until the mouse moves; a wheel step doesn't move it.
+                if phase == DispatchPhase::Bubble && h.should_handle_scroll(window) {
                     o.update(cx, |v, cx| v.canvas_wheel(e, at(e.position), window, cx));
                     cx.stop_propagation();
                 }
