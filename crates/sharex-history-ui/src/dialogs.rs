@@ -604,7 +604,7 @@ impl HistoryView {
         let list_keys = nav.read(cx).list();
         let header_combo = div().relative().child(trigger).when(header_open, |d| {
             let list = sharex_ui::form::combo_list("header-list", header_labels, header_index, 120.0, list_keys, &p, move |i, w, cx| select(i, w, cx));
-            d.child(gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(5))
+            d.child(gpui::deferred(div().absolute().top_0().left_0().child(gpui::anchored().child(div().pt(px(42.0)).child(list)))).with_priority(5))
         });
         let mut grid = div()
             .flex()

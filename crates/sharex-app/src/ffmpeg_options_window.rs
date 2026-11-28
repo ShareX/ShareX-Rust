@@ -2353,7 +2353,7 @@ impl Render for FfmpegOptionsWindow {
             )
             .when(self.open_combo.is_some(), |root| {
                 let entity = cx.entity().downgrade();
-                root.child(sharex_ui::flyout::dismiss_layer(move |_, cx| {
+                root.child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
                     let _ = entity.update(cx, |this, cx| {
                         this.open_combo = None;
                         cx.notify();

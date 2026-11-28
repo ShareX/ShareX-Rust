@@ -43,7 +43,7 @@ impl Render for TrayMenuWindow {
                     close(cx);
                 }
             })
-            .child(dismiss_layer(|_, cx| close(cx)))
+            .child(dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, |_, cx| close(cx)))
             .child(
                 // The default fit mode flips the menu above the pointer when it does not fit below.
                 gpui::deferred(gpui::anchored().position(self.position).child(menu)).with_priority(3),

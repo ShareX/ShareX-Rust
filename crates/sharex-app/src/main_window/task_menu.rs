@@ -660,7 +660,7 @@ impl MainWindow {
     /// A right release on a task (`HandleTaskPointerReleased`): the menu of the selection opens at the pointer.
     pub(super) fn release_task_right(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.task_area_right_press = false;
-        if self.task_area_menu.is_none() {
+        if std::mem::take(&mut self.task_right_press) && self.task_area_menu.is_none() {
             self.open_task_menu(position, window, cx);
         }
         cx.stop_propagation();

@@ -1425,21 +1425,23 @@ impl Pages {
                         spread_radius: px(0.0),
                         inset: false,
                     }])
-                    .on_mouse_down_out(move |_, _, cx| {
-                        ui_out.update(cx, |u, cx| {
-                            u.canvas_color_open = false;
-                            u.inputs.remove("image-editor-canvas-hex");
-                            cx.notify();
-                        });
-                        cx.refresh_windows();
-                    })
                     .child(grid)
                     .child(
                         text_box_frame_for(&gpui::Focusable::focus_handle(&hex_input, cx), true, &p)
                             .w(px(6.0 * 28.0))
                             .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&hex_input).appearance(false), tr(m::TaskSettingsWindow_CanvasFillColor)), &hex_input)),
                     );
-                wrapper = wrapper.child(
+                // A `Popup` with light dismiss: a press outside it closes it and goes no further, its button's too. The
+                // layer comes first, so the popup at the same priority lies over it.
+                let close = sharex_ui::dismiss::window_layer("canvas-fill-color-dismiss", sharex_ui::dismiss::Kind::Popup, 2, window.viewport_size(), move |_, cx| {
+                    ui_out.update(cx, |u, cx| {
+                        u.canvas_color_open = false;
+                        u.inputs.remove("image-editor-canvas-hex");
+                        cx.notify();
+                    });
+                    cx.refresh_windows();
+                });
+                wrapper = wrapper.child(close).child(
                     div()
                         .absolute()
                         .top(px(36.0))

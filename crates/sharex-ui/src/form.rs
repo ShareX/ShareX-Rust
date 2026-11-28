@@ -5,10 +5,13 @@ use crate::controls::{text_button_frame, ButtonContent, StateText};
 use crate::{accent_gradient, content_text, hsla, icon, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, BorderStyle, Bounds, Corners, DispatchPhase, Edges, Element, ElementId, FocusHandle,
-    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseMoveEvent,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Style, Styled, Window,
+    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Style, Styled, Window,
 };
 use sharex_theme::{Palette, Rgba8, ThemeKind};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// The label of a `CheckBox`. ShareX's style sets `ShareX.Brush.Text`, which is all an unticked box at rest shows;
 /// Fluent's template sets the label's own colour in every other state, over ShareX's: `CheckBoxForegroundChecked`
@@ -214,6 +217,23 @@ pub fn combo_list(
     p: &Palette,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    combo_list_weighted(id, items, selected, min_width, keys, FontWeight::NORMAL, p, on_select)
+}
+
+/// [`combo_list`] with the items in `weight`. A C# `ComboBox` whose items are plain strings (`ItemsSource` of
+/// `string`) draws each through Avalonia's default data template, a `TextBlock`, which ShareX's base `TextBlock`
+/// style makes SemiBold.
+#[allow(clippy::too_many_arguments)]
+pub fn combo_list_weighted(
+    id: impl Into<ElementId>,
+    items: Vec<SharedString>,
+    selected: usize,
+    min_width: f32,
+    keys: crate::combo::ListKeys,
+    weight: FontWeight,
+    p: &Palette,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let on_select = std::rc::Rc::new(on_select);
     let hover = hsla(p.control_background_hover);
     let count = items.len();
@@ -239,7 +259,7 @@ pub fn combo_list(
                 .my(px(1.0))
                 .rounded(px(4.0))
                 .whitespace_nowrap()
-                .font_weight(FontWeight::NORMAL)
+                .font_weight(weight)
                 .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
                 .when(is_selected, |d| d.bg(accent_gradient(p)))
                 .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
@@ -248,7 +268,9 @@ pub fn combo_list(
                 .on_click(move |_, w, cx| f(i, w, cx)),
         );
     }
-    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0))
+    // No shadow: Fluent's `ComboBox` popup border sets no `BoxShadow` (measured on screen: nothing changes outside the
+    // C# drop-down when it opens), as for the menus (#567).
+    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0).content_top(1.0))
         .min_w(px(min_width))
         .max_h(px(400.0))
         .overflow_y_scroll()
@@ -257,13 +279,6 @@ pub fn combo_list(
         .border_1()
         .border_color(hsla(p.border))
         .rounded(px(6.0))
-        .shadow(vec![gpui::BoxShadow {
-            color: hsla(sharex_theme::Rgba8::argb(0x40000000)),
-            offset: gpui::point(px(0.0), px(8.0)),
-            blur_radius: px(16.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
         .into_any_element()
 }
 
@@ -542,26 +557,22 @@ pub fn palette(cx: &App) -> Palette {
     Theme::get(cx).palette.clone()
 }
 
-/// The switch of a `ToggleSwitch` alone: a 40x20 pill (1px border when off, the accent when on) with a 10px knob.
-pub fn switch_pill(on: bool, p: &Palette) -> gpui::Div {
-    div()
-        .flex_none()
-        .w(px(40.0))
-        .h(px(20.0))
-        .rounded(px(10.0))
-        .flex()
-        .items_center()
-        .px(px(4.0))
-        .when(on, |d| d.bg(accent_gradient(p)).justify_end())
-        .when(!on, |d| d.border_1().border_color(hsla(p.text_secondary)).bg(hsla(p.control_background)))
-        .child(div().size(px(10.0)).rounded_full().bg(hsla(if on { p.accent_foreground } else { p.text })))
+/// The switch of a `ToggleSwitch` alone, for a row that takes the pointer itself: a 40x20 pill (a 1px border when
+/// off, the accent when on) with a 10px knob, which slides to its end when the state changes ([`KnobSlide`]). It
+/// takes no pointer of its own. A row that is a `ToggleButton` around the switch (the editor's
+/// `LabeledToggleSwitch`, whose `side-panel-toggle-row` style gives the switch the row's pointer-over and pressed
+/// looks) joins [`SWITCH_GROUP`]; one whose switch only ever shows its rest look (the tool grid's
+/// `IsHitTestVisible="False"` switches) doesn't. A disabled switch (`enabled` false) draws Fluent's disabled colours.
+/// It keeps its slide and pressed state under the nearest element with an id, which must hold no other switch.
+pub fn switch_pill(on: bool, enabled: bool, p: &Palette) -> gpui::Div {
+    pill(on, enabled, p, None)
 }
 
 /// A `ToggleSwitch` (Fluent) with its header above: a 40x20 pill (1px border when off, the accent when on) with
 /// a 10px knob, in a 32px tall row. The header is its string content, an `AccessText` in Inter SemiBold 13 (ShareX's
 /// `ToggleSwitch` style), laid out as Avalonia does ([`crate::rounded_text`]); measured on the reference (#575),
 /// "Remember search text" is 142x54. Fluent's `ToggleSwitch` is left aligned, so in a column it is as wide as its
-/// header, not the column.
+/// header, not the column. The knob follows a drag ([`KnobPress`]).
 pub fn toggle_switch(
     id: impl Into<ElementId>,
     header: impl Into<SharedString>,
@@ -569,7 +580,9 @@ pub fn toggle_switch(
     p: &Palette,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let pill = switch_pill(on, p);
+    let toggle: SwitchToggle = Rc::new(move |_, w, cx| on_toggle(!on, w, cx));
+    let clicks = Rc::new(SwitchClicks::default());
+    let pill = drag_pill(on, true, p, toggle.clone(), clicks.clone());
     let header: SharedString = header.into();
     crate::a11y::switch(div().id(id), header.clone(), on)
         .self_start()
@@ -580,29 +593,512 @@ pub fn toggle_switch(
         // Fluent's `ToggleSwitchTopHeaderMargin` (0,0,0,6) under the 16px header: 54 high in all, as measured.
         .child(content_text(div().mb(px(6.0)).flex()).child(crate::rounded_text::rounded_text(header)))
         .child(div().h(px(32.0)).flex().items_center().child(pill))
+        // The header takes the pointer too, so pointing at it or pressing it shows the switch's looks.
+        .group(SWITCH_GROUP)
         .cursor_pointer()
-        .on_click(move |_, w, cx| on_toggle(!on, w, cx))
+        .on_click(click_unless_dragged(toggle, clicks))
         .map(|d| crate::focus::tab_stop(d, true, p))
 }
 
-/// The pill of a `ToggleSwitch` ([`switch_pill`]), in Fluent's disabled colours while `enabled` is false: the
-/// `ToggleSwitch*Disabled` stroke and knob, and the disabled control fill when on.
-fn switch_pill_in(on: bool, enabled: bool, p: &Palette) -> gpui::Div {
-    if enabled {
-        return switch_pill(on, p);
+/// The GPUI group whose pointer-over and pressed state a switch's pill shows: the part of a switch that takes the
+/// pointer (`SwitchAreaGrid` and the header), or a row around [`switch_pill`] that is pressed as a whole. GPUI keeps it
+/// pressed until the button comes up, wherever the pointer goes, as Avalonia's pointer capture does, so the pressed
+/// look lasts through a drag of the knob.
+pub const SWITCH_GROUP: &str = "sharex-switch";
+
+/// Where the pointer is for a switch's look: Fluent's `:pointerover` and `:pressed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SwitchPointer {
+    Rest,
+    Over,
+    Pressed,
+}
+
+/// What fills a switch's track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrackFill {
+    /// Nothing: what is under the switch shows through.
+    None,
+    /// ShareX's accent gradient (`ShareX.Brush.Accent`).
+    Accent,
+    Color(Rgba8),
+}
+
+/// The colours of a switch in one state; the knob is 10x10 in all of them (Avalonia's template doesn't grow it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SwitchLook {
+    pub(crate) fill: TrackFill,
+    /// The 1px border, if any (an on switch's `ToggleSwitchOnStrokeThickness` is 0).
+    pub(crate) border: Option<Rgba8>,
+    pub(crate) knob: Rgba8,
+}
+
+/// A switch's look (#669). ShareX's style keeps an enabled on switch in the accent colours whatever the pointer does;
+/// an off or a disabled one takes Fluent's brushes ([`sharex_theme::ToggleSwitchBrushes`]), and a disabled one has no
+/// pointer looks.
+pub(crate) fn switch_look(on: bool, enabled: bool, pointer: SwitchPointer, p: &Palette) -> SwitchLook {
+    let b = p.toggle_switch();
+    match (enabled, on) {
+        (true, true) => SwitchLook { fill: TrackFill::Accent, border: None, knob: p.accent_foreground },
+        (true, false) => {
+            let (border, fill) = match pointer {
+                SwitchPointer::Rest => (b.stroke_off, TrackFill::None),
+                SwitchPointer::Over => (b.stroke_off_pointer_over, TrackFill::None),
+                SwitchPointer::Pressed => (b.stroke_off_pressed, TrackFill::Color(b.fill_off_pressed)),
+            };
+            SwitchLook { fill, border: Some(border), knob: b.knob_off }
+        }
+        (false, true) => SwitchLook { fill: TrackFill::Color(b.fill_on_disabled), border: None, knob: b.knob_on_disabled },
+        (false, false) => SwitchLook { fill: TrackFill::None, border: Some(b.off_disabled), knob: b.off_disabled },
     }
-    let dim = crate::controls::disabled_foreground(p);
+}
+
+/// The pill of a `ToggleSwitch` without its knob, at rest, and with the looks of [`SWITCH_GROUP`] under the pointer
+/// and pressed when they differ.
+fn switch_track(on: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    // GPUI keeps the pressed state of an element with an id; the switch it is in has one, so this is unique.
+    let track = div().id("switch-track").flex_none().w(px(SWITCH_PILL.0)).h(px(SWITCH_PILL.1)).rounded(px(SWITCH_PILL.1 / 2.0));
+    let rest = switch_look(on, enabled, SwitchPointer::Rest, p);
+    let track = match rest.fill {
+        TrackFill::None => track,
+        TrackFill::Accent => track.bg(accent_gradient(p)),
+        TrackFill::Color(c) => track.bg(hsla(c)),
+    };
+    let track = match rest.border {
+        Some(c) => track.border_1().border_color(hsla(c)),
+        None => track,
+    };
+    let (over, pressed) = (switch_look(on, enabled, SwitchPointer::Over, p), switch_look(on, enabled, SwitchPointer::Pressed, p));
+    let refine = |s: gpui::StyleRefinement, look: SwitchLook| {
+        let s = match look.border {
+            Some(c) => s.border_color(hsla(c)),
+            None => s,
+        };
+        match look.fill {
+            TrackFill::Color(c) => s.bg(hsla(c)),
+            _ => s,
+        }
+    };
+    // A group-hover style in every state gives the track a hitbox, and with it the release that ends GPUI's pressed
+    // state: an off switch turned on or disabled while pressed (a key toggled it) would otherwise keep that state
+    // and show it the next time it is off.
+    track
+        .group_hover(SWITCH_GROUP, move |s| refine(s, over))
+        .when(pressed != rest, |t| t.group_active(SWITCH_GROUP, move |s| refine(s, pressed)))
+}
+
+/// What a switch does when its state changes from a click, a key or a drag of its knob.
+type SwitchToggle = Rc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
+
+/// What a switch's click handler and its knob tell each other between two frames (both are made with the switch).
+#[derive(Default)]
+struct SwitchClicks {
+    /// The knob's release is not a click: set by the knob before the switch's click for that release comes.
+    suppress: Cell<bool>,
+    /// A key (or a touch tap) toggled the switch while its knob was pressed: the press is over, as the next frame
+    /// would see. A new press clears it. A screen reader's click comes as a mouse click.
+    toggled: Cell<bool>,
+}
+
+/// The switch's click handler: `toggle`, except for the pointer click that ends a drag of the knob
+/// (`KnobsPanel_PointerReleased` marks that release handled, so `Button` doesn't click).
+fn click_unless_dragged(toggle: SwitchToggle, clicks: Rc<SwitchClicks>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+    move |e, w, cx| {
+        match e {
+            gpui::ClickEvent::Mouse(_) if clicks.suppress.replace(false) => return,
+            gpui::ClickEvent::Mouse(_) => {}
+            _ => clicks.toggled.set(true),
+        }
+        toggle(e, w, cx)
+    }
+}
+
+/// The pill of a switch whose knob follows a drag ([`SwitchKnob`]), at rest where the state puts it.
+fn drag_pill(on: bool, enabled: bool, p: &Palette, toggle: SwitchToggle, clicks: Rc<SwitchClicks>) -> gpui::Div {
+    pill(on, enabled, p, Some((toggle, clicks)))
+}
+
+/// The track and the knob; the knob takes a press and a drag only with `drag`.
+fn pill(on: bool, enabled: bool, p: &Palette, drag: Option<(SwitchToggle, Rc<SwitchClicks>)>) -> gpui::Div {
+    let color = switch_look(on, enabled, SwitchPointer::Rest, p).knob;
     div()
         .flex_none()
-        .w(px(40.0))
-        .h(px(20.0))
-        .rounded(px(10.0))
-        .flex()
-        .items_center()
-        .px(px(4.0))
-        .when(on, |d| d.bg(hsla(p.control_background_disabled)).justify_end())
-        .when(!on, |d| d.border_1().border_color(hsla(dim)))
-        .child(div().size(px(10.0)).rounded_full().bg(hsla(dim)))
+        .relative()
+        .w(px(SWITCH_PILL.0))
+        .h(px(SWITCH_PILL.1))
+        .child(switch_track(on, enabled, p))
+        .child(SwitchKnob { on, enabled, color, drag })
+}
+
+/// `KnobTransitions`: a click, a key or any other change of the state moves the knob to its new end over 200 ms
+/// (`DoubleTransition` on `Canvas.Left`, `CubicEaseOut`). Measured on the reference (#669): the knob is 4px along 35 ms
+/// after a click's release, 12px at 69 ms, 18px at 118 ms and at its end by 170 ms, about 20 ms behind the curve, which
+/// is the screen's own delay. A knob let go after a drag goes to its end at once (the drag turns the transition off).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct KnobSlide {
+    /// The knob's `Canvas.Left` when the state changed (where it was drawn, so a click during a slide turns it back
+    /// from there) and where it goes.
+    from: f32,
+    to: f32,
+    start: Instant,
+}
+
+/// How long [`KnobSlide`] takes.
+const KNOB_SLIDE: Duration = Duration::from_millis(200);
+
+/// Avalonia's `CubicEaseOut`: `1 - (1 - t)³`.
+fn cubic_ease_out(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u
+}
+
+impl KnobSlide {
+    pub(crate) fn new(from: f32, to: f32, start: Instant) -> Self {
+        Self { from, to, start }
+    }
+
+    /// The knob's left at `now`.
+    pub(crate) fn left(&self, now: Instant) -> f32 {
+        let t = now.saturating_duration_since(self.start).as_secs_f32() / KNOB_SLIDE.as_secs_f32();
+        self.from + (self.to - self.from) * cubic_ease_out(t)
+    }
+
+    pub(crate) fn done(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) >= KNOB_SLIDE
+    }
+}
+
+/// `PART_SwitchKnob`'s width: how far `PART_MovingKnobs` travels (its `Canvas.Left`, 0 off and 20 on).
+const KNOB_TRAVEL: f32 = 20.0;
+/// The knob (`SwitchKnobOn` and `SwitchKnobOff`, 10x10 ellipses in the middle of the 20x20 `PART_MovingKnobs`) and
+/// its distance from the pill's left and top edges at rest off.
+const KNOB_SIZE: f32 = 10.0;
+const KNOB_INSET: f32 = (SWITCH_PILL.1 - KNOB_SIZE) / 2.0;
+/// `KnobsPanel_PointerMoved`: a press on the knob becomes a drag once the pointer is more than this far to either side.
+const KNOB_DRAG_THRESHOLD: f32 = 3.0;
+
+/// The knob's `Canvas.Left` at rest: 0 off, [`KNOB_TRAVEL`] on.
+fn knob_rest(on: bool) -> f32 {
+    if on { KNOB_TRAVEL } else { 0.0 }
+}
+
+/// Whether a press at `point`, from the pill's top left, is on the knob at `left`. `PART_MovingKnobs` has no
+/// background, so only its ellipses take the pointer: a press on the track beside the knob is a plain click.
+fn on_knob(left: f32, point: (f32, f32)) -> bool {
+    let r = KNOB_SIZE / 2.0;
+    let (dx, dy) = (point.0 - (KNOB_INSET + left + r), point.1 - (KNOB_INSET + r));
+    dx * dx + dy * dy <= r * r
+}
+
+/// A press on a switch's knob, as Avalonia's `ToggleSwitch` follows it (`KnobsPanel_PointerPressed`, `Moved` and
+/// `Released`): measured on the reference's Borderless window and History settings (#654).
+///
+/// - The press starts where the switch's state puts the knob. Moving the pointer more than 3px to either side makes it
+///   a drag; up to 3px it stays a click.
+/// - While dragging, the knob's left is where it started plus how far the pointer has moved across, kept between 0
+///   and 20 (the knob at the track's ends). Vertical movement counts for nothing.
+/// - On release, a drag sets the switch on when the knob's left is 10 or more (its centre on the track's right
+///   half) and off otherwise, wherever the pointer is let go, so a knob dragged back to where it started changes
+///   nothing. A press that never became a drag is a click: it toggles the switch when released over it.
+///
+/// The track and the knob keep the switch's colours until the release, and the knob goes to its end at once,
+/// without the animation a click has (the drag turns `KnobTransitions` off).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct KnobPress {
+    /// The switch's state when pressed.
+    on: bool,
+    /// The pointer's x when pressed.
+    press_x: f32,
+    dragging: bool,
+    /// The knob's `Canvas.Left`.
+    left: f32,
+}
+
+/// What a release does after a [`KnobPress`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KnobRelease {
+    /// The press was a click: the switch toggles if it is released over the switch (`Button.OnPointerReleased`).
+    Click,
+    /// The press was a drag: the switch is now on or off.
+    Set(bool),
+}
+
+impl KnobPress {
+    pub(crate) fn new(on: bool, press_x: f32) -> Self {
+        Self { on, press_x, dragging: false, left: knob_rest(on) }
+    }
+
+    /// The pointer moved to `x`; whether the knob moved.
+    pub(crate) fn moved(&mut self, x: f32) -> bool {
+        let dx = x - self.press_x;
+        if !self.dragging && dx.abs() > KNOB_DRAG_THRESHOLD {
+            self.dragging = true;
+        }
+        if !self.dragging {
+            return false;
+        }
+        let left = (knob_rest(self.on) + dx).clamp(0.0, KNOB_TRAVEL);
+        std::mem::replace(&mut self.left, left) != left
+    }
+
+    /// The pointer moved to `x` with the left button down or, if `button_down` is false, without it: the button came
+    /// up where the window couldn't see it (outside it after the capture was lost). That ends the press with no
+    /// change, and the knob goes back to where the state puts it; Avalonia would leave it where it was dragged until
+    /// the next click (#654). `None` when the press is over, else whether the knob moved.
+    pub(crate) fn pointer_moved(&mut self, x: f32, button_down: bool) -> Option<bool> {
+        button_down.then(|| self.moved(x))
+    }
+
+    pub(crate) fn left(&self) -> f32 {
+        self.left
+    }
+
+    pub(crate) fn released(&self) -> KnobRelease {
+        if self.dragging { KnobRelease::Set(self.left >= KNOB_TRAVEL / 2.0) } else { KnobRelease::Click }
+    }
+}
+
+/// A whole press on a switch that is `on`: pressed at `press` from the pill's top left, moved across to each x in
+/// `path` (in the same space) and released, over the switch or not. The knob's left when released and the switch's
+/// state after it.
+#[cfg(test)]
+pub(crate) fn knob_gesture(on: bool, press: (f32, f32), path: &[f32], released_over_switch: bool) -> (f32, bool) {
+    let click = if released_over_switch { !on } else { on };
+    if !on_knob(knob_rest(on), press) {
+        return (knob_rest(on), click);
+    }
+    let mut knob = KnobPress::new(on, press.0);
+    for &x in path {
+        knob.moved(x);
+    }
+    match knob.released() {
+        KnobRelease::Click => (knob.left(), click),
+        KnobRelease::Set(state) => (knob.left(), state),
+    }
+}
+
+/// A press on the knob in progress, and its slide, kept across frames.
+struct KnobState {
+    press: Option<(KnobPress, MouseDownEvent)>,
+    /// A press ended without a change before its release, until the next left press.
+    cancelled: bool,
+    /// The state the knob was last drawn for (none before the first frame, which doesn't slide).
+    shown: Option<bool>,
+    /// Where the knob was last drawn.
+    drawn_left: f32,
+    slide: Option<KnobSlide>,
+    /// A drag was let go: the change it makes in the next frame puts the knob at its end at once.
+    dropped: bool,
+    /// Ends the press when the window stops being active.
+    _activation: gpui::Subscription,
+}
+
+/// Where a switch that is `on` draws its knob this frame, and its slide after: `state` is what the knob kept, `now`
+/// the frame's time. A change of state since the last frame starts a slide from where the knob was drawn, unless a
+/// drag was just let go; a drag of the knob puts it where the drag has it (a press that is still a click, the second
+/// of a double click, leaves the slide running).
+fn knob_frame_left(state: &mut KnobState, on: bool, now: Instant) -> f32 {
+    let dropped = std::mem::take(&mut state.dropped);
+    if state.shown.is_some_and(|shown| shown != on) {
+        state.slide = (!dropped).then(|| KnobSlide::new(state.drawn_left, knob_rest(on), now));
+    }
+    state.shown = Some(on);
+    let drag = state.press.as_ref().filter(|(press, _)| press.dragging).map(|(press, _)| press.left());
+    if state.slide.is_some_and(|slide| slide.done(now)) || drag.is_some() {
+        state.slide = None;
+    }
+    let left = match (drag, &state.slide) {
+        (Some(left), _) => left,
+        (None, Some(slide)) => slide.left(now),
+        (None, None) => knob_rest(on),
+    };
+    state.drawn_left = left;
+    left
+}
+
+impl KnobState {
+    /// Ends the press with no change; whether there was one.
+    fn cancel(&mut self) -> bool {
+        let pressed = self.press.take().is_some();
+        self.cancelled |= pressed;
+        pressed
+    }
+}
+
+/// Whether a left release leaves out the switch's own click (GPUI still clicks the switch the press was on): after a
+/// drag, whose release isn't a click, and after a press that ended without a change, as `Button` clicks only while
+/// `IsPressed`, which losing the pointer capture clears.
+fn release_suppresses_click(released: Option<KnobRelease>, cancelled: bool) -> bool {
+    cancelled || matches!(released, Some(KnobRelease::Set(_)))
+}
+
+/// The knob of a switch, laid over its 40x20 track. A left press on it starts a [`KnobPress`]; the pointer is
+/// followed outside the switch and the window until the button comes up (GPUI captures the mouse while a button is
+/// down). The press ends without a change if the button comes up where the window can't see it (the next move has
+/// no button down) or the window stops being active, where Avalonia would leave the knob where it was dragged.
+/// Without `drag` ([`switch_pill`]) the knob takes no pointer and only slides.
+struct SwitchKnob {
+    on: bool,
+    enabled: bool,
+    color: Rgba8,
+    drag: Option<(SwitchToggle, Rc<SwitchClicks>)>,
+}
+
+impl IntoElement for SwitchKnob {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+/// The knob's frame, from prepaint.
+struct KnobFrame {
+    state: gpui::Entity<KnobState>,
+    pill: Bounds<Pixels>,
+    knob: Bounds<Pixels>,
+    hitbox: Option<Hitbox>,
+}
+
+impl Element for SwitchKnob {
+    type RequestLayoutState = ();
+    type PrepaintState = KnobFrame;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        // Over the track, whose parent has no border.
+        let mut style = Style { position: gpui::Position::Absolute, ..Style::default() };
+        style.inset.top = px(0.0).into();
+        style.inset.left = px(0.0).into();
+        style.size.width = px(SWITCH_PILL.0).into();
+        style.size.height = px(SWITCH_PILL.1).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, pill: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> KnobFrame {
+        // Keyed under the switch's own id, which every switch builder gives the element around the pill.
+        let state = window.use_keyed_state("switch-knob", cx, |window, cx| KnobState {
+            press: None,
+            cancelled: false,
+            shown: None,
+            drawn_left: 0.0,
+            slide: None,
+            dropped: false,
+            _activation: cx.observe_window_activation(window, |s: &mut KnobState, window, cx| {
+                if !window.is_window_active() && s.cancel() {
+                    cx.notify();
+                }
+            }),
+        });
+        let (on, enabled) = (self.on, self.enabled);
+        let now = Instant::now();
+        // A press made on another state (a key toggled the switch meanwhile), or on a switch now disabled, is over.
+        let (left, sliding) = state.update(cx, |s, _| {
+            if s.press.as_ref().is_some_and(|(press, _)| press.on != on || !enabled) {
+                s.cancel();
+            }
+            (knob_frame_left(s, on, now), s.slide.is_some())
+        });
+        if sliding {
+            window.request_animation_frame();
+        }
+        let knob = Bounds::new(pill.origin + gpui::point(px(KNOB_INSET + left), px(KNOB_INSET)), gpui::size(px(KNOB_SIZE), px(KNOB_SIZE)));
+        // `PART_MovingKnobs`, the 20x20 square around the knob: [`on_knob`] decides the circle, edge included, which a
+        // 10x10 hitbox would leave out at its right and bottom (a hitbox holds its origin but not its far edges). It
+        // stays where a press would start ([`on_knob`] tests the knob at rest) while the knob slides.
+        let hit_left = if state.read(cx).press.is_some() { left } else { knob_rest(on) };
+        let panel = Bounds::new(pill.origin + gpui::point(px(hit_left), px(0.0)), gpui::size(px(SWITCH_PILL.1), px(SWITCH_PILL.1)));
+        let hitbox = (enabled && self.drag.is_some()).then(|| window.insert_hitbox(panel, HitboxBehavior::Normal));
+        KnobFrame { state, pill, knob, hitbox }
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), frame: &mut KnobFrame, window: &mut Window, _: &mut App) {
+        window.paint_quad(gpui::fill(frame.knob, hsla(self.color)).corner_radii(Corners::all(px(KNOB_SIZE / 2.0))));
+        let (Some(hitbox), Some((toggle, clicks))) = (frame.hitbox.clone(), self.drag.clone()) else { return };
+        let on = self.on;
+        let origin = frame.pill.origin;
+        window.on_mouse_event({
+            let (state, clicks) = (frame.state.clone(), clicks.clone());
+            move |e: &MouseDownEvent, phase, window, cx| {
+                if e.button != MouseButton::Left {
+                    return;
+                }
+                if phase == DispatchPhase::Capture {
+                    clicks.toggled.set(false);
+                    if state.read(cx).cancelled {
+                        state.update(cx, |s, _| s.cancelled = false);
+                    }
+                    return;
+                }
+                if !hitbox.is_hovered(window) {
+                    return;
+                }
+                let at = e.position - origin;
+                if on_knob(knob_rest(on), (f32::from(at.x), f32::from(at.y))) {
+                    // The switch still takes the press as a click would (focus, and the click if it doesn't become a drag).
+                    state.update(cx, |s, _| s.press = Some((KnobPress::new(on, f32::from(e.position.x)), e.clone())));
+                }
+            }
+        });
+        // In the capture phase, so the knob follows the pointer whatever is under it.
+        window.on_mouse_event({
+            let state = frame.state.clone();
+            move |e: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture || state.read(cx).press.is_none() {
+                    return;
+                }
+                state.update(cx, |s, cx| {
+                    let Some((press, _)) = &mut s.press else { return };
+                    match press.pointer_moved(f32::from(e.position.x), e.pressed_button == Some(MouseButton::Left)) {
+                        None => {
+                            s.cancel();
+                            cx.notify();
+                        }
+                        Some(true) => cx.notify(),
+                        Some(false) => {}
+                    }
+                });
+            }
+        });
+        window.on_mouse_event({
+            let state = frame.state.clone();
+            move |e: &MouseUpEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || e.button != MouseButton::Left {
+                    return;
+                }
+                let keyed = clicks.toggled.replace(false);
+                let (press, cancelled) = state.update(cx, |s, cx| {
+                    // A key toggled the switch before the frame that would have ended the press was drawn.
+                    if keyed {
+                        s.cancel();
+                    }
+                    let press = s.press.take();
+                    if press.is_some() {
+                        cx.notify();
+                    }
+                    (press, std::mem::take(&mut s.cancelled))
+                });
+                let released = press.as_ref().map(|(press, _)| press.released());
+                if matches!(released, Some(KnobRelease::Set(_))) {
+                    state.update(cx, |s, _| s.dropped = true);
+                }
+                // The switch's own click comes after this, in the bubble phase.
+                clicks.suppress.set(release_suppresses_click(released, cancelled));
+                if let (Some(KnobRelease::Set(state)), Some((_, down))) = (released, press)
+                    && state != on
+                {
+                    toggle(&gpui::ClickEvent::Mouse(gpui::MouseClickEvent { down, up: e.clone() }), window, cx);
+                }
+            }
+        });
+    }
 }
 
 /// A `ToggleSwitch` with no header, as Fluent's template lays it out: the 40x20 pill, a 12px column, then the On or
@@ -635,8 +1131,9 @@ fn switch_layout(content_width: f32) -> SwitchLayout {
 
 /// A `ToggleSwitch` with empty On and Off content (`OnContent="" OffContent=""`), named `name` for screen readers:
 /// 52x32, the pill at its left, and only the 52x22 in its middle takes a click or Tab (`SwitchLayout`). Space and
-/// Enter toggle it while focused, as a click does. A disabled switch takes neither and draws Fluent's disabled
-/// colours.
+/// Enter toggle it while focused, as a click does, and its knob follows a drag ([`KnobPress`]): `on_click` runs once
+/// for a drag that changes the state, on release, and not for one that doesn't. A disabled switch takes none of them
+/// and draws Fluent's disabled colours.
 ///
 /// For a row of text with the switch on the right, use [`switch_row`]; this is the switch alone, for a grid cell of
 /// its own (the Image effects window's bool options).
@@ -653,7 +1150,8 @@ pub fn switch(
 
 /// A `ToggleSwitch` whose On and Off content is the same `content` (the Inspect window's Always on top): the pill, the
 /// 12px column and the content, as wide as they are (Fluent's switch is left aligned), 32 tall. The pill, the gap
-/// and the content all take a click, in the 22px tall band in the middle (`SwitchLayout`).
+/// and the content all take a click, in the 22px tall band in the middle (`SwitchLayout`); the knob follows a drag,
+/// as [`switch`]'s does.
 pub fn switch_with_content(
     id: impl Into<ElementId>,
     name: impl Into<SharedString>,
@@ -677,17 +1175,20 @@ fn switch_with(
 ) -> gpui::Div {
     let layout = switch_layout(0.0);
     let (_, top, empty_width, area_height) = layout.area;
+    let toggle: SwitchToggle = Rc::new(on_click);
+    let clicks = Rc::new(SwitchClicks::default());
     let area = crate::a11y::switch(div().id(id), name, on)
         .flex_none()
         .h(px(area_height))
         .flex()
         .items_center()
-        .child(switch_pill_in(on, enabled, p).mr(px(SWITCH_CONTENT_GAP)))
+        .group(SWITCH_GROUP)
+        .child(drag_pill(on, enabled, p, toggle.clone(), clicks.clone()).mr(px(SWITCH_CONTENT_GAP)))
         .map(|d| match content {
             Some(content) => d.child(content),
             None => d.w(px(empty_width)),
         })
-        .when(enabled, |d| d.cursor_pointer().on_click(on_click))
+        .when(enabled, |d| d.cursor_pointer().on_click(click_unless_dragged(toggle, clicks)))
         .map(|d| crate::focus::tab_stop(d, enabled, p));
     div().flex_none().h(px(layout.size.1)).py(px(top)).flex().child(area)
 }
@@ -847,5 +1348,221 @@ mod tests {
         let layout = switch_layout(90.0);
         assert_eq!(layout.size, (142.0, 32.0));
         assert_eq!(layout.area, (0.0, 5.0, 142.0, 22.0));
+    }
+
+    // Points below are from the pill's top left. Measured on the reference's Borderless window (pill at x 499) and
+    // History settings (x 449) with posted presses, moves and releases, dark and light (#654).
+    const OFF_KNOB: (f32, f32) = (10.0, 10.0);
+    const ON_KNOB: (f32, f32) = (30.0, 10.0);
+
+    #[test]
+    fn a_knob_dragged_and_let_go_sets_the_switch_by_where_the_knob_is() {
+        // The three drags from #654: an on knob dragged further right stays on; dragged from the right to the left it
+        // turns off; an off knob dragged right and let go 50px past the switch (outside it) turns on.
+        assert_eq!(knob_gesture(true, ON_KNOB, &[36.0, 46.0], true), (20.0, true));
+        assert_eq!(knob_gesture(true, ON_KNOB, &[21.0, 11.0, 1.0], true), (0.0, false));
+        assert_eq!(knob_gesture(false, OFF_KNOB, &[21.0, 41.0, 81.0], false), (20.0, true));
+        // Dragged away and back to where it started: no change, and no click either.
+        assert_eq!(knob_gesture(false, OFF_KNOB, &[26.0, 10.0], true), (0.0, false));
+        assert_eq!(knob_gesture(true, ON_KNOB, &[46.0, 30.0], true), (20.0, true));
+        // Dragged off to the left, outside the window: off.
+        assert_eq!(knob_gesture(true, ON_KNOB, &[-494.0], false), (0.0, false));
+    }
+
+    #[test]
+    fn the_knob_follows_the_pointer_between_the_tracks_ends() {
+        // Off knob pressed at its centre: 11px right puts it at 11 (drawn from pill x 16); 31px is past the end (20).
+        let mut off = KnobPress::new(false, 509.0);
+        assert!(off.moved(520.0));
+        assert_eq!(off.left(), 11.0);
+        assert!(off.moved(540.0));
+        assert_eq!(off.left(), 20.0);
+        assert!(!off.moved(580.0), "kept at the end");
+        // On knob: 9px left is 11, 19px left is 1, 29px left is past the start (0).
+        let mut on = KnobPress::new(true, 529.0);
+        for (x, left) in [(520.0, 11.0), (510.0, 1.0), (500.0, 0.0)] {
+            on.moved(x);
+            assert_eq!(on.left(), left, "{x}");
+        }
+        assert_eq!(on.released(), KnobRelease::Set(false));
+    }
+
+    #[test]
+    fn a_press_that_moves_3px_or_less_is_a_click() {
+        // 3px is a click (the switch toggles when released over it, and doesn't when released elsewhere); 4px is a
+        // drag that leaves the knob at 4, which is off.
+        let mut press = KnobPress::new(false, 509.0);
+        assert!(!press.moved(512.0));
+        assert!(!press.moved(506.0));
+        assert_eq!((press.left(), press.released()), (0.0, KnobRelease::Click));
+        assert_eq!(knob_gesture(false, OFF_KNOB, &[13.0], true), (0.0, true));
+        assert_eq!(knob_gesture(false, OFF_KNOB, &[13.0], false), (0.0, false));
+        assert_eq!(knob_gesture(false, OFF_KNOB, &[14.0], true), (4.0, false));
+        // A press that never moves across (only up or down) is a click too.
+        assert_eq!(knob_gesture(true, ON_KNOB, &[30.0, 30.0], true), (20.0, false));
+    }
+
+    #[test]
+    fn a_drag_turns_the_switch_on_from_the_tracks_middle() {
+        // The knob's left 10 (its centre on the track's middle) is on; 9 is off.
+        assert_eq!(knob_gesture(false, OFF_KNOB, &[20.0], true), (10.0, true));
+        assert_eq!(knob_gesture(false, OFF_KNOB, &[19.0], true), (9.0, false));
+        assert_eq!(knob_gesture(true, ON_KNOB, &[20.0], true), (10.0, true));
+        assert_eq!(knob_gesture(true, ON_KNOB, &[19.0], true), (9.0, false));
+    }
+
+    #[test]
+    fn only_a_press_on_the_knob_starts_a_drag() {
+        // The knob is a 10px circle; a press on the track beside it is a click, however far it then moves: off,
+        // pressed 3px right of the knob and dragged left, it turns on when released over the switch.
+        assert!(on_knob(0.0, (15.0, 10.0)));
+        assert!(on_knob(0.0, (10.0, 5.0)));
+        assert!(!on_knob(0.0, (18.0, 10.0)));
+        assert!(!on_knob(0.0, (14.0, 14.0)), "the circle's corner");
+        assert!(on_knob(20.0, ON_KNOB));
+        assert!(!on_knob(20.0, OFF_KNOB));
+        assert_eq!(knob_gesture(false, (18.0, 10.0), &[6.0], true), (0.0, true));
+        assert_eq!(knob_gesture(false, (15.0, 10.0), &[6.0], true), (0.0, false));
+        // Pressed on the track and released outside the switch: nothing.
+        assert_eq!(knob_gesture(false, (31.0, 10.0), &[101.0], false), (0.0, false));
+    }
+
+    #[test]
+    fn a_press_ends_without_a_change_when_the_button_comes_up_unseen() {
+        // Dragged to 11, then a move with no button down: the release happened where the window couldn't see it.
+        let mut press = KnobPress::new(false, 509.0);
+        assert_eq!(press.pointer_moved(520.0, true), Some(true));
+        assert_eq!(press.left(), 11.0);
+        assert_eq!(press.pointer_moved(530.0, false), None);
+        // The knob then draws at rest again (no press), and nothing changed.
+        assert_eq!(knob_rest(false), 0.0);
+    }
+
+    #[test]
+    fn a_release_clicks_the_switch_only_after_a_press_that_stayed_a_click() {
+        assert!(!release_suppresses_click(Some(KnobRelease::Click), false));
+        assert!(!release_suppresses_click(None, false), "a press on the track, or no press on this switch");
+        assert!(release_suppresses_click(Some(KnobRelease::Set(true)), false));
+        assert!(release_suppresses_click(Some(KnobRelease::Set(false)), false), "a drag back to where it started");
+        // A drag that ended when the window stopped being active, or a key toggled the switch meanwhile: the release
+        // over the switch afterwards isn't a click either.
+        assert!(release_suppresses_click(None, true));
+    }
+
+    #[test]
+    fn the_knob_sits_5px_in_from_the_pills_ends() {
+        // Measured: off, the knob covers pill x 5 to 15; on, 25 to 35; 5px down in the 20px pill.
+        assert_eq!((KNOB_INSET + knob_rest(false), KNOB_INSET + knob_rest(false) + KNOB_SIZE), (5.0, 15.0));
+        assert_eq!((KNOB_INSET + knob_rest(true), KNOB_INSET + knob_rest(true) + KNOB_SIZE), (25.0, 35.0));
+        assert_eq!(KNOB_INSET, 5.0);
+    }
+
+    /// The grey `c` shows over the grey `bg`.
+    fn over(c: Rgba8, bg: u8) -> u8 {
+        (bg as f32 + (c.r as f32 - bg as f32) * c.a as f32 / 255.0).round() as u8
+    }
+
+    /// A look as greys over `bg`: border, fill (the background where there is none) and knob.
+    fn greys(look: SwitchLook, bg: u8) -> (Option<u8>, u8, u8) {
+        let fill = match look.fill {
+            TrackFill::None => bg,
+            TrackFill::Color(c) => over(c, bg),
+            TrackFill::Accent => panic!("an accent track"),
+        };
+        (look.border.map(|c| over(c, bg)), fill, over(look.knob, fill))
+    }
+
+    #[test]
+    fn an_off_switch_shows_fluents_pointer_over_and_pressed_colours() {
+        // Measured on the reference's Borderless window (#669), border / fill / knob over its 36 and 253.
+        let dark = Palette::dark();
+        let look = |pointer| greys(switch_look(false, true, pointer, &dark), 36);
+        assert_eq!(look(SwitchPointer::Rest), (Some(167), 36, 255));
+        assert_eq!(look(SwitchPointer::Over), (Some(211), 36, 255));
+        assert_eq!(look(SwitchPointer::Pressed), (Some(255), 124, 255));
+        let light = Palette::light();
+        let look = |pointer| greys(switch_look(false, true, pointer, &light), 253);
+        assert_eq!(look(SwitchPointer::Rest), (Some(101), 253, 0));
+        assert_eq!(look(SwitchPointer::Over), (Some(51), 253, 0));
+        assert_eq!(look(SwitchPointer::Pressed), (Some(0), 152, 0));
+    }
+
+    #[test]
+    fn an_on_switch_keeps_the_accent_and_a_disabled_one_has_no_pointer_looks() {
+        for p in [Palette::dark(), Palette::light()] {
+            let on = switch_look(true, true, SwitchPointer::Rest, &p);
+            assert_eq!(on, SwitchLook { fill: TrackFill::Accent, border: None, knob: p.accent_foreground });
+            for pointer in [SwitchPointer::Over, SwitchPointer::Pressed] {
+                assert_eq!(switch_look(true, true, pointer, &p), on);
+                assert_eq!(switch_look(true, false, pointer, &p), switch_look(true, false, SwitchPointer::Rest, &p));
+                assert_eq!(switch_look(false, false, pointer, &p), switch_look(false, false, SwitchPointer::Rest, &p));
+            }
+        }
+        // The Directory indexer's "Limit paths to root folder" (#669): off 124 / 124 dark and 152 / 152 light, no
+        // fill; on, no border, the track 80 and the knob 115 dark, 202 and 162 light.
+        let rest = |on, p: &Palette, bg| greys(switch_look(on, false, SwitchPointer::Rest, p), bg);
+        assert_eq!(rest(false, &Palette::dark(), 36), (Some(124), 36, 124));
+        assert_eq!(rest(false, &Palette::light(), 253), (Some(152), 253, 152));
+        assert_eq!(rest(true, &Palette::dark(), 36), (None, 80, 115));
+        assert_eq!(rest(true, &Palette::light(), 253), (None, 202, 162));
+    }
+
+    #[test]
+    fn a_click_slides_the_knob_over_200ms_easing_out() {
+        let t0 = Instant::now();
+        let slide = KnobSlide::new(0.0, 20.0, t0);
+        let at = |ms: u64| slide.left(t0 + Duration::from_millis(ms));
+        assert_eq!(at(0), 0.0);
+        // `CubicEaseOut`: about a third of the way at 30 ms (the issue's measurement), most of it by 100 ms.
+        assert!((at(30) - 7.71).abs() < 0.01, "{}", at(30));
+        assert!((at(100) - 17.5).abs() < 0.01, "{}", at(100));
+        assert_eq!(at(200), 20.0);
+        assert_eq!(at(500), 20.0);
+        assert!(!slide.done(t0 + Duration::from_millis(199)) && slide.done(t0 + Duration::from_millis(200)));
+        // The reference's frames (#669), each about 20 ms behind the curve: 4px at 35 ms, 12 at 69, 18 at 118.
+        for (ms, px) in [(35, 4.0), (69, 12.0), (118, 18.0)] {
+            assert!((at(ms - 20) - px).abs() < 1.0, "{ms} ms: {} against {px}", at(ms - 20));
+        }
+    }
+
+    fn knob_state() -> KnobState {
+        KnobState { press: None, cancelled: false, shown: None, drawn_left: 0.0, slide: None, dropped: false, _activation: gpui::Subscription::new(|| {}) }
+    }
+
+    #[test]
+    fn the_knob_slides_after_a_change_but_not_on_the_first_frame_or_after_a_drag() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut s = knob_state();
+        // First drawn on: at its end, no slide.
+        assert_eq!(knob_frame_left(&mut s, true, t0), 20.0);
+        assert!(s.slide.is_none());
+        // Clicked off: it slides from 20 to 0.
+        assert_eq!(knob_frame_left(&mut s, false, ms(10)), 20.0);
+        let mid = knob_frame_left(&mut s, false, ms(40));
+        assert!(mid > 0.0 && mid < 20.0, "{mid}");
+        // Clicked on again mid-way: it turns back from where it was drawn.
+        assert_eq!(knob_frame_left(&mut s, true, ms(41)), mid);
+        assert_eq!(knob_frame_left(&mut s, true, ms(241)), 20.0);
+        assert!(s.slide.is_none());
+        // A drag let go that turns it off: at its end at once.
+        s.dropped = true;
+        assert_eq!(knob_frame_left(&mut s, false, ms(300)), 0.0);
+        assert!(s.slide.is_none());
+        // The flag lasts one frame only: a later click slides again.
+        assert_eq!(knob_frame_left(&mut s, false, ms(310)), 0.0);
+        assert_eq!(knob_frame_left(&mut s, true, ms(320)), 0.0);
+        assert!(s.slide.is_some());
+        // A press on the knob at its new end mid-slide (a double click) leaves the slide running until it is a drag;
+        // the drag then puts the knob where it has it, ending the slide.
+        let down = MouseDownEvent { button: MouseButton::Left, position: gpui::point(px(529.0), px(10.0)), modifiers: Default::default(), click_count: 2, first_mouse: false };
+        s.press = Some((KnobPress::new(true, 529.0), down.clone()));
+        let pressed = knob_frame_left(&mut s, true, ms(330));
+        assert!(pressed > 0.0 && pressed < 20.0 && s.slide.is_some(), "{pressed}");
+        let mut press = KnobPress::new(true, 529.0);
+        press.moved(520.0);
+        s.press = Some((press, down));
+        assert_eq!(knob_frame_left(&mut s, true, ms(340)), 11.0);
+        assert!(s.slide.is_none());
     }
 }

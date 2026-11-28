@@ -718,10 +718,7 @@ impl SettingsView {
                 let button = crate::controls::DropdownButton::new(SharedString::from(format!("{key}-color")), div().mr(px(6.0)).child(crate::controls::color_swatch(color, 24.0, 4.0, false, &p)))
                     .name(row.control_name())
                     .open(open)
-                    .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
-                        if crate::dismiss::just_closed(&k, e) {
-                            return;
-                        }
+                    .on_click(cx.listener(move |v, _: &gpui::ClickEvent, window, cx| {
                         if v.open_color.as_ref().is_some_and(|(open, _, _)| *open == k) {
                             v.close_color_picker(cx);
                         } else {
@@ -746,10 +743,9 @@ impl SettingsView {
                 if let (Some((open_key, picker, _)), Some(anchor)) = (&self.open_color, anchor)
                     && *open_key == key
                 {
-                    let entity = cx.entity();
-                    let k = key.clone();
                     // The `Popup` below the button, or above it without room (`Placement="Bottom"`,
-                    // `VerticalOffset` 4): `Background.Panel`, radius 8, padding 4.
+                    // `VerticalOffset` 4): `Background.Panel`, radius 8, padding 4. A press outside it goes to the
+                    // page's dismiss layer.
                     wrapper = wrapper.child(
                         div().absolute().top_0().left_0().child(
                             gpui::deferred(
@@ -766,13 +762,6 @@ impl SettingsView {
                                         .border_color(hsla(p.border))
                                         .rounded(px(8.0))
                                         .p(px(4.0))
-                                        .on_mouse_down_out(move |e, _, cx| {
-                                            crate::dismiss::closed_by_press(k.clone(), e.position);
-                                            entity.update(cx, |v, cx| {
-                                                v.close_color_picker(cx);
-                                                cx.notify();
-                                            });
-                                        })
                                         .child(picker.clone()),
                                 ),
                             )
@@ -1000,19 +989,27 @@ impl Render for SettingsView {
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
-            .child(sidebar)
-            .child(crate::focus::scroll_viewer(div(), &self.page_scroll).id("settings-page").flex_1().h_full().overflow_y_scroll().track_scroll(&self.page_scroll).child(content).vertical_scroll_bar(&self.page_scroll, cx))
-            .when(self.open_combo.is_some() || self.open_menu.is_some(), |d| {
+            // Before the body: deferred layers of the same priority stack in the order they are laid out, so the open
+            // list or menu in the body stays above the layer that closes it.
+            .when(self.open_combo.is_some() || self.open_menu.is_some() || self.open_color.is_some(), |d| {
                 let on_change = self.on_change.clone();
-                d.child(crate::flyout::dismiss_layer(move |_, cx| {
+                // A row's menu is a `ContextMenu`, which lets the press through; a combo box's drop-down and a color
+                // row's `Popup` don't.
+                let kind = if self.open_menu.is_some() { crate::dismiss::Kind::ContextMenu } else { crate::dismiss::Kind::Popup };
+                d.child(crate::flyout::dismiss_layer(kind, move |_, cx| {
                     on_change(cx);
                     entity.update(cx, |v, cx| {
                         v.open_combo = None;
                         v.open_menu = None;
+                        if v.open_color.is_some() {
+                            v.close_color_picker(cx);
+                        }
                         cx.notify();
                     })
                 }))
             })
+            .child(sidebar)
+            .child(crate::focus::scroll_viewer(div(), &self.page_scroll).id("settings-page").flex_1().h_full().overflow_y_scroll().track_scroll(&self.page_scroll).child(content).vertical_scroll_bar(&self.page_scroll, cx))
             // A message box over the window, where the system does not disable it: the window takes no clicks.
             .children(crate::message_box::owner_blocker(window.window_handle(), cx))
     }

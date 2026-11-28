@@ -606,12 +606,6 @@ impl Render for BeforeUploadWindow {
                     _ => {}
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                if this.menu.as_ref().is_some_and(|(_, menu)| !menu.read(cx).contains(e.position, cx)) {
-                    this.menu = None;
-                    cx.notify();
-                }
-            }))
             .size_full()
             .relative()
             .font_family(theme.font_family)
@@ -637,8 +631,16 @@ impl Render for BeforeUploadWindow {
                     .child(div().flex_1().min_h_0().flex().gap(px(14.0)).child(self.destinations_card(&p, cx)).child(self.preview_panel(&p, cx)))
                     .child(self.buttons(&p, cx)),
             )
+            // A `ContextMenu`: a press outside it closes it and goes on to what is under it.
             .when_some(menu, |d, (position, menu)| {
-                d.child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
+                let view = cx.entity().downgrade();
+                d.child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    });
+                }))
+                .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
             })
     }
 }

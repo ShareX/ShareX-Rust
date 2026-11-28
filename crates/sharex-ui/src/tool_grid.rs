@@ -216,7 +216,7 @@ impl Render for ToolGrid {
                     .when(entry.enabled || editing, |d| d.hover(move |s| s.bg(hover)))
                     .when(!entry.enabled && !editing, |d| d.opacity(0.35));
                 if editing {
-                    cell = cell.child(div().mr(px(2.0)).child(switch_pill(entry.visible, &p)));
+                    cell = cell.child(div().mr(px(2.0)).child(switch_pill(entry.visible, true, &p)));
                 }
                 cell = cell
                     .child(div().flex_none().mr(px(d.tool_grid_item_spacing)).child(icon(entry.icon, 16.0, p.accent_icon)))

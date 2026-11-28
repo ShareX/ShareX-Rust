@@ -621,7 +621,7 @@ impl Render for HotkeySettingsWindow {
                     .child(list),
             )
             .when(self.task_menu.is_some(), |d| {
-                d.child(dismiss_layer(move |_, cx| {
+                d.child(dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, move |_, cx| {
                     entity.update(cx, |v, cx| {
                         v.task_menu = None;
                         cx.notify();

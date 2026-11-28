@@ -17,7 +17,7 @@ use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::{button_icon, text_button_frame, ButtonContent};
 use sharex_ui::fields::{by_value, combo, empty_state, input, text_box_for, watermark};
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
-use sharex_ui::form::{check_box, combo_list};
+use sharex_ui::form::{check_box, combo_list_weighted};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::text_area::{text_area_box, VerticalContent};
 use sharex_ui::tooltip::Tooltip;
@@ -1136,8 +1136,9 @@ impl CustomUploaderSettings {
 
     fn combo_popup(&self, which: Combo, items: Vec<SharedString>, selected: usize, width: f32, keys: combo::ListKeys, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
-        let list = combo_list("combo-list", items, selected, width, keys, &p, by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx)));
-        gpui::deferred(gpui::anchored().child(div().pt(px(32.0)).child(list))).with_priority(2)
+        // The C# combos here list plain strings (GET, POST, ...), so their items are SemiBold `TextBlock`s.
+        let list = combo_list_weighted("combo-list", items, selected, width, keys, FontWeight::SEMIBOLD, &p, by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx)));
+        gpui::deferred(div().absolute().top_0().left_0().child(gpui::anchored().child(div().pt(px(32.0)).child(list)))).with_priority(2)
     }
 
     fn section(&mut self, item: &CustomUploaderItem, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1658,11 +1659,13 @@ impl Render for CustomUploaderSettings {
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
             .flex()
-            .child(library)
-            .child(editor)
+            // Before the body: deferred layers of the same priority stack in the order they are laid out, so the open
+            // list or menu in the body stays above the layer that closes it.
             .when(self.open_combo.is_some() || self.open_syntax_menu.is_some(), |d| {
                 let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |_, cx| {
+                // A syntax menu is a `ContextMenu`, which lets the press through; a combo box's drop-down doesn't.
+                let kind = if self.open_syntax_menu.is_some() { sharex_ui::dismiss::Kind::ContextMenu } else { sharex_ui::dismiss::Kind::Popup };
+                d.child(dismiss_layer(kind, move |_, cx| {
                     let _ = e.update(cx, |v, cx| {
                         v.open_combo = None;
                         v.open_syntax_menu = None;
@@ -1670,6 +1673,8 @@ impl Render for CustomUploaderSettings {
                     });
                 }))
             })
+            .child(library)
+            .child(editor)
             .children(modal)
             // A message box over the window, where the system does not disable it: the window takes no clicks.
             .children(crate::message_box::owner_blocker(window.window_handle(), cx))
