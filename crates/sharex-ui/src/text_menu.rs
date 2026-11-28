@@ -194,7 +194,7 @@ enum Origin {
     Frame(Point<Pixels>),
     /// The menu key, or Shift+F10.
     Keyboard,
-    /// The box got the focus, or the left button was released over it (a code menu only).
+    /// The box got the focus, or a left press on it was released (a code menu only).
     Focus,
 }
 
@@ -209,7 +209,7 @@ enum Place {
 
 /// Where a flyout opened from `origin` goes. A `ContextMenu` or flyout opens at the pointer for a right-click and
 /// against the box (below it) for the keyboard, at `keyboard`. A code menu (`Placement = RightEdgeAlignedTop`) goes
-/// right of the box when the box gets the focus or a left button is released over it (`ContextMenu.Open(textBox)`
+/// right of the box when the box gets the focus or a left press on it is released (`ContextMenu.Open(textBox)`
 /// places it against its `PlacementTarget`, the box), and right of what was right-clicked otherwise:
 /// `ContextRequested` places it against its source, the text's `TextPresenter` for a right-click on the text, the
 /// template's `Border` (the whole box) for one in the padding.
@@ -638,7 +638,7 @@ impl TextBoxMenu {
     /// Shows a code menu instead of Cut, Copy and Paste: the variables `entries` in a ShareX `ContextMenu`, each as
     /// `"{pattern} - {description}"`, in a submenu per category (`TaskSettingsPageBuilder.CodeMenuText`,
     /// `ApplicationSettingsWindow.AttachFilenamePatternMenu`). It opens right of the box (`RightEdgeAlignedTop`) when
-    /// the box gets the focus and when a left button is released over it, as well as from a right-click and the
+    /// the box gets the focus and when a left press on it is released, as well as from a right-click and the
     /// keyboard; it never takes the focus (`Focusable = false`), so the keys go on to the box, and a change of the text
     /// closes it. An entry inserts its pattern where the selection starts and gives the box the focus (`InsertText`).
     pub fn code_menu(mut self, entries: Vec<CodeEntry>) -> Self {
@@ -715,19 +715,13 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
         }
         Kind::Code(entries) => {
             // `InsertText`, once the click is handled: the box gets the focus, which opens no menu (C#'s is still open
-            // when the box takes it).
+            // when the box takes it). A box that lost the focus while its menu stayed open (Tab) kept its selection:
+            // `OnLostFocus` leaves it while the box's `ContextMenu` is open.
             let (target, weak) = (target.clone(), weak.clone());
             let insert: Rc<dyn Fn(&'static str, &mut App)> = Rc::new(move |pattern, cx| {
                 let (target, weak) = (target.clone(), weak.clone());
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |_, window, cx| {
-                        // A box that lost the focus while the menu stayed open (Tab) lost its selection with it.
-                        if !(target.focus)(cx).is_some_and(|f| f.is_focused(window))
-                            && let Some(now) = (target.snapshot)(cx)
-                        {
-                            let caret = unfocused_caret(&now.selection, weak.upgrade().is_none_or(|s| s.read(cx).ever_focused));
-                            (target.select)((caret..caret, false), cx);
-                        }
                         (target.insert)(pattern, window, cx);
                         let _ = weak.update(cx, |s, _| s.focused = true);
                         if let Some(focus) = (target.focus)(cx) {
@@ -1053,7 +1047,7 @@ impl Element for TextBoxMenu {
         });
         // The release of a press in the frame outside the input, wherever it is (Avalonia's `TextBox` captures the
         // pointer on a press): a right one over the frame opens the flyout at the pointer. A code menu also opens on the
-        // release of the left button over the box, or of a press that began in it (`textBox.PointerReleased`).
+        // release of a left press that began on the box, wherever it is (`textBox.PointerReleased`).
         let (slot, target, kind) = (p.slot.downgrade(), self.target.clone(), self.kind.clone());
         window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
             if phase != DispatchPhase::Capture || FORWARDING.get().is_some() {
