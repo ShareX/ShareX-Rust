@@ -11,6 +11,11 @@ use sharex_photo_editor::{Layer, LayerContent, Mask, PhotoDocument, PointI, Surf
 
 pub mod project_doc;
 
+/// The images `Part6.Files` writes: name, and whether the pixels are opaque.
+pub fn image_files() -> [(&'static str, bool); 7] {
+    [("png.png", false), ("jpeg.jpg", true), ("lossless.webp", false), ("bmp.bmp", false), ("opaque.bmp", true), ("gif.gif", false), ("tiff.tif", false)]
+}
+
 pub const SIZE: i32 = 16;
 
 /// A premultiplied `0xAARRGGBB` pixel of a test pattern (`Fixtures.Pattern`).

@@ -31,28 +31,72 @@ fn unpremultiply_channel(p: u8, a: u8) -> u8 {
 
 /// Decodes an image file (any format the `image` crate reads) to premultiplied RGBA, as `SKBitmap.Decode` does.
 pub(crate) fn decode_premultiplied(bytes: &[u8]) -> Result<Pixmap, String> {
+    decode(bytes, false)
+}
+
+/// `SkiaImageHelpers.Decode(stream, true)`: decoded and premultiplied, with the EXIF orientation applied to the
+/// pixels (mirrored orientations included).
+pub(crate) fn decode_oriented(bytes: &[u8]) -> Result<Pixmap, String> {
+    decode(bytes, true)
+}
+
+fn decode(bytes: &[u8], orient: bool) -> Result<Pixmap, String> {
+    use image::ImageDecoder;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     reader.limits(limits);
-    let decoded = reader.decode().map_err(|e| e.to_string())?.into_rgba8();
+    let webp = reader.format() == Some(image::ImageFormat::WebP);
+    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    let orientation = if orient { decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms) } else { image::metadata::Orientation::NoTransforms };
+    let mut image = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    image.apply_orientation(orientation);
+    let decoded = image.into_rgba8();
     let (w, h) = decoded.dimensions();
     let mut pixmap = Pixmap::new(w, h).ok_or("the image has no pixels")?;
     for (dst, src) in pixmap.data_mut().chunks_exact_mut(4).zip(decoded.as_raw().chunks_exact(4)) {
         let a = src[3] as u32;
-        dst.copy_from_slice(&[premultiply_channel(src[0] as u32, a), premultiply_channel(src[1] as u32, a), premultiply_channel(src[2] as u32, a), src[3]]);
+        // Skia has libwebp premultiply WebP (`MODE_bgrA`): `(c * a * 0x8081) >> 23`, a shade below rounding.
+        let premultiply = if webp { |c: u32, a: u32| ((c * a * 0x8081) >> 23) as u8 } else { premultiply_channel };
+        dst.copy_from_slice(&[premultiply(src[0] as u32, a), premultiply(src[1] as u32, a), premultiply(src[2] as u32, a), src[3]]);
     }
     Ok(pixmap)
+}
+
+/// Straight RGBA as Skia's image encoders unpremultiply (skcms).
+pub(crate) fn unpremultiply_for_encoder(pixmap: &Pixmap) -> Vec<u8> {
+    pixmap
+        .data()
+        .chunks_exact(4)
+        .flat_map(|p| [unpremultiply_channel(p[0], p[3]), unpremultiply_channel(p[1], p[3]), unpremultiply_channel(p[2], p[3]), p[3]])
+        .collect()
+}
+
+/// The raster pipeline unpremultiplying an 8-bit channel, as reading pixels into an unpremultiplied bitmap does
+/// (`SkiaPixelBuffer`): loads scale by 1/255, the colour is multiplied by 1/alpha, stores round to nearest even.
+#[inline]
+fn unpremultiply_channel_pipeline(p: u8, a: u8) -> u8 {
+    if a == 0 {
+        return 0;
+    }
+    let k = 1.0f32 / 255.0;
+    let scale = 1.0 / (a as f32 * k);
+    ((p as f32 * k * scale).clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
+}
+
+/// Straight RGBA as `SkiaPixelBuffer` reads it, for ShareX's own GIF and BMP writers.
+pub(crate) fn unpremultiply_pipeline(pixmap: &Pixmap) -> Vec<u8> {
+    pixmap
+        .data()
+        .chunks_exact(4)
+        .flat_map(|p| [unpremultiply_channel_pipeline(p[0], p[3]), unpremultiply_channel_pipeline(p[1], p[3]), unpremultiply_channel_pipeline(p[2], p[3]), p[3]])
+        .collect()
 }
 
 /// A PNG of premultiplied pixels, unpremultiplied as Skia's encoder does. The bytes differ from Skia's; the pixels
 /// they hold are the same.
 pub(crate) fn encode_png(pixmap: &Pixmap) -> Result<Vec<u8>, String> {
-    let straight: Vec<u8> = pixmap
-        .data()
-        .chunks_exact(4)
-        .flat_map(|p| [unpremultiply_channel(p[0], p[3]), unpremultiply_channel(p[1], p[3]), unpremultiply_channel(p[2], p[3]), p[3]])
-        .collect();
+    let straight = unpremultiply_for_encoder(pixmap);
     let mut out = std::io::Cursor::new(Vec::new());
     image::write_buffer_with_format(&mut out, &straight, pixmap.width(), pixmap.height(), image::ExtendedColorType::Rgba8, image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
