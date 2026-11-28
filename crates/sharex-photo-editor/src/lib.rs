@@ -10,6 +10,8 @@
 //!   pixel layers through a coverage mask and the selection.
 //! - [`transforms`] has the Image menu's transforms (crop, resize, canvas size, rotate, flip, perspective crop),
 //!   which resample through [`resample`] as Skia does.
+//! - [`image_io`] opens and saves documents: the layered project file ([`project`], `.sxpe`) and flat images, with
+//!   the pixels SkiaSharp would read and write.
 //!
 //! Pixels are premultiplied RGBA. Surfaces are shared between the document and its history until written
 //! ([`Surface::make_mut`]), as the C# copy-on-write surfaces are. Names shown to the user come from the C#
@@ -27,6 +29,7 @@ pub mod document;
 pub mod font;
 pub mod geometry;
 pub mod history;
+pub mod image_io;
 pub mod items;
 mod json;
 mod codec;
