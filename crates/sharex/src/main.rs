@@ -323,8 +323,25 @@ fn claim_single_instance(paths: &sharex_core::AppPaths, options: &sharex_app::St
 /// What may be logged of a record: `None` drops it, `Some` is the text to log. The FTP library logs every control line at
 /// trace, `PASS <password>` included, and a specific `RUST_LOG` directive can reach it past the module filter, so its
 /// records below info are dropped here and a `PASS` or `ACCT` line is redacted wherever it comes from.
+///
+/// `libwayshot-xcap` (the Wayland screen grabber behind `xcap`) logs "Ignoring a wl_output with version < 4." at error
+/// level for every registry global that is not a `wl_output`, so each Wayland capture added dozens of false errors
+/// (thousands during one recording). That line is dropped.
 fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String> {
     if target.starts_with("suppaftp") && level > log::Level::Info {
+        return None;
+    }
+    let is_libwayshot = target == "libwayshot_xcap"
+        || target.starts_with("libwayshot_xcap::")
+        || target == "libwayshot"
+        || target.starts_with("libwayshot::");
+    if is_libwayshot
+        && matches!(level, log::Level::Error | log::Level::Warn)
+        && matches!(
+            message,
+            "Ignoring a wl_output with version < 4." | "Ignoring a wl_output with version < 4"
+        )
+    {
         return None;
     }
     let (prefix, line) = match message.find("OUT: ") {
@@ -459,6 +476,19 @@ mod tests {
         assert_eq!(guard_record("other", Level::Info, "acct hunter2").as_deref(), Some("ACCT ***"));
         assert_eq!(guard_record("other", Level::Info, "Passing the test").as_deref(), Some("Passing the test"));
         assert_eq!(guard_record("other", Level::Info, "USER bob").as_deref(), Some("USER bob"));
+        assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Error, "Ignoring a wl_output with version < 4."), None);
+        assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Warn, "Ignoring a wl_output with version < 4."), None);
+        assert_eq!(guard_record("libwayshot::dispatch", Level::Error, "Ignoring a wl_output with version < 4."), None);
+        assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Error, "real failure").as_deref(), Some("real failure"));
+        assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Warn, "real warning").as_deref(), Some("real warning"));
+        assert_eq!(
+            guard_record("libwayshot_xcap::dispatch", Level::Error, "Ignoring a wl_output with version < 4: unexpected detail").as_deref(),
+            Some("Ignoring a wl_output with version < 4: unexpected detail")
+        );
+        assert_eq!(
+            guard_record("sharex_app::screen_recording", Level::Error, "Ignoring a wl_output with version < 4.").as_deref(),
+            Some("Ignoring a wl_output with version < 4.")
+        );
     }
 
     use super::*;
