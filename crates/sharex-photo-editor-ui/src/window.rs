@@ -365,7 +365,7 @@ impl PhotoEditorWindow {
 
 /// The status bar: the zoom box, the document's size and the pointer's position on the left, the status text
 /// filling the rest (`RefreshStatus`). The tool's hint comes with the tools, and typing a zoom with the commands.
-fn status_bar(zoom: String, doc_info: String, cursor_info: String) -> impl IntoElement {
+fn status_bar(zoom: String, doc_info: String, cursor_info: String, line_height: f32) -> impl IntoElement {
     div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(m::STATUS_HEIGHT)).bg(hsla(c::CHROME)).child(
         div()
             .mx(px(m::STATUS_MARGIN_X))
@@ -374,6 +374,8 @@ fn status_bar(zoom: String, doc_info: String, cursor_info: String) -> impl IntoE
             .items_center()
             .gap(px(4.0))
             .text_size(px(m::SMALL_FONT_SIZE))
+            // Avalonia rounds the 11px line (14.6px) up to 15, which puts the text 1px lower than GPUI's centring.
+            .line_height(px((m::SMALL_FONT_SIZE * line_height).ceil()))
             .text_color(hsla(c::TEXT_DIM))
             // `_zoomBox`: a 54px borderless text box.
             .child(div().flex_none().w(px(54.0)).px(px(4.0)).whitespace_nowrap().overflow_hidden().text_color(hsla(c::TEXT)).child(zoom))
@@ -753,7 +755,7 @@ impl Render for PhotoEditorWindow {
             .when(vis.title_bar, |d| d.child(self.title_bar(title_text, window, cx)))
             .when(vis.options, |d| d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).bg(hsla(c::CHROME))))
             .child(body)
-            .child(status_bar(zoom, info, cursor_info))
+            .child(status_bar(zoom, info, cursor_info, line_height))
     }
 }
 

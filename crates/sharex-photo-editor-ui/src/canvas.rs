@@ -57,6 +57,33 @@ fn rgba(c: Rgba8) -> Hsla {
     hsla(c)
 }
 
+/// A 1px line centred on `center` (window coordinates across the line) from `start` for `length` along it, as
+/// Avalonia's `DrawLine` with a 1px pen antialiases it: each device pixel it overlaps gets the color at the part it
+/// covers, so a line on a whole coordinate shows as two pixels at half strength.
+fn line(window: &mut Window, vertical: bool, center: f32, start: f32, length: f32, color: Rgba8) {
+    if length <= 0.0 {
+        return;
+    }
+    let scale = window.scale_factor();
+    let (lo, hi) = ((center - 0.5) * scale, (center + 0.5) * scale);
+    let mut pixel = lo.floor();
+    while pixel < hi {
+        let cover = (hi.min(pixel + 1.0) - lo.max(pixel)).clamp(0.0, 1.0);
+        if cover > 0.0 {
+            let c = Rgba8 { a: (color.a as f32 * cover).round() as u8, ..color };
+            let across = px(pixel / scale);
+            let width = px(1.0 / scale);
+            let b = if vertical {
+                Bounds::new(point(across, px(start)), size(width, px(length)))
+            } else {
+                Bounds::new(point(px(start), across), size(px(length), width))
+            };
+            window.paint_quad(fill(b, rgba(c)));
+        }
+        pixel += 1.0;
+    }
+}
+
 /// A screen rectangle from document coordinates through the view (axis-aligned; the view is not rotated).
 fn screen_rect(view: &ViewState, origin: gpui::Point<Pixels>, (x, y, w, h): (f64, f64, f64, f64)) -> Bounds<Pixels> {
     let (l, t, rw, rh) = view.doc_to_screen().transform_rect((x, y, w, h));
@@ -154,20 +181,20 @@ fn paint_checker(cell: f32, doc: Bounds<Pixels>, clip: Bounds<Pixels>, window: &
 /// `DrawPixelGrid`: a 1px line at every document pixel edge from 800%, grey at 40/255.
 fn paint_pixel_grid(v: &ViewState, doc: Bounds<Pixels>, clip: Bounds<Pixels>, window: &mut Window) {
     let visible = doc.intersect(&clip);
-    let color = rgba(Rgba8 { r: 128, g: 128, b: 128, a: 40 });
+    let color = Rgba8 { r: 128, g: 128, b: 128, a: 40 };
     let zoom = v.zoom as f32;
     let (dx, dy) = (f32::from(doc.origin.x), f32::from(doc.origin.y));
     let first = ((f32::from(visible.origin.x) - dx) / zoom).floor().max(0.0) as i64;
     let last = ((f32::from(visible.right()) - dx) / zoom).ceil() as i64;
     for x in first..=last {
         let sx = dx + x as f32 * zoom;
-        window.paint_quad(fill(Bounds::new(point(px(sx - 0.5), visible.origin.y), size(px(1.0), visible.size.height)), color));
+        line(window, true, sx, f32::from(visible.origin.y), f32::from(visible.size.height), color);
     }
     let first = ((f32::from(visible.origin.y) - dy) / zoom).floor().max(0.0) as i64;
     let last = ((f32::from(visible.bottom()) - dy) / zoom).ceil() as i64;
     for y in first..=last {
         let sy = dy + y as f32 * zoom;
-        window.paint_quad(fill(Bounds::new(point(visible.origin.x, px(sy - 0.5)), size(visible.size.width, px(1.0))), color));
+        line(window, false, sy, f32::from(visible.origin.x), f32::from(visible.size.width), color);
     }
 }
 
@@ -176,8 +203,8 @@ fn paint_grid(f: &CanvasFrame, origin: gpui::Point<Pixels>, window: &mut Window)
     let v = &f.view;
     let spacing = f.grid_spacing.max(1.0) as f64;
     let subdivisions = f.grid_subdivisions.max(1) as i64;
-    let major = rgba(Rgba8 { r: 128, g: 128, b: 128, a: 150 });
-    let minor = rgba(Rgba8 { r: 128, g: 128, b: 128, a: 60 });
+    let major = Rgba8 { r: 128, g: 128, b: 128, a: 150 };
+    let minor = Rgba8 { r: 128, g: 128, b: 128, a: 60 };
     let mut step = spacing / subdivisions as f64;
     if step * v.zoom < 4.0 {
         step = spacing;
@@ -188,7 +215,7 @@ fn paint_grid(f: &CanvasFrame, origin: gpui::Point<Pixels>, window: &mut Window)
         let (sx, sy) = m.transform((x, 0.0));
         let (_, ey) = m.transform((x, v.doc_height));
         let c = if index % subdivisions == 0 { major } else { minor };
-        window.paint_quad(fill(Bounds::new(point(origin.x + px(sx as f32 - 0.5), origin.y + px(sy as f32)), size(px(1.0), px((ey - sy) as f32))), c));
+        line(window, true, f32::from(origin.x) + sx as f32, f32::from(origin.y) + sy as f32, (ey - sy) as f32, c);
         x += step;
         index += 1;
     }
@@ -197,7 +224,7 @@ fn paint_grid(f: &CanvasFrame, origin: gpui::Point<Pixels>, window: &mut Window)
         let (sx, sy) = m.transform((0.0, y));
         let (ex, _) = m.transform((v.doc_width, y));
         let c = if index % subdivisions == 0 { major } else { minor };
-        window.paint_quad(fill(Bounds::new(point(origin.x + px(sx as f32), origin.y + px(sy as f32 - 0.5)), size(px((ex - sx) as f32), px(1.0))), c));
+        line(window, false, f32::from(origin.y) + sy as f32, f32::from(origin.x) + sx as f32, (ex - sx) as f32, c);
         y += step;
         index += 1;
     }
@@ -209,10 +236,10 @@ fn paint_guide(f: &CanvasFrame, g: &Guide, pending: bool, clip: Bounds<Pixels>, 
     let m = f.view.doc_to_screen();
     if g.horizontal {
         let (_, y) = m.transform((0.0, g.position as f64));
-        window.paint_quad(fill(Bounds::new(point(clip.origin.x, clip.origin.y + px(y as f32 - 0.5)), size(clip.size.width, px(1.0))), rgba(c)));
+        line(window, false, f32::from(clip.origin.y) + y as f32, f32::from(clip.origin.x), f32::from(clip.size.width), c);
     } else {
         let (x, _) = m.transform((g.position as f64, 0.0));
-        window.paint_quad(fill(Bounds::new(point(clip.origin.x + px(x as f32 - 0.5), clip.origin.y), size(px(1.0), clip.size.height)), rgba(c)));
+        line(window, true, f32::from(clip.origin.x) + x as f32, f32::from(clip.origin.y), f32::from(clip.size.height), c);
     }
 }
 
@@ -249,35 +276,34 @@ fn paint_ruler(f: &RulerFrame, bounds: Bounds<Pixels>, window: &mut Window) {
     let (ox, oy) = f.view.doc_to_screen_point((0.0, 0.0));
     let start = if f.horizontal { ox } else { oy } + f.canvas_offset as f64;
     let length = f32::from(if f.horizontal { bounds.size.width } else { bounds.size.height }) as f64;
-    let tick = rgba(RULER_TICK);
+    let (bx, by) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
     let scale = window.scale_factor();
     for t in ruler::ticks(f.view.zoom, start, length) {
         let len = if t.major { ruler::SIZE } else { ruler::MINOR_TICK };
         let p = t.position as f32;
-        let line = if f.horizontal {
-            Bounds::new(point(bounds.origin.x + px(p - 0.5), bounds.origin.y + px(ruler::SIZE - len)), size(px(1.0), px(len)))
+        if f.horizontal {
+            line(window, true, bx + p, by + ruler::SIZE - len, len, RULER_TICK);
         } else {
-            Bounds::new(point(bounds.origin.x + px(ruler::SIZE - len), bounds.origin.y + px(p - 0.5)), size(px(len), px(1.0)))
-        };
-        window.paint_quad(fill(line, tick));
+            line(window, false, by + p, bx + ruler::SIZE - len, len, RULER_TICK);
+        }
         if t.major
             && let Some((image, w, h)) = label_image(&ruler::label(t.value), !f.horizontal, scale)
         {
             let (w, h) = (w as f32 / scale, h as f32 / scale);
             // Horizontal: right of the tick at the top. Vertical: turned a quarter left, ending 2px before the tick.
-            let at = if f.horizontal { point(bounds.origin.x + px(p + 2.0), bounds.origin.y) } else { point(bounds.origin.x + px(1.0), bounds.origin.y + px(p - 2.0 - h)) };
+            // Measured against the reference, Avalonia's text box puts the digits 1px lower than ours.
+            let at = if f.horizontal { point(bounds.origin.x + px(p + 2.0), bounds.origin.y + px(1.0)) } else { point(bounds.origin.x + px(1.0), bounds.origin.y + px(p - 2.0 - h + 1.0)) };
             let b = Bounds::new(at, size(px(w), px(h)));
             let _ = window.paint_image(b, b, Corners::default(), image, 0, false);
         }
     }
     let marker = start + if f.horizontal { f.pointer.0 } else { f.pointer.1 } * f.view.zoom;
     let m = marker as f32;
-    let line = if f.horizontal {
-        Bounds::new(point(bounds.origin.x + px(m - 0.5), bounds.origin.y), size(px(1.0), px(ruler::SIZE)))
+    if f.horizontal {
+        line(window, true, bx + m, by, ruler::SIZE, f.marker);
     } else {
-        Bounds::new(point(bounds.origin.x, bounds.origin.y + px(m - 0.5)), size(px(ruler::SIZE), px(1.0)))
-    };
-    window.paint_quad(fill(line, rgba(f.marker)));
+        line(window, false, by + m, bx, ruler::SIZE, f.marker);
+    }
 }
 
 type LabelCache = HashMap<(String, bool, u32), Option<(Arc<RenderImage>, u32, u32)>>;
