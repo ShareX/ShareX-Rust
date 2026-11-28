@@ -1620,7 +1620,7 @@ impl Render for RegionCapture {
             }
             let x = f32::from(below.x).clamp(0.0, (f32::from(monitor_size.width) - w_est).max(0.0));
             let y = y.clamp(0.0, (f32::from(monitor_size.height) - h).max(0.0));
-            hud = hud.child(div().absolute().left(px(x)).top(px(y)).child(info_panel(text, &p)));
+            hud = hud.child(div().absolute().left(px(x)).top(px(y)).child(info_panel(text, false, &p)));
         }
         if self.options.show_fps {
             // Redraws every frame, so the count is how fast Region Capture can draw, up to the display's rate.
@@ -1630,7 +1630,7 @@ impl Render for RegionCapture {
                 slot.fps.fps()
             });
             if let Some(fps) = fps {
-                hud = hud.child(div().absolute().top(px(10.0)).right(px(10.0)).child(info_panel(format!("FPS: {fps}"), &p)));
+                hud = hud.child(div().absolute().top(px(10.0)).right(px(10.0)).child(info_panel(format!("FPS: {fps}"), true, &p)));
             }
         }
 
@@ -1701,7 +1701,9 @@ fn frame_cursor(this: &RegionCapture, window: &Window) -> Option<Point<Pixels>> 
 }
 
 /// `Border` of the pointer and selection labels: Background.Main, 1px border, radius 5, padding 7,4, 12px SemiBold.
-fn info_panel(text: String, p: &sharex_theme::Palette) -> impl IntoElement {
+/// The pointer label's lines are centred (`TextAlignment="Center"`); the selection label's start at the left.
+fn info_panel(text: String, centered: bool, p: &sharex_theme::Palette) -> impl IntoElement {
+    use gpui::prelude::FluentBuilder as _;
     div()
         .bg(hsla(p.background_main))
         .border_1()
@@ -1712,11 +1714,11 @@ fn info_panel(text: String, p: &sharex_theme::Palette) -> impl IntoElement {
         .text_size(px(12.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
-        .text_center()
+        .when(centered, |d| d.text_center())
         .whitespace_nowrap()
         .flex()
         .flex_col()
-        .items_center()
+        .when(centered, |d| d.items_center())
         .children(text.lines().map(|l| div().child(l.to_string())).collect::<Vec<_>>())
 }
 
@@ -1782,7 +1784,7 @@ impl RegionCapture {
                 let longest = text.lines().map(str::len).max().unwrap_or(0) as f32;
                 w = w.max(7.0 * longest + 16.0);
                 h += if show_magnifier { 10.0 } else { 0.0 } + 8.0 + 18.0 * lines;
-                col = col.child(info_panel(text, p));
+                col = col.child(info_panel(text, true, p));
             }
         }
         (col.into_any_element(), (w, h))
