@@ -49,6 +49,7 @@ pub mod transforms;
 pub mod shape;
 pub mod surface;
 pub mod text;
+pub mod tools;
 pub mod vector;
 
 pub use blend::LayerBlendMode;
