@@ -435,6 +435,9 @@ impl HistoryView {
                 };
                 let hover_bg = hsla(p.control_background_hover);
                 let accent_border = hsla(p.accent_border);
+                // Keyed by card index, as the card elements are; the window's pointer state ([`HistoryView::pointer`]).
+                let key: gpui::SharedString = index.to_string().into();
+                let pointer_over = self.pointer.as_ref().is_some_and(|pointer| sharex_ui::list_item::is_pointer_over(&key, pointer, window, cx));
                 let a11y = crate::history_window::item_a11y(&item, index, selected, self.cursor == Some(index));
                 let card = sharex_ui::a11y::on_focus_request(a11y.apply(div().id(("card", index))), {
                     let view = cx.entity().downgrade();
@@ -448,7 +451,11 @@ impl HistoryView {
                     .border_1()
                     .border_color(hsla(if selected { p.accent_border } else { p.border }))
                     .bg(hsla(if selected { p.control_background_hover } else { p.control_background }))
-                    .hover(move |s| s.bg(hover_bg).border_color(accent_border))
+                    // `Border.thumbnail-card:pointerover`, which a key press doesn't drop and a press held on another card
+                    // holds off.
+                    .when(pointer_over, |d| d.bg(hover_bg).border_color(accent_border))
+                    .relative()
+                    .children(self.pointer.as_ref().map(|pointer| sharex_ui::list_item::pointer_area(key, pointer)))
                     .cursor_pointer()
                     .flex()
                     .flex_col()
@@ -541,6 +548,7 @@ impl HistoryView {
                     .relative()
                     .child(list)
                     .child(sharex_ui::scroll_bar::vertical(&self.scroll))
+                    .children(self.pointer.as_ref().map(sharex_ui::list_item::exit_tracker))
                     .when(!self.loaded, |d| d.child(empty_state(i::LOADING, 44.0, p.accent_icon, tr(s::HistoryWindows_Loading), &p)))
                     .when(empty, |d| d.child(empty_state(i::IMAGES, 44.0, p.text_secondary, empty_text, &p))),
             )

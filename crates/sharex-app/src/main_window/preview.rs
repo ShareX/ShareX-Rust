@@ -403,7 +403,7 @@ impl MainWindow {
     /// The list view with the preview docked beside or below it (`DockPanel` in `ThumbnailPanel`).
     pub(super) fn list_with_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let visible = self.sync_preview(window, cx);
-        let list = self.task_list_view(cx);
+        let list = self.task_list_view(window, cx);
         let location = AppState::get(cx).config.image_preview_location;
         let bottom = location == ImagePreviewLocation::Bottom;
         let entity = cx.entity();

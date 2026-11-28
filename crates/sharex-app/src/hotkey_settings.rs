@@ -297,6 +297,19 @@ fn row_a11y(task: &str, hotkey: &str, index: usize, selected: bool) -> sharex_ui
     sharex_ui::a11y::OptionA11y::new(task.to_string(), index, selected, false).description(hotkey.to_string())
 }
 
+/// A row's background: `Border.hotkey-item` takes `hover` selected and with the pointer over it, over the
+/// `ListBoxItem`'s Fluent fill, which is `pressed` while a press on the row is held (it shows once the press is dragged
+/// off the row; a press on the row itself selects it).
+fn row_fill(selected: bool, over: bool, held: bool, hover: Rgba8, pressed: Rgba8) -> Option<Rgba8> {
+    if selected || over {
+        Some(hover)
+    } else if held {
+        Some(pressed)
+    } else {
+        None
+    }
+}
+
 /// A left press on one of a row's buttons: the button's alone (Avalonia's `Button` handles it), so the row doesn't
 /// select. The row's pointer tracking still sees it, as the reference's `ListBoxItem` shows it pressed.
 fn button_press(_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App) {
@@ -503,8 +516,7 @@ impl Render for HotkeySettingsWindow {
                     .px(px(4.0))
                     .py(px(3.0))
                     .rounded(px(4.0))
-                    .when(selected || over, |d| d.bg(hsla(hover)))
-                    .when(!selected && !over && held, |d| d.bg(hsla(pressed)))
+                    .when_some(row_fill(selected, over, held, hover, pressed), |d, fill| d.bg(hsla(fill)))
                     .flex()
                     .items_center()
                     .gap(px(4.0))
@@ -809,7 +821,22 @@ mod win_keys {
 
 #[cfg(test)]
 mod tests {
-    use super::{hotkey_column_width, row_a11y};
+    use super::{hotkey_column_width, row_a11y, row_fill};
+    use sharex_theme::Rgba8;
+
+    #[test]
+    fn a_rows_fill_follows_selection_pointer_and_a_held_press() {
+        let (hover, pressed) = (Rgba8::rgb(0x3A3A3A), Rgba8::rgb(0x505050));
+        // At rest, with the pointer over it, selected (measured 36 / 58 / 58 on the reference, dark).
+        assert_eq!(row_fill(false, false, false, hover, pressed), None);
+        assert_eq!(row_fill(false, true, false, hover, pressed), Some(hover));
+        assert_eq!(row_fill(true, false, false, hover, pressed), Some(hover));
+        // A press on one of its buttons: the pointer-over fill while on the row, Fluent's pressed fill (80) dragged off.
+        assert_eq!(row_fill(false, true, true, hover, pressed), Some(hover));
+        assert_eq!(row_fill(false, false, true, hover, pressed), Some(pressed));
+        // A selected row hides the pressed fill.
+        assert_eq!(row_fill(true, false, true, hover, pressed), Some(hover));
+    }
 
     #[test]
     fn the_hotkey_column_fits_the_widest_button_and_the_heading() {

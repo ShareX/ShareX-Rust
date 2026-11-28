@@ -263,6 +263,8 @@ pub(super) struct TaskListView {
     cells: HashMap<u64, RowCells>,
     drag: Option<ColumnDrag>,
     scroll: gpui::UniformListScrollHandle,
+    /// The row under the pointer and the row a left press is held on, by task id; set at each render (#745).
+    pointer: Option<gpui::Entity<sharex_ui::list_item::ListPointer>>,
 }
 
 impl TaskListView {
@@ -322,10 +324,13 @@ impl MainWindow {
     }
 
     /// The list view: the column header (`ShowColumns`) over the rows.
-    pub(super) fn task_list_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn task_list_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.refresh_rows(cx);
         let show_columns = AppState::get(cx).config.show_columns;
         let count = AppState::get(cx).tasks.len();
+        let ids: std::collections::HashSet<u64> = AppState::get(cx).tasks.iter().map(|t| t.id).collect();
+        let pointer = sharex_ui::list_item::pointer("task-rows", |k| k.parse::<u64>().is_ok_and(|id| ids.contains(&id)), window, cx);
+        self.task_list.pointer = Some(pointer.clone());
         let list = uniform_list("task-rows", count, cx.processor(|this, range, window, cx| this.task_rows(range, window, cx)))
             .track_scroll(&self.task_list.scroll)
             .size_full();
@@ -337,7 +342,13 @@ impl MainWindow {
             .when(show_columns, |d| d.child(self.list_header(cx)))
             // The rows are announced as the items of a list.
             .child(
-                sharex_ui::a11y::list(div().id("task-list")).flex_1().min_h_0().relative().child(list).child(sharex_ui::scroll_bar::vertical(&self.task_list.scroll)),
+                sharex_ui::a11y::list(div().id("task-list"))
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(list)
+                    .child(sharex_ui::scroll_bar::vertical(&self.task_list.scroll))
+                    .child(sharex_ui::list_item::exit_tracker(&pointer)),
             )
     }
 
@@ -438,6 +449,7 @@ impl MainWindow {
         let a11y_name = title_tip.clone();
         let url_tip = (!cells.url.is_empty()).then(|| SharedString::from(cells.url.clone()));
         let hover_bg = hsla(p.control_background_hover);
+        let pointer_over = self.task_list.pointer.as_ref().is_some_and(|pointer| sharex_ui::list_item::is_pointer_over(&id.to_string(), pointer, window, cx));
         let line = div()
             .h_full()
             .flex()
@@ -467,7 +479,9 @@ impl MainWindow {
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(text))
             .when(selected, |d| d.bg(hsla(p.accent_start)))
-            .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
+            // `Border.task-row:pointerover`, which a key press doesn't drop and a press held on another row holds off.
+            .when(!selected && pointer_over, |d| d.bg(hover_bg))
+            .children(self.task_list.pointer.as_ref().map(|pointer| sharex_ui::list_item::pointer_area(id.to_string().into(), pointer)))
             .child(line)
             .when(keyboard_focused, |d| d.child(row_focus_adorner(&p)))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))

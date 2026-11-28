@@ -140,9 +140,9 @@ pub struct HistoryView {
     drag: Option<Drag>,
     /// A press on a row or card that may become a drag of the selected files out of the window (HI-04).
     pub(crate) file_drag: sharex_ui::file_drag::Gesture,
-    /// The row under the pointer and the row a left press is held on, by row as the row elements' ids are (#697); set at
-    /// each render.
-    pointer: Option<gpui::Entity<sharex_ui::list_item::ListPointer>>,
+    /// The row (Image history: the card) under the pointer and the one a left press is held on, by row or card index as
+    /// the elements' ids are (#697, #745); set at each render.
+    pub(crate) pointer: Option<gpui::Entity<sharex_ui::list_item::ListPointer>>,
     filter_task: Option<Task<()>>,
     suppress_filter: bool,
     title: String,
