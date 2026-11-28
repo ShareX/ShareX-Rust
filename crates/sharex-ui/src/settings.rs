@@ -789,7 +789,8 @@ impl Render for SettingsView {
         };
         let nav = div().id("settings-nav").role(gpui::Role::Tree).track_scroll(&scroll);
         let mut nav = crate::focus::list_keys(nav, &focus, visible.len(), current, crate::focus::ListKind::Tree, select).flex_1().overflow_y_scroll().flex().flex_col();
-        let hover = hsla(p.control_background_hover);
+        let brushes = p.tree_view_item();
+        let held = crate::list_item::held("settings-nav", window, cx);
         for (n, page) in visible.iter().enumerate() {
             let selected = page.id == self.selected;
             let id = page.id;
@@ -814,16 +815,17 @@ impl Render for SettingsView {
                     .flex()
                     .items_center()
                     .relative()
-                    // `TreeViewItemBackgroundSelected`: the solid accent fill, not the gradient, outlined inside in
-                    // `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`, which shows when the fill is close to the
-                    // background). The 1px border replaces 1px of padding, so nothing moves.
+                    // `TreeViewItemBackground*` at rest, with the pointer over it and pressed. Selected, the solid accent
+                    // fill (not the gradient) is outlined inside in `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`,
+                    // which shows when the fill is close to the background). The 1px border replaces 1px of padding.
                     .map(|d| {
-                        if selected {
+                        let d = if selected {
                             let inner = sharex_theme::Thickness::ltrb(item.left - 1.0, item.top - 1.0, item.right - 1.0, item.bottom - 1.0);
-                            crate::flyout::thickness_padding(d, inner).border_1().border_color(hsla(p.accent_border)).bg(hsla(p.accent_start))
+                            crate::flyout::thickness_padding(d, inner).border_1().border_color(hsla(p.accent_border))
                         } else {
-                            crate::flyout::thickness_padding(d, item).hover(move |s| s.bg(hover))
-                        }
+                            crate::flyout::thickness_padding(d, item)
+                        };
+                        crate::list_item::item(d, &brushes, selected, n, &held, cx)
                     })
                     .when(is_parent, |d| d.child(div().absolute().left(px(if selected { 9.0 } else { 10.0 })).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, fg))))
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
