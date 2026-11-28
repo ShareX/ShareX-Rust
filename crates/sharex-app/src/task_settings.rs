@@ -155,12 +155,16 @@ impl Pages {
         }
     }
 
+    /// An int setting's number box: a typed fraction is stored without its fraction (`(int)value`).
     fn number(&self, label: Key, path: &'static str, min: f64, max: f64) -> Row {
         let t = self.t;
-        Row::number(tr(label), min, max, move |cx| t.get(path, cx).as_f64().unwrap_or(0.0), move |v, cx| {
-            let value = if v.fract() == 0.0 { Value::from(v as i64) } else { Value::from(v) };
-            t.set(path, value, cx)
-        })
+        Row::number(tr(label), min, max, move |cx| t.get(path, cx).as_f64().unwrap_or(0.0), move |v, cx| t.set(path, Value::from(v.trunc() as i64), cx))
+    }
+
+    /// A float setting's number box, stepped by 0.1 (`Number(..., 0.1m)`).
+    fn float_number(&self, label: Key, path: &'static str, min: f64, max: f64) -> Row {
+        let t = self.t;
+        Row::number(tr(label), min, max, move |cx| t.get(path, cx).as_f64().unwrap_or(0.0), move |v, cx| t.set(path, Value::from(v), cx)).step(0.1)
     }
 
     /// One half of a `"w, h"` size value.
@@ -385,8 +389,8 @@ impl Pages {
             s(m::TaskSettingsWindow_ToastNotification),
             vec![
                 self.check(m::TaskSettingsWindow_ShowToastNotificationAfterTaskIsCompleted, "GeneralSettings.ShowToastNotificationAfterTaskCompleted", g),
-                self.number(m::TaskSettingsWindow_DurationSeconds, "GeneralSettings.ToastWindowDuration", 0.0, 60.0).enabled_when(toast()),
-                self.number(m::TaskSettingsWindow_FadeDurationSeconds, "GeneralSettings.ToastWindowFadeDuration", 0.0, 10.0).enabled_when(toast()),
+                self.float_number(m::TaskSettingsWindow_DurationSeconds, "GeneralSettings.ToastWindowDuration", 0.0, 60.0).enabled_when(toast()),
+                self.float_number(m::TaskSettingsWindow_FadeDurationSeconds, "GeneralSettings.ToastWindowFadeDuration", 0.0, 10.0).enabled_when(toast()),
                 self.combo(
                     m::TaskSettingsWindow_Placement,
                     "GeneralSettings.ToastWindowPlacement",
@@ -730,7 +734,7 @@ impl Pages {
                     t.update(cx, |task, defaults| {
                         task.ensure_section("CaptureSettings", defaults);
                         let cap = task.capture_settings.get_or_insert_with(Default::default);
-                        cap.capture_custom_region = update_custom_region_component(cap.capture_custom_region, axis, v.round() as i32);
+                        cap.capture_custom_region = update_custom_region_component(cap.capture_custom_region, axis, v.trunc() as i32);
                     });
                 });
                 number_control(&ui_region, key, name, NumberSpec::int(min, max).enabled(enabled), get, set, window, cx)
@@ -1560,11 +1564,8 @@ impl Pages {
             let fg = p.text;
             let get: GetNumber = Rc::new(move |cx| t.get(path, cx).as_f64().unwrap_or(0.0));
             let set: SetNumber = Rc::new(move |v, cx| {
-                let value = if !spec.is_float || v.fract() == 0.0 {
-                    Value::from(v.round() as i64)
-                } else {
-                    Value::from((v * 100.0).round() / 100.0)
-                };
+                // `(int)value` drops a typed fraction; a float setting keeps what was typed.
+                let value = if spec.is_float { Value::from(v) } else { Value::from(v.trunc() as i64) };
                 t.set(path, value, cx);
             });
             let control = number_control(&ui, key, tr(label), spec.enabled(is_enabled), get, set, window, cx);
@@ -1780,6 +1781,19 @@ fn ensure_ui_input(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<InputState> {
+    ensure_ui_input_with_enter(ui, key, initial, on_change, None, window, cx)
+}
+
+/// [`ensure_ui_input`] with `on_enter` run on Enter (a number box's commit).
+fn ensure_ui_input_with_enter(
+    ui: &Entity<TaskSettingsUiState>,
+    key: &str,
+    initial: String,
+    on_change: impl Fn(String, &mut App) + 'static,
+    on_enter: Option<Rc<dyn Fn(&mut App)>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
     if let Some((existing, _)) = ui.read(cx).inputs.get(key) {
         return existing.clone();
     }
@@ -1789,6 +1803,8 @@ fn ensure_ui_input(
             let val = state.read(cx).value().to_string();
             on_change(val, cx);
             crate::main_window::refresh(cx);
+        } else if let (InputEvent::PressEnter { .. }, Some(on_enter)) = (e, &on_enter) {
+            on_enter(cx);
         }
     });
     ui.update(cx, |u, _| {
@@ -1854,7 +1870,7 @@ fn number_control(
     let number = {
         let fresh = !ui.read(cx).inputs.contains_key(key);
         ui.update(cx, |u, _| {
-            let make = || Rc::new(std::cell::RefCell::new(sharex_ui::numeric::NumberBox::new(stored, spec.min, spec.max).empty_stores(0.0)));
+            let make = || Rc::new(std::cell::RefCell::new(sharex_ui::numeric::NumberBox::new(stored, spec.min, spec.max)));
             if fresh {
                 u.numbers.insert(key.to_string(), make());
             }
@@ -1864,7 +1880,14 @@ fn number_control(
     let state = {
         let (set, get, number) = (set.clone(), get.clone(), number.clone());
         let initial = number.borrow().text();
-        ensure_ui_input(
+        let on_enter: Rc<dyn Fn(&mut App)> = {
+            let number = number.clone();
+            Rc::new(move |cx| {
+                number.borrow_mut().entered();
+                cx.refresh_windows();
+            })
+        };
+        ensure_ui_input_with_enter(
             ui,
             key,
             initial,
@@ -1873,8 +1896,11 @@ fn number_control(
                 if let Some(v) = typed {
                     set(v, cx);
                     number.borrow_mut().stored_here(get(cx));
+                    // Another settings window showing the setting follows it.
+                    cx.refresh_windows();
                 }
             },
+            Some(on_enter),
             window,
             cx,
         )
@@ -2271,7 +2297,6 @@ fn open(t: Target, cx: &mut App) {
                     });
                 }));
                 view.section_title_top = 1.0;
-                view.empty_number_stores = Some(0.0);
                 // The caption's close button and Escape.
                 view.on_close(window, cx, |_, cx| {
                     AppState::get_mut(cx).save();

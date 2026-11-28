@@ -41,7 +41,8 @@ pub enum Row {
     Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool, code_menu: Option<Vec<CodeEntry>>, enabled: Option<Get<bool>> },
     /// A multi-line text box ([`Row::text_area`]).
     TextArea { label: Option<SharedString>, get: Get<String>, set: Set<String>, min_height: f32, enabled: Option<Get<bool>> },
-    Number { label: SharedString, min: f64, max: f64, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString>, enabled: Option<Get<bool>> },
+    /// `step`: what a spinner button adds (`Increment`, 1 unless [`Row::step`] sets it).
+    Number { label: SharedString, min: f64, max: f64, step: f64, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString>, enabled: Option<Get<bool>> },
     /// `Button.compact`s in a row ([`Row::button`], [`Row::buttons`]).
     Buttons { buttons: Vec<(SharedString, Action)>, enabled: Option<Get<bool>> },
     /// A text box with buttons after it (`Grid ColumnDefinitions="*,Auto,Auto"`), like a path with Browse and Open.
@@ -98,7 +99,15 @@ impl Row {
     }
 
     pub fn number(label: impl Into<SharedString>, min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Self {
-        Row::Number { label: label.into(), min, max, get: Rc::new(get), set: Rc::new(set), suffix: None, enabled: None }
+        Row::Number { label: label.into(), min, max, step: 1.0, get: Rc::new(get), set: Rc::new(set), suffix: None, enabled: None }
+    }
+
+    /// A number box's spinner step (`Increment`).
+    pub fn step(self, step: f64) -> Self {
+        match self {
+            Row::Number { label, min, max, get, set, suffix, enabled, .. } => Row::Number { label, min, max, step, get, set, suffix, enabled },
+            r => r,
+        }
     }
 
     pub fn button(label: impl Into<SharedString>, action: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -165,7 +174,7 @@ impl Row {
             Row::Menu { label, icon, text, menu, min_width, .. } => Row::Menu { label, icon, text, menu, min_width, enabled: e },
             Row::Text { label, get, set, password, code_menu, .. } => Row::Text { label, get, set, password, code_menu, enabled: e },
             Row::TextArea { label, get, set, min_height, .. } => Row::TextArea { label, get, set, min_height, enabled: e },
-            Row::Number { label, min, max, get, set, suffix, .. } => Row::Number { label, min, max, get, set, suffix, enabled: e },
+            Row::Number { label, min, max, step, get, set, suffix, .. } => Row::Number { label, min, max, step, get, set, suffix, enabled: e },
             Row::Buttons { buttons, .. } => Row::Buttons { buttons, enabled: e },
             Row::Visible { visible, row } => Row::Visible { visible, row: Box::new(row.with_enabled(enabled)) },
             r => r,
@@ -317,9 +326,6 @@ pub struct SettingsView {
     on_change: Rc<dyn Fn(&mut App)>,
     /// Top margin of section titles: 4 in Application settings, 1 in Task settings.
     pub section_title_top: f32,
-    /// What emptying a [`Row::Number`] box stores: nothing in Application settings, 0 in Task settings
-    /// ([`NumberBox::empty_stores`]).
-    pub empty_number_stores: Option<f64>,
     /// Runs when a page is picked in the navigation, with its id (`SelectedNavigationItem`'s setter).
     pub on_select: Option<OnSelect>,
     /// The page a search picked, and the search: it stays listed while the search is the same, as the C# window
@@ -393,7 +399,6 @@ impl SettingsView {
             _search_subscription: sub,
             on_change: Rc::new(on_change),
             section_title_top: 4.0,
-            empty_number_stores: None,
             on_select: None,
             search_pick: None,
             closing: None,
@@ -455,7 +460,9 @@ impl SettingsView {
 
     /// A text input bound to a row, created once and kept while the page shows. `stored` reads the row's value as the
     /// box shows it, so what typing stored counts as shown ([`stored_changed`]).
-    fn input(&mut self, key: &str, value: String, set: Set<String>, stored: Get<String>, password: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    /// `on_enter` runs on Enter (a number box's commit).
+    #[allow(clippy::too_many_arguments)]
+    fn input(&mut self, key: &str, value: String, set: Set<String>, stored: Get<String>, password: bool, on_enter: Option<Rc<dyn Fn()>>, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         if let Some((state, _)) = self.inputs.get(key) {
             return state.clone();
         }
@@ -469,6 +476,9 @@ impl SettingsView {
                 typed(&mut view.synced, &k, stored(cx));
                 on_change(cx);
                 // Rows built from the value (a preview of a typed path) show it as it is typed.
+                cx.notify();
+            } else if let (InputEvent::PressEnter { .. }, Some(on_enter)) = (e, &on_enter) {
+                on_enter();
                 cx.notify();
             }
         });
@@ -594,7 +604,7 @@ impl SettingsView {
             Row::Text { label, get, set, password, code_menu, enabled } => {
                 let value = get(cx);
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
-                let state = self.input(&key, value.clone(), set.clone(), get.clone(), *password, window, cx);
+                let state = self.input(&key, value.clone(), set.clone(), get.clone(), *password, None, window, cx);
                 if self.stored_changed(&key, &value, window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
                     state.update(cx, |s, cx| s.set_value(value, window, cx));
                 }
@@ -641,23 +651,12 @@ impl SettingsView {
                     .into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
-            Row::Number { label, min, max, get, set, suffix, enabled } => {
+            Row::Number { label, min, max, step: increment, get, set, suffix, enabled } => {
                 let value = get(cx);
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
-                let (min, max) = (*min, *max);
+                let (min, max, increment) = (*min, *max, crate::numeric::Decimal::from_f64(*increment));
                 // `NumericUpDown`'s own value beside its text ([`crate::numeric`]).
-                let empty = self.empty_number_stores;
-                let number = self
-                    .numbers
-                    .entry(key.clone())
-                    .or_insert_with(|| {
-                        let b = NumberBox::new(value, min, max);
-                        Rc::new(RefCell::new(match empty {
-                            Some(v) => b.empty_stores(v),
-                            None => b,
-                        }))
-                    })
-                    .clone();
+                let number = self.numbers.entry(key.clone()).or_insert_with(|| Rc::new(RefCell::new(NumberBox::new(value, min, max)))).clone();
                 let set_text: Set<String> = {
                     let (set, get, number) = (set.clone(), get.clone(), number.clone());
                     Rc::new(move |text: String, cx: &mut App| {
@@ -672,7 +671,11 @@ impl SettingsView {
                     let get = get.clone();
                     Rc::new(move |cx: &App| format_number(get(cx)))
                 };
-                let state = self.input(&key, number.borrow().text(), set_text, stored, false, window, cx);
+                let on_enter: Rc<dyn Fn()> = {
+                    let number = number.clone();
+                    Rc::new(move || number.borrow_mut().entered())
+                };
+                let state = self.input(&key, number.borrow().text(), set_text, stored, false, Some(on_enter), window, cx);
                 // Left (Tab, a click elsewhere, the window deactivated, as Avalonia clears the focus then), the box
                 // shows its value, so a number that was refused or written in another form doesn't stay. A change
                 // made elsewhere waits while the box is being edited.
@@ -688,7 +691,7 @@ impl SettingsView {
                     let (set, get, number, state) = (set.clone(), get.clone(), number.clone(), state.clone());
                     let on_change = on_change.clone();
                     move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                        let spun = number.borrow_mut().spin(up, crate::numeric::Decimal::whole(1));
+                        let spun = number.borrow_mut().spin(up, increment);
                         let Some((v, text)) = spun else { return };
                         set(v, cx);
                         // The box shows what it stepped to, even where the setting keeps it in another form.
@@ -709,7 +712,7 @@ impl SettingsView {
                         if increment { up(&click, window, cx) } else { down(&click, window, cx) }
                     })
                 };
-                let spin = crate::a11y::RangeA11y::new(row.control_name(), number.borrow().value().unwrap_or(value), min, max, 1.0);
+                let spin = crate::a11y::RangeA11y::new(row.control_name(), number.borrow().value().unwrap_or(value), min, max, increment.to_f64());
                 let spin_dirs = (number.borrow().can_spin(true), number.borrow().can_spin(false));
                 let input = div()
                     .child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center().disabled(!enabled), &state))
@@ -736,7 +739,7 @@ impl SettingsView {
             }
             Row::TextButtons { get, set, buttons } => {
                 let value = get(cx);
-                let state = self.input(&key, value.clone(), set.clone(), get.clone(), false, window, cx);
+                let state = self.input(&key, value.clone(), set.clone(), get.clone(), false, None, window, cx);
                 // A button (Browse) changed the value: show it. Only a change of the stored value counts, so text
                 // being composed in the box (IME) is left alone. The value is already stored, and `set_value` sends
                 // no change event.

@@ -290,9 +290,6 @@ pub struct NumberBox {
     max: Decimal,
     refused: bool,
     editing: bool,
-    /// What emptying the box stores: nothing in Application settings (a null `Value` doesn't convert to the int
-    /// property it is bound to), 0 in Task settings (`NumericValue`'s setter stores `value ?? 0`).
-    empty_stores: Option<f64>,
     /// The setting's value as the box last knew it: what it opened with, what typing or the spinner stored, or a
     /// change it took from somewhere else.
     seen: f64,
@@ -302,13 +299,7 @@ impl NumberBox {
     /// A box over a setting that holds `stored`, for numbers `min..=max`.
     pub fn new(stored: f64, min: f64, max: f64) -> Self {
         let (min, max) = (Decimal::from_f64(min), Decimal::from_f64(max));
-        NumberBox { value: Some(Decimal::from_f64(stored)), min, max: max.max(min), refused: false, editing: false, empty_stores: None, seen: stored }
-    }
-
-    /// Emptying the box stores `v` ([`NumberBox::typed`]).
-    pub fn empty_stores(mut self, v: f64) -> Self {
-        self.empty_stores = Some(v);
-        self
+        NumberBox { value: Some(Decimal::from_f64(stored)), min, max: max.max(min), refused: false, editing: false, seen: stored }
     }
 
     /// The box's value as a number, for screen readers.
@@ -322,12 +313,12 @@ impl NumberBox {
     }
 
     /// The text was changed by typing: the number to store, if it is one inside the range that differs from the box's
-    /// value. Empty text leaves the box without a value, and stores what [`NumberBox::empty_stores`] gave, if the box
-    /// had a value.
+    /// value. Empty text leaves the box without a value and stores nothing (D079: C#'s Task settings store 0).
     pub fn typed(&mut self, text: &str) -> Option<f64> {
         if text.is_empty() {
             self.refused = false;
-            return self.value.take().and(self.empty_stores);
+            self.value = None;
+            return None;
         }
         match Decimal::parse(text).filter(|v| *v >= self.min && *v <= self.max) {
             Some(v) => {
@@ -343,6 +334,12 @@ impl NumberBox {
                 None
             }
         }
+    }
+
+    /// Enter (`OnKeyDown`, `CommitInput()` without rewriting the text): the text was already committed as it was
+    /// typed, so only the spinner follows the box's value again.
+    pub fn entered(&mut self) {
+        self.refused = false;
     }
 
     /// The box was left (`OnLostFocus`, after the text was committed as it was typed): the text it shows now.
@@ -504,13 +501,11 @@ mod tests {
         assert_eq!(b.spin(true, Decimal::whole(1)), Some((1.0, "1".into())));
         b.typed("");
         assert_eq!(b.spin(false, Decimal::whole(1)), Some((10.0, "10".into())));
-        // In Task settings emptying a box stores 0, once, even below the minimum, and the box stays empty.
-        let mut b = NumberBox::new(150.0, 100.0, 200000.0).empty_stores(0.0);
-        assert_eq!(b.typed(""), Some(0.0));
-        b.stored_here(0.0);
+        // Emptying a box stores nothing, in Task settings too (D079), and the box stays empty once left.
+        let mut b = NumberBox::new(150.0, 100.0, 200000.0);
+        b.render(150.0, true);
         assert_eq!(b.typed(""), None);
-        assert_eq!(b.render(0.0, false), None);
-        assert_eq!(b.text(), "");
+        assert_eq!(b.render(150.0, false).as_deref(), Some(""));
         // White space alone is no number, not empty text.
         let mut b = NumberBox::new(7.0, 1.0, 10.0);
         assert_eq!(b.typed(" "), None);
@@ -537,6 +532,11 @@ mod tests {
         assert_eq!(b.spin(false, Decimal::whole(1)), None);
         b.left();
         assert_eq!(b.spin(false, Decimal::whole(1)), Some((2.0, "2".into())));
+        // Enter keeps the refused text but lets the spinner step from the box's value again.
+        b.typed("9");
+        b.entered();
+        assert!(b.can_spin(true) && b.can_spin(false));
+        assert_eq!(b.spin(true, Decimal::whole(1)), Some((3.0, "3".into())));
         // The step is from the box's value, which can differ from what an int setting stored (2.5 stores 2).
         let mut b = NumberBox::new(1.0, 0.0, 10.0);
         b.typed("2.5");
