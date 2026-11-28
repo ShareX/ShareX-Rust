@@ -1,0 +1,8 @@
+[package]
+name = "sharex-pixel-editor"
+description = "The Pixel editor's core (ShareX.PixelEditor/Core), without any window: the sprite document, layers, cels, the palette, animation frames and tags, history, drawing and the project, palette, image, sprite sheet and animation files."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
