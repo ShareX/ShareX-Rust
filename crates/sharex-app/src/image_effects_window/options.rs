@@ -15,7 +15,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
-use sharex_ui::{dialog, fields, form::combo_list, hsla, icon};
+use sharex_ui::{dialog, fields, form::combo_list_weighted, hsla, icon};
 
 /// The `NumericUpDown` range of every number editor.
 const NUMBER_LIMIT: f64 = 1_000_000.0;
@@ -203,9 +203,12 @@ impl ImageEffectsWindow {
     pub(super) fn combo_box(&self, combo: ComboId, items: Vec<SharedString>, selected: usize, name: &str, width: f32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let id = combo.id();
         let text = items.get(selected).cloned();
+        // The reference's preset and option combos draw their items in a `TextBlock` with `FontWeight="Normal"`; the
+        // gradient's Direction combo gets plain strings, which the base `TextBlock` style makes SemiBold.
+        let weight = sharex_ui::form::combo_item_weight((combo != ComboId::GradientMode).then_some(FontWeight::NORMAL));
         let button = sharex_ui::a11y::name(fields::combo(id.clone(), text, "", true, p), name.to_string())
             .w_full()
-            .font_weight(FontWeight::NORMAL)
+            .font_weight(weight)
             .on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
         let select = std::rc::Rc::new(fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| this.combo_selected(combo, index, window, cx)));
         let set_open = fields::by_value(cx, move |this: &mut Self, open: bool, _, cx| {
@@ -223,7 +226,7 @@ impl ImageEffectsWindow {
         let (button, list_keys) = combo::attach(id.clone(), button, keys, p, window, cx);
         let mut el = div().relative().flex_1().min_w_0().child(button);
         if self.open_combo == Some(combo) {
-            let list = combo_list(SharedString::from(format!("{id}-list")), items, selected, width, list_keys, p, move |i, w, cx| select(i, w, cx));
+            let list = combo_list_weighted(SharedString::from(format!("{id}-list")), items, selected, width, list_keys, weight, p,move |i, w, cx| select(i, w, cx));
             el = el.child(div().absolute().top(px(36.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(4)));
         }
         el

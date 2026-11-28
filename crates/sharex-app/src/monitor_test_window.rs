@@ -19,7 +19,7 @@ use sharex_tools::monitor_test::{self as mt, GradientDirection, ImageKey, Mode, 
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::tooltip::Tooltip;
-use sharex_ui::{fields, form::combo_list, hsla, slider::Slider, Theme};
+use sharex_ui::{fields, form::combo_list_weighted, hsla, slider::Slider, Theme};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -432,10 +432,11 @@ impl MonitorTestWindow {
         });
         // Named after the label in front of it (D034).
         let name = tr(if combo == Combo::Pattern { s::MonitorTestWindow_Pattern } else { s::MonitorTestWindow_Direction });
-        let trigger = sharex_ui::a11y::name(fields::combo(combo.id(), text, "", true, p), name).on_click(cx.listener(move |this, _, _, cx| this.toggle_combo(combo, cx)));
+        // The reference's `ItemTemplate` sets `FontWeight="Normal"`, in the box and in the list.
+        let trigger = sharex_ui::a11y::name(fields::combo(combo.id(), text, "", true, p).font_weight(gpui::FontWeight::NORMAL), name).on_click(cx.listener(move |this, _, _, cx| this.toggle_combo(combo, cx)));
         let mut el = div().relative().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if open {
-            let list = combo_list((combo.id(), 1usize), items, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
+            let list = combo_list_weighted((combo.id(), 1usize), items, selected, 180.0, nav.read(cx).list(), gpui::FontWeight::NORMAL, p,move |i, w, cx| select(i, w, cx));
             el = el.child(div().absolute().top(px(44.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
         }
         // `ComboBox` keeps its content's width, on the left of its cell.
