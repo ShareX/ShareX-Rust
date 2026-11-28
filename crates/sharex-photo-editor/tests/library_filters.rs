@@ -196,9 +196,16 @@ fn effects_through_library_recipes_match_csharp() {
     let mut measured = String::from("# name max-level-difference differing-channels (see tests/library_filters.rs)
 ");
     let base = if std::env::var("PE_WRITE_BASELINE").is_ok() { HashMap::new() } else { baseline() };
+    // These draw text in Windows' fonts, so the baseline (measured on Windows) holds only where they are installed.
+    const FONT_EFFECTS: [&str; 6] = ["draw_text", "text_watermark", "ascii_art", "macos_window", "polaroid_frame", "windows11_window"];
+    let fonts = sharex_photo_editor::font::Font::family_exists("Segoe UI");
+    if !fonts {
+        println!("Segoe UI is not installed: skipping the effects that draw text ({FONT_EFFECTS:?})");
+    }
     let (mut exact, mut total, mut worse) = (0, 0, Vec::new());
     for (name, g) in goldens.iter().filter(|(n, _)| n.starts_with("effect/")) {
-        if random.contains(name.split('/').nth(1).unwrap()) {
+        let id = name.split('/').nth(1).unwrap();
+        if random.contains(id) || (!fonts && FONT_EFFECTS.contains(&id)) {
             continue;
         }
         total += 1;
