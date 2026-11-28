@@ -199,7 +199,7 @@ pub(super) fn refresh_cells(cells: &mut RowCells, task: &TaskItem, binary_units:
 /// `NumberExtensions.ToSizeString` with two decimals: bytes below 1000 (1024 with binary units), else the size in
 /// the largest unit that keeps it at least 1, rounded half away from zero as .NET's `"0.00"` format, with the
 /// region's decimal separator.
-pub(super) fn size_string(bytes: u64, binary: bool) -> String {
+pub(crate) fn size_string(bytes: u64, binary: bool) -> String {
     const DECIMAL: [&str; 7] = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
     const BINARY: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
     let step: u64 = if binary { 1024 } else { 1000 };
