@@ -40,6 +40,8 @@ pub struct PhotoEditorWindow {
     pub(crate) menu_recent: Vec<std::path::PathBuf>,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
     outline: Option<(sharex_photo_editor::surface::Mask, canvas::SelectionEdges)>,
+    /// The drawn ants overlay, kept across frames.
+    ants: Rc<RefCell<canvas::AntsCache>>,
     /// A status message (`SetStatus`); the tool's hint comes with the tools.
     status_text: Option<String>,
     /// Set for a window opened by an after capture task (`TaskDocument`): closing it hands the image back.
@@ -148,6 +150,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             menu_headers: Default::default(),
             menu_recent: Vec::new(),
             outline: None,
+            ants: Default::default(),
             status_text: None,
         });
         // `_antsTimer`: every 150ms the ants move on while a selection's edges show.
@@ -239,6 +242,7 @@ impl PhotoEditorWindow {
         let mut entry = self.docs.remove(index);
         // The traced selection goes with its document (the start screen draws no canvas to drop it).
         self.outline = None;
+        self.ants.borrow_mut().clear();
         if entry.task {
             self.task_result = Some(entry.flattened());
         }
@@ -367,11 +371,12 @@ impl PhotoEditorWindow {
         let Some(mask) = shown else {
             // Nothing drawn: the traced selection isn't kept (it would hold a closed document's mask).
             self.outline = None;
+            self.ants.borrow_mut().clear();
             return None;
         };
         if !self.outline.as_ref().is_some_and(|(m, _)| m.ptr_eq(&mask)) {
             let segments = sharex_photo_editor::imaging::mask_ops::trace_outline(mask.as_data(), 400_000);
-            self.outline = Some((mask, canvas::SelectionEdges::new(segments)));
+            self.outline = Some((mask, canvas::SelectionEdges::new(segments, self.ants.clone())));
         }
         let (_, edges) = self.outline.as_ref()?;
         let phase = self.active.map_or(0, |i| self.docs[i].ants_phase);
@@ -391,12 +396,7 @@ impl PhotoEditorWindow {
         if edges.is_some_and(|e| e.segments.len() > canvas::MAX_ANIMATED_SEGMENTS) {
             return;
         }
-        let visible = edges.is_some_and(|e| {
-            let (l, t, r, b) = e.bounds;
-            let (x, y, w, h) = entry.view.doc_to_screen().transform_rect((l as f64, t as f64, (r - l) as f64, (b - t) as f64));
-            let (vw, vh) = entry.view.viewport;
-            !e.segments.is_empty() && x <= vw + 1.0 && y <= vh + 1.0 && x + w >= -1.0 && y + h >= -1.0
-        });
+        let visible = edges.is_some_and(|e| e.crosses(&entry.view, entry.view.viewport.0, entry.view.viewport.1));
         if let Some(i) = self.active {
             self.docs[i].ants_phase = (self.docs[i].ants_phase + 1) % 8;
         }
@@ -732,6 +732,9 @@ impl PhotoEditorWindow {
         entry.take_changes();
         entry.update_display();
         for image in entry.display.take_stale() {
+            let _ = window.drop_image(image);
+        }
+        for image in std::mem::take(&mut self.ants.borrow_mut().stale) {
             let _ = window.drop_image(image);
         }
         self.update_zoomed(window);

@@ -59,98 +59,163 @@ pub struct CanvasFrame {
     pub selection: Option<SelectionEdges>,
 }
 
-/// The marching ants: the traced outline, and the dash phase (`AntsPhase`), which stays still past
-/// [`MAX_ANIMATED_SEGMENTS`].
+/// The marching ants: the traced outline, its bounds, the dash phase (`AntsPhase`, still past
+/// [`MAX_ANIMATED_SEGMENTS`]), and the window's cache of the drawn overlay.
 #[derive(Clone)]
 pub struct SelectionEdges {
     pub segments: Arc<Vec<(sharex_photo_editor::geometry::Point, sharex_photo_editor::geometry::Point)>>,
     /// The edges' bounds in document pixels (left, top, right, bottom).
     pub bounds: (f32, f32, f32, f32),
     pub phase: u8,
+    pub cache: Rc<std::cell::RefCell<AntsCache>>,
 }
 
 impl SelectionEdges {
-    /// The traced edges and their bounds.
-    pub fn new(segments: Vec<(sharex_photo_editor::geometry::Point, sharex_photo_editor::geometry::Point)>) -> Self {
+    /// The traced edges and their bounds, drawn through `cache`.
+    pub fn new(segments: Vec<(sharex_photo_editor::geometry::Point, sharex_photo_editor::geometry::Point)>, cache: Rc<std::cell::RefCell<AntsCache>>) -> Self {
         let bounds = segments.iter().flat_map(|(a, b)| [*a, *b]).fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(l, t, r, b), p| (l.min(p.x), t.min(p.y), r.max(p.x), b.max(p.y)));
-        SelectionEdges { segments: Arc::new(segments), bounds, phase: 0 }
+        SelectionEdges { segments: Arc::new(segments), bounds, phase: 0, cache }
+    }
+
+    /// Whether an edge crosses a canvas `width` x `height` (logical) seen through `view`: the timer redraws only then.
+    pub fn crosses(&self, view: &ViewState, width: f64, height: f64) -> bool {
+        let m = view.doc_to_screen();
+        let (l, t, r, b) = self.bounds;
+        let (x, y, w, h) = m.transform_rect((l as f64, t as f64, (r - l) as f64, (b - t) as f64));
+        if self.segments.is_empty() || x > width + 1.0 || y > height + 1.0 || x + w < -1.0 || y + h < -1.0 {
+            return false;
+        }
+        self.segments.iter().any(|(a, b)| {
+            let (ax, ay) = m.transform((a.x as f64, a.y as f64));
+            let (bx, by) = m.transform((b.x as f64, b.y as f64));
+            ax.max(bx) >= -1.0 && ax.min(bx) <= width + 1.0 && ay.max(by) >= -1.0 && ay.min(by) <= height + 1.0
+        })
     }
 }
 
-/// Edges that land on the same screen line (one device pixel) and overlap or touch are drawn as one: zoomed out, many
-/// document edges share a line, and drawing each would cost a draw per dash per edge where the reference draws one
-/// geometry. A merged run is dashed from its first edge's start.
-fn merge_runs(mut runs: Vec<(bool, f32, f32, f32, f32)>, scale: f32) -> Vec<(bool, f32, f32, f32, f32)> {
-    let key = |r: &(bool, f32, f32, f32, f32)| (r.0, (r.1 * scale).round() as i64);
-    runs.sort_by(|a, b| key(a).cmp(&key(b)).then(a.3.total_cmp(&b.3)));
-    let mut out: Vec<(bool, f32, f32, f32, f32)> = Vec::with_capacity(runs.len());
-    for run in runs {
-        match out.last_mut() {
-            Some(last) if key(last) == key(&run) && run.3 <= last.4 => last.4 = last.4.max(run.4),
-            _ => out.push(run),
+/// The ants overlay last drawn and what it was drawn for; the images it replaced wait in `stale` for the window to
+/// take out of the GPU atlas.
+#[derive(Default)]
+pub struct AntsCache {
+    key: Option<[u64; 8]>,
+    image: Option<Arc<RenderImage>>,
+    pub stale: Vec<Arc<RenderImage>>,
+}
+
+impl AntsCache {
+    /// Forgets the overlay (no selection drawn any more).
+    pub fn clear(&mut self) {
+        self.key = None;
+        if let Some(image) = self.image.take() {
+            self.stale.push(image);
         }
     }
-    out
 }
 
 /// `MaxAnimatedSegments`: a selection with more edges than this is drawn without dashes and doesn't animate.
 pub const MAX_ANIMATED_SEGMENTS: usize = 5000;
 
-/// `DrawSelection`: each edge as its own figure, a 1px black line under a 1px white one dashed 4 on 4 off from the
-/// edge's start, shifted by the phase; past [`MAX_ANIMATED_SEGMENTS`] the white line is half a pixel and solid
-/// (drawn at half strength here).
+/// `DrawSelection`: the whole outline as one geometry through the view, a black pen one pixel wide and over it a white
+/// one dashed 4 on 4 off from each edge's start (each edge is its own figure), shifted by the phase; past
+/// [`MAX_ANIMATED_SEGMENTS`] the white pen is half a pixel and solid. Drawn as Skia draws it, into one overlay the size
+/// of the canvas, made again only when the phase, the view, the canvas or the selection changes.
 fn paint_selection(f: &CanvasFrame, edges: &SelectionEdges, clip: Bounds<Pixels>, window: &mut Window) {
-    let m = f.view.doc_to_screen();
-    let (ox, oy) = (f32::from(clip.origin.x), f32::from(clip.origin.y));
-    let (right, bottom) = (ox + f32::from(clip.size.width), oy + f32::from(clip.size.height));
-    // Each edge on screen: across which line, and from where to where along it, cut to the canvas (one pixel more
-    // each way for the antialiased ends).
-    let visible: Vec<(bool, f32, f32, f32, f32)> = edges
-        .segments
-        .iter()
-        .filter_map(|(a, b)| {
-            let (ax, ay) = m.transform((a.x as f64, a.y as f64));
-            let (bx, by) = m.transform((b.x as f64, b.y as f64));
-            let (ax, ay, bx, by) = (ox + ax as f32, oy + ay as f32, ox + bx as f32, oy + by as f32);
-            let vertical = ax == bx;
-            let (center, start, end) = if vertical { (ax, ay.min(by), ay.max(by)) } else { (ay, ax.min(bx), ax.max(bx)) };
-            let (low, high) = if vertical { (oy - 1.0, bottom + 1.0) } else { (ox - 1.0, right + 1.0) };
-            let (across_low, across_high) = if vertical { (ox, right) } else { (oy, bottom) };
-            if end < low || start > high || center < across_low - 1.0 || center > across_high + 1.0 {
-                return None;
-            }
-            Some((vertical, center, start, start.max(low), end.min(high)))
-        })
-        .collect();
-    let visible = merge_runs(visible, window.scale_factor());
-    // The whole outline in black first, then the white over it, as the reference draws the two pens.
-    let black = Rgba8::rgb(0x000000);
-    for &(vertical, center, _, from, to) in &visible {
-        line(window, vertical, center, from, to - from, black);
-    }
-    let animated = edges.segments.len() <= MAX_ANIMATED_SEGMENTS;
-    if !animated {
-        // A solid white pen half as wide.
-        let white = Rgba8::rgb(0xFFFFFF);
-        for &(vertical, center, _, from, to) in &visible {
-            sharex_ui::hairline::line_width(window, vertical, center, from, to - from, 0.5, white);
-        }
+    let scale = window.scale_factor();
+    let (width, height) = ((f32::from(clip.size.width) * scale).ceil() as u32, (f32::from(clip.size.height) * scale).ceil() as u32);
+    if width == 0 || height == 0 {
         return;
     }
-    let white = Rgba8::rgb(0xFFFFFF);
-    for &(vertical, center, start, from, to) in &visible {
-        // The dashes count from the edge's start: the first one reaching the visible part, then on.
-        let phase = edges.phase as f32;
-        let skipped = ((from - start + phase) / 8.0).floor().max(0.0);
-        let mut on = start - phase + skipped * 8.0;
+    let m = f.view.doc_to_screen();
+    let (o, u) = (m.transform((0.0, 0.0)), m.transform((1.0, 1.0)));
+    let key = [
+        Arc::as_ptr(&edges.segments) as usize as u64,
+        edges.phase as u64,
+        o.0.to_bits(),
+        o.1.to_bits(),
+        u.0.to_bits(),
+        u.1.to_bits(),
+        ((width as u64) << 32) | height as u64,
+        scale.to_bits() as u64,
+    ];
+    let mut cache = edges.cache.borrow_mut();
+    if cache.key != Some(key) {
+        if let Some(old) = cache.image.take() {
+            cache.stale.push(old);
+        }
+        cache.image = ants_image(edges, &f.view, width, height, scale);
+        cache.key = Some(key);
+    }
+    if let Some(image) = cache.image.clone() {
+        let b = Bounds::new(clip.origin, size(px(width as f32 / scale), px(height as f32 / scale)));
+        let _ = window.paint_image(b, b, Corners::default(), image, 0, false);
+    }
+}
+
+/// The ants overlay in device pixels.
+fn ants_image(edges: &SelectionEdges, view: &ViewState, width: u32, height: u32, scale: f32) -> Option<Arc<RenderImage>> {
+    use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
+    let m = view.doc_to_screen();
+    let (w, h) = (width as f32, height as f32);
+    let animated = edges.segments.len() <= MAX_ANIMATED_SEGMENTS;
+    let (dash, period, phase) = (4.0 * scale, 8.0 * scale, edges.phase as f32 * scale);
+    let mut black = PathBuilder::new();
+    let mut white = PathBuilder::new();
+    let add = |pb: &mut PathBuilder, vertical: bool, across: f32, from: f32, to: f32| {
+        if vertical {
+            pb.move_to(across, from);
+            pb.line_to(across, to);
+        } else {
+            pb.move_to(from, across);
+            pb.line_to(to, across);
+        }
+    };
+    for (a, b) in edges.segments.iter() {
+        let (ax, ay) = m.transform((a.x as f64, a.y as f64));
+        let (bx, by) = m.transform((b.x as f64, b.y as f64));
+        let (ax, ay, bx, by) = (ax as f32 * scale, ay as f32 * scale, bx as f32 * scale, by as f32 * scale);
+        let vertical = ax == bx;
+        // An edge runs from its start (its smaller end, as traced) along the line `across`.
+        let (across, start, end) = if vertical { (ax, ay.min(by), ay.max(by)) } else { (ay, ax.min(bx), ax.max(bx)) };
+        let (length, breadth) = if vertical { (h, w) } else { (w, h) };
+        if end < -2.0 || start > length + 2.0 || across < -2.0 || across > breadth + 2.0 {
+            continue;
+        }
+        // Cut to the canvas; the dashes still count from the edge's start.
+        let (from, to) = (start.max(-2.0), end.min(length + 2.0));
+        add(&mut black, vertical, across, from, to);
+        if !animated {
+            add(&mut white, vertical, across, from, to);
+            continue;
+        }
+        let skipped = ((from - start + phase) / period).floor().max(0.0);
+        let mut on = start - phase + skipped * period;
         while on < to {
-            let (a, b) = (on.max(from), (on + 4.0).min(to));
-            if b > a {
-                line(window, vertical, center, a, b - a, white);
+            let (p, q) = (on.max(from), (on + dash).min(to));
+            if q > p {
+                add(&mut white, vertical, across, p, q);
             }
-            on += 8.0;
+            on += period;
         }
     }
+    let mut pixmap = Pixmap::new(width, height)?;
+    let mut paint = Paint { anti_alias: true, ..Paint::default() };
+    let stroke = |width: f32| Stroke { width, line_cap: LineCap::Butt, ..Stroke::default() };
+    if let Some(path) = black.finish() {
+        paint.set_color(Color::BLACK);
+        pixmap.stroke_path(&path, &paint, &stroke(scale), Transform::identity(), None);
+    }
+    if let Some(path) = white.finish() {
+        paint.set_color(Color::WHITE);
+        pixmap.stroke_path(&path, &paint, &stroke(if animated { scale } else { scale * 0.5 }), Transform::identity(), None);
+    }
+    // GPUI takes straight BGRA.
+    let mut out = Vec::with_capacity(pixmap.data().len());
+    for p in pixmap.pixels() {
+        let c = p.demultiply();
+        out.extend_from_slice(&[c.blue(), c.green(), c.red(), c.alpha()]);
+    }
+    let buffer = image::RgbaImage::from_raw(width, height, out)?;
+    Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
 }
 
 fn rgba(c: Rgba8) -> Hsla {
@@ -387,22 +452,3 @@ fn paint_ruler(f: &RulerFrame, bounds: Bounds<Pixels>, window: &mut Window) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::merge_runs;
-
-    #[test]
-    fn edges_on_one_screen_line_merge_and_others_stay_apart() {
-        let runs = vec![
-            // Two document rows that land on the same screen line, overlapping.
-            (false, 10.0, 0.0, 0.0, 50.0),
-            (false, 10.2, 40.0, 40.0, 90.0),
-            // The same line, apart from them.
-            (false, 10.0, 120.0, 120.0, 130.0),
-            // Another line.
-            (false, 11.0, 0.0, 0.0, 50.0),
-        ];
-        let merged = merge_runs(runs, 1.0);
-        assert_eq!(merged, vec![(false, 10.0, 0.0, 0.0, 90.0), (false, 10.0, 120.0, 120.0, 130.0), (false, 11.0, 0.0, 0.0, 50.0)]);
-    }
-}
