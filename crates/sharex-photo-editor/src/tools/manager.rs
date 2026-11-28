@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use super::{EditorHost, Key, Modifiers, Tool, ToolId};
 use super::{
-    ColorSamplerTool, CountTool, EyedropperTool, HandTool, LassoTool, MagicWandTool, MagneticLassoTool, MarqueeTool, NoteTool, ObjectSelectionTool,
+    ColorSamplerTool, CountTool, EyedropperTool, GradientTool, HandTool, MagicEraserTool, PaintBucketTool, LassoTool, MagicWandTool, MagneticLassoTool, MarqueeTool, NoteTool, ObjectSelectionTool,
     PolygonalLassoTool, QuickSelectionTool, RotateViewTool, SelectionBrushTool, SingleLineMarqueeTool, ZoomTool,
 };
 
@@ -97,6 +97,9 @@ fn create_all(host: &dyn EditorHost) -> Vec<Box<dyn Tool>> {
         Box::new(MagicWandTool::default()),
         Box::new(SelectionBrushTool::default()),
         Box::new(EyedropperTool::default()),
+        Box::new(GradientTool::default()),
+        Box::new(PaintBucketTool::default()),
+        Box::new(MagicEraserTool::default()),
         Box::new(ColorSamplerTool::default()),
         Box::new(NoteTool::new(host.user_name())),
         Box::new(CountTool::default()),

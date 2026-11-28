@@ -1,14 +1,16 @@
 //! Pixel operations on raster layers shared by tools and menu commands (`Core/LayerOps.cs`).
 //!
-//! `RenderGradient` and `StrokeSelection` come with the gradient and selection tools (PE-03).
+//! `StrokeSelection` comes with Edit > Stroke.
 
 use sharex_l10n::photo_editor as s;
 
 use crate::blend::{LayerBlendMode, composite_pixel};
 use crate::color::{self, scale_pixel};
 use crate::document::PhotoDocument;
-use crate::geometry::RectI;
+use crate::geometry::{Point, RectI};
 use crate::layer::{Layer, LayerId};
+use crate::resources::{GradientDefinition, GradientType};
+use tiny_skia::Pixmap;
 use crate::surface::Mask;
 
 /// Composites a per-pixel source onto a raster layer, weighted by an optional coverage mask and the selection; masks
@@ -89,6 +91,34 @@ pub fn erase_masked(doc: &mut PhotoDocument, layer: LayerId, coverage: Option<&M
         }
     }
     area
+}
+
+/// A gradient drawn into a document-sized image (`RenderGradient`). Diamond comes from the gradient's 256 entry
+/// table; the other types are Skia's shaders. C# dithers those when `dither` is set, which this does not: the
+/// difference is at most a level here and there.
+pub fn render_gradient(gradient: &GradientDefinition, start: Point, end: Point, width: i32, height: i32, dither: bool) -> Pixmap {
+    let _ = dither;
+    let mut result = crate::surface::new_pixmap(width, height);
+    if gradient.gradient_type == GradientType::Diamond {
+        let lut = gradient.build_lut();
+        let (ax, ay) = (end.x - start.x, end.y - start.y);
+        let length = crate::imaging::color_math::max_nan(0.5, (ax * ax + ay * ay).sqrt());
+        let (ux, uy) = (ax / length, ay / length);
+        let (vx, vy) = (-uy, ux);
+        crate::imaging::par_chunks_mut(result.data_mut(), width as usize * 4, |start_byte, row| {
+            let y = (start_byte / (width as usize * 4)) as i32;
+            for x in 0..width {
+                let (dx, dy) = (x as f32 + 0.5 - start.x, y as f32 + 0.5 - start.y);
+                let t = ((dx * ux + dy * uy).abs() + (dx * vx + dy * vy).abs()) / length;
+                let i = x as usize * 4;
+                color::store(&mut row[i..i + 4], lut[((t * 255.0) as i32).clamp(0, 255) as usize]);
+            }
+        });
+        return result;
+    }
+    let area = crate::geometry::Rect::new(0.0, 0.0, width as f32, height as f32);
+    gradient.fill(&mut result, area, start, end, tiny_skia::Transform::identity());
+    result
 }
 
 /// Turns a locked Background layer into a normal layer, renaming "Background" to "Layer 0" (`UnlockBackground`).
