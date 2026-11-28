@@ -359,6 +359,29 @@ impl std::fmt::Debug for RecorderCallbacks {
     }
 }
 
+/// Requests an abort from another thread while [`RecorderBackend::wait`] holds the recorder, for
+/// example to cancel a GIF encode in progress (#719). Calling it has the effect of
+/// [`RecorderBackend::request_abort`].
+#[derive(Clone)]
+pub struct AbortHandle(Arc<dyn Fn() + Send + Sync>);
+
+impl AbortHandle {
+    pub fn new(abort: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(abort))
+    }
+
+    /// Requests the abort. Non-blocking; `wait` then returns an error and leaves no output.
+    pub fn abort(&self) {
+        (self.0)();
+    }
+}
+
+impl std::fmt::Debug for AbortHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AbortHandle")
+    }
+}
+
 /// Platform-independent screen recording session interface.
 pub trait RecorderBackend: Send {
     /// Prepares capture sessions, encoder, audio, and camera (can run during countdown).
@@ -378,6 +401,12 @@ pub trait RecorderBackend: Send {
 
     /// Non-blocking abort request; discards output and cancels any post-capture encoding.
     fn request_abort(&self);
+
+    /// A handle that requests the same abort from another thread while [`wait`](Self::wait) runs,
+    /// or `None` when the backend cannot be aborted once it is finishing.
+    fn abort_handle(&self) -> Option<AbortHandle> {
+        None
+    }
 
     /// Waits for recording and finalization to finish, returning the [`RecordingResult`].
     fn wait(&mut self) -> Result<RecordingResult>;
@@ -585,6 +614,14 @@ impl RecorderBackend for FakeRecorder {
     fn request_abort(&self) {
         self.abort_requested.store(true, Ordering::Release);
         self.stop_requested.store(true, Ordering::Release);
+    }
+
+    fn abort_handle(&self) -> Option<AbortHandle> {
+        let (abort, stop) = (Arc::clone(&self.abort_requested), Arc::clone(&self.stop_requested));
+        Some(AbortHandle::new(move || {
+            abort.store(true, Ordering::Release);
+            stop.store(true, Ordering::Release);
+        }))
     }
 
     fn wait(&mut self) -> Result<RecordingResult> {
