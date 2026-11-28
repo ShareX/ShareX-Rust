@@ -565,7 +565,7 @@ impl ImageCombinerWindow {
         let mut el = div().relative().flex_1().min_w_0().child(button);
         if self.alignment_open {
             let list = combo_list("combine-alignment-list", items, selected, 160.0, list_keys, p, move |i, w, cx| select(i, w, cx));
-            el = el.child(div().absolute().top(px(44.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el
     }

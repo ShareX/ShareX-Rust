@@ -310,7 +310,7 @@ impl OptionsDialog {
         let mut el = div().relative().flex().child(trigger);
         if open {
             let list = form::combo_list(SharedString::from(format!("{id}-list")), names, selected.unwrap_or(usize::MAX), 100.0, list_keys, p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el
     }
@@ -383,7 +383,7 @@ impl OptionsDialog {
                 cx.notify();
             }));
             let list = edit_combo::list(&nav, keys, list, cx);
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el
     }
