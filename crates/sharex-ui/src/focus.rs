@@ -465,6 +465,23 @@ pub fn tab_stop<E>(element: E, enabled: bool, p: &Palette) -> E
 where
     E: StatefulInteractiveElement + Styled + ParentElement,
 {
+    tab_stop_with(element, enabled, p, None)
+}
+
+/// [`tab_stop`] for a control whose adorner outlines one part of it, Fluent's `IsTemplateFocusTarget` (a
+/// `ToggleSwitch`'s `SwitchAreaGrid`, under its header): `ring` gives that part's bounds from the control's. The
+/// whole control still comes into view when it takes the focus, as Avalonia brings the focused control into view.
+pub(crate) fn tab_stop_ring_on<E>(element: E, enabled: bool, p: &Palette, ring: fn(Bounds<Pixels>) -> Bounds<Pixels>) -> E
+where
+    E: StatefulInteractiveElement + Styled + ParentElement,
+{
+    tab_stop_with(element, enabled, p, Some(ring))
+}
+
+fn tab_stop_with<E>(element: E, enabled: bool, p: &Palette, ring: Option<fn(Bounds<Pixels>) -> Bounds<Pixels>>) -> E
+where
+    E: StatefulInteractiveElement + Styled + ParentElement,
+{
     let mut element = element.tab_index(0);
     if !enabled {
         return element
@@ -488,7 +505,7 @@ where
     };
     let outset = Edges { top: width(border.top), right: width(border.right), bottom: width(border.bottom), left: width(border.left) };
     element
-        .child(FocusMark { target: None, colors: Some(focus_colors(p)), outset })
+        .child(FocusMark { target: None, colors: Some(focus_colors(p)), outset, ring })
         // Before GPUI's key-down listener, which runs in the bubble phase and skips a prevented key.
         .capture_key_down(|e: &KeyDownEvent, window, cx| {
             if is_activation_key(e) && !takes_part(window, cx) {
@@ -508,19 +525,19 @@ where
 /// The focus adorner for a control that tracks `handle` itself (a slider), while the keyboard focused it. Add it
 /// as a child of the control; it also brings the control into view when it takes the focus.
 pub fn adorner_for(handle: &FocusHandle, p: &Palette) -> impl IntoElement + use<> {
-    FocusMark { target: Some(handle.clone()), colors: Some(focus_colors(p)), outset: Edges::default() }
+    FocusMark { target: Some(handle.clone()), colors: Some(focus_colors(p)), outset: Edges::default(), ring: None }
 }
 
 /// The focus adorner for a focusable element without a border whose focus handle GPUI made (`tab_index`), such as
 /// a selectable text block. Add it as a child; it also brings the element into view when it takes the focus.
 pub fn adorner(p: &Palette) -> impl IntoElement + use<> {
-    FocusMark { target: None, colors: Some(focus_colors(p)), outset: Edges::default() }
+    FocusMark { target: None, colors: Some(focus_colors(p)), outset: Edges::default(), ring: None }
 }
 
 /// Brings the control into view in its [`scroll_viewer`] when `handle` takes the focus, for a focusable control
 /// without the adorner (a text box, a combo box). Add it as a child of the control.
 pub fn reveal(handle: &FocusHandle) -> impl IntoElement + use<> {
-    FocusMark { target: Some(handle.clone()), colors: None, outset: Edges::default() }
+    FocusMark { target: Some(handle.clone()), colors: None, outset: Edges::default(), ring: None }
 }
 
 /// A view's focus handle, focused: for a window's root, so that Tab has a window to start from (with nothing
@@ -641,6 +658,8 @@ struct FocusMark {
     colors: Option<(Rgba8, Rgba8)>,
     /// The control's border, which the adorner covers too.
     outset: Edges<Pixels>,
+    /// The part of the control the adorner outlines, from the control's bounds (border included); all of it if `None`.
+    ring: Option<fn(Bounds<Pixels>) -> Bounds<Pixels>>,
 }
 
 /// The control last brought into view in each window, so that a control comes into view once each time it takes
@@ -720,6 +739,7 @@ impl Element for FocusMark {
         }
         let o = self.outset;
         let bounds = Bounds::new(bounds.origin - gpui::point(o.left, o.top), gpui::size(bounds.size.width + o.left + o.right, bounds.size.height + o.top + o.bottom));
+        let bounds = self.ring.map_or(bounds, |ring| ring(bounds));
         // A modal over the control hides its adorner, as the overlay covers Avalonia's adorner layer. The modal is
         // prepainted after the control (it is drawn over the window), and the adorner is painted after both.
         let in_modal = window.focused(cx).is_some_and(|f| window.is_action_available_in(&InModal, &f));

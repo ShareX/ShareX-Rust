@@ -13,6 +13,9 @@ image.workspace = true
 # The GIF writer writes partial frames with one global palette, which `image`'s encoder cannot do.
 # Same version `image` already builds; no new code.
 gif = { version = "0.14", default-features = false, features = ["std"] }
+# GIF frame cache (#719): fast block compression of frame deltas. Pure Rust; block API only,
+# with bounds-checked decoding of the cache file.
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
 anyhow.workspace = true
 log.workspace = true
 uuid.workspace = true

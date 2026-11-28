@@ -240,7 +240,21 @@ pub fn show(cx: &mut App) {
 /// One read for the worker, which does them one at a time in the order they were asked.
 struct Request {
     clear_first: bool,
-    reply: async_channel::Sender<Result<ClipboardSnapshot, String>>,
+    reply: async_channel::Sender<Result<ClipboardRead, String>>,
+}
+
+/// A read clipboard with its image already made drawable, so selecting the image copies nothing on the UI thread.
+struct ClipboardRead {
+    snapshot: ClipboardSnapshot,
+    render: Option<Arc<RenderImage>>,
+}
+
+impl ClipboardRead {
+    /// Runs on the worker: the BGRA copy of a large image is the slow part.
+    fn new(snapshot: ClipboardSnapshot) -> Self {
+        let render = snapshot.image.as_deref().map(|image| Arc::new(RenderImage::new([image::Frame::new(to_bgra(image))])));
+        Self { snapshot, render }
+    }
 }
 
 /// The preview of the selected format as the window holds it.
@@ -252,6 +266,8 @@ enum Shown {
 
 pub struct ClipboardViewerWindow {
     snapshot: Option<ClipboardSnapshot>,
+    /// The snapshot's image as GPUI draws it, made off the UI thread.
+    render: Option<Arc<RenderImage>>,
     formats: Vec<&'static str>,
     selected: Option<&'static str>,
     shown: Shown,
@@ -277,7 +293,7 @@ impl ClipboardViewerWindow {
                 if request.clear_first {
                     clear_system();
                 }
-                let _ = request.reply.send(capture_system()).await;
+                let _ = request.reply.send(capture_system().map(ClipboardRead::new)).await;
             }
         });
         Self {
@@ -286,6 +302,7 @@ impl ClipboardViewerWindow {
             requests,
             _worker: worker,
             snapshot: None,
+            render: None,
             formats: Vec::new(),
             selected: None,
             shown: Shown::None,
@@ -311,7 +328,7 @@ impl ClipboardViewerWindow {
         self.select(None, window, cx);
         self.generation += 1;
         let generation = self.generation;
-        let (reply, receiver) = async_channel::bounded::<Result<ClipboardSnapshot, String>>(1);
+        let (reply, receiver) = async_channel::bounded::<Result<ClipboardRead, String>>(1);
         let _ = self.requests.try_send(Request { clear_first, reply });
         self._read = Some(cx.spawn_in(window, async move |this, cx| {
             if let Ok(result) = receiver.recv().await {
@@ -325,11 +342,12 @@ impl ClipboardViewerWindow {
         }));
     }
 
-    fn loaded(&mut self, result: Result<ClipboardSnapshot, String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn loaded(&mut self, result: Result<ClipboardRead, String>, window: &mut Window, cx: &mut Context<Self>) {
         match result {
-            Ok(snapshot) => {
+            Ok(ClipboardRead { snapshot, render }) => {
                 self.formats = snapshot.formats();
                 self.snapshot = Some(snapshot);
+                self.render = render;
                 self.empty_message = tr(t::ClipboardViewerViewModel_Clipboard_empty).to_string();
                 // A format clicked while the read was pending wins over the one wanted before it.
                 let next = next_selection(&self.formats, self.selected.or(self.wanted));
@@ -338,6 +356,7 @@ impl ClipboardViewerWindow {
             }
             Err(e) => {
                 self.snapshot = None;
+                self.render = None;
                 self.formats.clear();
                 self.wanted = None;
                 self.empty_message = message(t::ClipboardViewerViewModel_Unable_read_clipboard, &e);
@@ -358,8 +377,10 @@ impl ClipboardViewerWindow {
             match snapshot.preview(format) {
                 Preview::Image(image) => {
                     self.details = image_details(image.width(), image.height());
-                    let render = Arc::new(RenderImage::new([image::Frame::new(to_bgra(&image))]));
-                    self.shown = Shown::Image { image, render };
+                    // Made on the worker with the read ([`ClipboardRead::new`]); only the handles are cloned here.
+                    if let Some(render) = self.render.clone() {
+                        self.shown = Shown::Image { image, render };
+                    }
                 }
                 Preview::Text(text) => {
                     self.details = text_details(&text);
@@ -686,6 +707,22 @@ mod tests {
             }
             Preview::Text(_) => panic!("expected an image"),
         }
+    }
+
+    #[test]
+    fn a_read_image_is_made_drawable_with_the_read() {
+        let mut image = RgbaImage::new(2, 1);
+        image.put_pixel(1, 0, image::Rgba([1, 2, 3, 4]));
+        let read = ClipboardRead::new(capture(&mut Fake { image: Some(image), ..Default::default() }).unwrap());
+        let render = read.render.expect("the image is drawable");
+        assert_eq!(&render.as_bytes(0).unwrap()[4..], &[3, 2, 1, 4], "BGRA for GPUI");
+        // Selecting the image shares the snapshot's pixels instead of copying them.
+        match read.snapshot.preview(FORMAT_IMAGE) {
+            Preview::Image(i) => assert!(Arc::ptr_eq(&i, read.snapshot.image.as_ref().unwrap())),
+            Preview::Text(_) => panic!("expected an image"),
+        }
+        let text_only = ClipboardRead::new(capture(&mut Fake { text: Some("x".into()), ..Default::default() }).unwrap());
+        assert!(text_only.render.is_none());
     }
 
     #[test]

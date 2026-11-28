@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks docs/rust/DIFFERENCES.md: every row is complete, IDs are unique, and the Test cell names a function that exists
-# under crates/. Usage: scripts/check-differences.sh [path-to-differences.md]. No network, no cargo.
+# Checks docs/rust/DIFFERENCES.md: every row is complete, IDs are unique, the Test cell names a function that exists
+# under crates/, and every row sits in the one table (not below it, where Markdown shows it as a stray line). Usage: scripts/check-differences.sh [path-to-differences.md]. No network, no cargo.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,6 +11,7 @@ names=(ID Area Platform "C# behaviour" "Rust behaviour" Why PR Test)
 errors=0
 count=0
 table_line=0
+table_end=0
 declare -A seen=()
 
 fail() { echo "check-differences: $*" >&2; errors=$((errors + 1)); }
@@ -20,7 +21,19 @@ trim() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]
 lineno=0
 while IFS= read -r line || [ -n "$line" ]; do
     lineno=$((lineno + 1))
-    case "$line" in \|*) ;; *) continue ;; esac
+    case "$line" in
+        \|*) ;;
+        *)
+            # The first line that is not a row ends the table.
+            [ "$table_line" -gt 0 ] && [ "$table_end" -eq 0 ] && table_end=$lineno
+            continue
+            ;;
+    esac
+    if [ "$table_end" -gt 0 ]; then
+        row="${line#|}"
+        fail "row at line $lineno ($(trim "${row%%|*}")): outside the table, which ends at line $table_end"
+        continue
+    fi
     table_line=$((table_line + 1))
     # The header and the separator row are the first two table lines.
     [ "$table_line" -le 2 ] && continue

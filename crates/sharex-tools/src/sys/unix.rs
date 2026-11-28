@@ -121,3 +121,8 @@ pub fn open_exclusive(path: &std::path::Path) -> std::io::Result<std::fs::File> 
         Ok(()) | Err(std::fs::TryLockError::Error(_)) => Ok(file),
     }
 }
+
+/// A command for a console program (FFmpeg); there is no console window to hide here.
+pub fn background_command(program: &std::path::Path) -> std::process::Command {
+    std::process::Command::new(program)
+}
