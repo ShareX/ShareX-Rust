@@ -1057,15 +1057,20 @@ impl Render for SettingsView {
         // nothing listed, nothing is selected and no page shows (`SelectedItem` is null).
         if let Some(i) = settings_nav::pick(&levels, &listed, pages.iter().position(|pg| pg.id == self.selected)) {
             let id = pages[i].id;
+            // A redirect can select a page the search doesn't list (the default task's Upload to File naming): it
+            // shows but stays out of the list, and picking it again changes nothing (the C# setter's same-item return).
             let id = self.redirect.as_ref().map_or(id, |r| r(id));
-            self.selected = id;
-            self.nav_focus = None;
-            self.search_pick = Some((query.clone(), id));
-            // A search picked the page: it is picked as a click picks it, and built again with what the hook read.
-            if let Some(on_select) = self.on_select.clone() {
-                on_select(id, cx);
-                pages = (self.pages)(cx);
-                (levels, listed) = self.listed(&pages, &search);
+            if id != self.selected {
+                self.selected = id;
+                self.nav_focus = None;
+                let target_listed = pages.iter().position(|pg| pg.id == id).is_some_and(|j| listed[j]);
+                self.search_pick = target_listed.then(|| (query.clone(), id));
+                // A search picked the page: it is picked as a click picks it, and built again with what the hook read.
+                if let Some(on_select) = self.on_select.clone() {
+                    on_select(id, cx);
+                    pages = (self.pages)(cx);
+                    (levels, listed) = self.listed(&pages, &search);
+                }
             }
         } else if !listed.iter().any(|l| *l) {
             self.selected = "";
