@@ -693,7 +693,7 @@ impl DirectoryIndexerWindow {
             .map(|c| SharedString::from(if c.value == IndexerOutput::Txt { tr(s::DirectoryIndexerViewModel_Text) } else { c.name }))
             .collect();
         let selected = choices.iter().position(|c| c.value == self.settings.output).unwrap_or(0);
-        let trigger = sharex_ui::a11y::name(fields::combo("indexer-output", names.get(selected).cloned(), "", true, p), tr(s::DirectoryIndexerWindow_Output_format)).on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+        let trigger = sharex_ui::a11y::name(fields::combo("indexer-output", names.get(selected).cloned(), "", true, p).font_weight(gpui::FontWeight::NORMAL), tr(s::DirectoryIndexerWindow_Output_format)).on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
             if sharex_ui::dismiss::just_closed("indexer-output", e) {
                 return;
             }
@@ -716,8 +716,9 @@ impl DirectoryIndexerWindow {
         let (trigger, list_keys) = combo::attach("indexer-output", trigger, keys, p, window, cx);
         let mut el = div().relative().child(trigger);
         if self.output_open {
-            // The popup is as wide as the box (82px on the reference).
-            let list = form::combo_list("indexer-output-list", names, selected, 80.0, list_keys, p, move |i, w, cx| select(i, w, cx));
+            // The popup is as wide as the box (82px on the reference). The reference's `ItemTemplate` sets
+            // `FontWeight="Normal"`.
+            let list =form::combo_list_weighted("indexer-output-list", names, selected, 80.0, list_keys, gpui::FontWeight::NORMAL, p, move |i, w, cx| select(i, w, cx));
             el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
         }
         el

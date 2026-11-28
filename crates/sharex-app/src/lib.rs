@@ -90,6 +90,7 @@ pub mod upload_dialogs;
 pub mod update_check;
 pub mod upload_info;
 pub mod upload_jobs;
+pub mod video_thumbnailer_window;
 pub mod watch_folders;
 pub mod tray;
 pub(crate) mod tray_menu;
@@ -430,18 +431,41 @@ fn check_cli_hotkey(cmd: &CliCommand, cx: &mut App) -> bool {
     if job == HotkeyType::None {
         return true;
     }
-    let file_path = match cmd.parameter.as_deref().filter(|s| !s.is_empty()) {
-        Some(raw) => match resolve_cli_file_path(raw) {
-            Some(path) => Some(path),
-            None => {
-                log::error!("file not found for -{}: {raw}", cmd.command);
-                return true;
-            }
-        },
-        None => None,
-    };
-    jobs::execute_job_with_file(job, None, file_path, cx);
+    match cli_hotkey_file(cmd.parameter.as_deref(), resolve_cli_file_path) {
+        CliHotkeyFile::None => jobs::execute_job_with_file(job, None, None, cx),
+        CliHotkeyFile::Found(path) => jobs::execute_job_with_file(job, None, Some(path), cx),
+        CliHotkeyFile::Missing(text) => {
+            log::error!("file not found for -{}: {text}", cmd.command);
+            message_box::show_over_active(message_box::MessageBox::error(text), |_, _, _| {}, cx);
+        }
+    }
     true
+}
+
+/// The file a hotkey command such as `-StripMetadata <file>` runs with (`ShareXCLIManager.CheckParameterForFilePath`).
+#[derive(Debug, PartialEq, Eq)]
+enum CliHotkeyFile {
+    /// No parameter: the job runs as from its hotkey.
+    None,
+    /// The parameter names an existing file.
+    Found(PathBuf),
+    /// The parameter names no file: the job does not run and this error text is shown. C# throws
+    /// `FileNotFoundException` here and only logs it; the box is ours (D063).
+    Missing(String),
+}
+
+/// Decides [`CliHotkeyFile`] for the hotkey command's parameter, with `resolve` finding the file
+/// ([`resolve_cli_file_path`] outside tests). The check runs in the instance that runs the job, which is the running
+/// instance for a forwarded launch: the forwarding process starts no UI (`forwarded_launch_needs_window`), and it already
+/// made an existing relative file absolute before sending.
+fn cli_hotkey_file(parameter: Option<&str>, resolve: impl FnOnce(&str) -> Option<PathBuf>) -> CliHotkeyFile {
+    match parameter.filter(|s| !s.is_empty()) {
+        None => CliHotkeyFile::None,
+        Some(raw) => match resolve(raw) {
+            Some(path) => CliHotkeyFile::Found(path),
+            None => CliHotkeyFile::Missing(format!("Could not find file '{raw}'.")),
+        },
+    }
 }
 
 fn check_cli_workflow(cmd: &CliCommand, cx: &mut App) -> bool {
@@ -842,6 +866,24 @@ mod tests {
 
     fn sandbox_state(dir: &Path) -> AppState {
         AppState::load(AppPaths { personal_folder: dir.to_path_buf(), portable: false, sandbox: true })
+    }
+
+    #[test]
+    fn a_missing_hotkey_file_is_an_error_naming_it() {
+        let dir = temp_dir("hotkey-file");
+        let file = dir.join("shot.png");
+        std::fs::write(&file, b"png").unwrap();
+        let existing = file.to_string_lossy().into_owned();
+        let missing = dir.join("gone.png").to_string_lossy().into_owned();
+
+        assert_eq!(cli_hotkey_file(None, resolve_cli_file_path), CliHotkeyFile::None);
+        assert_eq!(cli_hotkey_file(Some(""), resolve_cli_file_path), CliHotkeyFile::None);
+        assert_eq!(cli_hotkey_file(Some(&existing), resolve_cli_file_path), CliHotkeyFile::Found(file.clone()));
+        assert_eq!(cli_hotkey_file(Some(&missing), resolve_cli_file_path), CliHotkeyFile::Missing(format!("Could not find file '{missing}'.")));
+        // A folder is not a file (`File.Exists`).
+        let folder = dir.to_string_lossy().into_owned();
+        assert_eq!(cli_hotkey_file(Some(&folder), resolve_cli_file_path), CliHotkeyFile::Missing(format!("Could not find file '{folder}'.")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

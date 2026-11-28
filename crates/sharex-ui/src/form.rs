@@ -200,7 +200,24 @@ pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_wi
         .child(div().ml(px(16.0)).mr(px(4.0)).child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, p.text)))
 }
 
-/// The drop-down list of a combo box (`ComboBoxItem`: padding 10,8, radius 4, the selected item in the accent).
+/// The weight of a C# combo box's item text, in its list and in its closed box, from the `FontWeight` its
+/// `ItemTemplate`'s `TextBlock` sets (`None` when it sets none, or the combo has no template).
+///
+/// Every item reaches the screen through a `TextBlock`: plain strings, enum values, numbers and records go through
+/// Avalonia's default data template (`FuncDataTemplate.Default`, a `TextBlock` showing `ToString()`), a
+/// `<ComboBoxItem Content="…"/>` written in XAML does the same, and the closed box shows the selected item with the
+/// same template. ShareX's base `TextBlock` style makes all of those SemiBold. Only a template whose `TextBlock` sets
+/// its own weight differs: `FontWeight="Normal"` in the Directory indexer, Monitor test, Network monitor, Video
+/// thumbnailer, Inspect window and Borderless window, and the Image effects window's preset and option combos.
+pub const fn combo_item_weight(template: Option<FontWeight>) -> FontWeight {
+    match template {
+        Some(weight) => weight,
+        None => FontWeight::SEMIBOLD,
+    }
+}
+
+/// The drop-down list of a combo box (`ComboBoxItem`: padding 10,8, radius 4, the selected item in the accent), its
+/// items in SemiBold ([`combo_item_weight`]; [`combo_list_weighted`] for a combo whose C# template sets a weight).
 /// `keys` is the keyboard highlight from [`crate::combo::ComboState::list`]: the highlighted item gets Fluent's focus
 /// rectangle once the keyboard has moved it, and is scrolled into view.
 ///
@@ -217,12 +234,11 @@ pub fn combo_list(
     p: &Palette,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    combo_list_weighted(id, items, selected, min_width, keys, FontWeight::NORMAL, p, on_select)
+    combo_list_weighted(id, items, selected, min_width, keys, combo_item_weight(None), p, on_select)
 }
 
-/// [`combo_list`] with the items in `weight`. A C# `ComboBox` whose items are plain strings (`ItemsSource` of
-/// `string`) draws each through Avalonia's default data template, a `TextBlock`, which ShareX's base `TextBlock`
-/// style makes SemiBold.
+/// [`combo_list`] with the items in `weight`: `combo_item_weight(Some(FontWeight::NORMAL))` for a C# combo whose
+/// `ItemTemplate` sets `FontWeight="Normal"`.
 #[allow(clippy::too_many_arguments)]
 pub fn combo_list_weighted(
     id: impl Into<ElementId>,
@@ -234,8 +250,102 @@ pub fn combo_list_weighted(
     p: &Palette,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    drop_down_list(id, items, selected, min_width, keys, weight, ListRows::ComboBox, p, on_select)
+}
+
+/// The suggestions of an `AutoCompleteBox` (Fluent's template: a `ListBox` of `ListBoxItem`s in a bordered popup), as
+/// [`combo_list`] draws a combo box's items: the History search box's process names. The items are strings, so
+/// SemiBold `TextBlock`s ([`combo_item_weight`]).
+pub fn suggestion_list(
+    id: impl Into<ElementId>,
+    items: Vec<SharedString>,
+    selected: usize,
+    min_width: f32,
+    keys: crate::combo::ListKeys,
+    p: &Palette,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    drop_down_list(id, items, selected, min_width, keys, combo_item_weight(None), ListRows::ListBox, p, on_select)
+}
+
+/// The rows of a drop-down list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListRows {
+    /// A `ComboBox`'s `ComboBoxItem`s: ShareX's padding 10,8 and radius 4, 6px in from the sides and touching each
+    /// other, in Fluent's popup with 4px above the first and below the last (`ComboBoxDropdownContentMargin`).
+    /// Measured on the reference: 34px apart, the selected one 34px tall, 6px from the border.
+    ComboBox,
+    /// An `AutoCompleteBox`'s `ListBoxItem`s: Fluent's padding 12,9,12,12 with square corners, as wide as the popup
+    /// (the `ListBox` has a -1,0 margin over its 1px border, `AutoCompleteListPadding`), with 2px above and below
+    /// (`AutoCompleteListMargin`). Measured on the reference: 39px apart, the text 12px from the popup's edge.
+    ListBox,
+}
+
+/// The geometry of a [`ListRows`] list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ListGeometry {
+    /// The padding of each row, left, top, right and bottom, inside its margin.
+    padding: [f32; 4],
+    /// The space between a row and the popup's sides, inside its 1px border.
+    inset: f32,
+    /// The space above the first row and below the last, inside the border.
+    padding_y: f32,
+    /// The rows' corner radius.
+    radius: f32,
+    /// The popup's maximum height (`ComboBox.MaxDropDownHeight`, `AutoCompleteListMaxHeight`).
+    max_height: f32,
+}
+
+impl ListRows {
+    const fn geometry(self) -> ListGeometry {
+        match self {
+            ListRows::ComboBox => ListGeometry { padding: [10.0, 8.0, 10.0, 8.0], inset: 6.0, padding_y: 4.0, radius: 4.0, max_height: 504.0 },
+            // 12px left of the text from the popup's outer edge: the row starts on the border, 1px out.
+            ListRows::ListBox => ListGeometry { padding: [11.0, 9.0, 12.0, 12.0], inset: 0.0, padding_y: 2.0, radius: 0.0, max_height: 374.0 },
+        }
+    }
+
+    /// How far apart the rows are, for text `size` px high: Avalonia rounds a `TextBlock`'s line up to whole pixels
+    /// (Segoe UI 13px: 17.3 to 18), where GPUI keeps the fraction and the rows came out 1px shorter.
+    #[cfg(test)]
+    fn row_height(self, size: f32) -> f32 {
+        let g = self.geometry();
+        g.padding[1] + text_block_line(size) + g.padding[3]
+    }
+}
+
+/// The height of a one-line `TextBlock` of `size` px in ShareX's TextBlock font (`ShareX.FontFamily.Default`):
+/// Avalonia measures the line at the font's own spacing and rounds it up to whole pixels.
+fn text_block_line(size: f32) -> f32 {
+    let spacing = if crate::default_font_family() == "Segoe UI" { 2724.0 / 2048.0 } else { crate::fonts::INTER_LINE_HEIGHT };
+    // A hair under, so a size whose line is a whole number of pixels doesn't round up past it.
+    (size * spacing - 0.001).ceil()
+}
+
+/// The size of the text in a drop-down list (`ShareX.FontSize.Default`).
+const LIST_TEXT_SIZE: f32 = 13.0;
+
+#[allow(clippy::too_many_arguments)]
+fn drop_down_list(
+    id: impl Into<ElementId>,
+    items: Vec<SharedString>,
+    selected: usize,
+    min_width: f32,
+    keys: crate::combo::ListKeys,
+    weight: FontWeight,
+    rows: ListRows,
+    p: &Palette,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let on_select = std::rc::Rc::new(on_select);
-    let hover = hsla(p.control_background_hover);
+    let g = rows.geometry();
+    let hover = hsla(match rows {
+        ListRows::ComboBox => p.control_background_hover,
+        // Fluent's `ListBoxItemBackgroundPointerOver` (`SystemListLowColor`: the base color at 10%); ShareX styles
+        // only the selected `ListBoxItem`.
+        ListRows::ListBox => sharex_theme::approach(p.background_menu, p.text_strong, 0x19 as f32 / 255.0),
+    });
+    let line = text_block_line(LIST_TEXT_SIZE);
     let count = items.len();
     // The items are the scrolling element's own children, so `ScrollHandle::scroll_to_item` finds them.
     let mut list = crate::a11y::list_box(div().id(id), count)
@@ -253,12 +363,15 @@ pub fn combo_list_weighted(
                 .relative()
                 // Items keep their height in the scrolling column instead of shrinking to fit it.
                 .flex_none()
-                .px(px(10.0))
-                .py(px(8.0))
-                .mx(px(4.0))
-                .my(px(1.0))
-                .rounded(px(4.0))
+                .pl(px(g.padding[0]))
+                .pt(px(g.padding[1]))
+                .pr(px(g.padding[2]))
+                .pb(px(g.padding[3]))
+                .mx(px(g.inset))
+                .rounded(px(g.radius))
                 .whitespace_nowrap()
+                .text_size(px(LIST_TEXT_SIZE))
+                .line_height(px(line))
                 .font_weight(weight)
                 .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
                 .when(is_selected, |d| d.bg(accent_gradient(p)))
@@ -270,16 +383,57 @@ pub fn combo_list_weighted(
     }
     // No shadow: Fluent's `ComboBox` popup border sets no `BoxShadow` (measured on screen: nothing changes outside the
     // C# drop-down when it opens), as for the menus (#567).
-    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0).content_top(1.0))
+    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0).viewer_padding(g.padding_y))
         .min_w(px(min_width))
-        .max_h(px(400.0))
+        .max_h(px(g.max_height))
         .overflow_y_scroll()
-        .py(px(4.0))
+        .py(px(g.padding_y))
         .bg(hsla(p.background_menu))
         .border_1()
         .border_color(hsla(p.border))
         .rounded(px(6.0))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    #[test]
+    fn combo_items_are_semibold_unless_the_template_sets_a_weight() {
+        // Strings, enums, numbers, `ComboBoxItem`s in XAML and templates without a weight: a SemiBold `TextBlock`.
+        assert_eq!(combo_item_weight(None), FontWeight::SEMIBOLD);
+        // The Directory indexer, Monitor test, Network monitor and Image effects templates.
+        assert_eq!(combo_item_weight(Some(FontWeight::NORMAL)), FontWeight::NORMAL);
+    }
+
+    #[test]
+    fn rows_are_as_far_apart_as_the_reference_draws_them() {
+        let line = text_block_line(13.0);
+        if crate::default_font_family() == "Segoe UI" {
+            // Measured on the reference (Windows, 100%): 34px for `ComboBoxItem`s, 39 for the History suggestions.
+            assert_eq!(line, 18.0);
+            assert_eq!(ListRows::ComboBox.row_height(13.0), 34.0);
+            assert_eq!(ListRows::ListBox.row_height(13.0), 39.0);
+        } else {
+            // Inter: 13 * 2478 / 2048 = 15.7, rounded up.
+            assert_eq!(line, 16.0);
+            assert_eq!(ListRows::ComboBox.row_height(13.0), 32.0);
+        }
+    }
+
+    #[test]
+    fn a_whole_pixel_line_is_not_rounded_up_past_itself() {
+        // 2048 / 2724 * 18 is exactly 18px of Segoe UI line, or a hair over in floating point.
+        let spacing = if crate::default_font_family() == "Segoe UI" { 2724.0 / 2048.0 } else { crate::fonts::INTER_LINE_HEIGHT };
+        assert_eq!(text_block_line(18.0 / spacing), 18.0);
+    }
+
+    #[test]
+    fn combo_lists_are_capped_as_fluent_caps_them() {
+        assert_eq!(ListRows::ComboBox.geometry().max_height, 504.0);
+        assert_eq!(ListRows::ListBox.geometry().max_height, 374.0);
+    }
 }
 
 /// The frame of a `TextBox` around a text input: `Control.Background`, 1px border, radius 4, padding 8,4,
@@ -573,6 +727,15 @@ pub fn switch_pill(on: bool, enabled: bool, p: &Palette) -> gpui::Div {
 /// `ToggleSwitch` style), laid out as Avalonia does ([`crate::rounded_text`]); measured on the reference (#575),
 /// "Remember search text" is 142x54. Fluent's `ToggleSwitch` is left aligned, so in a column it is as wide as its
 /// header, not the column. The knob follows a drag ([`KnobPress`]).
+///
+/// Only the header's text ([`crate::rounded_text::RoundedText::report_hit_bounds`]) and `SwitchAreaGrid`, the 52x22
+/// around the pill, take the pointer (#687): a click on either toggles the switch and focuses it, and the pointer on
+/// either gives the pill its pointer-over look. The rest of the control takes no click, focus, look or hand cursor,
+/// as the 6px under the header, the 5px rows above and below the switch area, and the column right of it take none
+/// in the reference ([`switch_dead_zones`]); the reference hands the pointer there to what is under the control, and
+/// this blocks it but the scroll wheel ([`SwitchDeadZones`]), which makes no difference under the History windows'
+/// switches. The focus adorner outlines the switch area, as Fluent's `IsTemplateFocusTarget`
+/// puts it there, and the screen reader's switch is the whole control, as Avalonia's peer is.
 pub fn toggle_switch(
     id: impl Into<ElementId>,
     header: impl Into<SharedString>,
@@ -580,24 +743,124 @@ pub fn toggle_switch(
     p: &Palette,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let toggle: SwitchToggle = Rc::new(move |_, w, cx| on_toggle(!on, w, cx));
+    let on_toggle = Rc::new(on_toggle);
+    let toggle: SwitchToggle = {
+        let on_toggle = on_toggle.clone();
+        Rc::new(move |_, w, cx| on_toggle(!on, w, cx))
+    };
     let clicks = Rc::new(SwitchClicks::default());
     let pill = drag_pill(on, true, p, toggle.clone(), clicks.clone());
     let header: SharedString = header.into();
+    let header_hit = Rc::new(Cell::new(None));
+    let a11y_clicks = clicks.clone();
     crate::a11y::switch(div().id(id), header.clone(), on)
         .self_start()
         .flex()
         .flex_col()
+        .min_w(px(SWITCH_AREA.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
         // Fluent's `ToggleSwitchTopHeaderMargin` (0,0,0,6) under the 16px header: 54 high in all, as measured.
-        .child(content_text(div().mb(px(6.0)).flex()).child(crate::rounded_text::rounded_text(header)))
-        .child(div().h(px(32.0)).flex().items_center().child(pill))
+        .child(
+            content_text(div().mb(px(6.0)).flex())
+                .child(crate::rounded_text::rounded_text(header).report_hit_bounds(header_hit.clone())),
+        )
+        .child(div().h(px(SWITCH_PILL.1 + 2.0 * SWITCH_ROW_MARGIN)).flex().items_center().child(pill))
+        // After the header and the pill, whose hitboxes and text it needs, and over the control's own hitbox.
+        .child(SwitchDeadZones { header: header_hit })
         // The header takes the pointer too, so pointing at it or pressing it shows the switch's looks.
         .group(SWITCH_GROUP)
         .cursor_pointer()
         .on_click(click_unless_dragged(toggle, clicks))
-        .map(|d| crate::focus::tab_stop(d, true, p))
+        // GPUI clicks an element for a screen reader with a press at its centre, which is in no part that takes the
+        // pointer here (it's right of the switch area): toggle the switch directly instead, as a key does.
+        .on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+            a11y_clicks.toggled.set(true);
+            on_toggle(!on, w, cx)
+        })
+        .map(|d| crate::focus::tab_stop_ring_on(d, true, p, header_switch_area))
+}
+
+/// `SwitchAreaGrid`'s size: the pill and the 12px column after it (empty On and Off content), and the pill's row less
+/// its 5px top and bottom margins.
+const SWITCH_AREA: (f32, f32) = (SWITCH_PILL.0 + SWITCH_CONTENT_GAP, SWITCH_PILL.1 + 2.0 * (SWITCH_ROW_MARGIN - SWITCH_AREA_MARGIN));
+
+/// Where `SwitchAreaGrid` is in a header [`toggle_switch`] laid out in `control`: at the left of the 32px row at the
+/// bottom, 5px down. Measured on the reference's History settings (#687): "Remember window size and position" at
+/// 449,347 (230x54) takes clicks in 449..500 by 374..395.
+fn header_switch_area(control: Bounds<Pixels>) -> Bounds<Pixels> {
+    let top = control.bottom() - px(SWITCH_PILL.1 + 2.0 * SWITCH_ROW_MARGIN - SWITCH_AREA_MARGIN);
+    Bounds::new(gpui::point(control.left(), top), gpui::size(px(SWITCH_AREA.0), px(SWITCH_AREA.1)))
+}
+
+/// The parts of `control` that don't take the pointer: all of it but the `hits` (each cut to the control), as
+/// rectangles in bands from the top down. GPUI hitboxes are rectangles, so the rest of a control that takes the
+/// pointer in a few parts of it is covered by these.
+pub(crate) fn switch_dead_zones(control: Bounds<Pixels>, hits: &[Bounds<Pixels>]) -> Vec<Bounds<Pixels>> {
+    let hits: Vec<Bounds<Pixels>> = hits.iter().map(|h| h.intersect(&control)).filter(|h| h.size.width > px(0.0) && h.size.height > px(0.0)).collect();
+    let mut ys: Vec<Pixels> = vec![control.top(), control.bottom()];
+    ys.extend(hits.iter().flat_map(|h| [h.top(), h.bottom()]));
+    ys.sort();
+    ys.dedup();
+    let mut zones = Vec::new();
+    for band in ys.windows(2) {
+        let (top, bottom) = (band[0], band[1]);
+        let mut covered: Vec<(Pixels, Pixels)> = hits.iter().filter(|h| h.top() <= top && h.bottom() >= bottom).map(|h| (h.left(), h.right())).collect();
+        covered.sort();
+        let mut x = control.left();
+        for (left, right) in covered.into_iter().chain([(control.right(), control.right())]) {
+            if left > x {
+                zones.push(Bounds::new(gpui::point(x, top), gpui::size(left - x, bottom - top)));
+            }
+            x = x.max(right);
+        }
+    }
+    zones
+}
+
+/// Laid over a header [`toggle_switch`] (absolute, inset 0): covers the parts of it that don't take the pointer
+/// ([`switch_dead_zones`]) with hitboxes that block the pointer but not the scroll wheel, so the control's own hitbox,
+/// which GPUI makes as big as the control, isn't hovered or pressed there: no click, no focus, no pointer-over or
+/// pressed look, no hand cursor. What is under the control doesn't get the pointer there either (nothing under the
+/// History windows' switches takes it).
+struct SwitchDeadZones {
+    /// Where the header's text takes the pointer, reported by the text's prepaint, which comes before this one.
+    header: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl IntoElement for SwitchDeadZones {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for SwitchDeadZones {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let style = Style { position: gpui::Position::Absolute, inset: Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) {
+        let hits: Vec<Bounds<Pixels>> = self.header.take().into_iter().chain([header_switch_area(bounds)]).collect();
+        for zone in switch_dead_zones(bounds, &hits) {
+            window.insert_hitbox(zone, HitboxBehavior::BlockMouseExceptScroll);
+        }
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), _: &mut Window, _: &mut App) {}
 }
 
 /// The GPUI group whose pointer-over and pressed state a switch's pill shows: the part of a switch that takes the
@@ -696,7 +959,8 @@ struct SwitchClicks {
     /// The knob's release is not a click: set by the knob before the switch's click for that release comes.
     suppress: Cell<bool>,
     /// A key (or a touch tap) toggled the switch while its knob was pressed: the press is over, as the next frame
-    /// would see. A new press clears it. A screen reader's click comes as a mouse click.
+    /// would see. A new press clears it. A screen reader's click comes as a mouse click, but for a header
+    /// [`toggle_switch`], which handles it itself and sets this too.
     toggled: Cell<bool>,
 }
 
@@ -1348,6 +1612,72 @@ mod tests {
         let layout = switch_layout(90.0);
         assert_eq!(layout.size, (142.0, 32.0));
         assert_eq!(layout.area, (0.0, 5.0, 142.0, 22.0));
+    }
+
+    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)))
+    }
+
+    /// Whether a press at the pixel `(x, y)` reaches a header switch laid out in `control` whose header text takes
+    /// the pointer in `header`: it is in the control and in none of its dead zones.
+    fn header_switch_takes(control: Bounds<Pixels>, header: Bounds<Pixels>, (x, y): (f32, f32)) -> bool {
+        let at = gpui::point(px(x), px(y));
+        control.contains(&at) && !switch_dead_zones(control, &[header, header_switch_area(control)]).iter().any(|z| z.contains(&at))
+    }
+
+    #[test]
+    fn a_header_switch_takes_clicks_on_its_header_text_and_its_switch_area_only() {
+        // Measured on the reference's History settings, light (#687): "Remember window size and position" is 230x54
+        // at 449,347 with posted clicks. Its header's ink takes rows 3 to 15 of its 16px line (`text_hit_rows`: the
+        // baseline at 12.73, so its top at 2.73), the switch area 449..500 by 374..395.
+        let control = bounds(449.0, 347.0, 230.0, 54.0);
+        let header = bounds(449.0, 347.0 + 2.729, 230.0, 16.0 - 2.729);
+        assert_eq!(header_switch_area(control), bounds(449.0, 374.0, 52.0, 22.0));
+        let takes = [(469.0, 385.0), (495.0, 385.0), (500.0, 385.0), (449.0, 385.0), (449.0, 355.0), (678.0, 355.0), (500.0, 350.0), (500.0, 362.0), (470.0, 374.0), (470.0, 395.0)];
+        for at in takes {
+            assert!(header_switch_takes(control, header, at), "{at:?} takes the click");
+        }
+        // Right of the switch area on its row (the issue's x 420 for a pill at 291), left of the control, above the
+        // ink, in the 6px under the header, and in the 5px rows above and below the switch area.
+        let passes = [
+            (501.0, 385.0),
+            (503.0, 385.0),
+            (600.0, 385.0),
+            (676.0, 385.0),
+            (448.0, 385.0),
+            (448.0, 355.0),
+            (500.0, 347.0),
+            (500.0, 349.0),
+            (500.0, 363.0),
+            (500.0, 366.0),
+            (500.0, 368.0),
+            (470.0, 372.0),
+            (470.0, 373.0),
+            (470.0, 396.0),
+            (470.0, 398.0),
+        ];
+        for at in passes {
+            assert!(!header_switch_takes(control, header, at), "{at:?} passes the click on");
+        }
+    }
+
+    #[test]
+    fn the_dead_zones_and_the_hits_tile_the_control() {
+        // "Remember search text": 142x54, its ink in rows 3 to 13, so the header's last two rows pass the pointer too.
+        let control = bounds(449.0, 279.0, 142.0, 54.0);
+        let hits = [bounds(449.0, 281.729, 142.0, 11.0), header_switch_area(control)];
+        let zones = switch_dead_zones(control, &hits);
+        let area = |b: &Bounds<Pixels>| f32::from(b.size.width).max(0.0) * f32::from(b.size.height).max(0.0);
+        let total: f32 = zones.iter().chain(&hits).map(area).sum();
+        assert!((total - area(&control)).abs() < 1e-2, "{total}");
+        for (i, a) in zones.iter().chain(&hits).enumerate() {
+            for b in zones.iter().chain(&hits).skip(i + 1) {
+                assert_eq!(area(&a.intersect(b)), 0.0, "{a:?} overlaps {b:?}");
+            }
+        }
+        // A hit that spills out of the control is cut to it; with none, the whole control passes the pointer on.
+        assert_eq!(switch_dead_zones(control, &[]), vec![control]);
+        assert_eq!(switch_dead_zones(control, &[bounds(400.0, 200.0, 400.0, 400.0)]), vec![]);
     }
 
     // Points below are from the pill's top left. Measured on the reference's Borderless window (pill at x 499) and

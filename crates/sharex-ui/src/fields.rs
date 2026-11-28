@@ -161,6 +161,10 @@ pub fn disabled_input_cover() -> gpui::Div {
 /// Fluent's template draws its `PlaceholderTextBlock`: `ComboBoxPlaceHolderForeground` (`BaseHigh`, the strong text
 /// color) at `TextControlPlaceholderOpacity` (0.5). On the dark control background that reads 150, where the text is
 /// 216.
+///
+/// The selected item is SemiBold, as the C# box shows it through the same `TextBlock` its list does
+/// ([`crate::form::combo_item_weight`]); a combo whose C# template sets another weight sets it on the box. The
+/// placeholder is Normal whatever the box's weight (ShareX's `ComboBox /template/ TextBlock#PlaceholderTextBlock`).
 pub fn combo(id: impl Into<ElementId>, text: Option<SharedString>, placeholder: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
     div()
@@ -174,10 +178,10 @@ pub fn combo(id: impl Into<ElementId>, text: Option<SharedString>, placeholder: 
         .border_color(hsla(p.border))
         .bg(hsla(if enabled { p.control_background } else { p.control_background_disabled }))
         .when(enabled, |d| d.hover(move |s| s.bg(hover)).cursor_pointer())
-        .font_weight(FontWeight::NORMAL)
+        .font_weight(crate::form::combo_item_weight(None))
         .child(match text {
             Some(t) => div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(p.text)).child(t),
-            None => div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(p.text_strong)).opacity(0.5).child(placeholder),
+            None => div().flex_1().whitespace_nowrap().overflow_hidden().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_strong)).opacity(0.5).child(placeholder),
         })
         .child(div().w(px(38.0)).flex().justify_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, p.text)))
 }

@@ -10,6 +10,7 @@
 //! Screen recordings are always opaque (the writer forces alpha to 255, as `GifWriter.ReadFrame`
 //! does), so the transparent palette slot of the C# quantizer is never needed and is not ported.
 
+use anyhow::{Context, Result, bail};
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 
@@ -176,17 +177,9 @@ impl AdaptiveGifQuantizer {
     }
 
     /// Adds one tightly packed, opaque BGRA frame to the histogram (`ColorMoments.AddPixels`).
-    pub(crate) fn add_frame(&mut self, bgra: &[u8], width: usize, height: usize) {
-        let Some(pixel_count) = width.checked_mul(height) else {
-            return;
-        };
-        if pixel_count == 0 {
-            return;
-        }
-        let (pixels, _) = bgra.as_chunks::<4>();
-        if pixels.len() < pixel_count {
-            return;
-        }
+    /// The writer always passes a whole frame of its own size, so a mismatch is a bug and an error.
+    pub(crate) fn add_frame(&mut self, bgra: &[u8], width: usize, height: usize) -> Result<()> {
+        let pixels = frame_pixels(bgra, width, height)?;
         let mut previous_color = u32::MAX;
         for y in 0..height {
             let row = &pixels[y * width..(y + 1) * width];
@@ -229,6 +222,7 @@ impl AdaptiveGifQuantizer {
         self.opaque_pixels = self
             .opaque_pixels
             .saturating_add((width as i64).saturating_mul(height as i64));
+        Ok(())
     }
 
     fn add_flat_run(&mut self, color: u32, length: i64) {
@@ -252,7 +246,9 @@ impl AdaptiveGifQuantizer {
                 self.flat_heap.pop();
                 self.flat_heap.push(Reverse((self.flat[slot].count, slot)));
             }
+            // Every full slot has at least one heap entry, so the heap cannot be empty here.
             let Some(Reverse((_, slot))) = self.flat_heap.pop() else {
+                debug_assert!(false, "flat candidate heap is empty with {MAX_FLAT_CANDIDATES} candidates");
                 return;
             };
             let evicted = &mut self.flat[slot];
@@ -585,20 +581,17 @@ impl GifPaletteMapper {
     }
 
     /// Maps a tightly packed BGRA frame (alpha ignored) to palette indices in `out`.
-    pub(crate) fn quantize(&mut self, bgra: &[u8], width: usize, height: usize, out: &mut [u8]) {
-        let Some(pixel_count) = width.checked_mul(height) else {
-            return;
-        };
-        if pixel_count == 0 {
-            return;
+    /// A mismatched frame or output size is a bug in the caller and returns an error, so `out`
+    /// is never left holding the previous frame's indices.
+    pub(crate) fn quantize(&mut self, bgra: &[u8], width: usize, height: usize, out: &mut [u8]) -> Result<()> {
+        let pixels = frame_pixels(bgra, width, height)?;
+        if out.len() < pixels.len() {
+            bail!("GIF index buffer holds {} pixels, expected {}.", out.len(), pixels.len());
         }
-        let (pixels, _) = bgra.as_chunks::<4>();
-        if pixels.len() < pixel_count || out.len() < pixel_count {
-            return;
-        }
-        let Some(len) = width.checked_add(2).and_then(|n| n.checked_mul(3)) else {
-            return;
-        };
+        let len = width
+            .checked_add(2)
+            .and_then(|n| n.checked_mul(3))
+            .context("GIF frame width overflow")?;
         self.errors.clear();
         self.errors.resize(len, 0);
         self.below.clear();
@@ -645,7 +638,22 @@ impl GifPaletteMapper {
         }
         self.errors = errors;
         self.below = below;
+        Ok(())
     }
+}
+
+/// The first `width * height` pixels of a tightly packed BGRA frame, or an error when the frame
+/// is empty or shorter than its dimensions say.
+fn frame_pixels(bgra: &[u8], width: usize, height: usize) -> Result<&[[u8; 4]]> {
+    let pixel_count = width
+        .checked_mul(height)
+        .filter(|&n| n > 0)
+        .with_context(|| format!("GIF frame size {width} x {height} is empty or too large."))?;
+    let (pixels, _) = bgra.as_chunks::<4>();
+    if pixels.len() < pixel_count {
+        bail!("GIF frame holds {} pixels, expected {pixel_count}.", pixels.len());
+    }
+    Ok(&pixels[..pixel_count])
 }
 
 #[cfg(test)]
@@ -661,11 +669,11 @@ mod tests {
         let colors = [[200, 10, 10], [10, 200, 10], [10, 10, 200], [200, 10, 10]];
         let bgra = bgra_from_rgb(&colors);
         let mut q = AdaptiveGifQuantizer::new();
-        q.add_frame(&bgra, 4, 1);
+        q.add_frame(&bgra, 4, 1).unwrap();
         let mut mapper = q.build();
         assert_eq!(mapper.palette, vec![[10, 10, 200], [10, 200, 10], [200, 10, 10]]);
         let mut out = vec![0u8; 4];
-        mapper.quantize(&bgra, 4, 1, &mut out);
+        mapper.quantize(&bgra, 4, 1, &mut out).unwrap();
         assert_eq!(out, vec![2, 1, 0, 2]);
         assert!(
             mapper.nearest.is_empty() && mapper.known.is_empty(),
@@ -689,12 +697,12 @@ mod tests {
         }
         let bgra = bgra_from_rgb(&colors);
         let mut q = AdaptiveGifQuantizer::new();
-        q.add_frame(&bgra, w, h);
+        q.add_frame(&bgra, w, h).unwrap();
         let mut mapper = q.build();
         assert_eq!(mapper.palette_len(), 256);
         assert_eq!(mapper.palette[0], [123, 124, 125], "the flat color is preserved first");
         let mut out = vec![0u8; w * h];
-        mapper.quantize(&bgra, w, h, &mut out);
+        mapper.quantize(&bgra, w, h, &mut out).unwrap();
         for y in 0..h {
             for x in w / 2..w {
                 assert_eq!(out[y * w + x], 0, "flat pixels are never dithered");
@@ -711,6 +719,23 @@ mod tests {
             "mean channel error {}",
             total / (w * h) as i64
         );
+    }
+
+    #[test]
+    fn mismatched_frame_sizes_are_errors_not_silent_returns() {
+        let bgra = bgra_from_rgb(&[[1, 2, 3], [4, 5, 6]]);
+        let mut q = AdaptiveGifQuantizer::new();
+        assert!(q.add_frame(&bgra, 0, 1).is_err(), "empty frame");
+        assert!(q.add_frame(&bgra, 3, 1).is_err(), "frame shorter than its size");
+        assert!(q.add_frame(&bgra, usize::MAX, 2).is_err(), "size overflow");
+        q.add_frame(&bgra, 2, 1).unwrap();
+        let mut mapper = q.build();
+        let mut out = vec![9u8; 2];
+        assert!(mapper.quantize(&bgra, 3, 1, &mut out).is_err(), "frame shorter than its size");
+        assert!(mapper.quantize(&bgra, 2, 1, &mut out[..1]).is_err(), "index buffer too small");
+        assert_eq!(out, vec![9, 9], "a rejected frame writes no indices");
+        mapper.quantize(&bgra, 2, 1, &mut out).unwrap();
+        assert_ne!(out, vec![9, 9]);
     }
 
     #[test]
