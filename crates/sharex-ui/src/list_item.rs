@@ -52,12 +52,17 @@ pub fn pointer(list: &str, listed: &[&str], window: &mut Window, cx: &mut App) -
     state
 }
 
+/// Whether the pointer is over the item `key` (`:pointerover`) and whether a left press on it is held (`:pressed`). A
+/// held press keeps the pointer: no other item is under it until the press ends.
+pub fn pointer_state(key: &str, p: &ListPointer) -> (bool, bool) {
+    let is = |k: &Option<SharedString>| k.as_ref().is_some_and(|k| k.as_ref() == key);
+    (is(&p.over) && (p.held.is_none() || is(&p.held)), is(&p.held))
+}
+
 /// The background of the item `key`.
 pub fn background(brushes: &ListItemBrushes, selected: bool, key: &str, p: &ListPointer) -> Rgba8 {
-    let is = |k: &Option<SharedString>| k.as_ref().is_some_and(|k| k.as_ref() == key);
-    // A held press keeps the pointer: no other item is under it until the press ends.
-    let pointer_over = is(&p.over) && (p.held.is_none() || is(&p.held));
-    brushes.background(ListItemState { selected, pointer_over, pressed: is(&p.held) })
+    let (pointer_over, pressed) = pointer_state(key, p);
+    brushes.background(ListItemState { selected, pointer_over, pressed })
 }
 
 /// `p` as drawn: no item is under a pointer that has left the window (`left_window`, or a `MouseExitEvent` since the
@@ -68,6 +73,11 @@ fn in_window(p: &ListPointer, left_window: bool) -> ListPointer {
         p.over = None;
     }
     p
+}
+
+/// `state` as drawn this frame. Windows sends no `MouseExitEvent`; X11, Wayland and macOS do ([`exit_tracker`]).
+fn drawn(state: &Entity<ListPointer>, window: &Window, cx: &App) -> ListPointer {
+    in_window(state.read(cx), crate::sys::pointer_left_window(window))
 }
 
 /// Gives `element`, the item `key` of the list whose pointer is tracked in `state`, its background, and tracks the
@@ -81,13 +91,34 @@ pub fn item<E: StatefulInteractiveElement + Styled>(
     window: &Window,
     cx: &App,
 ) -> E {
-    // Windows sends no `MouseExitEvent`; X11, Wayland and macOS do ([`exit_tracker`]).
-    let p = in_window(state.read(cx), crate::sys::pointer_left_window(window));
-    let bg = background(brushes, selected, &key, &p);
+    let bg = background(brushes, selected, &key, &drawn(state, window, cx));
+    track(element.bg(crate::hsla(bg)), key, state)
+}
+
+/// Gives `element`, the item `key` of the list whose pointer is tracked in `state`, the background `fill` while the
+/// pointer is over it, and tracks the pointer over it and a left press on it. For the lists whose ShareX style sets
+/// the `:pointerover` background itself (`Control.Background.Hover`), which also wins over Fluent's `:pressed` one.
+pub fn hover_fill<E: StatefulInteractiveElement + Styled>(
+    element: E,
+    key: SharedString,
+    fill: Option<Rgba8>,
+    state: &Entity<ListPointer>,
+    window: &Window,
+    cx: &App,
+) -> E {
+    let (over, _) = pointer_state(&key, &drawn(state, window, cx));
+    let element = match fill {
+        Some(fill) if over => element.bg(crate::hsla(fill)),
+        _ => element,
+    };
+    track(element, key, state)
+}
+
+/// Tracks the pointer over `element`, the item `key`, and a left press on it, in `state`.
+fn track<E: StatefulInteractiveElement>(element: E, key: SharedString, state: &Entity<ListPointer>) -> E {
     let (hover, down, up, out) = (state.clone(), state.clone(), state.clone(), state.clone());
     let (k_hover, k_down) = (key.clone(), key);
     element
-        .bg(crate::hsla(bg))
         .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
         .on_hover(move |&over, _, cx| {
             hover.update(cx, |s, cx| {
