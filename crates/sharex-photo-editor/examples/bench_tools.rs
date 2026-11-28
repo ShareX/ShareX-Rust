@@ -52,6 +52,17 @@ impl EditorHost for BenchHost {
         String::new()
     }
     fn run_command(&mut self, _: EditorCommand) {}
+    fn gradient(&self) -> sharex_photo_editor::resources::GradientDefinition {
+        sharex_photo_editor::resources::GradientDefinition::two_color(Color::BLACK, Color::WHITE, sharex_photo_editor::resources::FOREGROUND_TO_BACKGROUND)
+    }
+    fn set_gradient(&mut self, _: sharex_photo_editor::resources::GradientDefinition) {}
+    fn pattern(&self) -> Option<sharex_photo_editor::resources::PatternDefinition> {
+        None
+    }
+    fn set_pattern(&mut self, _: Option<sharex_photo_editor::resources::PatternDefinition>) {}
+    fn patterns(&self) -> &[sharex_photo_editor::resources::PatternDefinition] {
+        &[]
+    }
     fn run_busy(&mut self, _: BusyJob) {}
 }
 
@@ -138,6 +149,19 @@ fn main() {
         }
         t.pointer_up(h, &at(700.0, 500.0));
     });
+    tool(&image, "gradient, linear", ToolId::Gradient, 3, &|t, h| {
+        t.pointer_down(h, &at(200.0, 300.0));
+        t.pointer_move(h, &at(1700.0, 800.0));
+        t.pointer_up(h, &at(1700.0, 800.0));
+    });
+    tool(&image, "gradient, diamond", ToolId::Gradient, 3, &|t, h| {
+        t.as_any_mut().downcast_mut::<GradientTool>().unwrap().gradient_type = sharex_photo_editor::resources::GradientType::Diamond;
+        t.pointer_down(h, &at(960.0, 540.0));
+        t.pointer_move(h, &at(1300.0, 700.0));
+        t.pointer_up(h, &at(1300.0, 700.0));
+    });
+    tool(&image, "paint bucket click", ToolId::PaintBucket, 3, &|t, h| t.pointer_down(h, &at(500.0, 300.0)));
+    tool(&image, "magic eraser click", ToolId::MagicEraser, 3, &|t, h| t.pointer_down(h, &at(500.0, 300.0)));
     tool(&image, "selection brush, 100 steps", ToolId::SelectionBrush, 3, &|t, h| {
         t.pointer_down(h, &at(400.0, 400.0));
         for i in 1..=100 {

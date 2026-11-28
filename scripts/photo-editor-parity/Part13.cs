@@ -37,7 +37,7 @@ static class Part13
         public SKColor Background { get; set; } = SKColors.White;
         public GradientDefinition Gradient { get; set; } = GradientDefinition.CreateDefault(SKColors.Black, SKColors.White);
         public PatternDefinition? Pattern { get; set; }
-        public List<PatternDefinition> Patterns { get; } = [];
+        public List<PatternDefinition> Patterns { get; } = [new PatternDefinition("Test", Surface(1, 7, 5).Bitmap)];
         public List<BrushPreset> BrushPresets { get; } = [];
         public ToolManager Tools { get; set; } = null!;
         public Window Window => null!;
@@ -160,6 +160,13 @@ static class Part13
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool ObjectSelection; options; down 100 76 - 1 1; move 180 160 - 1 1; up 180 160 - 1 1; down 100 76 - 1 1; move 105 79 - 1 1; up 105 79 - 1 1; option lasso 6 i:1; options; down 100 76 - 1 1; move 200 80 - 1 1; move 210 150 - 1 1; move 110 160 - 1 1; up 110 160 - 1 1",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool QuickSelection; options; move 130 100 - 1 1; down 130 100 - 1 1; move 134 101 - 1 1; move 160 120 - 1 1; up 160 120 - 1 1; down 200 150 A 1 1; move 210 160 A 1 1; up 210 160 A 1 1; key OemOpenBrackets -; key OemCloseBrackets -; key OemCloseBrackets -; options",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool SelectionBrush; options; move 130 100 - 1 1; down 130 100 - 1 1; move 160 120 - 1 1; up 160 120 - 1 1; option hardness 7 n:35; option size 3 n:15; down 150 110 A 1 1; move 170 110 A 1 1; up 170 110 A 1 1; option mode 1 i:1; options; down 120 90 - 1 1; up 120 90 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Gradient; options; down 100 80 - 1 1; move 150 100 - 1 1; move 160 140 S 1 1; up 160 140 S 1 1; down 120 120 - 1 1; up 120.5 120 - 1 1; option radial 5 click; option opacity 13 n:60; down 160 120 - 1 1; move 200 160 - 1 1; up 200 160 - 1 1; option diamond 8 click; option reverse 16 b:1; down 150 110 - 1 1; move 175 130 - 1 1; up 175 130 - 1 1; options",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Gradient; option transparency 18 b:0; option gradient 1 i:1; option blend 11 i:3; option angle 6 click; down 130 100 - 1 1; move 190 170 - 1 1; up 190 170 - 1 1; option reflected 7 click; option dither 17 b:0; selrect 4 4 20 16; down 140 100 - 1 1; move 160 110 - 1 1; up 160 110 - 1 1; options",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Gradient; quickmask 1; down 100 80 - 1 1; move 200 160 - 1 1; up 200 160 - 1 1; quickmask 0; addmask; option linear 4 click; down 220 80 - 1 1; move 110 150 - 1 1; up 110 150 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Gradient; lockpixels; down 100 80 - 1 1; move 200 160 - 1 1; up 200 160 - 1 1; unlock; hide; down 100 80 - 1 1; move 200 160 - 1 1; up 200 160 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; fg #ff3080c0; tool PaintBucket; options; down 101 77 - 1 1; option tolerance 9 n:80; option contiguous 12 b:0; down 141 101 - 1 1; option fill 1 i:1; options; option opacity 6 n:40; option blend 4 i:3; down 161 121 - 1 1; selrect 2 2 14 10; option antialias 12 b:0; down 110 90 - 1 1; down 5 5 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool PaintBucket; lockpixels; down 101 77 - 1 1; unlock; hide; down 101 77 - 1 1; show; option alllayers 13 b:1; down 101 77 - 1 1",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool MagicEraser; options; background; down 101 77 - 1 1; option tolerance 1 n:90; option opacity 7 n:50; down 141 101 - 1 1; option contiguous 4 b:0; selrect 0 0 16 12; down 161 121 - 1 1; option antialias 3 b:0; down 105 81 - 1 1; lockpixels; down 105 81 - 1 1",
     ];
 
     /// <summary>The manager's cases, over every C# tool.</summary>
@@ -207,10 +214,11 @@ static class Part13
 
         StringBuilder cases = new();
         using PixelWriter masks = new(Path.Combine(output, "tools_masks.bin"));
+        using PixelWriter layers = new(Path.Combine(output, "tools_layers.bin"));
         for (int n = 0; n < Scenarios.Length; n++)
         {
             cases.Append($"tools {n}|{Scenarios[n]}\n");
-            RunTools(n, Scenarios[n], sb, masks);
+            RunTools(n, Scenarios[n], sb, masks, layers);
         }
         for (int n = 0; n < ManagerScenarios.Length; n++)
         {
@@ -224,9 +232,9 @@ static class Part13
     static KeyModifiers Mods(string m) =>
         (m.Contains('S') ? KeyModifiers.Shift : 0) | (m.Contains('C') ? KeyModifiers.Control : 0) | (m.Contains('A') ? KeyModifiers.Alt : 0);
 
-    static void RunTools(int n, string script, StringBuilder sb, PixelWriter masks)
+    static void RunTools(int n, string script, StringBuilder sb, PixelWriter masks, PixelWriter layers)
     {
-        string? lastSelection = null;
+        string? lastSelection = null, lastLayer = null, lastMask = null;
         TestHost host = new();
         ToolManager manager = new(host);
         host.Tools = manager;
@@ -280,6 +288,17 @@ static class Part13
                         break;
                     }
                 case "tool": tool = manager.Get(Enum.Parse<ToolId>(a[1])); continue;
+                case "lockpixels": ((RasterLayer)host.Document!.ActiveLayer!).LockPixels = true; continue;
+                case "unlock": ((RasterLayer)host.Document!.ActiveLayer!).LockPixels = false; continue;
+                case "hide": host.Document!.ActiveLayer!.Visible = false; continue;
+                case "show": host.Document!.ActiveLayer!.Visible = true; continue;
+                case "background": host.Document!.ActiveLayer!.IsBackground = true; host.Document.ActiveLayer.Name = ShareX.PhotoEditor.Localization.Strings.LayerNames_Background; continue;
+                case "quickmask": host.Document!.QuickMask = a[1] == "1"; continue;
+                case "addmask":
+                    host.Document!.ActiveLayer!.Mask = Mask(0, host.Document.Width, host.Document.Height);
+                    host.Document.EditingMask = true;
+                    continue;
+                case "fg": host.Foreground = SKColor.Parse(a[1]); continue;
                 case "selrect":
                     host.Document!.SetSelection(MaskOps.FromRect(new SKRectI(int.Parse(a[1]), int.Parse(a[2]), int.Parse(a[3]), int.Parse(a[4])), host.Document.Width, host.Document.Height));
                     continue;
@@ -348,6 +367,19 @@ static class Part13
             if (d0.Selection != null && selection != lastSelection) masks.Add($"tools/{n}.{step - 1}", d0.Width, d0.Height, MaskBytes(d0.Selection));
             lastSelection = selection;
             sb.Append($" sel={selection} busy={Q(host.Busy)}");
+            // The active layer's pixels and mask by their hashes; each new one is in tools_layers.bin too.
+            if (d0.ActiveLayer is RasterLayer raster)
+            {
+                using SKBitmap pixels = raster.Surface.Bitmap.Copy();
+                string layer = Hash(Rgba(pixels)) + "@" + raster.Offset.X + "," + raster.Offset.Y + "," + pixels.Width + "x" + pixels.Height;
+                // Only the layers a tool changed.
+                if (lastLayer != null && layer != lastLayer) layers.Add($"layer/{n}.{step - 1}", pixels);
+                lastLayer = layer;
+                string mask = raster.Mask == null ? "-" : Hash(MaskBytes(raster.Mask));
+                if (raster.Mask != null && mask != lastMask) masks.Add($"lmask/{n}.{step - 1}", raster.Mask.Width, raster.Mask.Height, MaskBytes(raster.Mask));
+                lastMask = mask;
+                sb.Append($" layer={Q(raster.Name)}:{layer} lmask={mask} bgl={(raster.IsBackground ? 1 : 0)}");
+            }
             sb.Append($" prompt={(host.Prompt is var (t, l, i, m) ? $"{Q(t)},{Q(l)},{Q(i)},{(m ? 1 : 0)}" : "-")}");
             if (extra != null) sb.Append(' ').Append(extra);
             sb.Append('\n');
@@ -452,6 +484,14 @@ static class Part13Bench
             for (int i = 1; i <= 10; i++) t.PointerMove(at(600 + i * 10, 500, 0));
             t.PointerUp(at(700, 500, 0));
         }, 1);
+        Tool("gradient, linear", ToolId.Gradient, (t, at) => { t.PointerDown(at(200, 300, 0)); t.PointerMove(at(1700, 800, 0)); t.PointerUp(at(1700, 800, 0)); });
+        Tool("gradient, diamond", ToolId.Gradient, (t, at) =>
+        {
+            ((GradientTool)t).Type = GradientType.Diamond;
+            t.PointerDown(at(960, 540, 0)); t.PointerMove(at(1300, 700, 0)); t.PointerUp(at(1300, 700, 0));
+        });
+        Tool("paint bucket click", ToolId.PaintBucket, (t, at) => t.PointerDown(at(500, 300, 0)));
+        Tool("magic eraser click", ToolId.MagicEraser, (t, at) => t.PointerDown(at(500, 300, 0)));
         Tool("selection brush, 100 steps", ToolId.SelectionBrush, (t, at) =>
         {
             t.PointerDown(at(400, 400, 0));
