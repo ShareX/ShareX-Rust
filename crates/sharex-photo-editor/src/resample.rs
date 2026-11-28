@@ -130,8 +130,14 @@ pub fn clear_footprint(target: &mut MaskData, matrix: &Matrix, width: i32, heigh
     if !matrix.values.iter().all(|v| v.is_finite()) {
         return;
     }
-    for_each_tile(target.data_mut(), tw, th, 1, matrix, width, height, |dst, m| {
-        let (poly, bounds) = device_polygon(m, width, height);
+    // C# transforms the path to device space first; a tile then moves its points by the tile's origin.
+    let (device, device_bounds) = device_polygon(matrix, width, height);
+    for_each_tile(target.data_mut(), tw, th, 1, matrix, width, height, |dst, _| {
+        let (ox, oy) = (dst.ox as f32, dst.oy as f32);
+        let shift = |x: f64, o: f32| (x as f32 - o) as f64;
+        let poly: Vec<(f64, f64)> = device.iter().map(|&(x, y)| (shift(x, ox), shift(y, oy))).collect();
+        let b = &device_bounds;
+        let bounds = [shift(b[0], ox), shift(b[1], oy), shift(b[2], ox), shift(b[3], oy)];
         let poly = aliased_polygon(poly, bounds, dst.w, dst.h);
         let Some(cov) = (if poly.len() < 3 { None } else { edge_fill(&poly, dst.w, dst.h) }) else { return };
         for y in cov.y0..cov.y0 + cov.h {
@@ -172,7 +178,7 @@ fn for_each_tile(data: &mut [u8], w: i32, h: i32, ch: usize, matrix: &Matrix, sw
         let mut ox = left;
         while ox < right {
             let tile = Matrix::translation(-ox as f32, -oy as f32);
-            let m = if matrix.is_perspective() {
+            let m = if matrix.has_perspective() {
                 Matrix::concat(&tile, matrix)
             } else {
                 let mut m = *matrix;
@@ -312,7 +318,7 @@ fn for_each<T>(dst: &mut Dst, cov: &Coverage, mut shade: impl FnMut(i32, i32) ->
             }
             let color = shade(x, y);
             let i = dst.index(x, y);
-            store(dst, i, color, c, cov.fused && c == 255 && dst.ch == 4);
+            store(dst, i, color, c, c == 255 && dst.ch == 4 && cov.fused_at(x, y));
         }
     }
 }
@@ -645,16 +651,36 @@ struct Coverage {
     data: Vec<u8>,
     /// Whether fully covered pixels are blitted as runs (`blitRect`, the fused store) rather than through a mask.
     fused: bool,
+    /// Pixels blitted through a mask even so (`blitV`, which the pipeline blitter turns into `blitMask`); empty when
+    /// there are none.
+    masked: Vec<bool>,
 }
 
 impl Coverage {
     fn new(x0: i32, y0: i32, x1: i32, y1: i32) -> Option<Self> {
-        (x1 > x0 && y1 > y0).then(|| Coverage { x0, y0, w: x1 - x0, h: y1 - y0, data: vec![0; ((x1 - x0) * (y1 - y0)) as usize], fused: true })
+        (x1 > x0 && y1 > y0).then(|| Coverage { x0, y0, w: x1 - x0, h: y1 - y0, data: vec![0; ((x1 - x0) * (y1 - y0)) as usize], fused: true, masked: Vec::new() })
     }
 
     #[inline]
     fn get(&self, x: i32, y: i32) -> u8 {
         self.data[((y - self.y0) * self.w + (x - self.x0)) as usize]
+    }
+
+    /// Sets a pixel blitted through a mask (`blitV`).
+    fn set_masked(&mut self, x: i32, y: i32, v: u8) {
+        if x >= self.x0 && x < self.x0 + self.w && y >= self.y0 && y < self.y0 + self.h {
+            if self.masked.is_empty() {
+                self.masked = vec![false; self.data.len()];
+            }
+            self.masked[((y - self.y0) * self.w + (x - self.x0)) as usize] = true;
+        }
+        self.set(x, y, v);
+    }
+
+    /// Whether a fully covered pixel goes through the fused store.
+    #[inline]
+    fn fused_at(&self, x: i32, y: i32) -> bool {
+        self.fused && (self.masked.is_empty() || !self.masked[((y - self.y0) * self.w + (x - self.x0)) as usize])
     }
 
     fn set(&mut self, x: i32, y: i32, v: u8) {
@@ -717,12 +743,12 @@ fn anti_fill_rect(r: Rect, tw: i32, th: i32) -> Option<Coverage> {
     let alpha_mul = |a: i32, scale: i32| ((a * scale) >> 8) as u8;
     let row = |cov: &mut Coverage, y: i32, alpha: i32| {
         if (l >> 8) == ((rr - 1) >> 8) {
-            cov.set(l >> 8, y, alpha_mul(alpha, rr - l));
+            cov.set_masked(l >> 8, y, alpha_mul(alpha, rr - l));
             return;
         }
         let mut left = l >> 8;
         if l & 0xFF != 0 {
-            cov.set(left, y, alpha_mul(alpha, 256 - (l & 0xFF)));
+            cov.set_masked(left, y, alpha_mul(alpha, 256 - (l & 0xFF)));
             left += 1;
         }
         let rite = rr >> 8;
@@ -730,7 +756,7 @@ fn anti_fill_rect(r: Rect, tw: i32, th: i32) -> Option<Coverage> {
             cov.set(x, y, alpha.min(255) as u8);
         }
         if rr & 0xFF != 0 {
-            cov.set(rite, y, alpha_mul(alpha, rr & 0xFF));
+            cov.set_masked(rite, y, alpha_mul(alpha, rr & 0xFF));
         }
     };
     let mut top = t >> 8;
@@ -746,11 +772,11 @@ fn anti_fill_rect(r: Rect, tw: i32, th: i32) -> Option<Coverage> {
     for y in top..bot {
         let mut left = l >> 8;
         if left == ((rr - 1) >> 8) {
-            cov.set(left, y, (rr - l - 1) as u8);
+            cov.set_masked(left, y, (rr - l - 1) as u8);
             continue;
         }
         if l & 0xFF != 0 {
-            cov.set(left, y, (256 - (l & 0xFF)) as u8);
+            cov.set_masked(left, y, (256 - (l & 0xFF)) as u8);
             left += 1;
         }
         let rite = rr >> 8;
@@ -758,7 +784,7 @@ fn anti_fill_rect(r: Rect, tw: i32, th: i32) -> Option<Coverage> {
             cov.set(x, y, 255);
         }
         if rr & 0xFF != 0 {
-            cov.set(rite, y, (rr & 0xFF) as u8);
+            cov.set_masked(rite, y, (rr & 0xFF) as u8);
         }
     }
     if b & 0xFF != 0 {
@@ -773,7 +799,7 @@ fn device_polygon(m: &Matrix, sw: i32, sh: i32) -> (Vec<(f64, f64)>, [f64; 4]) {
     let (w, h) = (sw as f32, sh as f32);
     let corners = [Point::new(0.0, 0.0), Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)];
     let mv = &m.values;
-    let poly: Vec<(f64, f64)> = if m.is_perspective() {
+    let poly: Vec<(f64, f64)> = if m.has_perspective() {
         m.perspective_clip(&corners)
             .into_iter()
             .map(|p| {

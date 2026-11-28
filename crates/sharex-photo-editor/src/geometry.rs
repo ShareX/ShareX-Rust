@@ -259,7 +259,7 @@ impl Matrix {
         *self == Self::IDENTITY
     }
 
-    fn has_perspective(&self) -> bool {
+    pub(crate) fn has_perspective(&self) -> bool {
         let v = &self.values;
         v[6] != 0.0 || v[7] != 0.0 || v[8] != 1.0
     }
@@ -391,6 +391,10 @@ impl Matrix {
     /// cuts it: each edge crossing the plane where the matrix's divisor is `W0_PLANE` is split there.
     pub(crate) fn perspective_clip(&self, poly: &[Point]) -> Vec<Point> {
         let v = &self.values;
+        // `SkHalfPlane`: with no perspective in x or y every point is in front, whatever the last value.
+        if v[6] == 0.0 && v[7] == 0.0 {
+            return poly.to_vec();
+        }
         let w = |p: Point| v[6] * p.x + v[7] * p.y + v[8];
         let mut out = Vec::with_capacity(poly.len() + 2);
         for i in 0..poly.len() {
@@ -405,11 +409,6 @@ impl Matrix {
             }
         }
         out
-    }
-
-    /// Whether the matrix has a perspective row.
-    pub fn is_perspective(&self) -> bool {
-        self.has_perspective()
     }
 
     /// The affine part as tiny-skia's transform; `None` with perspective.

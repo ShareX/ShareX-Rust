@@ -288,6 +288,11 @@ fn produce() -> (Images, String) {
     add_pixmap(im, "tile/skew".into(), &transforms::transform_image(&small, &tile([1.0, 0.4, 8187.25, 0.1, 1.0, 0.5]), 8200, 6, ResampleMethod::Bicubic));
     add_pixmap(im, "tile/rect".into(), &transforms::transform_image(&small, &tile([1.5, 0.0, 8186.3, 0.0, 1.0, 0.75]), 8200, 6, ResampleMethod::Bilinear));
     add_pixmap(im, "tile/nearest".into(), &transforms::transform_image(&small, &tile([0.9, -0.3, 8188.0, 0.3, 0.9, 0.0]), 8200, 6, ResampleMethod::NearestNeighbor));
+    // An image wider than a tile, so it is drawn in two tiles that meet at a seam; antialiased, and through perspective.
+    let wide = pixmap(1, 8300, 3);
+    add_pixmap(im, "tile/seam".into(), &transforms::transform_image(&wide, &tile([1.0, 0.0, 5.5, 0.0, 1.3, 1.25]), 16400, 6, ResampleMethod::Bilinear));
+    let perspective = Matrix::new([1.0, 0.0, 5.0, 0.0, 1.0, 1.0, 0.00001, 0.0, 1.0]);
+    add_pixmap(im, "tile/seam_perspective".into(), &transforms::transform_image(&wide, &perspective, 16400, 6, ResampleMethod::NearestNeighbor));
 
     s += "## bounds\n";
     let doc = build();

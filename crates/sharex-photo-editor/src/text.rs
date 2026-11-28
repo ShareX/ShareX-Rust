@@ -394,56 +394,64 @@ fn stroke_through(target: &mut Pixmap, path: &Path, paint: &tiny_skia::Paint, st
     }
 }
 
-/// A path's points through a perspective matrix, each curve split into short lines first.
+/// A path's points through a perspective matrix: each contour flattened (curves split into short lines), clipped in
+/// front of the horizon as `SkPath::transform` clips, then mapped.
 fn map_perspective(path: &Path, matrix: &Matrix) -> Option<Path> {
     const PIECES: usize = 8;
-    let map = |p: tiny_skia::Point| {
-        let q = matrix.map_point(Point::new(p.x, p.y));
-        (q.x, q.y)
-    };
-    let mut pb = PathBuilder::new();
+    let mut contours: Vec<Vec<Point>> = Vec::new();
     let mut last = tiny_skia::Point::zero();
     for segment in path.segments() {
         match segment {
             tiny_skia::PathSegment::MoveTo(p) => {
-                let (x, y) = map(p);
-                pb.move_to(x, y);
+                contours.push(vec![Point::new(p.x, p.y)]);
                 last = p;
             }
             tiny_skia::PathSegment::LineTo(p) => {
-                let (x, y) = map(p);
-                pb.line_to(x, y);
+                if let Some(c) = contours.last_mut() {
+                    c.push(Point::new(p.x, p.y));
+                }
                 last = p;
             }
-            tiny_skia::PathSegment::QuadTo(c, p) => {
-                for i in 1..=PIECES {
-                    let t = i as f32 / PIECES as f32;
-                    let u = 1.0 - t;
-                    let q = tiny_skia::Point::from_xy(
-                        u * u * last.x + 2.0 * u * t * c.x + t * t * p.x,
-                        u * u * last.y + 2.0 * u * t * c.y + t * t * p.y,
-                    );
-                    let (x, y) = map(q);
-                    pb.line_to(x, y);
+            tiny_skia::PathSegment::QuadTo(c1, p) => {
+                if let Some(c) = contours.last_mut() {
+                    for i in 1..=PIECES {
+                        let t = i as f32 / PIECES as f32;
+                        let u = 1.0 - t;
+                        c.push(Point::new(
+                            u * u * last.x + 2.0 * u * t * c1.x + t * t * p.x,
+                            u * u * last.y + 2.0 * u * t * c1.y + t * t * p.y,
+                        ));
+                    }
                 }
                 last = p;
             }
             tiny_skia::PathSegment::CubicTo(c1, c2, p) => {
-                for i in 1..=PIECES {
-                    let t = i as f32 / PIECES as f32;
-                    let u = 1.0 - t;
-                    let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-                    let q = tiny_skia::Point::from_xy(
-                        a * last.x + b * c1.x + c * c2.x + d * p.x,
-                        a * last.y + b * c1.y + c * c2.y + d * p.y,
-                    );
-                    let (x, y) = map(q);
-                    pb.line_to(x, y);
+                if let Some(c) = contours.last_mut() {
+                    for i in 1..=PIECES {
+                        let t = i as f32 / PIECES as f32;
+                        let u = 1.0 - t;
+                        let (a, b, cc, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                        c.push(Point::new(
+                            a * last.x + b * c1.x + cc * c2.x + d * p.x,
+                            a * last.y + b * c1.y + cc * c2.y + d * p.y,
+                        ));
+                    }
                 }
                 last = p;
             }
-            tiny_skia::PathSegment::Close => pb.close(),
+            tiny_skia::PathSegment::Close => {}
         }
+    }
+    let mut pb = PathBuilder::new();
+    for contour in contours {
+        let visible = matrix.perspective_clip(&contour);
+        let mut points = visible.into_iter().map(|p| matrix.map_point(p));
+        let Some(first) = points.next() else { continue };
+        pb.move_to(first.x, first.y);
+        for p in points {
+            pb.line_to(p.x, p.y);
+        }
+        pb.close();
     }
     pb.finish()
 }
