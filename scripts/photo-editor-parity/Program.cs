@@ -4,8 +4,9 @@
 //   PhotoEditorRef <output folder> [bench]   (scripts/photo-editor-parity/regenerate.sh builds and runs it)
 //
 // Writes compositor.bin (named premultiplied RGBA images), layer_ops.bin, commands.txt, history.txt, vector.txt,
-// shapes.bin, text.txt (text layout with Segoe UI and Arial), text.bin and paths.txt. "bench"
-// instead prints the time to flatten a few document sizes.
+// shapes.bin, text.txt (text layout with Segoe UI and Arial), text.bin, paths.txt, kinds.bin, adjustments.txt,
+// transforms.bin and transforms.txt. "bench"
+// instead prints the time to flatten a few document sizes and to rotate, resize and flip a 1920 x 1080 one.
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -587,6 +588,28 @@ static class Bench
             }
             Console.WriteLine($"{w}x{h}: {sw.Elapsed.TotalMilliseconds / runs:F1} ms per flatten (4 layers: Normal, 70% Normal, Multiply, Linear Burn with a mask)");
             doc.Dispose();
+        }
+        // Image menu transforms of a 1920 x 1080 document with one pixel layer and a layer mask.
+        foreach ((string name, Action<PhotoDocument> transform) in new (string, Action<PhotoDocument>)[]
+                 {
+                     ("rotate 30 degrees", d => DocumentTransforms.Rotate(d, 30, SKColors.White)),
+                     ("resize to half, bicubic", d => DocumentTransforms.ResizeImage(d, 960, 540, ResampleMethod.Bicubic)),
+                     ("flip horizontally", d => DocumentTransforms.Flip(d, true)),
+                 })
+        {
+            double total = 0;
+            const int runs = 3;
+            for (int i = 0; i <= runs; i++)
+            {
+                using PhotoDocument doc = new(1920, 1080, 72, createBackground: false);
+                RasterLayer layer = Raster("Base", 0, 1920, 1080);
+                layer.Mask = Mask(0, 1920, 1080);
+                doc.Root.Add(layer);
+                Stopwatch sw = Stopwatch.StartNew();
+                transform(doc);
+                if (i > 0) total += sw.Elapsed.TotalMilliseconds;
+            }
+            Console.WriteLine($"1920x1080 {name}: {total / runs:F1} ms");
         }
     }
 }

@@ -1,10 +1,10 @@
-//! Times flattening a four-layer document at a few sizes, the same documents `scripts/photo-editor-parity`'s
-//! `bench` mode times in C#: `cargo run --release -p sharex-photo-editor --example bench_compositor`.
+//! Times flattening a four-layer document at a few sizes, and three Image menu transforms, the same work
+//! `scripts/photo-editor-parity`'s `bench` mode times in C#: `cargo run --release -p sharex-photo-editor --example bench_compositor`.
 
 use std::time::Instant;
 
 use sharex_photo_editor::tiny_skia::Pixmap;
-use sharex_photo_editor::{Layer, LayerBlendMode, Mask, PhotoDocument, PointI, Surface, color, compositor};
+use sharex_photo_editor::{Color, Layer, LayerBlendMode, Mask, PhotoDocument, PointI, ResampleMethod, Surface, color, compositor, transforms};
 
 fn pattern(kind: i32, x: i32, y: i32, w: i32, h: i32) -> u32 {
     let (a, r, g, b) = match kind {
@@ -48,5 +48,29 @@ fn main() {
         }
         let ms = start.elapsed().as_secs_f64() * 1000.0 / runs as f64;
         println!("{w}x{h}: {ms:.1} ms per flatten (4 layers: Normal, 70% Normal, Multiply, Linear Burn with a mask)");
+    }
+    // Image menu transforms of a 1920 x 1080 document with one pixel layer and a layer mask.
+    let cases: [(&str, fn(&mut PhotoDocument)); 3] = [
+        ("rotate 30 degrees", |d| transforms::rotate(d, 30.0, Color::WHITE)),
+        ("resize to half, bicubic", |d| transforms::resize_image(d, 960, 540, ResampleMethod::Bicubic, None)),
+        ("flip horizontally", |d| transforms::flip(d, true)),
+    ];
+    for (name, transform) in cases {
+        let runs = 3;
+        let mut total = 0.0;
+        for i in 0..=runs {
+            let (w, h) = (1920, 1080);
+            let mut doc = PhotoDocument::with_options(w, h, 72.0, false, None);
+            let root = doc.root().id();
+            let mut layer = raster("Base", 0, w, h);
+            layer.mask = Some(Mask::from_data(w, h, (0..w * h).map(|i| ((i % w + i / w) * 255 / (w + h - 2)) as u8).collect()));
+            doc.add_to_group(root, layer, None);
+            let start = Instant::now();
+            transform(&mut doc);
+            if i > 0 {
+                total += start.elapsed().as_secs_f64() * 1000.0;
+            }
+        }
+        println!("1920x1080 {name}: {:.1} ms", total / runs as f64);
     }
 }
