@@ -228,7 +228,7 @@ impl<W: Write + Seek> Writer<W> {
                 }
             }
         }
-        Ok(dto.to_json())
+        Ok(dto.into_json())
     }
 }
 
@@ -294,7 +294,7 @@ impl<'a> LayerDto<'a> {
         }
     }
 
-    fn to_json(self) -> Json {
+    fn into_json(self) -> Json {
         let l = self.layer;
         let mut m: Vec<(&str, Json)> = vec![
             ("Kind", Json::str(l.kind().id())),
@@ -944,7 +944,7 @@ fn values_value(v: &Json, key: &str) -> Result<Vec<(String, f32)>, ProjectError>
 
 /// `AdjustmentSettings`: built for its kind (`new AdjustmentSettings(kind)`), then the stored members over it.
 fn adjustment_value(o: &Json) -> Result<AdjustmentSettings, ProjectError> {
-    let kind = enum_value(o, "Kind", &AdjustmentKind::ALL[..], AdjustmentKind::id)?.unwrap_or(AdjustmentKind::BrightnessContrast);
+    let kind = enum_value(o, "Kind", AdjustmentKind::ALL, AdjustmentKind::id)?.unwrap_or(AdjustmentKind::BrightnessContrast);
     let mut a = AdjustmentSettings::new(kind);
     if let Some(v) = o.value("Values") {
         a.values = values_value(v, "Values")?;

@@ -63,6 +63,31 @@ pub(crate) fn encode_png(pixmap: &Pixmap) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    /// A 1 x 1 PNG whose header says it is `width` x `height` (the header's CRC fixed up).
+    fn png_claiming(width: u32, height: u32) -> Vec<u8> {
+        let mut png = encode_png(&Pixmap::new(1, 1).unwrap()).unwrap();
+        png[16..20].copy_from_slice(&width.to_be_bytes());
+        png[20..24].copy_from_slice(&height.to_be_bytes());
+        let mut crc = !0u32;
+        for &byte in &png[12..29] {
+            crc ^= byte as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        png[29..33].copy_from_slice(&(!crc).to_be_bytes());
+        png
+    }
+
+    #[test]
+    fn an_image_over_the_decode_limit_does_not_open() {
+        // 40000 x 40000 RGBA is 6.4 GB: the header reads, the limit refuses it before anything is allocated.
+        assert!(decode_premultiplied(&png_claiming(40_000, 40_000)).is_err());
+        // Under the limit the header is fine; the missing pixel data is what fails.
+        assert!(decode_premultiplied(&png_claiming(300, 300)).is_err());
+        assert!(decode_premultiplied(&png_claiming(1, 1)).is_ok());
+    }
+
     #[test]
     fn opaque_and_transparent_pixels_round_trip() {
         let mut pixmap = Pixmap::new(3, 1).unwrap();
