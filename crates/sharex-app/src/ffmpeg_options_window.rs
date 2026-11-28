@@ -1116,10 +1116,7 @@ impl FfmpegOptionsWindow {
                 p,
                 move |i, w, cx| select(i, w, cx),
             );
-            wrapper = wrapper.child(
-                gpui::deferred(div().absolute().top(px(44.0)).left_0().right_0().child(list))
-                    .with_priority(3),
-            );
+            wrapper = sharex_ui::combo::with_drop_down(wrapper, list, 3);
         }
         wrapper.into_any_element()
     }
