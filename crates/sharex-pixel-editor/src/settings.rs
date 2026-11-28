@@ -33,7 +33,7 @@ impl TiledMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct DockGroupLayout {
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strings")]
     pub panels: Vec<String>,
     pub selected: Option<String>,
     pub collapsed: bool,
@@ -50,6 +50,49 @@ impl Default for DockGroupLayout {
 fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
+
+/// A list of strings, `null` read as empty and `null` items dropped (C# keeps them, and every use of them skips a
+/// null: `File.Exists(null)` is false).
+fn strings<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(Option::<Vec<Option<String>>>::deserialize(d)?.unwrap_or_default().into_iter().flatten().collect())
+}
+
+/// An enum as `JsonStringEnumConverter` reads it: the name in any case, or its number (as a number or a string). A
+/// number past the last value reads as the default, where C# would keep an undefined value.
+trait NamedEnum: Sized + Default + Copy + 'static {
+    const VALUES: &'static [(&'static str, Self)];
+}
+
+fn named<'de, D: Deserializer<'de>, T: NamedEnum>(d: D) -> Result<T, D::Error> {
+    let by_index = |i: i64| usize::try_from(i).ok().and_then(|i| T::VALUES.get(i)).map_or(T::default(), |v| v.1);
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Number(n) => n.as_i64().map(by_index).ok_or_else(|| serde::de::Error::custom("not an enum number")),
+        serde_json::Value::String(text) => {
+            let text = text.trim();
+            if let Some(v) = T::VALUES.iter().find(|v| v.0 == text).or_else(|| T::VALUES.iter().find(|v| v.0.eq_ignore_ascii_case(text))) {
+                return Ok(v.1);
+            }
+            text.parse::<i64>().map(by_index).map_err(|_| serde::de::Error::custom(format!("unknown enum value {text}")))
+        }
+        other => Err(serde::de::Error::custom(format!("not an enum value: {other}"))),
+    }
+}
+
+macro_rules! named_enum {
+    ($ty:ty: $($name:ident),+) => {
+        impl NamedEnum for $ty {
+            const VALUES: &'static [(&'static str, Self)] = &[$((stringify!($name), <$ty>::$name)),+];
+        }
+    };
+}
+
+named_enum!(TiledMode: None, Horizontal, Vertical, Both);
+named_enum!(SymmetryMode: None, Horizontal, Vertical, Both);
+named_enum!(Ink: Normal, Replace, LockAlpha, Behind, Erase, Lighten, Darken, ReplaceColor);
+named_enum!(BrushPattern: Solid, Checker, Sparse, Dense, HorizontalLines, VerticalLines, Diagonal, Dots);
+named_enum!(DitherMode: None, Bayer4, Bayer8);
+named_enum!(SelectionMode: Replace, Add, Subtract, Intersect);
+named_enum!(SheetLayout: Horizontal, Vertical, Grid, Packed);
 
 /// `Panels.RemoveAll(p => p == null)`.
 fn panel_groups<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<DockGroupLayout>, D::Error> {
@@ -89,17 +132,36 @@ fn shortcuts_in<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, String)>
 
         fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut out: Vec<(String, String)> = Vec::new();
-            while let Some((k, v)) = map.next_entry::<String, String>()? {
-                // A repeated key keeps the last value, as the dictionary does.
-                match out.iter_mut().find(|(key, _)| *key == k) {
-                    Some(entry) => entry.1 = v,
-                    None => out.push((k, v)),
+            while let Some((k, v)) = map.next_entry::<String, Option<String>>()? {
+                // A repeated key keeps its place and the last value, as the dictionary does; a null value is
+                // dropped (no shortcut).
+                match (out.iter().position(|(key, _)| *key == k), v) {
+                    (Some(i), Some(v)) => out[i].1 = v,
+                    (Some(i), None) => {
+                        out.remove(i);
+                    }
+                    (None, Some(v)) => out.push((k, v)),
+                    (None, None) => {}
                 }
             }
             Ok(out)
         }
     }
     d.deserialize_option(Visitor)
+}
+
+/// `StringComparison.OrdinalIgnoreCase`'s key: each character upper-cased on its own, kept when that would make more
+/// than one character (`ß` stays `ß`, where `to_uppercase` gives `SS`).
+fn ordinal_upper(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(u), None) => u,
+                _ => c,
+            }
+        })
+        .collect()
 }
 
 /// `EditorSettings`, field for field. The window state (`WindowState`) is kept by the window crate's settings file.
@@ -124,7 +186,9 @@ pub struct EditorSettings {
     #[serde(deserialize_with = "nullable")]
     pub checker_color2: String,
     pub show_slices: bool,
+    #[serde(deserialize_with = "named")]
     pub tiled: TiledMode,
+    #[serde(deserialize_with = "named")]
     pub symmetry: SymmetryMode,
     pub onion_skin: bool,
     pub onion_previous: i32,
@@ -140,8 +204,10 @@ pub struct EditorSettings {
     // Tools
     pub brush_size: i32,
     pub brush_round: bool,
+    #[serde(deserialize_with = "named")]
     pub ink: Ink,
     pub opacity: i32,
+    #[serde(deserialize_with = "named")]
     pub pattern: BrushPattern,
     pub pixel_perfect: bool,
     pub eraser_size: i32,
@@ -153,8 +219,10 @@ pub struct EditorSettings {
     pub fill_all_layers: bool,
     pub shape_filled: bool,
     pub gradient_radial: bool,
+    #[serde(deserialize_with = "named")]
     pub gradient_dither: DitherMode,
     pub gradient_to_transparent: bool,
+    #[serde(deserialize_with = "named")]
     pub selection_mode: SelectionMode,
     pub wand_tolerance: i32,
     pub wand_contiguous: bool,
@@ -177,7 +245,7 @@ pub struct EditorSettings {
 
     // Documents
     /// Brushes made from selections, each written as space-separated `x,y` offsets.
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strings")]
     pub brushes: Vec<String>,
     /// Colours painted with most recently, newest first.
     #[serde(deserialize_with = "nullable")]
@@ -192,7 +260,7 @@ pub struct EditorSettings {
     pub new_frames: i32,
     #[serde(deserialize_with = "nullable")]
     pub new_palette: String,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strings")]
     pub recent_files: Vec<String>,
     /// Painting on a tile of a tilemap layer changes that tile everywhere it is used, instead of giving the cell a
     /// tile of its own.
@@ -202,7 +270,7 @@ pub struct EditorSettings {
     /// Minutes between recovery copies of sprites with unsaved changes; 0 turns them off.
     pub auto_save_minutes: i32,
     /// Command palette entries run most recently, newest first.
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strings")]
     pub recent_commands: Vec<String>,
     pub history_states: i32,
     #[serde(deserialize_with = "nullable")]
@@ -211,6 +279,7 @@ pub struct EditorSettings {
     pub export_smooth_scale: bool,
     /// 0 writes one file, 1 one file per layer, 2 one file per tag.
     pub export_split: i32,
+    #[serde(deserialize_with = "named")]
     pub sheet_layout: SheetLayout,
     pub sheet_columns: i32,
     pub sheet_padding: i32,
@@ -275,14 +344,14 @@ impl EditorSettings {
 
     /// `AddRecentFile`: moves a path to the front (compared without case), keeping 15.
     pub fn add_recent_file(&mut self, path: &str) {
-        // `StringComparison.OrdinalIgnoreCase` compares the upper-case forms.
-        let key = path.to_uppercase();
-        self.recent_files.retain(|p| p.to_uppercase() != key);
+        let key = ordinal_upper(path);
+        self.recent_files.retain(|p| ordinal_upper(p) != key);
         self.recent_files.insert(0, path.to_owned());
         self.recent_files.truncate(15);
     }
 
-    /// `ParseColor`: a `#RRGGBB(AA)` colour, or `fallback`.
+    /// `ParseColor`: a `#RRGGBB(AA)` colour, or `fallback`. A `null` colour in the file reads as `""` and is written
+    /// back so (C# writes `null`); both parse to the fallback.
     pub fn parse_color(text: &str, fallback: u32) -> u32 {
         crate::argb::try_parse_hex(text).unwrap_or(fallback)
     }
@@ -420,6 +489,18 @@ mod tests {
     }
 
     #[test]
+    fn enums_read_in_any_case_or_as_numbers_and_nulls_in_lists_are_dropped() {
+        let json = r#"{"Ink":"lockalpha","Tiled":2,"Pattern":"7","SheetLayout":" grid ","Symmetry":99,
+            "RecentFiles":["a",null,"b"],"Shortcuts":{"edit.undo":"Ctrl+Z","view.fit":null}}"#;
+        let s: EditorSettings = serde_json::from_str(json).unwrap();
+        assert_eq!((s.ink, s.tiled, s.pattern, s.sheet_layout), (Ink::LockAlpha, TiledMode::Vertical, BrushPattern::Dots, SheetLayout::Grid));
+        assert_eq!(s.symmetry, SymmetryMode::None);
+        assert_eq!(s.recent_files, ["a", "b"]);
+        assert_eq!(s.shortcuts, [("edit.undo".to_string(), "Ctrl+Z".to_string())]);
+        assert!(serde_json::from_str::<EditorSettings>(r#"{"Ink":"Sparkle"}"#).is_err());
+    }
+
+    #[test]
     fn recent_files_move_to_the_front_without_case() {
         let mut s = EditorSettings::default();
         for i in 0..20 {
@@ -429,5 +510,10 @@ mod tests {
         assert_eq!(s.recent_files.len(), 15);
         assert_eq!(s.recent_files[0], "c:\\A5.SXPIXEL");
         assert!(!s.recent_files[1..].iter().any(|p| p.eq_ignore_ascii_case("C:\\a5.sxpixel")));
+        // One character at a time, as OrdinalIgnoreCase: ß isn't SS.
+        s.add_recent_file("Straße.png");
+        s.add_recent_file("STRASSE.png");
+        s.add_recent_file("straße.PNG");
+        assert_eq!(&s.recent_files[..2], ["straße.PNG", "STRASSE.png"]);
     }
 }

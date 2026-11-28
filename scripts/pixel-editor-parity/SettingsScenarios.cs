@@ -5,7 +5,7 @@ namespace PixelEditorRef;
 
 /// <summary>
 /// The Pixel editor's settings file (UI/EditorSettings.cs): what C# writes for the defaults, and what it makes of a
-/// hand-edited file once loaded and saved again. Its twin is the `editor_settings` test in tests/tools_parity.rs.
+/// hand-edited file once loaded and saved again. Its twin is `settings_match_csharp` in tests/settings_parity.rs.
 /// </summary>
 public static class SettingsScenarios
 {
@@ -27,7 +27,7 @@ public static class SettingsScenarios
         Golden g = new("editor_settings");
         g.Add("defaults", RoundTrip(folder, null));
         string edited = """
-            {"ShowPixelGrid":false,"BrushSize":200,"EraserSize":0,"Opacity":0,"Ink":"LockAlpha","Tiled":"Both","SheetLayout":"Packed",
+            {"ShowPixelGrid":false,"BrushSize":200,"EraserSize":0,"Opacity":0,"Ink":"lockalpha","Tiled":2,"SheetLayout":"Packed","Pattern":"3",
              "SelectionMode":"Intersect","GradientDither":"None","RecentColors":[4278190335,16711680],"RecentFiles":null,"RecentCommands":null,
              "Brushes":null,"Shortcuts":{"edit.undo":"Ctrl+Z","view.fit":"Ctrl+0"},"Panels":[null,{"Panels":null,"Height":2.5,"Selected":"layers"}],
              "RightDockWidth":-1,"TimelineHeight":-3,"TextFont":"","ExportFormat":"","CheckerColor1":null,"AutoSaveMinutes":99,

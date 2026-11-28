@@ -55,7 +55,7 @@ pub fn initial_sizes(settings: &EditorSettings) -> (f64, f64) {
     (clamp(settings.right_dock_width, 220.0, 600.0), clamp(settings.timeline_height, 90.0, 600.0))
 }
 
-/// `Math.Clamp(double)`, which passes NaN through; settings are normalized, so NaN doesn't reach here.
+/// `Math.Clamp(double)` for the normalized settings (unlike `Math.Clamp`, NaN would give `min`; it doesn't arise).
 fn clamp(value: f64, min: f64, max: f64) -> f64 {
     value.max(min).min(max)
 }

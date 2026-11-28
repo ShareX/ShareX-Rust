@@ -113,7 +113,7 @@
     {
       "name": "edited",
       "value": {
-        "input": "{\u0022ShowPixelGrid\u0022:false,\u0022BrushSize\u0022:200,\u0022EraserSize\u0022:0,\u0022Opacity\u0022:0,\u0022Ink\u0022:\u0022LockAlpha\u0022,\u0022Tiled\u0022:\u0022Both\u0022,\u0022SheetLayout\u0022:\u0022Packed\u0022,\n \u0022SelectionMode\u0022:\u0022Intersect\u0022,\u0022GradientDither\u0022:\u0022None\u0022,\u0022RecentColors\u0022:[4278190335,16711680],\u0022RecentFiles\u0022:null,\u0022RecentCommands\u0022:null,\n \u0022Brushes\u0022:null,\u0022Shortcuts\u0022:{\u0022edit.undo\u0022:\u0022Ctrl\u002BZ\u0022,\u0022view.fit\u0022:\u0022Ctrl\u002B0\u0022},\u0022Panels\u0022:[null,{\u0022Panels\u0022:null,\u0022Height\u0022:2.5,\u0022Selected\u0022:\u0022layers\u0022}],\n \u0022RightDockWidth\u0022:-1,\u0022TimelineHeight\u0022:-3,\u0022TextFont\u0022:\u0022\u0022,\u0022ExportFormat\u0022:\u0022\u0022,\u0022CheckerColor1\u0022:null,\u0022AutoSaveMinutes\u0022:99,\n \u0022GridWidth\u0022:5000,\u0022GridHeight\u0022:0,\u0022CheckerSize\u0022:0,\u0022PixelGridZoom\u0022:1,\u0022OnionPrevious\u0022:9,\u0022OnionNext\u0022:-1,\u0022OnionOpacity\u0022:1,\n \u0022HistoryStates\u0022:5,\u0022NewWidth\u0022:0,\u0022NewHeight\u0022:99999,\u0022ExportScale\u0022:0,\u0022TimelineCellSize\u0022:100,\u0022TextSize\u0022:1,\u0022Unknown\u0022:1}",
+        "input": "{\u0022ShowPixelGrid\u0022:false,\u0022BrushSize\u0022:200,\u0022EraserSize\u0022:0,\u0022Opacity\u0022:0,\u0022Ink\u0022:\u0022lockalpha\u0022,\u0022Tiled\u0022:2,\u0022SheetLayout\u0022:\u0022Packed\u0022,\u0022Pattern\u0022:\u00223\u0022,\n \u0022SelectionMode\u0022:\u0022Intersect\u0022,\u0022GradientDither\u0022:\u0022None\u0022,\u0022RecentColors\u0022:[4278190335,16711680],\u0022RecentFiles\u0022:null,\u0022RecentCommands\u0022:null,\n \u0022Brushes\u0022:null,\u0022Shortcuts\u0022:{\u0022edit.undo\u0022:\u0022Ctrl\u002BZ\u0022,\u0022view.fit\u0022:\u0022Ctrl\u002B0\u0022},\u0022Panels\u0022:[null,{\u0022Panels\u0022:null,\u0022Height\u0022:2.5,\u0022Selected\u0022:\u0022layers\u0022}],\n \u0022RightDockWidth\u0022:-1,\u0022TimelineHeight\u0022:-3,\u0022TextFont\u0022:\u0022\u0022,\u0022ExportFormat\u0022:\u0022\u0022,\u0022CheckerColor1\u0022:null,\u0022AutoSaveMinutes\u0022:99,\n \u0022GridWidth\u0022:5000,\u0022GridHeight\u0022:0,\u0022CheckerSize\u0022:0,\u0022PixelGridZoom\u0022:1,\u0022OnionPrevious\u0022:9,\u0022OnionNext\u0022:-1,\u0022OnionOpacity\u0022:1,\n \u0022HistoryStates\u0022:5,\u0022NewWidth\u0022:0,\u0022NewHeight\u0022:99999,\u0022ExportScale\u0022:0,\u0022TimelineCellSize\u0022:100,\u0022TextSize\u0022:1,\u0022Unknown\u0022:1}",
         "saved": {
           "ShowPixelGrid": false,
           "PixelGridZoom": 2,
@@ -128,7 +128,7 @@
           "CheckerColor1": null,
           "CheckerColor2": "#A6A6A6",
           "ShowSlices": true,
-          "Tiled": "Both",
+          "Tiled": "Vertical",
           "Symmetry": "None",
           "OnionSkin": false,
           "OnionPrevious": 5,
@@ -142,7 +142,7 @@
           "BrushRound": true,
           "Ink": "LockAlpha",
           "Opacity": 1,
-          "Pattern": "Solid",
+          "Pattern": "Dense",
           "PixelPerfect": true,
           "EraserSize": 1,
           "SprayRadius": 8,

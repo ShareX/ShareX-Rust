@@ -35,6 +35,8 @@ fn settings_match_csharp() {
     let edited = g.take_object("edited");
     let mut mine: EditorSettings = serde_json::from_str(edited["input"].as_str().unwrap()).unwrap();
     mine.normalize();
+    // Both sides read through the Rust deserializer, so this proves reading and normalizing match. The written file
+    // differs in one way: a `null` colour C# keeps as `null` is written back as `""` (both parse to the default).
     let theirs: EditorSettings = serde_json::from_value(edited["saved"].clone()).unwrap();
     assert_eq!(mine, theirs, "a hand-edited file normalizes as in C#");
     g.finish();
