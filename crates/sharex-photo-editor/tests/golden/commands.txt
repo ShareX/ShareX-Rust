@@ -1,0 +1,455 @@
+## sample
+history: [Open] index=0
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## new_layer
+history: [Open, New Layer, New Layer] index=2
+doc 16x16 res=72 active="Layer 5" editingMask=0 selected=[Layer 5] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=51d88627df287325
+  Raster "Layer 5" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=51d88627df287325
+## new_group
+history: [Open, New Group, New Layer] index=2
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Group "Group 1" vis=1 op=1 fill=1 blend=PassThrough clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 expanded=1 artboard=-
+    Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=51d88627df287325
+## new_group_collapsed
+history: [Open, New Group, New Layer] index=2
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Group "Group 1" vis=1 op=1 fill=1 blend=PassThrough clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 expanded=0 artboard=-
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=51d88627df287325
+## duplicate
+history: [Open, Duplicate Layer] index=1
+doc 16x16 res=72 active="Two copy" editingMask=0 selected=[Two copy] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "Background copy" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Two copy" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## delete_one
+history: [Open, Delete Layer] index=1
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+## delete_two
+history: [Open, Delete Layers] index=1
+doc 16x16 res=72 active="Background" editingMask=0 selected=[Background] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+## delete_mask_when_editing
+history: [Open, Delete Layer Mask] index=1
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## group_ungroup/grouped
+history: [Open, Group Layers] index=1
+doc 16x16 res=72 active="Group 1" editingMask=0 selected=[Group 1] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Group "Group 1" vis=1 op=1 fill=1 blend=PassThrough clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 expanded=1 artboard=-
+    Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+    Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## group_ungroup
+history: [Open, Group Layers, Ungroup Layers] index=2
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## arrange_down
+history: [Open, Arrange Layer] index=1
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+## arrange_bottom
+history: [Open, Arrange Layer] index=1
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+## arrange_top
+history: [Open, Arrange Layer] index=1
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+## arrange_background
+history: [Open] index=0
+doc 16x16 res=72 active="Background" editingMask=0 selected=[Background] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## move_into_group
+history: [Open, New Group, Move Layer, Move Layer] index=3
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Group 1,Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Group "Group 1" vis=1 op=1 fill=1 blend=PassThrough clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 expanded=1 artboard=-
+    Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+    Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+## move_below_background
+history: [Open] index=0
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## merge_down
+history: [Open, Merge Down] index=1
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=f0d9421b90a7003d
+## merge_down_twice
+history: [Open, Merge Down, Merge Down] index=2
+doc 16x16 res=72 active="Background" editingMask=0 selected=[Background] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=54e738bc058da1bb
+## merge_down_bottom
+message: Could not merge down because there is no layer below.
+history: [Open] index=0
+doc 16x16 res=72 active="Background" editingMask=0 selected=[Background] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## merge_group
+history: [Open, Group Layers, Merge Group] index=2
+doc 16x16 res=72 active="Group 1" editingMask=0 selected=[Group 1] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "Group 1" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=79d7aa2ffa100ac3
+## merge_visible
+history: [Open, Merge Visible] index=1
+doc 16x16 res=72 active="Background" editingMask=0 selected=[Background] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=aaef44d3174e442b
+  Raster "One" vis=0 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+## merge_visible_no_background
+history: [Open, Layer from Background, Merge Visible] index=2
+doc 16x16 res=72 active="Merged" editingMask=0 selected=[Merged] selection=-
+  Raster "Merged" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=e050ef21308265f4
+## stamp_visible
+history: [Open, Stamp Visible] index=1
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[Two,Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=e050ef21308265f4
+## flatten
+history: [Open, Flatten Image] index=1
+doc 16x16 res=72 active="Background" editingMask=0 selected=[Background] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=e050ef21308265f4
+## background_from_layer
+history: [Open, Background from Layer] index=1
+doc 16x16 res=72 active="Background" editingMask=0 selected=[Background] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=048ddd19a51caa0c
+  Raster "Layer 0" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## layer_from_background
+history: [Open, Layer from Background] index=1
+doc 16x16 res=72 active="Layer 0" editingMask=0 selected=[Layer 0] selection=-
+  Raster "Layer 0" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## link/one_selected
+message: Select two or more layers (Ctrl-click in the Layers panel) to link them.
+history: [Open] index=0
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## link/linked
+message: Select two or more layers (Ctrl-click in the Layers panel) to link them.
+history: [Open, Link Layers] index=1
+doc 16x16 res=72 active="Two" editingMask=0 selected=[One,Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=1 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=1 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## link/joined
+message: Select two or more layers (Ctrl-click in the Layers panel) to link them.
+history: [Open, Link Layers, New Layer, Link Layers] index=3
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two,Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=2 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=2 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=2 mask=- maskOn=1 off=0,0 size=16x16 px=51d88627df287325
+## link
+message: Select two or more layers (Ctrl-click in the Layers panel) to link them.
+history: [Open, Link Layers, New Layer, Link Layers, Unlink Layers] index=4
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=51d88627df287325
+## add_mask/RevealAll
+history: [Open, Add Layer Mask] index=1
+doc 16x16 res=72 active="One" editingMask=1 selected=[One] selection=6fe5a4686ab81165
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=2590af3457808025 maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## add_mask/HideAll
+history: [Open, Add Layer Mask] index=1
+doc 16x16 res=72 active="One" editingMask=1 selected=[One] selection=6fe5a4686ab81165
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=d80ac658736bb725 maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## add_mask/RevealSelection
+history: [Open, Add Layer Mask] index=1
+doc 16x16 res=72 active="One" editingMask=1 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=6fe5a4686ab81165 maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## add_mask/HideSelection
+history: [Open, Add Layer Mask] index=1
+doc 16x16 res=72 active="One" editingMask=1 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=5b5b7e39956e5de5 maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## add_mask/FromTransparency
+history: [Open, Add Layer Mask] index=1
+doc 16x16 res=72 active="One" editingMask=1 selected=[One] selection=6fe5a4686ab81165
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=2274b2c8cdd8a8e5 maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## add_mask_background
+message: The Background layer cannot have a mask. Convert it to a layer first.
+history: [Open] index=0
+doc 16x16 res=72 active="Background" editingMask=0 selected=[Background] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## add_mask_existing
+history: [Open] index=0
+doc 16x16 res=72 active="Two" editingMask=1 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## apply_mask
+history: [Open, Apply Layer Mask] index=1
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=b7c4d7d7ec1fdd95
+## apply_mask_offset
+history: [Open, Apply Layer Mask] index=1
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=8ec110f4502b2dae
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## layer_via_copy
+history: [Open, Layer via Copy] index=1
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=2948a95c54f5c4b5
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## layer_via_copy_all
+history: [Open, Layer via Copy] index=1
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## layer_via_cut
+history: [Open, Layer via Cut] index=1
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=0f5088ebdec71bc2
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=fe9134ffe1b49faf
+## layer_via_cut_background
+history: [Open, Layer via Cut] index=1
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=18e80d2643b50b15
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=edbbc620cdd83025
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## layer_via_cut_locked
+message: Could not cut because the layer is locked.
+history: [Open] index=0
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=6fe5a4686ab81165
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0100 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## select_adjacent/down
+history: [Open] index=0
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## select_adjacent/bottom
+history: [Open] index=0
+doc 16x16 res=72 active="Background" editingMask=0 selected=[Background] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## select_adjacent
+history: [Open] index=0
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## align/Left
+history: [Open, Align] index=1
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## align_two/Left
+history: [Open, New Layer, Align] index=2
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[One,Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,1 size=5x4 px=73f12c53e7f10951
+## align/HorizontalCenter
+history: [Open, Align] index=1
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## align_two/HorizontalCenter
+history: [Open, New Layer, Align] index=2
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[One,Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=5,1 size=5x4 px=73f12c53e7f10951
+## align/Right
+history: [Open, Align] index=1
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=4,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## align_two/Right
+history: [Open, New Layer, Align] index=2
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[One,Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=9,1 size=5x4 px=73f12c53e7f10951
+## align/Top
+history: [Open, Align] index=1
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,0 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## align_two/Top
+history: [Open, New Layer, Align] index=2
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[One,Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,1 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=9,1 size=5x4 px=73f12c53e7f10951
+## align/VerticalCenter
+history: [Open, Align] index=1
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## align_two/VerticalCenter
+history: [Open, New Layer, Align] index=2
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[One,Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,2 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=9,5 size=5x4 px=73f12c53e7f10951
+## align/Bottom
+history: [Open, Align] index=1
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,6 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## align_two/Bottom
+history: [Open, New Layer, Align] index=2
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[One,Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=9,9 size=5x4 px=73f12c53e7f10951
+## align_selection
+history: [Open, Align] index=1
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=685b42fbd7fdd18f
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=-3,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## toggle_mask/off
+history: [Open, Disable Layer Mask] index=1
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=0 off=0,0 size=16x16 px=7f5e86183e154077
+## toggle_mask
+history: [Open, Disable Layer Mask, Enable Layer Mask] index=2
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## edit_mask/on
+history: [Open] index=0
+doc 16x16 res=72 active="Two" editingMask=1 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## edit_mask
+history: [Open] index=0
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## clipping/on
+history: [Open, Create Clipping Mask] index=1
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=1 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## clipping
+history: [Open, Create Clipping Mask, Release Clipping Mask] index=2
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## lock_all/on
+history: [Open, Lock Layer] index=1
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0001 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## lock_all
+history: [Open, Lock Layer, Lock Layer] index=2
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## hide_layers/hidden
+history: [Open, Hide Layers] index=1
+doc 16x16 res=72 active="Two" editingMask=0 selected=[One,Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=0 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=0 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## hide_layers
+history: [Open, Hide Layers, Hide Layers] index=2
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Background,Two] selection=-
+  Raster "Background" vis=0 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=0 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## delete_group_and_child/ids
+selected ids left: 0
+## delete_group_and_child
+history: [Open, Group Layers, Delete Layers] index=2
+doc 16x16 res=72 active="Background" editingMask=0 selected=[Background] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+## remove_layer_in_group/one
+history: [Open, Group Layers] index=1
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Group "Group 1" vis=1 op=1 fill=1 blend=PassThrough clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 expanded=1 artboard=-
+    Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## remove_layer_in_group
+history: [Open, Group Layers] index=1
+doc 16x16 res=72 active="Group 1" editingMask=0 selected=[Group 1] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Group "Group 1" vis=1 op=1 fill=1 blend=PassThrough clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 expanded=1 artboard=-

@@ -1,0 +1,4979 @@
+{
+  "generator": "scripts/pixel-editor-parity (C# ShareX.PixelEditor/Core)",
+  "checks": [
+    {
+      "name": "created",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 1,
+        "active_pixel_layer": 1,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          1
+        ],
+        "rows_all": [
+          1
+        ],
+        "images": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233"
+        ],
+        "flat": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233"
+        ],
+        "history": {
+          "index": 0,
+          "count": 1,
+          "names": [
+            "New"
+          ],
+          "can_undo": false,
+          "can_redo": false,
+          "undo_name": null,
+          "redo_name": null,
+          "modified": false
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": false,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "layers",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 4,
+        "active_pixel_layer": 4,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 8,
+            "name": "Stray",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 4,
+            "name": "Layer 3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "Layer 4",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 6,
+            "name": "Inner",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 7,
+            "name": "Layer 5",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Group 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 2,
+            "name": "Layer 2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "rows_all": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "images": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233"
+        ],
+        "flat": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233"
+        ],
+        "history": {
+          "index": 1,
+          "count": 2,
+          "names": [
+            "New",
+            "New Layers"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "New Layers",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "edits",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 4,
+        "active_pixel_layer": 4,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 8,
+            "name": "Stray",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 4,
+            "name": "Layer 3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "Layer 4",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 6,
+            "name": "Inner",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 7,
+            "name": "Layer 5",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Group 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 2,
+            "name": "Layer 2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                2,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "rows_all": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "images": [
+          "8x6:0000000000000000FF0D303600000000000000000000000000000000000000000000000000000000FF5EFD80FF88A8B8000000000000000000000000FF11D2480000000000000000FFDE85B0000000000000000000000000FFDF28A0FF404E8300000000FFF6F8A20000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF4A6FADFFF8292D000000000000000000000000000000000000000000000000000000000000000000000000",
+          "8x6:FF654B0EC96F5BB4140D8BEA00000000FFC1F1B57F0386D77F2866BA5E6F296880D057640000000000000000FFB5DCD88053E67A80A3C86BFF3F80A27F1478A96926472AF5BDBF1DFF2A234F80B89E2CFF785EA7FE26D7EA7F5AA1287F66DE2E80C3CB0F00000000FF8BADD27FEDCE30013E1D217F64E4C1FF3105AFFF74CE467FB4144300000000154DDB80FFA1B4EC7F93BD22FEAA62F9FF2A52190139AF317F69457A4FC50FE5DBC43945FF3539A101E267C17FBC328F80E3088100000000",
+          "8x6:000000000000000000000000FFB36DBD0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FFD8590600000000000000000000000000000000000000000000000000000000FF8FC0E400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF700D7600000000000000000000000000000000FF4174C40000000000000000"
+        ],
+        "flat": [
+          "8x6:FF654B0EC96F5BB4FF0D3744FFB36DBDFFC1F1B57F0386D77F2866BA5E6F296880D0576400000000FF5EFD80FFB5DCD88053E67A80A3C86BFF3F80A2FF12A5786926472AF5BDBF1DFFD8590680B89E2CFF785EA7FE26D7EAFF9D6464FF53965980C3CB0FFFF6F8A2FF8FC0E47FEDCE30013E1D217F64E4C1FF3105AFFF74CE467FB4144300000000154DDB80FFA1B4EC7F93BD22FFAA62F9FF2A52190139AF31FF700D764FC50FE5DBC43945FF3539A101E267C1FF4174C480E3088100000000"
+        ],
+        "history": {
+          "index": 5,
+          "count": 6,
+          "names": [
+            "New",
+            "New Layers",
+            "Pencil",
+            "Brush",
+            "Paste",
+            "Clear"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Clear",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "properties",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 4,
+        "active_pixel_layer": 4,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 8,
+            "name": "Stray",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 4,
+            "name": "Layer 3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": false,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "Layer 4",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 90,
+            "blend": "Lighten",
+            "effectively_visible": false,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 6,
+            "name": "Inner",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": true,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": false,
+            "effectively_locked": true,
+            "collapsed": false
+          },
+          {
+            "id": 7,
+            "name": "Layer 5",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": false,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Group 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": false,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": false,
+            "effectively_locked": false,
+            "collapsed": true
+          },
+          {
+            "id": 2,
+            "name": "Layer 2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                2,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          3,
+          1,
+          8
+        ],
+        "rows_all": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "images": [
+          "8x6:0000000000000000FF0D303600000000000000000000000000000000000000000000000000000000FF5EFD80FF88A8B8000000000000000000000000FF11D2480000000000000000FFDE85B0000000000000000000000000FFDF28A0FF404E8300000000FFF6F8A20000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF4A6FADFFF8292D000000000000000000000000000000000000000000000000000000000000000000000000",
+          "8x6:FF654B0EC96F5BB4140D8BEA00000000FFC1F1B57F0386D77F2866BA5E6F296880D057640000000000000000FFB5DCD88053E67A80A3C86BFF3F80A27F1478A96926472AF5BDBF1DFF2A234F80B89E2CFF785EA7FE26D7EA7F5AA1287F66DE2E80C3CB0F00000000FF8BADD27FEDCE30013E1D217F64E4C1FF3105AFFF74CE467FB4144300000000154DDB80FFA1B4EC7F93BD22FEAA62F9FF2A52190139AF317F69457A4FC50FE5DBC43945FF3539A101E267C17FBC328F80E3088100000000",
+          "8x6:000000000000000000000000FFB36DBD0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FFD8590600000000000000000000000000000000000000000000000000000000FF8FC0E400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF700D7600000000000000000000000000000000FF4174C40000000000000000"
+        ],
+        "flat": [
+          "8x6:000000000000000000000000FFB36DBD0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FFD8590600000000000000000000000000000000000000000000000000000000FF8FC0E400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF700D7600000000000000000000000000000000FF4174C40000000000000000"
+        ],
+        "history": {
+          "index": 5,
+          "count": 6,
+          "names": [
+            "New",
+            "New Layers",
+            "Pencil",
+            "Brush",
+            "Paste",
+            "Clear"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Clear",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "undo_1",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 4,
+        "active_pixel_layer": 4,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 8,
+            "name": "Stray",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 4,
+            "name": "Layer 3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "Layer 4",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 6,
+            "name": "Inner",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 7,
+            "name": "Layer 5",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Group 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 2,
+            "name": "Layer 2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                2,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "rows_all": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "images": [
+          "8x6:0000000000000000FF0D303600000000000000000000000000000000000000000000000000000000FF5EFD80FF88A8B8000000000000000000000000FF11D2480000000000000000FFDE85B0000000000000000000000000FFDF28A0FF404E8300000000FFF6F8A20000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF4A6FADFFF8292D000000000000000000000000000000000000000000000000000000000000000000000000",
+          "8x6:FF654B0EC96F5BB4140D8BEA00000000FFC1F1B57F0386D77F2866BA5E6F296880D057640000000000000000FFB5DCD88053E67A80A3C86BFF3F80A27F1478A96926472AF5BDBF1DFF2A234F80B89E2CFF785EA7FE26D7EA7F5AA1287F66DE2E80C3CB0F00000000FF8BADD27FEDCE30013E1D217F64E4C1FF3105AFFF74CE467FB4144300000000154DDB80FFA1B4EC7F93BD22FEAA62F9FF2A52190139AF317F69457A4FC50FE5DBC43945FF3539A101E267C17FBC328F80E3088100000000",
+          "8x6:000000000000000000000000FFB36DBD0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FFD8590600000000000000000000000000000000000000000000000000000000FF8FC0E400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF700D7600000000000000000000000000000000FF4174C40000000000000000"
+        ],
+        "flat": [
+          "8x6:FF654B0EC96F5BB4FF0D3744FFB36DBDFFC1F1B57F0386D77F2866BA5E6F296880D0576400000000FF5EFD80FFB5DCD88053E67A80A3C86BFF3F80A2FF12A5786926472AF5BDBF1DFFD8590680B89E2CFF785EA7FE26D7EAFF9D6464FF53965980C3CB0FFFF6F8A2FF8FC0E47FEDCE30013E1D217F64E4C1FF3105AFFF74CE467FB4144300000000154DDB80FFA1B4EC7F93BD22FFAA62F9FF2A52190139AF31FF700D764FC50FE5DBC43945FF3539A101E267C1FF4174C480E3088100000000"
+        ],
+        "history": {
+          "index": 5,
+          "count": 7,
+          "names": [
+            "New",
+            "New Layers",
+            "Pencil",
+            "Brush",
+            "Paste",
+            "Clear",
+            "Properties"
+          ],
+          "can_undo": true,
+          "can_redo": true,
+          "undo_name": "Clear",
+          "redo_name": "Properties",
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "undo_3",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 4,
+        "active_pixel_layer": 4,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 8,
+            "name": "Stray",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 4,
+            "name": "Layer 3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "Layer 4",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 6,
+            "name": "Inner",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 7,
+            "name": "Layer 5",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Group 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 2,
+            "name": "Layer 2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                2,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "rows_all": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "images": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233",
+          "8x6:0000000000000000FF0D303600000000000000000000000000000000000000000000000000000000FF5EFD80FF88A8B8000000000000000000000000FF11D2480000000000000000FFDE85B0000000000000000000000000FFDF28A0FF404E8300000000FFF6F8A20000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF4A6FADFFF8292D000000000000000000000000000000000000000000000000000000000000000000000000",
+          "8x6:000000000000000000000000FFB36DBD0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FFD8590600000000000000000000000000000000000000000000000000000000FF8FC0E400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF700D7600000000000000000000000000000000FF4174C40000000000000000"
+        ],
+        "flat": [
+          "8x6:FF112233FF112233FF0D3036FFB36DBDFF112233FF112233FF112233FF112233FF112233FF112233FF5EFD80FF88A8B8FF112233FF112233FF112233FF11D248FF112233FF112233FFD85906FF112233FF112233FF112233FFDF28A0FF404E83FF112233FFF6F8A2FF8FC0E4FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF4A6FADFFF8292DFF112233FF700D76FF112233FF112233FF112233FF112233FF4174C4FF112233FF112233"
+        ],
+        "history": {
+          "index": 3,
+          "count": 7,
+          "names": [
+            "New",
+            "New Layers",
+            "Pencil",
+            "Brush",
+            "Paste",
+            "Clear",
+            "Properties"
+          ],
+          "can_undo": true,
+          "can_redo": true,
+          "undo_name": "Brush",
+          "redo_name": "Paste",
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "redo",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 4,
+        "active_pixel_layer": 4,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 8,
+            "name": "Stray",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 4,
+            "name": "Layer 3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "Layer 4",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                2,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 6,
+            "name": "Inner",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 7,
+            "name": "Layer 5",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Group 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 2,
+            "name": "Layer 2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                3,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "rows_all": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "images": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233",
+          "8x6:0000000000000000FF0D303600000000000000000000000000000000000000000000000000000000FF5EFD80FF88A8B8000000000000000000000000FF11D2480000000000000000FFDE85B0000000000000000000000000FFDF28A0FF404E8300000000FFF6F8A20000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF4A6FADFFF8292D000000000000000000000000000000000000000000000000000000000000000000000000",
+          "8x6:FF654B0EC96F5BB4140D8BEA00000000FFC1F1B57F0386D77F2866BA5E6F296880D057640000000000000000FFB5DCD88053E67A80A3C86BFF3F80A27F1478A96926472AF5BDBF1DFF2A234F80B89E2CFF785EA7FE26D7EA7F5AA1287F66DE2E80C3CB0F00000000FF8BADD27FEDCE30013E1D217F64E4C1FF3105AFFF74CE467FB4144300000000154DDB80FFA1B4EC7F93BD22FEAA62F9FF2A52190139AF317F69457A4FC50FE5DBC43945FF3539A101E267C17FBC328F80E3088100000000",
+          "8x6:000000000000000000000000FFB36DBD0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FFD8590600000000000000000000000000000000000000000000000000000000FF8FC0E400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF700D7600000000000000000000000000000000FF4174C40000000000000000"
+        ],
+        "flat": [
+          "8x6:FF654B0EFF5B4F99FF0D3744FFB36DBDFFC1F1B5FF0A5485FF1C4476FF342547FF713D4CFF112233FF5EFD80FFB5DCD8FF328457FF5A754FFF3F80A2FF12A578FF1A312FFFB6B91EFFD85906FF65602FFF785EA7FF26D6E9FF9D6464FF539659FF6A7721FFF6F8A2FF8FC0E4FF7F7832FF112233FF3A837AFF3105AFFF74CE46FF621B3BFF112233FF163139FFA1B4ECFF526F2BFFAA62F9FF2A5219FF112333FF700D76FF491C6AFFAB3642FF3539A1FF122234FF4174C4FF7A155AFF112233"
+        ],
+        "history": {
+          "index": 4,
+          "count": 7,
+          "names": [
+            "New",
+            "New Layers",
+            "Pencil",
+            "Brush",
+            "Paste",
+            "Clear",
+            "Properties"
+          ],
+          "can_undo": true,
+          "can_redo": true,
+          "undo_name": "Paste",
+          "redo_name": "Clear",
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "jump_out_of_range",
+      "value": [
+        false,
+        false,
+        false
+      ]
+    },
+    {
+      "name": "jump_0",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 1,
+        "active_pixel_layer": 1,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          1
+        ],
+        "rows_all": [
+          1
+        ],
+        "images": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233"
+        ],
+        "flat": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233"
+        ],
+        "history": {
+          "index": 0,
+          "count": 7,
+          "names": [
+            "New",
+            "New Layers",
+            "Pencil",
+            "Brush",
+            "Paste",
+            "Clear",
+            "Properties"
+          ],
+          "can_undo": false,
+          "can_redo": true,
+          "undo_name": null,
+          "redo_name": "New Layers",
+          "modified": false
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": false,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "push_after_undo",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 4,
+        "active_pixel_layer": 4,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 8,
+            "name": "Stray",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 4,
+            "name": "Layer 3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "Layer 4",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 6,
+            "name": "Inner",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 7,
+            "name": "Layer 5",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Group 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 2,
+            "name": "Layer 2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                2,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "rows_all": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "images": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233",
+          "8x6:0000000000000000FF0462B600000000000000000000000000000000000000000000000000000000FF5EFD80FF88A8B8000000000000000000000000FF11D2480000000000000000FFDE85B0000000000000000000000000FFDF28A0FF404E8300000000FFF6F8A20000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF4A6FADFFF8292D000000000000000000000000000000000000000000000000FFC92A7BFF4ED02CFF6BBCF8",
+          "8x6:000000000000000000000000FFB36DBD0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FFD8590600000000000000000000000000000000000000000000000000000000FF8FC0E400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF700D7600000000000000000000000000000000FF4174C40000000000000000"
+        ],
+        "flat": [
+          "8x6:FF112233FF112233FF0462B6FFB36DBDFF112233FF112233FF112233FF112233FF112233FF112233FF5EFD80FF88A8B8FF112233FF112233FF112233FF11D248FF112233FF112233FFD85906FF112233FF112233FF112233FFDF28A0FF404E83FF112233FFF6F8A2FF8FC0E4FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF4A6FADFFF8292DFF112233FF700D76FF112233FF112233FF112233FF112233FF4174C4FF4ED02CFF6BBCF8"
+        ],
+        "history": {
+          "index": 4,
+          "count": 5,
+          "names": [
+            "New",
+            "New Layers",
+            "Pencil",
+            "Brush",
+            "Pencil 2"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Pencil 2",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "before_revert",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 4,
+        "active_pixel_layer": 4,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 8,
+            "name": "Stray",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 4,
+            "name": "Layer 3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "Layer 4",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 6,
+            "name": "Inner",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 7,
+            "name": "Layer 5",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Group 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 2,
+            "name": "Layer 2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                2,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "rows_all": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "images": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233",
+          "8x6:0000000000000000FF0462B600000000FF302D9B00000000000000000000000000000000FF3F4267FF5EFD80FF7421D2FFA13EAE0000000000000000FF11D2480000000000000000FF851DD200000000FF33E749FF36AAFAFFDF28A0FF404E8300000000FFF6F8A2000000000000000000000000000000000000000000000000000000000000000000000000FFF85614FF66B8AEFF4A6FADFFF8292D000000000000000000000000000000000000000000000000FFC92A7BFF4ED02CFF6BBCF8",
+          "8x6:000000000000000000000000FFB36DBD0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FFD8590600000000000000000000000000000000000000000000000000000000FF8FC0E400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF700D7600000000000000000000000000000000FF4174C40000000000000000"
+        ],
+        "flat": [
+          "8x6:FF112233FF112233FF0462B6FFB36DBDFF302D9BFF112233FF112233FF112233FF112233FF3F4267FF5EFD80FF7421D2FFA13EAEFF112233FF112233FF11D248FF112233FF112233FFD85906FF112233FF33E749FF36AAFAFFDF28A0FF404E83FF112233FFF6F8A2FF8FC0E4FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FFF85614FF66B8AEFF4A6FADFFF8292DFF112233FF700D76FF112233FF112233FF112233FF112233FF4174C4FF4ED02CFF6BBCF8"
+        ],
+        "history": {
+          "index": 4,
+          "count": 5,
+          "names": [
+            "New",
+            "New Layers",
+            "Pencil",
+            "Brush",
+            "Pencil 2"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Pencil 2",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "reverted",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 4,
+        "active_pixel_layer": 4,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 8,
+            "name": "Stray",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 4,
+            "name": "Layer 3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "Layer 4",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 6,
+            "name": "Inner",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 7,
+            "name": "Layer 5",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Group 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 2,
+            "name": "Layer 2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                2,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "rows_all": [
+          2,
+          3,
+          7,
+          6,
+          5,
+          4,
+          1,
+          8
+        ],
+        "images": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233",
+          "8x6:0000000000000000FF0462B600000000000000000000000000000000000000000000000000000000FF5EFD80FF88A8B8000000000000000000000000FF11D2480000000000000000FFDE85B0000000000000000000000000FFDF28A0FF404E8300000000FFF6F8A20000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF4A6FADFFF8292D000000000000000000000000000000000000000000000000FFC92A7BFF4ED02CFF6BBCF8",
+          "8x6:000000000000000000000000FFB36DBD0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FFD8590600000000000000000000000000000000000000000000000000000000FF8FC0E400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF700D7600000000000000000000000000000000FF4174C40000000000000000"
+        ],
+        "flat": [
+          "8x6:FF112233FF112233FF0462B6FFB36DBDFF112233FF112233FF112233FF112233FF112233FF112233FF5EFD80FF88A8B8FF112233FF112233FF112233FF11D248FF112233FF112233FFD85906FF112233FF112233FF112233FFDF28A0FF404E83FF112233FFF6F8A2FF8FC0E4FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF4A6FADFFF8292DFF112233FF700D76FF112233FF112233FF112233FF112233FF4174C4FF4ED02CFF6BBCF8"
+        ],
+        "history": {
+          "index": 4,
+          "count": 5,
+          "names": [
+            "New",
+            "New Layers",
+            "Pencil",
+            "Brush",
+            "Pencil 2"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Pencil 2",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "saved",
+      "value": [
+        false,
+        false
+      ]
+    },
+    {
+      "name": "saved_then_undo",
+      "value": [
+        true
+      ]
+    },
+    {
+      "name": "saved_then_redo",
+      "value": [
+        false
+      ]
+    },
+    {
+      "name": "mark_modified",
+      "value": [
+        true
+      ]
+    },
+    {
+      "name": "removed_group",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 2,
+        "active_pixel_layer": 2,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 8,
+            "name": "Stray",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 2,
+            "name": "Layer 2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          1,
+          8
+        ],
+        "rows_all": [
+          2,
+          1,
+          8
+        ],
+        "images": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233",
+          "8x6:000000000000000000000000FFB36DBD0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FFD8590600000000000000000000000000000000000000000000000000000000FF8FC0E400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF700D7600000000000000000000000000000000FF4174C40000000000000000"
+        ],
+        "flat": [
+          "8x6:FF112233FF112233FF112233FFB36DBDFF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FFD85906FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF8FC0E4FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF700D76FF112233FF112233FF112233FF112233FF4174C4FF112233FF112233"
+        ],
+        "history": {
+          "index": 5,
+          "count": 6,
+          "names": [
+            "New",
+            "New Layers",
+            "Pencil",
+            "Brush",
+            "Pencil 2",
+            "Delete Layer"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Delete Layer",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "removed_active",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 1,
+        "active_pixel_layer": 1,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 8,
+            "name": "Stray",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          1,
+          8
+        ],
+        "rows_all": [
+          1,
+          8
+        ],
+        "images": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233"
+        ],
+        "flat": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233"
+        ],
+        "history": {
+          "index": 5,
+          "count": 6,
+          "names": [
+            "New",
+            "New Layers",
+            "Pencil",
+            "Brush",
+            "Pencil 2",
+            "Delete Layer"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Delete Layer",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "removed_unknown",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 1,
+        "active_pixel_layer": 1,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [
+          "FF0F380F",
+          "FF306230",
+          "FF8BAC0F",
+          "FF9BBC0F"
+        ],
+        "selection": null,
+        "layers": [
+          {
+            "id": 8,
+            "name": "Stray",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          1,
+          8
+        ],
+        "rows_all": [
+          1,
+          8
+        ],
+        "images": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233"
+        ],
+        "flat": [
+          "8x6:FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233FF112233"
+        ],
+        "history": {
+          "index": 5,
+          "count": 6,
+          "names": [
+            "New",
+            "New Layers",
+            "Pencil",
+            "Brush",
+            "Pencil 2",
+            "Delete Layer"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Delete Layer",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Untitled 1"
+      }
+    },
+    {
+      "name": "max_states",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 1,
+        "active_pixel_layer": 1,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          1
+        ],
+        "rows_all": [
+          1
+        ],
+        "images": [
+          "8x6:000000000000000000000000FF9F41230000000000000000FFC7E74BFF17ED0100000000000000000000000000000000FF8973F1FF64E29500000000FFB005DF0000000000000000FF0BB7BE00000000FF7CC9CE000000000000000000000000FFE8958E000000000000000000000000FF6F3A900000000000000000FF7F9556FF62DDB6FF6C28B6FF8DC90F0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF86189F00000000"
+        ],
+        "flat": [
+          "8x6:000000000000000000000000FF9F41230000000000000000FFC7E74BFF17ED0100000000000000000000000000000000FF8973F1FF64E29500000000FFB005DF0000000000000000FF0BB7BE00000000FF7CC9CE000000000000000000000000FFE8958E000000000000000000000000FF6F3A900000000000000000FF7F9556FF62DDB6FF6C28B6FF8DC90F0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF86189F00000000"
+        ],
+        "history": {
+          "index": 2,
+          "count": 3,
+          "names": [
+            "Step 2",
+            "Step 3",
+            "Step 4"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Step 4",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Capped"
+      }
+    },
+    {
+      "name": "max_states_floor",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 1,
+        "active_pixel_layer": 1,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          1
+        ],
+        "rows_all": [
+          1
+        ],
+        "images": [
+          "8x6:000000000000000000000000FF9F41230000000000000000FFC7E74BFF17ED0100000000000000000000000000000000FF8973F1FF64E29500000000FFB005DFFF18BF7600000000FF0BB7BE00000000FF7CC9CE000000000000000000000000FF36029B000000000000000000000000FF6F3A900000000000000000FF7F9556FF60CAE1FF6C28B6FF8DC90F0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF86189F00000000"
+        ],
+        "flat": [
+          "8x6:000000000000000000000000FF9F41230000000000000000FFC7E74BFF17ED0100000000000000000000000000000000FF8973F1FF64E29500000000FFB005DFFF18BF7600000000FF0BB7BE00000000FF7CC9CE000000000000000000000000FF36029B000000000000000000000000FF6F3A900000000000000000FF7F9556FF60CAE1FF6C28B6FF8DC90F0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF86189F00000000"
+        ],
+        "history": {
+          "index": 1,
+          "count": 2,
+          "names": [
+            "Step 4",
+            "Step 5"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Step 5",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Capped"
+      }
+    },
+    {
+      "name": "memory_budget",
+      "value": {
+        "w": 8,
+        "h": 6,
+        "active_layer": 1,
+        "active_pixel_layer": 1,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Layer 1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 2,
+            "name": "Layer 2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          1
+        ],
+        "rows_all": [
+          2,
+          1
+        ],
+        "images": [
+          "8x6:00000000000000000000000000000000000000000000000000000000FF29BEE2000000000000000000000000FF11C37C00000000000000000000000000000000000000000000000000000000FF431CF60000000000000000000000000000000000000000000000000000000000000000FF1CAA6300000000000000000000000000000000000000000000000000000000000000000000000000000000FF0006070000000000000000000000000000000000000000000000000000000000000000",
+          "8x6:000000000000000000000000000000000000000000000000FFA36F040000000000000000000000000000000000000000FFB9F7070000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF9E82F400000000000000000000000000000000FFFB178400000000FF659D0E000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FFC32B10"
+        ],
+        "flat": [
+          "8x6:000000000000000000000000000000000000000000000000FFA36F04FF29BEE2000000000000000000000000FF11C37CFFB9F707000000000000000000000000000000000000000000000000FF431CF600000000000000000000000000000000000000000000000000000000FF9E82F4FF1CAA63000000000000000000000000FFFB178400000000FF659D0E00000000000000000000000000000000FF00060700000000000000000000000000000000000000000000000000000000FFC32B10"
+        ],
+        "history": {
+          "index": 2,
+          "count": 3,
+          "names": [
+            "Step 3",
+            "Step 4",
+            "Step 5"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Step 5",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Budget"
+      }
+    },
+    {
+      "name": "linked",
+      "value": {
+        "w": 6,
+        "h": 5,
+        "active_layer": 2,
+        "active_pixel_layer": 2,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          80,
+          100,
+          250,
+          1
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Walk",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ],
+              [
+                0,
+                128
+              ],
+              [
+                1,
+                255
+              ],
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              true,
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "id": 2,
+            "name": "Short",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": true,
+            "cels": [
+              [
+                2,
+                255
+              ],
+              null,
+              null,
+              null
+            ],
+            "linked": [
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          1
+        ],
+        "rows_all": [
+          2,
+          1
+        ],
+        "images": [
+          "6x5:69FEB6567133CCDB00000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFE010338000000000179F4E27F4803A3739CE2E0FFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFFF4401A806B07C3FFDAB96D0000000001FB7F8BFF9E9542014D02FDD7BF613901183ABB8097655C7F312A5A",
+          "6x5:7FC65C95013E6ABC7F34C0078C51982FFF6C4B3FFFF841CB7F051230FF5962ADFF18F63A01AE7316801598F7FE0A0BF5FFC8243E7F4D21AD0164FB3DB0CF1155FFFA97DC0192848FFE74CCBEFF527766018BE9FE00000000DF3F809AFF6D8A1B80A6CC43A4C4DFA501F7DF45011CADDBFFF91A61531EA12F",
+          "6x5:531891ED80DBF95601C119517FC583DEFE383E89FF8132A9EAC565B0FE173AB32B4923B77F6BB2EAFFAB0CA4FF60AF87FF8FA01DFE4FC2EE801BE065FE53F84AFF7AA55700000000FF2C68B380DF294BFFE029405984A4EE80C3C3961EA9181C80C267B8FF2FBC2700000000FE2997547FCB7944FF973AE0"
+        ],
+        "flat": [
+          "6x5:69FEB6567133CCDB00000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFE010338000000000179F4E27F4803A3739CE2E0FFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFFF4401A806B07C3FFDAB96D0000000001FB7F8BFF9E9542014D02FDD7BF613901183ABB8097655C7F312A5A",
+          "6x5:35FEB6563933CCDB00000000808E77AC0190FA5D80EC56D8803432CC80BE433301BF5E1E7F010338000000000179F4E2404803A33A9CE2E080C7DD7340717CFE40280A0180A0A4E7804700DC80F4401A406B07C380DAB96D0000000001FB7F8B809E9542014D02FD6CBF613901183ABB4097655C40312A5A",
+          "6x5:7FC65C95013E6ABC7F34C0078C51982FFF6C4B3FFFF841CB7F051230FF5962ADFF18F63A01AE7316801598F7FE0A0BF5FFC8243E7F4D21AD0164FB3DB0CF1155FFFA97DC0192848FFE74CCBEFF527766018BE9FE00000000DF3F809AFF6D8A1B80A6CC43A4C4DFA501F7DF45011CADDBFFF91A61531EA12F",
+          "6x5:69FEB6567133CCDB00000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFE010338000000000179F4E27F4803A3739CE2E0FFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFFF4401A806B07C3FFDAB96D0000000001FB7F8BFF9E9542014D02FDD7BF613901183ABB8097655C7F312A5A"
+        ],
+        "history": {
+          "index": 0,
+          "count": 1,
+          "names": [
+            "Open"
+          ],
+          "can_undo": false,
+          "can_redo": false,
+          "undo_name": null,
+          "redo_name": null,
+          "modified": false
+        },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
+        "dirty": false,
+        "display_name": "walk.sxpixel"
+      }
+    },
+    {
+      "name": "linked_painted",
+      "value": {
+        "w": 6,
+        "h": 5,
+        "active_layer": 2,
+        "active_pixel_layer": 2,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          80,
+          100,
+          250,
+          1
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Walk",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ],
+              [
+                0,
+                128
+              ],
+              [
+                1,
+                255
+              ],
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              true,
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "id": 2,
+            "name": "Short",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": true,
+            "cels": [
+              [
+                2,
+                255
+              ],
+              null,
+              null,
+              null
+            ],
+            "linked": [
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          1
+        ],
+        "rows_all": [
+          2,
+          1
+        ],
+        "images": [
+          "6x5:69FEB6567133CCDB00000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFF4F5A7B000000000179F4E27F4803A3FF95A10EFFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFF59D161806B07C3FFDAB96D00000000FFC33473FF9E9542014D02FDFFA9C34001183ABBFF7D68CB7F312A5A",
+          "6x5:7FC65C95013E6ABC7F34C0078C51982FFF6C4B3FFFF841CB7F051230FF5962ADFF18F63A01AE7316801598F7FE0A0BF5FFC8243E7F4D21AD0164FB3DB0CF1155FFFA97DC0192848FFE74CCBEFF527766018BE9FE00000000DF3F809AFF6D8A1B80A6CC43A4C4DFA501F7DF45011CADDBFFF91A61531EA12F",
+          "6x5:531891ED80DBF95601C119517FC583DEFE383E89FF8132A9EAC565B0FE173AB32B4923B77F6BB2EAFFAB0CA4FF60AF87FF8FA01DFE4FC2EE801BE065FE53F84AFF7AA55700000000FF2C68B380DF294BFFE029405984A4EE80C3C3961EA9181C80C267B8FF2FBC2700000000FE2997547FCB7944FF973AE0"
+        ],
+        "flat": [
+          "6x5:69FEB6567133CCDB00000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFF4F5A7B000000000179F4E27F4803A3FF95A10EFFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFF59D161806B07C3FFDAB96D00000000FFC33473FF9E9542014D02FDFFA9C34001183ABBFF7D68CB7F312A5A",
+          "6x5:35FEB6563933CCDB00000000808E77AC0190FA5D80EC56D8803432CC80BE433301BF5E1E804F5A7B000000000179F4E2404803A38095A10E80C7DD7340717CFE40280A0180A0A4E7804700DC8059D161406B07C380DAB96D0000000080C33473809E9542014D02FD80A9C34001183ABB807D68CB40312A5A",
+          "6x5:7FC65C95013E6ABC7F34C0078C51982FFF6C4B3FFFF841CB7F051230FF5962ADFF18F63A01AE7316801598F7FE0A0BF5FFC8243E7F4D21AD0164FB3DB0CF1155FFFA97DC0192848FFE74CCBEFF527766018BE9FE00000000DF3F809AFF6D8A1B80A6CC43A4C4DFA501F7DF45011CADDBFFF91A61531EA12F",
+          "6x5:69FEB6567133CCDB00000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFF4F5A7B000000000179F4E27F4803A3FF95A10EFFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFF59D161806B07C3FFDAB96D00000000FFC33473FF9E9542014D02FDFFA9C34001183ABBFF7D68CB7F312A5A"
+        ],
+        "history": {
+          "index": 1,
+          "count": 2,
+          "names": [
+            "Open",
+            "Pencil"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Pencil",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
+        "dirty": true,
+        "display_name": "walk.sxpixel"
+      }
+    },
+    {
+      "name": "linked_painted_again",
+      "value": {
+        "w": 6,
+        "h": 5,
+        "active_layer": 2,
+        "active_pixel_layer": 2,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          80,
+          100,
+          250,
+          1
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Walk",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ],
+              [
+                0,
+                128
+              ],
+              [
+                1,
+                255
+              ],
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              true,
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "id": 2,
+            "name": "Short",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": true,
+            "cels": [
+              [
+                2,
+                255
+              ],
+              null,
+              null,
+              null
+            ],
+            "linked": [
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          1
+        ],
+        "rows_all": [
+          2,
+          1
+        ],
+        "images": [
+          "6x5:69FEB656FF9085C600000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFF022731FFA3CA890179F4E27F4803A3FF95A10EFFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFF59D161FFBA8CD4FFDAB96D00000000FFC33473FFF39B3CFF120742FFA9C34001183ABBFF7D68CB7F312A5A",
+          "6x5:7FC65C95013E6ABC7F34C0078C51982FFF6C4B3FFFF841CB7F051230FF5962ADFF18F63A01AE7316801598F7FE0A0BF5FFC8243E7F4D21AD0164FB3DB0CF1155FFFA97DC0192848FFE74CCBEFF527766018BE9FE00000000DF3F809AFF6D8A1B80A6CC43A4C4DFA501F7DF45011CADDBFFF91A61531EA12F",
+          "6x5:531891ED80DBF95601C119517FC583DEFE383E89FF8132A9EAC565B0FE173AB32B4923B77F6BB2EAFFAB0CA4FF60AF87FF8FA01DFE4FC2EE801BE065FE53F84AFF7AA55700000000FF2C68B380DF294BFFE029405984A4EE80C3C3961EA9181C80C267B8FF2FBC2700000000FE2997547FCB7944FF973AE0"
+        ],
+        "flat": [
+          "6x5:69FEB656FF9085C600000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFF022731FFA3CA890179F4E27F4803A3FF95A10EFFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFF59D161FFBA8CD4FFDAB96D00000000FFC33473FFF39B3CFF120742FFA9C34001183ABBFF7D68CB7F312A5A",
+          "6x5:35FEB656809085C600000000808E77AC0190FA5D80EC56D8803432CC80BE433301BF5E1E8002273180A3CA890179F4E2404803A38095A10E80C7DD7340717CFE40280A0180A0A4E7804700DC8059D16180BA8CD480DAB96D0000000080C3347380F39B3C8012074280A9C34001183ABB807D68CB40312A5A",
+          "6x5:7FC65C95013E6ABC7F34C0078C51982FFF6C4B3FFFF841CB7F051230FF5962ADFF18F63A01AE7316801598F7FE0A0BF5FFC8243E7F4D21AD0164FB3DB0CF1155FFFA97DC0192848FFE74CCBEFF527766018BE9FE00000000DF3F809AFF6D8A1B80A6CC43A4C4DFA501F7DF45011CADDBFFF91A61531EA12F",
+          "6x5:69FEB656FF9085C600000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFF022731FFA3CA890179F4E27F4803A3FF95A10EFFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFF59D161FFBA8CD4FFDAB96D00000000FFC33473FFF39B3CFF120742FFA9C34001183ABBFF7D68CB7F312A5A"
+        ],
+        "history": {
+          "index": 1,
+          "count": 2,
+          "names": [
+            "Open",
+            "Pencil"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Pencil",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
+        "dirty": true,
+        "display_name": "walk.sxpixel"
+      }
+    },
+    {
+      "name": "linked_undo",
+      "value": {
+        "w": 6,
+        "h": 5,
+        "active_layer": 2,
+        "active_pixel_layer": 2,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          80,
+          100,
+          250,
+          1
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Walk",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ],
+              [
+                0,
+                128
+              ],
+              [
+                1,
+                255
+              ],
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              true,
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "id": 2,
+            "name": "Short",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": true,
+            "cels": [
+              [
+                2,
+                255
+              ],
+              null,
+              null,
+              null
+            ],
+            "linked": [
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          1
+        ],
+        "rows_all": [
+          2,
+          1
+        ],
+        "images": [
+          "6x5:69FEB6567133CCDB00000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFE010338000000000179F4E27F4803A3739CE2E0FFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFFF4401A806B07C3FFDAB96D0000000001FB7F8BFF9E9542014D02FDD7BF613901183ABB8097655C7F312A5A",
+          "6x5:7FC65C95013E6ABC7F34C0078C51982FFF6C4B3FFFF841CB7F051230FF5962ADFF18F63A01AE7316801598F7FE0A0BF5FFC8243E7F4D21AD0164FB3DB0CF1155FFFA97DC0192848FFE74CCBEFF527766018BE9FE00000000DF3F809AFF6D8A1B80A6CC43A4C4DFA501F7DF45011CADDBFFF91A61531EA12F",
+          "6x5:531891ED80DBF95601C119517FC583DEFE383E89FF8132A9EAC565B0FE173AB32B4923B77F6BB2EAFFAB0CA4FF60AF87FF8FA01DFE4FC2EE801BE065FE53F84AFF7AA55700000000FF2C68B380DF294BFFE029405984A4EE80C3C3961EA9181C80C267B8FF2FBC2700000000FE2997547FCB7944FF973AE0"
+        ],
+        "flat": [
+          "6x5:69FEB6567133CCDB00000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFE010338000000000179F4E27F4803A3739CE2E0FFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFFF4401A806B07C3FFDAB96D0000000001FB7F8BFF9E9542014D02FDD7BF613901183ABB8097655C7F312A5A",
+          "6x5:35FEB6563933CCDB00000000808E77AC0190FA5D80EC56D8803432CC80BE433301BF5E1E7F010338000000000179F4E2404803A33A9CE2E080C7DD7340717CFE40280A0180A0A4E7804700DC80F4401A406B07C380DAB96D0000000001FB7F8B809E9542014D02FD6CBF613901183ABB4097655C40312A5A",
+          "6x5:7FC65C95013E6ABC7F34C0078C51982FFF6C4B3FFFF841CB7F051230FF5962ADFF18F63A01AE7316801598F7FE0A0BF5FFC8243E7F4D21AD0164FB3DB0CF1155FFFA97DC0192848FFE74CCBEFF527766018BE9FE00000000DF3F809AFF6D8A1B80A6CC43A4C4DFA501F7DF45011CADDBFFF91A61531EA12F",
+          "6x5:69FEB6567133CCDB00000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFE010338000000000179F4E27F4803A3739CE2E0FFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFFF4401A806B07C3FFDAB96D0000000001FB7F8BFF9E9542014D02FDD7BF613901183ABB8097655C7F312A5A"
+        ],
+        "history": {
+          "index": 0,
+          "count": 2,
+          "names": [
+            "Open",
+            "Pencil"
+          ],
+          "can_undo": false,
+          "can_redo": true,
+          "undo_name": null,
+          "redo_name": "Pencil",
+          "modified": false
+        },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
+        "dirty": false,
+        "display_name": "walk.sxpixel"
+      }
+    },
+    {
+      "name": "cloned_layer",
+      "value": {
+        "w": 6,
+        "h": 5,
+        "active_layer": 3,
+        "active_pixel_layer": 3,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          80,
+          100,
+          250,
+          1
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Walk",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ],
+              [
+                0,
+                128
+              ],
+              [
+                1,
+                255
+              ],
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              true,
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Walk copy",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                2,
+                255
+              ],
+              [
+                2,
+                128
+              ],
+              [
+                3,
+                255
+              ],
+              [
+                2,
+                255
+              ]
+            ],
+            "linked": [
+              true,
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "id": 2,
+            "name": "Short",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": true,
+            "cels": [
+              [
+                4,
+                255
+              ],
+              null,
+              null,
+              null
+            ],
+            "linked": [
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          3,
+          1
+        ],
+        "rows_all": [
+          2,
+          3,
+          1
+        ],
+        "images": [
+          "6x5:69FEB6567133CCDB00000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFE010338000000000179F4E27F4803A3739CE2E0FFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFFF4401A806B07C3FFDAB96D0000000001FB7F8BFF9E9542014D02FDD7BF613901183ABB8097655C7F312A5A",
+          "6x5:7FC65C95013E6ABC7F34C0078C51982FFF6C4B3FFFF841CB7F051230FF5962ADFF18F63A01AE7316801598F7FE0A0BF5FFC8243E7F4D21AD0164FB3DB0CF1155FFFA97DC0192848FFE74CCBEFF527766018BE9FE00000000DF3F809AFF6D8A1B80A6CC43A4C4DFA501F7DF45011CADDBFFF91A61531EA12F",
+          "6x5:69FEB6567133CCDB00000000FF8E77AC0190FA5DFFEC56D8FF44C32BFFBE433301BF5E1EFE010338FF3C36FDFF3F7EAE7F4803A3739CE2E0FFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFFACA995806B07C3FFAE7C0D0000000001FB7F8BFF9E9542014D02FDD7BF613901183ABB8097655C7F312A5A",
+          "6x5:7FC65C95013E6ABC7F34C0078C51982FFF6C4B3FFFF841CB7F051230FF5962ADFF18F63A01AE7316801598F7FE0A0BF5FFC8243E7F4D21AD0164FB3DB0CF1155FFFA97DC0192848FFE74CCBEFF527766018BE9FE00000000DF3F809AFF6D8A1B80A6CC43A4C4DFA501F7DF45011CADDBFFF91A61531EA12F",
+          "6x5:531891ED80DBF95601C119517FC583DEFE383E89FF8132A9EAC565B0FE173AB32B4923B77F6BB2EAFFAB0CA4FF60AF87FF8FA01DFE4FC2EE801BE065FE53F84AFF7AA55700000000FF2C68B380DF294BFFE029405984A4EE80C3C3961EA9181C80C267B8FF2FBC2700000000FE2997547FCB7944FF973AE0"
+        ],
+        "flat": [
+          "6x5:A7FEB656B033CCDB00000000FF8E77AC0290FA5DFFEC56D8FF44C32BFFBE433302BF5E1EFF010338FF3C36FDFF3F7EAEBF4803A3B29CE2E0FFC7DD73BF717CFEBF280A01FFA0A4E7FF4700DCFFACA995C06B07C3FFAE7C0D0000000002FB7F8BFF9E9542024D02FDF9BF613902183ABBC097655CBF312A5A",
+          "6x5:5FFEB6566533CCDB00000000C08E77AC0290FA5DC0EC56D8C03F9361C0BE433302BF5E1EBF010338803C36FD803F7EAE704803A3679CE2E0C0C7DD7370717CFE70280A01C0A0A4E7C04700DCC0C4866C706B07C3C0BD902D0000000002FB7F8BC09E9542024D02FDAABF613902183ABB7097655C70312A5A",
+          "6x5:BFC65C95023E6ABCBF34C007CB51982FFF6C4B3FFFF841CBBF051230FF5962ADFF18F63A02AE7316C01598F7FF0A0BF5FFC8243EBF4D21AD0264FB3DE7CF1155FFFA97DC0292848FFF74CCBEFF527766028BE9FE00000000FB3F809AFF6D8A1BC0A6CC43DFC4DFA502F7DF45021CADDBFFF91A618B1EA12F",
+          "6x5:A7FEB656B033CCDB00000000FF8E77AC0290FA5DFFEC56D8FF44C32BFFBE433302BF5E1EFF010338FF3C36FDFF3F7EAEBF4803A3B29CE2E0FFC7DD73BF717CFEBF280A01FFA0A4E7FF4700DCFFACA995C06B07C3FFAE7C0D0000000002FB7F8BFF9E9542024D02FDF9BF613902183ABBC097655CBF312A5A"
+        ],
+        "history": {
+          "index": 0,
+          "count": 2,
+          "names": [
+            "Open",
+            "Pencil"
+          ],
+          "can_undo": false,
+          "can_redo": true,
+          "undo_name": null,
+          "redo_name": "Pencil",
+          "modified": false
+        },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
+        "dirty": false,
+        "display_name": "walk.sxpixel"
+      }
+    },
+    {
+      "name": "range_extend_left",
+      "value": [
+        0,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "range_extend_right",
+      "value": [
+        3,
+        2,
+        3
+      ]
+    },
+    {
+      "name": "range_clamped",
+      "value": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "set_range",
+      "value": [
+        1,
+        1,
+        3
+      ]
+    },
+    {
+      "name": "set_range_active_outside",
+      "value": [
+        2,
+        2,
+        2
+      ]
+    },
+    {
+      "name": "recovered",
+      "value": {
+        "w": 6,
+        "h": 5,
+        "active_layer": 3,
+        "active_pixel_layer": 3,
+        "active_frame": 2,
+        "range": [
+          2,
+          2
+        ],
+        "frames": [
+          80,
+          100,
+          250,
+          1
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Walk",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ],
+              [
+                0,
+                128
+              ],
+              [
+                1,
+                255
+              ],
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              true,
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Walk copy",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                2,
+                255
+              ],
+              [
+                2,
+                128
+              ],
+              [
+                3,
+                255
+              ],
+              [
+                2,
+                255
+              ]
+            ],
+            "linked": [
+              true,
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "id": 2,
+            "name": "Short",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": true,
+            "cels": [
+              [
+                4,
+                255
+              ],
+              null,
+              null,
+              null
+            ],
+            "linked": [
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          3,
+          1
+        ],
+        "rows_all": [
+          2,
+          3,
+          1
+        ],
+        "images": [
+          "6x5:69FEB6567133CCDB00000000FF8E77AC0190FA5DFFEC56D8FF3432CCFFBE433301BF5E1EFE010338000000000179F4E27F4803A3739CE2E0FFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFFF4401A806B07C3FFDAB96D0000000001FB7F8BFF9E9542014D02FDD7BF613901183ABB8097655C7F312A5A",
+          "6x5:7FC65C95013E6ABC7F34C0078C51982FFF6C4B3FFFF841CB7F051230FF5962ADFF18F63A01AE7316801598F7FE0A0BF5FFC8243E7F4D21AD0164FB3DB0CF1155FFFA97DC0192848FFE74CCBEFF527766018BE9FE00000000DF3F809AFF6D8A1B80A6CC43A4C4DFA501F7DF45011CADDBFFF91A61531EA12F",
+          "6x5:69FEB6567133CCDB00000000FF8E77AC0190FA5DFFEC56D8FF44C32BFFBE433301BF5E1EFE010338FF3C36FDFF3F7EAE7F4803A3739CE2E0FFC7DD737F717CFE7F280A01FFA0A4E7FF4700DCFFACA995806B07C3FFAE7C0D0000000001FB7F8BFF9E9542014D02FDD7BF613901183ABB8097655C7F312A5A",
+          "6x5:7FC65C95013E6ABC7F34C0078C51982FFF6C4B3FFFF841CB7F051230FF5962ADFF18F63A01AE7316801598F7FE0A0BF5FFC8243E7F4D21AD0164FB3DB0CF1155FFFA97DC0192848FFE74CCBEFF527766018BE9FE00000000DF3F809AFF6D8A1B80A6CC43A4C4DFA501F7DF45011CADDBFFF91A61531EA12F",
+          "6x5:531891ED80DBF95601C119517FC583DEFE383E89FF8132A9EAC565B0FE173AB32B4923B77F6BB2EAFFAB0CA4FF60AF87FF8FA01DFE4FC2EE801BE065FE53F84AFF7AA55700000000FF2C68B380DF294BFFE029405984A4EE80C3C3961EA9181C80C267B8FF2FBC2700000000FE2997547FCB7944FF973AE0"
+        ],
+        "flat": [
+          "6x5:A7FEB656B033CCDB00000000FF8E77AC0290FA5DFFEC56D8FF44C32BFFBE433302BF5E1EFF010338FF3C36FDFF3F7EAEBF4803A3B29CE2E0FFC7DD73BF717CFEBF280A01FFA0A4E7FF4700DCFFACA995C06B07C3FFAE7C0D0000000002FB7F8BFF9E9542024D02FDF9BF613902183ABBC097655CBF312A5A",
+          "6x5:5FFEB6566533CCDB00000000C08E77AC0290FA5DC0EC56D8C03F9361C0BE433302BF5E1EBF010338803C36FD803F7EAE704803A3679CE2E0C0C7DD7370717CFE70280A01C0A0A4E7C04700DCC0C4866C706B07C3C0BD902D0000000002FB7F8BC09E9542024D02FDAABF613902183ABB7097655C70312A5A",
+          "6x5:BFC65C95023E6ABCBF34C007CB51982FFF6C4B3FFFF841CBBF051230FF5962ADFF18F63A02AE7316C01598F7FF0A0BF5FFC8243EBF4D21AD0264FB3DE7CF1155FFFA97DC0292848FFF74CCBEFF527766028BE9FE00000000FB3F809AFF6D8A1BC0A6CC43DFC4DFA502F7DF45021CADDBFFF91A618B1EA12F",
+          "6x5:A7FEB656B033CCDB00000000FF8E77AC0290FA5DFFEC56D8FF44C32BFFBE433302BF5E1EFF010338FF3C36FDFF3F7EAEBF4803A3B29CE2E0FFC7DD73BF717CFEBF280A01FFA0A4E7FF4700DCFFACA995C06B07C3FFAE7C0D0000000002FB7F8BFF9E9542024D02FDF9BF613902183ABBC097655CBF312A5A"
+        ],
+        "history": {
+          "index": -1,
+          "count": 0,
+          "names": [],
+          "can_undo": false,
+          "can_redo": false,
+          "undo_name": null,
+          "redo_name": null,
+          "modified": false
+        },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
+        "dirty": false,
+        "display_name": "Linked"
+      }
+    },
+    {
+      "name": "replace_content",
+      "value": {
+        "w": 5,
+        "h": 6,
+        "active_layer": 3,
+        "active_pixel_layer": 3,
+        "active_frame": 2,
+        "range": [
+          2,
+          2
+        ],
+        "frames": [
+          80,
+          100,
+          250,
+          1
+        ],
+        "palette": [],
+        "selection": {
+          "w": 5,
+          "h": 6,
+          "bounds": [
+            2,
+            1,
+            5,
+            3
+          ],
+          "data": "000000011100111000000000000000"
+        },
+        "layers": [
+          {
+            "id": 1,
+            "name": "Walk",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ],
+              [
+                0,
+                128
+              ],
+              [
+                1,
+                255
+              ],
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              true,
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Walk copy",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                2,
+                255
+              ],
+              [
+                2,
+                128
+              ],
+              [
+                3,
+                255
+              ],
+              [
+                2,
+                255
+              ]
+            ],
+            "linked": [
+              true,
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "id": 2,
+            "name": "Short",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": true,
+            "cels": [
+              [
+                4,
+                255
+              ],
+              null,
+              null,
+              null
+            ],
+            "linked": [
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          3,
+          1
+        ],
+        "rows_all": [
+          2,
+          3,
+          1
+        ],
+        "images": [
+          "5x6:FF9E9542FF4700DC7F4803A3FF3432CC69FEB656014D02FDFFF4401A739CE2E0FFBE43337133CCDBD7BF6139806B07C3FFC7DD7301BF5E1E0000000001183ABBFFDAB96D7F717CFEFE010338FF8E77AC8097655C000000007F280A01000000000190FA5D7F312A5A01FB7F8BFFA0A4E70179F4E2FFEC56D8",
+          "5x6:80A6CC43FE74CCBEFFC8243E7F0512307FC65C95A4C4DFA5FF5277667F4D21ADFF5962AD013E6ABC01F7DF45018BE9FE0164FB3DFF18F63A7F34C007011CADDB00000000B0CF115501AE73168C51982FFFF91A61DF3F809AFFFA97DC801598F7FF6C4B3F531EA12FFF6D8A1B0192848FFE0A0BF5FFF841CB",
+          "5x6:FF9E9542FF4700DC7F4803A3FF44C32B69FEB656014D02FDFFACA995739CE2E0FFBE43337133CCDBD7BF6139806B07C3FFC7DD7301BF5E1E0000000001183ABBFFAE7C0D7F717CFEFE010338FF8E77AC8097655C000000007F280A01FF3C36FD0190FA5D7F312A5A01FB7F8BFFA0A4E7FF3F7EAEFFEC56D8",
+          "5x6:80A6CC43FE74CCBEFFC8243E7F0512307FC65C95A4C4DFA5FF5277667F4D21ADFF5962AD013E6ABC01F7DF45018BE9FE0164FB3DFF18F63A7F34C007011CADDB00000000B0CF115501AE73168C51982FFFF91A61DF3F809AFFFA97DC801598F7FF6C4B3F531EA12FFF6D8A1B0192848FFE0A0BF5FFF841CB",
+          "5x6:80C267B8FF2C68B3FF8FA01DEAC565B0531891EDFF2FBC2780DF294BFE4FC2EEFE173AB380DBF95600000000FFE02940801BE0652B4923B701C11951FE2997545984A4EEFE53F84A7F6BB2EA7FC583DE7FCB794480C3C396FF7AA557FFAB0CA4FE383E89FF973AE01EA9181C00000000FF60AF87FF8132A9"
+        ],
+        "flat": [
+          "5x6:FF9E9542FF4700DCBF4803A3FF44C32BA7FEB656024D02FDFFACA995B29CE2E0FFBE4333B033CCDBF9BF6139C06B07C3FFC7DD7302BF5E1E0000000002183ABBFFAE7C0DBF717CFEFF010338FF8E77ACC097655C00000000BF280A01FF3C36FD0290FA5DBF312A5A02FB7F8BFFA0A4E7FF3F7EAEFFEC56D8",
+          "5x6:C09E9542C04700DC704803A3C03F93615FFEB656024D02FDC0C4866C679CE2E0C0BE43336533CCDBAABF6139706B07C3C0C7DD7302BF5E1E0000000002183ABBC0BD902D70717CFEBF010338C08E77AC7097655C0000000070280A01803C36FD0290FA5D70312A5A02FB7F8BC0A0A4E7803F7EAEC0EC56D8",
+          "5x6:C0A6CC43FF74CCBEFFC8243EBF051230BFC65C95DFC4DFA5FF527766BF4D21ADFF5962AD023E6ABC02F7DF45028BE9FE0264FB3DFF18F63ABF34C007021CADDB00000000E7CF115502AE7316CB51982FFFF91A61FB3F809AFFFA97DCC01598F7FF6C4B3F8B1EA12FFF6D8A1B0292848FFF0A0BF5FFF841CB",
+          "5x6:FF9E9542FF4700DCBF4803A3FF44C32BA7FEB656024D02FDFFACA995B29CE2E0FFBE4333B033CCDBF9BF6139C06B07C3FFC7DD7302BF5E1E0000000002183ABBFFAE7C0DBF717CFEFF010338FF8E77ACC097655C00000000BF280A01FF3C36FD0290FA5DBF312A5A02FB7F8BFFA0A4E7FF3F7EAEFFEC56D8"
+        ],
+        "history": {
+          "index": 1,
+          "count": 2,
+          "names": [
+            "Open",
+            "Copy"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Copy",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
+        "dirty": true,
+        "display_name": "walk.sxpixel"
+      }
+    },
+    {
+      "name": "replace_content_clears_selection",
+      "value": {
+        "w": 5,
+        "h": 6,
+        "active_layer": 3,
+        "active_pixel_layer": 3,
+        "active_frame": 2,
+        "range": [
+          2,
+          2
+        ],
+        "frames": [
+          80,
+          100,
+          250,
+          1
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Walk",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ],
+              [
+                0,
+                128
+              ],
+              [
+                1,
+                255
+              ],
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              true,
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Walk copy",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                2,
+                255
+              ],
+              [
+                2,
+                128
+              ],
+              [
+                3,
+                255
+              ],
+              [
+                2,
+                255
+              ]
+            ],
+            "linked": [
+              true,
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "id": 2,
+            "name": "Short",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": true,
+            "cels": [
+              [
+                4,
+                255
+              ],
+              null,
+              null,
+              null
+            ],
+            "linked": [
+              false,
+              false,
+              false,
+              false
+            ]
+          }
+        ],
+        "rows": [
+          2,
+          3,
+          1
+        ],
+        "rows_all": [
+          2,
+          3,
+          1
+        ],
+        "images": [
+          "5x6:69FEB656FF3432CC7F4803A3FF4700DCFF9E95427133CCDBFFBE4333739CE2E0FFF4401A014D02FD0000000001BF5E1EFFC7DD73806B07C3D7BF6139FF8E77ACFE0103387F717CFEFFDAB96D01183ABB0190FA5D000000007F280A01000000008097655CFFEC56D80179F4E2FFA0A4E701FB7F8B7F312A5A",
+          "5x6:7FC65C957F051230FFC8243EFE74CCBE80A6CC43013E6ABCFF5962AD7F4D21ADFF527766A4C4DFA57F34C007FF18F63A0164FB3D018BE9FE01F7DF458C51982F01AE7316B0CF115500000000011CADDBFF6C4B3F801598F7FFFA97DCDF3F809AFFF91A61FFF841CBFE0A0BF50192848FFF6D8A1B531EA12F",
+          "5x6:69FEB656FF44C32B7F4803A3FF4700DCFF9E95427133CCDBFFBE4333739CE2E0FFACA995014D02FD0000000001BF5E1EFFC7DD73806B07C3D7BF6139FF8E77ACFE0103387F717CFEFFAE7C0D01183ABB0190FA5DFF3C36FD7F280A01000000008097655CFFEC56D8FF3F7EAEFFA0A4E701FB7F8B7F312A5A",
+          "5x6:7FC65C957F051230FFC8243EFE74CCBE80A6CC43013E6ABCFF5962AD7F4D21ADFF527766A4C4DFA57F34C007FF18F63A0164FB3D018BE9FE01F7DF458C51982F01AE7316B0CF115500000000011CADDBFF6C4B3F801598F7FFFA97DCDF3F809AFFF91A61FFF841CBFE0A0BF50192848FFF6D8A1B531EA12F",
+          "5x6:531891EDEAC565B0FF8FA01DFF2C68B380C267B880DBF956FE173AB3FE4FC2EE80DF294BFF2FBC2701C119512B4923B7801BE065FFE02940000000007FC583DE7F6BB2EAFE53F84A5984A4EEFE299754FE383E89FFAB0CA4FF7AA55780C3C3967FCB7944FF8132A9FF60AF87000000001EA9181CFF973AE0"
+        ],
+        "flat": [
+          "5x6:A7FEB656FF44C32BBF4803A3FF4700DCFF9E9542B033CCDBFFBE4333B29CE2E0FFACA995024D02FD0000000002BF5E1EFFC7DD73C06B07C3F9BF6139FF8E77ACFF010338BF717CFEFFAE7C0D02183ABB0290FA5DFF3C36FDBF280A0100000000C097655CFFEC56D8FF3F7EAEFFA0A4E702FB7F8BBF312A5A",
+          "5x6:5FFEB656C03F9361704803A3C04700DCC09E95426533CCDBC0BE4333679CE2E0C0C4866C024D02FD0000000002BF5E1EC0C7DD73706B07C3AABF6139C08E77ACBF01033870717CFEC0BD902D02183ABB0290FA5D803C36FD70280A01000000007097655CC0EC56D8803F7EAEC0A0A4E702FB7F8B70312A5A",
+          "5x6:BFC65C95BF051230FFC8243EFF74CCBEC0A6CC43023E6ABCFF5962ADBF4D21ADFF527766DFC4DFA5BF34C007FF18F63A0264FB3D028BE9FE02F7DF45CB51982F02AE7316E7CF115500000000021CADDBFF6C4B3FC01598F7FFFA97DCFB3F809AFFF91A61FFF841CBFF0A0BF50292848FFF6D8A1B8B1EA12F",
+          "5x6:A7FEB656FF44C32BBF4803A3FF4700DCFF9E9542B033CCDBFFBE4333B29CE2E0FFACA995024D02FD0000000002BF5E1EFFC7DD73C06B07C3F9BF6139FF8E77ACFF010338BF717CFEFFAE7C0D02183ABB0290FA5DFF3C36FDBF280A0100000000C097655CFFEC56D8FF3F7EAEFFA0A4E702FB7F8BBF312A5A"
+        ],
+        "history": {
+          "index": 1,
+          "count": 2,
+          "names": [
+            "Open",
+            "Copy"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Copy",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
+        "dirty": true,
+        "display_name": "walk.sxpixel"
+      }
+    },
+    {
+      "name": "move_into_group",
+      "value": {
+        "w": 4,
+        "h": 3,
+        "active_layer": 1,
+        "active_pixel_layer": 1,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 2,
+            "name": "L2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 4,
+            "name": "L3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "L1",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "G1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          }
+        ],
+        "rows": [
+          3,
+          1,
+          4,
+          2
+        ],
+        "rows_all": [
+          3,
+          1,
+          4,
+          2
+        ],
+        "images": [
+          "4x3:0000000000000000FF5A902DFF5EC9BD000000000000000000000000000000000000000000000000FF2FF06DFF9130CE",
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "flat": [
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "history": {
+          "index": 1,
+          "count": 2,
+          "names": [
+            "New",
+            "Reorder Layer"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Reorder Layer",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Moved"
+      }
+    },
+    {
+      "name": "move_into_new_group",
+      "value": {
+        "w": 4,
+        "h": 3,
+        "active_layer": 2,
+        "active_pixel_layer": 2,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 2,
+            "name": "L2",
+            "parent": 5,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "G2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 4,
+            "name": "L3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "L1",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "G1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          }
+        ],
+        "rows": [
+          3,
+          1,
+          4,
+          5,
+          2
+        ],
+        "rows_all": [
+          3,
+          1,
+          4,
+          5,
+          2
+        ],
+        "images": [
+          "4x3:0000000000000000FF5A902DFF5EC9BD000000000000000000000000000000000000000000000000FF2FF06DFF9130CE",
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "flat": [
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "history": {
+          "index": 2,
+          "count": 3,
+          "names": [
+            "New",
+            "Reorder Layer",
+            "New Group"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "New Group",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Moved"
+      }
+    },
+    {
+      "name": "move_group_to_bottom",
+      "value": {
+        "w": 4,
+        "h": 3,
+        "active_layer": 3,
+        "active_pixel_layer": -1,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 4,
+            "name": "L3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "L1",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "G1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 2,
+            "name": "L2",
+            "parent": 5,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "G2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          }
+        ],
+        "rows": [
+          5,
+          2,
+          3,
+          1,
+          4
+        ],
+        "rows_all": [
+          5,
+          2,
+          3,
+          1,
+          4
+        ],
+        "images": [
+          "4x3:0000000000000000FF5A902DFF5EC9BD000000000000000000000000000000000000000000000000FF2FF06DFF9130CE",
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "flat": [
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "history": {
+          "index": 3,
+          "count": 4,
+          "names": [
+            "New",
+            "Reorder Layer",
+            "New Group",
+            "Reorder Layer"
+          ],
+          "can_undo": true,
+          "can_redo": false,
+          "undo_name": "Reorder Layer",
+          "redo_name": null,
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Moved"
+      }
+    },
+    {
+      "name": "move_undo",
+      "value": {
+        "w": 4,
+        "h": 3,
+        "active_layer": 2,
+        "active_pixel_layer": 2,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 2,
+            "name": "L2",
+            "parent": 5,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              null
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 5,
+            "name": "G2",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          },
+          {
+            "id": 4,
+            "name": "L3",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 1,
+            "name": "L1",
+            "parent": 3,
+            "depth": 1,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                1,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          },
+          {
+            "id": 3,
+            "name": "G1",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "collapsed": false
+          }
+        ],
+        "rows": [
+          3,
+          1,
+          4,
+          5,
+          2
+        ],
+        "rows_all": [
+          3,
+          1,
+          4,
+          5,
+          2
+        ],
+        "images": [
+          "4x3:0000000000000000FF5A902DFF5EC9BD000000000000000000000000000000000000000000000000FF2FF06DFF9130CE",
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "flat": [
+          "4x3:FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030FF102030"
+        ],
+        "history": {
+          "index": 2,
+          "count": 4,
+          "names": [
+            "New",
+            "Reorder Layer",
+            "New Group",
+            "Reorder Layer"
+          ],
+          "can_undo": true,
+          "can_redo": true,
+          "undo_name": "New Group",
+          "redo_name": "Reorder Layer",
+          "modified": true
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": true,
+        "display_name": "Moved"
+      }
+    },
+    {
+      "name": "from_buffer",
+      "value": {
+        "w": 7,
+        "h": 3,
+        "active_layer": 1,
+        "active_pixel_layer": 1,
+        "active_frame": 0,
+        "range": [
+          0,
+          0
+        ],
+        "frames": [
+          100
+        ],
+        "palette": [],
+        "selection": null,
+        "layers": [
+          {
+            "id": 1,
+            "name": "Background",
+            "parent": 0,
+            "depth": 0,
+            "visible": true,
+            "locked": false,
+            "opacity": 255,
+            "blend": "Normal",
+            "effectively_visible": true,
+            "effectively_locked": false,
+            "reference": false,
+            "cels": [
+              [
+                0,
+                255
+              ]
+            ],
+            "linked": [
+              false
+            ]
+          }
+        ],
+        "rows": [
+          1
+        ],
+        "rows_all": [
+          1
+        ],
+        "images": [
+          "7x3:FFA077C8FF7B59D300000000FF8D069E012B7EB2BA3953C20195463FFF8B9155D2D231F07F248E0FFF7039C4FEFF5B9180591EEC7FDB48467FA88476FF8180AF00000000FE9CE56D011299E77FCE3D8CB5E15C47"
+        ],
+        "flat": [
+          "7x3:FFA077C8FF7B59D300000000FF8D069E012B7EB2BA3953C20195463FFF8B9155D2D231F07F248E0FFF7039C4FEFF5B9180591EEC7FDB48467FA88476FF8180AF00000000FE9CE56D011299E77FCE3D8CB5E15C47"
+        ],
+        "history": {
+          "index": -1,
+          "count": 0,
+          "names": [],
+          "can_undo": false,
+          "can_redo": false,
+          "undo_name": null,
+          "redo_name": null,
+          "modified": false
+        },
+        "tags": [],
+        "slices": [],
+        "dirty": false,
+        "display_name": "Pasted"
+      }
+    },
+    {
+      "name": "new_clamps",
+      "value": [
+        8192,
+        1,
+        1
+      ]
+    }
+  ]
+}

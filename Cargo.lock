@@ -7945,10 +7945,17 @@ dependencies = [
 [[package]]
 name = "sharex-photo-editor"
 version = "0.1.0"
+dependencies = [
+ "sharex-l10n",
+ "tiny-skia",
+]
 
 [[package]]
 name = "sharex-pixel-editor"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "sharex-record"

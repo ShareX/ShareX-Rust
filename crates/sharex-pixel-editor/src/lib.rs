@@ -3,4 +3,31 @@
 //! the project, palette, image, sprite sheet and animation files. It has no window, no UI framework and no async
 //! runtime, so it builds and tests the same on Windows, Linux and macOS. The window and tools (PE-05) build on it.
 //!
-//! Empty for now: the parts land one pull request at a time.
+//! The port follows the C# code call for call, so results match it to the pixel; `scripts/pixel-editor-parity` runs
+//! the C# core and writes the golden files the tests in `tests/` compare against. Where the C# model relies on object
+//! identity it is plain data here: layers have ids ([`LayerId`]), linked cels share a [`CelImageId`] in the sprite's
+//! image table, and pixel buffers are shared copy-on-write (`Arc`) between the sprite and its history.
+//!
+//! Landed so far: the document, colours, pixel buffers, the selection mask, the compositor, the palette and the frame
+//! operations. Drawing and the files follow.
+
+pub mod argb;
+pub mod buffer;
+pub mod compositor;
+mod dotnet;
+pub mod geometry;
+pub mod history;
+pub mod layers;
+pub mod palettes;
+pub mod raster;
+pub mod selection;
+pub mod sprite;
+pub mod sprite_ops;
+
+pub use buffer::PixelBuffer;
+pub use geometry::{PointI, RectI};
+pub use history::History;
+pub use layers::{BlendMode, Cel, CelImage, CelImageId, FrameInfo, GroupLayer, Layer, LayerId, LayerKind, PixelLayer, Slice, Tag, TagDirection, Tileset};
+pub use selection::{SelectionMask, SelectionMode};
+pub use sprite::{Sprite, SpriteState};
+
