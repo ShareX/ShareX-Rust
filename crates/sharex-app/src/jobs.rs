@@ -144,6 +144,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::ImageConverter => crate::image_converter_window::show(Vec::new(), cx),
         HotkeyType::IconConverter => crate::icon_converter_window::show(cx),
         HotkeyType::ImageThumbnailer => crate::image_thumbnailer_window::show(cx),
+        HotkeyType::VideoThumbnailer => crate::video_thumbnailer_window::show(task, cx),
         HotkeyType::ImageWatermark => crate::image_watermark_window::show(cx),
         // `OpenImageEffects(filePath)`, or the file dialog first.
         HotkeyType::ImageEffects => crate::image_effects_window::show_tool(file_path.clone(), Some(task.clone()), cx),

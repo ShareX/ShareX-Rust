@@ -323,7 +323,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 | TL-32 | Animated GIF trimmer | Not started | Not started | Not started | M |  | [#117](https://github.com/ShareX/ShareX-Rust/issues/117) | Tools/AnimatedGifTrimmer | Logic done in `sharex-tools::animated_gif_trimmer` (block parser, lossless cut, re-encode with crop and scale, frame composition, selection state); the window is next. Needs no FFmpeg: legacy reads and writes GIF itself |
 | TL-33 | Video converter | Not started | Not started | Not started | L | FFmpeg | [#118](https://github.com/ShareX/ShareX-Rust/issues/118) | Tools/VideoConverter |  |
 | TL-34 | Video player | Not started | Not started | Not started | L | FFmpeg | [#119](https://github.com/ShareX/ShareX-Rust/issues/119) | Tools/VideoPlayer |  |
-| TL-35 | Video thumbnailer and video trimmer | Not started | Not started | Not started | M | FFmpeg | [#120](https://github.com/ShareX/ShareX-Rust/issues/120) | Tools/VideoThumbnailer, VideoTrimmer |  |
+| TL-35 | Video thumbnailer and video trimmer | Partial | Not checked | Not checked | M | FFmpeg | [#120](https://github.com/ShareX/ShareX-Rust/issues/120) | Tools/VideoThumbnailer, VideoTrimmer | Video thumbnailer done on Windows: `sharex_tools::video_thumbnailer` (`ffmpeg -i` report, frame times, the FFmpeg frames and the contact sheet) and its window, the job and the Tools tile, with `CheckFFmpeg`; compared with the C# window and run with a real video. The video trimmer is not started |
 
 ### Photo editor and pixel editor
 
