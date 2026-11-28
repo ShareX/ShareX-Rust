@@ -9,6 +9,7 @@
 
 pub mod display;
 pub mod layout;
+pub mod ruler;
 pub mod settings;
 pub mod view;
 mod start_screen;
