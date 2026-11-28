@@ -168,8 +168,15 @@ fn mul_div255_round(a: i32, b: i32) -> i32 {
 /// be one buffer or the memory cannot hold it.
 pub fn render_frame(sprite: &Sprite, frame: i32, options: &ExportOptions) -> Result<PixelBuffer> {
     let (width, height) = scaled_size(sprite, options.scale)?;
-    // The frame, and the enlarged frame with the scaler's passes.
-    probe_pixels(i64::from(width) * i64::from(height), 3)?;
+    // The frame at 1x, and the enlarged frame; the pixel art scaler also holds the image doubled so far, never larger
+    // than the result.
+    let (frame_pixels, output) = (i64::from(sprite.width()) * i64::from(sprite.height()), i64::from(width) * i64::from(height));
+    let needed = match (options.scale > 1, options.smooth_scale) {
+        (false, _) => frame_pixels,
+        (true, false) => frame_pixels + output,
+        (true, true) => frame_pixels + 2 * output,
+    };
+    probe_pixels(needed, 1)?;
     let flat = compositor::flatten(sprite, frame, false, options.layer_filter);
     if options.scale <= 1 {
         return Ok(flat);
@@ -239,6 +246,8 @@ pub fn export_gif(sprite: &Sprite, path: &Path, options: &ExportOptions, progres
     if options.frames.is_empty() {
         return Ok(());
     }
+    // Before the file is created, so a missing frame leaves an existing file as it was.
+    check_frames(sprite, options.frames)?;
     let file = std::fs::File::create(path).with_context(|| format!("writing {}", path.display()))?;
     write_gif(sprite, std::io::BufWriter::new(file), options, progress)?;
     Ok(())
@@ -306,6 +315,8 @@ pub fn write_apng<W: Write>(
 
 /// `ExportApng`.
 pub fn export_apng(sprite: &Sprite, path: &Path, options: &ExportOptions, progress: Option<&mut dyn FnMut(f32)>) -> Result<()> {
+    check_frames(sprite, options.frames)?;
+    scaled_size(sprite, options.scale)?;
     let file = std::fs::File::create(path).with_context(|| format!("writing {}", path.display()))?;
     write_apng(sprite, std::io::BufWriter::new(file), options, progress)?;
     Ok(())

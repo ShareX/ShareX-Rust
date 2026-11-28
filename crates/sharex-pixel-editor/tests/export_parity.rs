@@ -360,6 +360,23 @@ fn bad_frames_and_sizes_are_errors() {
     assert!(export::plan_sheet(&sprite, &huge).is_err());
     let overflow = ExportOptions { frames: &frames, scale: i32::MAX, ..ExportOptions::default() };
     assert!(export::render_frame(&sprite, 0, &overflow).is_err());
+    // A size that fits is not refused: 6 x 4 at 400x is 2400 x 1600.
+    let large = ExportOptions { frames: &frames, scale: 400, ..ExportOptions::default() };
+    assert_eq!(export::render_frame(&sprite, 0, &large).unwrap().width(), 2400);
+    let smooth = ExportOptions { smooth_scale: true, ..large };
+    assert_eq!(export::render_frame(&sprite, 0, &smooth).unwrap().height(), 1600);
+    // A missing frame leaves an existing file as it was.
+    let folder = std::env::temp_dir().join(format!("sharex-pixel-editor-missing-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    for file in ["old.gif", "old.png"] {
+        std::fs::write(folder.join(file), b"kept").unwrap();
+    }
+    assert!(export::export_gif(&sprite, &folder.join("old.gif"), &missing, None).is_err());
+    assert!(export::export_apng(&sprite, &folder.join("old.png"), &missing, None).is_err());
+    for file in ["old.gif", "old.png"] {
+        assert_eq!(std::fs::read(folder.join(file)).unwrap(), b"kept");
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
     // A sheet whose layout is too wide for a buffer.
     let wide = ExportOptions { frames: &frames, spacing: i32::MAX / 2, ..ExportOptions::default() };
     assert!(export::render_sheet(&sprite, &wide).is_err());
