@@ -130,7 +130,8 @@ pub fn clear_footprint(target: &mut MaskData, matrix: &Matrix, width: i32, heigh
     if !matrix.values.iter().all(|v| v.is_finite()) {
         return;
     }
-    let poly = device_polygon(matrix, width, height, tw, th);
+    let (poly, bounds) = device_polygon(matrix, width, height);
+    let poly = aliased_polygon(poly, bounds, tw, th);
     let Some(cov) = (if poly.len() < 3 { None } else { edge_fill(&poly, tw, th) }) else { return };
     let data = target.data_mut();
     for y in cov.y0..cov.y0 + cov.h {
@@ -262,22 +263,22 @@ fn for_each<T>(dst: &mut Dst, cov: &Coverage, mut shade: impl FnMut(i32, i32) ->
 // --- Coordinates and texel fetches -------------------------------------------------------------------------------
 
 /// A device point through the pipeline's matrix stage (`matrix_translate`, `matrix_scale_translate`, `matrix_2x3`
-/// or `matrix_perspective`, with fused multiply-adds).
+/// or `matrix_perspective`). SkiaSharp's x64 build runs the pipeline without fused multiply-adds, so neither do these.
 #[inline]
 fn map(m: &Matrix, x: f32, y: f32) -> (f32, f32) {
     let v = &m.values;
     if v[6] != 0.0 || v[7] != 0.0 || v[8] != 1.0 {
-        let xx = x.mul_add(v[0], y.mul_add(v[1], v[2]));
-        let yy = x.mul_add(v[3], y.mul_add(v[4], v[5]));
-        let z = x.mul_add(v[6], y.mul_add(v[7], v[8]));
+        let xx = x * v[0] + (y * v[1] + v[2]);
+        let yy = x * v[3] + (y * v[4] + v[5]);
+        let z = x * v[6] + (y * v[7] + v[8]);
         let r = 1.0 / z;
         return (xx * r, yy * r);
     }
     if v[1] != 0.0 || v[3] != 0.0 {
-        return (x.mul_add(v[0], y.mul_add(v[1], v[2])), x.mul_add(v[3], y.mul_add(v[4], v[5])));
+        return (x * v[0] + (y * v[1] + v[2]), x * v[3] + (y * v[4] + v[5]));
     }
     if v[0] != 1.0 || v[4] != 1.0 {
-        return (x.mul_add(v[0], v[2]), y.mul_add(v[4], v[5]));
+        return (x * v[0] + v[2], y * v[4] + v[5]);
     }
     (x + v[2], y + v[5])
 }
@@ -323,7 +324,7 @@ fn bilinear(src: Src, cx: f32, cy: f32) -> [f32; 4] {
             let c = gather(src, cx + px, cy + py);
             let scale = wx * wy;
             for k in 0..4 {
-                out[k] = scale.mul_add(c[k], out[k]);
+                out[k] += scale * c[k];
             }
         }
     }
@@ -345,7 +346,7 @@ fn cubic_rows(b: f32, c: f32) -> [[f32; 4]; 4] {
 /// `bicubic_clamp_8888` (or the general bicubic stages for masks), then `clamp_gamut` / `clamp_01`.
 fn cubic(src: Src, cx: f32, cy: f32, rows: &[[f32; 4]; 4], fast: bool) -> [f32; 4] {
     let (fx, fy) = (fract(cx + 0.5), fract(cy + 0.5));
-    let weights = |t: f32| rows.map(|r| t.mul_add(t.mul_add(t.mul_add(r[3], r[2]), r[1]), r[0]));
+    let weights = |t: f32| rows.map(|r| t * (t * (t * r[3] + r[2]) + r[1]) + r[0]);
     let (wx, wy) = (weights(fx), weights(fy));
     let mut out = [0f32; 4];
     let mut sample_y = cy - 1.5;
@@ -356,7 +357,7 @@ fn cubic(src: Src, cx: f32, cy: f32, rows: &[[f32; 4]; 4], fast: bool) -> [f32; 
             let c = gather(src, px, py);
             let scale = wxx * wyy;
             for k in 0..4 {
-                out[k] = scale.mul_add(c[k], out[k]);
+                out[k] += scale * c[k];
             }
             sample_x += 1.0;
         }
@@ -428,7 +429,7 @@ impl MipChoice {
         let weight = level - num as f32;
         let mips = build_mips(src);
         let upper = if num > 0 {
-            if num - 1 >= mips.len() {
+            if num > mips.len() {
                 return none;
             }
             Some(num - 1)
@@ -465,7 +466,7 @@ impl MipChoice {
         let top = bilinear(upper, ux, uy);
         let Some((i, weight)) = self.lower else { return top };
         let low = bilinear(self.mips[i].src(base.ch), ux * self.lower_scale.0, uy * self.lower_scale.1);
-        [0, 1, 2, 3].map(|k| (low[k] - top[k]).mul_add(weight, top[k]))
+        [0, 1, 2, 3].map(|k| (low[k] - top[k]) * weight + top[k])
     }
 }
 
@@ -534,15 +535,15 @@ fn store_lowp(dst: &mut Dst, i: usize, s: [u8; 4], cov: u8) {
     let inv = 255 - s[3];
     let over = |s: u32, d: u8| (s + skia::div255_accurate(d as u32 * inv)).min(255) as u8;
     if dst.ch == 4 {
-        for k in 0..4 {
-            dst.data[i + k] = over(s[k], dst.data[i + k]);
+        for (d, &sv) in dst.data[i..i + 4].iter_mut().zip(&s) {
+            *d = over(sv, *d);
         }
     } else {
         dst.data[i] = over(s[3], dst.data[i]);
     }
 }
 
-/// The float pipeline: coverage as `scale_1_float`, Source Over as `mad(d, 1 - sa, s)`, stored rounded.
+/// The float pipeline: coverage as `scale_1_float`, Source Over as `d * (1 - sa) + s`, stored rounded.
 fn store_highp(dst: &mut Dst, i: usize, s: [f32; 4], cov: u8) {
     let mut s = s;
     if cov < 255 {
@@ -552,11 +553,11 @@ fn store_highp(dst: &mut Dst, i: usize, s: [f32; 4], cov: u8) {
     let inv = 1.0 - s[3];
     let unorm = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8;
     if dst.ch == 4 {
-        for k in 0..4 {
-            dst.data[i + k] = unorm(from_byte(dst.data[i + k]).mul_add(inv, s[k]));
+        for (d, &sv) in dst.data[i..i + 4].iter_mut().zip(&s) {
+            *d = unorm(from_byte(*d) * inv + sv);
         }
     } else {
-        dst.data[i] = unorm(from_byte(dst.data[i]).mul_add(inv, s[3]));
+        dst.data[i] = unorm(from_byte(dst.data[i]) * inv + s[3]);
     }
 }
 
@@ -602,11 +603,21 @@ fn coverage(m: &Matrix, sw: i32, sh: i32, tw: i32, th: i32, aa: bool) -> Option<
         let r = Rect::new(a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
         return if aa { anti_fill_rect(r, tw, th) } else { fill_rect(r, tw, th) };
     }
-    let poly = device_polygon(m, sw, sh, tw, th);
+    let (poly, bounds) = device_polygon(m, sw, sh);
     if poly.len() < 3 {
         return None;
     }
-    if aa { area_fill(&poly, tw, th) } else { edge_fill(&poly, tw, th) }
+    if !aa {
+        return edge_fill(&aliased_polygon(poly, bounds, tw, th), tw, th);
+    }
+    let poly = clip_to_target(&poly, tw, th);
+    if poly.len() < 3 {
+        return None;
+    }
+    // `ShouldUseAAA`: the analytic rasterizer for a path of four points once its bounds pass 28 pixels, the 4 x 4
+    // supersampling one below that.
+    let (bw, bh) = ((bounds[2] - bounds[0]) as f32, (bounds[3] - bounds[1]) as f32);
+    if 4.0 < bw.max(bh) / 2.0 - 10.0 { area_fill(&poly, tw, th) } else { supersample_fill(&poly, bounds, tw, th) }
 }
 
 /// `SkScan::FillRect`: the rectangle's edges rounded half up.
@@ -683,13 +694,13 @@ fn anti_fill_rect(r: Rect, tw: i32, th: i32) -> Option<Coverage> {
     Some(cov)
 }
 
-/// The image rectangle mapped to the target, clipped in front of the perspective horizon and to the target.
-fn device_polygon(m: &Matrix, sw: i32, sh: i32, tw: i32, th: i32) -> Vec<(f64, f64)> {
+/// The image rectangle mapped to the target, clipped in front of the perspective horizon, and its bounds.
+fn device_polygon(m: &Matrix, sw: i32, sh: i32) -> (Vec<(f64, f64)>, [f64; 4]) {
     let v = m.values.map(|x| x as f64);
     let (w, h) = (sw as f64, sh as f64);
     let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
     let persp = m.values[6] != 0.0 || m.values[7] != 0.0 || m.values[8] != 1.0;
-    let mut poly: Vec<(f64, f64)> = if persp {
+    let poly: Vec<(f64, f64)> = if persp {
         let wv = |p: (f64, f64)| v[6] * p.0 + v[7] * p.1 + v[8];
         let mut front = Vec::new();
         for i in 0..4 {
@@ -717,10 +728,29 @@ fn device_polygon(m: &Matrix, sw: i32, sh: i32, tw: i32, th: i32) -> Vec<(f64, f
             ((mv[0] * x + mv[1] * y + mv[2]) as f64, (mv[3] * x + mv[4] * y + mv[5]) as f64)
         }).collect()
     };
+    let bounds = poly.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| {
+        [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]
+    });
+    (poly, bounds)
+}
+
+/// A polygon clipped to the target, as `SkEdgeClipper` clips a path that crosses it.
+fn clip_to_target(poly: &[(f64, f64)], tw: i32, th: i32) -> Vec<(f64, f64)> {
+    let mut out = poly.to_vec();
     for (axis, value, keep_above) in [(0, 0.0, true), (0, tw as f64, false), (1, 0.0, true), (1, th as f64, false)] {
-        poly = clip_axis(&poly, axis, value, keep_above);
+        out = clip_axis(&out, axis, value, keep_above);
     }
-    poly
+    out
+}
+
+/// An aliased fill (`SkScan::FillPath`) clips the path's edges only when its bounds, rounded out by
+/// `conservative_round_to_int`, leave the target; otherwise the walker just skips the rows outside it.
+fn aliased_polygon(poly: Vec<(f64, f64)>, bounds: [f64; 4], tw: i32, th: i32) -> Vec<(f64, f64)> {
+    const BIAS: f64 = 0.5 + 1.5 / 64.0;
+    let (l, t) = (((bounds[0] as f32) as f64 - BIAS).ceil(), ((bounds[1] as f32) as f64 - BIAS).ceil());
+    let (r, b) = (((bounds[2] as f32) as f64 + BIAS).floor(), ((bounds[3] as f32) as f64 + BIAS).floor());
+    let contained = l >= 0.0 && t >= 0.0 && r <= tw as f64 && b <= th as f64;
+    if contained { poly } else { clip_to_target(&poly, tw, th) }
 }
 
 /// One step of Sutherland-Hodgman: the part of a polygon on one side of an axis-aligned line.
@@ -794,19 +824,21 @@ fn area_fill(poly: &[(f64, f64)], tw: i32, th: i32) -> Option<Coverage> {
     Some(cov)
 }
 
-/// Aliased coverage from Skia's edge walker (`SkEdge::setLine`, `walk_edges`): vertices truncated to 26.6 fixed
-/// point, scanlines whose center is inside an edge's rounded span, x stepped in 16.16 and rounded half up.
-fn edge_fill(poly: &[(f64, f64)], tw: i32, th: i32) -> Option<Coverage> {
+/// Skia's edge walker (`SkEdge::setLine`, `walk_convex_edges`) over scanlines `shift` bits finer than pixels:
+/// vertices truncated to 26.6 fixed point, scanlines whose center is inside an edge's rounded span, x stepped in
+/// 16.16 and rounded half up. Calls `span(y, left, right)` for each run, in the finer units.
+fn walk_spans(poly: &[(f64, f64)], shift: i32, width: i32, height: i32, mut span: impl FnMut(i32, i32, i32)) {
     struct Edge {
         x: i32,
         dx: i32,
         first: i32,
         last: i32,
     }
+    let scale = (1 << (shift + 6)) as f32;
     let mut edges = Vec::new();
     for i in 0..poly.len() {
         let (p0, p1) = (poly[i], poly[(i + 1) % poly.len()]);
-        let fdot6 = |v: f64| (v as f32 * 64.0) as i32;
+        let fdot6 = |v: f64| (v as f32 * scale) as i32;
         let (mut x0, mut y0, mut x1, mut y1) = (fdot6(p0.0), fdot6(p0.1), fdot6(p1.0), fdot6(p1.1));
         if y0 > y1 {
             std::mem::swap(&mut x0, &mut x1);
@@ -821,21 +853,80 @@ fn edge_fill(poly: &[(f64, f64)], tw: i32, th: i32) -> Option<Coverage> {
         let x = (x0 + ((slope * dy as i64) >> 16) as i32) << 10;
         edges.push(Edge { x, dx: slope as i32, first: top, last: bot - 1 });
     }
-    let first = edges.iter().map(|e| e.first).min()?.max(0);
-    let last = (edges.iter().map(|e| e.last).max()? + 1).min(th);
-    let mut cov = Coverage::new(0, first, tw, last)?;
+    let (Some(first), Some(last)) = (edges.iter().map(|e| e.first).min(), edges.iter().map(|e| e.last).max()) else { return };
     let mut xs = Vec::new();
-    for y in first..last {
+    for y in first.max(0)..(last + 1).min(height) {
         xs.clear();
         xs.extend(edges.iter().filter(|e| e.first <= y && y <= e.last).map(|e| e.x.wrapping_add(e.dx.wrapping_mul(y - e.first))));
         xs.sort_unstable();
         for pair in xs.chunks_exact(2) {
-            let (l, r) = (((pair[0] + 0x8000) >> 16).max(0), ((pair[1] + 0x8000) >> 16).min(tw));
-            for x in l..r {
-                cov.set(x, y, 255);
+            let (l, r) = (((pair[0] + 0x8000) >> 16).max(0), ((pair[1] + 0x8000) >> 16).min(width));
+            if l < r {
+                span(y, l, r);
             }
         }
     }
+}
+
+/// Aliased coverage: the edge walker at pixel resolution.
+fn edge_fill(poly: &[(f64, f64)], tw: i32, th: i32) -> Option<Coverage> {
+    let mut cov = Coverage::new(0, 0, tw, th)?;
+    walk_spans(poly, 0, tw, th, |y, l, r| {
+        for x in l..r {
+            cov.set(x, y, 255);
+        }
+    });
+    Some(cov)
+}
+
+/// Antialiased coverage from Skia's supersampling rasterizer (`SkScan_SAAPath`): the edge walker on a grid four
+/// times finer, each sub-scanline adding 16 a sub-pixel to its pixel (64, or 63 on the last sub-scanline, for whole
+/// pixels). Paths whose bounds fit 32 pixels wide and 1024 bytes go through `MaskSuperBlitter`, the rest through the
+/// run-length `SuperBlitter`, which round a span starting on a pixel edge differently.
+fn supersample_fill(poly: &[(f64, f64)], bounds: [f64; 4], tw: i32, th: i32) -> Option<Coverage> {
+    const SHIFT: i32 = 2;
+    const SCALE: i32 = 1 << SHIFT;
+    const MASK: i32 = SCALE - 1;
+    let ir = [bounds[0].floor() as i32, bounds[1].floor() as i32, bounds[2].ceil() as i32, bounds[3].ceil() as i32];
+    let (iw, ih) = (ir[2] - ir[0], ir[3] - ir[1]);
+    let use_mask = iw <= 32 && ((iw + 3) & !3) as i64 * ih as i64 <= 1024;
+    let mut cov = Coverage::new(0, 0, tw, th)?;
+    let saturated = |v: u8, add: i32| {
+        let t = v as i32 + add;
+        (t - (t >> 8)) as u8
+    };
+    walk_spans(poly, SHIFT, tw << SHIFT, th << SHIFT, |y, start, stop| {
+        let iy = y >> SHIFT;
+        let max_value = (1 << (8 - SHIFT)) - (((y & MASK) + 1) >> SHIFT);
+        let mut fb = start & MASK;
+        let fe = stop & MASK;
+        let mut n = (stop >> SHIFT) - (start >> SHIFT) - 1;
+        let x0 = start >> SHIFT;
+        let partial = |aa: i32| aa << (8 - 2 * SHIFT);
+        if n < 0 {
+            let v = cov.get(x0, iy);
+            cov.set(x0, iy, saturated(v, partial(fe - fb)));
+            return;
+        }
+        let mut x = x0;
+        if use_mask || fb != 0 {
+            fb = SCALE - fb;
+            let v = cov.get(x, iy);
+            cov.set(x, iy, saturated(v, partial(fb)));
+            x += 1;
+        } else {
+            n += 1;
+        }
+        for _ in 0..n {
+            let v = cov.get(x, iy);
+            cov.set(x, iy, if use_mask { (v as i32 + max_value) as u8 } else { saturated(v, max_value) });
+            x += 1;
+        }
+        if fe != 0 && x < tw {
+            let v = cov.get(x, iy);
+            cov.set(x, iy, if use_mask { saturated(v, partial(fe)) } else { (v as i32 + partial(fe)).min(255) as u8 });
+        }
+    });
     Some(cov)
 }
 

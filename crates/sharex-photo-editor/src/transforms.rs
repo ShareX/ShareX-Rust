@@ -447,7 +447,7 @@ pub fn resize_image(doc: &mut PhotoDocument, width: i32, height: i32, resample: 
     }
     map_items(doc, &matrix, width, height);
     let guides: Vec<Guide> =
-        doc.guides.iter().map(|g| Guide { position: g.position * if g.horizontal { sy } else { sx }, ..g.clone() }).collect();
+        doc.guides.iter().map(|g| Guide { position: g.position * if g.horizontal { sy } else { sx }, ..*g }).collect();
     doc.guides = guides;
     doc.slices.clear();
     doc.resize_canvas(width, height);
