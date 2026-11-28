@@ -1,0 +1,426 @@
+//! `CanvasView`: the canvas element and the window's part of it. It draws the pasteboard, the sprite's shadow, the
+//! sprite over its transparency checker (from [`crate::picture`], uploaded in tiles) and the pixel grid, and pans
+//! (middle button, or Space with the left button) and zooms (the wheel). The rulers, guides, grids, tiling, symmetry
+//! axes, slices, the selection and the tools' overlays and input come in the next parts of #125.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Entity, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollEvent, Styled, Window, canvas, fill, point, px, size,
+};
+use sharex_l10n::{pixel_editor as s, tr};
+use sharex_pixel_editor::argb;
+use sharex_pixel_editor::settings::EditorSettings;
+use sharex_theme::Rgba8;
+use sharex_theme::pixel_editor::{colors as pc, metrics as pm};
+use sharex_ui::hsla;
+
+use crate::picture::{self, Checker, Picture, Placement, Updated};
+use crate::window::PixelEditorWindow;
+
+/// The canvas's size the last time it was laid out (logical pixels): the view fits and zooms against it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Geometry {
+    pub width: f32,
+    pub height: f32,
+}
+
+/// The sprite's picture and its tiles as GPUI images, kept between frames and brought up to date as the view or the
+/// pixels change.
+#[derive(Default)]
+pub(crate) struct CanvasImages {
+    /// What the picture was made for: the view, how it is placed and the checker.
+    key: Option<(u64, Placement, Checker)>,
+    picture: Option<Picture>,
+    tiles: Vec<Arc<RenderImage>>,
+    /// Tiles replaced since the last frame, for the canvas to drop from GPUI's atlas.
+    stale: Vec<Arc<RenderImage>>,
+}
+
+fn tile_image(picture: &Picture, index: usize) -> Arc<RenderImage> {
+    let (_, _, w, h) = picture.tile_rect(index);
+    let image = image::RgbaImage::from_raw(w, h, picture.tile_pixels(index)).expect("a tile's pixels fill it");
+    Arc::new(RenderImage::new([image::Frame::new(image)]))
+}
+
+impl CanvasImages {
+    /// Brings the tiles up to date: the pixels in `changed` (document coordinates) changed since the last frame.
+    fn sync(&mut self, view_id: u64, display: &sharex_pixel_editor::PixelBuffer, changed: Option<sharex_pixel_editor::RectI>, place: Placement, checker: Checker) {
+        let key = (view_id, place, checker);
+        if self.key == Some(key) {
+            let (Some(p), Some(a)) = (&mut self.picture, changed) else { return };
+            if let Updated::Changed(r) = picture::update(p, display, place, checker, (a.left, a.top, a.right, a.bottom)) {
+                for t in p.tiles_touching(r) {
+                    let fresh = tile_image(p, t);
+                    self.stale.push(std::mem::replace(&mut self.tiles[t], fresh));
+                }
+                return;
+            }
+        }
+        self.key = Some(key);
+        self.stale.append(&mut self.tiles);
+        self.picture = picture::visible(display, place, checker);
+        if let Some(p) = &self.picture {
+            self.tiles = (0..p.tile_count()).map(|t| tile_image(p, t)).collect();
+        }
+    }
+
+    fn clear(&mut self) {
+        self.key = None;
+        self.picture = None;
+        self.stale.append(&mut self.tiles);
+    }
+
+    /// The tiles and where each goes (logical pixels from the canvas's top left).
+    fn placed_tiles(&self) -> Vec<PlacedTile> {
+        let Some(p) = &self.picture else { return Vec::new() };
+        let scale = p.device_width as f32 / p.width.max(f32::MIN_POSITIVE);
+        self.tiles
+            .iter()
+            .enumerate()
+            .map(|(i, image)| {
+                let (x, y, w, h) = p.tile_rect(i);
+                ((p.x + x as f32 / scale, p.y + y as f32 / scale, w as f32 / scale, h as f32 / scale), image.clone())
+            })
+            .collect()
+    }
+}
+
+/// A tile and where it goes: x, y, width and height in logical pixels from the canvas's top left.
+type PlacedTile = ((f32, f32, f32, f32), Arc<RenderImage>);
+
+/// The canvas's state in the window: its size, the picture, the pan in progress, Space held and the pointer.
+#[derive(Default)]
+pub(crate) struct CanvasState {
+    pub geometry: Rc<Cell<Geometry>>,
+    images: CanvasImages,
+    /// Where a pan with the middle button (or Space and the left button) last was (`_panLast`).
+    pan_last: Option<(f64, f64)>,
+    /// `SpaceHeld`: Space is down, so the left button pans.
+    pub space_held: bool,
+    /// The pointer is over the canvas (`_hovering`).
+    hovering: bool,
+    /// The status bar's pointer readout (`_cursorInfo`), set as the pointer moves (`UpdateCursorStatus`).
+    pub cursor_info: String,
+}
+
+/// Lines of a grid (`DrawGrid`): the x of each vertical line and the y of each horizontal one (canvas coordinates, on
+/// pixel centres), and how far they reach.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct GridLines {
+    pub xs: Vec<f64>,
+    pub ys: Vec<f64>,
+    pub x_span: (f64, f64),
+    pub y_span: (f64, f64),
+}
+
+/// `DrawGrid`: a line every `cell` sprite pixels on the visible part of the sprite. `Math.Round` rounds halves to
+/// even.
+pub(crate) fn grid_lines(zoom: f64, pan: (f64, f64), sprite: (i32, i32), viewport: (f64, f64), cell: (i32, i32)) -> GridLines {
+    let (cw, ch) = (cell.0.max(1), cell.1.max(1));
+    let to_doc = |x: f64, y: f64| ((x - pan.0) / zoom, (y - pan.1) / zoom);
+    let to_screen = |x: f64, y: f64| (x * zoom + pan.0, y * zoom + pan.1);
+    let (left, top) = to_doc(0.0, 0.0);
+    let (right, bottom) = to_doc(viewport.0, viewport.1);
+    let x0 = (((left / cw as f64).floor() as i64) * cw as i64).max(0);
+    let x1 = (right.ceil() as i64).min(sprite.0 as i64);
+    let y0 = (((top / ch as f64).floor() as i64) * ch as i64).max(0);
+    let y1 = (bottom.ceil() as i64).min(sprite.1 as i64);
+    let (sy0, sy1) = (to_screen(0.0, top.max(0.0)).1, to_screen(0.0, bottom.min(sprite.1 as f64)).1);
+    let (sx0, sx1) = (to_screen(left.max(0.0), 0.0).0, to_screen(right.min(sprite.0 as f64), 0.0).0);
+    let mut lines = GridLines { x_span: (sx0, sx1), y_span: (sy0, sy1), ..Default::default() };
+    let mut x = x0;
+    while x <= x1 {
+        lines.xs.push(to_screen(x as f64, 0.0).0.round_ties_even() + 0.5);
+        x += cw as i64;
+    }
+    let mut y = y0;
+    while y <= y1 {
+        lines.ys.push(to_screen(0.0, y as f64).1.round_ties_even() + 0.5);
+        y += ch as i64;
+    }
+    lines
+}
+
+/// What one frame of the canvas draws, taken from the window's state in `render`.
+pub(crate) struct Frame {
+    /// The sprite's rectangle (logical pixels from the canvas's top left).
+    sprite: (f32, f32, f32, f32),
+    tiles: Vec<PlacedTile>,
+    pixel_grid: Option<GridLines>,
+}
+
+/// The checker the settings ask for (`EditorSettings.ParseColor(CheckerColor1, 0xFF8C8C8C)` and the second colour).
+fn checker(settings: &EditorSettings) -> Checker {
+    Checker {
+        color1: EditorSettings::parse_color(&settings.checker_color1, 0xFF8C_8C8C),
+        color2: EditorSettings::parse_color(&settings.checker_color2, 0xFFA6_A6A6),
+        size: settings.checker_size,
+    }
+}
+
+impl PixelEditorWindow {
+    /// `Render`'s first half: the view gets the canvas's size (`UpdateViewport`, fitting a sprite just opened), is
+    /// composited (`View.Update`), and the picture follows. `None` while no sprite is open or before the canvas has a
+    /// size.
+    pub(crate) fn canvas_frame(&mut self, scale: f32) -> (Option<Frame>, Vec<Arc<RenderImage>>) {
+        let geometry = self.canvas.geometry.get();
+        let Some((view, settings)) = self.editor.view_with_settings() else {
+            self.canvas.images.clear();
+            return (None, std::mem::take(&mut self.canvas.images.stale));
+        };
+        let viewport = (geometry.width as f64, geometry.height as f64);
+        if viewport.0 <= 0.0 || viewport.1 <= 0.0 {
+            return (None, std::mem::take(&mut self.canvas.images.stale));
+        }
+        view.viewport = viewport;
+        if view.needs_fit {
+            view.fit();
+        }
+        let changed = view.update(settings);
+        let place = Placement { zoom: view.zoom(), pan: view.pan(), viewport, scale: scale as f64 };
+        let checker = checker(settings);
+        let (id, zoom, pan) = (view.id(), view.zoom(), view.pan());
+        let sprite = (view.sprite.width(), view.sprite.height());
+        self.canvas.images.sync(id, view.display(), changed, place, checker);
+        let pixel_grid = (settings.show_pixel_grid && zoom >= settings.pixel_grid_zoom as f64).then(|| grid_lines(zoom, pan, sprite, viewport, (1, 1)));
+        let frame = Frame {
+            sprite: (pan.0 as f32, pan.1 as f32, (sprite.0 as f64 * zoom) as f32, (sprite.1 as f64 * zoom) as f32),
+            tiles: self.canvas.images.placed_tiles(),
+            pixel_grid,
+        };
+        (Some(frame), std::mem::take(&mut self.canvas.images.stale))
+    }
+
+    /// The canvas's cursor (`UpdateCursor`): the hand while Space is held or a pan is in progress. The tools' own
+    /// cursors come with the tools.
+    pub(crate) fn canvas_cursor(&self) -> CursorStyle {
+        if self.canvas.space_held || self.canvas.pan_last.is_some() { CursorStyle::OpenHand } else { CursorStyle::Arrow }
+    }
+
+    /// `SpaceHeld`'s setter.
+    pub(crate) fn set_space_held(&mut self, held: bool, cx: &mut Context<Self>) {
+        if self.canvas.space_held != held {
+            self.canvas.space_held = held;
+            cx.notify();
+        }
+    }
+
+    /// `OnPointerPressed`: the middle button, or the left one with Space held, starts a pan.
+    fn canvas_press(&mut self, button: MouseButton, at: (f64, f64), window: &mut Window, cx: &mut Context<Self>) -> bool {
+        window.focus(&self.focus, cx);
+        if self.editor.view().is_none() {
+            return false;
+        }
+        if button == MouseButton::Middle || (self.canvas.space_held && button == MouseButton::Left) {
+            self.canvas.pan_last = Some(at);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// `OnPointerMoved`: moves a pan in progress, or updates the pointer's readout (`UpdateCursorStatus`).
+    fn canvas_move(&mut self, at: (f64, f64), over: bool, cx: &mut Context<Self>) {
+        let Some(view) = self.editor.view_mut() else { return };
+        if let Some(last) = self.canvas.pan_last {
+            view.pan_by(at.0 - last.0, at.1 - last.1);
+            self.canvas.pan_last = Some(at);
+            cx.notify();
+            return;
+        }
+        if !over {
+            self.canvas_pointer_left(cx);
+            return;
+        }
+        let (x, y) = view.to_document(at.0, at.1);
+        self.canvas.hovering = true;
+        let info = self.cursor_status(x.floor() as i32, y.floor() as i32);
+        if info != self.canvas.cursor_info {
+            self.canvas.cursor_info = info;
+            cx.notify();
+        }
+    }
+
+    /// `OnPointerExited`.
+    pub(crate) fn canvas_pointer_left(&mut self, cx: &mut Context<Self>) {
+        if self.canvas.hovering {
+            self.canvas.hovering = false;
+            self.canvas.cursor_info.clear();
+            cx.notify();
+        }
+    }
+
+    /// `OnPointerReleased`: ends a pan.
+    fn canvas_release(&mut self, cx: &mut Context<Self>) {
+        if self.canvas.pan_last.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// `OnPointerWheelChanged`: Alt changes the brush size, Shift pans sideways 48 per notch, the wheel zooms a level
+    /// per step around the pointer, and a sideways wheel pans.
+    fn canvas_wheel(&mut self, e: &ScrollEvent, at: (f64, f64), window: &mut Window, cx: &mut Context<Self>) {
+        let (dx, dy) = sharex_ui::wheel::notches(e.delta, e.modifiers.shift);
+        if self.editor.view().is_none() {
+            return;
+        }
+        if e.modifiers.alt && dy != 0.0 {
+            self.execute(if dy > 0.0 { "tool.brushLarger" } else { "tool.brushSmaller" }, window, cx);
+            return;
+        }
+        let Some(view) = self.editor.view_mut() else { return };
+        if e.modifiers.shift {
+            view.pan_by(dy * 48.0, 0.0);
+        } else if dy != 0.0 {
+            view.zoom_step(dy > 0.0, at);
+        } else {
+            view.pan_by(dx * 48.0, 0.0);
+        }
+        cx.notify();
+    }
+
+    /// `UpdateCursorStatus`: the pixel under the pointer, its colour when it isn't clear, and the selection's size.
+    fn cursor_status(&self, x: i32, y: i32) -> String {
+        let mut text = match self.editor.sample_color(x, y, true) {
+            Some(c) if c >> 24 != 0 => format!("X: {x}  Y: {y}   #{}", argb::to_hex(c)),
+            _ => format!("X: {x}  Y: {y}"),
+        };
+        if let Some(selection) = self.editor.sprite().and_then(|s| s.selection.as_ref())
+            && !selection.is_empty()
+        {
+            let b = selection.bounds();
+            text.push_str("   ");
+            text.push_str(&tr(s::Status_Selection).replace("{0}", &b.width().to_string()).replace("{1}", &b.height().to_string()));
+        }
+        text
+    }
+}
+
+/// A 1px line centred on `center` (canvas coordinates across the line) from `start` for `length` along it, as
+/// Avalonia's `DrawLine` with a 1px pen antialiases it: each device pixel it overlaps gets the colour at the part it
+/// covers, so a line on a whole coordinate shows as two pixels at half strength.
+fn line(window: &mut Window, origin: Point<Pixels>, vertical: bool, center: f32, start: f32, length: f32, color: Rgba8) {
+    if length <= 0.0 {
+        return;
+    }
+    let scale = window.scale_factor();
+    let (lo, hi) = ((center - 0.5) * scale, (center + 0.5) * scale);
+    let mut pixel = lo.floor();
+    while pixel < hi {
+        let cover = (hi.min(pixel + 1.0) - lo.max(pixel)).clamp(0.0, 1.0);
+        if cover > 0.0 {
+            let c = Rgba8 { a: (color.a as f32 * cover).round() as u8, ..color };
+            let (across, width) = (px(pixel / scale), px(1.0 / scale));
+            let b = if vertical {
+                Bounds::new(point(origin.x + across, origin.y + px(start)), size(width, px(length)))
+            } else {
+                Bounds::new(point(origin.x + px(start), origin.y + across), size(px(length), width))
+            };
+            window.paint_quad(fill(b, hsla(c)));
+        }
+        pixel += 1.0;
+    }
+}
+
+fn paint_grid(window: &mut Window, origin: Point<Pixels>, lines: &GridLines, color: Rgba8) {
+    let (sy0, sy1) = (lines.y_span.0 as f32, lines.y_span.1 as f32);
+    for &x in &lines.xs {
+        line(window, origin, true, x as f32, sy0, sy1 - sy0, color);
+    }
+    let (sx0, sx1) = (lines.x_span.0 as f32, lines.x_span.1 as f32);
+    for &y in &lines.ys {
+        line(window, origin, false, y as f32, sx0, sx1 - sx0, color);
+    }
+}
+
+fn rect(origin: Point<Pixels>, (x, y, w, h): (f32, f32, f32, f32)) -> Bounds<Pixels> {
+    Bounds::new(point(origin.x + px(x), origin.y + px(y)), size(px(w), px(h)))
+}
+
+/// The canvas. `stale` are tiles replaced since the last frame, dropped from GPUI's atlas as it paints.
+pub(crate) fn element(owner: Entity<PixelEditorWindow>, frame: Option<Frame>, geometry: Rc<Cell<Geometry>>, stale: Vec<Arc<RenderImage>>, cursor: CursorStyle) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds, hitbox, window, _| {
+            for image in stale {
+                let _ = window.drop_image(image);
+            }
+            let now = Geometry { width: f32::from(bounds.size.width), height: f32::from(bounds.size.height) };
+            if geometry.replace(now) != now {
+                // The view fits and zooms against this size; it takes it on the next render.
+                window.on_next_frame(|window, _| window.refresh());
+            }
+            let origin = bounds.origin;
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                window.paint_quad(fill(bounds, hsla(pc::PASTEBOARD)));
+                if let Some(f) = &frame {
+                    let (x, y, w, h) = f.sprite;
+                    let shadow = pm::SHADOW_SIZE;
+                    window.paint_quad(fill(rect(origin, (x - shadow, y - shadow, w + shadow * 2.0, h + shadow * 2.0)), hsla(pc::SHADOW)));
+                    for (place, image) in &f.tiles {
+                        let b = rect(origin, *place);
+                        let _ = window.paint_image(b, b, Corners::default(), image.clone(), 0, false);
+                    }
+                    if let Some(grid) = &f.pixel_grid {
+                        paint_grid(window, origin, grid, pc::PIXEL_GRID);
+                    }
+                }
+            });
+            window.set_cursor_style(cursor, &hitbox);
+
+            let at = move |p: Point<Pixels>| (f32::from(p.x - origin.x) as f64, f32::from(p.y - origin.y) as f64);
+            let (o, h) = (owner.clone(), hitbox.clone());
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && h.is_hovered(window) && o.update(cx, |v, cx| v.canvas_press(e.button, at(e.position), window, cx)) {
+                    // Keeps the pan going outside the canvas until the button is released.
+                    window.capture_pointer(h.id);
+                    cx.stop_propagation();
+                }
+            });
+            let (o, h) = (owner.clone(), hitbox.clone());
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    let over = h.is_hovered(window);
+                    o.update(cx, |v, cx| v.canvas_move(at(e.position), over, cx));
+                }
+            });
+            let o = owner.clone();
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble {
+                    o.update(cx, |v, cx| v.canvas_release(cx));
+                }
+            });
+            let (o, h) = (owner, hitbox);
+            window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && h.is_hovered(window) {
+                    o.update(cx, |v, cx| v.canvas_wheel(e, at(e.position), window, cx));
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_lines_sit_on_pixel_centres_over_the_visible_sprite() {
+        // A 4x2 sprite at 10x, 5 in from the canvas's corner.
+        let g = grid_lines(10.0, (5.0, 5.0), (4, 2), (100.0, 100.0), (1, 1));
+        assert_eq!(g.xs, vec![5.5, 15.5, 25.5, 35.5, 45.5]);
+        assert_eq!(g.ys, vec![5.5, 15.5, 25.5]);
+        assert_eq!((g.x_span, g.y_span), ((5.0, 45.0), (5.0, 25.0)));
+        // Scrolled: only the lines on the canvas, from the cell before it; `Math.Round` halves to even.
+        let g = grid_lines(2.5, (-11.0, 0.0), (100, 4), (20.0, 20.0), (1, 2));
+        assert_eq!(g.xs, vec![-0.5, 2.5, 4.5, 6.5, 9.5, 12.5, 14.5, 16.5, 19.5, 22.5]);
+        assert_eq!(g.x_span, (0.0, 20.0));
+        assert_eq!((g.ys.clone(), g.y_span), (vec![0.5, 5.5, 10.5], (0.0, 10.0)));
+    }
+}

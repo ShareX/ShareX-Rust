@@ -159,6 +159,11 @@ fn shortcuts_in<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, Option<S
     d.deserialize_option(Visitor)
 }
 
+/// `string.Equals(a, b, StringComparison.OrdinalIgnoreCase)`, with the folding [`ordinal_upper`] describes.
+pub fn equals_ignore_case(a: &str, b: &str) -> bool {
+    ordinal_upper(a) == ordinal_upper(b)
+}
+
 /// `StringComparison.OrdinalIgnoreCase`'s key: each character replaced by the one it folds to. The table is what
 /// .NET gives with NLS globalization, which the ShareX host turns on (`ShareX.csproj`): Windows' simple upper case for
 /// characters in the BMP, and nothing outside it. Rust's own casing folds about 500 more (`µ` to `Μ`, letters newer

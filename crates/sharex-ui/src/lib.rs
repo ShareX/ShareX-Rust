@@ -35,6 +35,7 @@ pub mod text_area;
 pub mod text_menu;
 pub mod tooltip;
 pub mod vector;
+pub mod wheel;
 mod sys;
 
 pub use sys::{application, file_thumbnail, native, set_min_size, FILE_THUMBNAILS};
@@ -97,6 +98,12 @@ impl Theme {
         date_picker::init(cx);
         cx.set_global(Theme::new(kind));
     }
+}
+
+/// Whether the pointer has left `window` without GPUI sending a `MouseExitEvent`: Windows only clears its hovered flag
+/// on `WM_MOUSELEAVE`, so a view that tracks the pointer checks this when it renders.
+pub fn pointer_left_window(window: &gpui::Window) -> bool {
+    sys::pointer_left_window(window)
 }
 
 /// The bundled fonts.

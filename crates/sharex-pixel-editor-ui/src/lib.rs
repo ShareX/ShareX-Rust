@@ -7,9 +7,13 @@
 //! (`sharex_photo_editor_ui::chrome`).
 //!
 //! The parts land one pull request at a time; so far there are the window shell (title bar, menu bar, the empty
-//! toolbar, options bar, dock, timeline and status bar areas, the start screen), its settings file, and the
-//! window-free parts: which areas show ([`layout`]) and what the start screen offers ([`start`]).
+//! toolbar, options bar, dock and timeline areas, the start screen), its settings file, the document tabs, opening
+//! files, the canvas with its zoom and pan, and the status bar; and the window-free parts: which areas show
+//! ([`layout`]), what the start screen offers ([`start`]), the canvas's picture ([`picture`]) and the texts of the
+//! tabs and the status bar ([`documents`]).
 
+mod canvas;
+pub mod documents;
 pub mod layout;
 pub mod picture;
 pub mod settings_file;

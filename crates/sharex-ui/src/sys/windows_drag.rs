@@ -1,6 +1,7 @@
 //! Dragging files out of a window on Windows, as Avalonia's `DoDragDrop` does it for `DataTransferItem.CreateFile`:
 //! OLE's drag loop with a drop source that allows the copy effect only, and a data object with the files as
-//! `CF_HDROP` and nothing else. There is no drag image: the C# app sets none, so only the cursor shows the drag.
+//! `CF_HDROP` and nothing else. There is no drag image: the C# app sets none, so only the cursor shows the drag. It also
+//! reads the system's pointer settings: the drag rectangle and what the wheel scrolls per notch.
 
 use gpui::{App, Window, WindowId};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -199,4 +200,17 @@ mod tests {
         assert_eq!(text, "C:\\a\\one.png\0D:\\b\\two.txt\0\0");
         assert_eq!(std::mem::size_of::<windows::Win32::UI::Shell::DROPFILES>(), 20);
     }
+}
+
+/// The lines and characters GPUI scrolls per wheel notch (vertical, and Shift or horizontal), as it reads them; 3 when
+/// a setting can't be read.
+pub(crate) fn wheel_amounts() -> (f32, f32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES};
+    let setting = |action: u32| {
+        let mut value: u32 = 0;
+        // SAFETY: both actions write one u32 into `value`.
+        let ok = unsafe { SystemParametersInfoW(action, 0, &mut value as *mut u32 as *mut _, 0) } != 0;
+        if ok && value != 0 { value as f32 } else { 3.0 }
+    };
+    (setting(SPI_GETWHEELSCROLLLINES), setting(SPI_GETWHEELSCROLLCHARS))
 }
