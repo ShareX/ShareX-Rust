@@ -1,0 +1,257 @@
+//! Fonts as the text layer uses Skia's (`SKTypeface.FromFamilyName`, `SKFont`): one typeface, no shaping and no
+//! fallback, each character's glyph placed at the previous glyph's advance, metrics from the font's tables.
+//!
+//! Skia on Windows takes the ascent and descent from DirectWrite, which reads the OS/2 table's Windows ascent and
+//! descent; this does the same. Glyph outlines are the font's own, unhinted, as `SKFont.GetTextPath` returns them.
+//! Fonts come from the system font database (`fontdb`, through `cosmic-text`), loaded once; #701 proposes sharing
+//! `sharex-render`'s instead.
+
+use std::sync::OnceLock;
+
+use cosmic_text::fontdb::{self, Database, Family, Query, Stretch, Style, Weight};
+use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
+use tiny_skia::PathBuilder;
+
+use crate::geometry::Point;
+
+fn database() -> &'static Database {
+    static DB: OnceLock<Database> = OnceLock::new();
+    DB.get_or_init(|| {
+        let mut db = Database::new();
+        db.load_system_fonts();
+        db
+    })
+}
+
+/// The C# default family.
+pub const DEFAULT_FAMILY: &str = "Segoe UI";
+
+/// A typeface at a size with Skia's font options (`SKFont`).
+#[derive(Clone, Debug)]
+pub struct Font {
+    face: Option<fontdb::ID>,
+    pub size: f32,
+    /// Fake bold (`SKFont.Embolden`).
+    pub embolden: bool,
+    /// Fake italic skew (`SKFont.SkewX`).
+    pub skew_x: f32,
+    /// Aliased text (`SKFontEdging.Alias`): Skia's DirectWrite backend then measures in GDI's classic mode, with
+    /// whole-pixel metrics and advances.
+    pub aliased: bool,
+}
+
+/// Vertical metrics in pixels (`SKFontMetrics`): `ascent` is negative, above the baseline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontMetrics {
+    pub ascent: f32,
+    pub descent: f32,
+}
+
+impl Font {
+    /// The family in a weight and slant, or the default family when it is not installed
+    /// (`SKTypeface.FromFamilyName(...) ?? SKTypeface.Default`).
+    pub fn new(family: &str, bold: bool, italic: bool, size: f32) -> Font {
+        let db = database();
+        let query = |name: &str| {
+            db.query(&Query {
+                families: &[Family::Name(name)],
+                weight: if bold { Weight::BOLD } else { Weight::NORMAL },
+                stretch: Stretch::Normal,
+                style: if italic { Style::Italic } else { Style::Normal },
+            })
+        };
+        // DirectWrite finds family names ignoring case; fontdb compares them exactly, so use the installed spelling.
+        let canonical = db
+            .faces()
+            .flat_map(|f| f.families.iter())
+            .find(|(n, _)| n.eq_ignore_ascii_case(family))
+            .map_or_else(|| family.to_string(), |(n, _)| n.clone());
+        let face = query(&canonical).or_else(|| query(DEFAULT_FAMILY)).or_else(|| {
+            db.query(&Query {
+                families: &[Family::SansSerif],
+                weight: if bold { Weight::BOLD } else { Weight::NORMAL },
+                stretch: Stretch::Normal,
+                style: if italic { Style::Italic } else { Style::Normal },
+            })
+        });
+        Font { face, size, embolden: false, skew_x: 0.0, aliased: false }
+    }
+
+    /// Whether a family is installed under that name.
+    pub fn family_exists(family: &str) -> bool {
+        database().faces().any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(family)))
+    }
+
+    fn with_face<R>(&self, f: impl FnOnce(&Face) -> R) -> Option<R> {
+        let id = self.face?;
+        database().with_face_data(id, |data, index| Face::parse(data, index).ok().map(|face| f(&face))).flatten()
+    }
+
+    fn scale(&self, face: &Face) -> f32 {
+        self.size / face.units_per_em() as f32
+    }
+
+    /// `SKFont.Metrics`.
+    pub fn metrics(&self) -> FontMetrics {
+        self.with_face(|face| {
+            let s = self.scale(face);
+            let (ascent, descent) = match face.tables().os2 {
+                Some(os2) => (os2.windows_ascender() as f32, os2.windows_descender() as f32),
+                None => (face.ascender() as f32, -(face.descender() as f32)),
+            };
+            let (design_ascent, design_descent) = (ascent, descent.abs());
+            let (ascent, descent) = (ascent * s, descent.abs() * s);
+            if self.aliased {
+                // GDI classic metrics: whole pixels at the GDI pixel size, from the font's VDMX table when it has
+                // one, otherwise the Windows ascent and descent at that size rounded to nearest (measured with
+                // Candara, which has no VDMX); held in design units, rounded, and scaled back to the real size.
+                let upem = face.units_per_em() as f32;
+                let ppem = self.gdi_ppem() as f32;
+                let fallback = || ((design_ascent * ppem / upem).round(), (design_descent * ppem / upem).round());
+                let (ascent_px, descent_px) = vdmx(face, self.gdi_ppem()).unwrap_or_else(fallback);
+                let design = |px: f32| (px * upem / self.size).round() * s;
+                return FontMetrics { ascent: -design(ascent_px), descent: design(descent_px) };
+            }
+            FontMetrics { ascent: -ascent, descent }
+        })
+        .unwrap_or(FontMetrics { ascent: -self.size, descent: 0.0 })
+    }
+
+    fn glyph(face: &Face, c: char) -> GlyphId {
+        face.glyph_index(c).unwrap_or(GlyphId(0))
+    }
+
+    /// The whole pixel size GDI's classic mode works at: the size rounded half up.
+    fn gdi_ppem(&self) -> u16 {
+        (self.size + 0.5).floor().max(1.0) as u16
+    }
+
+    /// A glyph's advance in pixels. Aliased text uses GDI's whole-pixel widths at the GDI pixel size, from the
+    /// font's `hdmx` table when it has that size, otherwise the linear advance at that size rounded; C# does not scale
+    /// them back to the real size (measured: Segoe UI at 12.5 px).
+    fn advance(&self, face: &Face, glyph: GlyphId, scale: f32) -> f32 {
+        let design = face.glyph_hor_advance(glyph).unwrap_or(0) as f32;
+        if !self.aliased {
+            return design * scale;
+        }
+        let ppem = self.gdi_ppem();
+        hdmx(face, ppem, glyph).unwrap_or_else(|| (design * ppem as f32 / face.units_per_em() as f32).round())
+    }
+
+    /// `SKFont.MeasureText`: the sum of the characters' advances.
+    pub fn measure_text(&self, text: &str) -> f32 {
+        self.with_face(|face| {
+            let s = self.scale(face);
+            text.chars().map(|c| self.advance(face, Self::glyph(face, c), s)).sum()
+        })
+        .unwrap_or(0.0)
+    }
+
+    /// Adds the outlines of `text` with its baseline origin at `origin` to `pb` (`SKFont.GetTextPath`), with the
+    /// fake italic skew. Fake bold is added by the caller, which strokes the outline (`TextContent::text_path`).
+    pub fn append_text_path(&self, pb: &mut PathBuilder, text: &str, origin: Point) {
+        self.with_face(|face| {
+            let s = self.scale(face);
+            let mut x = origin.x;
+            for c in text.chars() {
+                let glyph = Self::glyph(face, c);
+                let mut sink = Sink { pb: &mut *pb, x, y: origin.y, scale: s, skew: self.skew_x };
+                face.outline_glyph(glyph, &mut sink);
+                x += self.advance(face, glyph, s);
+            }
+        });
+    }
+
+    /// The outline width Skia's fake bold adds: a fraction of the size between 1/24 at 9 px and 1/32 at 36 px
+    /// (`SkScalerContext`'s `kStdFakeBoldInterpKeys` and `Values`).
+    pub fn embolden_width(&self) -> f32 {
+        let ratio = if self.size <= 9.0 {
+            1.0 / 24.0
+        } else if self.size >= 36.0 {
+            1.0 / 32.0
+        } else {
+            let t = (self.size - 9.0) / (36.0 - 9.0);
+            1.0 / 24.0 + (1.0 / 32.0 - 1.0 / 24.0) * t
+        };
+        self.size * ratio
+    }
+}
+
+/// Turns font units (y up) into pixels (y down) around a baseline origin.
+struct Sink<'a> {
+    pb: &'a mut PathBuilder,
+    x: f32,
+    y: f32,
+    scale: f32,
+    skew: f32,
+}
+
+impl Sink<'_> {
+    fn p(&self, x: f32, y: f32) -> (f32, f32) {
+        let (px, py) = (x * self.scale, -y * self.scale);
+        (self.x + px + self.skew * py, self.y + py)
+    }
+}
+
+impl OutlineBuilder for Sink<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let (x, y) = self.p(x, y);
+        self.pb.move_to(x, y);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        let (x, y) = self.p(x, y);
+        self.pb.line_to(x, y);
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        let (ax, ay) = self.p(x1, y1);
+        let (x, y) = self.p(x, y);
+        self.pb.quad_to(ax, ay, x, y);
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let (ax, ay) = self.p(x1, y1);
+        let (bx, by) = self.p(x2, y2);
+        let (x, y) = self.p(x, y);
+        self.pb.cubic_to(ax, ay, bx, by, x, y);
+    }
+
+    fn close(&mut self) {
+        self.pb.close();
+    }
+}
+
+/// A glyph's device width at a pixel size from the `hdmx` table; `None` for a missing or malformed table.
+fn hdmx(face: &Face, ppem: u16, glyph: GlyphId) -> Option<f32> {
+    let t = face.raw_face().table(Tag::from_bytes(b"hdmx"))?;
+    let count = u16::from_be_bytes([*t.get(2)?, *t.get(3)?]) as usize;
+    let size = usize::try_from(i32::from_be_bytes([*t.get(4)?, *t.get(5)?, *t.get(6)?, *t.get(7)?])).ok()?;
+    if size < 2 {
+        return None;
+    }
+    (0..count).find_map(|r| {
+        let start = size.checked_mul(r)?.checked_add(8)?;
+        let record = t.get(start..start.checked_add(size)?)?;
+        (record[0] as u16 == ppem).then(|| record.get(2 + glyph.0 as usize).map(|&w| w as f32)).flatten()
+    })
+}
+
+/// The whole-pixel ascent and descent at a pixel height from the `VDMX` table, for the 1:1 (or any) aspect ratio.
+fn vdmx(face: &Face, ppem: u16) -> Option<(f32, f32)> {
+    let t = face.raw_face().table(Tag::from_bytes(b"VDMX"))?;
+    let u16_at = |i: usize| Some(u16::from_be_bytes([*t.get(i)?, *t.get(i + 1)?]));
+    let i16_at = |i: usize| Some(i16::from_be_bytes([*t.get(i)?, *t.get(i + 1)?]));
+    let ratios = u16_at(4)? as usize;
+    let group = (0..ratios).find_map(|r| {
+        let range = t.get(6 + r * 4..6 + r * 4 + 4)?;
+        let (x, start, end) = (range[1], range[2], range[3]);
+        let matches = x == 0 || (start <= x && x <= end);
+        matches.then(|| u16_at(6 + ratios * 4 + r * 2)).flatten()
+    })? as usize;
+    let records = u16_at(group)? as usize;
+    (0..records).find_map(|i| {
+        let at = group + 4 + i * 6;
+        (u16_at(at)? == ppem).then(|| Some((i16_at(at + 2)? as f32, -(i16_at(at + 4)? as f32)))).flatten()
+    })
+}

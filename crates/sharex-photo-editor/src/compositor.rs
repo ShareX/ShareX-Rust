@@ -221,6 +221,8 @@ fn render_layer_content(layer: &Layer, context: &RenderContext, apply_mask: bool
         LayerContent::Raster(raster) => {
             copy_into(&mut content, raster.surface.pixmap(), raster.offset.x - render_area.left, raster.offset.y - render_area.top)
         }
+        LayerContent::Shape(shape) => shape.render(&mut content, Transform::from_translate(-render_area.left as f32, -render_area.top as f32)),
+        LayerContent::Text(text) => text.render(&mut content, -render_area.left, -render_area.top),
     }
 
     let mut result = content;
