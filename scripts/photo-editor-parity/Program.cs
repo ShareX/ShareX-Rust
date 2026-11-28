@@ -1,7 +1,7 @@
 // Writes what the C# Photo editor core (legacy/ShareX.PhotoEditor/Core) produces for a fixed set of documents, as the
 // reference the Rust port (crates/sharex-photo-editor) is tested against.
 //
-//   dotnet run --project scripts/photo-editor-parity -c Release -- <output folder> [bench]
+//   PhotoEditorRef <output folder> [bench]   (scripts/photo-editor-parity/regenerate.sh builds and runs it)
 //
 // Writes compositor.bin (named premultiplied RGBA images), layer_ops.bin, commands.txt and history.txt. "bench"
 // instead prints the time to flatten a few document sizes.
