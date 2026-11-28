@@ -383,11 +383,13 @@ fn status_bar(zoom: String, doc_info: String, cursor_info: String, line_height: 
             .mx(px(m::STATUS_MARGIN_X))
             .h_full()
             .flex()
-            .items_center()
+            .items_start()
             .gap(px(4.0))
             .text_size(px(m::SMALL_FONT_SIZE))
-            // Avalonia rounds the 11px line (14.6px) up to 15, which puts the text 1px lower than GPUI's centring.
+            // Avalonia rounds the 11px line (14.6px) up to 15 and centres it at 3.5px, which its layout rounding takes
+            // to 4 (halves to even); GPUI would put it at 3.
             .line_height(px((m::SMALL_FONT_SIZE * line_height).ceil()))
+            .pt(px(round_half_even((m::STATUS_HEIGHT - (m::SMALL_FONT_SIZE * line_height).ceil()) / 2.0)))
             .text_color(hsla(c::TEXT_DIM))
             // `_zoomBox`: a 54px borderless text box.
             .child(div().flex_none().w(px(54.0)).px(px(4.0)).whitespace_nowrap().overflow_hidden().text_color(hsla(c::TEXT)).child(zoom))
@@ -485,6 +487,12 @@ pub(crate) fn access_text(text: &str) -> (String, Option<usize>) {
         }
     }
     (shown, key)
+}
+
+/// .NET's `Math.Round`: halves go to the even neighbour.
+fn round_half_even(v: f32) -> f32 {
+    let r = v.round();
+    if (v - v.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - v.signum() } else { r }
 }
 
 /// The toolbar's width (`ApplyColumns`): two 34px columns plus 8, or one column wide enough for the color widget.
@@ -824,6 +832,14 @@ mod tests {
     fn toolbar_width_follows_the_columns() {
         assert_eq!(super::toolbar_width(true), 76.0);
         assert_eq!(super::toolbar_width(false), 48.0);
+    }
+
+    #[test]
+    fn halves_round_to_even() {
+        assert_eq!(super::round_half_even(3.5), 4.0);
+        assert_eq!(super::round_half_even(2.5), 2.0);
+        assert_eq!(super::round_half_even(2.4), 2.0);
+        assert_eq!(super::round_half_even(-1.5), -2.0);
     }
 
     #[test]
