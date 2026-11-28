@@ -118,7 +118,13 @@ pub fn hover_fill<E: StatefulInteractiveElement + Styled>(
 
 /// Whether the pointer is over the item `key` this frame, for a list that draws the look on a part of the item.
 pub fn is_pointer_over(key: &str, state: &Entity<ListPointer>, window: &Window, cx: &App) -> bool {
-    pointer_state(key, &drawn(state, window, cx)).0
+    pointer_at(key, state, window, cx).0
+}
+
+/// Whether the pointer is over the item `key` this frame and whether a left press on it is held ([`pointer_state`]),
+/// for a list that draws its own looks from both.
+pub fn pointer_at(key: &str, state: &Entity<ListPointer>, window: &Window, cx: &App) -> (bool, bool) {
+    pointer_state(key, &drawn(state, window, cx))
 }
 
 /// Tracks the pointer over `element`, the item `key`, and a left press on it, in `state`.
