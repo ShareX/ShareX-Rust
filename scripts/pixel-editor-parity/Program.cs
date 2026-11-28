@@ -36,6 +36,7 @@ Golden[] files =
     ExportScenarios.ExportChecks(output),
     ImportScenarios.ImportChecks(output),
     ToolScenarios.ToolChecks(output),
+    SettingsScenarios.SettingsChecks(),
 ];
 foreach (Golden file in files)
 {

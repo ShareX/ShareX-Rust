@@ -1,6 +1,8 @@
 //! The Pixel editor's preferences, tool options and workspace layout (`UI/EditorSettings.cs`), with the C# defaults.
-//! Reading and writing the settings file comes with the window's settings (PE-05 part 9); the tools only read and
-//! change the values.
+//! They serialize with the C# property names (System.Text.Json's defaults with enums as strings), so either app reads
+//! what the other wrote; the window crate keeps them in `PixelEditor.json` with the window state.
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::export::SheetLayout;
 use crate::painter::{BrushPattern, DitherMode, Ink, SymmetryMode};
@@ -8,7 +10,7 @@ use crate::pixel_font;
 use crate::selection::SelectionMode;
 
 /// Which edges of the sprite wrap around while painting, for drawing tiling textures.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TiledMode {
     #[default]
     None,
@@ -28,8 +30,10 @@ impl TiledMode {
 }
 
 /// A group of panels in the dock (`DockGroupLayout`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
 pub struct DockGroupLayout {
+    #[serde(deserialize_with = "nullable")]
     pub panels: Vec<String>,
     pub selected: Option<String>,
     pub collapsed: bool,
@@ -42,8 +46,65 @@ impl Default for DockGroupLayout {
     }
 }
 
-/// `EditorSettings`, field for field. The window state (`WindowState`) is kept by the window.
-#[derive(Clone, Debug, PartialEq)]
+/// A `null` in the file reads as the default (`RecentFiles ??= []` and the other `??=` of `Normalize`).
+fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// `Panels.RemoveAll(p => p == null)`.
+fn panel_groups<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<DockGroupLayout>, D::Error> {
+    Ok(Option::<Vec<Option<DockGroupLayout>>>::deserialize(d)?.unwrap_or_default().into_iter().flatten().collect())
+}
+
+/// `Dictionary<string, string>`, an object in the file, kept in the order it was read.
+fn shortcuts_out<S: Serializer>(value: &[(String, String)], s: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = s.serialize_map(Some(value.len()))?;
+    for (k, v) in value {
+        map.serialize_entry(k, v)?;
+    }
+    map.end()
+}
+
+fn shortcuts_in<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, String)>, D::Error> {
+    struct Visitor;
+    impl<'de> serde::de::Visitor<'de> for Visitor {
+        type Value = Vec<(String, String)>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object of strings, or null")
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+            d.deserialize_map(self)
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out: Vec<(String, String)> = Vec::new();
+            while let Some((k, v)) = map.next_entry::<String, String>()? {
+                // A repeated key keeps the last value, as the dictionary does.
+                match out.iter_mut().find(|(key, _)| *key == k) {
+                    Some(entry) => entry.1 = v,
+                    None => out.push((k, v)),
+                }
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_option(Visitor)
+}
+
+/// `EditorSettings`, field for field. The window state (`WindowState`) is kept by the window crate's settings file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
 pub struct EditorSettings {
     // View
     pub show_pixel_grid: bool,
@@ -54,10 +115,13 @@ pub struct EditorSettings {
     pub lock_to_palette: bool,
     pub grid_width: i32,
     pub grid_height: i32,
+    #[serde(deserialize_with = "nullable")]
     pub grid_color: String,
     pub snap_to_grid: bool,
     pub checker_size: i32,
+    #[serde(deserialize_with = "nullable")]
     pub checker_color1: String,
+    #[serde(deserialize_with = "nullable")]
     pub checker_color2: String,
     pub show_slices: bool,
     pub tiled: TiledMode,
@@ -96,6 +160,7 @@ pub struct EditorSettings {
     pub wand_contiguous: bool,
     pub wand_all_layers: bool,
     pub eyedropper_all_layers: bool,
+    #[serde(deserialize_with = "nullable")]
     pub text_font: String,
     pub text_size: i32,
     pub text_bold: bool,
@@ -112,16 +177,22 @@ pub struct EditorSettings {
 
     // Documents
     /// Brushes made from selections, each written as space-separated `x,y` offsets.
+    #[serde(deserialize_with = "nullable")]
     pub brushes: Vec<String>,
     /// Colours painted with most recently, newest first.
+    #[serde(deserialize_with = "nullable")]
     pub recent_colors: Vec<u32>,
+    #[serde(deserialize_with = "nullable")]
     pub foreground: String,
+    #[serde(deserialize_with = "nullable")]
     pub background: String,
     pub new_width: i32,
     pub new_height: i32,
     pub new_transparent: bool,
     pub new_frames: i32,
+    #[serde(deserialize_with = "nullable")]
     pub new_palette: String,
+    #[serde(deserialize_with = "nullable")]
     pub recent_files: Vec<String>,
     /// Painting on a tile of a tilemap layer changes that tile everywhere it is used, instead of giving the cell a
     /// tile of its own.
@@ -131,8 +202,10 @@ pub struct EditorSettings {
     /// Minutes between recovery copies of sprites with unsaved changes; 0 turns them off.
     pub auto_save_minutes: i32,
     /// Command palette entries run most recently, newest first.
+    #[serde(deserialize_with = "nullable")]
     pub recent_commands: Vec<String>,
     pub history_states: i32,
+    #[serde(deserialize_with = "nullable")]
     pub export_format: String,
     pub export_scale: i32,
     pub export_smooth_scale: bool,
@@ -148,7 +221,9 @@ pub struct EditorSettings {
 
     // Workspace
     /// Command id to shortcut text, for shortcuts the user changed.
+    #[serde(serialize_with = "shortcuts_out", deserialize_with = "shortcuts_in")]
     pub shortcuts: Vec<(String, String)>,
+    #[serde(deserialize_with = "panel_groups")]
     pub panels: Vec<DockGroupLayout>,
     pub right_dock_width: f64,
     pub timeline_height: f64,
@@ -162,6 +237,55 @@ pub struct EditorSettings {
 
 impl EditorSettings {
     pub const MAX_RECENT_COLORS: usize = 16;
+
+    /// Replaces missing or out-of-range values read from a hand-edited or older settings file (`Normalize`). The
+    /// `??=` of the C# code are the `null` handling of the deserializer.
+    pub fn normalize(&mut self) {
+        self.auto_save_minutes = self.auto_save_minutes.clamp(0, 60);
+        self.brush_size = self.brush_size.clamp(1, 64);
+        self.eraser_size = self.eraser_size.clamp(1, 64);
+        self.opacity = self.opacity.clamp(1, 100);
+        self.grid_width = self.grid_width.clamp(1, 1024);
+        self.grid_height = self.grid_height.clamp(1, 1024);
+        self.checker_size = self.checker_size.clamp(1, 64);
+        self.pixel_grid_zoom = self.pixel_grid_zoom.clamp(2, 64);
+        self.onion_previous = self.onion_previous.clamp(0, 5);
+        self.onion_next = self.onion_next.clamp(0, 5);
+        self.onion_opacity = self.onion_opacity.clamp(5, 100);
+        self.history_states = self.history_states.clamp(10, 1000);
+        self.new_width = self.new_width.clamp(1, crate::sprite::Sprite::MAX_SIZE);
+        self.new_height = self.new_height.clamp(1, crate::sprite::Sprite::MAX_SIZE);
+        self.export_scale = self.export_scale.clamp(1, 64);
+        self.timeline_cell_size = self.timeline_cell_size.clamp(16, 48);
+        self.text_size = self.text_size.clamp(4, 256);
+        // `!(x >= 0)` is true for NaN too.
+        if !(self.right_dock_width >= 0.0) {
+            self.right_dock_width = 290.0;
+        }
+        if !(self.timeline_height >= 0.0) {
+            self.timeline_height = 196.0;
+        }
+        if self.export_format.is_empty() {
+            self.export_format = ".png".into();
+        }
+        if self.text_font.is_empty() {
+            self.text_font = pixel_font::BUILT_IN_NAME.into();
+        }
+    }
+
+    /// `AddRecentFile`: moves a path to the front (compared without case), keeping 15.
+    pub fn add_recent_file(&mut self, path: &str) {
+        // `StringComparison.OrdinalIgnoreCase` compares the upper-case forms.
+        let key = path.to_uppercase();
+        self.recent_files.retain(|p| p.to_uppercase() != key);
+        self.recent_files.insert(0, path.to_owned());
+        self.recent_files.truncate(15);
+    }
+
+    /// `ParseColor`: a `#RRGGBB(AA)` colour, or `fallback`.
+    pub fn parse_color(text: &str, fallback: u32) -> u32 {
+        crate::argb::try_parse_hex(text).unwrap_or(fallback)
+    }
 }
 
 impl Default for EditorSettings {
@@ -259,5 +383,51 @@ impl Default for EditorSettings {
             options_visible: true,
             remember_window_state: true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_and_writes_the_csharp_names() {
+        let json = r#"{"ShowPixelGrid":false,"BrushSize":200,"Ink":"LockAlpha","Tiled":"Both","SheetLayout":"Packed",
+            "SelectionMode":"Intersect","GradientDither":"None","RecentColors":[4278190335],"RecentFiles":null,
+            "Shortcuts":{"edit.undo":"Ctrl+Z","view.fit":"Ctrl+0","edit.undo":"Alt+Back"},"Panels":[null,{"Panels":null,"Height":2.5}],
+            "RightDockWidth":-1,"TextFont":"","CheckerColor1":null,"Unknown":1}"#;
+        let mut s: EditorSettings = serde_json::from_str(json).unwrap();
+        s.normalize();
+        assert!(!s.show_pixel_grid);
+        assert_eq!(s.brush_size, 64);
+        assert_eq!((s.ink, s.tiled, s.sheet_layout), (Ink::LockAlpha, TiledMode::Both, SheetLayout::Packed));
+        assert_eq!((s.selection_mode, s.gradient_dither), (SelectionMode::Intersect, DitherMode::None));
+        assert_eq!(s.recent_colors, [0xFF00_00FF]);
+        assert!(s.recent_files.is_empty());
+        assert_eq!(s.shortcuts, [("edit.undo".to_string(), "Alt+Back".to_string()), ("view.fit".to_string(), "Ctrl+0".to_string())]);
+        assert_eq!(s.panels, [DockGroupLayout { height: 2.5, ..DockGroupLayout::default() }]);
+        assert_eq!(s.right_dock_width, 290.0);
+        assert_eq!(s.text_font, pixel_font::BUILT_IN_NAME);
+        assert_eq!(s.checker_color1, "");
+        // Missing values keep the C# defaults.
+        assert_eq!(s.timeline_height, 196.0);
+        assert!(s.pixel_perfect);
+        let written = serde_json::to_value(&s).unwrap();
+        assert_eq!(written["Ink"], "LockAlpha");
+        assert_eq!(written["Shortcuts"]["view.fit"], "Ctrl+0");
+        assert_eq!(written["CheckerColor2"], "#A6A6A6");
+        assert_eq!(serde_json::from_value::<EditorSettings>(written).unwrap(), s);
+    }
+
+    #[test]
+    fn recent_files_move_to_the_front_without_case() {
+        let mut s = EditorSettings::default();
+        for i in 0..20 {
+            s.add_recent_file(&format!("C:\\a{i}.sxpixel"));
+        }
+        s.add_recent_file("c:\\A5.SXPIXEL");
+        assert_eq!(s.recent_files.len(), 15);
+        assert_eq!(s.recent_files[0], "c:\\A5.SXPIXEL");
+        assert!(!s.recent_files[1..].iter().any(|p| p.eq_ignore_ascii_case("C:\\a5.sxpixel")));
     }
 }
