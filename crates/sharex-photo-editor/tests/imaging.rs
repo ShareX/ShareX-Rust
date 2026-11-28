@@ -442,13 +442,13 @@ fn ops_tolerance(name: &str) -> Option<(u8, usize)> {
     // tiny-skia fills paths where C# uses Skia's scan converters. Up to 28 pixels across, Skia supersamples, as
     // tiny-skia does, and they agree within a level; above that Skia uses its analytic rasterizer for simple paths
     // (#765). The 40-point star (7) is complex enough that Skia supersamples it too, and it matches exactly.
-    if name.starts_with("mask/fromPath/5/") || name.starts_with("mask/fromPath/6/") {
-        return Some(if name.ends_with("/aliased") {
-            // One pixel on the curve where Skia clips it at the canvas edge.
-            (255, 1)
-        } else {
-            (50, 83)
-        });
+    match name {
+        // One pixel on the curve where Skia clips it at the canvas edge.
+        "mask/fromPath/5/Winding/aliased" => return Some((255, 1)),
+        "mask/fromPath/5/Winding/aa" => return Some((50, 83)),
+        "mask/fromPath/6/Winding/aa" => return Some((13, 40)),
+        "mask/fromPath/6/InverseWinding/aa" => return Some((13, 39)),
+        _ => {}
     }
     if name.starts_with("mask/fromPath/") && name.ends_with("/aa") {
         return Some((1, 40));
