@@ -563,9 +563,14 @@ fn open(slot: &Entity<Slot>, target: &Target, variables: Option<&Variables>, ori
         Origin::Pointer(position) => position,
         Origin::Keyboard => {
             let width = menu.read(cx).size(cx).width;
-            // Against the box: its frame when it has one (a centred text area is shorter than its box).
+            // Below the box, its frame when it has one (a centred text area is shorter than its box), centred on the
+            // input (a numeric box's frame holds its spin buttons too).
             let s = slot.read(cx);
-            s.frame.or(s.bounds).map_or_else(|| window.mouse_position(), |b| keyboard_position(b, width))
+            let anchor = match (s.bounds, s.frame) {
+                (Some(input), Some(frame)) => Some(Bounds::from_corners(point(input.left(), frame.top()), point(input.right(), frame.bottom()))),
+                (input, frame) => input.or(frame),
+            };
+            anchor.map_or_else(|| window.mouse_position(), |b| keyboard_position(b, width))
         }
     };
     slot.update(cx, |s, _| s.menu = Some((position, menu)));
