@@ -52,6 +52,8 @@ impl SpriteState {
 pub struct DetachedLayer {
     pub layer: Layer,
     images: BTreeMap<CelImageId, CelImage>,
+    /// The sprite's restore count when the layer was taken out.
+    restores: u64,
 }
 
 /// A pixel art document.
@@ -76,6 +78,9 @@ pub struct Sprite {
     pub file_path: Option<PathBuf>,
     history: History,
     version: u64,
+    /// How many times a state was restored. Only a restore brings back image ids that were in use before, giving them
+    /// new image objects as C# does; between restores an id always means the same image.
+    restores: u64,
 }
 
 impl Sprite {
@@ -103,6 +108,7 @@ impl Sprite {
             file_path: None,
             history: History::new(),
             version: 0,
+            restores: 0,
         }
     }
 
@@ -366,29 +372,36 @@ impl Sprite {
                     images.entry(image).or_insert_with(|| found.clone());
                 }
             }
-            DetachedLayer { layer, images }
+            DetachedLayer { layer, images, restores: self.restores }
         })
     }
 
-    /// Puts a layer taken out of this sprite back into a group at an index (clamped). Its cels get new image ids, linked
-    /// to each other as before, so the layer keeps its own pixels even when an undo since brought back images with the
-    /// old ids (C# cels only share images within one layer tree, so nothing outside it is unlinked). Panics where
+    /// Puts a layer taken out of this sprite back into a group at an index (clamped). When no state was restored since it
+    /// was taken out, its cels keep their images, so links with cels that stayed (C# `MoveCels` can move one of two
+    /// linked cels to another layer) hold as they did. After an undo, redo or revert, the restored images are other
+    /// objects in C#, so the layer's cels get new image ids, linked to each other as before. Panics where
     /// [`Sprite::insert_layer`] does.
     pub fn reattach_layer(&mut self, detached: DetachedLayer, parent: LayerId, index: i32) {
-        let DetachedLayer { mut layer, images } = detached;
-        let mut map: HashMap<CelImageId, CelImageId> = HashMap::new();
-        for (old, image) in images {
-            map.insert(old, self.add_image(image));
-        }
-        layer.visit_mut(&mut |l| {
-            if let Some(p) = l.as_pixel_mut() {
-                for cel in p.cels.iter_mut().flatten() {
-                    if let Some(&id) = map.get(&cel.image) {
-                        cel.image = id;
+        let DetachedLayer { mut layer, images, restores } = detached;
+        if restores == self.restores {
+            for (id, image) in images {
+                self.images.entry(id).or_insert(image);
+            }
+        } else {
+            let mut map: HashMap<CelImageId, CelImageId> = HashMap::new();
+            for (old, image) in images {
+                map.insert(old, self.add_image(image));
+            }
+            layer.visit_mut(&mut |l| {
+                if let Some(p) = l.as_pixel_mut() {
+                    for cel in p.cels.iter_mut().flatten() {
+                        if let Some(&id) = map.get(&cel.image) {
+                            cel.image = id;
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
         self.insert_layer(layer, parent, index);
     }
 
@@ -543,6 +556,7 @@ impl Sprite {
 
     /// Puts the sprite back to a snapshot.
     pub fn restore(&mut self, state: &SpriteState) {
+        self.restores += 1;
         self.width = state.width;
         self.height = state.height;
         self.root = state.root.clone();
@@ -699,26 +713,45 @@ mod tests {
         assert!(sprite.find_layer(id).is_none(), "the layer was out when the history started");
     }
 
+    /// Layers A and B whose frame-0 cels share one image, as after C# `MoveCels` moved one of two linked cels.
+    fn linked_across_layers() -> (Sprite, LayerId, LayerId) {
+        let mut sprite = Sprite::new(2, 2);
+        let image = sprite.add_image(CelImage::new(PixelBuffer::new(2, 2)));
+        let mut a = Layer::pixel(LayerId(0), "A");
+        a.as_pixel_mut().unwrap().cels = vec![Some(Cel::new(image))];
+        let mut b = Layer::pixel(LayerId(0), "B");
+        b.as_pixel_mut().unwrap().cels = vec![Some(Cel::new(image))];
+        sprite.adopt(GroupLayer { children: vec![a, b], collapsed: false }, vec![FrameInfo::default()], Vec::new(), Vec::new());
+        let (a, b) = (sprite.root().children[0].id, sprite.root().children[1].id);
+        sprite.get_writable(a, 0).fill(0xFFFF_FFFF);
+        sprite.init_history("Open");
+        (sprite, a, b)
+    }
+
+    #[test]
+    fn moving_a_layer_keeps_links_to_other_layers() {
+        let (mut sprite, a, b) = linked_across_layers();
+        let detached = sprite.remove_layer(a).unwrap();
+        sprite.push_history("Move Layer");
+        sprite.reattach_layer(detached, LayerId::ROOT, 2);
+        assert_eq!(sprite.get_cel(a, 0).unwrap().image, sprite.get_cel(b, 0).unwrap().image);
+        sprite.get_writable(b, 0).fill(0xFF00_0000);
+        assert_eq!(sprite.get_buffer(a, 0).unwrap().get(0, 0), 0xFF00_0000, "linked cels share their pixels");
+    }
+
     #[test]
     fn a_layer_detached_across_an_undo_keeps_its_own_pixels() {
-        // B white; A is a copy of B sharing its image until both are painted black. Detach A, undo to the white B and
-        // put A back: A stays black and is not linked to B, as in C#, where the restore gave B a new image object.
-        let mut sprite = Sprite::create(2, 2, "Undo", "B", 0xFFFF_FFFF);
-        let b = sprite.active_layer().unwrap();
-        sprite.init_history("New");
-        let copy = sprite.find_layer(b).unwrap().clone();
-        let mut a = sprite.clone_layer(copy);
-        sprite.assign_new_ids(&mut a);
-        let a_id = a.id;
-        sprite.add_layer(a, None);
-        sprite.get_writable(a_id, 0).fill(0xFF00_0000);
-        sprite.get_writable(b, 0).fill(0xFF00_0000);
-        sprite.push_history("Paint");
-        let detached = sprite.remove_layer(a_id).unwrap();
+        // Painted black while linked to B, detached, then undo brings back the white image under the same id: in C# B
+        // then has a new image object, so A keeps its black pixels and is no longer linked to B.
+        let (mut sprite, a, b) = linked_across_layers();
+        sprite.get_writable(a, 0).fill(0xFF00_0000);
+        sprite.push_history("Fill");
+        let detached = sprite.remove_layer(a).unwrap();
         sprite.undo();
-        sprite.reattach_layer(detached, LayerId::ROOT, 1);
-        assert_eq!(sprite.get_buffer(a_id, 0).unwrap().get(0, 0), 0xFF00_0000);
+        sprite.remove_layer(a);
+        sprite.reattach_layer(detached, LayerId::ROOT, 0);
+        assert_eq!(sprite.get_buffer(a, 0).unwrap().get(0, 0), 0xFF00_0000);
         assert_eq!(sprite.get_buffer(b, 0).unwrap().get(0, 0), 0xFFFF_FFFF);
-        assert_ne!(sprite.get_cel(a_id, 0).unwrap().image, sprite.get_cel(b, 0).unwrap().image);
+        assert_ne!(sprite.get_cel(a, 0).unwrap().image, sprite.get_cel(b, 0).unwrap().image);
     }
 }
