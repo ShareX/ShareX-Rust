@@ -47,6 +47,8 @@ fn decode(bytes: &[u8], orient: bool) -> Result<Pixmap, String> {
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     reader.limits(limits);
     let webp = reader.format() == Some(image::ImageFormat::WebP);
+    // C# opens TIFF through GDI+, which ignores its orientation tag, whatever the file's extension.
+    let orient = orient && reader.format() != Some(image::ImageFormat::Tiff);
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let orientation = if orient { decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms) } else { image::metadata::Orientation::NoTransforms };
     let mut image = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;

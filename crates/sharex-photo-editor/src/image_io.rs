@@ -133,8 +133,8 @@ pub fn open(path: &Path) -> Result<PhotoDocument, OpenError> {
 /// Decodes an image file to premultiplied pixels with its EXIF orientation applied (`DecodeImage`), or `None`.
 pub fn decode_image(path: &Path) -> Option<Pixmap> {
     let bytes = std::fs::read(path).ok()?;
-    // C# opens TIFF through GDI+, which ignores its orientation tag; everything else through Skia, which applies it.
-    if matches!(extension(path).as_str(), ".tif" | ".tiff") { codec::decode_premultiplied(&bytes).ok() } else { codec::decode_oriented(&bytes).ok() }
+    // Skia applies the EXIF orientation; TIFF, which C# opens through GDI+, keeps its pixels as stored (`codec`).
+    codec::decode_oriented(&bytes).ok()
 }
 
 /// A one-layer document of an image (`FromBitmap`). An opaque image becomes a locked Background layer, anything
@@ -265,12 +265,11 @@ fn encode_to(pixmap: &Pixmap, ext: &str, quality: u8, _lossless: bool, temp: &Pa
     }
 }
 
-/// Writes a whole file, reporting a failed write or close as `FileStream`'s dispose does.
+/// Writes a whole file, reporting a failed write as `FileStream` does.
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
     use std::io::Write as _;
     let mut file = std::fs::File::create(path)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
     Ok(())
 }
 

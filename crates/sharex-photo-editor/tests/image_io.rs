@@ -185,7 +185,7 @@ fn produce() -> String {
     let _ = std::fs::remove_dir_all(&scratch);
     let corrupt = image_io::open(&io_dir().join("corrupt.sxpe")).err().map_or("opened".to_string(), |e| e.to_string());
     writeln!(s, "error corrupt.sxpe: {corrupt}").unwrap();
-    for name in ["a.SXPE", "a.png", "a.JPG", "a.heic", "a.txt", "a"] {
+    for name in ["a.SXPE", "a.png", "a.JPG", "a.heic", "a.txt", "a", ".sxpe", "a.", "dir/.png"] {
         writeln!(s, "kind {name} project={} supported={}", b(image_io::is_project(Path::new(name))), b(image_io::is_supported(Path::new(name)))).unwrap();
     }
     writeln!(s, "filter {}", image_io::build_open_filter()).unwrap();

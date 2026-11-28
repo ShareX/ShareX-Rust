@@ -112,7 +112,7 @@ static class Part6
             sb.Append($"error {name}: {Message(Path.Combine(scratch, name))}\n");
         }
         sb.Append($"error corrupt.sxpe: {Message(corrupt)}\n");
-        foreach (string name in new[] { "a.SXPE", "a.png", "a.JPG", "a.heic", "a.txt", "a" })
+        foreach (string name in new[] { "a.SXPE", "a.png", "a.JPG", "a.heic", "a.txt", "a", ".sxpe", "a.", "dir/.png" })
         {
             sb.Append($"kind {name} project={Dump.B(ImageIO.IsProject(name))} supported={Dump.B(ImageIO.IsSupported(name))}\n");
         }

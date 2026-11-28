@@ -12,6 +12,9 @@ kind a.JPG project=0 supported=1
 kind a.heic project=0 supported=1
 kind a.txt project=0 supported=0
 kind a project=0 supported=0
+kind .sxpe project=1 supported=1
+kind a. project=0 supported=0
+kind dir/.png project=0 supported=1
 filter All supported images|*.sxpe;*.png;*.jpg;*.jpeg;*.jpe;*.jfif;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.ico;*.heic;*.heif;*.avif
 format ShareX Photo Editor Project .sxpe save=1
 format PNG .png save=1
