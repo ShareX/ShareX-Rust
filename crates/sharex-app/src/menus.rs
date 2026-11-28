@@ -101,7 +101,7 @@ fn capture_menu(cx: &App, hide: bool) -> Vec<FlyoutEntry> {
         FlyoutEntry::item(tr(m::MainMenuBuilder_LastRegion), i::LAST_REGION, self::capture(CaptureKind::LastRegion, hide)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenRecording), i::SCREEN_RECORDING, job(HotkeyType::ScreenRecorder)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenRecordingGif), i::FILM, job(HotkeyType::ScreenRecorderGIF)),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_ScrollingCapture), i::SCROLLING_CAPTURE, not_ported("Scrolling capture")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ScrollingCapture), i::SCROLLING_CAPTURE, |cx| crate::scrolling_capture_window::start_stop(AppState::get(cx).default_task_settings(), cx)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_AutoCapture), i::AUTO_CAPTURE, not_ported("Auto capture")),
         FlyoutEntry::Separator,
         FlyoutEntry::item(tr(m::MainMenuBuilder_ShowCursor), i::POINTER, |cx| {

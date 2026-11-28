@@ -24,12 +24,17 @@ pub const GOLDENROD: Rgba8 = Rgba8::rgb(0xDAA520);
 /// Red accent used while actively recording (`Brushes.Red`).
 pub const RECORDING_RED: Rgba8 = Rgba8::rgb(0xFF0000);
 
+/// Lime accent of the Scrolling capture region (`ScrollingCaptureRegionWindow`, `AccentBrush="Lime"`).
+pub const LIME: Rgba8 = Rgba8::rgb(0x00FF00);
+
 /// Which accent color the region border and status dot display.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BorderAccent {
     #[default]
     Waiting,
     Recording,
+    /// Scrolling capture's region while it captures.
+    Scrolling,
 }
 
 impl BorderAccent {
@@ -37,6 +42,7 @@ impl BorderAccent {
         match self {
             Self::Waiting => GOLDENROD,
             Self::Recording => RECORDING_RED,
+            Self::Scrolling => LIME,
         }
     }
 }

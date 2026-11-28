@@ -1854,6 +1854,26 @@ mod image_capture_tools_tests {
     }
 
     #[test]
+    fn scrolling_capture_options_read_and_write_sharex_json() {
+        let d = ScrollingCaptureOptions::default();
+        assert_eq!((d.start_delay, d.scroll_delay, d.scroll_amount), (300, 300, 2));
+        assert_eq!(d.scroll_method, ScrollMethod::MouseWheel);
+        assert!(d.auto_ignore_bottom_edge && d.show_region && !d.auto_upload && !d.auto_scroll_top);
+        let cap: TaskSettingsCapture = serde_json::from_value(serde_json::json!({
+            "ScrollingCaptureOptions": { "StartDelay": 800, "AutoScrollTop": true, "ScrollMethod": "PageDown", "ScrollAmount": 4, "ShowRegion": false, "Extra": 1 }
+        }))
+        .unwrap();
+        let o = &cap.scrolling_capture_options;
+        assert_eq!((o.start_delay, o.scroll_amount, o.scroll_method), (800, 4, ScrollMethod::PageDown));
+        assert!(o.auto_scroll_top && !o.show_region);
+        let back = serde_json::to_value(&cap).unwrap();
+        assert_eq!(back["ScrollingCaptureOptions"]["ScrollMethod"], "PageDown");
+        assert_eq!(back["ScrollingCaptureOptions"]["Extra"], 1);
+        let null: TaskSettingsCapture = serde_json::from_value(serde_json::json!({ "ScrollingCaptureOptions": null })).unwrap();
+        assert_eq!(null.scrolling_capture_options, ScrollingCaptureOptions::default());
+    }
+
+    #[test]
     fn screen_record_settings_and_ffmpeg_options_round_trip() {
         let cap = TaskSettingsCapture::default();
         assert!(cap.screen_record_use_native);
