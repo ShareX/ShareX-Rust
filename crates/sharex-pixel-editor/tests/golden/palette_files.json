@@ -1,0 +1,191 @@
+{
+  "generator": "scripts/pixel-editor-parity (C# ShareX.PixelEditor/Core)",
+  "checks": [
+    {
+      "name": "saved",
+      "value": {
+        ".gpl": "GIMP Palette\nName: Saved \u0026 named\nColumns: 8\n#\n 20  12  28\t#140C1C\n 68  36  52\t#442434\n 48  52 109\t#30346D\n 78  74  78\t#4E4A4E\n133  76  48\t#854C30\n 52 101  36\t#346524\n208  70  72\t#D04648\n117 113  97\t#757161\n 89 125 206\t#597DCE\n210 125  44\t#D27D2C\n133 149 161\t#8595A1\n109 170  44\t#6DAA2C\n210 170 153\t#D2AA99\n109 194 202\t#6DC2CA\n218 212  94\t#DAD45E\n222 238 214\t#DEEED6\n 18  52  86\t#123456\n  0   0   0\t#000000\n255 255 255\t#FFFFFF\n",
+        ".pal": "JASC-PAL\r\n0100\r\n19\r\n20 12 28\r\n68 36 52\r\n48 52 109\r\n78 74 78\r\n133 76 48\r\n52 101 36\r\n208 70 72\r\n117 113 97\r\n89 125 206\r\n210 125 44\r\n133 149 161\r\n109 170 44\r\n210 170 153\r\n109 194 202\r\n218 212 94\r\n222 238 214\r\n18 52 86\r\n0 0 0\r\n255 255 255\r\n",
+        ".hex": "140c1c\n442434\n30346d\n4e4a4e\n854c30\n346524\nd04648\n757161\n597dce\nd27d2c\n8595a1\n6daa2c\nd2aa99\n6dc2ca\ndad45e\ndeeed6\n123456\n000000\nffffff\n",
+        ".txt": "140c1c\n442434\n30346d\n4e4a4e\n854c30\n346524\nd04648\n757161\n597dce\nd27d2c\n8595a1\n6daa2c\nd2aa99\n6dc2ca\ndad45e\ndeeed6\n123456\n000000\nffffff\n",
+        ".png": "19x1:FF140C1CFF442434FF30346DFF4E4A4EFF854C30FF346524FFD04648FF757161FF597DCEFFD27D2CFF8595A1FF6DAA2CFFD2AA99FF6DC2CAFFDAD45EFFDEEED6801234560000000001FFFFFF"
+      }
+    },
+    {
+      "name": "loaded",
+      "value": {
+        "gimp.gpl": [
+          "FF000000",
+          "FFFF8040",
+          "FF00FF07",
+          "FF010203",
+          "FF0A141E"
+        ],
+        "gimp_crlf.gpl": [
+          "FF010203",
+          "FF040506"
+        ],
+        "jasc.pal": [
+          "FFFF0000",
+          "8000FF00",
+          "FF0000FF",
+          "FF090909"
+        ],
+        "jasc_short.pal": [
+          "FF070809"
+        ],
+        "list.hex": [
+          "FFFF0000",
+          "FF00FF00",
+          "FF0000FF",
+          "FFABCDEF",
+          "FFFFFFFF",
+          "78123456",
+          "FF445566"
+        ],
+        "list.txt": [
+          "FFAA0000",
+          "FFBB0000",
+          "FFCC0000",
+          "FFDD0000",
+          "FFEE0000",
+          "80FF0000"
+        ],
+        "bom.hex": [
+          "FFABCDEF",
+          "FF123456"
+        ],
+        "empty.hex": "error",
+        "no_colours.gpl": "error",
+        "image.png": [
+          "FF0000FF",
+          "FF6060C0",
+          "FF4080FF",
+          "FFFFA0E0",
+          "FFE00060",
+          "FF834D44",
+          "FF4F3ED3",
+          "FFA000E0",
+          "FF60FFE0",
+          "FF0020E0",
+          "FF2000C0",
+          "FF4020FF",
+          "FF800020",
+          "FFFF2080",
+          "FF008020",
+          "FF40FFA0",
+          "FF00C040",
+          "FFC080C0",
+          "FFC0A040",
+          "FF608060",
+          "FF294918",
+          "FF006040",
+          "FFA0A0E0",
+          "FFFFFF00",
+          "FFEBFE31",
+          "FFAD5BDB",
+          "FF4040C0",
+          "FF00A0C0",
+          "FFE02080",
+          "FF404040",
+          "FFFFE0E0",
+          "FF0646B7",
+          "FF60157B",
+          "FFFFE0C0",
+          "FF40C0A0",
+          "FF6020C0",
+          "FF4080C0",
+          "FF60E0C0",
+          "FFAD24B3",
+          "FF0060FF",
+          "FF20A060",
+          "FF0040E0",
+          "FF60FF80"
+        ],
+        "saved.gpl": [
+          "FF140C1C",
+          "FF442434",
+          "FF30346D",
+          "FF4E4A4E",
+          "FF854C30",
+          "FF346524",
+          "FFD04648",
+          "FF757161",
+          "FF597DCE",
+          "FFD27D2C",
+          "FF8595A1",
+          "FF6DAA2C",
+          "FFD2AA99",
+          "FF6DC2CA",
+          "FFDAD45E",
+          "FFDEEED6",
+          "FF123456",
+          "FF000000",
+          "FFFFFFFF"
+        ],
+        "saved.pal": [
+          "FF140C1C",
+          "FF442434",
+          "FF30346D",
+          "FF4E4A4E",
+          "FF854C30",
+          "FF346524",
+          "FFD04648",
+          "FF757161",
+          "FF597DCE",
+          "FFD27D2C",
+          "FF8595A1",
+          "FF6DAA2C",
+          "FFD2AA99",
+          "FF6DC2CA",
+          "FFDAD45E",
+          "FFDEEED6",
+          "FF123456",
+          "FF000000",
+          "FFFFFFFF"
+        ],
+        "saved.hex": [
+          "FF140C1C",
+          "FF442434",
+          "FF30346D",
+          "FF4E4A4E",
+          "FF854C30",
+          "FF346524",
+          "FFD04648",
+          "FF757161",
+          "FF597DCE",
+          "FFD27D2C",
+          "FF8595A1",
+          "FF6DAA2C",
+          "FFD2AA99",
+          "FF6DC2CA",
+          "FFDAD45E",
+          "FFDEEED6",
+          "FF123456",
+          "FF000000",
+          "FFFFFFFF"
+        ],
+        "saved.png": [
+          "FF140C1C",
+          "FF442434",
+          "FF30346D",
+          "FF4E4A4E",
+          "FF854C30",
+          "FF346524",
+          "FFD04648",
+          "FF757161",
+          "FF597DCE",
+          "FFD27D2C",
+          "FF8595A1",
+          "FF6DAA2C",
+          "FFD2AA99",
+          "FF6DC2CA",
+          "FFDAD45E",
+          "FFDEEED6",
+          "FF123456",
+          "FFFFFFFF"
+        ]
+      }
+    }
+  ]
+}
