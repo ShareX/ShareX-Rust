@@ -37,13 +37,13 @@ impl Json {
         }
     }
 
-    /// How deep the value goes as `System.Text.Json`'s writer counts it: each array or object a level, and a value
-    /// inside one another (so 64 arrays around a number are 65 deep, 64 empty ones 64).
+    /// How deeply arrays and objects nest. Checked against `ProjectSerializer.Save` and `Load`: C# writes and reads
+    /// a project whose arrays and objects nest 64 deep, plain values inside the deepest included, and fails past that.
     pub(crate) fn depth(&self) -> usize {
         match self {
             Json::Arr(items) => 1 + items.iter().map(Json::depth).max().unwrap_or(0),
             Json::Obj(members) => 1 + members.iter().map(|(_, v)| v.depth()).max().unwrap_or(0),
-            _ => 1,
+            _ => 0,
         }
     }
 
@@ -462,13 +462,14 @@ mod tests {
     }
 
     #[test]
-    fn depth_counts_as_the_writer_does() {
+    fn depth_counts_arrays_and_objects() {
         let nest = |n: usize, inner: Json| (0..n).fold(inner, |v, _| Json::Arr(vec![v]));
-        // System.Text.Json writes 63 arrays around a number and 64 empty ones, and refuses one level more.
-        assert_eq!(nest(63, Json::int(1)).depth(), MAX_DEPTH);
-        assert_eq!(nest(64, Json::int(1)).depth(), MAX_DEPTH + 1);
-        assert_eq!(nest(63, Json::Arr(vec![])).depth(), MAX_DEPTH);
-        assert_eq!(nest(64, Json::Arr(vec![])).depth(), MAX_DEPTH + 1);
+        // 64 levels of arrays and objects save and open in C#, values inside the deepest included; 65 do not.
+        assert_eq!(nest(64, Json::int(1)).depth(), MAX_DEPTH);
+        assert_eq!(nest(65, Json::int(1)).depth(), MAX_DEPTH + 1);
+        let text = format!("{}1{}", "[".repeat(64), "]".repeat(64));
+        assert!(parse(&text).is_ok());
+        assert!(parse(&format!("[{text}]")).is_err());
     }
 
     #[test]
