@@ -468,6 +468,41 @@ pub struct TransparentOptions {
     pub shadow_offset: i32,
     /// `CaptureCursor`: the cursor is drawn in.
     pub cursor: bool,
+    /// `AutoHideTaskbar`: the taskbar is hidden while it overlaps the capture.
+    pub auto_hide_taskbar: bool,
+}
+
+/// The taskbar hidden while it overlaps a capture, shown again when dropped (`AutoHideTaskbar`, Windows; elsewhere
+/// nothing is hidden).
+pub struct TaskbarHidden(bool);
+
+impl TaskbarHidden {
+    /// Hides the taskbar when it overlaps `rect`.
+    pub fn over(rect: PixelRect) -> TaskbarHidden {
+        #[cfg(target_os = "windows")]
+        {
+            TaskbarHidden(sys::windows::hide_taskbar_if_intersects(rect))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = rect;
+            TaskbarHidden(false)
+        }
+    }
+
+    /// Whether the taskbar was hidden.
+    pub fn hidden(&self) -> bool {
+        self.0
+    }
+}
+
+impl Drop for TaskbarHidden {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        if self.0 {
+            sys::windows::show_taskbar();
+        }
+    }
 }
 
 /// `Screenshot.CaptureWindowTransparent`: the window with its rounded corners (and its shadow) transparent, captured
@@ -482,6 +517,7 @@ pub fn capture_window_transparent(handle: u64, options: &TransparentOptions) -> 
         let shadow = options.shadow && !sys::windows::transparent::is_maximized(handle);
         let screens: Vec<PixelRect> = monitors()?.iter().map(|m| m.bounds).collect();
         let rect = transparent::capture_rect(window.bounds, shadow, options.shadow_offset, &screens);
+        let taskbar = options.auto_hide_taskbar.then(|| TaskbarHidden::over(rect));
         let (mut image, transparent) = match sys::windows::transparent::capture_over_backgrounds(handle, rect)? {
             None => (capture_rect(window.bounds)?, false),
             Some([white, black, white2]) if white == white2 => match transparent::create_transparent_image(&white, &black) {
@@ -493,6 +529,7 @@ pub fn capture_window_transparent(handle: u64, options: &TransparentOptions) -> 
                 (white2, false)
             }
         };
+        drop(taskbar);
         // The plain fallback is the window's own rectangle; the others are the whole capture rectangle.
         let origin = if image.dimensions() == (rect.width, rect.height) { (rect.x, rect.y) } else { (window.bounds.x, window.bounds.y) };
         if options.cursor
