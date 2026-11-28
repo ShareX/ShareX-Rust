@@ -781,6 +781,7 @@ impl Render for SettingsView {
         let ring = crate::focus::keyboard_focused(&focus, window, cx);
         let current = visible.iter().position(|pg| pg.id == self.selected);
         let ids: Vec<&'static str> = visible.iter().map(|pg| pg.id).collect();
+        let pointer = crate::list_item::pointer("settings-nav", &ids, window, cx);
         let view = cx.entity().downgrade();
         let to = scroll.clone();
         let select = move |n: usize, _: &mut Window, cx: &mut App| {
@@ -790,7 +791,6 @@ impl Render for SettingsView {
         let nav = div().id("settings-nav").role(gpui::Role::Tree).track_scroll(&scroll);
         let mut nav = crate::focus::list_keys(nav, &focus, visible.len(), current, crate::focus::ListKind::Tree, select).flex_1().overflow_y_scroll().flex().flex_col();
         let brushes = p.tree_view_item();
-        let pointer = crate::list_item::pointer("settings-nav", window, cx);
         for (n, page) in visible.iter().enumerate() {
             let selected = page.id == self.selected;
             let id = page.id;
@@ -819,7 +819,7 @@ impl Render for SettingsView {
                     .relative()
                     // `TreeViewItemBackground*` at rest, with the pointer over it and pressed; selected, the solid accent
                     // fill, not the gradient.
-                    .map(|d| crate::list_item::item(crate::flyout::thickness_padding(d, item), &brushes, selected, n, &pointer, window, cx))
+                    .map(|d| crate::list_item::item(crate::flyout::thickness_padding(d, item), &brushes, selected, id.into(), &pointer, window, cx))
                     // Selected, the fill is outlined inside in `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`, which
                     // shows when the fill is close to the background). A child rather than a border, so the focus ring
                     // drawn after it covers it, as Avalonia's adorner covers the item: GPUI paints a border over children.
