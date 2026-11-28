@@ -259,10 +259,14 @@ mod tests {
         // The red channel of half-transparent pure red: straight red 1.0 times alpha 128/255, 128 grey, opaque.
         let red = DisplayOptions { channel: ChannelView::Red, ..none };
         assert_eq!(display_pixel(0x8080_0000, 0, 0, &red), 0xFF80_8080);
-        // Quick mask on with nothing selected tints everything red at 50%.
+        // Quick mask on with nothing selected: coverage 1 everywhere, so nothing is tinted (as in C#).
         let empty = DisplayOptions { quick_mask_empty: true, ..none };
-        let tinted = display_pixel(0xFF00_0000, 0, 0, &empty);
+        assert_eq!(display_pixel(0xFF00_0000, 0, 0, &empty), 0xFF00_0000);
+        // An unselected pixel under the quick mask is tinted red at 50%.
+        let mask = Mask::new(4, 4, 0);
+        let masked = DisplayOptions { quick_mask: Some(&mask), ..none };
+        let tinted = display_pixel(0xFF00_0000, 1, 1, &masked);
         assert_eq!(tinted >> 24, 0xFF);
-        assert!((tinted >> 16) & 0xFF >= 0x7F);
+        assert!((0x7F..=0x80).contains(&((tinted >> 16) & 0xFF)), "{tinted:08X}");
     }
 }
