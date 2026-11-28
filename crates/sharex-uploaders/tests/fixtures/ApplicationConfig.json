@@ -205,7 +205,47 @@
       "ScreenRecordFixedDuration": false,
       "ScreenRecordDuration": 3.0,
       "ScreenRecordTwoPassEncoding": false,
-      "ScreenRecordAskConfirmationOnAbort": false
+      "ScreenRecordAskConfirmationOnAbort": false,
+      "OCROptions": {
+        "SingleLine": false,
+        "SeparateParagraphs": true,
+        "Silent": false,
+        "AutoCopy": false,
+        "ServiceLinks": [
+          {
+            "Name": "Google Translate",
+            "Url": "https://translate.google.com/?sl=auto&tl=en&text={0}&op=translate"
+          },
+          {
+            "Name": "Google Search",
+            "Url": "https://www.google.com/search?q={0}"
+          },
+          {
+            "Name": "Google Images",
+            "Url": "https://www.google.com/search?q={0}&tbm=isch"
+          },
+          {
+            "Name": "Bing",
+            "Url": "https://www.bing.com/search?q={0}"
+          },
+          {
+            "Name": "DuckDuckGo",
+            "Url": "https://duckduckgo.com/?q={0}"
+          },
+          {
+            "Name": "DeepL",
+            "Url": "https://www.deepl.com/translator#auto/en/{0}"
+          }
+        ],
+        "CloseWindowAfterOpeningServiceLink": false,
+        "SelectedServiceLink": 0,
+        "WindowState": {
+          "Location": "0, 0",
+          "Size": "0, 0",
+          "IsMaximized": false
+        },
+        "ResultPanelWidth": 0.0
+      }
     },
     "UseDefaultUploadSettings": true,
     "UploadSettings": {

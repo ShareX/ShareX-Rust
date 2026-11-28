@@ -246,7 +246,7 @@ fn byte_roundtrip_application_config() {
         "ApplicationConfig.json",
         &fixture_bytes(APPLICATION_CONFIG),
         &actual,
-        214,
+        254,
         r#"        "Id": "UTC","#,
         r#"        "AdjustmentRules": null,"#,
     );
