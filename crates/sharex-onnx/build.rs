@@ -13,6 +13,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -75,18 +76,26 @@ fn main() {
     let offline = std::env::var_os("CARGO_NET_OFFLINE").is_some_and(|v| v == "true")
         || std::env::var_os("SHAREX_ONNXRUNTIME_SKIP_DOWNLOAD").is_some_and(|v| !v.is_empty());
     let cache = cache_dir();
+    // A package that could not be had is not tried again for its next file.
+    let mut failed: Vec<(&str, String)> = Vec::new();
     for (package, entry) in &files {
         let name = entry.rsplit('/').next().unwrap();
         // The library goes next to the executables and next to the test binaries in `deps`, as `ort`'s `copy-dylibs`
-        // put `DirectML.dll`.
+        // put `DirectML.dll`. While one is missing the script runs again on every build, so it fills them in once the
+        // download works.
         let targets = [profile_dir.join(name), profile_dir.join("deps").join(name), profile_dir.join("examples").join(name)];
         for target in &targets {
             println!("cargo:rerun-if-changed={}", target.display());
         }
-        let extracted = match extracted_file(&cache, package, entry, offline) {
+        let earlier = failed.iter().find(|(id, _)| *id == package.id).map(|(_, e)| e.clone());
+        let result = match earlier {
+            Some(e) => Err(e),
+            None => extracted_file(&cache, package, entry, offline).inspect_err(|e| failed.push((package.id, e.clone()))),
+        };
+        let extracted = match result {
             Ok(path) => path,
             Err(e) => {
-                println!("cargo:warning={name} is not next to the executables, so OCR and the Background remover will not run: {e}");
+                println!("cargo:warning={name} could not be put next to the executables; without it OCR and the Background remover will not run: {e}");
                 continue;
             }
         };
@@ -108,13 +117,13 @@ fn profile_dir() -> Option<PathBuf> {
 /// One cache for every checkout, as `ort-sys` kept its downloads, so another checkout doesn't download the packages again
 /// (214 MB for Windows, 125 MB for Linux and macOS).
 fn cache_dir() -> PathBuf {
-    let home = |var: &str| std::env::var_os(var).map(PathBuf::from);
+    // The build script runs on the host, so these are the host's conventions.
+    let home = |var: &str| std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = home("SHAREX_ONNXRUNTIME_CACHE")
-        .or_else(|| home("LOCALAPPDATA"))
+        .or_else(|| if cfg!(windows) { home("LOCALAPPDATA") } else { None })
         .or_else(|| home("XDG_CACHE_HOME"))
         .or_else(|| {
             let home = home("HOME")?;
-            // The build script runs on the host, so this is the host's convention.
             Some(if cfg!(target_os = "macos") { home.join("Library/Caches") } else { home.join(".cache") })
         })
         .unwrap_or_else(std::env::temp_dir);
@@ -141,37 +150,52 @@ fn extracted_file(cache: &Path, package: &Package, entry: &str, offline: bool) -
     let mut source = archive.by_name(entry).map_err(|e| format!("{entry} in {}: {e}", nupkg.display()))?;
     let mut bytes = Vec::new();
     source.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    write_atomically(&extracted, &bytes)?;
+    // An extracted file only ever lands whole, from a checked package, so one another build put there first is good.
+    if let Err(e) = write_atomically(&extracted, &bytes)
+        && !extracted.is_file()
+    {
+        return Err(e);
+    }
     Ok(extracted)
 }
 
 fn download(package: &Package, to: &Path) -> Result<(), String> {
     let url = format!("https://www.nuget.org/api/v2/package/{}/{}", package.id, package.version);
     println!("cargo:warning=Downloading {} {} (once, into {})", package.id, package.version, to.parent().unwrap().display());
-    let response = ureq::get(&url).call().map_err(|e| format!("{url}: {e}"))?;
+    // A stalled download ends in the warning instead of hanging the build.
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(30))
+        .timeout_read(Duration::from_secs(120))
+        .try_proxy_from_env(true)
+        .build();
+    let response = agent.get(&url).call().map_err(|e| format!("{url}: {e}"))?;
     let mut bytes = Vec::new();
     response.into_reader().take(1 << 30).read_to_end(&mut bytes).map_err(|e| format!("{url}: {e}"))?;
     let hash = hex(&Sha256::digest(&bytes));
     if hash != package.sha256 {
         return Err(format!("{url} has SHA-256 {hash}, expected {}", package.sha256));
     }
-    write_atomically(to, &bytes)
+    match write_atomically(to, &bytes) {
+        // Another build may have put the checked package there first and be reading it.
+        Err(_) if sha256(to).is_ok_and(|hash| hash == package.sha256) => Ok(()),
+        result => result,
+    }
 }
 
-/// Written beside the target and renamed, so two builds at once never see half a file.
+/// Written beside the target and renamed, so a build never sees half a file and a running process keeps the library
+/// it has open (Linux and macOS; on Windows the rename fails while it is loaded).
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    replace_atomically(path, |temp| fs::File::create(temp).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all())))
+}
+
+fn replace_atomically(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), String> {
     let folder = path.parent().unwrap();
     fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let temp = folder.join(format!(".{}.{}.tmp", path.file_name().unwrap().to_string_lossy(), std::process::id()));
-    let result = fs::File::create(&temp).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all())).and_then(|()| fs::rename(&temp, path));
-    if let Err(e) = result {
+    write(&temp).and_then(|()| fs::rename(&temp, path)).map_err(|e| {
         let _ = fs::remove_file(&temp);
-        // Another build may have put the same file there first.
-        if !path.is_file() {
-            return Err(format!("{}: {e}", path.display()));
-        }
-    }
-    Ok(())
+        format!("{}: {e}", path.display())
+    })
 }
 
 fn sha256(path: &Path) -> std::io::Result<String> {
@@ -187,13 +211,12 @@ fn hex(bytes: &[u8]) -> String {
 
 // The libraries are large, so a copy that already has the same size and is not older is kept. A running ShareX or
 // test binary holds the library open on Windows; the copy then fails with a warning and the old one stays.
-fn copy_if_changed(from: &Path, to: &Path) -> std::io::Result<()> {
+fn copy_if_changed(from: &Path, to: &Path) -> Result<(), String> {
     if let (Ok(a), Ok(b)) = (fs::metadata(from), fs::metadata(to))
         && a.len() == b.len()
         && matches!((a.modified(), b.modified()), (Ok(x), Ok(y)) if y >= x)
     {
         return Ok(());
     }
-    fs::create_dir_all(to.parent().unwrap())?;
-    fs::copy(from, to).map(|_| ())
+    replace_atomically(to, |temp| fs::copy(from, temp).map(|_| ()))
 }

@@ -37,7 +37,9 @@ pub fn environment() -> anyhow::Result<&'static ort::environment::Environment> {
 /// the system to find: Windows has an older `onnxruntime.dll` of its own in System32.
 fn library_path() -> PathBuf {
     if let Some(path) = std::env::var_os("ORT_DYLIB_PATH").filter(|p| !p.is_empty()) {
-        return PathBuf::from(path);
+        // Made absolute here, from the working folder, so `ort` loads the file checked below.
+        let path = PathBuf::from(path);
+        return std::path::absolute(&path).unwrap_or(path);
     }
     let exe = std::env::current_exe().ok();
     exe.as_deref().and_then(Path::parent).unwrap_or(Path::new(".")).join(library_file_name())
