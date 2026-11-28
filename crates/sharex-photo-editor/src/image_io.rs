@@ -48,9 +48,14 @@ pub fn formats() -> Vec<FileFormatInfo> {
     ]
 }
 
-/// The file's extension with its dot, lower case (`Path.GetExtension`).
+/// The file's extension with its dot, lower case, as `Path.GetExtension` finds it: from the file name's last dot,
+/// a leading one included (`.sxpe` is a project), and none for a name ending in a dot.
 fn extension(path: &Path) -> String {
-    path.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default()
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match name.rfind('.') {
+        Some(i) if i + 1 < name.len() => name[i..].to_lowercase(),
+        _ => String::new(),
+    }
 }
 
 /// Whether the path is a project file (`IsProject`).
@@ -128,7 +133,8 @@ pub fn open(path: &Path) -> Result<PhotoDocument, OpenError> {
 /// Decodes an image file to premultiplied pixels with its EXIF orientation applied (`DecodeImage`), or `None`.
 pub fn decode_image(path: &Path) -> Option<Pixmap> {
     let bytes = std::fs::read(path).ok()?;
-    codec::decode_oriented(&bytes).ok()
+    // C# opens TIFF through GDI+, which ignores its orientation tag; everything else through Skia, which applies it.
+    if matches!(extension(path).as_str(), ".tif" | ".tiff") { codec::decode_premultiplied(&bytes).ok() } else { codec::decode_oriented(&bytes).ok() }
 }
 
 /// A one-layer document of an image (`FromBitmap`). An opaque image becomes a locked Background layer, anything
@@ -208,22 +214,28 @@ fn encode_to(pixmap: &Pixmap, ext: &str, quality: u8, _lossless: bool, temp: &Pa
             // (#157).
             let opaque = flatten_onto(pixmap, Color::WHITE);
             let rgb: Vec<u8> = opaque.data().chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-            let file = std::io::BufWriter::new(std::fs::File::create(temp)?);
-            image::codecs::jpeg::JpegEncoder::new_with_quality(file, quality.clamp(1, 100))
+            let mut bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality.clamp(1, 100))
                 .encode(&rgb, opaque.width(), opaque.height(), image::ExtendedColorType::Rgb8)
-                .map_err(encode_err)
+                .map_err(encode_err)?;
+            write_file(temp, &bytes)
         }
         // C# writes lossless WebP when asked and lossy at `quality` otherwise; the encoder here is lossless only, so
         // both are written losslessly (#157, as in the Image converter).
         ".webp" => {
             let straight = codec::unpremultiply_for_encoder(pixmap);
-            let file = std::io::BufWriter::new(std::fs::File::create(temp)?);
-            image::codecs::webp::WebPEncoder::new_lossless(file)
+            let mut bytes = Vec::new();
+            image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
                 .encode(&straight, pixmap.width(), pixmap.height(), image::ExtendedColorType::Rgba8)
-                .map_err(|_| SaveError::Encode(sharex_l10n::tr(s::ImageIO_WebPEncodingFailed).to_string()))
+                .map_err(|_| SaveError::Encode(sharex_l10n::tr(s::ImageIO_WebPEncodingFailed).to_string()))?;
+            write_file(temp, &bytes)
         }
         ".bmp" | ".gif" => {
             use sharex_tools::image_converter::{BmpBitDepth, ConvertOptions, GifQuality, ImageConverterOutputFormat};
+            // The converter's `save` creates a missing folder; C# fails there, as the other formats here do.
+            if let Some(parent) = temp.parent().filter(|p| !p.as_os_str().is_empty() && !p.is_dir()) {
+                return Err(SaveError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{} does not exist", parent.display()))));
+            }
             let straight = image::RgbaImage::from_raw(pixmap.width(), pixmap.height(), codec::unpremultiply_pipeline(pixmap))
                 .ok_or_else(|| SaveError::Encode("the image has no pixels".into()))?;
             let options = ConvertOptions {
@@ -237,18 +249,29 @@ fn encode_to(pixmap: &Pixmap, ext: &str, quality: u8, _lossless: bool, temp: &Pa
         // C# writes TIFF through GDI+, on Windows only; the `image` crate writes it everywhere (DIFFERENCES D070).
         ".tif" | ".tiff" => {
             let straight = codec::unpremultiply_for_encoder(pixmap);
-            let file = std::io::BufWriter::new(std::fs::File::create(temp)?);
+            let mut bytes = std::io::Cursor::new(Vec::new());
             {
                 use image::ImageEncoder;
-                image::codecs::tiff::TiffEncoder::new(file).write_image(&straight, pixmap.width(), pixmap.height(), image::ExtendedColorType::Rgba8).map_err(encode_err)
+                image::codecs::tiff::TiffEncoder::new(&mut bytes)
+                    .write_image(&straight, pixmap.width(), pixmap.height(), image::ExtendedColorType::Rgba8)
+                    .map_err(encode_err)?;
             }
+            write_file(temp, bytes.get_ref())
         }
         _ => {
             let bytes = codec::encode_png(pixmap).map_err(SaveError::Encode)?;
-            std::fs::write(temp, bytes)?;
-            Ok(())
+            write_file(temp, &bytes)
         }
     }
+}
+
+/// Writes a whole file, reporting a failed write or close as `FileStream`'s dispose does.
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+    use std::io::Write as _;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
 }
 
 /// The image over a solid background (`FlattenOnto`): `Clear(background)`, then the pixels drawn over it.

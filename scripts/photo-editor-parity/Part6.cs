@@ -46,6 +46,22 @@ static class Part6
             File.WriteAllBytes(Path.Combine(io, "orientation6.jpg"), WithOrientation(File.ReadAllBytes(jpeg), 6));
             File.WriteAllBytes(Path.Combine(io, "orientation2.jpg"), WithOrientation(File.ReadAllBytes(jpeg), 2));
         }
+        // Files only C# writes: lossy WebP (the Rust encoder is lossless only), an icon holding a PNG, and a project
+        // whose document.json is damaged inside the zip.
+        using (SKBitmap source = Source(false)) ImageIO.SaveBitmap(source, Path.Combine(io, "lossy.webp"), 90);
+        byte[] png = File.ReadAllBytes(Path.Combine(io, "cs_png.png"));
+        byte[] ico = [0, 0, 1, 0, 1, 0, 12, 9, 0, 0, 1, 0, 32, 0, .. BitConverter.GetBytes(png.Length), 22, 0, 0, 0, .. png];
+        File.WriteAllBytes(Path.Combine(io, "icon.ico"), ico);
+        string corrupt = Path.Combine(io, "corrupt.sxpe");
+        using (FileStream fs = File.Create(corrupt))
+        using (System.IO.Compression.ZipArchive zip = new(fs, System.IO.Compression.ZipArchiveMode.Create))
+        using (StreamWriter json = new(zip.CreateEntry("document.json", System.IO.Compression.CompressionLevel.Optimal).Open()))
+        {
+            json.Write("{\"Version\": 1, \"Width\": 4, \"Height\": 4, \"Layers\": [], \"Guides\": [" + string.Join(",", Enumerable.Range(0, 200).Select(i => $"{{\"Horizontal\": true, \"Position\": {i}}}")) + "]}");
+        }
+        byte[] damaged = File.ReadAllBytes(corrupt);
+        for (int i = 50; i < 60; i++) damaged[i] ^= 0x5A;
+        File.WriteAllBytes(corrupt, damaged);
 
         using (PixelWriter w = new(Path.Combine(output, "image_io.bin")))
         {
@@ -95,6 +111,7 @@ static class Part6
         {
             sb.Append($"error {name}: {Message(Path.Combine(scratch, name))}\n");
         }
+        sb.Append($"error corrupt.sxpe: {Message(corrupt)}\n");
         foreach (string name in new[] { "a.SXPE", "a.png", "a.JPG", "a.heic", "a.txt", "a" })
         {
             sb.Append($"kind {name} project={Dump.B(ImageIO.IsProject(name))} supported={Dump.B(ImageIO.IsSupported(name))}\n");

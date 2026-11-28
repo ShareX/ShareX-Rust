@@ -45,8 +45,8 @@ fn images_decode_as_in_csharp() {
             failures.push(format!("{file}: max {} in {} channels", d.max, d.channels));
         }
     }
-    // Every file both sides wrote, and the two oriented JPEGs.
-    assert_eq!(checked, image_files().len() * 2 + 2, "files decoded");
+    // Every file both sides wrote, the two oriented JPEGs, the lossy WebP and the icon.
+    assert_eq!(checked, image_files().len() * 2 + 4, "files decoded");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -78,6 +78,44 @@ fn both_writers_store_the_same_pixels() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The encoders as they are now still write what C# reads back as its own files' pixels: each image saved again and
+/// opened here, against C#'s decode of the file it wrote (JPEG: no further from the source than C#'s).
+#[test]
+fn encoders_still_write_what_csharp_writes() {
+    let goldens = read_pixels("image_io.bin");
+    let dir = std::env::temp_dir().join(format!("photo-editor-encode-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut failures = Vec::new();
+    for (name, opaque) in image_files() {
+        let translucent = pixmap(0, 12, 9);
+        let source = if opaque { image_io::flatten_onto(&translucent, Color::rgb(30, 60, 90)) } else { translucent };
+        let path = dir.join(name);
+        image_io::save_bitmap(&source, &path, 90, name == "lossless.webp").expect(name);
+        let ours = image_io::decode_image(&path).expect(name);
+        let cs = &goldens.iter().find(|(n, _)| *n == format!("decode/cs_{name}")).expect("golden").1;
+        if name.ends_with(".jpg") {
+            let error = |decoded: &[u8]| decoded.iter().zip(source.data()).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>() as f64 / decoded.len() as f64;
+            if error(ours.data()) > error(&cs.rgba) {
+                failures.push(format!("{name}: further from the source than C#'s"));
+            }
+        } else if ours.data() != &cs.rgba[..] {
+            failures.push(format!("{name}: max {}", diff(ours.data(), &cs.rgba).max));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Saving BMP or GIF into a folder that does not exist fails, as in C#, rather than making the folder.
+#[test]
+fn saving_into_a_missing_folder_fails() {
+    let dir = std::env::temp_dir().join(format!("photo-editor-missing-{}", std::process::id())).join("nope");
+    for name in ["a.bmp", "a.gif", "a.png"] {
+        assert!(image_io::save_bitmap(&pixmap(0, 12, 9), &dir.join(name), 90, false).is_err(), "{name}");
+    }
+    assert!(!dir.exists());
 }
 
 /// `FlattenOnto` over an opaque and a translucent background.
@@ -145,6 +183,8 @@ fn produce() -> String {
         writeln!(s, "error {name}: {message}").unwrap();
     }
     let _ = std::fs::remove_dir_all(&scratch);
+    let corrupt = image_io::open(&io_dir().join("corrupt.sxpe")).err().map_or("opened".to_string(), |e| e.to_string());
+    writeln!(s, "error corrupt.sxpe: {corrupt}").unwrap();
     for name in ["a.SXPE", "a.png", "a.JPG", "a.heic", "a.txt", "a"] {
         writeln!(s, "kind {name} project={} supported={}", b(image_io::is_project(Path::new(name))), b(image_io::is_supported(Path::new(name)))).unwrap();
     }

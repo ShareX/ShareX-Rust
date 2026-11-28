@@ -554,7 +554,9 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<PhotoDocument, ProjectErro
     let text = {
         let mut entry = zip.by_name("document.json").map_err(|_| invalid("The project file is missing document.json."))?;
         let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes)?;
+        // A damaged entry (bad deflate data or checksum) is a damaged project, as `DeflateStream`'s
+        // `InvalidDataException` is in C#.
+        entry.read_to_end(&mut bytes).map_err(|_| invalid("The project file is damaged."))?;
         String::from_utf8(bytes).map_err(|_| invalid("The project file is damaged."))?
     };
     let dto = json::parse(&text).map_err(|e| invalid(format!("The project file is damaged: {e}")))?;
@@ -650,7 +652,7 @@ impl<R: Read + Seek> Reader<R> {
     fn png(&mut self, name: &str) -> Result<Pixmap, ProjectError> {
         let mut entry = self.zip.by_name(name).map_err(|_| invalid(format!("The project file is missing {name}.")))?;
         let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes)?;
+        entry.read_to_end(&mut bytes).map_err(|_| invalid(format!("The project file's {name} is damaged.")))?;
         codec::decode_premultiplied(&bytes).map_err(|_| invalid(format!("Could not decode {name}.")))
     }
 
