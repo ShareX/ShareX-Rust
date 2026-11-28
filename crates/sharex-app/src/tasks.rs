@@ -62,6 +62,12 @@ pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: T
     run_after_quick_task_menu(image, metadata, task, cx);
 }
 
+/// `RunImageTask(metadata, taskSettings, skipQuickTaskMenu: true, skipAfterCaptureWindow: true)`: the after capture
+/// tasks at once (Auto capture).
+pub fn run_capture_task_directly(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+    run_image_task(image, metadata, task, None, cx);
+}
+
 /// `RunImageTask(metadata, taskSettings, skipQuickTaskMenu: true)`.
 fn run_after_quick_task_menu(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     if task.after_capture_job.contains(AfterCaptureTasks::ShowAfterCaptureWindow) {
