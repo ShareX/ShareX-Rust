@@ -3,7 +3,8 @@
 //
 //   PhotoEditorRef <output folder> [bench]   (scripts/photo-editor-parity/regenerate.sh builds and runs it)
 //
-// Writes compositor.bin (named premultiplied RGBA images), layer_ops.bin, commands.txt and history.txt. "bench"
+// Writes compositor.bin (named premultiplied RGBA images), layer_ops.bin, commands.txt, history.txt, vector.txt,
+// shapes.bin, text.txt (text layout with Segoe UI and Arial), text.bin and paths.txt. "bench"
 // instead prints the time to flatten a few document sizes.
 using System.Diagnostics;
 using System.Globalization;
@@ -29,6 +30,11 @@ using (PixelWriter w = new(Path.Combine(output, "compositor.bin"))) Cases.Compos
 using (PixelWriter w = new(Path.Combine(output, "layer_ops.bin"))) Cases.LayerOpsCases(w);
 File.WriteAllText(Path.Combine(output, "commands.txt"), Cases.CommandCases().ReplaceLineEndings("\n"));
 File.WriteAllText(Path.Combine(output, "history.txt"), Cases.HistoryCases().ReplaceLineEndings("\n"));
+File.WriteAllText(Path.Combine(output, "vector.txt"), Part2.VectorCases().ReplaceLineEndings("\n"));
+using (PixelWriter w = new(Path.Combine(output, "shapes.bin"))) Part2.ShapeCases(w);
+File.WriteAllText(Path.Combine(output, "text.txt"), Part2.TextLayoutCases().ReplaceLineEndings("\n"));
+using (PixelWriter w = new(Path.Combine(output, "text.bin"))) Part2.TextRenderCases(w);
+File.WriteAllText(Path.Combine(output, "paths.txt"), Part2.PathHistoryCases().ReplaceLineEndings("\n"));
 Console.WriteLine($"wrote {output}");
 
 static class Cases

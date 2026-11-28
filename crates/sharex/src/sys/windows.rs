@@ -288,3 +288,31 @@ impl Write for Stream {
         Ok(())
     }
 }
+
+/// Starts `exe` with `args` (`ShellExecute`), with the `runas` verb when `as_admin` (the elevation prompt).
+pub fn start_process(exe: &std::path::Path, args: &[String], as_admin: bool) -> io::Result<()> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    // `ProcessStartInfo.Arguments`: each argument quoted when it holds a space.
+    let params = args.iter().map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.clone() }).collect::<Vec<_>>().join(" ");
+    let verb = wide(if as_admin { "runas" } else { "open" });
+    let file = wide(&exe.to_string_lossy());
+    let params = wide(&params);
+    let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), params.as_ptr(), null(), SW_SHOWNORMAL) };
+    // Anything above 32 is success.
+    if result as isize > 32 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Waits up to `timeout` for process `pid` to exit (`-restart-after`).
+pub fn wait_for_exit(pid: u32, timeout: Duration) {
+    use windows_sys::Win32::System::Threading::{PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return;
+        }
+        WaitForSingleObject(process, timeout.as_millis().min(u32::MAX as u128) as u32);
+        CloseHandle(process);
+    }
+}

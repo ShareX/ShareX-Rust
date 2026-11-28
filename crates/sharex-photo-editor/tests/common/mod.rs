@@ -244,6 +244,7 @@ pub fn dump_layer(l: &Layer) -> String {
             g.artboard_bounds.map_or("-".to_string(), |a| format!("{},{},{},{}", a.left, a.top, a.right, a.bottom))
         )
         .unwrap(),
+        _ => {}
     }
     s
 }
@@ -260,4 +261,67 @@ pub fn sections(text: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// Splits a line into its numbers and the text between them.
+fn tokens(line: &str) -> (Vec<f64>, Vec<String>) {
+    let mut numbers = Vec::new();
+    let mut texts = vec![String::new()];
+    let mut chars = line.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        let starts_number = c.is_ascii_digit() || (c == '-' && texts.last().is_some_and(|t| !t.ends_with(|x: char| x.is_alphanumeric())));
+        if starts_number {
+            let mut n = String::new();
+            n.push(c);
+            chars.next();
+            while let Some(&d) = chars.peek() {
+                if d.is_ascii_digit() || d == '.' || d == 'E' || d == 'e' || ((d == '-' || d == '+') && n.ends_with(['E', 'e'])) {
+                    n.push(d);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            match n.parse::<f64>() {
+                Ok(v) => {
+                    numbers.push(v);
+                    texts.push(String::new());
+                }
+                Err(_) => texts.last_mut().unwrap().push_str(&n),
+            }
+        } else {
+            texts.last_mut().unwrap().push(c);
+            chars.next();
+        }
+    }
+    (numbers, texts)
+}
+
+/// The largest difference between the numbers of two lines whose other text is the same, or `None` when the text
+/// differs.
+pub fn line_number_diff(a: &str, b: &str) -> Option<f64> {
+    let (na, ta) = tokens(a);
+    let (nb, tb) = tokens(b);
+    if ta != tb || na.len() != nb.len() {
+        return None;
+    }
+    Some(na.iter().zip(&nb).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max))
+}
+
+/// Compares two text sections line by line, allowing numbers to differ by up to `tolerance`. Returns the largest
+/// number difference, or an error describing the first line that differs otherwise.
+pub fn compare_section(actual: &str, expected: &str, tolerance: f64) -> Result<f64, String> {
+    let (a, e): (Vec<&str>, Vec<&str>) = (actual.lines().collect(), expected.lines().collect());
+    if a.len() != e.len() {
+        return Err(format!("{} lines, C# has {}", a.len(), e.len()));
+    }
+    let mut max = 0.0f64;
+    for (x, y) in a.iter().zip(&e) {
+        match line_number_diff(x, y) {
+            Some(d) if d <= tolerance => max = max.max(d),
+            Some(d) => return Err(format!("numbers off by {d}:\nC#:   {y}\nRust: {x}")),
+            None => return Err(format!("C#:   {y}\nRust: {x}")),
+        }
+    }
+    Ok(max)
 }

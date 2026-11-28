@@ -7946,6 +7946,7 @@ dependencies = [
 name = "sharex-photo-editor"
 version = "0.1.0"
 dependencies = [
+ "cosmic-text 0.14.2",
  "sharex-l10n",
  "tiny-skia",
 ]
@@ -7966,6 +7967,7 @@ dependencies = [
  "block2 0.6.2",
  "dispatch2",
  "futures-lite",
+ "gif 0.14.2",
  "image",
  "libc",
  "libspa",

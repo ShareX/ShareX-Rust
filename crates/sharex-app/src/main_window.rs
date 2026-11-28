@@ -20,6 +20,7 @@ use gpui::{
 use sharex_core::TaskViewMode;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
+use sharex_ui::dismiss::Kind as DismissKind;
 use sharex_ui::flyout::{dismiss_layer, FlyoutMenu};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::tool_grid::ToolGrid;
@@ -73,6 +74,9 @@ pub struct MainWindow {
     task_menu: task_menu::TaskMenuState,
     /// The right button went down beside the tasks, so its release opens the area's menu.
     task_area_right_press: bool,
+    /// A right press on a task card or row, whose release opens that task's menu. A press a popup's dismiss layer took
+    /// never sets it, so its release opens nothing, as Avalonia's overlay keeps the pointer it pressed.
+    task_right_press: bool,
     /// The keyboard focus of the task area (`ThumbnailPanel`).
     focus: gpui::FocusHandle,
     /// The window's own focus, while nothing in it has the focus: GPUI only gives keys to the focused element and
@@ -208,6 +212,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 task_area_menu: None,
                 task_menu: Default::default(),
                 task_area_right_press: false,
+                task_right_press: false,
                 focus,
                 window_focus: cx.focus_handle(),
                 dragged_files: None,
@@ -754,13 +759,17 @@ impl MainWindow {
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(|this, e: &MouseUpEvent, window, cx| {
+                    this.task_right_press = false;
                     if std::mem::take(&mut this.task_area_right_press) {
                         this.open_task_area_menu(e.position, window, cx);
                     }
                 }),
             )
             // Released outside the task area: no menu, and no later release opens one.
-            .on_mouse_up_out(MouseButton::Right, cx.listener(|this, _, _, _| this.task_area_right_press = false))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(|this, _, _, _| {
+                this.task_area_right_press = false;
+                this.task_right_press = false;
+            }))
             .children(view)
             .children(hotkeys)
     }
@@ -894,12 +903,9 @@ impl Render for MainWindow {
             // can start one from a file list that arrives after the drag left). Drop it so the release uploads nothing.
             .capture_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, window, cx| {
                 v.preview_window_press();
-                // A context menu closes on a press outside it, and the press goes on to what is under it, as the
-                // `ContextMenu`'s light dismiss passes it through: a right press on another task selects it and its
-                // release opens that task's menu.
-                if v.task_area_menu.as_ref().is_some_and(|(_, menu)| !menu.read(cx).contains(e.position, cx)) {
-                    v.task_area_menu = None;
-                    cx.notify();
+                // A right press starts over: one whose release went missing (a left click while it was held) opens nothing.
+                if e.button == MouseButton::Right {
+                    v.task_right_press = false;
                 }
                 if v.dragged_files.take().is_some() {
                     cx.stop_active_drag(window);
@@ -930,17 +936,32 @@ impl Render for MainWindow {
                     .child(div().flex_1().min_w_0().relative().child(content))
                     .when_some(drop_overlay, |d, kind| d.child(Self::drop_overlay(kind, cx))),
             )
-            .when(self.flyout.is_some(), |d| {
-                d.child(dismiss_layer(move |_, cx| {
+            // The navigation menus are `ContextMenu`s, which let the press that closes them through (a click on another
+            // menu button opens its menu); the Tools grid is a `Flyout`, which doesn't.
+            .when_some(self.flyout.as_ref().map(|(_, f)| match f {
+                NavFlyout::Menu(_) => DismissKind::ContextMenu,
+                NavFlyout::Grid(_) => DismissKind::Popup,
+            }), |d, kind| {
+                let entity = entity.clone();
+                d.child(dismiss_layer(kind, move |_, cx| {
                     entity.update(cx, |v, cx| {
                         v.flyout = None;
+                        // The press the layer took never reaches the window's own listener, which starts a right press over.
+                        v.task_right_press = false;
                         cx.notify();
                     })
                 }))
             })
-            // `PlacementMode.Pointer`: the menu's top-left at the pointer.
+            // `PlacementMode.Pointer`: the menu's top-left at the pointer. A `ContextMenu`: a right press on another task
+            // closes it and selects that task, and its release opens that task's menu.
             .when_some(task_area_menu, |d, (position, menu)| {
-                d.child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
+                d.child(dismiss_layer(DismissKind::ContextMenu, move |_, cx| {
+                    entity.update(cx, |v, cx| {
+                        v.task_area_menu = None;
+                        cx.notify();
+                    })
+                }))
+                .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
             })
             .children(self.message.clone().map(|text| {
                 div().absolute().bottom(px(20.0)).left_0().right_0().flex().justify_center().child(

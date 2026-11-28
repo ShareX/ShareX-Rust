@@ -15,6 +15,7 @@ use crate::document::{PhotoDocument, format1};
 use crate::items::{AlphaChannel, ColorSamplerPoint, CountGroup, CountItem, Guide, NoteItem, SliceItem};
 use crate::layer::{Layer, LayerId, RasterContent};
 use crate::surface::Mask;
+use crate::vector::{NamedPath, VectorPath};
 
 /// A captured document, shared by history entries and snapshots (`DocumentState`).
 #[derive(Debug)]
@@ -33,6 +34,8 @@ pub struct DocumentState {
     pub(crate) count_groups: Vec<CountGroup>,
     pub(crate) samplers: Vec<ColorSamplerPoint>,
     pub(crate) slices: Vec<SliceItem>,
+    pub(crate) paths: Vec<NamedPath>,
+    pub(crate) work_path: Option<VectorPath>,
     pub(crate) composite: OnceLock<Pixmap>,
 }
 

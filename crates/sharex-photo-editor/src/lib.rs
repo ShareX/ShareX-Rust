@@ -21,22 +21,29 @@ pub mod color;
 pub mod commands;
 pub mod compositor;
 pub mod document;
+pub mod font;
 pub mod geometry;
 pub mod history;
 pub mod items;
 pub mod layer;
 pub mod layer_ops;
 pub mod skia;
+pub mod shape;
 pub mod surface;
+pub mod text;
+pub mod vector;
 
 pub use blend::LayerBlendMode;
 pub use color::Color;
 pub use commands::{CommandOutcome, DropPosition, LayerAlignment, MaskMode};
 pub use document::{Changes, Invalidation, PhotoDocument};
-pub use geometry::{PointI, Rect, RectI};
+pub use geometry::{Matrix, Point, PointI, Rect, RectI, Size};
 pub use history::{DocumentState, EntryId, History, HistoryEntry};
 pub use layer::{GroupContent, Layer, LayerContent, LayerId, LayerKind, RasterContent};
+pub use shape::{ShapeContent, StrokeCap, StrokeJoin, StrokePosition};
 pub use surface::{Mask, Surface};
+pub use text::{TextAlignment, TextAntiAlias, TextContent};
+pub use vector::{FillType, NamedPath, PathAnchor, SubPath, VectorPath};
 
 /// tiny-skia, whose `Pixmap` the compositor renders into.
 pub use tiny_skia;

@@ -27,7 +27,7 @@ enum Command {
 }
 
 fn parse_args() -> Command {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (args, _) = take_restart_after(std::env::args().skip(1).collect());
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let name = arg.trim_start_matches(['-', '/']);
@@ -111,8 +111,54 @@ fn usage_text() -> String {
     format!("{HELP_HEAD}{}", cli_routes::usage_text())
 }
 
+/// `-restart-after <pid>`: a restarted ShareX waits for the one that started it to exit, so that it gets the single
+/// instance channel instead of handing its arguments to the instance that is closing.
+const RESTART_AFTER: &str = "restart-after";
+
+fn is_restart_after(arg: &str) -> bool {
+    arg.trim_start_matches(['-', '/']).eq_ignore_ascii_case(RESTART_AFTER) && (arg.starts_with('-') || arg.starts_with('/'))
+}
+
+/// The arguments without `-restart-after <pid>`, and the pid.
+fn take_restart_after(args: Vec<String>) -> (Vec<String>, Option<u32>) {
+    let mut out = Vec::with_capacity(args.len());
+    let mut pid = None;
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        if is_restart_after(&arg) {
+            pid = iter.next().and_then(|p| p.parse().ok());
+        } else {
+            out.push(arg);
+        }
+    }
+    (out, pid)
+}
+
+/// `RestartIfRequested`: starts ShareX again with the options that set this process up (data folder, sandbox, hotkeys,
+/// single instance), as administrator with `-silent` when asked, after this process exits.
+fn restart(as_admin: bool, args: &[String]) {
+    let Ok(exe) = std::env::current_exe() else { return log::error!("restart: the executable path is unknown") };
+    let mut next: Vec<String> = args
+        .iter()
+        .filter(|a| (a.starts_with('-') || a.starts_with('/')) && sharex_app::is_process_setup_flag(a.trim_start_matches(['-', '/'])))
+        .cloned()
+        .collect();
+    if as_admin {
+        next.push("-silent".into());
+    }
+    next.push(format!("-{RESTART_AFTER}"));
+    next.push(std::process::id().to_string());
+    log::info!("ShareX restarting{}.", if as_admin { " as administrator" } else { "" });
+    if let Err(e) = sys::start_process(&exe, &next, as_admin) {
+        log::error!("restarting ShareX failed: {e}");
+    }
+}
+
 fn main() {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let (raw_args, restart_after) = take_restart_after(std::env::args().skip(1).collect());
+    if let Some(pid) = restart_after {
+        sys::wait_for_exit(pid, std::time::Duration::from_secs(10));
+    }
     if let Some(exit) = early_exit(&raw_args) {
         attach_parent_console();
         match exit {
@@ -156,6 +202,7 @@ fn main() {
     };
     let _socket_cleanup = listener.as_ref().map(sys::Listener::cleanup);
 
+    let restart_args = raw_args.clone();
     sharex_ui::application().run(move |cx| {
         gpui::init(cx);
         if let Some(detected) = forwarded_errors {
@@ -197,6 +244,12 @@ fn main() {
             }
         }
     });
+    log::info!("ShareX closed.");
+    if let Some(as_admin) = sharex_app::take_restart_request() {
+        // The channel goes with this process; the new one waits for that (`-restart-after`).
+        drop(_socket_cleanup);
+        restart(as_admin, &restart_args);
+    }
 }
 
 /// What a running instance refuses to take from a later launch: options that decide how that instance started, and the
@@ -270,8 +323,25 @@ fn claim_single_instance(paths: &sharex_core::AppPaths, options: &sharex_app::St
 /// What may be logged of a record: `None` drops it, `Some` is the text to log. The FTP library logs every control line at
 /// trace, `PASS <password>` included, and a specific `RUST_LOG` directive can reach it past the module filter, so its
 /// records below info are dropped here and a `PASS` or `ACCT` line is redacted wherever it comes from.
+///
+/// `libwayshot-xcap` (the Wayland screen grabber behind `xcap`) logs "Ignoring a wl_output with version < 4." at error
+/// level for every registry global that is not a `wl_output`, so each Wayland capture added dozens of false errors
+/// (thousands during one recording). That line is dropped.
 fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String> {
     if target.starts_with("suppaftp") && level > log::Level::Info {
+        return None;
+    }
+    let is_libwayshot = target == "libwayshot_xcap"
+        || target.starts_with("libwayshot_xcap::")
+        || target == "libwayshot"
+        || target.starts_with("libwayshot::");
+    if is_libwayshot
+        && matches!(level, log::Level::Error | log::Level::Warn)
+        && matches!(
+            message,
+            "Ignoring a wl_output with version < 4." | "Ignoring a wl_output with version < 4"
+        )
+    {
         return None;
     }
     let (prefix, line) = match message.find("OUT: ") {
@@ -379,6 +449,19 @@ fn attach_parent_console() {}
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn restart_after_is_taken_out_of_the_arguments() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (rest, pid) = take_restart_after(args(&["-portable", "-silent", "-restart-after", "1234", "-RectangleRegion"]));
+        assert_eq!(rest, args(&["-portable", "-silent", "-RectangleRegion"]));
+        assert_eq!(pid, Some(1234));
+        let (rest, pid) = take_restart_after(args(&["--Restart-After", "x", "file.png"]));
+        assert_eq!((rest, pid), (args(&["file.png"]), None));
+        // A file named like the option is not the option.
+        assert_eq!(take_restart_after(args(&["restart-after", "5"])).1, None);
+    }
+
     use super::guard_record;
     use log::Level;
 
@@ -393,6 +476,19 @@ mod tests {
         assert_eq!(guard_record("other", Level::Info, "acct hunter2").as_deref(), Some("ACCT ***"));
         assert_eq!(guard_record("other", Level::Info, "Passing the test").as_deref(), Some("Passing the test"));
         assert_eq!(guard_record("other", Level::Info, "USER bob").as_deref(), Some("USER bob"));
+        assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Error, "Ignoring a wl_output with version < 4."), None);
+        assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Warn, "Ignoring a wl_output with version < 4."), None);
+        assert_eq!(guard_record("libwayshot::dispatch", Level::Error, "Ignoring a wl_output with version < 4."), None);
+        assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Error, "real failure").as_deref(), Some("real failure"));
+        assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Warn, "real warning").as_deref(), Some("real warning"));
+        assert_eq!(
+            guard_record("libwayshot_xcap::dispatch", Level::Error, "Ignoring a wl_output with version < 4: unexpected detail").as_deref(),
+            Some("Ignoring a wl_output with version < 4: unexpected detail")
+        );
+        assert_eq!(
+            guard_record("sharex_app::screen_recording", Level::Error, "Ignoring a wl_output with version < 4.").as_deref(),
+            Some("Ignoring a wl_output with version < 4.")
+        );
     }
 
     use super::*;

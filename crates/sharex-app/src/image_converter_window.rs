@@ -958,7 +958,7 @@ impl Render for ImageConverterWindow {
             )
             .when(self.open_combo.is_some() || self.picker.is_some(), |d| {
                 let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |w, cx| {
+                d.child(dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |w, cx| {
                     let _ = e.update(cx, |v, cx| {
                         let key = v.open_combo.map_or(BACKGROUND_KEY, Combo::id);
                         sharex_ui::dismiss::closed_by_press(key, w.mouse_position());
