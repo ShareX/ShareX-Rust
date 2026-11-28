@@ -270,7 +270,7 @@ pub fn suggestion_list(
 
 /// The rows of a drop-down list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ListRows {
+enum ListRows {
     /// A `ComboBox`'s `ComboBoxItem`s: ShareX's padding 10,8 and radius 4, 6px in from the sides and touching each
     /// other, in Fluent's popup with 4px above the first and below the last (`ComboBoxDropdownContentMargin`).
     /// Measured on the reference: 34px apart, the selected one 34px tall, 6px from the border.
@@ -283,21 +283,21 @@ pub enum ListRows {
 
 /// The geometry of a [`ListRows`] list.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ListGeometry {
+struct ListGeometry {
     /// The padding of each row, left, top, right and bottom, inside its margin.
-    pub padding: [f32; 4],
+    padding: [f32; 4],
     /// The space between a row and the popup's sides, inside its 1px border.
-    pub inset: f32,
+    inset: f32,
     /// The space above the first row and below the last, inside the border.
-    pub padding_y: f32,
+    padding_y: f32,
     /// The rows' corner radius.
-    pub radius: f32,
+    radius: f32,
     /// The popup's maximum height (`ComboBox.MaxDropDownHeight`, `AutoCompleteListMaxHeight`).
-    pub max_height: f32,
+    max_height: f32,
 }
 
 impl ListRows {
-    pub const fn geometry(self) -> ListGeometry {
+    const fn geometry(self) -> ListGeometry {
         match self {
             ListRows::ComboBox => ListGeometry { padding: [10.0, 8.0, 10.0, 8.0], inset: 6.0, padding_y: 4.0, radius: 4.0, max_height: 504.0 },
             // 12px left of the text from the popup's outer edge: the row starts on the border, 1px out.
@@ -307,7 +307,8 @@ impl ListRows {
 
     /// How far apart the rows are, for text `size` px high: Avalonia rounds a `TextBlock`'s line up to whole pixels
     /// (Segoe UI 13px: 17.3 to 18), where GPUI keeps the fraction and the rows came out 1px shorter.
-    pub fn row_height(self, size: f32) -> f32 {
+    #[cfg(test)]
+    fn row_height(self, size: f32) -> f32 {
         let g = self.geometry();
         g.padding[1] + text_block_line(size) + g.padding[3]
     }
@@ -315,7 +316,7 @@ impl ListRows {
 
 /// The height of a one-line `TextBlock` of `size` px in ShareX's TextBlock font (`ShareX.FontFamily.Default`):
 /// Avalonia measures the line at the font's own spacing and rounds it up to whole pixels.
-pub fn text_block_line(size: f32) -> f32 {
+fn text_block_line(size: f32) -> f32 {
     let spacing = if crate::default_font_family() == "Segoe UI" { 2724.0 / 2048.0 } else { crate::fonts::INTER_LINE_HEIGHT };
     // A hair under, so a size whose line is a whole number of pixels doesn't round up past it.
     (size * spacing - 0.001).ceil()
@@ -323,13 +324,6 @@ pub fn text_block_line(size: f32) -> f32 {
 
 /// The size of the text in a drop-down list (`ShareX.FontSize.Default`).
 const LIST_TEXT_SIZE: f32 = 13.0;
-
-/// Where the scroll bar's layout anchor goes in a [`ListRows`] list so that GPUI measures the content as tall as it is
-/// ([`crate::scroll_bar::ScrollBar::content_top`]): GPUI takes the span of the children's border boxes plus the
-/// padding, which leaves out the 1px border at each end, so the anchor sits 2px above the first row.
-fn scroll_anchor_top(g: &ListGeometry) -> f32 {
-    g.padding_y - 2.0
-}
 
 #[allow(clippy::too_many_arguments)]
 fn drop_down_list(
@@ -389,7 +383,7 @@ fn drop_down_list(
     }
     // No shadow: Fluent's `ComboBox` popup border sets no `BoxShadow` (measured on screen: nothing changes outside the
     // C# drop-down when it opens), as for the menus (#567).
-    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0).content_top(scroll_anchor_top(&g)))
+    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0).viewer_padding(g.padding_y))
         .min_w(px(min_width))
         .max_h(px(g.max_height))
         .overflow_y_scroll()
@@ -433,23 +427,6 @@ mod list_tests {
         // 2048 / 2724 * 18 is exactly 18px of Segoe UI line, or a hair over in floating point.
         let spacing = if crate::default_font_family() == "Segoe UI" { 2724.0 / 2048.0 } else { crate::fonts::INTER_LINE_HEIGHT };
         assert_eq!(text_block_line(18.0 / spacing), 18.0);
-    }
-
-    #[test]
-    fn the_scroll_anchor_makes_the_measured_content_the_real_one() {
-        // GPUI: content = last row's bottom - min(anchor, first row's top) + padding; it must equal the list's height,
-        // borders included, so a list that fits doesn't scroll and one that doesn't scrolls to its last pixel.
-        for rows in [ListRows::ComboBox, ListRows::ListBox] {
-            let g = rows.geometry();
-            let n = 5.0;
-            let row = rows.row_height(13.0);
-            let total = 1.0 + g.padding_y + n * row + g.padding_y + 1.0;
-            let first_top = 1.0 + g.padding_y;
-            let last_bottom = first_top + n * row;
-            let anchor = 1.0 + scroll_anchor_top(&g);
-            let measured = last_bottom - anchor.min(first_top) + 2.0 * g.padding_y;
-            assert_eq!(measured, total, "{rows:?}");
-        }
     }
 
     #[test]

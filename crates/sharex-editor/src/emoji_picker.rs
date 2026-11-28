@@ -232,7 +232,6 @@ impl Render for EmojiPicker {
         });
         let trigger = sharex_ui::form::combo_box("emoji-group", group_name, GROUP_WIDTH, true, self.group_open, &p)
             .w_full()
-            .font_weight(gpui::FontWeight::NORMAL)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.group_open = !this.group_open;
                 cx.notify();
