@@ -297,6 +297,12 @@ fn row_a11y(task: &str, hotkey: &str, index: usize, selected: bool) -> sharex_ui
     sharex_ui::a11y::OptionA11y::new(task.to_string(), index, selected, false).description(hotkey.to_string())
 }
 
+/// A left press on one of a row's buttons: the button's alone (Avalonia's `Button` handles it), so the row doesn't
+/// select. The row's pointer tracking still sees it, as the reference's `ListBoxItem` shows it pressed.
+fn button_press(_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App) {
+    cx.stop_propagation();
+}
+
 /// The hotkey button's padding (`Button.hotkey-capture`, 16 each side) and border (ShareX's `Button`, 1 each side).
 const HOTKEY_BUTTON_CHROME: f32 = 2.0 * 16.0 + 2.0 * 1.0;
 /// The column spacing in a row's hotkey cell and the status icon's width after it.
@@ -442,7 +448,13 @@ impl Render for HotkeySettingsWindow {
         };
         let rows = sharex_ui::a11y::list_box(div().id("hotkey-rows"), hotkeys.len()).track_scroll(&scroll);
         let mut rows = sharex_ui::focus::list_keys(rows, &focus, hotkeys.len(), current, sharex_ui::focus::ListKind::Vertical, select).flex_1().overflow_y_scroll().flex().flex_col();
-        let hover = hsla(p.control_background_hover);
+        // `Border.hotkey-item` takes `Control.Background.Hover` with the pointer over it and selected; the `ListBoxItem`
+        // under it keeps Fluent's pressed fill (`list_medium`), which shows when a press on one of the row's buttons is
+        // dragged off the row. Keyed by row, as the row elements are.
+        let count = hotkeys.len();
+        let pointer = sharex_ui::list_item::pointer("hotkey-rows", |k| k.parse::<usize>().is_ok_and(|i| i < count), window, cx);
+        let hover = p.control_background_hover;
+        let pressed = p.list_medium();
         for (index, hk) in hotkeys.iter().enumerate() {
             let selected = self.selected == Some(index);
             let focus = focus.clone();
@@ -469,6 +481,7 @@ impl Render for HotkeySettingsWindow {
                 .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(sharex_core::text::hotkey_type_description(job)))
                 .children(customized.then(|| icon(i::EDIT, 14.0, p.accent_icon)))
                 .child(sharex_ui::controls::button_icon(i::CHEVRON_DOWN, 14.0, false, true, &p))
+                .on_mouse_down(gpui::MouseButton::Left, button_press)
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.selected = Some(index);
                     v.open_task_menu(index, cx);
@@ -481,25 +494,31 @@ impl Render for HotkeySettingsWindow {
             }
             let mut a11y = row_a11y(sharex_core::text::hotkey_type_description(job), &hotkey_text, index, selected);
             a11y.focused = has_focus && current == Some(index);
+            let key = SharedString::from(index.to_string());
+            let (over, held) = sharex_ui::list_item::pointer_at(&key, &pointer, window, cx);
+            let view = cx.entity().downgrade();
             rows = rows.child(
                 sharex_ui::focus::list_item(a11y.apply(div().id(("row", index))))
                     .relative()
                     .px(px(4.0))
                     .py(px(3.0))
                     .rounded(px(4.0))
-                    .when(selected, |d| d.bg(hover))
-                    .hover(move |s| s.bg(hover))
+                    .when(selected || over, |d| d.bg(hsla(hover)))
+                    .when(!selected && !over && held, |d| d.bg(hsla(pressed)))
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .on_click(cx.listener(move |v, _, window, cx| {
-                        // A click on one of the row's buttons leaves the focus on the button.
-                        if window.focused(cx).is_none_or(|f| f == v.focus || f == focus) {
-                            sharex_ui::focus::list_clicked(&focus, index, current, window, cx);
-                        }
-                        v.selected = Some(index);
-                        cx.notify();
-                    }))
+                    // The `ListBox` selects as the button goes down; a press on one of the row's buttons is the
+                    // button's (they stop it here), and its click does what the button does.
+                    .map(|d| {
+                        sharex_ui::focus::select_on_press(d, &focus, index, current, move |_, cx| {
+                            let _ = view.update(cx, |v, cx| {
+                                v.selected = Some(index);
+                                cx.notify();
+                            });
+                        })
+                    })
+                    .child(sharex_ui::list_item::pointer_area(key, &pointer))
                     .child(task_cell)
                     .child(
                         sharex_ui::a11y::name(button_frame(("edit-row", index), &p, false, false), tr(m::HotkeySettingsWindow_EditTaskSettings))
@@ -509,6 +528,7 @@ impl Render for HotkeySettingsWindow {
                             .items_center()
                             .justify_center()
                             .child(sharex_ui::controls::button_icon(i::EDIT, 17.0, false, true, &p))
+                            .on_mouse_down(gpui::MouseButton::Left, button_press)
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.selected = Some(index);
                                 crate::task_settings::open_for_hotkey(index, cx);
@@ -528,6 +548,7 @@ impl Render for HotkeySettingsWindow {
                             .whitespace_nowrap()
                             .text_color(hsla(p.text))
                             .child(hotkey_text)
+                            .on_mouse_down(gpui::MouseButton::Left, button_press)
                             .on_click(cx.listener(move |v, _, _, cx| v.toggle_capture(index, cx))),
                     )
                     .child(
@@ -569,7 +590,7 @@ impl Render for HotkeySettingsWindow {
                     .child(div().flex_1().child(tr(m::HotkeySettingsWindow_Task).to_uppercase()))
                     .child(div().w(px(hotkey_column)).flex_none().whitespace_nowrap().child(heading)),
             )
-            .child(rows.vertical_scroll_bar(&scroll, cx))
+            .child(rows.child(sharex_ui::list_item::exit_tracker(&pointer)).vertical_scroll_bar(&scroll, cx))
             .when(empty, |d| {
                 d.child(
                     div()
