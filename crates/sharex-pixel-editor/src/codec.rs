@@ -427,7 +427,8 @@ fn jpeg_complete(bytes: &[u8]) -> bool {
         at += 1;
         match marker {
             0xD9 => return true,
-            0xD0..=0xD7 | 0x01 => continue,
+            // Restarts and TEM have no length; FF 00 outside a scan is more stray bytes, as libjpeg reads it.
+            0xD0..=0xD7 | 0x01 | 0x00 => continue,
             _ => {}
         }
         let Some(length) = bytes.get(at..at + 2).map(|l| usize::from(u16::from_be_bytes([l[0], l[1]]))) else { return false };
