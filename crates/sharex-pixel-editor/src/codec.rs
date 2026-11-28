@@ -57,16 +57,36 @@ pub fn decode(bytes: &[u8]) -> Result<PixelBuffer> {
 /// The most memory one decoded image may take: 4 GiB, far above any sprite (8192 x 8192 is 256 MiB) or tileset strip
 /// the C# app writes (513 tiles of 512 x 512 is about 2 GiB). Skia has no limit; the `image` crate's default of
 /// 512 MiB would turn a large tileset strip into "no pixels" and lose it on the next save. Beyond the limit opening
-/// fails with an error, and within it the buffers are reserved so that running out of memory is an error too, never
-/// an abort.
+/// fails with an error. Within it, what decoding needs is reserved or probed before the decoder starts (see
+/// [`decode_bitmap`]), so running out of memory is an error too, not an abort.
 pub const MAX_DECODE_BYTES: u64 = 4 << 30;
+
+const NOT_ENOUGH_MEMORY: &str = "not enough memory to decode the image";
 
 /// A buffer of `len` zero bytes, or an error when the memory cannot be had.
 fn try_zeroed(len: usize) -> Result<Vec<u8>> {
     let mut buffer = Vec::new();
-    buffer.try_reserve_exact(len).ok().context("not enough memory to decode the image")?;
+    buffer.try_reserve_exact(len).ok().context(NOT_ENOUGH_MEMORY)?;
     buffer.resize(len, 0);
     Ok(buffer)
+}
+
+/// What a decoder may allocate for itself while it reads the pixels, beyond the buffer it reads them into: as much
+/// again as that buffer or one RGBA frame of the image, whichever is larger, and 16 MiB more. That covers the
+/// decoders' own buffers: GIF's frame buffer when the first frame does not fill the image, TIFF's decoding buffer
+/// (as large as the output) and strips, JPEG's colour planes, WebP's, and PNG's rows.
+fn decoder_scratch(width: u32, height: u32, total: u64) -> u64 {
+    total.max(u64::from(width) * u64::from(height) * 4).saturating_add(16 << 20)
+}
+
+/// The output buffer of `total` bytes, after checking that `scratch` more bytes can be had for the decoder: they are
+/// reserved and released at once. A failure is an error.
+fn reserve_for_decode(total: u64, scratch: u64) -> Result<Vec<u8>> {
+    let raw = try_zeroed(usize::try_from(total).ok().context(NOT_ENOUGH_MEMORY)?)?;
+    let mut probe: Vec<u8> = Vec::new();
+    probe.try_reserve_exact(usize::try_from(scratch).ok().context(NOT_ENOUGH_MEMORY)?).ok().context(NOT_ENOUGH_MEMORY)?;
+    drop(probe);
+    Ok(raw)
 }
 
 /// The decoder's samples as straight 8-bit ARGB, converted as the `image` crate's `to_rgba8` does (16-bit samples to
@@ -88,7 +108,7 @@ fn to_argb(raw: &[u8], color: image::ColorType, pixels: usize) -> Result<Vec<u32
         }
     };
     let mut out: Vec<u32> = Vec::new();
-    out.try_reserve_exact(pixels).ok().context("not enough memory to decode the image")?;
+    out.try_reserve_exact(pixels).ok().context(NOT_ENOUGH_MEMORY)?;
     let stride = channels * sample_bytes;
     for i in 0..pixels {
         let at = i * stride;
@@ -106,8 +126,14 @@ fn to_argb(raw: &[u8], color: image::ColorType, pixels: usize) -> Result<Vec<u32
 
 /// [`decode`] with `SKBitmap.Decode`'s two ways of failing kept apart: an error when no codec can open the data (its
 /// format or header is unreadable; C# throws) or the image is larger than [`MAX_DECODE_BYTES`] or the memory, and
-/// `None` when the header reads but the pixels do not (C# gets null). One decoder reads the header and then the pixels
-/// into a buffer reserved beforehand.
+/// `None` when the header reads but the pixels do not (C# gets null).
+///
+/// One decoder reads the header and then the pixels. Before it reads them, the output buffer is reserved, and the
+/// decoder's own buffers ([`decoder_scratch`]) are probed: reserved and released, so that a file the memory cannot
+/// hold is an error rather than an abort inside the decoder. The decoder is held to that budget where the `image`
+/// crate counts its allocations (GIF and TIFF); the other decoders allocate rows or planes well within it. Another
+/// thread could in theory take the probed memory before the decoder does; the probe makes that unlikely, not
+/// impossible.
 pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().context("reading the image")?;
     if reader.format().is_none() {
@@ -119,9 +145,10 @@ pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
     limits.max_image_width = Some(i32::MAX as u32);
     limits.max_image_height = Some(i32::MAX as u32);
     reader.limits(limits);
-    let decoder = match reader.into_decoder() {
+    let too_large = |e: image::error::LimitError| anyhow::Error::new(e).context("the image is too large to decode");
+    let mut decoder = match reader.into_decoder() {
         Ok(decoder) => decoder,
-        Err(image::ImageError::Limits(e)) => return Err(anyhow::Error::new(e).context("the image is too large to decode")),
+        Err(image::ImageError::Limits(e)) => return Err(too_large(e)),
         Err(e) => return Err(anyhow::Error::new(e).context("the image's header cannot be read")),
     };
     // `ImageReader::into_decoder` checks only the sides; the allocation limit is checked here, before anything is
@@ -131,11 +158,21 @@ pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
     if total.max(u64::from(w) * u64::from(h) * 4) > MAX_DECODE_BYTES {
         anyhow::bail!("the image is too large to decode ({w} x {h})");
     }
+    let scratch = decoder_scratch(w, h, total);
+    let mut decoder_limits = image::Limits::default();
+    decoder_limits.max_alloc = Some(scratch);
+    decoder_limits.max_image_width = Some(i32::MAX as u32);
+    decoder_limits.max_image_height = Some(i32::MAX as u32);
+    match image::ImageDecoder::set_limits(&mut decoder, decoder_limits) {
+        Ok(()) => {}
+        Err(image::ImageError::Limits(e)) => return Err(too_large(e)),
+        Err(e) => return Err(anyhow::Error::new(e).context("the image's header cannot be read")),
+    }
     let color = image::ImageDecoder::color_type(&decoder);
-    let mut raw = try_zeroed(total as usize)?;
+    let mut raw = reserve_for_decode(total, scratch)?;
     match image::ImageDecoder::read_image(decoder, &mut raw) {
         Ok(()) => {}
-        Err(image::ImageError::Limits(e)) => return Err(anyhow::Error::new(e).context("the image is too large to decode")),
+        Err(image::ImageError::Limits(e)) => return Err(too_large(e)),
         Err(_) => return Ok(None),
     }
     let mut pixels = to_argb(&raw, color, w as usize * h as usize)?;
@@ -204,6 +241,37 @@ mod tests {
     fn an_image_under_the_limit_with_missing_pixels_is_none() {
         // 300 x 300 fits; the one pixel of data does not fill it, so the pixels fail as SKBitmap.Decode's null.
         assert!(decode_bitmap(&png_claiming(300, 300)).unwrap().is_none());
+    }
+
+    #[test]
+    fn memory_that_cannot_be_had_is_an_error() {
+        // The output fits; the decoder's probe cannot be reserved (more than `isize::MAX`), so opening fails.
+        let error = reserve_for_decode(16, u64::MAX).unwrap_err();
+        assert!(format!("{error:#}").contains("not enough memory"), "{error:#}");
+        let error = reserve_for_decode(u64::MAX, 0).unwrap_err();
+        assert!(format!("{error:#}").contains("not enough memory"), "{error:#}");
+        assert_eq!(reserve_for_decode(16, 1 << 20).unwrap(), vec![0; 16]);
+    }
+
+    #[test]
+    fn a_decoder_is_held_to_the_memory_probed_for_it() {
+        // A 1 x 1 GIF whose first frame is 3000 x 3000: the decoder wants a 36 MB frame buffer, more than the
+        // 16 MiB and a frame of the image probed for it, so opening fails instead of allocating it.
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&[1, 0, 1, 0, 0, 0, 0]);
+        gif.push(0x2C);
+        gif.extend_from_slice(&[0, 0, 0, 0]);
+        gif.extend_from_slice(&3000u16.to_le_bytes());
+        gif.extend_from_slice(&3000u16.to_le_bytes());
+        gif.push(0x80);
+        gif.extend_from_slice(&[0, 0, 0, 255, 255, 255]);
+        gif.extend_from_slice(&[2, 2, 0x4C, 0x01, 0, 0x3B]);
+        let error = decode_bitmap(&gif).unwrap_err();
+        assert!(format!("{error:#}").contains("too large"), "{error:#}");
+        // The same frame at the image's own size is within the budget and decodes (its pixels are missing: None).
+        gif[6..8].copy_from_slice(&3000u16.to_le_bytes());
+        gif[8..10].copy_from_slice(&3000u16.to_le_bytes());
+        assert!(decode_bitmap(&gif).unwrap().is_none());
     }
 
     fn crc32(data: &[u8]) -> u32 {
