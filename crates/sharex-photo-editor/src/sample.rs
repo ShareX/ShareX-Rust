@@ -53,7 +53,7 @@ fn visible(matrix: &Matrix, p: Point, w: f32, h: f32) -> bool {
 
 /// How much of a target pixel the mapped image rectangle covers: exact for a move, 4 x 4 samples otherwise; without
 /// antialiasing, whether the pixel's center is inside.
-fn coverage(matrix: &Matrix, inverse: &Matrix, translate_only: bool, anti_alias: bool, w: f32, h: f32, x: i32, y: i32) -> f32 {
+fn coverage(matrix: &Matrix, inverse: &Matrix, translate_only: bool, anti_alias: bool, (w, h): (f32, f32), (x, y): (i32, i32)) -> f32 {
     if !anti_alias {
         if translate_only {
             // Skia fills an aliased rectangle between its edges rounded half up.
@@ -112,7 +112,7 @@ pub fn draw_image(target: &mut Pixmap, source: &Pixmap, matrix: &Matrix, clip: O
     let data = target.data_mut();
     for y in y0..y1 {
         for x in x0..x1 {
-            let mut cov = coverage(matrix, &inverse, translate_only, anti_alias, w, h, x, y);
+            let mut cov = coverage(matrix, &inverse, translate_only, anti_alias, (w, h), (x, y));
             if let Some(mask) = clip {
                 cov *= mask.data()[(y * tw + x) as usize] as f32 / 255.0;
             }
