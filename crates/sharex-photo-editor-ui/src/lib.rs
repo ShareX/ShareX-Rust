@@ -12,6 +12,7 @@ pub mod controls;
 pub mod dialogs;
 mod file_commands;
 pub mod display;
+pub mod dock;
 mod doc_commands;
 pub mod documents;
 pub mod layout;
