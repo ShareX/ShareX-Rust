@@ -22,6 +22,7 @@ mod dotnet;
 pub mod geometry;
 pub mod gif;
 pub mod history;
+pub mod import;
 pub mod layers;
 pub mod painter;
 pub mod palette_file;
