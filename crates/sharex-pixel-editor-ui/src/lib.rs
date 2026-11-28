@@ -67,7 +67,10 @@ pub fn show(services: PixelEditorServices, files: Vec<PathBuf>, cx: &mut App) {
                     // Quitting ShareX closes the window without its close handler; C# saves on `Closing` then too.
                     cx.on_app_quit(|cx| {
                         if let Some(handle) = cx.try_global::<SharedWindow>().and_then(|w| w.0) {
-                            let _ = handle.update(cx, |v, _, _| v.save_settings());
+                            let _ = handle.update(cx, |v, window, _| {
+                                v.track_placement(window);
+                                v.save_settings();
+                            });
                         }
                         async {}
                     })

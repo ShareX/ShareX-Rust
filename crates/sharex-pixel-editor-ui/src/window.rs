@@ -40,7 +40,6 @@ pub struct PixelEditorWindow {
     /// full screen, kept as they change (`QueueWindowPlacementSave`), so the settings can be saved without the window
     /// (on quit) and whatever GPUI reports for a maximized window on each system.
     placement: Tracked,
-    placement_generation: u64,
     /// The title last given to the system's window (`UpdateTitle`).
     native_title: String,
     focus: FocusHandle,
@@ -51,31 +50,51 @@ pub struct PixelEditorWindow {
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
 const MINIMIZED_ORIGIN: f32 = -32000.0;
 
-/// How long the window's placement must stay put before it is sampled (`QueueWindowPlacementSave` waits for the state
-/// to settle): on X11 the bounds and the maximized state come in separate events.
-const PLACEMENT_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// What [`PixelEditorWindow::save_settings`] needs of the window.
+/// What [`PixelEditorWindow::save_settings`] needs of the window, sampled whenever its bounds change and when it closes
+/// or ShareX quits (`QueueWindowPlacementSave`, `SaveNormalWindowPlacement`). The order of a backend's events doesn't
+/// matter: on X11 a maximized window's new bounds can come before its maximized state, and a hidden (minimized)
+/// maximized window keeps its maximized bounds while it no longer reports being maximized, so bounds once seen while
+/// maximized never count as the normal placement, and a normal placement taken just before the state said maximized is
+/// dropped again.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Tracked {
+    /// The last normal placement (x, y, width, height), and the one before it.
     pub normal: Option<(f32, f32, f32, f32)>,
+    previous_normal: Option<(f32, f32, f32, f32)>,
+    /// The bounds the window had while maximized.
+    maximized_bounds: Option<(f32, f32, f32, f32)>,
     pub maximized: bool,
     pub full_screen: bool,
 }
 
 impl Tracked {
-    /// `SaveNormalWindowPlacement` while the window is normal, and its state. `scale` is the display's scale factor.
-    /// A minimized window changes nothing: Windows moves it to (-32000, -32000) device pixels and keeps its size, and
-    /// GPUI says nothing else about it.
+    /// A sample of the window: its bounds, the display's scale factor, and whether it is maximized and full screen.
     pub fn update(&mut self, bounds: (f32, f32, f32, f32), scale: f32, maximized: bool, full_screen: bool) {
-        // GPUI's bounds are in logical pixels; the minimized spot is in device pixels (-25600 logical at 125%).
+        // Windows moves a minimized window to (-32000, -32000) device pixels and keeps its size; GPUI's bounds are
+        // logical (-25600 at 125%). A minimized window changes nothing.
         let minimized = |v: f32| v * scale <= MINIMIZED_ORIGIN + 0.5;
         if minimized(bounds.0) && minimized(bounds.1) {
             return;
         }
-        self.maximized = maximized;
+        // Full screen leaves the rest as it was (`if (WindowState is Normal or Maximized)`).
         self.full_screen = full_screen;
-        if !maximized && !full_screen && bounds.2 > 0.0 && bounds.3 > 0.0 {
+        if full_screen {
+            return;
+        }
+        self.maximized = maximized;
+        if maximized {
+            self.maximized_bounds = Some(bounds);
+            if self.normal == Some(bounds) {
+                self.normal = self.previous_normal;
+            }
+            return;
+        }
+        if self.maximized_bounds == Some(bounds) || bounds.2 <= 0.0 || bounds.3 <= 0.0 {
+            return;
+        }
+        if self.normal != Some(bounds) {
+            self.previous_normal = self.normal;
             self.normal = Some(bounds);
         }
     }
@@ -92,7 +111,6 @@ impl Tracked {
             state.size = DrawingSize::new(w.round() as i32, h.round() as i32);
             state.location = DrawingPoint::new(x.round() as i32, y.round() as i32);
         }
-        // `if (WindowState is Normal or Maximized) IsMaximized = ...`: full screen leaves it.
         if !self.full_screen {
             state.is_maximized = self.maximized;
         }
@@ -137,7 +155,6 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             tools: ToolManager::new(),
             panels_hidden: false,
             placement: Tracked::default(),
-            placement_generation: 0,
             native_title: title.to_string(),
             focus: cx.focus_handle(),
             title_icon: None,
@@ -147,8 +164,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
         view.update(cx, |v, cx| {
             v.refresh_start_screen();
             v.track_placement(window);
-            // Sampled once the window has stayed put for a moment (`QueueWindowPlacementSave`).
-            cx.observe_window_bounds(window, |v, window, cx| v.queue_placement_sample(window, cx)).detach();
+            cx.observe_window_bounds(window, |v, window, _| v.track_placement(window)).detach();
         });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
@@ -193,25 +209,10 @@ impl PixelEditorWindow {
         self.start.refresh(&self.editor.settings);
     }
 
-    fn track_placement(&mut self, window: &Window) {
+    pub(crate) fn track_placement(&mut self, window: &Window) {
         let b = window.bounds();
         let bounds = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
         self.placement.update(bounds, window.scale_factor(), window.is_maximized(), window.is_fullscreen());
-    }
-
-    /// Samples the placement once the window's bounds and state have settled: every change restarts the wait.
-    fn queue_placement_sample(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.placement_generation += 1;
-        let generation = self.placement_generation;
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(PLACEMENT_SETTLE).await;
-            let _ = this.update_in(cx, |v, window, _| {
-                if v.placement_generation == generation {
-                    v.track_placement(window);
-                }
-            });
-        })
-        .detach();
     }
 
     /// `SaveSettings`: the window's placement, then the file.
@@ -449,27 +450,35 @@ mod tests {
     #[test]
     fn the_normal_placement_and_maximized_state_are_saved_as_tracked() {
         use sharex_photo_editor_ui::settings::{DrawingPoint, DrawingSize, WindowState};
+        let saved = |t: &super::Tracked| {
+            let mut state = WindowState::default();
+            t.save(true, &mut state);
+            state
+        };
+        let state = |x, y, w, h, m| WindowState { location: DrawingPoint::new(x, y), size: DrawingSize::new(w, h), is_maximized: m };
+        let big = (0.0, 0.0, 2560.0, 1400.0);
         let mut t = super::Tracked::default();
         t.update((10.0, 20.0, 900.0, 700.0), 1.0, false, false);
-        // Maximized: GPUI may report the maximized bounds (X11); they aren't the normal placement.
-        t.update((0.0, 0.0, 2560.0, 1400.0), 1.0, true, false);
-        let mut state = WindowState::default();
-        t.save(true, &mut state);
-        assert_eq!(state, WindowState { location: DrawingPoint::new(10, 20), size: DrawingSize::new(900, 700), is_maximized: true });
-        // Minimized (Windows' off-screen spot, the size kept) changes nothing, also when ShareX quits then; at 125%
-        // GPUI reports the spot as -25600.
-        t.update((-32000.0, -32000.0, 900.0, 700.0), 1.0, false, false);
+        // X11: the maximized bounds come first, while the window still says it isn't maximized; the state follows.
+        t.update(big, 1.0, false, false);
+        t.update(big, 1.0, true, false);
+        assert_eq!(saved(&t), state(10, 20, 900, 700, true));
+        // Minimized while maximized: Windows' spot (at 125% too), or X11 keeping the maximized bounds unmaximized.
         t.update((-25600.0, -25600.0, 720.0, 560.0), 1.25, false, false);
-        let mut minimized = WindowState::default();
-        t.save(true, &mut minimized);
-        assert_eq!(minimized, state);
-        // Full screen keeps the flag as it was; restored, the window is normal again.
-        t.update((0.0, 0.0, 2560.0, 1440.0), 1.0, false, true);
-        t.save(true, &mut state);
-        assert!(state.is_maximized);
+        t.update(big, 1.0, false, false);
+        assert_eq!(saved(&t).location, DrawingPoint::new(10, 20));
+        // Moved, then maximized straight away: the move is the normal placement.
+        t.update((10.0, 20.0, 900.0, 700.0), 1.0, false, false);
         t.update((30.0, 40.0, 1000.0, 800.0), 1.0, false, false);
-        t.save(true, &mut state);
-        assert_eq!(state, WindowState { location: DrawingPoint::new(30, 40), size: DrawingSize::new(1000, 800), is_maximized: false });
+        t.update(big, 1.0, true, false);
+        assert_eq!(saved(&t), state(30, 40, 1000, 800, true));
+        // Full screen keeps the flag; restored, the window is normal.
+        let mut kept = saved(&t);
+        t.update((0.0, 0.0, 2560.0, 1440.0), 1.0, false, true);
+        t.save(true, &mut kept);
+        assert_eq!(kept, state(30, 40, 1000, 800, true));
+        t.update((30.0, 40.0, 1000.0, 800.0), 1.0, false, false);
+        assert_eq!(saved(&t), state(30, 40, 1000, 800, false));
         let mut untouched = WindowState::default();
         t.save(false, &mut untouched);
         assert_eq!(untouched, WindowState::default());
