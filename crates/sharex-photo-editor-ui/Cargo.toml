@@ -20,3 +20,4 @@ anyhow.workspace = true
 log.workspace = true
 chrono.workspace = true
 tiny-skia.workspace = true
+sharex-render.workspace = true

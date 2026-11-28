@@ -13,6 +13,8 @@ pub mod layout;
 pub mod ruler;
 pub mod settings;
 pub mod view;
+pub mod wheel;
+mod canvas;
 mod start_screen;
 mod sys;
 mod window;

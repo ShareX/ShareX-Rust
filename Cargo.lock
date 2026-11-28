@@ -7993,6 +7993,7 @@ dependencies = [
  "sharex-icons",
  "sharex-l10n",
  "sharex-photo-editor",
+ "sharex-render",
  "sharex-theme",
  "sharex-ui",
  "tiny-skia",

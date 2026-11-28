@@ -14,6 +14,9 @@ pub struct DocumentEntry {
     pub doc: PhotoDocument,
     pub view: ViewState,
     pub display: Display,
+    /// The document an after capture task opened (`TaskDocument`): closing it hands its flattened image back, with no
+    /// save prompt.
+    pub task: bool,
 }
 
 impl DocumentEntry {
@@ -25,7 +28,7 @@ impl DocumentEntry {
         let view = ViewState::new(doc.width(), doc.height());
         let mut display = Display::default();
         display.mark_dirty(None, doc.bounds());
-        DocumentEntry { doc, view, display }
+        DocumentEntry { doc, view, display, task: false }
     }
 
     /// Takes the document's pending changes into the display (`Document.Invalidated` → `MarkDirty`, inflated by 2px as
@@ -86,6 +89,23 @@ pub fn tab_text(doc: &PhotoDocument, zoom: f64) -> String {
 pub fn format_zoom(percent: f64, decimals: usize) -> String {
     let text = format!("{percent:.decimals$}");
     if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text }
+}
+
+/// `RefreshStatus`'s document info: size, resolution and the memory its raster layers take, and the view rotation.
+pub fn document_info(doc: &PhotoDocument, rotation: f64) -> String {
+    let bytes: f64 = doc.all_layers().iter().filter_map(|l| l.as_raster()).map(|r| r.surface.width() as f64 * r.surface.height() as f64 * 4.0).sum();
+    let megabytes = bytes / 1024.0 / 1024.0;
+    let info = tr(s::PhotoEditorWindow_DocumentInfo)
+        .replace("{0}", &doc.width().to_string())
+        .replace("{1}", &doc.height().to_string())
+        .replace("{2:0}", &format!("{:.0}", doc.resolution))
+        .replace("{3:0.0}", &format!("{megabytes:.1}"));
+    if rotation != 0.0 { format!("{info}   {}", tr(s::PhotoEditorWindow_ViewRotation).replace("{0:0}", &format!("{rotation:.0}"))) } else { info }
+}
+
+/// `UpdateStatusForPointer`: `X: 12  Y: 34`.
+pub fn cursor_info((x, y): (f64, f64)) -> String {
+    format!("X: {}  Y: {}", format_zoom(x, 0), format_zoom(y, 0))
 }
 
 /// `UpdateTitle`'s window title.
@@ -163,6 +183,16 @@ mod tests {
         assert_eq!(e.display.tiles().len(), 2);
         let flat = e.flattened();
         assert_eq!(flat.get_pixel(299, 19).0, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn status_texts() {
+        let image = image::RgbaImage::new(1024, 512);
+        let doc = from_image(&image, "x", None);
+        let info = document_info(&doc, 0.0);
+        assert!(info.starts_with("1024 × 512 px (72 ppi)") && info.ends_with("Doc: 2.0M"), "{info}");
+        assert!(document_info(&doc, 90.0).ends_with("View: 90°"));
+        assert_eq!(cursor_info((12.4, -3.6)), "X: 12  Y: -4");
     }
 
     #[test]
