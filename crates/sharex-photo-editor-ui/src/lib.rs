@@ -7,6 +7,7 @@
 //! The parts land one pull request at a time; so far there is the window shell (title bar, menu bar, the empty
 //! toolbar, options bar, dock and status bar, the start screen) and its settings file.
 
+pub mod commands;
 pub mod display;
 pub mod documents;
 pub mod layout;
