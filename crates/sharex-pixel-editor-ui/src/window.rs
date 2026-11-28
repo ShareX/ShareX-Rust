@@ -52,23 +52,39 @@ const MINIMIZED_ORIGIN: f32 = -32000.0;
 
 
 /// What [`PixelEditorWindow::save_settings`] needs of the window, sampled whenever its bounds change and when it closes
-/// or ShareX quits (`QueueWindowPlacementSave`, `SaveNormalWindowPlacement`). The order of a backend's events doesn't
-/// matter: on X11 a maximized window's new bounds can come before its maximized state, and a hidden (minimized)
-/// maximized window keeps its maximized bounds while it no longer reports being maximized, so bounds once seen while
-/// maximized never count as the normal placement, and a normal placement taken just before the state said maximized is
-/// dropped again.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// or ShareX quits (`QueueWindowPlacementSave`, `SaveNormalWindowPlacement`). It works from the sizes the window has
+/// had while maximized, so the order of a backend's events doesn't matter. On X11 the geometry and the maximized state
+/// come separately and in either order: a maximized size can be reported (at the old origin, then the new one) before
+/// the state says maximized, a restored size before it says normal, and a hidden maximized window keeps its maximized
+/// size while it says it isn't maximized.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Tracked {
-    /// The last normal placement (x, y, width, height), and the one before it.
-    pub normal: Option<(f32, f32, f32, f32)>,
-    previous_normal: Option<(f32, f32, f32, f32)>,
-    /// The bounds the window had while maximized.
-    maximized_bounds: Option<(f32, f32, f32, f32)>,
+    /// The normal placements seen (x, y, width, height), newest last; the newest is the normal placement.
+    normals: Vec<(f32, f32, f32, f32)>,
+    /// Every size the window has had while maximized.
+    maximized_sizes: Vec<(f32, f32)>,
     pub maximized: bool,
     pub full_screen: bool,
 }
 
+/// How many normal placements are kept to fall back on.
+const KEPT_NORMALS: usize = 8;
+
 impl Tracked {
+    /// The normal placement to save.
+    pub fn normal(&self) -> Option<(f32, f32, f32, f32)> {
+        self.normals.last().copied()
+    }
+
+    fn push_normal(&mut self, bounds: (f32, f32, f32, f32)) {
+        if self.normal() != Some(bounds) {
+            self.normals.push(bounds);
+            if self.normals.len() > KEPT_NORMALS {
+                self.normals.remove(0);
+            }
+        }
+    }
+
     /// A sample of the window: its bounds, the display's scale factor, and whether it is maximized and full screen.
     pub fn update(&mut self, bounds: (f32, f32, f32, f32), scale: f32, maximized: bool, full_screen: bool) {
         // Windows moves a minimized window to (-32000, -32000) device pixels and keeps its size; GPUI's bounds are
@@ -82,21 +98,34 @@ impl Tracked {
         if full_screen {
             return;
         }
-        self.maximized = maximized;
+        let size = (bounds.2, bounds.3);
+        if size.0 <= 0.0 || size.1 <= 0.0 {
+            return;
+        }
         if maximized {
-            self.maximized_bounds = Some(bounds);
-            if self.normal == Some(bounds) {
-                self.normal = self.previous_normal;
+            self.maximized = true;
+            if !self.maximized_sizes.is_empty() && !self.maximized_sizes.contains(&size) {
+                // Still says maximized with another size: a restore whose geometry came first. It is the normal
+                // placement the window is going back to.
+                self.push_normal(bounds);
+                return;
+            }
+            if !self.maximized_sizes.contains(&size) {
+                self.maximized_sizes.push(size);
+            }
+            // Samples of this size taken before the state said maximized weren't normal placements.
+            while self.normals.last().is_some_and(|n| (n.2, n.3) == size) {
+                self.normals.pop();
             }
             return;
         }
-        if self.maximized_bounds == Some(bounds) || bounds.2 <= 0.0 || bounds.3 <= 0.0 {
+        // A maximized size while the window says it isn't maximized: hidden (minimized) or not yet updated. Nothing
+        // changes, the maximized flag included.
+        if self.maximized_sizes.contains(&size) {
             return;
         }
-        if self.normal != Some(bounds) {
-            self.previous_normal = self.normal;
-            self.normal = Some(bounds);
-        }
+        self.maximized = false;
+        self.push_normal(bounds);
     }
 
     /// `SaveSettings`' part for the window: the last normal placement, then whether it is maximized; a full screen
@@ -106,7 +135,7 @@ impl Tracked {
         if !remember {
             return;
         }
-        if let Some((x, y, w, h)) = self.normal {
+        if let Some((x, y, w, h)) = self.normal() {
             // C# stores the normal placement as the window moves, without touching `IsMaximized`.
             state.size = DrawingSize::new(w.round() as i32, h.round() as i32);
             state.location = DrawingPoint::new(x.round() as i32, y.round() as i32);
@@ -450,35 +479,43 @@ mod tests {
     #[test]
     fn the_normal_placement_and_maximized_state_are_saved_as_tracked() {
         use sharex_photo_editor_ui::settings::{DrawingPoint, DrawingSize, WindowState};
-        let saved = |t: &super::Tracked| {
-            let mut state = WindowState::default();
-            t.save(true, &mut state);
-            state
-        };
         let state = |x, y, w, h, m| WindowState { location: DrawingPoint::new(x, y), size: DrawingSize::new(w, h), is_maximized: m };
+        let saved = |t: &super::Tracked, into: &mut WindowState| {
+            t.save(true, into);
+            *into
+        };
+        let (a, b) = ((10.0, 20.0, 900.0, 700.0), (30.0, 40.0, 1000.0, 800.0));
         let big = (0.0, 0.0, 2560.0, 1400.0);
+        let mut file = WindowState::default();
         let mut t = super::Tracked::default();
-        t.update((10.0, 20.0, 900.0, 700.0), 1.0, false, false);
-        // X11: the maximized bounds come first, while the window still says it isn't maximized; the state follows.
+        t.update(a, 1.0, false, false);
+        // X11 maximizing: the maximized size at the old origin, then at the new one, then the state.
+        t.update((10.0, 20.0, 2560.0, 1400.0), 1.0, false, false);
         t.update(big, 1.0, false, false);
         t.update(big, 1.0, true, false);
-        assert_eq!(saved(&t), state(10, 20, 900, 700, true));
-        // Minimized while maximized: Windows' spot (at 125% too), or X11 keeping the maximized bounds unmaximized.
+        assert_eq!(saved(&t, &mut file), state(10, 20, 900, 700, true));
+        // Minimized while maximized: Windows' spot (at 125% too), or X11 keeping the maximized size while it says the
+        // window isn't maximized. Nothing changes, the flag included (quitting now keeps "maximized").
         t.update((-25600.0, -25600.0, 720.0, 560.0), 1.25, false, false);
         t.update(big, 1.0, false, false);
-        assert_eq!(saved(&t).location, DrawingPoint::new(10, 20));
-        // Moved, then maximized straight away: the move is the normal placement.
-        t.update((10.0, 20.0, 900.0, 700.0), 1.0, false, false);
-        t.update((30.0, 40.0, 1000.0, 800.0), 1.0, false, false);
+        assert_eq!(saved(&t, &mut file), state(10, 20, 900, 700, true));
+        // X11 restoring: the normal geometry first, while the state still says maximized, then the state.
+        t.update(a, 1.0, true, false);
+        t.update(a, 1.0, false, false);
+        assert_eq!(saved(&t, &mut file), state(10, 20, 900, 700, false));
+        // Moved, maximized, restored geometry-first: the move is kept.
+        t.update(b, 1.0, false, false);
         t.update(big, 1.0, true, false);
-        assert_eq!(saved(&t), state(30, 40, 1000, 800, true));
-        // Full screen keeps the flag; restored, the window is normal.
-        let mut kept = saved(&t);
+        assert_eq!(saved(&t, &mut file), state(30, 40, 1000, 800, true));
+        t.update(b, 1.0, true, false);
+        t.update(b, 1.0, false, false);
+        assert_eq!(saved(&t, &mut file), state(30, 40, 1000, 800, false));
+        // Full screen leaves the file's maximized flag as it was.
+        t.update(big, 1.0, true, false);
         t.update((0.0, 0.0, 2560.0, 1440.0), 1.0, false, true);
-        t.save(true, &mut kept);
-        assert_eq!(kept, state(30, 40, 1000, 800, true));
-        t.update((30.0, 40.0, 1000.0, 800.0), 1.0, false, false);
-        assert_eq!(saved(&t), state(30, 40, 1000, 800, false));
+        let mut was_maximized = state(0, 0, 0, 0, true);
+        assert_eq!(saved(&t, &mut was_maximized), state(30, 40, 1000, 800, true));
+        assert_eq!(saved(&t, &mut file), state(30, 40, 1000, 800, false));
         let mut untouched = WindowState::default();
         t.save(false, &mut untouched);
         assert_eq!(untouched, WindowState::default());
