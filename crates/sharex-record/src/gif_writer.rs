@@ -604,3 +604,99 @@ mod tests {
         assert_eq!(decoded, src);
     }
 }
+
+/// Release-build size and speed harness (`cargo test --release -p sharex-record gif_bench -- --ignored --nocapture`).
+/// Writes to `SHAREX_GIF_BENCH_DIR` (or the temp directory) and prints seconds and bytes per frame.
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use std::time::Instant;
+
+    /// A synthetic desktop: a gradient wallpaper (thousands of colors), flat windows with text-like stripes and a taskbar.
+    fn desktop(width: u32, height: u32) -> Vec<u8> {
+        let (w, h) = (width as usize, height as usize);
+        let mut px = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let o = (y * w + x) * 4;
+                // Photo-like grain: a deterministic hash adds up to +-12 per channel.
+                let n = ((x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663)).wrapping_mul(2_654_435_761);
+                let g = |shift: u32| ((n >> shift) & 31) as usize;
+                px[o] = (28 + (x * 160) / w + g(3)).min(255) as u8;
+                px[o + 1] = (48 + (y * 120) / h + g(11)).min(255) as u8;
+                px[o + 2] = (78 + ((x + y) * 100) / (w + h) + g(19)).min(255) as u8;
+                px[o + 3] = 255;
+            }
+        }
+        let mut rect = |x0: usize, y0: usize, rw: usize, rh: usize, c: [u8; 4], stripes: bool| {
+            for y in y0..(y0 + rh).min(h) {
+                for x in x0..(x0 + rw).min(w) {
+                    let o = (y * w + x) * 4;
+                    let text = stripes && (y - y0) % 24 < 2 && (x - x0) % 9 < 6 && y > y0 + 40;
+                    let c = if text { [30, 30, 30, 255] } else { c };
+                    px[o..o + 4].copy_from_slice(&c);
+                }
+            }
+        };
+        rect(w / 10, h / 10, w / 2, h / 2, [245, 245, 245, 255], true);
+        rect(w / 10, h / 10, w / 2, 36, [200, 120, 40, 255], false);
+        rect(w / 2, h / 3, w / 3, h / 2, [32, 32, 36, 255], true);
+        rect(0, h - 48, w, 48, [20, 22, 28, 255], false);
+        px
+    }
+
+    fn run(width: u32, height: u32, frames: usize) {
+        let dir = std::env::var_os("SHAREX_GIF_BENCH_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("sharex-gif-bench-{}", uuid::Uuid::new_v4().simple()));
+        let output = dir.join(format!("bench-{width}x{height}.gif"));
+        let base = desktop(width, height);
+        let writer = GifWriter::new(&output, width, height).unwrap();
+        let stride = width as usize * 4;
+        let box_size = 64usize;
+        let fed = Instant::now();
+        for i in 0..frames {
+            let mut frame = base.clone();
+            let bx = 200 + i * 24;
+            let by = 300 + i * 8;
+            for y in by..by + box_size {
+                for x in bx..bx + box_size {
+                    let o = y * stride + x * 4;
+                    frame[o..o + 4].copy_from_slice(&[0, 0, 220, 255]);
+                }
+            }
+            let ts = (i as i64) * 1_000_000_000 / 15;
+            while !writer.try_write_bgra(&frame, stride, ts).unwrap() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        let feed_s = fed.elapsed().as_secs_f64();
+        let start = Instant::now();
+        let mut last = 0;
+        writer
+            .finish((frames as i64) * 1_000_000_000 / 15, |p| last = p, || false)
+            .unwrap();
+        let secs = start.elapsed().as_secs_f64();
+        let bytes = std::fs::metadata(&output).unwrap().len();
+        assert_eq!(last, 100);
+        println!(
+            "GIF bench {width}x{height}, {frames} frames: finish {secs:.2} s ({:.3} s/frame), {bytes} bytes ({} bytes/frame), feed {feed_s:.2} s",
+            secs / frames as f64,
+            bytes / frames as u64
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore]
+    fn gif_bench_1080p() {
+        run(1920, 1080, 32);
+    }
+
+    #[test]
+    #[ignore]
+    fn gif_bench_4k() {
+        run(3840, 2160, 32);
+    }
+}
