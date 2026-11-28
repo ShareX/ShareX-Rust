@@ -47,7 +47,10 @@ mod tests {
     #[test]
     fn steps_zoom_or_pan_as_csharp_does() {
         assert_eq!(wheel_action((0.0, 1.0), true, false), WheelAction::Zoom(1.2));
-        assert_eq!(wheel_action((0.0, -2.0), true, true), WheelAction::Zoom(1.0 / 1.44));
+        match wheel_action((0.0, -2.0), true, true) {
+            WheelAction::Zoom(f) => assert!((f - 1.0 / 1.44).abs() < 1e-12),
+            other => panic!("{other:?}"),
+        }
         assert_eq!(wheel_action((0.0, 1.0), false, true), WheelAction::Pan(60.0, 0.0));
         assert_eq!(wheel_action((0.5, -1.0), false, false), WheelAction::Pan(30.0, -60.0));
     }
