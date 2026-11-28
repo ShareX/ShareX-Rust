@@ -17,6 +17,12 @@ use crate::sprite::Sprite;
 /// `SpriteFile.ImageExtensions`: the images the Pixel editor opens.
 pub const IMAGE_EXTENSIONS: [&str; 7] = [".png", ".gif", ".webp", ".jpg", ".jpeg", ".bmp", ".ico"];
 
+/// The most memory an animation's frames may take together, as [`codec::MAX_DECODE_BYTES`] is for one image: C# keeps
+/// every frame too, and runs out of memory with an exception where this is an error.
+pub const MAX_ANIMATION_BYTES: u64 = codec::MAX_DECODE_BYTES;
+
+const NOT_ENOUGH_MEMORY: &str = "not enough memory to open the image";
+
 /// `SpriteFile.IsSupported`: a project or one of [`IMAGE_EXTENSIONS`], by the extension (any case).
 pub fn is_supported(path: &Path) -> bool {
     let extension = extension_of(path);
@@ -53,15 +59,19 @@ pub fn load(path: &Path, layer_name: &str) -> Result<Sprite> {
     Ok(sprite)
 }
 
-/// [`load`] for an image already read: `extension` (lower case, with its dot) says whether to look for an animation.
+/// [`load`] for an image already read: `extension` (lower case, with its dot) says whether to look for an animation,
+/// as in C#; the data says which kind it is, as Skia reads it.
 pub fn load_image_bytes(bytes: &[u8], extension: &str, title: &str, layer_name: &str) -> Result<Sprite> {
     if matches!(extension, ".gif" | ".webp")
-        && let Some(sprite) = load_animation(bytes, extension, title, layer_name)?
+        && let Some(sprite) = load_animation(bytes, title, layer_name, MAX_ANIMATION_BYTES)?
     {
         return Ok(sprite);
     }
     // `SkiaImageHelpers.LoadImage`: any failure to decode is "cannot be opened".
-    let buffer = codec::decode_image(bytes, true).ok().flatten().context("the image cannot be opened")?;
+    let buffer = match single_frame_webp(bytes)? {
+        Some(buffer) => buffer,
+        None => codec::decode_image(bytes, true).ok().flatten().context("the image cannot be opened")?,
+    };
     if buffer.width() > Sprite::MAX_SIZE || buffer.height() > Sprite::MAX_SIZE {
         bail!("the image is larger than {0} x {0}", Sprite::MAX_SIZE);
     }
@@ -70,25 +80,75 @@ pub fn load_image_bytes(bytes: &[u8], extension: &str, title: &str, layer_name: 
 
 /// `LoadAnimation`: the frames of an animated GIF or WebP, composed onto the canvas as Skia's codec composes them, or
 /// `None` when the file has fewer than two frames, is larger than [`Sprite::MAX_SIZE`], or its first frame does not
-/// decode (the still image is opened instead). A frame that fails ends the animation there.
-fn load_animation(bytes: &[u8], extension: &str, title: &str, layer_name: &str) -> Result<Option<Sprite>> {
-    let cursor = std::io::Cursor::new(bytes);
-    let (width, height, frames): (u32, u32, image::Frames<'_>) = match extension {
-        ".gif" => {
-            let Ok(mut decoder) = image::codecs::gif::GifDecoder::new(cursor) else { return Ok(None) };
-            let (w, h) = image::ImageDecoder::dimensions(&decoder);
-            if !fits(w, h) || image::ImageDecoder::set_limits(&mut decoder, frame_limits(w, h)).is_err() {
-                return Ok(None);
+/// decode (the still image is opened instead). A frame that fails ends the animation there. The frames together may
+/// take at most `max_bytes`.
+fn load_animation(bytes: &[u8], title: &str, layer_name: &str, max_bytes: u64) -> Result<Option<Sprite>> {
+    match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Gif) => gif_animation(bytes, title, layer_name, max_bytes),
+        Ok(image::ImageFormat::WebP) => webp_animation(bytes, title, layer_name, max_bytes),
+        _ => Ok(None),
+    }
+}
+
+/// The number of images in a GIF, as Skia's `FrameCount` reads it: the image descriptors before the trailer, walked
+/// over without decoding.
+fn gif_frame_count(file: &[u8]) -> usize {
+    let skip_sub_blocks = |mut at: usize| -> Option<usize> {
+        loop {
+            let len = usize::from(*file.get(at)?);
+            at += 1 + len;
+            if len == 0 {
+                return Some(at);
             }
-            (w, h, decoder.into_frames())
         }
-        _ => return webp_animation(bytes, title, layer_name),
     };
+    let palette = |packed: u8| if packed & 0x80 != 0 { 3 << ((packed & 7) + 1) } else { 0 };
+    let Some(&screen) = file.get(10) else { return 0 };
+    let mut at = 13 + palette(screen);
+    let mut count = 0;
+    loop {
+        match file.get(at) {
+            Some(0x21) => match skip_sub_blocks(at + 2) {
+                Some(next) => at = next,
+                None => return count,
+            },
+            Some(0x2C) => {
+                let Some(&packed) = file.get(at + 9) else { return count };
+                // The LZW minimum code size, then the data.
+                match skip_sub_blocks(at + 10 + palette(packed) + 1) {
+                    Some(next) => {
+                        count += 1;
+                        at = next;
+                    }
+                    None => return count + 1,
+                }
+            }
+            _ => return count,
+        }
+    }
+}
+
+/// `LoadAnimation` for GIF: the `image` crate composes the frames as Skia does (every disposal, offsets, transparency).
+fn gif_animation(bytes: &[u8], title: &str, layer_name: &str, max_bytes: u64) -> Result<Option<Sprite>> {
+    if gif_frame_count(bytes) <= 1 {
+        return Ok(None);
+    }
+    let Ok(mut decoder) = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)) else { return Ok(None) };
+    let (width, height) = image::ImageDecoder::dimensions(&decoder);
+    if !fits(width, height) || image::ImageDecoder::set_limits(&mut decoder, frame_limits(width, height)).is_err() {
+        return Ok(None);
+    }
+    let canvas_bytes = u64::from(width) * u64::from(height) * 4;
     let mut cels = Vec::new();
     let mut infos = Vec::new();
-    for frame in frames {
-        // The canvas the decoder composes the next frame on, and the frame buffer beside it.
-        probe(u64::from(width) * u64::from(height) * 4 * 3)?;
+    let mut total = 0u64;
+    for frame in decoder.into_frames() {
+        // The canvas the decoder keeps, the frame it decodes and the canvas it hands out, and this frame's copy.
+        probe(canvas_bytes * 4)?;
+        total += canvas_bytes;
+        if total > max_bytes {
+            bail!("the animation is too large to open");
+        }
         let Ok(frame) = frame else { break };
         let (numerator, denominator) = frame.delay().numer_denom_ms();
         let duration = numerator.checked_div(denominator).unwrap_or(0) as i32;
@@ -97,13 +157,15 @@ fn load_animation(bytes: &[u8], extension: &str, title: &str, layer_name: &str) 
             break;
         }
         let buffer = straight_rgba(&image)?;
+        cels.try_reserve(1).ok().context(NOT_ENOUGH_MEMORY)?;
         cels.push(if buffer.is_empty() { None } else { Some(buffer) });
+        infos.try_reserve(1).ok().context(NOT_ENOUGH_MEMORY)?;
         infos.push(FrameInfo { duration: if duration <= 0 { 100 } else { duration } });
     }
     animation_sprite(width as i32, height as i32, cels, infos, title, layer_name)
 }
 
-/// The sprite of an animation's frames, or `None` with fewer than two.
+/// The sprite of an animation's frames, or `None` when none decoded.
 fn animation_sprite(
     width: i32,
     height: i32,
@@ -112,7 +174,7 @@ fn animation_sprite(
     title: &str,
     layer_name: &str,
 ) -> Result<Option<Sprite>> {
-    if infos.len() <= 1 {
+    if infos.is_empty() {
         return Ok(None);
     }
     let mut sprite = Sprite::new(width, height);
@@ -156,20 +218,42 @@ fn u24(bytes: &[u8]) -> i32 {
     i32::from(bytes[0]) | i32::from(bytes[1]) << 8 | i32::from(bytes[2]) << 16
 }
 
-/// The canvas and frames of an animated WebP, or `None` when the file is not one.
-fn webp_frames(file: &[u8]) -> Option<(i32, i32, Vec<WebpFrame<'_>>)> {
+/// Whether libwebp's demuxer accepts an animated WebP, which Skia needs before it opens any frame: an `ANIM` chunk,
+/// and every frame inside the canvas with a `VP8L` or `VP8 ` image whose header is valid.
+fn webp_demuxes(width: i32, height: i32, has_anim: bool, frames: &[WebpFrame]) -> bool {
+    has_anim
+        && frames.iter().all(|f| {
+            let image = riff_chunks(f.chunks).find(|(kind, _)| *kind == b"VP8L" || *kind == b"VP8 ");
+            let valid = match image {
+                Some((b"VP8L", body)) => body.first() == Some(&0x2F),
+                Some((_, body)) => body.get(3..6) == Some(&[0x9D, 0x01, 0x2A][..]),
+                None => false,
+            };
+            valid && f.x + f.width <= width && f.y + f.height <= height
+        })
+}
+
+/// The canvas and frames of an animated WebP, or `None` when the file is not one. An error when libwebp's demuxer
+/// would refuse it ([`webp_demuxes`]): C# cannot open such a file at all.
+fn webp_frames(file: &[u8]) -> Result<Option<(i32, i32, Vec<WebpFrame<'_>>)>> {
     if file.len() < 12 || &file[..4] != b"RIFF" || &file[8..12] != b"WEBP" {
-        return None;
+        return Ok(None);
     }
     let mut chunks = riff_chunks(&file[12..]);
-    let (kind, vp8x) = chunks.next()?;
+    let Some((kind, vp8x)) = chunks.next() else { return Ok(None) };
     if kind != b"VP8X" || vp8x.len() < 10 || vp8x[0] & 0x02 == 0 {
-        return None;
+        return Ok(None);
     }
     let (width, height) = (u24(&vp8x[4..7]) + 1, u24(&vp8x[7..10]) + 1);
-    let frames = chunks
-        .filter(|(kind, body)| *kind == b"ANMF" && body.len() >= 16)
-        .map(|(_, body)| WebpFrame {
+    let mut frames = Vec::new();
+    let mut has_anim = false;
+    for (kind, body) in chunks {
+        has_anim |= kind == b"ANIM";
+        if kind != b"ANMF" || body.len() < 16 {
+            continue;
+        }
+        frames.try_reserve(1).ok().context(NOT_ENOUGH_MEMORY)?;
+        frames.push(WebpFrame {
             x: u24(&body[0..3]) * 2,
             y: u24(&body[3..6]) * 2,
             width: u24(&body[6..9]) + 1,
@@ -178,42 +262,44 @@ fn webp_frames(file: &[u8]) -> Option<(i32, i32, Vec<WebpFrame<'_>>)> {
             blend: body[15] & 0x02 == 0,
             dispose: body[15] & 0x01 != 0,
             chunks: &body[16..],
-        })
-        .collect();
-    Some((width, height, frames))
-}
-
-fn riff_chunk(kind: &[u8], body: &[u8]) -> Vec<u8> {
-    let mut chunk = kind.to_vec();
-    chunk.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    chunk.extend_from_slice(body);
-    if body.len() % 2 == 1 {
-        chunk.push(0);
+        });
     }
-    chunk
+    if !webp_demuxes(width, height, has_anim, &frames) {
+        bail!("the image cannot be opened");
+    }
+    Ok(Some((width, height, frames)))
 }
 
 /// A frame's image as a WebP still of its own, so the still decoder reads it.
-fn webp_frame_still(frame: &WebpFrame) -> Vec<u8> {
-    let mut body = b"WEBP".to_vec();
+fn webp_frame_still(frame: &WebpFrame) -> Result<Vec<u8>> {
     let find = |name: &[u8]| riff_chunks(frame.chunks).find(|(kind, _)| *kind == name).map(|(_, b)| b);
-    if let Some(lossless) = find(b"VP8L") {
-        body.extend(riff_chunk(b"VP8L", lossless));
-    } else if let Some(lossy) = find(b"VP8 ") {
-        if let Some(alpha) = find(b"ALPH") {
-            let mut vp8x = [0u8; 10];
-            vp8x[0] = 0x10;
-            vp8x[4..7].copy_from_slice(&((frame.width - 1) as u32).to_le_bytes()[..3]);
-            vp8x[7..10].copy_from_slice(&((frame.height - 1) as u32).to_le_bytes()[..3]);
-            body.extend(riff_chunk(b"VP8X", &vp8x));
-            body.extend(riff_chunk(b"ALPH", alpha));
+    let padded = |body: &[u8]| 8 + body.len() + (body.len() & 1);
+    let (lossless, lossy, alpha) = (find(b"VP8L"), find(b"VP8 "), find(b"ALPH"));
+    let mut vp8x = [0u8; 10];
+    vp8x[0] = 0x10;
+    vp8x[4..7].copy_from_slice(&((frame.width - 1) as u32).to_le_bytes()[..3]);
+    vp8x[7..10].copy_from_slice(&((frame.height - 1) as u32).to_le_bytes()[..3]);
+    let chunks: Vec<(&[u8], &[u8])> = match (lossless, lossy, alpha) {
+        (Some(image), _, _) => vec![(b"VP8L", image)],
+        (None, Some(image), Some(alpha)) => vec![(b"VP8X", &vp8x[..]), (b"ALPH", alpha), (b"VP8 ", image)],
+        (None, Some(image), None) => vec![(b"VP8 ", image)],
+        _ => Vec::new(),
+    };
+    let body_len = 4 + chunks.iter().map(|(_, body)| padded(body)).sum::<usize>();
+    let mut file = Vec::new();
+    file.try_reserve_exact(8 + body_len).ok().context(NOT_ENOUGH_MEMORY)?;
+    file.extend_from_slice(b"RIFF");
+    file.extend_from_slice(&(body_len as u32).to_le_bytes());
+    file.extend_from_slice(b"WEBP");
+    for (kind, body) in chunks {
+        file.extend_from_slice(kind);
+        file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        file.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            file.push(0);
         }
-        body.extend(riff_chunk(b"VP8 ", lossy));
     }
-    let mut file = b"RIFF".to_vec();
-    file.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    file.extend_from_slice(&body);
-    file
+    Ok(file)
 }
 
 /// A straight pixel drawn over another as Skia's float pipeline does when it blends an animation frame onto an
@@ -229,22 +315,21 @@ fn skia_source_over(dst: u32, src: u32) -> u32 {
     (byte(alpha) << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
-/// `LoadAnimation` for WebP: each frame decoded as a still (straight), and composed onto a transparent canvas as Skia
-/// does: the frame before cleared when it disposes, and the frame blended over the canvas or replacing it.
-fn webp_animation(bytes: &[u8], title: &str, layer_name: &str) -> Result<Option<Sprite>> {
-    let Some((width, height, frames)) = webp_frames(bytes) else { return Ok(None) };
-    if !fits(width as u32, height as u32) || frames.len() <= 1 {
-        return Ok(None);
-    }
+/// The first `count` frames of an animated WebP composed onto a transparent canvas as Skia does: each frame decoded as
+/// a still (straight), the frame before cleared when it disposes, and the frame blended over the canvas or replacing
+/// it. Stops at a frame that does not decode; the frames together may take at most `max_bytes`.
+fn compose_webp(width: i32, height: i32, frames: &[WebpFrame], count: usize, max_bytes: u64) -> Result<Vec<PixelBuffer>> {
     let pixels = (width * height) as usize;
     let mut canvas = Vec::new();
-    canvas.try_reserve_exact(pixels).ok().context("not enough memory to open the image")?;
+    canvas.try_reserve_exact(pixels).ok().context(NOT_ENOUGH_MEMORY)?;
     canvas.resize(pixels, 0u32);
-    let mut cels = Vec::new();
-    let mut infos = Vec::new();
+    let mut composed = Vec::new();
     let mut disposed: Option<RectI> = None;
-    for frame in &frames {
-        let Ok(Some(image)) = codec::decode_with(&webp_frame_still(frame), false, codec::Premultiply::Straight) else { break };
+    for frame in frames.iter().take(count) {
+        if (composed.len() as u64 + 1) * pixels as u64 * 4 > max_bytes {
+            bail!("the animation is too large to open");
+        }
+        let Ok(Some(image)) = codec::decode_with(&webp_frame_still(frame)?, false, codec::Premultiply::Straight) else { break };
         if image.width() != frame.width || image.height() != frame.height {
             break;
         }
@@ -266,38 +351,66 @@ fn webp_animation(bytes: &[u8], title: &str, layer_name: &str) -> Result<Option<
             disposed = Some(RectI::from_xywh(frame.x, frame.y, frame.width, frame.height));
         }
         let mut copy = Vec::new();
-        copy.try_reserve_exact(pixels).ok().context("not enough memory to open the image")?;
+        copy.try_reserve_exact(pixels).ok().context(NOT_ENOUGH_MEMORY)?;
         copy.extend_from_slice(&canvas);
-        let buffer = PixelBuffer::from_pixels(width, height, copy);
-        cels.push(if buffer.is_empty() { None } else { Some(buffer) });
-        infos.push(FrameInfo { duration: if frame.duration <= 0 { 100 } else { frame.duration } });
+        composed.try_reserve(1).ok().context(NOT_ENOUGH_MEMORY)?;
+        composed.push(PixelBuffer::from_pixels(width, height, copy));
     }
+    Ok(composed)
+}
+
+/// `LoadAnimation` for WebP, with the frames composed by [`compose_webp`].
+fn webp_animation(bytes: &[u8], title: &str, layer_name: &str, max_bytes: u64) -> Result<Option<Sprite>> {
+    let Some((width, height, frames)) = webp_frames(bytes)? else { return Ok(None) };
+    if !fits(width as u32, height as u32) || frames.len() <= 1 {
+        return Ok(None);
+    }
+    let composed = compose_webp(width, height, &frames, frames.len(), max_bytes)?;
+    let mut cels = Vec::new();
+    cels.try_reserve_exact(composed.len()).ok().context(NOT_ENOUGH_MEMORY)?;
+    let infos = frames.iter().take(composed.len()).map(|f| FrameInfo { duration: if f.duration <= 0 { 100 } else { f.duration } }).collect();
+    cels.extend(composed.into_iter().map(|b| if b.is_empty() { None } else { Some(b) }));
     animation_sprite(width, height, cels, infos, title, layer_name)
 }
 
-/// Within [`Sprite::MAX_SIZE`] each way, as C# checks before decoding.
-fn fits(width: u32, height: u32) -> bool {
-    width <= Sprite::MAX_SIZE as u32 && height <= Sprite::MAX_SIZE as u32
+/// An animated WebP with a single frame, opened as a still as C# opens it (`FrameCount` is 1): Skia composes the frame
+/// and hands it out premultiplied by libwebp, turned by its EXIF orientation. `None` for any other file.
+fn single_frame_webp(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
+    let Some((width, height, frames)) = webp_frames(bytes)? else { return Ok(None) };
+    if frames.len() != 1 || !fits(width as u32, height as u32) {
+        return Ok(None);
+    }
+    let Some(mut frame) = compose_webp(width, height, &frames, 1, codec::MAX_DECODE_BYTES)?.pop() else { return Ok(None) };
+    for p in frame.pixels_mut() {
+        *p = codec::libwebp_premultiply_round_trip(*p);
+    }
+    Ok(Some(codec::oriented(frame, codec::webp_orientation(bytes))?))
 }
 
-/// What the GIF decoder may allocate for one frame: the canvas, the frame (at most a canvas here) and its indexes.
+/// Within [`Sprite::MAX_SIZE`] each way, and not empty.
+fn fits(width: u32, height: u32) -> bool {
+    (1..=Sprite::MAX_SIZE as u32).contains(&width) && (1..=Sprite::MAX_SIZE as u32).contains(&height)
+}
+
+/// What the GIF decoder may allocate for one frame: the canvas it keeps, the frame (at most a canvas here), the canvas
+/// it hands out, and its indexes.
 fn frame_limits(width: u32, height: u32) -> image::Limits {
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(u64::from(width) * u64::from(height) * 4 * 2 + (16 << 20));
+    limits.max_alloc = Some(u64::from(width) * u64::from(height) * 4 * 3 + (16 << 20));
     limits
 }
 
 /// Checks that `bytes` can be had now (reserved and released), so a file too large for the memory is an error.
 fn probe(bytes: u64) -> Result<()> {
     let mut probe: Vec<u8> = Vec::new();
-    probe.try_reserve_exact(usize::try_from(bytes).ok().context("the image is too large")?).ok().context("not enough memory to open the image")?;
+    probe.try_reserve_exact(usize::try_from(bytes).ok().context("the image is too large")?).ok().context(NOT_ENOUGH_MEMORY)?;
     Ok(())
 }
 
 /// A decoded frame as straight ARGB: Skia decodes animation frames unpremultiplied, so there is no round trip.
 fn straight_rgba(image: &image::RgbaImage) -> Result<PixelBuffer> {
     let mut pixels = Vec::new();
-    pixels.try_reserve_exact(image.as_raw().len() / 4).ok().context("not enough memory to open the image")?;
+    pixels.try_reserve_exact(image.as_raw().len() / 4).ok().context(NOT_ENOUGH_MEMORY)?;
     pixels.extend(image.as_raw().chunks_exact(4).map(|p| u32::from_be_bytes([p[3], p[0], p[1], p[2]])));
     Ok(PixelBuffer::from_pixels(image.width() as i32, image.height() as i32, pixels))
 }
@@ -305,7 +418,7 @@ fn straight_rgba(image: &image::RgbaImage) -> Result<PixelBuffer> {
 /// `SpriteFile.FromSheet`: a sprite sheet cut into frames of `cell_width` x `cell_height` (clamped to the sheet),
 /// starting `padding` in and `spacing` apart, each frame `duration` long. Empty cells are frames without a cel, or
 /// left out with `skip_empty`; with no frame at all, one empty frame. C# loops forever when a cell and its spacing add
-/// up to nothing or less; here the step is at least 1.
+/// up to nothing or less; here the step is at least 1 (`DIFFERENCES.md` D069).
 #[allow(clippy::too_many_arguments)]
 pub fn from_sheet(
     sheet: &PixelBuffer,
@@ -325,12 +438,14 @@ pub fn from_sheet(
     let mut layer = sprite.create_pixel_layer(layer_name);
     let mut cels = Vec::new();
     let mut frames = Vec::new();
-    let (step_x, step_y) = ((cell_width + spacing).max(1), (cell_height + spacing).max(1));
-    let mut y = padding;
-    while y + cell_height <= sheet.height() {
-        let mut x = padding;
-        while x + cell_width <= sheet.width() {
-            let cell = sheet.crop(RectI::from_xywh(x, y, cell_width, cell_height));
+    // In 64 bits, so a padding near `i32::MAX` does not overflow.
+    let (cw, ch) = (i64::from(cell_width), i64::from(cell_height));
+    let (step_x, step_y) = ((cw + i64::from(spacing)).max(1), (ch + i64::from(spacing)).max(1));
+    let mut y = i64::from(padding);
+    while y + ch <= i64::from(sheet.height()) {
+        let mut x = i64::from(padding);
+        while x + cw <= i64::from(sheet.width()) {
+            let cell = sheet.crop(RectI::from_xywh(x as i32, y as i32, cell_width, cell_height));
             let empty = cell.is_empty();
             if !(empty && skip_empty) {
                 cels.push(if empty { None } else { Some(Cel::new(sprite.add_image(CelImage::new(cell)))) });
@@ -349,4 +464,102 @@ pub fn from_sheet(
     root.children.push(layer);
     sprite.adopt(root, frames, Vec::new(), Vec::new());
     sprite
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn riff(kind: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut chunk = kind.to_vec();
+        chunk.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        chunk.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            chunk.push(0);
+        }
+        chunk
+    }
+
+    /// A lossless WebP still's `VP8L` chunk body, from the `image` crate's encoder.
+    fn vp8l(width: u32, height: u32) -> Vec<u8> {
+        let mut file = Vec::new();
+        let rgba = vec![200u8; (width * height * 4) as usize];
+        image::ImageEncoder::write_image(image::codecs::webp::WebPEncoder::new_lossless(&mut file), &rgba, width, height, image::ExtendedColorType::Rgba8).unwrap();
+        riff_chunks(&file[12..]).find(|(k, _)| *k == b"VP8L").unwrap().1.to_vec()
+    }
+
+    /// An animated WebP of `frames` 1x1 frames on a canvas of `side` x `side`.
+    fn animated_webp(side: i32, frames: usize) -> Vec<u8> {
+        let mut vp8x = vec![0x12, 0, 0, 0];
+        vp8x.extend_from_slice(&((side - 1) as u32).to_le_bytes()[..3]);
+        vp8x.extend_from_slice(&((side - 1) as u32).to_le_bytes()[..3]);
+        let mut body = b"WEBP".to_vec();
+        body.extend(riff(b"VP8X", &vp8x));
+        body.extend(riff(b"ANIM", &[0; 6]));
+        let image = riff(b"VP8L", &vp8l(1, 1));
+        for _ in 0..frames {
+            let mut anmf = vec![0u8; 16];
+            anmf[12] = 10;
+            anmf.extend_from_slice(&image);
+            body.extend(riff(b"ANMF", &anmf));
+        }
+        riff(b"RIFF", &body)
+    }
+
+    #[test]
+    fn an_animation_too_large_for_the_limit_is_an_error() {
+        // 256 x 256 frames are 256 KiB each: five do not fit in 1 MiB, so opening stops with an error before the fifth.
+        let file = animated_webp(256, 5);
+        assert_eq!(load_animation(&file, "a", "Layer 1", 5 << 18).unwrap().unwrap().frame_count(), 5);
+        let error = load_animation(&file, "a", "Layer 1", 1 << 20).unwrap_err();
+        assert!(format!("{error:#}").contains("too large"), "{error:#}");
+    }
+
+    #[test]
+    fn a_webp_exif_chunk_claiming_more_than_the_file_is_not_read() {
+        // A still with an EXIF chunk whose header claims 4 GiB: the orientation is read from the bytes there are.
+        let mut body = b"WEBP".to_vec();
+        body.extend(riff(b"VP8X", &[0x08, 0, 0, 0, 1, 0, 0, 1, 0, 0]));
+        body.extend(riff(b"VP8L", &vp8l(2, 2)));
+        body.extend_from_slice(b"EXIF");
+        body.extend_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        body.extend_from_slice(&[b'M', b'M', 0, 42]);
+        let file = riff(b"RIFF", &body);
+        let sprite = load_image_bytes(&file, ".webp", "a", "Layer 1").unwrap();
+        assert_eq!((sprite.width(), sprite.height()), (2, 2));
+    }
+
+    #[test]
+    fn a_gif_without_a_screen_does_not_panic() {
+        // A 0 x 0 logical screen with two 4 x 4 frames: C# grows the canvas to the frame (D070); here it does not open.
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0]);
+        for _ in 0..2 {
+            gif.extend_from_slice(&[0x2C, 0, 0, 0, 0, 4, 0, 4, 0, 0x80, 0, 0, 0, 255, 255, 255, 2, 2, 0x4C, 0x01, 0]);
+        }
+        gif.push(0x3B);
+        assert_eq!(gif_frame_count(&gif), 2);
+        assert!(load_image_bytes(&gif, ".gif", "a", "Layer 1").is_err());
+        assert!(load_image_bytes(&gif, ".png", "a", "Layer 1").is_err());
+    }
+
+    #[test]
+    fn gif_frames_are_counted_without_decoding() {
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&[2, 0, 2, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255]);
+        gif.extend_from_slice(&[0x21, 0xF9, 4, 0, 10, 0, 0, 0]);
+        for _ in 0..3 {
+            gif.extend_from_slice(&[0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2, 2, 0x4C, 0x01, 0]);
+        }
+        assert_eq!(gif_frame_count(&gif), 3);
+        // Cut inside the last frame's data: it still counts, as Skia counts a frame it has started.
+        assert_eq!(gif_frame_count(&gif[..gif.len() - 3]), 3);
+        assert_eq!(gif_frame_count(b"GIF89a"), 0);
+    }
+
+    #[test]
+    fn a_padding_near_the_limit_does_not_overflow() {
+        let sheet = PixelBuffer::new(4, 4);
+        assert_eq!(from_sheet(&sheet, 2, 2, i32::MAX - 1, 0, false, "s", "c", 100).frame_count(), 1);
+    }
 }

@@ -45,6 +45,19 @@ fn largest_difference(a: &PixelBuffer, b: &PixelBuffer) -> i32 {
 /// 4 levels at most (lossy WebP matches exactly). A wrong orientation would be far further off.
 const LOSSY_TOLERANCE: i32 = 4;
 
+/// Files that open differently on purpose (`DIFFERENCES.md` D070), with what opens here: `error`, or the size and the
+/// number of frames.
+const DIFFERENT: [(&str, &str); 5] = [
+    // Cut short without alpha, or a GIF cut short: Skia keeps what it read; here it does not open.
+    ("cut-short-rgb.png", "error"),
+    ("cut-short-still.gif", "error"),
+    // A GIF screen smaller than its frames: Skia grows the canvas to the first frame; here it is the screen.
+    ("zero-screen.gif", "error"),
+    ("first-frame-big.gif", "6x4:2"),
+    // An animated GIF cut short: Skia keeps the frame it was reading.
+    ("cut-short-animated.gif", "10x8:4"),
+];
+
 #[test]
 fn images_open_as_in_csharp() {
     let mut g = GoldenFile::load("import");
@@ -53,10 +66,23 @@ fn images_open_as_in_csharp() {
     let mut failures: Vec<String> = Vec::new();
     for (name, expected) in g.take_object("opened") {
         let actual = import::load(&folder.join(&name), "Layer 1");
+        if let Some((_, here)) = DIFFERENT.iter().find(|(n, _)| *n == name) {
+            assert!(expected != "error", "{name}: C# opens it");
+            let opened = match &actual {
+                Ok(sprite) => format!("{}x{}:{}", sprite.width(), sprite.height(), sprite.frame_count()),
+                Err(_) => "error".to_owned(),
+            };
+            assert_eq!(opened, *here, "{name}: opens here differently from what D070 says");
+            continue;
+        }
         match (&expected, actual) {
             (Value::String(s), Err(_)) if s == "error" => {}
             (Value::String(_), Ok(_)) => panic!("{name}: opens here, C# fails to open it"),
             (_, Err(e)) => panic!("{name}: C# opens it, here {e:#}"),
+            (Value::Object(summary), Ok(sprite)) if !summary.contains_key("pixels") && !summary.contains_key("images") => {
+                assert_eq!(summary["size"], serde_json::json!([sprite.width(), sprite.height()]), "{name}: size");
+                assert_eq!(summary["frames"], sprite.frame_count(), "{name}: frames");
+            }
             (Value::Object(lossy), Ok(sprite)) if lossy.contains_key("pixels") => {
                 assert_eq!(lossy["size"], serde_json::json!([sprite.width(), sprite.height()]), "{name}: size");
                 assert_eq!(lossy["frames"], sprite.frame_count(), "{name}: frames");

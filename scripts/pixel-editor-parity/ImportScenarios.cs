@@ -198,47 +198,111 @@ public static class ImportScenarios
         return buffer;
     }
 
-    /// <summary>The input files, by name. "Lossy" files are compared within a tolerance.</summary>
-    public static List<(string Name, byte[] Data, bool Lossy)> Inputs()
+    /// <summary>A PNG Skia writes without alpha (RGB), from an opaque bitmap.</summary>
+    private static byte[] OpaquePng(PixelBuffer buffer)
+    {
+        using SKBitmap bitmap = new(new SKImageInfo(buffer.Width, buffer.Height, SKColorType.Bgra8888, SKAlphaType.Opaque));
+        System.Runtime.InteropServices.Marshal.Copy(System.Runtime.InteropServices.MemoryMarshal.AsBytes(buffer.Pixels.AsSpan()).ToArray(), 0, bitmap.GetPixels(), buffer.Width * buffer.Height * 4);
+        using SKData data = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
+    }
+
+    /// <summary>A 16-bit RGBA PNG with samples from the generator, opaque, written by hand (no filter).</summary>
+    private static byte[] Png16(Rng rng, int width, int height)
+    {
+        byte[] header = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(header, width);
+        BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
+        header[8] = 16;
+        header[9] = 6;
+        using MemoryStream raw = new();
+        using (System.IO.Compression.ZLibStream zlib = new(raw, System.IO.Compression.CompressionLevel.Optimal, true))
+        {
+            for (int y = 0; y < height; y++)
+            {
+                zlib.WriteByte(0);
+                for (int i = 0; i < width * 4; i++)
+                {
+                    ushort v = i % 4 == 3 ? (ushort)0xFFFF : (ushort)(rng.Next() & 0xFFFF);
+                    zlib.WriteByte((byte)(v >> 8));
+                    zlib.WriteByte((byte)v);
+                }
+            }
+        }
+        return [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, .. PngChunk("IHDR", header), .. PngChunk("IDAT", raw.ToArray()), .. PngChunk("IEND", [])];
+    }
+
+    /// <summary>The input files, by name, with how they are compared: "exact" (the whole document), "lossy" (the first
+    /// frame's pixels within a tolerance) or "summary" (the size and the number of frames).</summary>
+    public static List<(string Name, byte[] Data, string Mode)> Inputs()
     {
         Rng rng = new(41);
-        List<(string, byte[], bool)> files = [];
+        List<(string, byte[], string)> files = [];
         PixelBuffer still = rng.Buffer(7, 5);
-        files.Add(("still.png", Encode(still, SKEncodedImageFormat.Png, 100), false));
+        files.Add(("still.png", Encode(still, SKEncodedImageFormat.Png, 100), "exact"));
         // Every EXIF orientation, on a picture that is not symmetric.
         PixelBuffer photo = Gradient(12, 8, false);
         photo[1, 1] = 0xFFFF0000;
-        for (int o = 1; o <= 8; o++) files.Add(($"oriented-{o}.jpg", Jpeg(photo, o), true));
-        files.Add(("plain.jpg", Jpeg(photo, null), true));
-        files.Add(("oriented-6.png", PngWithExif(still, 6), false));
-        files.Add(("lossless.webp", [.. Riff("RIFF", [.. "WEBP"u8, .. WebpImageChunks(still, true)])], false));
-        files.Add(("oriented-8.webp", WebpFile(0x18, 7, 5, WebpImageChunks(still, true), Riff("EXIF", ExifOrientation(8))), false));
-        files.Add(("lossy.webp", [.. Riff("RIFF", [.. "WEBP"u8, .. WebpImageChunks(Gradient(16, 12, false), false, 90)])], true));
-        files.Add(("lossy-alpha.webp", WebpFile(0x10, 16, 12, WebpImageChunks(Gradient(16, 12, true), false, 90)), true));
+        for (int o = 1; o <= 8; o++) files.Add(($"oriented-{o}.jpg", Jpeg(photo, o), "lossy"));
+        files.Add(("plain.jpg", Jpeg(photo, null), "lossy"));
+        files.Add(("oriented-6.png", PngWithExif(still, 6), "exact"));
+        files.Add(("lossless.webp", [.. Riff("RIFF", [.. "WEBP"u8, .. WebpImageChunks(still, true)])], "exact"));
+        files.Add(("oriented-8.webp", WebpFile(0x18, 7, 5, WebpImageChunks(still, true), Riff("EXIF", ExifOrientation(8))), "exact"));
+        files.Add(("lossy.webp", [.. Riff("RIFF", [.. "WEBP"u8, .. WebpImageChunks(Gradient(16, 12, false), false, 90)])], "lossy"));
+        files.Add(("lossy-alpha.webp", WebpFile(0x10, 16, 12, WebpImageChunks(Gradient(16, 12, true), false, 90)), "lossy"));
         byte[] png = Encode(Opaque(rng, 20, 30), SKEncodedImageFormat.Png, 100);
-        files.Add(("cut-short.png", png[..(png.Length * 2 / 3)], false));
-        files.Add(("not-an-image.png", "not an image"u8.ToArray(), false));
-        files.Add(("too-wide.png", Encode(new PixelBuffer(8193, 1), SKEncodedImageFormat.Png, 100), false));
+        files.Add(("cut-short.png", png[..(png.Length * 2 / 3)], "exact"));
+        files.Add(("not-an-image.png", "not an image"u8.ToArray(), "exact"));
+        files.Add(("too-wide.png", Encode(new PixelBuffer(8193, 1), SKEncodedImageFormat.Png, 100), "exact"));
 
         // GIF: every disposal, offsets, transparency, a frame past the canvas, delays of 0 and 2 centiseconds.
         IndexedImage full = Indexed(rng, 10, 8, 6, 20);
-        files.Add(("one-frame.gif", Gif(10, 8, GifFrame(full, 0, 5, 0, 0)), false));
+        files.Add(("one-frame.gif", Gif(10, 8, GifFrame(full, 0, 5, 0, 0)), "exact"));
         files.Add(("animated.gif", Gif(10, 8,
             GifFrame(full, 1, 10, 0, 0),
             GifFrame(Indexed(rng, 4, 3, 4, 30), 2, 0, 2, 1),
             GifFrame(Indexed(rng, 5, 5, 5, 40), 3, 2, 5, 3),
             GifFrame(Indexed(rng, 6, 2, 3, 50), 0, 7, 1, 6),
-            GifFrame(Indexed(rng, 8, 8, 7, 10), 1, 4, 6, 4)), false));
+            GifFrame(Indexed(rng, 8, 8, 7, 10), 1, 4, 6, 4)), "exact"));
         // WebP: blending and not, disposing and not, offsets, a translucent frame, a coloured background.
         PixelBuffer translucent = rng.Buffer(6, 4);
         files.Add(("animated.webp", AnimatedWebp(12, 10, 0xFF00FF00,
             (0, 0, Opaque(rng, 12, 10), 80, false, false),
             (2, 2, translucent, 0, true, true),
             (4, 6, rng.Buffer(8, 4), 30, true, false),
-            (0, 4, rng.Buffer(6, 6), 50, false, false)), false));
+            (0, 4, rng.Buffer(6, 6), 50, false, false)), "exact"));
         files.Add(("animated-transparent.webp", AnimatedWebp(8, 6, 0x00000000,
             (2, 0, rng.Buffer(6, 6), 40, true, true),
-            (0, 2, rng.Buffer(4, 4), 60, true, false)), false));
+            (0, 2, rng.Buffer(4, 4), 60, true, false)), "exact"));
+
+        // Cut short: an RGB PNG, a 16-bit PNG, a still GIF and an animated one.
+        byte[] rgb = OpaquePng(Opaque(rng, 20, 30));
+        files.Add(("cut-short-rgb.png", rgb[..(rgb.Length * 2 / 3)], "exact"));
+        byte[] deep = Png16(rng, 12, 16);
+        files.Add(("cut-short-16.png", deep[..(deep.Length * 2 / 3)], "lossy"));
+        byte[] stillGif = Gif(10, 8, GifFrame(Indexed(rng, 10, 8, 6, 20), 0, 5, 0, 0));
+        files.Add(("cut-short-still.gif", stillGif[..(stillGif.Length - 12)], "exact"));
+        byte[] animatedGif = files.First(f => f.Item1 == "animated.gif").Item2;
+        files.Add(("cut-short-animated.gif", animatedGif[..(animatedGif.Length - 12)], "summary"));
+        // GIF screens that do not hold the frames: none at all, and smaller than the first frame.
+        files.Add(("zero-screen.gif", Gif(0, 0, GifFrame(Indexed(rng, 4, 4, 3, 10), 0, 5, 0, 0), GifFrame(Indexed(rng, 4, 4, 3, 10), 0, 5, 0, 0)), "summary"));
+        files.Add(("first-frame-big.gif", Gif(6, 4, GifFrame(Indexed(rng, 8, 6, 4, 10), 1, 5, 0, 0), GifFrame(Indexed(rng, 2, 2, 3, 10), 1, 5, 1, 1)), "summary"));
+        // Named for the other format: Skia reads what the data is.
+        files.Add(("webp-named.gif", files.First(f => f.Item1 == "animated.webp").Item2, "exact"));
+        files.Add(("gif-named.webp", animatedGif, "exact"));
+        // One frame, and a second frame that does not decode.
+        files.Add(("one-frame.webp", AnimatedWebp(8, 6, 0, (2, 0, rng.Buffer(6, 6), 70, true, false)), "exact"));
+        byte[] bad = AnimatedWebp(8, 6, 0, (0, 0, rng.Buffer(8, 6), 70, false, false), (0, 0, rng.Buffer(8, 6), 30, true, false));
+        int second = bad.AsSpan().LastIndexOf("VP8L"u8);
+        bad[second + 8] = 0;
+        files.Add(("bad-second-frame.webp", bad, "exact"));
+        // An EXIF chunk the VP8X header does not announce: Skia does not read it.
+        files.Add(("exif-unflagged.webp", WebpFile(0x10, 7, 5, WebpImageChunks(still, true), Riff("EXIF", ExifOrientation(6))), "exact"));
+        // Frames that are part of a large canvas.
+        files.Add(("large-parts.gif", Gif(2400, 2400,
+            GifFrame(Indexed(rng, 2300, 2300, 2, 100), 1, 5, 0, 0),
+            GifFrame(Indexed(rng, 2300, 2300, 2, 100), 1, 5, 100, 100),
+            GifFrame(Indexed(rng, 2300, 2300, 2, 100), 1, 5, 50, 50)), "summary"));
         return files;
     }
 
@@ -248,21 +312,28 @@ public static class ImportScenarios
         string folder = Path.Combine(goldenFolder, "import");
         Directory.CreateDirectory(folder);
         JsonObject opened = [];
-        foreach ((string name, byte[] data, bool lossy) in Inputs())
+        foreach ((string name, byte[] data, string mode) in Inputs())
         {
             string path = Path.Combine(folder, name);
             File.WriteAllBytes(path, data);
             try
             {
                 Sprite sprite = SpriteFile.Load(path, "Layer 1");
-                opened[name] = lossy
-                    ? new JsonObject
+                opened[name] = mode switch
+                {
+                    "lossy" => new JsonObject
                     {
                         ["size"] = new JsonArray(sprite.Width, sprite.Height),
                         ["frames"] = sprite.Frames.Count,
                         ["pixels"] = Buffer(Compositor.Flatten(sprite, 0, false)),
-                    }
-                    : OpsScenarios.Dump(sprite);
+                    },
+                    "summary" => new JsonObject
+                    {
+                        ["size"] = new JsonArray(sprite.Width, sprite.Height),
+                        ["frames"] = sprite.Frames.Count,
+                    },
+                    _ => OpsScenarios.Dump(sprite),
+                };
             }
             catch (Exception)
             {
