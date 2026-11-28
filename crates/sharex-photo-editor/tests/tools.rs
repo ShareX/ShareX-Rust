@@ -868,3 +868,49 @@ fn a_stroke_off_the_canvas_keeps_the_quick_mask() {
     let selection = host.document.as_ref().unwrap().selection().expect("the quick mask is still there");
     assert_eq!(selection.bounds(), RectI::new(4, 4, 20, 20));
 }
+
+/// An undo while a healing stroke is held puts other pixels back; letting go then must leave them as the undo left
+/// them, with no new history entry (C#'s stroke worked on the surface the undo took out).
+#[test]
+fn an_undo_during_a_healing_stroke_drops_it() {
+    for tool in [ToolId::Remove, ToolId::SpotHealingBrush, ToolId::HealingBrush] {
+        let mut host = TestHost::new();
+        let mut doc = PhotoDocument::with_options(32, 24, 72.0, false, None);
+        let root = doc.root().id();
+        let layer = raster_at("Base", 0, 32, 24, 0, 0);
+        let id = layer.id();
+        doc.add_to_group(root, layer, None);
+        doc.active_layer = Some(id);
+        doc.init_history("Open");
+        host.document = Some(doc);
+        host.view = Some(DocumentView::new(32, 24));
+        let pixels = |host: &TestHost| match &host.document.as_ref().unwrap().find_layer(id).unwrap().content {
+            LayerContent::Raster(r) => r.surface.pixmap().data().to_vec(),
+            _ => Vec::new(),
+        };
+        let opened = pixels(&host);
+        let mut manager = ToolManager::new(&host);
+        let at = |x: f32, y: f32| ToolInput { doc: Point::new(x, y), left_button: true, ..ToolInput::default() };
+        host.foreground = Color::WHITE;
+        let brush = manager.get_mut(ToolId::Brush).unwrap();
+        brush.pointer_down(&mut host, &at(16.0, 12.0));
+        brush.pointer_up(&mut host, &at(16.0, 12.0));
+        assert_ne!(pixels(&host), opened);
+        let healing = manager.get_mut(tool).unwrap();
+        if tool == ToolId::HealingBrush {
+            let alt = ToolInput { modifiers: Modifiers { alt: true, ..Modifiers::default() }, ..at(4.0, 4.0) };
+            healing.pointer_down(&mut host, &alt);
+            healing.pointer_up(&mut host, &alt);
+        }
+        healing.pointer_down(&mut host, &at(16.0, 12.0));
+        healing.pointer_move(&mut host, &at(20.0, 12.0));
+        host.document.as_mut().unwrap().undo();
+        assert_eq!(pixels(&host), opened, "{tool:?}: the undo put the opened pixels back");
+        healing.pointer_up(&mut host, &at(20.0, 12.0));
+        if let Some((t, result)) = host.pending.take() {
+            manager.busy_finished(&mut host, t, result);
+        }
+        assert_eq!(pixels(&host), opened, "{tool:?}: letting go left the undone pixels");
+        assert_eq!(host.document.as_ref().unwrap().history().current().unwrap().name, "Open", "{tool:?}");
+    }
+}

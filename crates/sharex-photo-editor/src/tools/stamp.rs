@@ -266,9 +266,9 @@ impl BrushKind for HealingBrushKind {
             let mut original = stroke.base_pixmap();
             let mask = stroke.local_coverage_mask(8);
             let local = local_dirty(&stroke, base);
-            let mut fits = true;
+            let mut fits = false;
             base.with_target(host, |t| {
-                // An undo since the press may have resized the layer: C#'s stroke kept the old surface.
+                // The target is gone or resized: nothing to blend into.
                 fits = stroke.fits(t);
                 let StrokeTarget::Color(pixels) = t else { return };
                 if !fits {
@@ -375,7 +375,6 @@ impl BrushKind for SpotHealingKind {
         let local = local_dirty(&stroke, base);
         let mut pixels = None;
         base.with_target(host, |t| {
-            // An undo since the press may have resized the layer: C#'s stroke kept the old surface.
             if stroke.fits(t)
                 && let StrokeTarget::Color(p) = t
             {

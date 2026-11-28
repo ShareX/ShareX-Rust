@@ -73,6 +73,8 @@ pub struct BrushBase {
     pub(crate) last_stroke_end: Option<Point>,
     pub(crate) last_pressure: f32,
     pub(crate) timer: bool,
+    /// The document history's revision when the stroke started.
+    pub(crate) stroke_revision: u64,
 }
 
 impl Default for BrushBase {
@@ -94,6 +96,7 @@ impl Default for BrushBase {
             last_stroke_end: None,
             last_pressure: 1.0,
             timer: false,
+            stroke_revision: 0,
         }
     }
 }
@@ -197,6 +200,25 @@ impl BrushBase {
         })
     }
 
+    /// True when the history changed (an undo, say) since the stroke started. C#'s stroke kept the surface it started
+    /// on, which the undo took out of the document, so finishing it must not write into what the undo put back.
+    fn history_moved(&self, host: &dyn EditorHost) -> bool {
+        host.document().is_none_or(|d| d.history().revision() != self.stroke_revision)
+    }
+
+    /// Drops a stroke the history moved under (see [`Self::history_moved`]): the rest of it would have gone to the
+    /// surface C# kept, out of the document. True when it was dropped.
+    fn drop_stale_stroke(&mut self, host: &mut dyn EditorHost, id: ToolId) -> bool {
+        if self.stroke.is_none() || !self.history_moved(host) {
+            return false;
+        }
+        self.stop_timer(host, id);
+        self.stroke = None;
+        self.target = None;
+        self.quick_mask = None;
+        true
+    }
+
     /// `PaintTarget.Apply`: the quick mask shown as the selection.
     pub(crate) fn apply_target(&mut self, host: &mut dyn EditorHost) {
         if self.target.as_ref().is_some_and(|t| t.surface == PaintSurface::QuickMask)
@@ -244,6 +266,7 @@ impl BrushBase {
         });
         let dirty = stroke.dirty();
         self.stroke = Some(stroke);
+        self.stroke_revision = host.document().map_or(0, |d| d.history().revision());
         self.apply_target(host);
         host.invalidate_canvas(Some(dirty));
         if self.airbrush {
@@ -252,9 +275,9 @@ impl BrushBase {
         }
     }
 
-    fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &ToolInput) -> bool {
+    fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &ToolInput, id: ToolId) -> bool {
         self.hover = Some(input.doc);
-        if self.stroke.is_none() {
+        if self.stroke.is_none() || self.drop_stale_stroke(host, id) {
             host.invalidate_overlay();
             return false;
         }
@@ -284,7 +307,7 @@ impl BrushBase {
 
     fn pointer_up(&mut self, host: &mut dyn EditorHost, kind: &mut dyn BrushKind) {
         self.stop_timer(host, kind.id());
-        if self.stroke.is_none() || self.target.is_none() {
+        if self.stroke.is_none() || self.target.is_none() || self.drop_stale_stroke(host, kind.id()) {
             return;
         }
         let mut stroke = self.stroke.take().unwrap();
@@ -311,7 +334,10 @@ impl BrushBase {
     }
 
     /// The airbrush timer: another dab where the brush is.
-    fn timer_tick(&mut self, host: &mut dyn EditorHost) {
+    fn timer_tick(&mut self, host: &mut dyn EditorHost, id: ToolId) {
+        if self.drop_stale_stroke(host, id) {
+            return;
+        }
         let Some(mut stroke) = self.stroke.take() else { return };
         let (p, pressure) = (self.smoothed, self.last_pressure);
         self.with_target(host, |t| if stroke.fits(t) { stroke.dab(t, p, pressure) });
@@ -513,7 +539,8 @@ impl<K: BrushKind> Tool for Painting<K> {
     }
 
     fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
-        self.base.pointer_move(host, input);
+        let id = self.kind.id();
+        self.base.pointer_move(host, input, id);
     }
 
     fn pointer_up(&mut self, host: &mut dyn EditorHost, _input: &ToolInput) {
@@ -533,7 +560,8 @@ impl<K: BrushKind> Tool for Painting<K> {
     }
 
     fn timer_tick(&mut self, host: &mut dyn EditorHost) {
-        self.base.timer_tick(host);
+        let id = self.kind.id();
+        self.base.timer_tick(host, id);
     }
 
     fn draw_overlay(&self, host: &dyn EditorHost, overlay: &mut Overlay) {
