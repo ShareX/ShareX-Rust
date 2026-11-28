@@ -184,8 +184,8 @@ impl BrushBase {
             PaintSurface::QuickMask => {
                 // The document's copy goes first, so the mask is written in place, and it comes straight back: C#
                 // paints the live selection itself.
+                let mask = self.quick_mask.as_mut().filter(|m| (m.width(), m.height()) == (w, h))?;
                 doc.set_selection_live(None);
-                let mask = self.quick_mask.as_mut()?;
                 let result = f(&mut StrokeTarget::Mask(mask.make_mut()));
                 doc.set_selection_live(Some(mask.clone()));
                 result
@@ -197,6 +197,7 @@ impl BrushBase {
     pub(crate) fn apply_target(&mut self, host: &mut dyn EditorHost) {
         if self.target.as_ref().is_some_and(|t| t.surface == PaintSurface::QuickMask)
             && let (Some(mask), Some(doc)) = (&self.quick_mask, host.document_mut())
+            && (mask.width(), mask.height()) == (doc.width(), doc.height())
         {
             doc.set_selection_live(Some(mask.clone()));
         }
