@@ -122,7 +122,8 @@ fn parse_decimal(text: &str) -> Option<String> {
         None => ("", t.strip_prefix('+').unwrap_or(t)),
     };
     let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
-    if !whole.starts_with(|c: char| c.is_ascii_digit()) && !(whole.is_empty() && !fraction.is_empty()) {
+    // A group separator can't come first.
+    if whole.starts_with(',') {
         return None;
     }
     if !whole.chars().all(|c| c.is_ascii_digit() || c == ',') || !fraction.chars().all(|c| c.is_ascii_digit()) {
