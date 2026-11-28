@@ -178,6 +178,17 @@ public static class OpsScenarios
         merged = SpriteOps.MergeDown(hiddenTop, Find(hiddenTop, "Ref"));
         g.Add("merge_down_hidden_reference", new JsonObject { ["merged"] = merged?.Id ?? -1, ["sprite"] = Dump(hiddenTop) });
 
+        Sprite nested = OpsSprite(rng);
+        merged = SpriteOps.MergeDown(nested, Find(nested, "Hidden"));
+        g.Add("merge_down_in_group", new JsonObject { ["merged"] = merged?.Id ?? -1, ["sprite"] = Dump(nested) });
+        Layer innerCopy = SpriteOps.Duplicate(nested, Find(nested, "Inner"), "Inner copy");
+        g.Add("duplicate_in_group", new JsonObject { ["copy"] = innerCopy.Id, ["sprite"] = Dump(nested) });
+        Sprite emptyFrame = OpsSprite(rng);
+        emptyFrame.RemoveLayer(Find(emptyFrame, "Group"));
+        emptyFrame.SetBuffer((PixelLayer)Find(emptyFrame, "Back"), 2, null);
+        merged = SpriteOps.MergeDown(emptyFrame, Find(emptyFrame, "Top"));
+        g.Add("merge_down_empty_frame", new JsonObject { ["merged"] = merged?.Id ?? -1, ["sprite"] = Dump(emptyFrame) });
+
         Sprite fg = OpsSprite(rng);
         Find(fg, "Group").Visible = false;
         PixelLayer flat = SpriteOps.FlattenGroup(fg, (GroupLayer)Find(fg, "Group"));
@@ -285,6 +296,21 @@ public static class OpsScenarios
         s.History.Undo();
         s.History.Undo();
         g.Add("undo", Dump(s));
+
+        // Rebuilding maps: after a resize, for an image of the wrong size, for a map with no rendered buffer, and a tile
+        // placed on a cel that was never synced.
+        SpriteOps.Resize(s, 12, 8, ResizeMethod.Nearest);
+        Tilemaps.Sync(s, false);
+        g.Add("sync_after_resize", Dump(s));
+        tiles = (PixelLayer)Find(s, "Tiles");
+        tiles.Cels[1] = new Cel(new CelImage(rng.Buffer(5, 5)));
+        tiles.Cels[2] = new Cel(new CelImage(rng.Buffer(12, 8)) { Map = [1, 0, 2, 0, 1, 0, 2, 0, 1] });
+        Tilemaps.Sync(s, false);
+        g.Add("sync_wrong_size_and_unrendered", Dump(s));
+        CelImage fresh = new(rng.Buffer(12, 8));
+        tiles.Cels[0] = new Cel(fresh);
+        Tilemaps.SetTile(s, tiles, fresh, 1, 1, 1);
+        g.Add("set_tile_unsynced", Dump(s));
         return g;
     }
 

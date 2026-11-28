@@ -2,8 +2,11 @@
 //! a system font.
 //!
 //! C# draws system fonts with SkiaSharp (`RenderSystem`). This crate has no font engine, so the window (PE-05) draws
-//! the text's coverage with the platform's text system and hands it to [`finish_system_text`], which does what
-//! `RenderSystem` does with Skia's coverage: makes it hard-edged unless antialiased, colours it and crops it.
+//! the glyphs with the platform's text system. It lays the lines out with [`system_text_layout`] and [`text_lines`],
+//! draws them white, and hands the result to [`finish_system_text`], which does what `RenderSystem` does with Skia's
+//! coverage: colours it and crops it. Without antialiasing C# draws aliased glyphs (`SKFontEdging.Alias`); another
+//! text engine's aliased shapes will not match Skia's pixel for pixel, so draw aliased where the engine can, and the
+//! cut at alpha 128 here stands in where it cannot.
 
 use std::sync::LazyLock;
 
@@ -92,6 +95,37 @@ pub fn render_built_in(text: &str, color: u32, scale: i32, monospace: bool) -> O
         }
     }
     if buffer.is_empty() { None } else { Some(buffer) }
+}
+
+/// The lines of a text as `RenderSystem` splits it: carriage returns dropped, split at line feeds.
+pub fn text_lines(text: &str) -> Vec<String> {
+    text.replace('\r', "").split('\n').map(str::to_owned).collect()
+}
+
+/// Where `RenderSystem` draws text with a system font.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SystemTextLayout {
+    /// The canvas the text is drawn on, before it is cropped.
+    pub width: i32,
+    pub height: i32,
+    pub line_height: f32,
+    /// The baseline origin of each line, left-aligned.
+    pub origins: Vec<(f32, f32)>,
+}
+
+/// `RenderSystem`'s layout from the font's metrics (`SKFontMetrics`: ascent is negative) and each line's measured
+/// width: a line height of ceil(descent - ascent + leading), half the font size of margin on the left and right, 2
+/// pixels above and below. `None` when the canvas would be empty or larger than [`crate::Sprite::MAX_SIZE`].
+pub fn system_text_layout(line_widths: &[f32], ascent: f32, descent: f32, leading: f32, size: i32) -> Option<SystemTextLayout> {
+    let line_height = (descent - ascent + leading).ceil();
+    let widest = line_widths.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let width = widest.ceil() as i32 + size;
+    let height = (line_height * line_widths.len() as f32) as i32 + 4;
+    if line_widths.is_empty() || width <= 0 || height <= 0 || width > crate::Sprite::MAX_SIZE || height > crate::Sprite::MAX_SIZE {
+        return None;
+    }
+    let origins = (0..line_widths.len()).map(|i| (size as f32 / 2.0, 2.0 + i as f32 * line_height - ascent)).collect();
+    Some(SystemTextLayout { width, height, line_height, origins })
 }
 
 /// The end of `RenderSystem`: turns drawn text (white or any colour, its alpha the coverage) into the text colour,

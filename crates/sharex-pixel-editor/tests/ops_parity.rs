@@ -205,6 +205,22 @@ fn sprite_ops_match_csharp() {
     let merged = sprite_ops::merge_down(&mut hidden_top, reference);
     g.check("merge_down_hidden_reference", json!({"merged": id_or(merged), "sprite": ops_dump(&hidden_top)}));
 
+    let mut nested = ops_sprite(&mut rng);
+    let hidden = find(&nested, "Hidden");
+    let merged = sprite_ops::merge_down(&mut nested, hidden);
+    g.check("merge_down_in_group", json!({"merged": id_or(merged), "sprite": ops_dump(&nested)}));
+    let inner = find(&nested, "Inner");
+    let inner_copy = sprite_ops::duplicate(&mut nested, inner, "Inner copy");
+    g.check("duplicate_in_group", json!({"copy": id_or(inner_copy), "sprite": ops_dump(&nested)}));
+    let mut empty_frame = ops_sprite(&mut rng);
+    let group = find(&empty_frame, "Group");
+    empty_frame.remove_layer(group);
+    let back = find(&empty_frame, "Back");
+    empty_frame.set_buffer(back, 2, None);
+    let top = find(&empty_frame, "Top");
+    let merged = sprite_ops::merge_down(&mut empty_frame, top);
+    g.check("merge_down_empty_frame", json!({"merged": id_or(merged), "sprite": ops_dump(&empty_frame)}));
+
     let mut fg = ops_sprite(&mut rng);
     let group = find(&fg, "Group");
     fg.find_layer_mut(group).unwrap().visible = false;
@@ -334,6 +350,20 @@ fn tilemaps_match_csharp() {
     s.undo();
     s.undo();
     g.check("undo", ops_dump(&s));
+
+    sprite_ops::resize(&mut s, 12, 8, ResizeMethod::Nearest);
+    tilemap::sync(&mut s, false);
+    g.check("sync_after_resize", ops_dump(&s));
+    let wrong_size = s.add_image(CelImage::new(rng.buffer(5, 5, false)));
+    let unrendered = s.add_image(CelImage { buffer: Arc::new(rng.buffer(12, 8, false)), map: Some(vec![1, 0, 2, 0, 1, 0, 2, 0, 1]), rendered: None });
+    s.pixel_layer_mut(tiles).unwrap().cels[1] = Some(Cel::new(wrong_size));
+    s.pixel_layer_mut(tiles).unwrap().cels[2] = Some(Cel::new(unrendered));
+    tilemap::sync(&mut s, false);
+    g.check("sync_wrong_size_and_unrendered", ops_dump(&s));
+    let fresh = s.add_image(CelImage::new(rng.buffer(12, 8, false)));
+    s.pixel_layer_mut(tiles).unwrap().cels[0] = Some(Cel::new(fresh));
+    tilemap::set_tile(&mut s, tiles, fresh, 1, 1, 1);
+    g.check("set_tile_unsynced", ops_dump(&s));
     g.finish();
 }
 
@@ -380,6 +410,17 @@ fn pixel_font_matches_csharp() {
         json!([opt_buffer(pixel_font::render_built_in(&all, 0xFFFF_FFFF, 1, true)), opt_buffer(pixel_font::render_built_in(&all, 0xFFFF_FFFF, 1, false))]),
     );
     g.finish();
+}
+
+#[test]
+fn system_text_is_laid_out_as_render_system_does() {
+    // Two lines, Segoe-like metrics at size 16: ascent -14.2, descent 3.6, leading 0.4 -> line height ceil(18.2) = 19.
+    let layout = pixel_font::system_text_layout(&[30.4, 41.0], -14.2, 3.6, 0.4, 16).unwrap();
+    assert_eq!((layout.width, layout.height, layout.line_height), (41 + 16, 19 * 2 + 4, 19.0));
+    assert_eq!(layout.origins, vec![(8.0, 2.0 + 14.2), (8.0, 2.0 + 19.0 + 14.2)]);
+    assert!(pixel_font::system_text_layout(&[9000.0], -10.0, 2.0, 0.0, 12).is_none());
+    assert!(pixel_font::system_text_layout(&[], -10.0, 2.0, 0.0, 12).is_none());
+    assert_eq!(pixel_font::text_lines("a\r\nb\n"), vec!["a", "b", ""]);
 }
 
 #[test]
