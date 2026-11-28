@@ -18,9 +18,11 @@ pub mod filters;
 pub mod flood_fill;
 pub mod hdr_toning;
 pub mod image_ops;
+pub mod inpainting;
 pub mod library_effects;
 mod library_types;
 pub mod mask_ops;
+pub mod retouch;
 pub mod smart_filters;
 
 pub use color_lut::{LutError, LutSampler};

@@ -80,9 +80,7 @@ pub(super) fn windows_rows() -> Vec<Row> {
             ShellMenu::PhotoEditor,
             |s| s.photo_editor,
             |s, v| s.photo_editor = v,
-        )
-        // The Photo editor is not ported yet (PE-02), so the entry would only say so; it can still be turned off.
-        .enabled_when(|cx| state(cx).photo_editor),
+        ),
         Row::check(tr(m::ApplicationSettingsWindow_ShowShareXInSendToMenu), |cx| state(cx).send_to, |on, cx| {
             cx.default_global::<States>().send_to = on;
             if let Err(e) = integration::set_send_to(on) {

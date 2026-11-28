@@ -185,8 +185,8 @@ impl Command {
     pub(super) fn available(self) -> bool {
         !matches!(
             self,
-            // The GIF trimmer (TL-32), deleting from Amazon S3 (UP-18).
-            Command::TrimGif | Command::DeleteRemotely
+            // Deleting from Amazon S3 (UP-18).
+            Command::DeleteRemotely
         )
     }
 }
@@ -878,7 +878,14 @@ impl MainWindow {
                     crate::pixel_editor::open(files, None, cx);
                 }
             }
-            Command::TrimGif | Command::DeleteRemotely => {}
+            // `UploadInfoManager.TrimAnimatedGif`: `OpenAnimatedGifTrimmer` with the first selected task's GIF.
+            Command::TrimGif => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.gif_file) {
+                    let task = AppState::get(cx).default_task_settings();
+                    crate::animated_gif_trimmer_window::show(Some(file(t)), task, cx);
+                }
+            }
+            Command::DeleteRemotely => {}
         }
     }
 
