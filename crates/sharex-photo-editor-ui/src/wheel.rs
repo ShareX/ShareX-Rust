@@ -23,14 +23,20 @@ pub fn wheel_action(notches: (f64, f64), control_or_alt: bool, shift: bool) -> W
     }
 }
 
-/// GPUI's wheel delta as Avalonia's notches. A line step is one notch whatever the system scrolls per notch (GPUI
-/// multiplies by it, and puts a Shift step on x); pixel steps (touchpads) count 120 pixels as one notch, the size
-/// Windows reports a notch in.
-pub fn notches(delta: gpui::ScrollDelta, shift: bool) -> (f64, f64) {
+/// GPUI's wheel delta as Avalonia's `Delta` (`WM_MOUSEWHEEL / 120` on y, `-WM_MOUSEHWHEEL / 120` on x). GPUI
+/// multiplies a vertical step by the lines the system scrolls per notch and a horizontal one by its characters
+/// (`amounts`), and moves a vertical step made with Shift onto x, which Avalonia doesn't. Pixel steps (touchpads)
+/// count 120 pixels as one notch, the size Windows reports a notch in.
+pub fn notches(delta: gpui::ScrollDelta, shift: bool, amounts: (f32, f32)) -> (f64, f64) {
+    let (lines, chars) = (amounts.0.max(f32::MIN_POSITIVE), amounts.1.max(f32::MIN_POSITIVE));
     match delta {
         gpui::ScrollDelta::Lines(p) => {
-            let sign = |v: f32| if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 };
-            if shift { (0.0, sign(p.x + p.y)) } else { (sign(p.x), sign(p.y)) }
+            if shift && p.y == 0.0 {
+                // A Shift step GPUI put on x, scaled by the characters per notch.
+                (0.0, (p.x / chars) as f64)
+            } else {
+                ((p.x / chars) as f64, (p.y / lines) as f64)
+            }
         }
         gpui::ScrollDelta::Pixels(p) => {
             let (x, y) = (f32::from(p.x) as f64 / 120.0, f32::from(p.y) as f64 / 120.0);
@@ -56,11 +62,15 @@ mod tests {
     }
 
     #[test]
-    fn a_line_step_is_one_notch() {
-        assert_eq!(notches(ScrollDelta::Lines(point(0.0, 3.0)), false), (0.0, 1.0));
-        assert_eq!(notches(ScrollDelta::Lines(point(0.0, -3.0)), false), (0.0, -1.0));
-        // GPUI puts a Shift step on x.
-        assert_eq!(notches(ScrollDelta::Lines(point(-3.0, 0.0)), true), (0.0, -1.0));
-        assert_eq!(notches(ScrollDelta::Pixels(point(px(0.0), px(60.0))), false), (0.0, 0.5));
+    fn line_steps_are_notches_as_avalonia_counts_them() {
+        assert_eq!(notches(ScrollDelta::Lines(point(0.0, 3.0)), false, (3.0, 3.0)), (0.0, 1.0));
+        // Two notches in one message, and half a notch from a fine wheel, keep their size.
+        assert_eq!(notches(ScrollDelta::Lines(point(0.0, -6.0)), false, (3.0, 3.0)), (0.0, -2.0));
+        assert_eq!(notches(ScrollDelta::Lines(point(0.0, 1.5)), false, (3.0, 3.0)), (0.0, 0.5));
+        // GPUI puts a Shift step on x, scaled by the characters per notch.
+        assert_eq!(notches(ScrollDelta::Lines(point(-4.0, 0.0)), true, (3.0, 4.0)), (0.0, -1.0));
+        // A horizontal wheel stays on x.
+        assert_eq!(notches(ScrollDelta::Lines(point(4.0, 0.0)), false, (3.0, 4.0)), (1.0, 0.0));
+        assert_eq!(notches(ScrollDelta::Pixels(point(px(0.0), px(60.0))), false, (3.0, 3.0)), (0.0, 0.5));
     }
 }

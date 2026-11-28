@@ -28,9 +28,21 @@ pub struct Display {
     stale: Vec<Arc<RenderImage>>,
     /// Counts the changes to what the display shows, for pictures made from it (the zoomed views).
     revision: u64,
-    /// The display's mipmap levels for the view below 100%, with the revision they were built at and the overlaid
-    /// display when it isn't the plain composite. Built once per change, so panning only samples them.
-    mipmaps: Option<(u64, Option<Pixmap>, sharex_photo_editor::resample::Mipmaps)>,
+    /// The display with its overlays when it isn't the plain composite, for the views made on the CPU, with the
+    /// revision it was made at.
+    overlaid: Option<(u64, Option<Pixmap>)>,
+    /// The display's mipmap levels for the view below 100%, with the revision they were built at. Built once per
+    /// change, so panning only samples them.
+    mipmaps: Option<(u64, sharex_photo_editor::resample::Mipmaps)>,
+}
+
+/// How a view made on the CPU samples the display (Avalonia's `BitmapInterpolationMode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewSampling {
+    /// `LowQuality`: Skia's linear sampling.
+    Linear,
+    /// `HighQuality`: Skia's linear sampling between mipmap levels.
+    Mipmapped,
 }
 
 /// What `CopyToDisplay` overlays on the composite.
@@ -104,17 +116,6 @@ impl Display {
         Some(dirty)
     }
 
-    /// Redraws every tile from the composite without compositing again: the channel view, quick mask or a visible
-    /// channel changed (`CopyToDisplay` over the whole document).
-    pub fn refresh_overlays(&mut self, options: &DisplayOptions) {
-        let Some(composite) = self.composite.as_ref() else { return };
-        self.revision += 1;
-        for tile in &mut self.tiles {
-            let image = tile_image(composite, tile.rect, options);
-            self.stale.push(std::mem::replace(&mut tile.image, image));
-        }
-    }
-
     pub fn tiles(&self) -> &[Tile] {
         &self.tiles
     }
@@ -123,15 +124,16 @@ impl Display {
         self.revision
     }
 
-    /// The display as Avalonia draws it below 100% (`BitmapInterpolationMode.HighQuality`: Skia's linear sampling
-    /// between mipmap levels), through `doc_to_device` (document to canvas device pixels, in Skia's matrix layout),
-    /// for `rect` (x, y, width, height in canvas device pixels). The core's resampler draws it as Skia does.
-    pub fn downscaled_image(&mut self, options: &DisplayOptions, doc_to_device: [f32; 9], rect: (i32, i32, u32, u32)) -> Option<Arc<RenderImage>> {
+    /// The display as Avalonia draws it below 100% (`HighQuality`) or between 100% and 200% at a scale that isn't one
+    /// document pixel to one device pixel (`LowQuality`), through `doc_to_device` (document to canvas device pixels,
+    /// in Skia's matrix layout), for `rect` (x, y, width, height in canvas device pixels). The core's resampler draws it
+    /// as Skia does; GPUI's own sampling of separate tiles would show their seams.
+    pub fn resampled_image(&mut self, options: &DisplayOptions, doc_to_device: [f32; 9], rect: (i32, i32, u32, u32), sampling: ViewSampling) -> Option<Arc<RenderImage>> {
         let (x0, y0, w, h) = rect;
         if w == 0 || h == 0 {
             return None;
         }
-        if self.mipmaps.as_ref().is_none_or(|(revision, _, _)| *revision != self.revision) {
+        if self.overlaid.as_ref().is_none_or(|(revision, _)| *revision != self.revision) {
             let composite = self.composite.as_ref()?;
             let plain = options.channel == ChannelView::Composite && options.quick_mask.is_none() && !options.quick_mask_empty && options.visible_channel.is_none();
             let overlaid = (!plain).then(|| {
@@ -143,11 +145,16 @@ impl Display {
                 }
                 copy
             });
-            let mipmaps = sharex_photo_editor::resample::Mipmaps::build(overlaid.as_ref().unwrap_or(composite));
-            self.mipmaps = Some((self.revision, overlaid, mipmaps));
+            self.overlaid = Some((self.revision, overlaid));
         }
-        let (_, overlaid, mipmaps) = self.mipmaps.as_ref()?;
-        let source = overlaid.as_ref().or(self.composite.as_ref())?;
+        let source = self.overlaid.as_ref().and_then(|(_, o)| o.as_ref()).or(self.composite.as_ref())?;
+        if sampling == ViewSampling::Mipmapped && self.mipmaps.as_ref().is_none_or(|(revision, _)| *revision != self.revision) {
+            self.mipmaps = Some((self.revision, sharex_photo_editor::resample::Mipmaps::build(source)));
+        }
+        let mipmaps = match sampling {
+            ViewSampling::Mipmapped => self.mipmaps.as_ref().map(|(_, m)| m),
+            ViewSampling::Linear => None,
+        };
         // Each device pixel is sampled on its own, so bands of rows drawn on separate threads give the same picture.
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16) as u32;
         let band = h.div_ceil(threads).max(16);
@@ -161,7 +168,11 @@ impl Display {
                     let mut m = doc_to_device;
                     m[2] -= x0 as f32;
                     m[5] -= (y0 + top as i32) as f32;
-                    sharex_photo_editor::resample::draw_image_with_mipmaps(&mut target, source, mipmaps, &sharex_photo_editor::Matrix::new(m), true);
+                    let m = sharex_photo_editor::Matrix::new(m);
+                    match mipmaps {
+                        Some(mipmaps) => sharex_photo_editor::resample::draw_image_with_mipmaps(&mut target, source, mipmaps, &m, true),
+                        None => sharex_photo_editor::resample::draw_image(&mut target, source, &m, sharex_photo_editor::Sampling::Linear, true),
+                    }
                     for (src, dst) in target.data().chunks_exact(4).zip(chunk.chunks_exact_mut(4)) {
                         dst.copy_from_slice(&straight_bgra(color::load(src)));
                     }
@@ -215,6 +226,7 @@ impl Display {
         let mut all = self.take_stale();
         all.extend(self.tiles.drain(..).map(|t| t.image));
         self.composite = None;
+        self.overlaid = None;
         self.mipmaps = None;
         all
     }
@@ -381,7 +393,7 @@ mod tests {
         d.update(&doc, &options);
         let m = [0.37, 0.0, 1.25, 0.0, 0.37, 0.5, 0.0, 0.0, 1.0];
         let rect = (0, 0, 37, 24);
-        let banded = d.downscaled_image(&options, m, rect).unwrap();
+        let banded = d.resampled_image(&options, m, rect, ViewSampling::Mipmapped).unwrap();
         let mut direct = Pixmap::new(37, 24).unwrap();
         sharex_photo_editor::resample::draw_image(&mut direct, d.composite().unwrap(), &sharex_photo_editor::Matrix::new(m), sharex_photo_editor::Sampling::LinearMipmap, true);
         let expected: Vec<u8> = direct.data().chunks_exact(4).flat_map(|p| straight_bgra(color::load(p))).collect();

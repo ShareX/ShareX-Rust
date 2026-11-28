@@ -11,6 +11,8 @@ use std::path::Path;
 
 /// An open document with its view (`DocumentView`).
 pub struct DocumentEntry {
+    /// Unique for the life of the process, so nothing made for a closed document is shown for a new one.
+    pub id: u64,
     pub doc: PhotoDocument,
     pub view: ViewState,
     pub display: Display,
@@ -28,7 +30,9 @@ impl DocumentEntry {
         let view = ViewState::new(doc.width(), doc.height());
         let mut display = Display::default();
         display.mark_dirty(None, doc.bounds());
-        DocumentEntry { doc, view, display, task: false }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        DocumentEntry { id, doc, view, display, task: false }
     }
 
     /// Takes the document's pending changes into the display (`Document.Invalidated` → `MarkDirty`, inflated by 2px as

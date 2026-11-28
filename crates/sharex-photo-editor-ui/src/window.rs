@@ -57,7 +57,7 @@ pub struct PhotoEditorWindow {
 /// What the zoomed-in picture depends on.
 #[derive(Clone, PartialEq)]
 struct ZoomedKey {
-    doc: usize,
+    doc: u64,
     revision: u64,
     view: crate::view::ViewState,
     canvas: CanvasGeometry,
@@ -217,6 +217,9 @@ impl PhotoEditorWindow {
         for image in entry.display.take_all() {
             let _ = window.drop_image(image);
         }
+        if let Some((_, _, image)) = self.zoomed.take_if(|(k, _, _)| k.doc == entry.id) {
+            let _ = window.drop_image(image);
+        }
         self.active = match self.active {
             Some(a) if a == index => documents::next_after_close(index, self.docs.len()),
             Some(a) if a > index => Some(a - 1),
@@ -224,6 +227,8 @@ impl PhotoEditorWindow {
         };
         if self.active.is_none() {
             self.refresh_start_screen();
+            // The canvas isn't laid out while the start screen shows; the next document fits against its next layout.
+            self.canvas.set(CanvasGeometry::default());
         }
         cx.notify();
     }
@@ -542,9 +547,11 @@ impl PhotoEditorWindow {
     /// size whenever the view or the pixels change, and drawn one to one.
     fn update_zoomed(&mut self, window: &mut Window) {
         let g = self.canvas.get();
+        // GPUI draws the tiles only where one document pixel is one device pixel: anywhere else its linear sampling of
+        // separate tiles would show their edges.
         let wanted = self.active.filter(|&i| {
-            let zoom = self.docs[i].view.zoom;
-            (zoom >= 2.0 || zoom < 1.0) && g.width > 0.0 && g.height > 0.0
+            let one_to_one = (self.docs[i].view.zoom * g.scale as f64 - 1.0).abs() < 1e-9;
+            !one_to_one && g.width > 0.0 && g.height > 0.0
         });
         let Some(i) = wanted else {
             if let Some((_, _, image)) = self.zoomed.take() {
@@ -553,7 +560,7 @@ impl PhotoEditorWindow {
             return;
         };
         let entry = &mut self.docs[i];
-        let key = ZoomedKey { doc: i, revision: entry.display.revision(), view: entry.view.clone(), canvas: g };
+        let key = ZoomedKey { doc: entry.id, revision: entry.display.revision(), view: entry.view.clone(), canvas: g };
         if self.zoomed.as_ref().is_some_and(|(k, _, _)| *k == key) {
             return;
         }
@@ -572,7 +579,8 @@ impl PhotoEditorWindow {
         } else {
             let s = scale as f32;
             let skia = [m.m11 as f32 * s, m.m21 as f32 * s, m.m31 as f32 * s, m.m12 as f32 * s, m.m22 as f32 * s, m.m32 as f32 * s, 0.0, 0.0, 1.0];
-            entry.display.downscaled_image(&options, skia, rect)
+            let sampling = if entry.view.zoom >= 1.0 { crate::display::ViewSampling::Linear } else { crate::display::ViewSampling::Mipmapped };
+            entry.display.resampled_image(&options, skia, rect, sampling)
         };
         if let Some((_, _, old)) = self.zoomed.take() {
             let _ = window.drop_image(old);
@@ -596,7 +604,7 @@ impl PhotoEditorWindow {
             guides: e.doc.guides.clone(),
             guide_color: guide_color(&self.settings.guide_color),
             pending_guide: None,
-            zoomed: self.zoomed.as_ref().filter(|(k, _, _)| Some(k.doc) == self.active).map(|(_, r, image)| (*r, image.clone())),
+            zoomed: self.zoomed.as_ref().filter(|(k, _, _)| k.doc == e.id).map(|(_, r, image)| (*r, image.clone())),
         });
         let marker = accent_border(cx);
         let ruler = |horizontal: bool| {
@@ -611,8 +619,6 @@ impl PhotoEditorWindow {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_pan_press))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_press))
             .on_mouse_move(cx.listener(Self::on_canvas_move))
-            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_pan_release))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_pan_release))
             .child(canvas::element(frame, self.canvas.clone()));
         let (h, v) = (ruler(true), ruler(false));
         let size = px(crate::ruler::SIZE);
@@ -699,7 +705,7 @@ impl PhotoEditorWindow {
     fn on_wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.active else { return };
         let (x, y) = self.canvas_point(e.position);
-        let notches = crate::wheel::notches(e.delta, e.modifiers.shift);
+        let notches = crate::wheel::notches(e.delta, e.modifiers.shift, sys::wheel_amounts());
         let view = &mut self.docs[i].view;
         match crate::wheel::wheel_action(notches, e.modifiers.control || e.modifiers.alt, e.modifiers.shift) {
             crate::wheel::WheelAction::Zoom(f) => view.zoom_at(view.zoom * f, (x as f64, y as f64)),
@@ -729,22 +735,29 @@ impl PhotoEditorWindow {
         self.pan_last = None;
     }
 
-    /// `OnPointerMoved`: pans while panning, and tracks the pointer's document position for the status bar and the
-    /// rulers (`UpdateStatusForPointer`).
+    /// `OnPointerMoved` while panning, anywhere in the window: the view follows the pointer.
+    fn on_pan_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let (Some(i), Some((lx, ly))) = (self.active, self.pan_last) else { return };
+        if e.pressed_button.is_none() {
+            // The button came up somewhere no release reached (outside the window).
+            self.pan_last = None;
+            return;
+        }
+        let (x, y) = self.canvas_point(e.position);
+        let view = &mut self.docs[i].view;
+        view.pan = (view.pan.0 + (x - lx) as f64, view.pan.1 + (y - ly) as f64);
+        self.pan_last = Some((x, y));
+        cx.notify();
+    }
+
+    /// `OnPointerMoved` over the canvas: the pointer's document position for the status bar and the rulers
+    /// (`UpdateStatusForPointer`).
     fn on_canvas_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.active else { return };
-        let (x, y) = self.canvas_point(e.position);
-        if let Some((lx, ly)) = self.pan_last {
-            if e.pressed_button.is_none() {
-                self.pan_last = None;
-            } else {
-                let view = &mut self.docs[i].view;
-                view.pan = (view.pan.0 + (x - lx) as f64, view.pan.1 + (y - ly) as f64);
-                self.pan_last = Some((x, y));
-                cx.notify();
-                return;
-            }
+        if self.pan_last.is_some() {
+            return;
         }
+        let (x, y) = self.canvas_point(e.position);
         let doc = self.docs[i].view.screen_to_doc((x as f64, y as f64));
         self.last_doc_point = doc;
         self.cursor_info = documents::cursor_info(doc);
@@ -789,7 +802,10 @@ impl Render for PhotoEditorWindow {
             .min_w_0()
             .flex()
             .flex_col()
-            .when(vis.tabs, |d| d.child(div().flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP)).flex().overflow_hidden().children(tabs)))
+            .when(vis.tabs, |d| {
+                // `ScrollViewer` with hidden bars: the wheel scrolls the tabs sideways.
+                d.child(div().id("pe-tabs").flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP)).flex().overflow_x_scroll().children(tabs))
+            })
             .child(canvas_area);
         let (zoom, info) = match self.active.map(|i| &self.docs[i]) {
             Some(e) => (format!("{}%", documents::format_zoom(e.view.zoom * 100.0, 2)), documents::document_info(&e.doc, e.view.rotation)),
@@ -818,6 +834,12 @@ impl Render for PhotoEditorWindow {
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(c::TEXT))
             .on_key_down(cx.listener(Self::on_key_down))
+            // A pan holds the pointer until the button comes up, wherever it goes (`Pointer.Capture`).
+            .on_mouse_move(cx.listener(Self::on_pan_move))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_pan_release))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_pan_release))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::on_pan_release))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_pan_release))
             .on_key_up(cx.listener(Self::on_key_up))
             .when(vis.title_bar, |d| d.child(self.title_bar(title_text, window, cx)))
             .when(vis.options, |d| d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).bg(hsla(c::CHROME))))

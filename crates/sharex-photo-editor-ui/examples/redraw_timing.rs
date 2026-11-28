@@ -61,10 +61,10 @@ fn main() {
             entry.update_display();
             let options = sharex_photo_editor_ui::display::DisplayOptions::of(&entry.doc, true);
             let t = Instant::now();
-            let _ = entry.display.downscaled_image(&options, [zoom, 0.0, 0.0, 0.0, zoom, 0.0, 0.0, 0.0, 1.0], (0, 0, dw, dh));
+            let _ = entry.display.resampled_image(&options, [zoom, 0.0, 0.0, 0.0, zoom, 0.0, 0.0, 0.0, 1.0], (0, 0, dw, dh), sharex_photo_editor_ui::display::ViewSampling::Mipmapped);
             first.push(t.elapsed().as_secs_f64() * 1000.0);
             let t = Instant::now();
-            let _ = entry.display.downscaled_image(&options, [zoom, 0.0, 3.0, 0.0, zoom, 0.0, 0.0, 0.0, 1.0], (0, 0, dw, dh));
+            let _ = entry.display.resampled_image(&options, [zoom, 0.0, 3.0, 0.0, zoom, 0.0, 0.0, 0.0, 1.0], (0, 0, dw, dh), sharex_photo_editor_ui::display::ViewSampling::Mipmapped);
             pan.push(t.elapsed().as_secs_f64() * 1000.0);
         }
         println!("{w} x {h}: the view at {:.0}% ({dw} x {dh}): {:.1} ms after a change, {:.1} ms to pan (medians of 5)", zoom * 100.0, median(first), median(pan));

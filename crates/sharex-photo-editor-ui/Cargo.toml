@@ -19,5 +19,9 @@ serde_json.workspace = true
 anyhow.workspace = true
 log.workspace = true
 chrono.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The system's wheel settings (`sys/windows.rs`), as sharex-ui and sharex-app read Windows settings.
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 tiny-skia.workspace = true
 sharex-render.workspace = true
