@@ -7953,16 +7953,24 @@ name = "sharex-photo-editor"
 version = "0.1.0"
 dependencies = [
  "cosmic-text 0.14.2",
+ "image",
+ "serde",
+ "serde_json",
  "sharex-imaging",
  "sharex-l10n",
  "tiny-skia",
+ "zip",
 ]
 
 [[package]]
 name = "sharex-pixel-editor"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "image",
+ "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]
