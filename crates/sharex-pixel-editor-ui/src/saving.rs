@@ -1,0 +1,264 @@
+//! Saving a sprite (`EditorCommands.SaveAsync`) and closing one with unsaved changes (`CloseViewAsync`), which the
+//! window's close asks for each sprite in turn (`OnClosing`). The question is ShareX's message box with Yes, No and
+//! Cancel until the Photo editor's dialogs come (#125, part 8), whose buttons read Save, Don't Save and Cancel.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{Context, Window};
+use sharex_l10n::{pixel_editor as s, tr};
+use sharex_pixel_editor::export::{self, ExportOptions};
+use sharex_pixel_editor::layers::{BlendMode, LayerKind};
+use sharex_pixel_editor::project::{self, PROJECT_EXTENSION};
+use sharex_pixel_editor::Sprite;
+use sharex_ui::message_box::{Buttons, DialogResult, MessageBox, show_over};
+
+use crate::window::PixelEditorWindow;
+
+/// What to do once a save or a close question is answered: whether it went through.
+pub(crate) type Then = Box<dyn FnOnce(&mut PixelEditorWindow, bool, &mut Window, &mut Context<PixelEditorWindow>)>;
+
+/// `SaveAsync`'s `canOverwrite`: the file can be saved over when it is a project, a one-frame sprite of one plain layer
+/// in PNG, WebP or JPEG, or a sprite of one plain layer in GIF.
+pub(crate) fn can_overwrite(sprite: &Sprite) -> bool {
+    let Some(path) = sprite.file_path.as_deref() else { return false };
+    let children = &sprite.root().children;
+    let plain_layer = children.len() == 1 && matches!(children[0].kind, LayerKind::Pixel(_)) && children[0].opacity == 255 && children[0].blend == BlendMode::Normal;
+    let simple = sprite.frame_count() == 1 && plain_layer;
+    let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    project::is_project(path) || simple && matches!(extension.as_str(), "png" | "webp" | "jpg" | "jpeg") || plain_layer && extension == "gif"
+}
+
+/// The name the save picker suggests: the file's name with its own extension when it can be saved over, else as a
+/// project.
+pub(crate) fn suggested_name(sprite: &Sprite, overwrite: bool) -> String {
+    // `Path.GetFileNameWithoutExtension(path ?? sprite.Title)`.
+    let stem = match sprite.file_path.as_deref() {
+        Some(p) => p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        None => Path::new(&sprite.title).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+    };
+    let extension = match sprite.file_path.as_deref().and_then(Path::extension) {
+        Some(e) if overwrite => format!(".{}", e.to_string_lossy()),
+        _ => PROJECT_EXTENSION.to_owned(),
+    };
+    format!("{stem}{extension}")
+}
+
+/// Writes the sprite where `path` says: a project, an animated GIF of every frame, or the active frame as an image.
+pub(crate) fn write(sprite: &Sprite, path: &Path) -> anyhow::Result<()> {
+    if project::is_project(path) {
+        return project::save_project(sprite, path);
+    }
+    let gif = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    if gif && sprite.frame_count() > 1 {
+        let frames: Vec<i32> = (0..sprite.frame_count()).collect();
+        return export::export_gif(sprite, path, &ExportOptions { frames: &frames, ..Default::default() }, None);
+    }
+    export::export_image(sprite, path, sprite.active_frame(), &ExportOptions::default(), 95)
+}
+
+impl PixelEditorWindow {
+    /// `SaveAsync`: saves the active sprite over its file when it can, else asks where (`saveAs` always asks). The
+    /// sprite is the one active when it starts, whatever is shown when the picker returns.
+    pub(crate) fn save_active(&mut self, save_as: bool, window: &mut Window, cx: &mut Context<Self>, then: Then) {
+        self.editor.commit_floating();
+        let Some(view_id) = self.editor.view().map(|v| v.id()) else {
+            then(self, false, window, cx);
+            return;
+        };
+        let Some(sprite) = self.editor.sprite() else {
+            then(self, false, window, cx);
+            return;
+        };
+        let overwrite = can_overwrite(sprite);
+        if !save_as && overwrite
+            && let Some(path) = sprite.file_path.clone()
+        {
+            let saved = self.save_to(view_id, path, window, cx);
+            then(self, saved, window, cx);
+            return;
+        }
+        let name = suggested_name(sprite, overwrite);
+        let default_extension = Path::new(&name).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        let dir = sprite
+            .file_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or_else(|| self.services.default_folder.clone())
+            .unwrap_or_else(std::env::temp_dir);
+        let receiver = cx.prompt_for_new_path(&dir, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let mut chosen = receiver.await.ok().and_then(|r| r.ok()).flatten();
+            // A name typed without an extension gets the suggested one (`DefaultExtension`); when that file exists, the
+            // picker opens again on it so the system asks before replacing it.
+            if let Some(path) = chosen.clone().filter(|p| p.extension().is_none()) {
+                let with = path.with_extension(&default_extension);
+                if with.exists() {
+                    let dir = with.parent().map(Path::to_path_buf).unwrap_or_default();
+                    let name = with.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    chosen = match this.update(cx, |_, cx| cx.prompt_for_new_path(&dir, Some(&name))) {
+                        Ok(receiver) => receiver.await.ok().and_then(|r| r.ok()).flatten(),
+                        Err(_) => None,
+                    };
+                } else {
+                    chosen = Some(with);
+                }
+            }
+            let _ = this.update_in(cx, |v, window, cx| {
+                let saved = match chosen {
+                    Some(path) => v.save_to(view_id, path, window, cx),
+                    None => false,
+                };
+                then(v, saved, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The rest of `SaveAsync`: writes the view's sprite, then marks it saved under that path and remembers it.
+    fn save_to(&mut self, view_id: u64, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.editor.views().iter().position(|v| v.id() == view_id) else { return false };
+        if let Err(e) = write(&self.editor.views()[index].sprite, &path) {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.show_message(tr(s::Message_CouldNotSave).replace("{0}", &name).replace("{1}", &format!("{e:#}")), window, cx);
+            return false;
+        }
+        if let Some(view) = self.editor.view_by_id_mut(view_id) {
+            view.sprite.file_path = Some(path.clone());
+            view.sprite.history_mut().mark_saved();
+        }
+        self.editor.settings.add_recent_file(&path.to_string_lossy());
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.set_status(Some(tr(s::Status_Saved).replace("{0}", &name)));
+        cx.notify();
+        true
+    }
+
+    /// `CloseViewAsync`: a sprite with unsaved changes is shown and asked about first (save, don't save, or keep it
+    /// open). `then` hears whether it closed.
+    pub(crate) fn close_view_asking(&mut self, view_id: u64, window: &mut Window, cx: &mut Context<Self>, then: Then) {
+        let Some(index) = self.editor.views().iter().position(|v| v.id() == view_id) else {
+            then(self, true, window, cx);
+            return;
+        };
+        if !self.editor.views()[index].sprite.is_dirty() {
+            self.close_view(index, cx);
+            then(self, true, window, cx);
+            return;
+        }
+        self.activate_view(index, cx);
+        let name = self.editor.views()[index].sprite.display_name();
+        let mb = MessageBox::new(tr(s::Message_SaveChanges).replace("{0}", &name), tr(s::Window_Name).to_string(), Buttons::YesNoCancel);
+        let Some(handle) = window.window_handle().downcast::<PixelEditorWindow>() else { return };
+        show_over(
+            Some(window.window_handle()),
+            mb,
+            move |result, _, cx| {
+                let _ = handle.update(cx, |v, window, cx| match result {
+                    // The sprite asked about, whichever was shown meanwhile.
+                    DialogResult::Yes => v.save_view(
+                        view_id,
+                        false,
+                        window,
+                        cx,
+                        Box::new(move |v, saved, window, cx| {
+                            if saved {
+                                v.close_view_now(view_id, cx);
+                            }
+                            then(v, saved, window, cx);
+                        }),
+                    ),
+                    DialogResult::No => {
+                        v.close_view_now(view_id, cx);
+                        then(v, true, window, cx);
+                    }
+                    _ => then(v, false, window, cx),
+                });
+            },
+            cx,
+        );
+    }
+
+    /// Saves a view's sprite: shows it, then `SaveAsync`.
+    fn save_view(&mut self, view_id: u64, save_as: bool, window: &mut Window, cx: &mut Context<Self>, then: Then) {
+        match self.editor.views().iter().position(|v| v.id() == view_id) {
+            Some(index) => {
+                self.activate_view(index, cx);
+                self.save_active(save_as, window, cx, then);
+            }
+            None => then(self, false, window, cx),
+        }
+    }
+
+    /// Closes a view without asking.
+    fn close_view_now(&mut self, view_id: u64, cx: &mut Context<Self>) {
+        if let Some(index) = self.editor.views().iter().position(|v| v.id() == view_id) {
+            self.tools.close_view(&mut self.editor, index);
+            cx.notify();
+        }
+    }
+
+    /// `OnClosing` with sprites left unsaved: each is asked about in turn; when every one closed, the window closes.
+    pub(crate) fn close_window_asking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty: Vec<u64> = self.editor.views().iter().filter(|v| v.sprite.is_dirty()).map(|v| v.id()).collect();
+        self.close_each(dirty, window, cx);
+    }
+
+    fn close_each(&mut self, mut ids: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            self.closing_confirmed = true;
+            if let Some(handle) = window.window_handle().downcast::<PixelEditorWindow>() {
+                // Closing again from the handler would re-enter it; the window closes on the next turn.
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |v, window, cx| v.close(window, cx));
+                });
+            }
+            return;
+        }
+        let id = ids.remove(0);
+        self.close_view_asking(
+            id,
+            window,
+            cx,
+            Box::new(move |v, closed, window, cx| {
+                if closed {
+                    v.close_each(ids, window, cx);
+                }
+            }),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sprite(path: Option<&str>) -> Sprite {
+        let mut s = Sprite::create(4, 4, "t", "Layer", 0);
+        s.file_path = path.map(PathBuf::from);
+        s
+    }
+
+    #[test]
+    fn a_plain_one_layer_sprite_saves_over_its_image_and_anything_else_as_a_project() {
+        assert!(can_overwrite(&sprite(Some("a.png"))));
+        assert!(can_overwrite(&sprite(Some("a.SXPIXEL"))));
+        assert!(can_overwrite(&sprite(Some("a.gif"))));
+        assert!(!can_overwrite(&sprite(Some("a.bmp"))));
+        assert!(!can_overwrite(&sprite(None)));
+        let mut two = sprite(Some("a.png"));
+        two.insert_frame(1, None, false);
+        assert!(!can_overwrite(&two));
+        assert!(can_overwrite(&{
+            let mut g = sprite(Some("a.gif"));
+            g.insert_frame(1, None, false);
+            g
+        }));
+        assert_eq!(suggested_name(&sprite(Some("dir/a.png")), true), "a.png");
+        assert_eq!(suggested_name(&sprite(Some("dir/a.bmp")), false), "a.sxpixel");
+        assert_eq!(suggested_name(&sprite(None), false), "t.sxpixel");
+        let mut titled = sprite(None);
+        titled.title = "frame.png".into();
+        assert_eq!(suggested_name(&titled, false), "frame.sxpixel");
+    }
+}
