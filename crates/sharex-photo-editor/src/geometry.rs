@@ -336,6 +336,43 @@ impl Matrix {
         out
     }
 
+    /// `TryInvert`, with Skia's arithmetic (`SkMatrix::invertNonIdentity`): float reciprocals for scale and
+    /// translate, the determinant and cross products in doubles otherwise. `None` when the matrix is singular.
+    pub fn try_invert(&self) -> Option<Matrix> {
+        if self.is_identity() {
+            return Some(*self);
+        }
+        let m = &self.values;
+        let finite = |out: [f32; 9]| out.iter().all(|v| v.is_finite()).then_some(Matrix::new(out));
+        if m[1] == 0.0 && m[3] == 0.0 && !self.has_perspective() {
+            if m[0] == 1.0 && m[4] == 1.0 {
+                return Some(Matrix::translation(-m[2], -m[5]));
+            }
+            let (ix, iy) = (1.0 / m[0], 1.0 / m[4]);
+            return finite([ix, 0.0, -m[2] * ix, 0.0, iy, -m[5] * iy, 0.0, 0.0, 1.0]);
+        }
+        let d = |i: usize| m[i] as f64;
+        let dcross = |a: f64, b: f64, c: f64, e: f64| a * b - c * e;
+        let persp = self.has_perspective();
+        let det = if persp {
+            d(0) * dcross(d(4), d(8), d(5), d(7)) + d(1) * dcross(d(5), d(6), d(3), d(8)) + d(2) * dcross(d(3), d(7), d(4), d(6))
+        } else {
+            dcross(d(0), d(4), d(1), d(3))
+        };
+        const NEARLY_ZERO: f32 = 1.0 / 4096.0;
+        if (det as f32).abs() <= NEARLY_ZERO * NEARLY_ZERO * NEARLY_ZERO {
+            return None;
+        }
+        let inv = 1.0 / det;
+        if persp {
+            // `scross_dscale`: the cross product in floats, scaled in doubles.
+            let s = |a: usize, b: usize, c: usize, e: usize| ((m[a] * m[b] - m[c] * m[e]) as f64 * inv) as f32;
+            return finite([s(4, 8, 5, 7), s(2, 7, 1, 8), s(1, 5, 2, 4), s(5, 6, 3, 8), s(0, 8, 2, 6), s(2, 3, 0, 5), s(3, 7, 4, 6), s(1, 6, 0, 7), s(0, 4, 1, 3)]);
+        }
+        let dd = |a: usize, b: usize, c: usize, e: usize| (dcross(d(a), d(b), d(c), d(e)) * inv) as f32;
+        finite([(d(4) * inv) as f32, (-d(1) * inv) as f32, dd(1, 5, 4, 2), (-d(3) * inv) as f32, (d(0) * inv) as f32, dd(3, 2, 0, 5), 0.0, 0.0, 1.0])
+    }
+
     /// The affine part as tiny-skia's transform; `None` with perspective.
     pub fn to_transform(&self) -> Option<tiny_skia::Transform> {
         if self.has_perspective() {
