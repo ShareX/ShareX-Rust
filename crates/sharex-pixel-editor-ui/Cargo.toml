@@ -6,8 +6,19 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-sharex-pixel-editor.workspace = true
-sharex-l10n.workspace = true
-
-[dev-dependencies]
+gpui.workspace = true
+sharex-core.workspace = true
+sharex-icons.workspace = true
+sharex-theme.workspace = true
+sharex-ui.workspace = true
 image.workspace = true
+chrono.workspace = true
+sharex-pixel-editor.workspace = true
+# The window applies the Photo editor's theme and title bar look, as the C# window does (ShareX.PhotoEditor).
+sharex-photo-editor-ui.workspace = true
+sharex-l10n.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+log.workspace = true
+

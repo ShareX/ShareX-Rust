@@ -9,6 +9,7 @@ pub mod choice;
 pub mod density;
 pub mod known_colors;
 pub mod photo_editor;
+pub mod pixel_editor;
 pub use known_colors::KNOWN_COLORS;
 
 pub use accent::AccentPalette;
