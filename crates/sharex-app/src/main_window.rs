@@ -7,7 +7,7 @@ mod preview;
 mod selection;
 mod task_list;
 pub(crate) use task_list::size_string;
-mod task_menu;
+pub(crate) mod task_menu;
 pub(crate) mod thumbnails;
 
 use crate::menus::{self, NavAction};
