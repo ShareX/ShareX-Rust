@@ -205,8 +205,8 @@ impl Map {
     }
 
     /// Draws the device pixels showing the sprite pixels in columns `doc_x` and rows `doc_y` into `bgra`, and returns
-    /// them.
-    fn paint(&self, display: &PixelBuffer, checker: Checker, doc_x: (i32, i32), doc_y: (i32, i32), bgra: &mut [u8]) -> DeviceRect {
+    /// them, one rectangle for each repeat.
+    fn paint(&self, display: &PixelBuffer, checker: Checker, doc_x: (i32, i32), doc_y: (i32, i32), bgra: &mut [u8]) -> Vec<DeviceRect> {
         let (c1, c2) = (argb::opaque(checker.color1), argb::opaque(checker.color2));
         let pixels = display.pixels();
         let width = display.width() as usize;
@@ -229,12 +229,10 @@ impl Map {
                 }
             }
         }
-        // What changed, as one rectangle around every repeat.
-        let bound = |spans: &[std::ops::Range<usize>]| Some((spans.iter().map(|r| r.start).min()?, spans.iter().map(|r| r.end).max()?));
-        match (bound(&col_spans), bound(&row_spans)) {
-            (Some((x0, x1)), Some((y0, y1))) => (x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32),
-            _ => (0, 0, 0, 0),
-        }
+        row_spans
+            .iter()
+            .flat_map(|r| col_spans.iter().map(move |c| (c.start as u32, r.start as u32, c.len() as u32, r.len() as u32)))
+            .collect()
     }
 }
 
@@ -269,10 +267,10 @@ fn average_over(pixels: &[u32], width: usize, (cx, rx): (&Axis, usize), (cy, ry)
 }
 
 /// What [`update`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Updated {
-    /// These device pixels changed.
-    Changed(DeviceRect),
+    /// These device pixels changed: one rectangle for each repeat it shows in.
+    Changed(Vec<DeviceRect>),
     /// The picture was made for another placement or sprite size: make a new one with [`visible`].
     Rebuild,
 }
@@ -362,7 +360,7 @@ mod tests {
         sprite.set(7, 7, 0xFF65_4321);
         // 3.75 device pixels per sprite pixel from 1.875 and 2.5: column 3 covers device centres 13.125 to 16.875,
         // rows 4 from 17.5 to 21.25; the picture starts at device pixel (2, 2).
-        assert_eq!(update(&mut p, &sprite, place, GREY, (3, 4, 4, 5)), Updated::Changed((11, 15, 4, 4)));
+        assert_eq!(update(&mut p, &sprite, place, GREY, (3, 4, 4, 5)), Updated::Changed(vec![(11, 15, 4, 4)]));
         let mut fresh = visible(&sprite, place, GREY).unwrap();
         // Only (3, 4) was said to change: everything else still shows the old pixels.
         assert_ne!(p, fresh);
@@ -427,7 +425,7 @@ mod tests {
         let row: Vec<u32> = (0..12).step_by(2).map(|x| pixel(&p, x, 0)).collect();
         assert_eq!(row, [0xFFFF_0000, 0xFF00_00FF].repeat(3));
         sprite.set(0, 0, 0xFF00_FF00);
-        assert_eq!(update(&mut p, &sprite, place, GREY, (0, 0, 1, 1)), Updated::Changed((0, 0, 10, 2)));
+        assert_eq!(update(&mut p, &sprite, place, GREY, (0, 0, 1, 1)), Updated::Changed(vec![(0, 0, 2, 2), (4, 0, 2, 2), (8, 0, 2, 2)]));
         assert_eq!(p, visible(&sprite, place, GREY).unwrap());
     }
 

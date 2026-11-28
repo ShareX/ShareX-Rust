@@ -63,9 +63,10 @@ impl CanvasImages {
         }
         if self.key == Some(key)
             && let (Some(p), Some(a)) = (&mut self.picture, changed)
-            && let Updated::Changed(r) = picture::update(p, display, place, checker, (a.left, a.top, a.right, a.bottom))
+            && let Updated::Changed(rects) = picture::update(p, display, place, checker, (a.left, a.top, a.right, a.bottom))
         {
-            for t in p.tiles_touching(r) {
+            let touched: std::collections::BTreeSet<usize> = rects.into_iter().flat_map(|r| p.tiles_touching(r)).collect();
+            for t in touched {
                 let fresh = tile_image(p, t);
                 self.stale.push(std::mem::replace(&mut self.tiles[t], fresh));
             }
@@ -290,8 +291,13 @@ impl PixelEditorWindow {
         if self.canvas.space_held || self.canvas.pan_last.is_some() { CursorStyle::OpenHand } else { CursorStyle::Arrow }
     }
 
-    pub(crate) fn is_panning(&self) -> bool {
-        self.canvas.pan_last.is_some()
+    /// The cursor over the whole window while the pointer is captured: the hand during a pan, a ruler's resize cursor
+    /// while a guide is dragged out of it (`e.Pointer.Capture`).
+    pub(crate) fn captured_cursor(&self) -> Option<CursorStyle> {
+        if self.canvas.pan_last.is_some() {
+            return Some(CursorStyle::OpenHand);
+        }
+        self.ruler_drag.map(|d| if d.vertical { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown })
     }
 
     /// `SpaceHeld`'s setter.
@@ -318,6 +324,10 @@ impl PixelEditorWindow {
 
     /// `OnPointerMoved`: moves a pan in progress, or updates the pointer's readout (`UpdateCursorStatus`).
     fn canvas_move(&mut self, at: (f64, f64), over: bool, cx: &mut Context<Self>) {
+        // A ruler holds the pointer while a guide is dragged out of it; the canvas hears nothing (`Pointer.Capture`).
+        if self.ruler_drag.is_some() {
+            return;
+        }
         let Some(view) = self.editor.view_mut() else { return };
         if let Some(last) = self.canvas.pan_last {
             view.pan_by(at.0 - last.0, at.1 - last.1);
@@ -413,15 +423,15 @@ fn rect(origin: Point<Pixels>, (x, y, w, h): (f32, f32, f32, f32)) -> Bounds<Pix
     Bounds::new(point(origin.x + px(x), origin.y + px(y)), size(px(w), px(h)))
 }
 
-/// The canvas. `stale` are tiles replaced since the last frame, dropped from GPUI's atlas as it paints. While
-/// `panning`, the cursor is the canvas's over the whole window, as C#'s captured pointer keeps it.
+/// The canvas. `stale` are tiles replaced since the last frame, dropped from GPUI's atlas as it paints. A
+/// `captured` cursor is set for the whole window, as C#'s captured pointer keeps it.
 pub(crate) fn element(
     owner: Entity<PixelEditorWindow>,
     frame: Option<Frame>,
     geometry: Rc<Cell<Geometry>>,
     stale: Vec<Arc<RenderImage>>,
     cursor: CursorStyle,
-    panning: bool,
+    captured: Option<CursorStyle>,
 ) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -460,8 +470,8 @@ pub(crate) fn element(
                     overlays::paint(window, origin, size, &f.overlays);
                 }
             });
-            if panning {
-                window.set_window_cursor_style(cursor);
+            if let Some(captured) = captured {
+                window.set_window_cursor_style(captured);
             } else {
                 window.set_cursor_style(cursor, &hitbox);
             }

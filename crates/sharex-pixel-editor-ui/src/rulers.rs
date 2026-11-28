@@ -18,11 +18,12 @@ use crate::window::PixelEditorWindow;
 /// The tick steps, in sprite pixels (`Steps`).
 const STEPS: [i32; 14] = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000];
 
-/// A ruler's ticks: the numbered ones (where, value) and the ones between (where, where they start across the ruler).
+/// A ruler's ticks: the numbered ones (where, value) and, for each, the ones after it up to the next (where, where
+/// they start across the ruler).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Ticks {
     pub major: Vec<(f64, i32)>,
-    pub minor: Vec<(f64, f64)>,
+    pub minor: Vec<Vec<(f64, f64)>>,
 }
 
 /// `Render`'s ticks for a ruler `length` long: a numbered tick at least 48 screen pixels apart, and smaller ones
@@ -49,14 +50,16 @@ pub(crate) fn ticks(zoom: f64, pan: f64, length: f64) -> Ticks {
     let mut value = first;
     while value <= last {
         out.major.push((at(value), value as i32));
+        let mut between = Vec::new();
         if minor > 0 {
             let mut sub = value + minor as f64;
             while sub < value + step_f - 0.001 {
                 let from = thickness * if (sub - value - step_f / 2.0).abs() < 0.001 { 0.45 } else { 0.7 };
-                out.minor.push((at(sub), from));
+                between.push((at(sub), from));
                 sub += minor as f64;
             }
         }
+        out.minor.push(between);
         value += step_f;
     }
     out
@@ -139,21 +142,23 @@ fn paint(f: &RulerFrame, bounds: Bounds<Pixels>, window: &mut Window) {
     window.paint_quad(fill(extent, hsla(pc::RULER_SPRITE)));
     let t = ticks(f.zoom, f.pan, length);
     let scale = window.scale_factor();
-    for &(at, value) in &t.major {
+    // Each number, then the ticks up to the next, so a tick crossing the next number is drawn under it.
+    for (&(at, value), between) in t.major.iter().zip(&t.minor) {
         across(window, at, 0.0, thickness, pc::RULER_TICK);
         if let Some((image, w, h)) = text_image(&value.to_string(), pm::RULER_LABEL_SIZE, pc::RULER_TICK, f.vertical, scale) {
             let (w, h) = (w as f32 / scale, h as f32 / scale);
             // Horizontal: right of the tick at the top. Vertical: turned a quarter left, ending 2px above the tick.
-            // Measured against the reference, Avalonia's text box puts the digits 1px further down its line (and so
-            // 1px right and down on the vertical ruler) than ours.
+            // The offsets are measured against captures of the reference (the digits' centroids within a quarter
+            // pixel), not taken from its `CreateTranslation(2, at - 2)`: our glyph images sit differently in their
+            // box than Avalonia's text does.
             let at = at as f32;
             let place = if f.vertical { point(px(bx + 1.0), px(by + at - 2.0 - h + 1.0)) } else { point(px(bx + at + 2.0), px(by + 1.0)) };
             let b = Bounds::new(place, size(px(w), px(h)));
             let _ = window.paint_image(b, b, Corners::default(), image, 0, false);
         }
-    }
-    for &(at, from) in &t.minor {
-        across(window, at, from as f32, thickness, pc::RULER_TICK);
+        for &(at, from) in between {
+            across(window, at, from as f32, thickness, pc::RULER_TICK);
+        }
     }
     let mark = |v: f64| (f.pan + v * f.zoom).round_ties_even() + 0.5;
     for &g in &f.guides {
@@ -169,6 +174,8 @@ fn paint(f: &RulerFrame, bounds: Bounds<Pixels>, window: &mut Window) {
 pub(crate) struct GuideDrag {
     pub view: u64,
     pub index: usize,
+    /// Dragged out of the left ruler.
+    pub vertical: bool,
 }
 
 impl PixelEditorWindow {
@@ -193,7 +200,7 @@ impl PixelEditorWindow {
     fn ruler_press(&mut self, vertical: bool, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         let Some(view) = self.editor.view_mut() else { return false };
         view.guides.push(Guide { vertical, position: 0 });
-        self.ruler_drag = Some(GuideDrag { view: view.id(), index: view.guides.len() - 1 });
+        self.ruler_drag = Some(GuideDrag { view: view.id(), index: view.guides.len() - 1, vertical });
         self.ruler_drag(at, cx);
         true
     }
@@ -236,16 +243,16 @@ mod tests {
         // At 600%: steps of 10 (60px) with a tick every pixel (6px), the fifth one longer.
         let t = ticks(6.0, 0.0, 130.0);
         assert_eq!(t.major, vec![(0.5, 0), (60.5, 10), (120.5, 20)]);
-        assert_eq!(t.minor.len(), 27);
-        assert_eq!(t.minor[0], (6.5, 18.0 * 0.7));
-        assert_eq!(t.minor[4], (30.5, 18.0 * 0.45));
+        assert_eq!(t.minor.iter().map(Vec::len).collect::<Vec<_>>(), [9, 9, 9]);
+        assert_eq!(t.minor[0][0], (6.5, 18.0 * 0.7));
+        assert_eq!(t.minor[0][4], (30.5, 18.0 * 0.45));
         // At 100%: steps of 50, a tick every 10; at 25%: steps of 200, a tick every 40 (10px).
         let t = ticks(1.0, 0.0, 100.0);
         assert_eq!(t.major, vec![(0.5, 0), (50.5, 50), (100.5, 100)]);
-        assert_eq!(t.minor[..4].iter().map(|m| m.0).collect::<Vec<_>>(), [10.5, 20.5, 30.5, 40.5]);
+        assert_eq!(t.minor.concat()[..4].iter().map(|m| m.0).collect::<Vec<_>>(), [10.5, 20.5, 30.5, 40.5]);
         let t = ticks(0.25, 0.0, 100.0);
         assert_eq!(t.major, vec![(0.5, 0), (50.5, 200), (100.5, 400)]);
-        assert_eq!(t.minor[..4].iter().map(|m| m.0).collect::<Vec<_>>(), [10.5, 20.5, 30.5, 40.5]);
+        assert_eq!(t.minor.concat()[..4].iter().map(|m| m.0).collect::<Vec<_>>(), [10.5, 20.5, 30.5, 40.5]);
         // Scrolled: the first numbered tick is the one at or before the ruler's start.
         let t = ticks(2.0, -45.0, 100.0);
         assert_eq!(t.major[0], (-44.5, 0));
@@ -254,6 +261,6 @@ mod tests {
         // At 1600%: steps of 5 (80px), a tick every pixel.
         let t = ticks(16.0, 0.0, 100.0);
         assert_eq!(t.major[..2], [(0.5, 0), (80.5, 5)]);
-        assert_eq!(t.minor[..4].iter().map(|m| m.0).collect::<Vec<_>>(), [16.5, 32.5, 48.5, 64.5]);
+        assert_eq!(t.minor.concat()[..4].iter().map(|m| m.0).collect::<Vec<_>>(), [16.5, 32.5, 48.5, 64.5]);
     }
 }

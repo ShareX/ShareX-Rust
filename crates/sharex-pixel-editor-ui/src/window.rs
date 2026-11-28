@@ -674,7 +674,7 @@ impl Render for PixelEditorWindow {
         }
         self.start_shown = vis.start_screen;
         let (frame, stale) = self.canvas_frame(scale, accent);
-        let canvas = canvas::element(cx.entity(), frame, self.canvas.geometry.clone(), stale, self.canvas_cursor(), self.is_panning());
+        let canvas = canvas::element(cx.entity(), frame, self.canvas.geometry.clone(), stale, self.canvas_cursor(), self.captured_cursor());
         // The rulers round the canvas (`rulers`: the corner, the top ruler, the left ruler and the canvas).
         let with_rulers = if vis.rulers {
             let (top, left) = self.ruler_frames();
