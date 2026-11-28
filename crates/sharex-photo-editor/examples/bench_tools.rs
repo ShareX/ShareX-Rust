@@ -72,6 +72,10 @@ impl EditorHost for BenchHost {
     fn run_busy(&mut self, job: BusyJob) {
         self.busy = Some((job.tool, (job.work)(&mut |_| {})));
     }
+    fn settings(&self) -> sharex_photo_editor::tools::ToolSettings {
+        Default::default()
+    }
+    fn set_settings(&mut self, _: sharex_photo_editor::tools::ToolSettings) {}
 }
 
 /// Times a tool's events on a fresh 1920 x 1080 document at 100%, best of `runs` after one warm-up.

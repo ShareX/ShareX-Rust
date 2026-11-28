@@ -302,10 +302,10 @@ impl Tool for CropTool {
         let (w, h) = (doc.width() as f32, doc.height() as f32);
         let canvas = [Point::new(0.0, 0.0), Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)];
         let figures = vec![canvas.iter().map(|&p| overlay.to_screen(p)).collect(), c.iter().map(|&p| overlay.to_screen(p)).collect()];
-        overlay.items.push(OverlayItem::Area { figures, color: Color::new(0, 0, 0, 140) });
+        overlay.items.push(OverlayItem::Area { figures, color: Color::rgba(0, 0, 0, 140) });
         overlay.polygon(&c, true, OverlayPen::White);
         if self.show_thirds {
-            let thin = OverlayPen::Solid { color: Color::new(255, 255, 255, 150), width: 0.75 };
+            let thin = OverlayPen::Solid { color: Color::rgba(255, 255, 255, 150), width: 0.75 };
             for i in 1..3 {
                 let t = i as f32 / 3.0;
                 overlay.line(lerp(c[0], c[1], t), lerp(c[3], c[2], t), thin);
@@ -460,8 +460,8 @@ impl Tool for PerspectiveCropTool {
             let i = self.handle as usize;
             quad[i] = self.start_quad[i] + delta;
         } else if self.handle == 8 {
-            for i in 0..4 {
-                quad[i] = self.start_quad[i] + delta;
+            for (p, start) in quad.iter_mut().zip(self.start_quad) {
+                *p = start + delta;
             }
         } else {
             return;
@@ -507,7 +507,7 @@ impl Tool for PerspectiveCropTool {
         let Some(quad) = self.quad else { return };
         overlay.polygon(&quad, true, OverlayPen::White);
         if self.show_grid {
-            let thin = OverlayPen::Solid { color: Color::new(255, 255, 255, 140), width: 0.75 };
+            let thin = OverlayPen::Solid { color: Color::rgba(255, 255, 255, 140), width: 0.75 };
             let m = transforms::rect_to_quad(Rect::from_xywh(0.0, 0.0, 1.0, 1.0), &quad);
             for i in 1..8 {
                 let t = i as f32 / 8.0;

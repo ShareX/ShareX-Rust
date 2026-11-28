@@ -5,6 +5,7 @@
 mod annotation;
 mod auto_selection;
 mod brush;
+mod crop;
 mod paint;
 mod retouch;
 mod stamp;
@@ -32,6 +33,7 @@ pub use paint::{
 };
 pub use retouch::{ContentAwareMoveTool, PatchTool, RedEyeTool, SelectionDrag};
 pub use stamp::{CloneStampKind, CloneStampTool, HealType, HealingBrushKind, HealingBrushTool, PatternStampKind, PatternStampTool, SpotHealingKind, SpotHealingTool};
+pub use crop::{CropTool, PerspectiveCropTool};
 pub use fill::{GradientTool, MagicEraserTool, PaintBucketTool};
 pub use auto_selection::{MagicWandTool, ObjectSelectionTool, QuickSelectionTool, SelectionBrushTool};
 pub use lasso::{LassoTool, MagneticLassoTool, PolygonalLassoTool};
@@ -47,6 +49,7 @@ pub(crate) use crate::document::format1;
 use crate::document::PhotoDocument;
 use crate::geometry::{Point, PointI, Rect, RectI};
 use crate::imaging::SelectionMode;
+use crate::resample::ResampleMethod;
 use crate::resources::{BrushPreset, GradientDefinition, PatternDefinition};
 
 /// Every tool (`ToolId`), in the C# order.
@@ -265,7 +268,7 @@ pub struct TextPrompt {
 }
 
 /// An editor command a tool runs from its options bar (`EditorCommands`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EditorCommand {
     /// Select > Select and Mask...
     SelectAndMask,
@@ -273,6 +276,12 @@ pub enum EditorCommand {
     SelectSubject,
     /// The gradient editor, for the host's gradient (the Gradient tool's Edit... button).
     EditGradient,
+    /// `EditorCommands.RotateCanvasOrLayer` (the Ruler's Straighten Layer): the whole canvas by `degrees` when
+    /// `canvas`, else the active layer through the Free Transform tool's `ApplyImmediate` about its bounds' center,
+    /// recorded as "Straighten Layer".
+    RotateCanvasOrLayer { degrees: f32, canvas: bool },
+    /// File > Place into Frame... (the Frame tool's Place Image... button): pick an image for the active frame.
+    PlaceIntoFrame,
 }
 
 /// The result of a [`BusyJob`].
@@ -334,6 +343,35 @@ pub trait EditorHost {
     fn start_timer(&mut self, tool: ToolId, interval_ms: u32);
     fn stop_timer(&mut self, tool: ToolId);
     fn run_busy(&mut self, job: BusyJob);
+    /// The editor settings the tools read and write (`Host.Settings`).
+    fn settings(&self) -> ToolSettings;
+    fn set_settings(&mut self, settings: ToolSettings);
+}
+
+/// The editor settings tools use (`EditorSettings`' `ShowGuides`, `LockGuides`, `MoveAutoSelect`,
+/// `MoveAutoSelectGroups`, `MoveShowTransformControls` and `DefaultResample`). The window keeps them with its other
+/// settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToolSettings {
+    pub show_guides: bool,
+    pub lock_guides: bool,
+    pub move_auto_select: bool,
+    pub move_auto_select_groups: bool,
+    pub move_show_transform_controls: bool,
+    pub default_resample: ResampleMethod,
+}
+
+impl Default for ToolSettings {
+    fn default() -> Self {
+        Self {
+            show_guides: true,
+            lock_guides: false,
+            move_auto_select: false,
+            move_auto_select_groups: false,
+            move_show_transform_controls: true,
+            default_resample: ResampleMethod::Bicubic,
+        }
+    }
 }
 
 /// A pen for the overlay's outlines. The window draws each line or outline with a halo under it first, black or
@@ -350,6 +388,8 @@ pub enum OverlayPen {
     White,
     /// White, dashed 4 on 4 off, starting at the view's marching ants phase (`Ants`).
     Ants(f64),
+    /// A solid pen of a colour and width (`new Pen(brush, width)`).
+    Solid { color: Color, width: f64 },
 }
 
 /// One thing a tool draws over the canvas, in screen coordinates (`OverlayContext`'s calls).
@@ -368,6 +408,8 @@ pub enum OverlayItem {
     Ring { center: ScreenPoint, radius: f64, color: Color, width: f64 },
     /// A plain stroked open polyline (`DrawGeometry` with a pen only).
     Polyline { points: Vec<ScreenPoint>, color: Color, width: f64 },
+    /// Closed figures filled even-odd with no outline (`DrawGeometry` with a brush only), as the Crop tool's shade.
+    Area { figures: Vec<Vec<ScreenPoint>>, color: Color },
 }
 
 /// A fill for overlay shapes.
@@ -557,12 +599,12 @@ pub trait Tool: Any {
         0.0
     }
     /// Whether an interaction is under way that Enter or Escape finishes.
-    fn has_pending_operation(&self) -> bool {
+    fn has_pending_operation(&self, _host: &dyn EditorHost) -> bool {
         false
     }
     fn activate(&mut self, _host: &mut dyn EditorHost) {}
     fn deactivate(&mut self, host: &mut dyn EditorHost) {
-        if self.has_pending_operation() {
+        if self.has_pending_operation(host) {
             self.commit(host);
         }
     }
@@ -597,15 +639,30 @@ pub trait Tool: Any {
 
 /// `ToolBase.KeyDown`: Enter commits and Escape cancels a pending operation.
 pub fn base_key_down<T: Tool + ?Sized>(tool: &mut T, host: &mut dyn EditorHost, key: Key) -> bool {
-    if key == Key::Enter && tool.has_pending_operation() {
+    if key == Key::Enter && tool.has_pending_operation(host) {
         tool.commit(host);
         return true;
     }
-    if key == Key::Escape && tool.has_pending_operation() {
+    if key == Key::Escape && tool.has_pending_operation(host) {
         tool.cancel(host);
         return true;
     }
     false
+}
+
+/// `SKPath.AddPoly(points, true).Contains(x, y)`: whether a point is inside a closed polygon, by the non-zero rule.
+pub(crate) fn polygon_contains(points: &[Point], p: Point) -> bool {
+    let mut winding = 0;
+    for (i, &a) in points.iter().enumerate() {
+        let b = points[(i + 1) % points.len()];
+        if (a.y <= p.y) != (b.y <= p.y) {
+            let x = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if x > p.x {
+                winding += if b.y > a.y { 1 } else { -1 };
+            }
+        }
+    }
+    winding != 0
 }
 
 /// `ToolBase.PushHistory`: records a history state and refreshes the panels.

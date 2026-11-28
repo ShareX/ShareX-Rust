@@ -60,6 +60,7 @@ struct TestHost {
     pattern: Option<PatternDefinition>,
     patterns: Vec<PatternDefinition>,
     timer: Option<ToolId>,
+    settings: ToolSettings,
 }
 
 impl TestHost {
@@ -84,6 +85,7 @@ impl TestHost {
             pattern: None,
             patterns: vec![PatternDefinition { name: "Test".into(), tile: std::sync::Arc::new(pixmap(1, 7, 5)) }],
             timer: None,
+            settings: ToolSettings::default(),
         }
     }
 }
@@ -177,6 +179,12 @@ impl EditorHost for TestHost {
         self.busy = Some(job.message);
         let result = (job.work)(&mut |_| {});
         self.pending = Some((job.tool, result));
+    }
+    fn settings(&self) -> ToolSettings {
+        self.settings
+    }
+    fn set_settings(&mut self, settings: ToolSettings) {
+        self.settings = settings;
     }
 }
 
