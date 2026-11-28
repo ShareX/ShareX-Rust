@@ -6,6 +6,12 @@
 
 using PixelEditorRef;
 
+if (args.Length == 3 && args[0] == "verify-projects")
+{
+    // Opens the projects the Rust crate saved (args[2]) with the C# core and compares them with the C#-saved ones.
+    return FileScenarios.VerifyProjects(args[1], args[2]) == 0 ? 0 : 1;
+}
+
 string output = args.Length > 0 ? args[0] : Path.Combine("crates", "sharex-pixel-editor", "tests", "golden");
 Directory.CreateDirectory(output);
 
@@ -24,9 +30,12 @@ Golden[] files =
     OpsScenarios.OpsChecks(),
     OpsScenarios.TilemapChecks(),
     OpsScenarios.FontChecks(),
+    FileScenarios.ProjectChecks(output),
+    FileScenarios.PaletteFileChecks(output),
 ];
 foreach (Golden file in files)
 {
     file.Write(output);
     Console.WriteLine($"{file.Name}.json");
 }
+return 0;
