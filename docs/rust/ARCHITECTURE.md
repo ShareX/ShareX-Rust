@@ -21,6 +21,7 @@ for behavior and appearance until the port replaces them.
 | `sharex-editor` | The Image Editor view and window, and the annotation toolbar shared with Region Capture. | yes |
 | `sharex-region` | Region Capture. | yes |
 | `sharex-photo-editor` | The Photo editor's core (`ShareX.PhotoEditor/Core`, PE-01): the document, every layer kind with layer styles, vector paths, blend modes, the compositor, history and the Layer menu's document commands; the Image menu's transforms, the project file and image import and export to come. Plain data and functions, no window; `scripts/photo-editor-parity` checks it against the C# core. | no |
+| `sharex-photo-editor-ui` | The Photo editor window (`ShareX.PhotoEditor/UI` and `Integration`, PE-02): the title bar and menus, documents and the canvas, the dock and panels, the toolbar and options bar, and dialogs, on `sharex-photo-editor`. `sharex-app` opens it and supplies the ShareX services. | yes |
 | `sharex-pixel-editor` | The Pixel editor's core (`ShareX.PixelEditor/Core`, PE-04): the sprite document with layers, cels, frames, tags and slices, the palette, history, drawing, and the project, palette, image, sprite sheet and animation files. Plain data and functions, no window. | no |
 | `parity` (`benchmarking/parity`) | Visual parity checks: compares two screenshots and reports where they differ, and finds layout shifts (not shipped). | no |
 
