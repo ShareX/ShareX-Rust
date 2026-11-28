@@ -184,6 +184,7 @@ static class Part2
         yield return ("aliased", T(t => { t.AntiAlias = TextAntiAlias.None; t.FontSize = 18; }));
         yield return ("rotated", T(t => { t.Transform = SKMatrix.CreateRotationDegrees(15); t.Text = "Turn"; }));
         yield return ("empty", T(t => { t.Text = ""; }));
+        yield return ("aliased_fractional", T(t => { t.AntiAlias = TextAntiAlias.None; t.FontSize = 12.5f; t.Text = "Fractional size"; }));
         yield return ("other_font", T(t => { t.FontFamily = "Arial"; t.Text = "Arial text"; }));
     }
 
@@ -244,6 +245,13 @@ static class Part2
         Log("jump_start_from_work");
         doc.History.JumpTo(2);
         Log("jump_end");
+        doc.ActivePath = doc.Paths[0];
+        doc.History.Push("Edit");
+        doc.History.Undo();
+        Log("undo_keeps_saved");
+        doc.ActivePath = new NamedPath(ShareX.PhotoEditor.Localization.Strings.PathNames_WorkPath, doc.WorkPath);
+        doc.History.JumpTo(1);
+        Log("jump_keeps_work");
         doc.Dispose();
         return sb.ToString();
     }

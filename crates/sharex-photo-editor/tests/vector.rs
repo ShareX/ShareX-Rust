@@ -128,6 +128,13 @@ fn vector_paths_match_csharp() {
     let mut max = 0.0f64;
     for ((label, a), (expected_label, e)) in actual.iter().zip(&expected) {
         assert_eq!(label, expected_label, "case order");
+        // Only the tight bounds may differ.
+        let exact: String = a.lines().filter(|l| !l.starts_with("bounds=")).map(|l| format!("{l}\n")).collect();
+        let expected_exact: String = e.lines().filter(|l| !l.starts_with("bounds=")).map(|l| format!("{l}\n")).collect();
+        if exact != expected_exact {
+            failures.push(format!("## {label}\nC#:\n{e}Rust:\n{a}"));
+            continue;
+        }
         match compare_section(a, e, 1e-5) {
             Ok(d) => max = max.max(d),
             Err(err) => failures.push(format!("## {label}\n{err}")),

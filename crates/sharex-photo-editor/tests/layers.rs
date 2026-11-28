@@ -147,11 +147,11 @@ fn produce_shapes() -> HashMap<String, Pixmap> {
 }
 
 /// tiny-skia rasterizes paths with 4 x 4 supersampling where Skia computes coverage analytically, so edge pixels
-/// differ; inside and outside the shape the pixels are the same. Measured: at most 2 levels on edge pixels, 16 on
-/// a few edge pixels of round joins, in at most 262 channels of a 32 x 32 case.
+/// differ; inside and outside the shape the pixels are the same. Measured: at most 2 levels on edge pixels, in at most
+/// 262 channels of a 32 x 32 case, and 16 levels in 31 channels for the round joins and caps.
 #[test]
 fn shapes_match_csharp() {
-    compare_all("shapes.bin", &produce_shapes(), &|_| Some((16, 300)));
+    compare_all("shapes.bin", &produce_shapes(), &|name| Some(if name == "shape/round" { (16, 40) } else { (2, 300) }));
 }
 
 pub fn text_layers() -> Vec<(&'static str, TextContent)> {
@@ -269,6 +269,14 @@ pub fn text_layers() -> Vec<(&'static str, TextContent)> {
         ),
         ("empty", t(&|t| t.text = String::new())),
         (
+            "aliased_fractional",
+            t(&|t| {
+                t.anti_alias = TextAntiAlias::None;
+                t.font_size = 12.5;
+                t.text = "Fractional size".into();
+            }),
+        ),
+        (
             "other_font",
             t(&|t| {
                 t.font_family = "Arial".into();
@@ -319,7 +327,7 @@ fn text_layout_matches_csharp() {
     let mut max = 0.0f64;
     for ((label, a), (expected_label, e)) in actual.iter().zip(&expected) {
         assert_eq!(label, expected_label);
-        match compare_section(a, e, 1e-3) {
+        match compare_section(a, e, 1e-5) {
             Ok(d) => max = max.max(d),
             Err(err) => failures.push(format!("## {label}\n{err}")),
         }
@@ -346,7 +354,8 @@ fn ink(alpha: &[u8], width: usize, threshold: u8) -> (Option<(usize, usize, usiz
 /// glyph edges differ pixel by pixel while the layout matches (`text_layout_matches_csharp`). What is compared here:
 /// the box around the solidly inked pixels is within 1 px of C#'s on every side, and the total ink. DirectWrite
 /// hints and applies a text gamma that makes glyphs lighter: measured, ours carry 6% to 29% more ink (aliased text
-/// the most), so the check allows 0.92 to 1.30 times C#'s.
+/// the most), except aliased text at a fractional size, which GDI hints at the next whole size: 15% less. The check
+/// allows 0.85 to 1.30 times C#'s.
 #[test]
 fn text_renders_close_to_csharp() {
     if !fonts_available() {
@@ -355,6 +364,7 @@ fn text_renders_close_to_csharp() {
     let goldens = read_pixels("text.bin");
     let mut failures = Vec::new();
     for (name, t) in text_layers() {
+        let color = t.color;
         let actual = compositor::flatten(&doc_sized(128, 64, vec![Layer::text("Text", t)]));
         let golden = &goldens.iter().find(|(n, _)| *n == format!("text/{name}")).expect("golden").1;
         // The golden holds only alpha.
@@ -369,8 +379,14 @@ fn text_renders_close_to_csharp() {
             _ => usize::MAX,
         };
         println!("text/{name}: box {box_off} px off, ink {:.3} of C#, alpha max {} in {} pixels", ratio, d.max, d.channels);
-        if box_off > 1 || !(0.92..=1.30).contains(&ratio) {
+        if box_off > 1 || !(0.85..=1.30).contains(&ratio) {
             failures.push(format!("text/{name}: box {box_off} px off, ink {ratio:.3} of C#"));
+        }
+        // The golden has no colour; a fully inked pixel must be the layer's colour.
+        if let Some(px) = actual.data().chunks_exact(4).find(|p| p[3] == 255)
+            && px[..3] != [color.r, color.g, color.b]
+        {
+            failures.push(format!("text/{name}: solid pixel {px:?}, layer colour {color:?}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -411,6 +427,13 @@ fn produce_paths() -> String {
     s += &log(&doc, "jump_start_from_work");
     doc.jump_to(2);
     s += &log(&doc, "jump_end");
+    doc.active_path = Some(ActivePath::Saved(0));
+    doc.commit("Edit");
+    doc.undo();
+    s += &log(&doc, "undo_keeps_saved");
+    doc.active_path = Some(ActivePath::Work);
+    doc.jump_to(1);
+    s += &log(&doc, "jump_keeps_work");
     s
 }
 

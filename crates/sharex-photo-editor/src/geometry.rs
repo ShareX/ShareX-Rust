@@ -264,20 +264,42 @@ impl Matrix {
         v[6] != 0.0 || v[7] != 0.0 || v[8] != 1.0
     }
 
-    /// `a * b`: `b` first, then `a` (`SKMatrix.Concat`), with Skia's double-precision products.
+    /// `a * b`: `b` first, then `a` (`SKMatrix.Concat`), with the precision of each of Skia's `setConcat` branches:
+    /// floats for scale and translate only and for perspective, two products in doubles for other affine matrices.
     pub fn concat(a: &Matrix, b: &Matrix) -> Matrix {
-        let (a, b) = (&a.values, &b.values);
-        let mut out = [0f32; 9];
-        for row in 0..3 {
-            for col in 0..3 {
-                let mut sum = 0f64;
-                for k in 0..3 {
-                    sum += a[row * 3 + k] as f64 * b[k * 3 + col] as f64;
-                }
-                out[row * 3 + col] = sum as f32;
-            }
+        if a.is_identity() {
+            return *b;
         }
-        Matrix::new(out)
+        if b.is_identity() {
+            return *a;
+        }
+        let (a, b) = (&a.values, &b.values);
+        let scale_translate = |m: &[f32; 9]| m[1] == 0.0 && m[3] == 0.0 && m[6] == 0.0 && m[7] == 0.0 && m[8] == 1.0;
+        if scale_translate(a) && scale_translate(b) {
+            return Matrix::new([a[0] * b[0], 0.0, a[0] * b[2] + a[2], 0.0, a[4] * b[4], a[4] * b[5] + a[5], 0.0, 0.0, 1.0]);
+        }
+        let perspective = |m: &[f32; 9]| m[6] != 0.0 || m[7] != 0.0 || m[8] != 1.0;
+        if perspective(a) || perspective(b) {
+            let mut out = [0f32; 9];
+            for row in 0..3 {
+                for col in 0..3 {
+                    out[row * 3 + col] = a[row * 3] * b[col] + a[row * 3 + 1] * b[3 + col] + a[row * 3 + 2] * b[6 + col];
+                }
+            }
+            return Matrix::new(out);
+        }
+        let muladdmul = |w: f32, x: f32, y: f32, z: f32| (w as f64 * x as f64 + y as f64 * z as f64) as f32;
+        Matrix::new([
+            muladdmul(a[0], b[0], a[1], b[3]),
+            muladdmul(a[0], b[1], a[1], b[4]),
+            muladdmul(a[0], b[2], a[1], b[5]) + a[2],
+            muladdmul(a[3], b[0], a[4], b[3]),
+            muladdmul(a[3], b[1], a[4], b[4]),
+            muladdmul(a[3], b[2], a[4], b[5]) + a[5],
+            0.0,
+            0.0,
+            1.0,
+        ])
     }
 
     /// This transform followed by `other` (`PostConcat`).

@@ -233,17 +233,16 @@ impl VectorPath {
 
     /// The tight bounds of the drawn curve (`GetBounds`, `SKPath.TightBounds`); empty for an empty path.
     pub fn bounds(&self) -> Rect {
-        match self.to_path().and_then(|p| p.compute_tight_bounds()) {
-            Some(r) => Rect::new(r.left(), r.top(), r.right(), r.bottom()),
-            None => self.point_bounds(),
+        // tiny-skia drops a move followed by another move, where Skia keeps the lone point: add those points back.
+        let lone = self.sub_paths.iter().filter(|s| s.anchors.len() == 1).map(|s| s.anchors[0].point);
+        let mut bounds = self.to_path().and_then(|p| p.compute_tight_bounds()).map(|r| Rect::new(r.left(), r.top(), r.right(), r.bottom()));
+        for p in lone {
+            bounds = Some(match bounds {
+                None => Rect::new(p.x, p.y, p.x, p.y),
+                Some(r) => Rect::new(r.left.min(p.x), r.top.min(p.y), r.right.max(p.x), r.bottom.max(p.y)),
+            });
         }
-    }
-
-    /// Bounds of a path tiny-skia cannot build (a single point, or only zero-length segments).
-    fn point_bounds(&self) -> Rect {
-        let mut points = self.sub_paths.iter().filter_map(|s| s.anchors.first()).map(|a| a.point);
-        let Some(first) = points.next() else { return Rect::EMPTY };
-        points.fold(Rect::new(first.x, first.y, first.x, first.y), |r, p| Rect::new(r.left.min(p.x), r.top.min(p.y), r.right.max(p.x), r.bottom.max(p.y)))
+        bounds.unwrap_or(Rect::EMPTY)
     }
 
     /// The cubic bezier at `t` (`EvalCubic`).

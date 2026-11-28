@@ -228,7 +228,8 @@ impl TextContent {
         }
         let mut width = font.measure_text(line);
         if self.tracking != 0.0 {
-            width += self.font_size * self.tracking / 1000.0 * (line.chars().count() as f32 - 1.0);
+            // C# counts UTF-16 code units.
+            width += self.font_size * self.tracking / 1000.0 * (line.encode_utf16().count() as f32 - 1.0);
         }
         width
     }
@@ -248,7 +249,8 @@ impl TextContent {
         }
     }
 
-    /// The text's outline in document coordinates with the layer transform (`GetTextPath`).
+    /// The text's outline in document coordinates with the layer transform (`GetTextPath`); with fake bold, Skia's
+    /// stroke-and-fill outline. Affine transforms only: a perspective transform gives `None`.
     pub fn text_path(&self) -> Option<Path> {
         let font = self.font();
         let mut pb = PathBuilder::new();
@@ -257,7 +259,16 @@ impl TextContent {
                 self.append_run(&mut pb, &font, &run.text, run.origin);
             }
         }
-        let path = pb.finish()?;
+        let mut path = pb.finish()?;
+        if font.embolden {
+            let stroke = Stroke { width: font.embolden_width(), ..Stroke::default() };
+            if let Some(outline) = path.stroke(&stroke, 1.0) {
+                let mut both = PathBuilder::new();
+                both.push_path(&path);
+                both.push_path(&outline);
+                path = both.finish()?;
+            }
+        }
         if self.transform.is_identity() { Some(path) } else { path.transform(self.transform_around_block().to_transform()?) }
     }
 
@@ -298,6 +309,8 @@ impl TextContent {
 
     /// Draws the text in document coordinates moved by (`dx`, `dy`) whole pixels (`RenderContent`). C# draws it into
     /// a cached bitmap the size of the rounded-up content bounds first, so anything outside those bounds is cut off.
+    /// Affine transforms only: a perspective transform is drawn untransformed (the editor's tools only rotate, scale
+    /// and skew text).
     pub fn render(&self, target: &mut Pixmap, dx: i32, dy: i32) {
         let mut bounds = self.content_bounds().ceiling();
         if bounds.width() <= 0 || bounds.height() <= 0 {

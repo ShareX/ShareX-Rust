@@ -76,6 +76,10 @@ block=4,3,44.06836,29.601562 content=-4.8835726,-7.8557386,52.951935,40.4573
 metrics=-21.582031,5.0195312 measure=0
 run "" 4,24.582031 0
 block=4,3,5,29.601562 content=-1,-2,10,34.601562
+## aliased_fractional
+metrics=-14.001465,3.0029297 measure=82
+run "Fractional size" 4,17.001465 82
+block=4,3,86,20.004395 content=0.875,-0.125,89.125,23.129395
 ## other_font
 metrics=-18.105469,4.2382812 measure=77.802734
 run "Arial text" 4,21.105469 77.802734
