@@ -147,6 +147,8 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::VideoThumbnailer => crate::video_thumbnailer_window::show(task, cx),
         // `OpenVideoConverter(filePath)`.
         HotkeyType::VideoConverter => crate::video_converter_window::show(file_path.clone(), task, cx),
+        // `OpenVideoTrimmer(safeTaskSettings, filePath)`.
+        HotkeyType::VideoTrimmer => crate::video_trimmer_window::show(file_path.clone(), task, cx),
         HotkeyType::ImageWatermark => crate::image_watermark_window::show(cx),
         // `OpenImageEffects(filePath)`, or the file dialog first.
         HotkeyType::ImageEffects => crate::image_effects_window::show_tool(file_path.clone(), Some(task.clone()), cx),

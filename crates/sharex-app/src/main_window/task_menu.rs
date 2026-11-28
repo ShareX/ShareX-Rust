@@ -185,9 +185,8 @@ impl Command {
     pub(super) fn available(self) -> bool {
         !matches!(
             self,
-            // The photo and pixel editors (PE-02, PE-05), the video and GIF trimmers (TL-35, TL-32), deleting from
-            // Amazon S3 (UP-18).
-            Command::PhotoEditor | Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely
+            // The photo and pixel editors (PE-02, PE-05), the GIF trimmer (TL-32), deleting from Amazon S3 (UP-18).
+            Command::PhotoEditor | Command::PixelEditor | Command::TrimGif | Command::DeleteRemotely
         )
     }
 }
@@ -857,7 +856,15 @@ impl MainWindow {
                     crate::ocr_window::ocr_file(file(t), task, cx);
                 }
             }
-            Command::PhotoEditor | Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely => {}
+            // `UploadInfoManager.TrimVideo`: `OpenVideoTrimmer` with the first selected task's video file. The tasks
+            // keep no settings of their own here, so the default task settings are used, as for the other commands.
+            Command::TrimVideo => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.video_file) {
+                    let task = AppState::get(cx).default_task_settings();
+                    crate::video_trimmer_window::show(Some(file(t)), task, cx);
+                }
+            }
+            Command::PhotoEditor | Command::PixelEditor | Command::TrimGif | Command::DeleteRemotely => {}
         }
     }
 
