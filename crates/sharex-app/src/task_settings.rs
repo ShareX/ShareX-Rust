@@ -2307,6 +2307,15 @@ fn open(t: Target, cx: &mut App) {
                     });
                 }));
                 view.section_title_top = 1.0;
+                // The default task's General and Upload have no settings of their own: picking one selects its first
+                // page (`TaskSettingsViewModel.SelectedNavigationItem`).
+                if t == Target::Default {
+                    view.redirect = Some(Rc::new(|id| match id {
+                        "general" => "general-notifications",
+                        "upload" => "upload-file-naming",
+                        id => id,
+                    }));
+                }
                 // The caption's close button and Escape.
                 view.on_close(window, cx, |_, cx| {
                     AppState::get_mut(cx).save();
