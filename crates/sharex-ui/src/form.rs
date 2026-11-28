@@ -272,8 +272,8 @@ pub fn suggestion_list(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ListRows {
     /// A `ComboBox`'s `ComboBoxItem`s: ShareX's padding 10,8 and radius 4, 6px in from the sides and touching each
-    /// other, in Fluent's popup with 4px above the first and below the last (`ComboBoxDropdownContentMargin`).
-    /// Measured on the reference: 34px apart, the selected one 34px tall, 6px from the border.
+    /// other, with 6px above the first and below the last. Measured on the reference: 34px apart, the selected one
+    /// 34px tall and 6px from the border on every side (a six-item list is 218px: 1 + 6 + 6 * 34 + 6 + 1).
     ComboBox,
     /// An `AutoCompleteBox`'s `ListBoxItem`s: Fluent's padding 12,9,12,12 with square corners, as wide as the popup
     /// (the `ListBox` has a -1,0 margin over its 1px border, `AutoCompleteListPadding`), with 2px above and below
@@ -299,7 +299,7 @@ struct ListGeometry {
 impl ListRows {
     const fn geometry(self) -> ListGeometry {
         match self {
-            ListRows::ComboBox => ListGeometry { padding: [10.0, 8.0, 10.0, 8.0], inset: 6.0, padding_y: 4.0, radius: 4.0, max_height: 504.0 },
+            ListRows::ComboBox => ListGeometry { padding: [10.0, 8.0, 10.0, 8.0], inset: 6.0, padding_y: 6.0, radius: 4.0, max_height: 504.0 },
             // 12px left of the text from the popup's outer edge: the row starts on the border, 1px out.
             ListRows::ListBox => ListGeometry { padding: [11.0, 9.0, 12.0, 12.0], inset: 0.0, padding_y: 2.0, radius: 0.0, max_height: 374.0 },
         }
@@ -390,9 +390,19 @@ fn drop_down_list(
         .py(px(g.padding_y))
         .bg(hsla(p.background_menu))
         .border_1()
-        .border_color(hsla(p.border))
+        .border_color(hsla(list_border(p)))
         .rounded(px(6.0))
         .into_any_element()
+}
+
+/// The border of a drop-down list as it looks on screen. Fluent's `ComboBoxDropDownBorderBrush` and
+/// `AutoCompleteBoxSuggestionsListBorderBrush` are `SystemControlTransientBorderBrush`, black at 36% (dark) or 14%
+/// (light), over an edge pixel that is half the list's background and half the window under the popup. Measured on the
+/// reference's History and Application settings, real screen: #1B1B1B between the list's #2B2B2B and the window's
+/// #272727 (dark), #D2D2D3 between #F2F2F2 and #F5F5F7 (light). A GPUI list is drawn over its own background, so it
+/// takes those colours, as the menus do (D047).
+fn list_border(p: &Palette) -> Rgba8 {
+    if p.is_dark() { Rgba8::rgb(0x1B1B1B) } else { Rgba8::rgb(0xD2D2D3) }
 }
 
 #[cfg(test)]
@@ -427,6 +437,12 @@ mod list_tests {
         // 2048 / 2724 * 18 is exactly 18px of Segoe UI line, or a hair over in floating point.
         let spacing = if crate::default_font_family() == "Segoe UI" { 2724.0 / 2048.0 } else { crate::fonts::INTER_LINE_HEIGHT };
         assert_eq!(text_block_line(18.0 / spacing), 18.0);
+    }
+
+    #[test]
+    fn the_list_border_is_the_transient_border_measured_on_screen() {
+        assert_eq!(list_border(&Palette::dark()), Rgba8::rgb(0x1B1B1B));
+        assert_eq!(list_border(&Palette::light()), Rgba8::rgb(0xD2D2D3));
     }
 
     #[test]

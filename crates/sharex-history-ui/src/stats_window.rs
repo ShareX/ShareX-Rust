@@ -835,7 +835,7 @@ impl StatsView {
                             let list_keys = nav.read(cx).list();
                             d.child(div().relative().child(trigger).when(self.span_open, |d| {
                                 let list = sharex_ui::form::combo_list("span-list", names, index, 140.0, list_keys, &p, move |i, w, cx| select(i, w, cx));
-                                d.child(gpui::deferred(div().absolute().top_0().left_0().child(gpui::anchored().child(div().pt(px(34.0)).child(list)))).with_priority(2))
+                                sharex_ui::combo::with_drop_down(d, list, 2)
                             }))
                         }),
                 )

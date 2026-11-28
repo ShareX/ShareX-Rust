@@ -753,13 +753,7 @@ fn combo_control<V: 'static>(
             p,
             move |i, w, cx| select(i, w, cx),
         );
-        control = control.child(
-            div()
-                .absolute()
-                .top(px(34.0))
-                .left_0()
-                .child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
-        );
+        control = sharex_ui::combo::with_drop_down(control, list, 3);
     }
     control
 }

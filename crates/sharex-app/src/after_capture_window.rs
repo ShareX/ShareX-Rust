@@ -741,7 +741,7 @@ impl AfterCaptureWindow {
             // The list is drawn inside the window, so it moves up to fit where Avalonia's popup would leave the window.
             let width = LEFT_WIDTH - 2.0 - 8.0 - 16.0;
             let list = sharex_ui::form::combo_list("after-capture-destination-list", names, self.destination.unwrap_or(usize::MAX), width, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list))).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el.into_any_element()
     }
