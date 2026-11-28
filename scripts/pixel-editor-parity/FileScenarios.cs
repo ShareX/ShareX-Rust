@@ -23,9 +23,16 @@ public static class FileScenarios
         ops.AllLayers.First(l => l.Name == "Top").Locked = true;
         ops.ActiveLayer = ops.AllLayers.First(l => l.Name == "Inner");
         ops.SetActiveFrame(2);
+        // A cel cropped away from the corner, and a cel that was painted and then cleared, which saves as no cel.
+        PixelLayer sparse = ops.CreatePixelLayer("Sparse");
+        ops.AddLayer(sparse);
+        PixelBuffer sparseCel = ops.GetWritable(sparse, 0);
+        sparseCel[5, 3] = 0xFF00FF00;
+        sparseCel[6, 4] = 0x80FF0000;
+        ops.GetWritable(sparse, 1).Clear();
         sprites.Add(("layers", ops));
 
-        // Frames with durations, tags in every direction, linked cels in a group.
+        // Frames with durations, tags in every direction, linked cels, a group.
         Sprite frames = FrameScenarios.FrameSprite(rng);
         frames.Tags.Add(new Tag { Name = "Out of range", From = 4, To = 9 });
         sprites.Add(("frames", frames));
@@ -73,21 +80,97 @@ public static class FileScenarios
         }
         g.Add("loaded", loaded);
         g.Add("written", json);
+
+        // Hand-made projects for the loader's checks: names and enums as other writers spell them, values out of
+        // range, damaged entries. C# opens them; what it opens is the expected result.
+        JsonObject crafted = [];
+        foreach ((string name, string spriteJson, (string Entry, byte[] Data)[] entries) in CraftedProjects())
+        {
+            string path = Path.Combine(folder, name + SpriteFile.ProjectExtension);
+            using (FileStream stream = File.Create(path))
+            using (ZipArchive zip = new(stream, ZipArchiveMode.Create))
+            {
+                using (Stream entry = zip.CreateEntry("sprite.json").Open()) entry.Write(Encoding.UTF8.GetBytes(spriteJson));
+                foreach ((string entryName, byte[] data) in entries)
+                    using (Stream entry = zip.CreateEntry(entryName).Open()) entry.Write(data);
+            }
+            try
+            {
+                crafted[name] = OpsScenarios.Dump(SpriteFile.LoadProject(path));
+            }
+            catch (Exception)
+            {
+                // The window shows any exception from opening a file as an error.
+                crafted[name] = "error";
+            }
+        }
+        g.Add("crafted", crafted);
         return g;
+    }
+
+    private static List<(string Name, string Json, (string Entry, byte[] Data)[] Entries)> CraftedProjects()
+    {
+        byte[] png = SpriteFile.EncodeImage(new Rng(15).Buffer(3, 2), ".png", 100);
+        byte[] tiles = SpriteFile.EncodeImage(new Rng(16).Buffer(4, 2), ".png", 100);
+        string odd = """
+        {
+          "Version": 7,
+          "Width": 4, "Height": 3,
+          "Frames": [0, 70000, 50],
+          "Tags": [
+            { "Name": "lower", "From": 0, "To": 1, "Color": "zz", "Direction": "pingpong" },
+            { "Name": "number", "From": 1, "To": 2, "Color": "#80ff0000", "Direction": 3, "Repeat": 2 },
+            { "Name": "past the end", "From": 1, "To": 3 },
+            { "Name": "backwards", "From": 2, "To": 1 }
+          ],
+          "Slices": [ { "Name": "flat", "X": 1, "Y": 1, "Width": 0, "Height": -2, "Color": "nothex", "Center": [0, 0, 0, 5], "Pivot": [1] } ],
+          "Palette": ["FF0000", "00000000", "zz", "#abc", "12345678"],
+          "Images": [ { "X": 1, "Y": 1 }, { "X": 0, "Y": 0 }, { "X": 0, "Y": 0 } ],
+          "Layers": [
+            { "Name": "Base", "Opacity": 300, "Blend": "MULTIPLY", "Active": true,
+              "Cels": [ { "Image": 0, "Opacity": -5 }, { "Image": 9 }, { "Image": 1 } ] },
+            { "Name": "Folder", "Group": true, "Active": true, "Blend": 2, "Opacity": -1,
+              "Children": [ { "Name": "Child", "Active": true, "Cels": [ { "Image": 0, "Opacity": 128 }, null, { "Image": 2 } ] } ] },
+            { "Name": "Tiles", "TileWidth": 2, "TileHeight": 2, "Tileset": 0, "TileCount": 2,
+              "Cels": [ { "Image": 0, "Map": [1, 2, 7, -1] }, { "Image": 0, "Map": [1] }, null ] },
+            { "Name": "Missing tiles", "TileWidth": 2, "TileHeight": 2, "Tileset": 5, "TileCount": 3, "Cels": [] }
+          ],
+          "ActiveFrame": 9
+        }
+        """;
+        string bomJson = (char)0xFEFF + "{ \"Width\": 2, \"Height\": 2, \"Layers\": [ { \"Name\": \"Only\" } ] }";
+        return
+        [
+            ("crafted", odd, [("cels/0.png", png), ("tilesets/0.png", tiles)]),
+            // SKBitmap.Decode throws for data it cannot read, so a damaged cel or tileset image fails the whole load.
+            ("crafted_damaged_cel", odd, [("cels/0.png", png), ("cels/1.png", [1, 2, 3, 4]), ("tilesets/0.png", tiles)]),
+            ("crafted_damaged_tileset", odd, [("cels/0.png", png), ("tilesets/0.png", [5, 6, 7])]),
+            ("crafted_bom", bomJson, []),
+            ("crafted_too_big", "{ \"Width\": 9000, \"Height\": 2 }", []),
+            ("crafted_zero", "{ \"Width\": 0, \"Height\": 2 }", []),
+        ];
     }
 
     /// <summary>Opens each project in <paramref name="rustFolder"/> (saved by the Rust crate) and the C#-saved one of the same name, and compares what C# reads.</summary>
     public static int VerifyProjects(string goldenFolder, string rustFolder)
     {
-        int failures = 0;
+        int failures = 0, checkedFiles = 0;
         foreach (string rust in Directory.GetFiles(rustFolder, "*" + SpriteFile.ProjectExtension).OrderBy(f => f))
         {
             string csharp = Path.Combine(goldenFolder, "projects", Path.GetFileName(rust));
             string expected = OpsScenarios.Dump(SpriteFile.LoadProject(csharp)).ToJsonString();
             string actual = OpsScenarios.Dump(SpriteFile.LoadProject(rust)).ToJsonString();
+            checkedFiles++;
             bool same = expected == actual;
             if (!same) failures++;
             Console.WriteLine($"{Path.GetFileName(rust)}: {(same ? "C# reads the Rust file as it reads its own" : "DIFFERENT")}");
+        }
+        // Every project the C# side saved must have come back from Rust (the crafted ones are only read).
+        int expectedFiles = Directory.GetFiles(Path.Combine(goldenFolder, "projects"), "*" + SpriteFile.ProjectExtension).Count(f => !Path.GetFileName(f).StartsWith("crafted"));
+        if (checkedFiles != expectedFiles)
+        {
+            Console.WriteLine($"only {checkedFiles} of {expectedFiles} projects came back from Rust");
+            failures++;
         }
         return failures;
     }
@@ -124,9 +207,23 @@ public static class FileScenarios
             ("list.txt", "aa0000, bb0000\tcc0000 #dd0000,0xee0000\n\n  #ff000080  \n"),
             ("bom.hex", "﻿abcdef\n123456\n"),
             ("empty.hex", "\n; nothing\nxyz\n"),
+            ("utf16le.gpl", "GIMP Palette\n1 2 3\n"),
+            ("utf16be.gpl", "GIMP Palette\r\n4 5 6\r\n"),
+            ("utf32le.hex", "#0a0b0c\n"),
             ("no_colours.gpl", "GIMP Palette\nName: none\n"),
         ];
-        foreach ((string file, string text) in inputs) File.WriteAllText(Path.Combine(folder, file), text, new UTF8Encoding(false));
+        foreach ((string file, string text) in inputs)
+        {
+            // The UTF-16 and UTF-32 files start with their byte order mark (the encodings' preamble).
+            Encoding encoding = file switch
+            {
+                "utf16le.gpl" => new UnicodeEncoding(false, true),
+                "utf16be.gpl" => new UnicodeEncoding(true, true),
+                "utf32le.hex" => new UTF32Encoding(false, true),
+                _ => new UTF8Encoding(false),
+            };
+            File.WriteAllBytes(Path.Combine(folder, file), [.. encoding.GetPreamble(), .. encoding.GetBytes(text)]);
+        }
 
         // An image: its distinct colours, with translucent pixels as Skia decodes them.
         Rng rng = new(14);

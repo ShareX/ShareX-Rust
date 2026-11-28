@@ -68,6 +68,15 @@ fn projects_match_csharp() {
         again.file_path = sprite.file_path.clone();
         assert_eq!(&ops_dump(&again), expected, "{name}: the project saved here opens differently");
     }
+
+    // Hand-made projects: other spellings of names and enums, values out of range, damaged entries.
+    for (name, expected) in g.take_object("crafted") {
+        let actual = match project::load_project(&folder.join(format!("{name}.sxpixel"))) {
+            Ok(sprite) => ops_dump(&sprite),
+            Err(_) => Value::String("error".to_owned()),
+        };
+        assert_eq!(actual, expected, "{name}: the hand-made project opens differently");
+    }
     g.finish();
 }
 

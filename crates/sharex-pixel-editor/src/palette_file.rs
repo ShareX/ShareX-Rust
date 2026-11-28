@@ -23,9 +23,33 @@ fn parse_int(token: &str) -> Option<i32> {
     token.parse::<i32>().ok()
 }
 
-/// `File.ReadAllLines`: a UTF-8 byte order mark dropped, lines split at `\r\n`, `\n` or `\r`.
+/// Text as `File.ReadAllLines` decodes it: UTF-8 unless a byte order mark says UTF-16 or UTF-32 (either byte order).
+fn decode_text(bytes: &[u8]) -> String {
+    let units = |data: &[u8], width: usize, big: bool| -> Vec<u32> {
+        data.chunks_exact(width)
+            .map(|c| if width == 2 { u32::from(if big { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }) } else if big { u32::from_be_bytes([c[0], c[1], c[2], c[3]]) } else { u32::from_le_bytes([c[0], c[1], c[2], c[3]]) })
+            .collect()
+    };
+    if let Some(rest) = bytes.strip_prefix(b"\xFF\xFE\x00\x00") {
+        return units(rest, 4, false).into_iter().map(|u| char::from_u32(u).unwrap_or('\u{FFFD}')).collect();
+    }
+    if let Some(rest) = bytes.strip_prefix(b"\x00\x00\xFE\xFF") {
+        return units(rest, 4, true).into_iter().map(|u| char::from_u32(u).unwrap_or('\u{FFFD}')).collect();
+    }
+    if let Some(rest) = bytes.strip_prefix(b"\xFF\xFE") {
+        let utf16: Vec<u16> = units(rest, 2, false).into_iter().map(|u| u as u16).collect();
+        return String::from_utf16_lossy(&utf16);
+    }
+    if let Some(rest) = bytes.strip_prefix(b"\xFE\xFF") {
+        let utf16: Vec<u16> = units(rest, 2, true).into_iter().map(|u| u as u16).collect();
+        return String::from_utf16_lossy(&utf16);
+    }
+    String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)).into_owned()
+}
+
+/// `File.ReadAllLines`: decoded as [`decode_text`] does, lines split at `\r\n`, `\n` or `\r`.
 fn read_lines(bytes: &[u8]) -> Vec<String> {
-    let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)).into_owned();
+    let text = decode_text(bytes);
     let mut lines = Vec::new();
     let mut current = String::new();
     let mut chars = text.chars().peekable();

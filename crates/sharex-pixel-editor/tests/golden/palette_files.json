@@ -56,6 +56,15 @@
           "FF123456"
         ],
         "empty.hex": "error",
+        "utf16le.gpl": [
+          "FF010203"
+        ],
+        "utf16be.gpl": [
+          "FF040506"
+        ],
+        "utf32le.hex": [
+          "FF0A0B0C"
+        ],
         "no_colours.gpl": "error",
         "image.png": [
           "FF0000FF",

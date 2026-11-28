@@ -14,7 +14,10 @@ fn main() -> anyhow::Result<()> {
         _ => anyhow::bail!("usage: resave_projects <from folder> <to folder>"),
     };
     std::fs::create_dir_all(&to)?;
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&from)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| project::is_project(p)).collect();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&from)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| project::is_project(p))
+        // The crafted projects test the C# loader's checks; C# did not save them.
+        .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("crafted")))
+        .collect();
     files.sort();
     for file in files {
         let sprite = project::load_project(&file)?;

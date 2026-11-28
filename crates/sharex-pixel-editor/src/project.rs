@@ -35,7 +35,7 @@ pub fn is_project(path: &Path) -> bool {
 fn enum_from_json<T: Copy>(value: &serde_json::Value, all: &[T], name: impl Fn(T) -> &'static str) -> Option<T> {
     match value {
         serde_json::Value::String(s) => all.iter().copied().find(|v| name(*v).eq_ignore_ascii_case(s.trim())),
-        serde_json::Value::Number(n) => n.as_u64().and_then(|i| all.get(i as usize).copied()),
+        serde_json::Value::Number(n) => n.as_u64().and_then(|i| usize::try_from(i).ok()).and_then(|i| all.get(i).copied()),
         _ => None,
     }
 }
@@ -339,19 +339,21 @@ fn entry_bytes(zip: &mut Archive, name: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Reads a tileset saved as one row of tiles; a missing or damaged image gives a tileset with only the empty tile.
-fn load_tileset(zip: &mut Archive, index: i32, tile_width: i32, tile_height: i32, count: i32) -> Tileset {
+/// Reads a tileset saved as one row of tiles; a missing image gives a tileset with only the empty tile. An image that
+/// cannot be read fails the load, as `SKBitmap.Decode` throws for it in C#.
+fn load_tileset(zip: &mut Archive, index: i32, tile_width: i32, tile_height: i32, count: i32) -> Result<Tileset> {
     let mut set = Tileset::new(tile_width, tile_height);
     if index < 0 || count <= 0 {
-        return set;
+        return Ok(set);
     }
-    let Some(strip) = entry_bytes(zip, &format!("tilesets/{index}.png")).and_then(|b| codec::decode(&b).ok()) else {
-        return set;
+    let Some(bytes) = entry_bytes(zip, &format!("tilesets/{index}.png")) else {
+        return Ok(set);
     };
+    let strip = codec::decode(&bytes).with_context(|| format!("tileset {index} is damaged"))?;
     for i in 0..count {
         set.tiles.push(Arc::new(strip.crop(RectI::from_xywh(i * tile_width, 0, tile_width, tile_height))));
     }
-    set
+    Ok(set)
 }
 
 struct LoadState<'a> {
@@ -360,34 +362,38 @@ struct LoadState<'a> {
     width: i32,
     height: i32,
     sprite: Sprite,
-    images: HashMap<i32, Option<CelImageId>>,
+    images: HashMap<i32, CelImageId>,
     /// The layers in drawing order as they are built, and which one was marked active (the last).
     built: usize,
     active: Option<usize>,
 }
 
 impl LoadState<'_> {
-    fn load_image(&mut self, index: i32) -> Option<CelImageId> {
+    /// The image a cel names; `None` for an index out of range or a missing entry (not remembered, as in C#, so each
+    /// cel looks again). An image that cannot be read fails the load, as `SKBitmap.Decode` throws for it in C#.
+    fn load_image(&mut self, index: i32) -> Result<Option<CelImageId>> {
         if let Some(&image) = self.images.get(&index) {
-            return image;
+            return Ok(Some(image));
         }
         if index < 0 || index as usize >= self.dto_images.len() {
-            return None;
+            return Ok(None);
         }
-        // A missing or damaged image is not remembered, as in C#, so each cel tries again.
-        let decoded = entry_bytes(self.zip, &format!("cels/{index}.png")).and_then(|b| codec::decode(&b).ok())?;
+        let Some(bytes) = entry_bytes(self.zip, &format!("cels/{index}.png")) else {
+            return Ok(None);
+        };
+        let decoded = codec::decode(&bytes).with_context(|| format!("cel image {index} is damaged"))?;
         let mut buffer = PixelBuffer::new(self.width, self.height);
         let at = &self.dto_images[index as usize];
         buffer.blit(&decoded, at.x, at.y, false, 255);
         let id = self.sprite.add_image(CelImage::new(buffer));
-        self.images.insert(index, Some(id));
-        Some(id)
+        self.images.insert(index, id);
+        Ok(Some(id))
     }
 
-    fn convert(&mut self, source: &LayerDto) -> Layer {
+    fn convert(&mut self, source: &LayerDto) -> Result<Layer> {
         let mut layer = if source.group {
             let mut group = Layer::group(LayerId(0), "");
-            let children = source.children.as_deref().unwrap_or(&[]).iter().map(|c| self.convert(c)).collect();
+            let children = source.children.as_deref().unwrap_or(&[]).iter().map(|c| self.convert(c)).collect::<Result<Vec<_>>>()?;
             group.as_group_mut().expect("group").children = children;
             group.as_group_mut().expect("group").collapsed = source.collapsed;
             group
@@ -397,10 +403,13 @@ impl LoadState<'_> {
                 && tw > 0
                 && th > 0
             {
-                pixels.tileset = Some(load_tileset(self.zip, source.tileset.unwrap_or(-1), tw, th, source.tile_count.unwrap_or(0)));
+                pixels.tileset = Some(load_tileset(self.zip, source.tileset.unwrap_or(-1), tw, th, source.tile_count.unwrap_or(0))?);
             }
             for cel in source.cels.as_deref().unwrap_or(&[]) {
-                let image = cel.as_ref().and_then(|c| self.load_image(c.image));
+                let image = match cel {
+                    Some(c) => self.load_image(c.image)?,
+                    None => None,
+                };
                 let (Some(cel), Some(image)) = (cel, image) else {
                     pixels.cels.push(None);
                     continue;
@@ -428,7 +437,7 @@ impl LoadState<'_> {
             self.active = Some(self.built);
         }
         self.built += 1;
-        layer
+        Ok(layer)
     }
 }
 
@@ -446,13 +455,15 @@ pub fn load_project(path: &Path) -> Result<Sprite> {
 pub fn load_project_bytes(bytes: Vec<u8>) -> Result<Sprite> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).context("not a project file")?;
     let json = entry_bytes(&mut zip, "sprite.json").context("the project has no sprite.json")?;
-    let dto: ProjectDto = serde_json::from_slice(&json).context("reading sprite.json")?;
+    // System.Text.Json reads a UTF-8 byte order mark at the start of the stream.
+    let json = json.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&json);
+    let dto: ProjectDto = serde_json::from_slice(json).context("reading sprite.json")?;
     if dto.width < 1 || dto.height < 1 || dto.width > Sprite::MAX_SIZE || dto.height > Sprite::MAX_SIZE {
         bail!("the project's size is out of range");
     }
     let sprite = Sprite::new(dto.width, dto.height);
     let mut state = LoadState { zip: &mut zip, dto_images: &dto.images, width: dto.width, height: dto.height, sprite, images: HashMap::new(), built: 0, active: None };
-    let children: Vec<Layer> = dto.layers.iter().map(|l| state.convert(l)).collect();
+    let children: Vec<Layer> = dto.layers.iter().map(|l| state.convert(l)).collect::<Result<_>>()?;
     let active = state.active;
     let mut sprite = state.sprite;
 
