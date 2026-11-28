@@ -617,7 +617,7 @@ fn coverage(m: &Matrix, sw: i32, sh: i32, tw: i32, th: i32, aa: bool) -> Option<
     // `ShouldUseAAA`: the analytic rasterizer for a path of four points once its bounds pass 28 pixels, the 4 x 4
     // supersampling one below that.
     let (bw, bh) = ((bounds[2] - bounds[0]) as f32, (bounds[3] - bounds[1]) as f32);
-    if 4.0 < bw.max(bh) / 2.0 - 10.0 { area_fill(&poly, tw, th) } else { supersample_fill(&poly, bounds, tw, th) }
+    if 4.0 < bw.max(bh) / 2.0 - 10.0 { area_fill(&poly, tw, th) } else { supersample_fill(&poly, tw, th) }
 }
 
 /// `SkScan::FillRect`: the rectangle's edges rounded half up.
@@ -879,52 +879,42 @@ fn edge_fill(poly: &[(f64, f64)], tw: i32, th: i32) -> Option<Coverage> {
     Some(cov)
 }
 
-/// Antialiased coverage from Skia's supersampling rasterizer (`SkScan_SAAPath`): the edge walker on a grid four
-/// times finer, each sub-scanline adding 16 a sub-pixel to its pixel (64, or 63 on the last sub-scanline, for whole
-/// pixels). Paths whose bounds fit 32 pixels wide and 1024 bytes go through `MaskSuperBlitter`, the rest through the
-/// run-length `SuperBlitter`, which round a span starting on a pixel edge differently.
-fn supersample_fill(poly: &[(f64, f64)], bounds: [f64; 4], tw: i32, th: i32) -> Option<Coverage> {
+/// Antialiased coverage from Skia's supersampling rasterizer (`SkScan_SAAPath`, `MaskSuperBlitter`): the edge
+/// walker on a grid four times finer, each sub-scanline adding 16 a sub-pixel to its pixel (64, or 63 on the last
+/// sub-scanline, for whole pixels). A rectangle's path only comes here while its bounds are at most 28 pixels, so it
+/// always fits `MaskSuperBlitter` (32 pixels wide, 1024 bytes); the run-length blitter is never needed.
+fn supersample_fill(poly: &[(f64, f64)], tw: i32, th: i32) -> Option<Coverage> {
     const SHIFT: i32 = 2;
     const SCALE: i32 = 1 << SHIFT;
     const MASK: i32 = SCALE - 1;
-    let ir = [bounds[0].floor() as i32, bounds[1].floor() as i32, bounds[2].ceil() as i32, bounds[3].ceil() as i32];
-    let (iw, ih) = (ir[2] - ir[0], ir[3] - ir[1]);
-    let use_mask = iw <= 32 && ((iw + 3) & !3) as i64 * ih as i64 <= 1024;
     let mut cov = Coverage::new(0, 0, tw, th)?;
     let saturated = |v: u8, add: i32| {
         let t = v as i32 + add;
         (t - (t >> 8)) as u8
     };
+    let partial = |aa: i32| aa << (8 - 2 * SHIFT);
     walk_spans(poly, SHIFT, tw << SHIFT, th << SHIFT, |y, start, stop| {
         let iy = y >> SHIFT;
         let max_value = (1 << (8 - SHIFT)) - (((y & MASK) + 1) >> SHIFT);
-        let mut fb = start & MASK;
-        let fe = stop & MASK;
-        let mut n = (stop >> SHIFT) - (start >> SHIFT) - 1;
-        let x0 = start >> SHIFT;
-        let partial = |aa: i32| aa << (8 - 2 * SHIFT);
+        let (fb, fe) = (start & MASK, stop & MASK);
+        let n = (stop >> SHIFT) - (start >> SHIFT) - 1;
+        let mut x = start >> SHIFT;
         if n < 0 {
-            let v = cov.get(x0, iy);
-            cov.set(x0, iy, saturated(v, partial(fe - fb)));
+            let v = cov.get(x, iy);
+            cov.set(x, iy, saturated(v, partial(fe - fb)));
             return;
         }
-        let mut x = x0;
-        if use_mask || fb != 0 {
-            fb = SCALE - fb;
-            let v = cov.get(x, iy);
-            cov.set(x, iy, saturated(v, partial(fb)));
-            x += 1;
-        } else {
-            n += 1;
-        }
+        let v = cov.get(x, iy);
+        cov.set(x, iy, saturated(v, partial(SCALE - fb)));
+        x += 1;
         for _ in 0..n {
             let v = cov.get(x, iy);
-            cov.set(x, iy, if use_mask { (v as i32 + max_value) as u8 } else { saturated(v, max_value) });
+            cov.set(x, iy, (v as i32 + max_value) as u8);
             x += 1;
         }
         if fe != 0 && x < tw {
             let v = cov.get(x, iy);
-            cov.set(x, iy, if use_mask { saturated(v, partial(fe)) } else { (v as i32 + partial(fe)).min(255) as u8 });
+            cov.set(x, iy, saturated(v, partial(fe)));
         }
     });
     Some(cov)

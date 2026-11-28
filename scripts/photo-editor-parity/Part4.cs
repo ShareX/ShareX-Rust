@@ -101,6 +101,16 @@ static class Part4
         Write(w, sb, name, doc);
     }
 
+    /// <summary>A 64 x 44 document with a background and one smaller pixel layer.</summary>
+    static void LargeCase(PixelWriter w, StringBuilder sb, string name, Action<PhotoDocument> transform)
+    {
+        using PhotoDocument doc = new(64, 44, 72, createBackground: false) { Title = "Test" };
+        doc.Root.Add(new RasterLayer("Background", Surface(2, 64, 44), default) { IsBackground = true });
+        doc.Root.Add(new RasterLayer("Paint", Surface(0, 40, 30), new SKPointI(10, 6)));
+        transform(doc);
+        Write(w, sb, name, doc);
+    }
+
     static readonly ResampleMethod[] Methods = Enum.GetValues<ResampleMethod>();
 
     public static string Cases(PixelWriter w)
@@ -146,6 +156,15 @@ static class Part4
         Case(w, sb, "in_place/scale", d => DocumentTransforms.TransformLayerInPlace(d.Root.Children[1], SKMatrix.CreateScale(3, 3, 5, 5), d.Width, d.Height, ResampleMethod.NearestNeighbor));
         Case(w, sb, "in_place/group", d => DocumentTransforms.TransformLayerInPlace(d.Root.Children[^1], SKMatrix.CreateTranslation(2.5f, 1), d.Width, d.Height, ResampleMethod.Bilinear));
         Case(w, sb, "in_place/background", d => DocumentTransforms.TransformLayerInPlace(d.Root.Children[0], SKMatrix.CreateScale(0.5f, 0.5f), d.Width, d.Height, ResampleMethod.BicubicSmoother));
+
+        // Past 28 pixels Skia antialiases a rotated image's edges with its analytic rasterizer.
+        LargeCase(w, sb, "large/rotate", d => DocumentTransforms.Rotate(d, 30, Background));
+        LargeCase(w, sb, "large/crop_rotated", d => DocumentTransforms.CropRotated(d, new SKPoint(32, 22), new SKSize(40, 26), -20, true, Background, ResampleMethod.Bicubic));
+        using (PixelSurface large = Mask(0, 64, 44))
+        {
+            using PixelSurface t = MaskOps.Transform(large, SKMatrix.CreateRotationDegrees(25, 32, 22), 64, 44);
+            w.Add("large/mask", t.Width, t.Height, MaskBytes(t));
+        }
 
         sb.Append("## bounds\n");
         using (PhotoDocument doc = Build())

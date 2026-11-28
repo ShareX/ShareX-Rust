@@ -1523,6 +1523,14 @@ work path
 fill=Winding subs=2
   closed=1 [2,3 2,3 2,3 0] [20,4 16,1 24,8 1] [18,22 18,22 18,22 0] [5,19 9,23 5,19 0]
   closed=0 [26,26 26,26 26,26 0] [30,12 31,20 29,6 1]
+## large/rotate
+doc 77x70 res=72
+layer "Background" Raster off=0,0 size=77x70
+layer "Paint" Raster off=0,0 size=77x70
+## large/crop_rotated
+doc 40x26 res=72
+layer "Background" Raster off=0,0 size=40x26
+layer "Paint" Raster off=0,0 size=40x26
 ## bounds
 content -2,0,31,27
 trim 11 0,0,20,14

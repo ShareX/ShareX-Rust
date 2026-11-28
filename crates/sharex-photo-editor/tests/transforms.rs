@@ -199,6 +199,19 @@ fn case(images: &mut Images, s: &mut String, name: &str, transform: impl FnOnce(
     write(images, s, name, &doc);
 }
 
+/// `Part4.LargeCase`: a 64 x 44 document with a background and one smaller pixel layer.
+fn large_case(images: &mut Images, s: &mut String, name: &str, transform: impl FnOnce(&mut PhotoDocument)) {
+    let mut doc = PhotoDocument::with_options(64, 44, 72.0, false, None);
+    doc.title = "Test".into();
+    let root = doc.root().id();
+    let mut background = Layer::raster("Background", surface(2, 64, 44), PointI::new(0, 0));
+    background.is_background = true;
+    doc.add_to_group(root, background, None);
+    doc.add_to_group(root, Layer::raster("Paint", surface(0, 40, 30), PointI::new(10, 6)), None);
+    transform(&mut doc);
+    write(images, s, name, &doc);
+}
+
 fn paint_layer(doc: &mut PhotoDocument, index: usize) -> &mut Layer {
     let id = doc.root().children()[index].id();
     doc.find_layer_mut(id).unwrap()
@@ -253,6 +266,13 @@ fn produce() -> (Images, String) {
     case(im, &mut s, "in_place/background", |d| {
         transforms::transform_layer_in_place(paint_layer(d, 0), &Matrix::scale(0.5, 0.5), W, H, ResampleMethod::BicubicSmoother, None)
     });
+
+    // Past 28 pixels Skia antialiases a rotated image's edges with its analytic rasterizer.
+    large_case(im, &mut s, "large/rotate", |d| transforms::rotate(d, 30.0, BACKGROUND));
+    large_case(im, &mut s, "large/crop_rotated", |d| {
+        transforms::crop_rotated(d, Point::new(32.0, 22.0), Size::new(40.0, 26.0), -20.0, true, BACKGROUND, ResampleMethod::Bicubic)
+    });
+    add_mask(im, "large/mask".into(), &transforms::transform_mask(&mask_sized(0, 64, 44), &rotation_about(25.0, 32.0, 22.0), 64, 44, true));
 
     s += "## bounds\n";
     let doc = build();
@@ -326,8 +346,10 @@ fn scale_about(scale: f32, px: f32, py: f32) -> Matrix {
 
 /// The largest channel difference each image may have from C#, and how many channels may differ. Anything not
 /// listed must be exact.
-fn tolerance(_name: &str) -> Option<(u8, usize)> {
-    None
+fn tolerance(name: &str) -> Option<(u8, usize)> {
+    // Rotated images past 28 pixels: Skia antialiases their edges with its analytic rasterizer, which the resampler
+    // approximates with the exact covered area. Only edge pixels differ (measured: up to 34 levels, 543 channels).
+    name.starts_with("large/").then_some((40, 600))
 }
 
 #[test]
