@@ -319,7 +319,7 @@ pub fn open(cx: &mut App) {
                     cx.notify();
                 }
             });
-            CustomUploaderSettings {
+            let mut view = CustomUploaderSettings {
                 selected: None,
                 section: 0,
                 search,
@@ -332,13 +332,23 @@ pub fn open(cx: &mut App) {
                 modal: None,
                 focus: sharex_ui::focus::initial_focus(window, cx),
                 _subs: vec![sub],
-            }
+            };
+            // `LoadUploaders`: the window opens on `Uploaders[CustomImageUploaderSelected]` (kept in range, as
+            // `NormalizeSelections` does).
+            let initial = initial_selection(uploaders(cx).len(), AppState::get(cx).uploaders.custom_image_uploader_selected);
+            view.select(initial, window, cx);
+            view
         })
     });
     match result {
         Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
         Err(e) => log::error!("{e:#}"),
     }
+}
+
+/// The uploader the window opens on: the image uploader's, within the list; none when the list is empty.
+pub(crate) fn initial_selection(count: usize, image_selected: i32) -> Option<usize> {
+    (count > 0).then(|| (image_selected.max(0) as usize).min(count - 1))
 }
 
 fn uploaders(cx: &App) -> &Vec<CustomUploaderItem> {
@@ -1133,14 +1143,13 @@ impl CustomUploaderSettings {
         let select = by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx));
         let keys = ComboKeys::new(open, items.clone(), Some(selected), set_open, select).enabled(enabled);
         let (trigger, list_keys) = combo::attach(id, trigger, keys, &p, window, cx);
-        div().relative().child(trigger).when(open, |d| d.child(self.combo_popup(which, items, selected, width, list_keys, cx)))
+        div().relative().child(trigger).when(open, |d| combo::with_drop_down(d, self.combo_popup(which, items, selected, width, list_keys, cx), 2))
     }
 
     fn combo_popup(&self, which: Combo, items: Vec<SharedString>, selected: usize, width: f32, keys: combo::ListKeys, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         // The C# combos here list plain strings (GET, POST, ...), so their items are SemiBold `TextBlock`s.
-        let list = combo_list("combo-list", items, selected, width, keys, &p,by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx)));
-        gpui::deferred(div().absolute().top_0().left_0().child(gpui::anchored().child(div().pt(px(32.0)).child(list)))).with_priority(2)
+        combo_list("combo-list", items, selected, width, keys, &p, by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx)))
     }
 
     fn section(&mut self, item: &CustomUploaderItem, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1690,6 +1699,15 @@ impl Render for CustomUploaderSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_opens_on_the_image_uploader() {
+        assert_eq!(initial_selection(3, 0), Some(0));
+        assert_eq!(initial_selection(3, 2), Some(2));
+        assert_eq!(initial_selection(3, 7), Some(2), "kept in range");
+        assert_eq!(initial_selection(3, -1), Some(0));
+        assert_eq!(initial_selection(0, 0), None);
+    }
 
     #[test]
     fn the_syntax_test_starts_with_the_example_response_before_any_test() {

@@ -7,8 +7,10 @@
 use anyhow::{Context, Result};
 use image::RgbaImage;
 
+pub mod hdr;
 pub mod input;
 pub mod scrolling;
+pub mod transparent;
 mod sys;
 
 /// A rectangle in capture pixels.
@@ -457,6 +459,150 @@ pub fn cursor_image(screenshot: Option<&Screenshot>) -> Option<(RgbaImage, (i32,
     }
 }
 
+/// How [`capture_window_transparent`] captures (the task's capture settings).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransparentOptions {
+    /// `CaptureShadow`: the window's shadow is captured too, unless it is maximized.
+    pub shadow: bool,
+    /// `CaptureShadowOffset`: how far around the window the shadow is looked for.
+    pub shadow_offset: i32,
+    /// `CaptureCursor`: the cursor is drawn in.
+    pub cursor: bool,
+    /// `AutoHideTaskbar`: the taskbar is hidden while it overlaps the capture.
+    pub auto_hide_taskbar: bool,
+    /// `HDRScreenshotColorCorrection`: each capture is corrected on HDR displays ([`correct_hdr`]).
+    pub hdr: bool,
+}
+
+/// The taskbar hidden while it overlaps a capture, shown again when dropped (`AutoHideTaskbar`, Windows; elsewhere
+/// nothing is hidden).
+pub struct TaskbarHidden(bool);
+
+impl TaskbarHidden {
+    /// Hides the taskbar when it overlaps `rect`.
+    pub fn over(rect: PixelRect) -> TaskbarHidden {
+        #[cfg(target_os = "windows")]
+        {
+            TaskbarHidden(sys::windows::hide_taskbar_if_intersects(rect))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = rect;
+            TaskbarHidden(false)
+        }
+    }
+
+    /// Whether the taskbar was hidden.
+    pub fn hidden(&self) -> bool {
+        self.0
+    }
+}
+
+impl Drop for TaskbarHidden {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        if self.0 {
+            sys::windows::show_taskbar();
+        }
+    }
+}
+
+/// `Screenshot.CaptureWindowTransparent`: the window with its rounded corners (and its shadow) transparent, captured
+/// over a background that turns white, black and white again under it ([`transparent`]). When the background can't be
+/// put under the window, the window is captured plainly; when the two white captures differ (the window changed
+/// meanwhile), the last one is used as it is, opaque. `None` where the system can't do it (Windows only, as in ShareX),
+/// for the caller to capture the window plainly.
+pub fn capture_window_transparent(handle: u64, options: &TransparentOptions) -> Result<Option<RgbaImage>> {
+    capture_window_transparent_core(handle, None, options)
+}
+
+/// `Screenshot.CaptureWindowTransparent(handle, windowImage, windowRectangle)`: the rounded corners (and the shadow) of
+/// a window that Region Capture captured whole, from the live screen, around the pixels of `window_image` (the region's
+/// image, annotations included), taken at `window_rect`. `None` when that can't be done: the window moved or changed
+/// size since, the background couldn't go under it, or it changed between the captures; the caller keeps its image.
+/// The cursor is never drawn (the region's image has it when it should).
+pub fn capture_window_transparent_over(handle: u64, window_image: &RgbaImage, window_rect: PixelRect, options: &TransparentOptions) -> Result<Option<RgbaImage>> {
+    capture_window_transparent_core(handle, Some((window_image, window_rect)), &TransparentOptions { cursor: false, ..*options })
+}
+
+/// Whether `handle` is a top-level window, not a control in one (`IsWindow` of a Region Capture candidate).
+pub fn is_top_level_window(handle: u64) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::input::is_top_level(handle)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        handle != 0
+    }
+}
+
+fn capture_window_transparent_core(handle: u64, window_image: Option<(&RgbaImage, PixelRect)>, options: &TransparentOptions) -> Result<Option<RgbaImage>> {
+    #[cfg(target_os = "windows")]
+    {
+        let Some((window, _)) = window_by_handle(handle) else { anyhow::bail!("the window is gone") };
+        if let Some((image, rect)) = window_image
+            && (window.bounds != rect || image.dimensions() != (rect.width, rect.height))
+        {
+            log::debug!("transparent capture skipped: the window rectangle changed");
+            return Ok(None);
+        }
+        let shadow = options.shadow && !sys::windows::transparent::is_maximized(handle);
+        let screens: Vec<PixelRect> = monitors()?.iter().map(|m| m.bounds).collect();
+        let rect = transparent::capture_rect(window.bounds, shadow, options.shadow_offset, &screens);
+        let taskbar = options.auto_hide_taskbar.then(|| TaskbarHidden::over(rect));
+        // `CaptureRectangleNative`, with the HDR correction when asked for.
+        let capture = |r: PixelRect| -> Result<RgbaImage> {
+            let mut image = capture_rect(r)?;
+            if options.hdr {
+                correct_hdr(&mut image, (r.x, r.y));
+            }
+            Ok(image)
+        };
+        let captured = sys::windows::transparent::capture_over_backgrounds(handle, rect, &capture)?;
+        drop(taskbar);
+        let (mut image, transparent) = match captured {
+            None if window_image.is_some() => return Ok(None),
+            None => (capture(window.bounds)?, false),
+            Some([white, black, white2]) if white == white2 => match transparent::create_transparent_image(&white, &black) {
+                Some(image) => (image, true),
+                None if window_image.is_some() => return Ok(None),
+                None => (white2, false),
+            },
+            Some(_) if window_image.is_some() => {
+                log::debug!("transparent capture skipped: the window changed between the captures");
+                return Ok(None);
+            }
+            Some([_, _, white2]) => {
+                log::debug!("transparent capture failed: the window changed between the captures");
+                (white2, false)
+            }
+        };
+        if let Some((source, _)) = window_image {
+            transparent::copy_opaque_pixels(source, &mut image, (window.bounds.x - rect.x, window.bounds.y - rect.y));
+        }
+        // The plain fallback is the window's own rectangle; the others are the whole capture rectangle.
+        let origin = if image.dimensions() == (rect.width, rect.height) { (rect.x, rect.y) } else { (window.bounds.x, window.bounds.y) };
+        if options.cursor
+            && let Some((cursor, (x, y))) = cursor_image(None)
+        {
+            image::imageops::overlay(&mut image, &cursor, (x - origin.0) as i64, (y - origin.1) as i64);
+        }
+        if transparent {
+            image = transparent::auto_crop(image);
+            if !options.shadow {
+                transparent::trim_shadow(&mut image, sys::windows::transparent::is_windows_11());
+            }
+        }
+        Ok(Some(image))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (handle, window_image, options);
+        Ok(None)
+    }
+}
+
 /// Keeps the pointer inside `rect` (desktop pixels) until called with `None` (`Helpers.LockCursorToWindow`, Windows).
 pub fn clip_cursor(rect: Option<PixelRect>) -> bool {
     #[cfg(target_os = "windows")]
@@ -521,4 +667,34 @@ pub fn desktop_wallpaper() -> Option<std::path::PathBuf> {
 /// Whether [`desktop_wallpaper`] can work on this platform (`IsSupported`), so the wallpaper background is offered.
 pub fn desktop_wallpaper_supported() -> bool {
     cfg!(target_os = "windows")
+}
+
+/// HDR screenshot colour correction (`HDRScreenshotColorCorrection`): the parts of `image` (whose top left pixel is at
+/// `origin` on the desktop) on HDR displays are redone from those displays' own frames, so bright content is
+/// tone-mapped instead of clipped and SDR content has its real brightness ([`hdr`]). Whether anything was corrected;
+/// nothing is on SDR displays and on systems without it (Windows only, as in ShareX).
+pub fn correct_hdr(image: &mut RgbaImage, origin: (i32, i32)) -> bool {
+    let rect = PixelRect { x: origin.0, y: origin.1, width: image.width(), height: image.height() };
+    if rect.width == 0 || rect.height == 0 {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let outputs = sys::windows::hdr::corrected_outputs(rect);
+        for output in &outputs {
+            hdr::merge(image, rect, output);
+        }
+        !outputs.is_empty()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+impl Screenshot {
+    /// [`correct_hdr`] on the whole virtual screen.
+    pub fn correct_hdr(&mut self) -> bool {
+        correct_hdr(&mut self.image, self.origin)
+    }
 }

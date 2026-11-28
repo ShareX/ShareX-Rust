@@ -343,6 +343,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
         e.badge = Some(tr(m::MainMenuBuilder_NewBadge).into());
         e
     };
+    let mut photo_editor = new_badge(t!(MainMenuBuilder_PhotoEditor, i::LAYERS));
+    photo_editor.action = Rc::new(job(HotkeyType::PhotoEditor));
     let mut image_editor = t!(MainMenuBuilder_ImageEditor, i::IMAGE_EDITOR);
     image_editor.action = Rc::new(job(HotkeyType::ImageEditor));
     let mut ruler = t!(MainMenuBuilder_Ruler, i::MEASURE);
@@ -399,7 +401,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 image_resizer,
                 image_splitter,
                 image_thumbnailer,
-                new_badge(t!(MainMenuBuilder_PhotoEditor, i::LAYERS)),
+                photo_editor,
                 new_badge(t!(MainMenuBuilder_PixelEditor, i::PIXEL_EDITOR)),
                 image_viewer,
                 image_watermark,
@@ -413,7 +415,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 ToolEntry { action: Rc::new(job(HotkeyType::VideoConverter)), ..t!(MainMenuBuilder_VideoConverter, i::VIDEO_CONVERTER) },
                 ToolEntry { action: Rc::new(|cx| crate::video_player_window::show(None, cx)), ..t!(MainMenuBuilder_VideoPlayer, i::CIRCLE_PLAY) },
                 ToolEntry { action: Rc::new(job(HotkeyType::VideoThumbnailer)), ..t!(MainMenuBuilder_VideoThumbnailer, i::CLAPPERBOARD) },
-                t!(MainMenuBuilder_VideoTrimmer, i::SCISSORS),
+                ToolEntry { action: Rc::new(job(HotkeyType::VideoTrimmer)), ..t!(MainMenuBuilder_VideoTrimmer, i::SCISSORS) },
             ],
         ),
         ToolCategory::new(

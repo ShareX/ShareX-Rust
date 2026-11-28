@@ -20,7 +20,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_tools::video_thumbnailer::{self as thumbs, Location, Options};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::{button_icon, button_text, ButtonContent};
-use sharex_ui::form::{combo_list, switch_row};
+use sharex_ui::form::{combo_list_weighted, switch_row};
 use sharex_ui::{dialog, fields, hsla, icon, Theme};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -543,8 +543,9 @@ impl VideoThumbnailerWindow {
             }));
         let mut el = div().relative().flex_none().flex().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if open {
-            let list = combo_list(list_id, names, selected, 80.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+            // The reference's `ItemTemplate`s set `FontWeight="Normal"`, as the box does.
+            let list = combo_list_weighted(list_id, names, selected, 80.0, nav.read(cx).list(), FontWeight::NORMAL, p, move |i, w, cx| select(i, w, cx));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el.into_any_element()
     }
@@ -559,15 +560,15 @@ impl VideoThumbnailerWindow {
     }
 }
 
-fn tool_panel(p: &Palette) -> gpui::Div {
+pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
     div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
-fn heading(text: &'static str, p: &Palette) -> gpui::Div {
+pub(crate) fn heading(text: &'static str, p: &Palette) -> gpui::Div {
     div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
 }
 
-fn row_label(text: &'static str, width: f32, p: &Palette) -> gpui::Div {
+pub(crate) fn row_label(text: &'static str, width: f32, p: &Palette) -> gpui::Div {
     div().w(px(width)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 

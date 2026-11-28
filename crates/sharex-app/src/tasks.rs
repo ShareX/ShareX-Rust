@@ -136,13 +136,14 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         });
         return;
     }
-    let skipped = [
-        AfterCaptureTasks::OpenInPhotoEditor,
-    ];
-    for flag in skipped {
-        if jobs.contains(flag) {
-            log::warn!("after capture task {} is not ported yet", sharex_core::AfterCaptureTasks::name_of(flag));
-        }
+    if jobs.contains(AfterCaptureTasks::OpenInPhotoEditor) {
+        // `TaskHelpers.OpenPhotoEditorTask`, after Annotate image: the task goes on with the edited image, or with
+        // the one it had when the editor gives none back.
+        let mut rest = task.clone();
+        rest.after_capture_job.set(AfterCaptureTasks::OpenInPhotoEditor, false);
+        let original = image.clone();
+        crate::photo_editor::open_task(image, &task, move |edited, cx| run_image_task(edited.unwrap_or(original), metadata, rest, file_name, cx), cx);
+        return;
     }
 
     let id = {

@@ -108,11 +108,8 @@ pub(crate) fn failure(account: &FtpAccount, message: &str) -> UploadResult {
     UploadResult::error(redact(account, message))
 }
 
-/// The prefix legacy `JsonEncrypt` writes on Windows: the value is encrypted with DPAPI for that user and machine.
-const DPAPI_PREFIX: &str = "$DPAPIEncrypted$";
-
 /// Checks what every connection needs before it opens a socket: a host without spaces, and credentials that are not
-/// still encrypted by the Windows data protection API (they cannot be read here and must never be sent).
+/// still encrypted by legacy ShareX ([`crate::legacy_secrets`]: they cannot be read here and must never be sent).
 pub(crate) fn check_account(account: &FtpAccount) -> Result<(), String> {
     let host = account.host();
     if host.trim().is_empty() {
@@ -122,8 +119,8 @@ pub(crate) fn check_account(account: &FtpAccount) -> Result<(), String> {
         return Err("The host must not contain spaces.".into());
     }
     for (what, value) in [("password", &account.password), ("key passphrase", &account.passphrase)] {
-        if value.as_deref().is_some_and(|v| v.starts_with(DPAPI_PREFIX)) {
-            return Err(format!("The saved {what} was encrypted by Windows and cannot be read here. Enter the {what} again in the account's settings."));
+        if value.as_deref().is_some_and(crate::legacy_secrets::is_protected) {
+            return Err(format!("The saved {what} was stored encrypted by ShareX and cannot be read here. Enter the {what} again in the account's settings."));
         }
     }
     Ok(())

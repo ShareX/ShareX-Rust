@@ -629,7 +629,7 @@ impl ColorPickerWindow {
         let mut el = div().relative().flex_none().flex().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if self.mode_open {
             let list = form::combo_list("color-mode-list", names, selected, 290.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(36.0)).left_0().child(list)).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el.into_any_element()
     }

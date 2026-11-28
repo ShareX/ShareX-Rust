@@ -22,7 +22,7 @@ use crate::document::PhotoDocument;
 use crate::geometry::{Matrix, Point, PointI, Rect, RectI, Size};
 use crate::items::{AlphaChannel, ColorSamplerPoint, CountGroup, CountItem, Guide, NoteItem, SliceItem};
 use crate::json::{self, Json};
-use crate::kinds::{FillContent, FillKind, FrameContent, SmartFilter, SmartFilterRecipe, SmartObjectContent};
+use crate::kinds::{FillContent, FillKind, FrameContent, SmartFilterRecipe, SmartObjectContent};
 use crate::layer::{Layer, LayerContent, LayerKind};
 use crate::resources::{GradientDefinition, GradientStop, GradientType, PatternDefinition};
 use crate::shape::{ShapeContent, StrokePosition};
@@ -63,6 +63,15 @@ impl std::error::Error for ProjectError {}
 impl From<std::io::Error> for ProjectError {
     fn from(e: std::io::Error) -> Self {
         ProjectError::Io(e)
+    }
+}
+
+/// A failed read of an entry: damaged data (bad deflate stream or checksum, cut short) is a damaged project, as
+/// `DeflateStream`'s `InvalidDataException` is in C#; anything else is the I/O error it is.
+fn entry_error(e: std::io::Error, name: &str) -> ProjectError {
+    match e.kind() {
+        std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput | std::io::ErrorKind::UnexpectedEof => invalid(format!("The project file's {name} is damaged.")),
+        _ => ProjectError::Io(e),
     }
 }
 
@@ -554,7 +563,9 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<PhotoDocument, ProjectErro
     let text = {
         let mut entry = zip.by_name("document.json").map_err(|_| invalid("The project file is missing document.json."))?;
         let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes)?;
+        // A damaged entry (bad deflate data or checksum) is a damaged project, as `DeflateStream`'s
+        // `InvalidDataException` is in C#.
+        entry.read_to_end(&mut bytes).map_err(|e| entry_error(e, "document.json"))?;
         String::from_utf8(bytes).map_err(|_| invalid("The project file is damaged."))?
     };
     let dto = json::parse(&text).map_err(|e| invalid(format!("The project file is damaged: {e}")))?;
@@ -650,7 +661,7 @@ impl<R: Read + Seek> Reader<R> {
     fn png(&mut self, name: &str) -> Result<Pixmap, ProjectError> {
         let mut entry = self.zip.by_name(name).map_err(|_| invalid(format!("The project file is missing {name}.")))?;
         let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes)?;
+        entry.read_to_end(&mut bytes).map_err(|e| entry_error(e, name))?;
         codec::decode_premultiplied(&bytes).map_err(|_| invalid(format!("Could not decode {name}.")))
     }
 
@@ -745,15 +756,13 @@ impl<R: Read + Seek> Reader<R> {
                 let mut smart = SmartObjectContent::new(Surface::from_pixmap(self.png(&file)?));
                 smart.transform = matrix_value(d, "Transform")?.unwrap_or(Matrix::IDENTITY);
                 for f in nullable_objects(d, "SmartFilters")? {
-                    // C# restores each recipe through its filter registry (`SmartFilterFactory.Restore`, the imaging
-                    // port, #123) and drops recipes it does not know; here every stored recipe is kept.
-                    let recipe = f.value("Recipe").map(recipe_value).transpose()?.unwrap_or_default();
-                    smart.filters.push(SmartFilter {
-                        name: text_value(f, "Name")?.unwrap_or_default(),
-                        key: text_value(f, "Key")?.unwrap_or_default(),
-                        enabled: boolean(f, "Enabled", true)?,
-                        recipe: Some(recipe),
-                    });
+                    // Each recipe is rebuilt through the filters (`SmartFilterFactory.Restore`); one whose filter no
+                    // longer exists is left out, as in C#.
+                    let recipe = f.value("Recipe").map(recipe_value).transpose()?;
+                    let name = text_value(f, "Name")?.unwrap_or_default();
+                    let key = text_value(f, "Key")?.unwrap_or_default();
+                    let enabled = boolean(f, "Enabled", true)?;
+                    smart.filters.extend(crate::imaging::smart_filters::restore(&name, &key, enabled, recipe.as_ref()));
                 }
                 Layer::smart_object(name, smart)
             }

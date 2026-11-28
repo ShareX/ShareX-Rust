@@ -204,6 +204,33 @@ pub fn window_info(handle: u64) -> Option<(WindowInfo, PixelRect)> {
     Some((WindowInfo { title: text(hwnd), app_name: process_name(window_pid), pid: window_pid, bounds, handle }, client))
 }
 
+/// `NativeMethods.SetTaskbarVisibilityIfIntersect(false, rect)`: hides the taskbar (`Shell_TrayWnd`) when it overlaps
+/// `rect`. Whether it was hidden, for [`show_taskbar`] afterwards.
+pub fn hide_taskbar_if_intersects(rect: PixelRect) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, ShowWindow, SW_HIDE};
+    let class: Vec<u16> = "Shell_TrayWnd".encode_utf16().chain(std::iter::once(0)).collect();
+    let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut r: RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetWindowRect(hwnd, &mut r) } == 0 || rect.intersect(&self::rect(r)).is_none() {
+        return false;
+    }
+    unsafe { ShowWindow(hwnd, SW_HIDE) };
+    true
+}
+
+/// `NativeMethods.SetTaskbarVisibility(true)`.
+pub fn show_taskbar() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, ShowWindow, SW_SHOW};
+    let class: Vec<u16> = "Shell_TrayWnd".encode_utf16().chain(std::iter::once(0)).collect();
+    let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+    if !hwnd.is_null() {
+        unsafe { ShowWindow(hwnd, SW_SHOW) };
+    }
+}
+
 /// `NativeMethods.SearchWindow`: the window titled exactly `title` (`FindWindow`), else the first visible top-level
 /// window in z-order whose title contains it, ignoring case. ShareX looks through the processes' main windows in
 /// process order instead, so with several matches it can pick another one.

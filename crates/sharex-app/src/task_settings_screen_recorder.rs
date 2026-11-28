@@ -5,7 +5,7 @@ use super::{
 };
 use crate::state::AppState;
 use gpui::{
-    deferred, div, prelude::FluentBuilder, px, App, Entity, FontWeight, InteractiveElement,
+    div, prelude::FluentBuilder, px, App, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_core::enums::{CameraCaptureResolution, CameraOverlayPosition, CameraOverlayShape};
@@ -545,20 +545,7 @@ fn device_combo_row(
                     cx.refresh_windows();
                 })
                 .child(list);
-            wrapper = wrapper.child(
-                div()
-                    .absolute()
-                    .top(px(d.settings_control_min_height + 2.0))
-                    .left_0()
-                    .child(
-                        deferred(
-                            gpui::anchored()
-                                .snap_to_window_with_margin(px(4.0))
-                                .child(popup),
-                        )
-                        .with_priority(2),
-                    ),
-            );
+            wrapper = sharex_ui::combo::with_drop_down(wrapper, popup, 2);
         }
 
         div()

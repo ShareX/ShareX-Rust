@@ -14,6 +14,10 @@
     <Compile Include="*.cs" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The tools need a PixelEditorWindow; ToolScenarios.cs runs one on Avalonia's headless platform. -->
+    <PackageReference Include="Avalonia.Headless" Version="12.2.0" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../legacy/ShareX.PixelEditor/ShareX.PixelEditor.csproj" />
   </ItemGroup>
 </Project>

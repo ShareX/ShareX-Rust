@@ -130,7 +130,7 @@ impl PhotoDocument {
         let bounds = self.selection_bounds();
         let raster = self.find_layer(active).and_then(Layer::as_raster).expect("raster").clone();
         let pixels = match self.selection() {
-            Some(selection) => extract_masked(raster.surface.pixmap(), raster.offset, selection, bounds),
+            Some(selection) => crate::imaging::image_ops::extract_masked(raster.surface.pixmap(), raster.offset, selection, bounds),
             None => crop(raster.surface.pixmap(), RectI::from_xywh(bounds.left - raster.offset.x, bounds.top - raster.offset.y, bounds.width(), bounds.height())),
         };
         if cut {
@@ -711,36 +711,6 @@ impl PhotoDocument {
         }
         self.committed(s::EditorCommands_HideLayers)
     }
-}
-
-/// The source pixels under a document rectangle, scaled by the mask (`ImageOps.ExtractMasked`).
-fn extract_masked(source: &tiny_skia::Pixmap, offset: PointI, mask: &Mask, rect: RectI) -> tiny_skia::Pixmap {
-    let mut result = crate::surface::new_pixmap(rect.width(), rect.height());
-    let (sw, sh) = (source.width() as i32, source.height() as i32);
-    let rw = result.width() as usize;
-    for y in 0..rect.height() {
-        let dy = rect.top + y;
-        let sy = dy - offset.y;
-        if dy < 0 || dy >= mask.height() || sy < 0 || sy >= sh {
-            continue;
-        }
-        for x in 0..rect.width() {
-            let dx = rect.left + x;
-            let sx = dx - offset.x;
-            if dx < 0 || dx >= mask.width() || sx < 0 || sx >= sw {
-                continue;
-            }
-            let coverage = mask.get(dx, dy);
-            if coverage == 0 {
-                continue;
-            }
-            let si = (sy * sw + sx) as usize * 4;
-            let p = color::scale_pixel(color::load(&source.data()[si..si + 4]), coverage as i32);
-            let di = (y as usize * rw + x as usize) * 4;
-            color::store(&mut result.data_mut()[di..di + 4], p);
-        }
-    }
-    result
 }
 
 /// The image drawn over a solid color (`ImageIO.FlattenOnto`).

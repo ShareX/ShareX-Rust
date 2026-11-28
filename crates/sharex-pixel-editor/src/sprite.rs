@@ -68,6 +68,14 @@ pub struct Sprite {
     pub file_path: Option<PathBuf>,
     history: History,
     version: u64,
+    slice_list: u64,
+}
+
+/// Hands out the identities of slice lists ([`Sprite::slice_list_id`]).
+static NEXT_SLICE_LIST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn new_slice_list_id() -> u64 {
+    NEXT_SLICE_LIST.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Sprite {
@@ -95,6 +103,7 @@ impl Sprite {
             file_path: None,
             history: History::new(),
             version: 0,
+            slice_list: new_slice_list_id(),
         }
     }
 
@@ -165,6 +174,18 @@ impl Sprite {
 
     pub fn touch(&mut self) {
         self.version += 1;
+    }
+
+    /// Stands for the identity of the C# slice objects: it changes whenever the C# code gives the sprite a new list of
+    /// new slice objects (restoring a history state, adopting a loaded file, clearing them) or removes one, so
+    /// something holding on to a slice by its index can tell that it may no longer be that slice
+    /// (`Slices.Contains(slice)`). Call [`Sprite::renew_slice_list`] after removing a slice.
+    pub fn slice_list_id(&self) -> u64 {
+        self.slice_list
+    }
+
+    pub fn renew_slice_list(&mut self) {
+        self.slice_list = new_slice_list_id();
     }
 
     /// The file name when the sprite has a path, else its title.
@@ -584,6 +605,9 @@ impl Sprite {
 
     /// The buffer to paint on: creates the cel when the frame has none and copies a buffer the history or another
     /// image still shares. Panics when `layer` is not a pixel layer or `frame` is out of range, where C# throws.
+    ///
+    /// A buffer held anywhere else counts as shared too, so code outside the sprite (a window's texture cache) must
+    /// not keep clones of cel buffers between frames: each write would then look like a new buffer to a stroke.
     pub fn get_writable(&mut self, layer: LayerId, frame: i32) -> &mut PixelBuffer {
         let (width, height) = (self.width, self.height);
         let existing = self.pixel_layer(layer).expect("not a pixel layer of this sprite").cels[frame as usize];
@@ -596,7 +620,14 @@ impl Sprite {
             }
         };
         self.touch();
-        Arc::make_mut(&mut self.images.get_mut(&image).expect("cel image").buffer)
+        // C# copies a buffer the history froze into a new buffer object: one the current history state holds (even
+        // after a stroke copied it on write, which stays the same object) or that something else shares.
+        let held = self.history.current_state().and_then(|s| s.images.get(&image)).map(|i| i.buffer_id());
+        let image = self.images.get_mut(&image).expect("cel image");
+        if Arc::strong_count(&image.buffer) > 1 || held == Some(image.buffer_id()) {
+            image.renew_buffer_id();
+        }
+        Arc::make_mut(&mut image.buffer)
     }
 
     /// Replaces the pixels of a cel and of the cels linked to it; `None` removes the cel. Panics where
@@ -609,7 +640,7 @@ impl Sprite {
                 let image = self.add_image(CelImage::new(buffer));
                 self.pixel_layer_mut(layer).expect("pixel layer").cels[frame as usize] = Some(Cel::new(image));
             }
-            (Some(buffer), Some(cel)) => self.images.get_mut(&cel.image).expect("cel image").buffer = Arc::new(buffer),
+            (Some(buffer), Some(cel)) => self.images.get_mut(&cel.image).expect("cel image").replace_buffer(Arc::new(buffer)),
         }
         self.touch();
     }
@@ -669,6 +700,7 @@ impl Sprite {
         self.frames = state.frames.clone();
         self.tags = state.tags.clone();
         self.slices = state.slices.clone();
+        self.renew_slice_list();
         self.palette = state.palette.clone();
         self.selection = state.selection.clone();
         self.active_layer = if self.find_layer(state.active_layer_id).is_some() {
@@ -705,7 +737,8 @@ impl Sprite {
         }
         for id in done {
             if let Some(image) = self.images.get_mut(&id) {
-                image.buffer = Arc::new(transform(&image.buffer));
+                let buffer = Arc::new(transform(&image.buffer));
+                image.replace_buffer(buffer);
             }
         }
         self.width = width.clamp(1, Self::MAX_SIZE);
@@ -721,6 +754,7 @@ impl Sprite {
         self.frames = if frames.is_empty() { vec![FrameInfo::default()] } else { frames };
         self.tags = tags;
         self.slices = slices;
+        self.renew_slice_list();
         // Fresh ids in drawing order, as `foreach (Layer layer in AllLayers) layer.Id = _nextLayerId++`.
         let mut next = self.next_layer_id;
         let frame_count = self.frames.len();

@@ -16,6 +16,17 @@ fixed inputs and writes what it produces to `crates/sharex-pixel-editor/tests/go
 - `ExportScenarios.cs` covers exporting: rendered frames, sprite sheet plans and their JSON, sequence names, and the
   GIF, APNG, JPEG and WebP files in `tests/golden/export`. It exports some of the golden projects, so it runs after
   `FileScenarios.cs`. Its twin is `tests/export_parity.rs`.
+- `ImportScenarios.cs` covers opening images and cutting sheets into frames. It writes its input files (still images
+  with every EXIF orientation, a cut-short PNG, animated GIF and WebP with every disposal and blend) into
+  `tests/golden/import` and records what C# opens from them. Its twin is `tests/import_parity.rs`.
+- `ToolScenarios.cs` covers the tools (`Tools/`) and the editing they do through the window
+  (`PixelEditorWindow.Editing`). The C# tools need a `PixelEditorWindow`, so each scenario opens a fresh one on
+  Avalonia's headless platform (`Avalonia.Headless`), loads a fixture project from `tests/golden/tools`, and calls the
+  tools with scripted presses, drags, releases, hovers, double-clicks and keys, as the canvas does. Each check in
+  `tools.json` holds its script and fixture with the snapshots it produced, so the twin, `tests/tools_parity.rs`,
+  only replays scripts: a new scenario needs no Rust code unless it uses a new step. The Spray tool's
+  `System.Random` is seeded by reflection and its 40 ms timer is stepped by hand (`dotnet::NetRandom` is the Rust
+  twin). The UI culture is forced to the invariant one, so history names and messages are the English ones.
 - Values compare exactly: pixels as `AARRGGBB` hex (large images as their size and an FNV-1a hash), floats as the hex
   of their bits, palette indices and history state as they are, and GIFs byte for byte. The exceptions are measured and
   stated in the tests: the smooth resize, APNG's zlib data (compared once inflated) and JPEG (a different encoder).

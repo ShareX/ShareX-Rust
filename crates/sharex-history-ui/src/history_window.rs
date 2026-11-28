@@ -140,9 +140,9 @@ pub struct HistoryView {
     drag: Option<Drag>,
     /// A press on a row or card that may become a drag of the selected files out of the window (HI-04).
     pub(crate) file_drag: sharex_ui::file_drag::Gesture,
-    /// The row under the pointer and the row a left press is held on, by row as the row elements' ids are (#697); set at
-    /// each render.
-    pointer: Option<gpui::Entity<sharex_ui::list_item::ListPointer>>,
+    /// The row (Image history: the card) under the pointer and the one a left press is held on, by row or card index as
+    /// the elements' ids are (#697, #745); set at each render.
+    pub(crate) pointer: Option<gpui::Entity<sharex_ui::list_item::ListPointer>>,
     filter_task: Option<Task<()>>,
     suppress_filter: bool,
     title: String,
@@ -1159,7 +1159,7 @@ impl HistoryView {
                             .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(&self.search), tr(s::HistoryWindows_Search_file_names_and_tags)), &self.search)).children(watermark(&self.search, tr(s::HistoryWindows_Search_file_names_and_tags), 1.0, cx))),
                     )
                     .child(div().absolute().right(px(12.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
-                    .when(self.popup == Some(Popup::Search), |d| d.child(self.search_popup(cx))),
+                    .when(self.popup == Some(Popup::Search), |d| sharex_ui::combo::with_drop_down(d, self.search_popup(cx), 2)),
             )
             .when(!images, |d| d.child(
                 toolbar_button("advanced", i::FILTER, tr(s::HistoryWindows_Advanced), self.advanced_visible, true, &p).on_click(cx.listener(|this, _, _, cx| {
@@ -1197,8 +1197,7 @@ impl HistoryView {
                 this.close_search(cx);
             }),
         );
-        // At the search box's top left, as for the filter lists ([`Self::list_popup`]).
-        gpui::deferred(div().absolute().top_0().left_0().child(gpui::anchored().child(div().pt(px(42.0)).child(list)))).with_priority(2)
+        list
     }
 
     fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1536,7 +1535,7 @@ impl HistoryView {
                                 window,
                                 cx,
                             ))
-                            .when(self.popup == Some(Popup::Type), |d| d.child(self.list_popup(Popup::Type, type_nav.read(cx).list(), None, 96.0, cx))),
+                            .when(self.popup == Some(Popup::Type), |d| sharex_ui::combo::with_drop_down(d, self.list_popup(Popup::Type, type_nav.read(cx).list(), None, 96.0, cx), 2)),
                     ),
             )
             .child(
@@ -1553,6 +1552,9 @@ impl HistoryView {
                             .relative()
                             .flex_1()
                             .min_w_0()
+                            // The box first, in a wrapper as wide as the box: its list is placed from the first
+                            // child's bounds and is at least as wide as the wrapper.
+                            .child(div().relative().flex().w(px(host_width)).max_w_full().child(host_frame).when_some(host_list, |d, list| sharex_ui::combo::with_drop_down(d, list, 2)))
                             .child(
                                 gpui::canvas(
                                     move |bounds, window, _| {
@@ -1567,8 +1569,6 @@ impl HistoryView {
                                 .absolute()
                                 .inset_0(),
                             )
-                            .child(host_frame)
-                            .children(host_list)
                     }),
             )
             // Fluent's `CheckBox` is left aligned, so it is as wide as its label (97 on the reference), not the panel.
@@ -1630,18 +1630,10 @@ impl HistoryView {
             Some((state, keys)) => edit_combo::list(&state, keys, list, cx).into_any_element(),
             None => list,
         };
-        // Fluent's `ComboBox` popup is `Placement="Bottom"`: 2px below the 40px box and centred on it, so a Host list
-        // wider than the box (a long host) sticks out on both sides; GPUI measures the whole list and keeps it in the
-        // window. `min_width` is the Host box's laid-out width. The Type list starts at its box's left edge: its 96 is
-        // not the box's width (the box is as wide as its text), so centring on it would be off.
-        // The `anchored` element is absolutely positioned. Left at its static place in the combo's (block) parent, it
-        // would sit below the box and the 42px would come on top of that; at the parent's top left it starts at the box.
-        let anchored = match popup {
-            // Snapped to the window, not switched to another anchor, which would drop the centring offset.
-            Popup::Host => gpui::anchored().anchor(gpui::Anchor::TopCenter).offset(gpui::point(px(min_width / 2.0), px(0.0))).snap_to_window(),
-            _ => gpui::anchored(),
-        };
-        gpui::deferred(div().absolute().top_0().left_0().child(anchored.child(div().pt(px(42.0)).child(list)))).with_priority(2)
+        // Placed by `combo::with_drop_down`: Fluent's popup (`Placement="Bottom"`) opens on the box's bottom edge, centred
+        // on it, so a Host list wider than the box (a long host) sticks out on both sides. `min_width` is the Host box's
+        // laid-out width.
+        list
     }
 
     /// A `DatePicker` (`FromDatePicker` or `ToDatePicker`).

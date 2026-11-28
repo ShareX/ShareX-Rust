@@ -1,0 +1,120 @@
+//! The Photo editor window, ported from `legacy/ShareX.PhotoEditor/UI` and `Integration` (PE-02, #122): the window
+//! with its title bar, menus and commands, documents and the canvas, the dock and its panels, the toolbar and tool
+//! options bar, and the dialogs. It draws the `sharex-photo-editor` core (PE-01) and hosts its tools (PE-03).
+//! `sharex-app` opens it ([`show`], [`show_task`]) and supplies what ShareX does with an image
+//! ([`PhotoEditorServices`]).
+//!
+//! The parts land one pull request at a time; so far there is the window shell (title bar, menu bar, the empty
+//! toolbar, options bar, dock and status bar, the start screen) and its settings file.
+
+pub mod layout;
+pub mod settings;
+mod start_screen;
+mod sys;
+mod window;
+
+pub use settings::EditorSettings;
+pub use window::PhotoEditorWindow;
+
+use gpui::{App, Global, RenderImage, WindowHandle};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// Does something with an image of the editor (upload, copy, pin, print).
+pub type ImageAction = Rc<dyn Fn(image::RgbaImage, &mut App)>;
+/// Asks for a screenshot and hands it back, or `None` when it was cancelled.
+pub type CaptureRequest = Rc<dyn Fn(Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>, &mut App)>;
+/// Called once when a task window closes: the flattened task document, or `None` when it couldn't be produced.
+pub type TaskCallback = Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>;
+
+/// `PhotoEditorServices`: the callbacks the host application gives the editor. Each feature that needs one is
+/// offered only when it is given (the start screen's screenshot links, for one).
+#[derive(Clone, Default)]
+pub struct PhotoEditorServices {
+    /// Where preferences, shortcuts and the workspace layout are stored (`PhotoEditor.json`); `None` keeps them in
+    /// memory only (the sandbox).
+    pub settings_file_path: Option<PathBuf>,
+    /// Uploads an image with the host's uploader.
+    pub upload_image: Option<ImageAction>,
+    /// Copies an image to the clipboard.
+    pub copy_image: Option<ImageAction>,
+    pub pin_image: Option<ImageAction>,
+    pub print_image: Option<ImageAction>,
+    /// Runs the host's after capture tasks for the image, with the file it came from.
+    pub run_image_task: Option<Rc<dyn Fn(image::RgbaImage, Option<PathBuf>, &mut App)>>,
+    /// Lets the user capture a screen region.
+    pub capture_region: Option<CaptureRequest>,
+    /// Captures the full screen.
+    pub capture_fullscreen: Option<CaptureRequest>,
+    /// The host's screenshots folder, where the file dialogs start.
+    pub default_folder: Option<PathBuf>,
+    /// The ShareX icon at a size in device pixels, for the title bar (the C# window loads `ShareXResources.IconBytes`).
+    pub title_icon: Option<Rc<dyn Fn(u32) -> Option<Arc<RenderImage>>>>,
+    /// The display the window opens on (`DesktopServices.PlaceOnMainWindowScreen`: the main window's while it is
+    /// visible, else the one under the pointer); `None` leaves it to the saved position or the system.
+    pub display: Option<gpui::DisplayId>,
+}
+
+/// The one window that `Show` reuses for every document (`PhotoEditorIntegration._window`).
+#[derive(Default)]
+struct SharedWindow(Option<WindowHandle<PhotoEditorWindow>>);
+
+impl Global for SharedWindow {}
+
+/// `PhotoEditorIntegration.Show`: opens the editor, or brings its window to the front, and opens `files` (those that
+/// exist) and `image` (with its document title) in it. The `services` of a window already open stay its own.
+pub fn show(services: PhotoEditorServices, files: Vec<PathBuf>, image: Option<(image::RgbaImage, Option<String>)>, cx: &mut App) {
+    let files: Vec<PathBuf> = files.into_iter().filter(|p| p.is_file()).collect();
+    let existing = cx.try_global::<SharedWindow>().and_then(|w| w.0);
+    let handle = match existing.filter(|h| h.update(cx, |v, window, cx| v.bring_to_front(window, cx)).is_ok()) {
+        Some(handle) => handle,
+        None => match window::open(services, None, cx) {
+            Ok(handle) => {
+                cx.default_global::<SharedWindow>().0 = Some(handle);
+                handle
+            }
+            Err(e) => {
+                log::error!("the Photo editor window could not be opened: {e:#}");
+                return;
+            }
+        },
+    };
+    if files.is_empty() && image.is_none() {
+        return;
+    }
+    let _ = handle.update(cx, |v, window, cx| {
+        for path in files {
+            v.open_file(&path, window, cx);
+        }
+        if let Some((image, title)) = image {
+            v.open_image(image, title, window, cx);
+        }
+    });
+}
+
+/// `PhotoEditorIntegration.ShowTaskDialog`: opens `image` in a Photo editor window of its own, and calls `done` with
+/// the edited image once that window closes.
+pub fn show_task(services: PhotoEditorServices, image: image::RgbaImage, title: Option<String>, done: TaskCallback, cx: &mut App) {
+    let done = Rc::new(std::cell::RefCell::new(Some(done)));
+    let on_failure = done.clone();
+    match window::open(services, Some(done), cx) {
+        Ok(handle) => {
+            let _ = handle.update(cx, |v, window, cx| v.open_task_image(image, title, window, cx));
+        }
+        Err(e) => {
+            log::error!("the Photo editor window could not be opened: {e:#}");
+            if let Some(done) = on_failure.borrow_mut().take() {
+                done(None, cx);
+            }
+        }
+    }
+}
+
+fn window_closed(handle: WindowHandle<PhotoEditorWindow>, cx: &mut App) {
+    if let Some(shared) = cx.try_global::<SharedWindow>()
+        && shared.0 == Some(handle)
+    {
+        cx.set_global(SharedWindow(None));
+    }
+}

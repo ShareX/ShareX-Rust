@@ -1381,9 +1381,7 @@ impl DestinationSettingsWindow {
         let mut target_combo = div().relative().w(px(320.0)).child(trigger);
         if combo_open {
             let list = combo_list("ext-target-list", labels, selected_idx, 320.0, list_keys, &p, move |i, w, cx| select(i, w, cx));
-            target_combo = target_combo.child(
-                div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
-            );
+            target_combo = combo::with_drop_down(target_combo, list, 3);
         }
 
         // Card 1: Add / Edit Extension Override
@@ -1639,9 +1637,7 @@ impl DestinationSettingsWindow {
         let mut ft_combo = div().relative().w(px(210.0)).child(trigger);
         if ft_open {
             let list = combo_list("add-route-ft-list", ft_labels, selected_ft_idx, 210.0, list_keys, &p, move |i, w, cx| ft_select(i, w, cx));
-            ft_combo = ft_combo.child(
-                div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
-            );
+            ft_combo = combo::with_drop_down(ft_combo, list, 3);
         }
 
         let inst_open = self.open_combo == Some(OpenCombo::AddRouteInstance);
@@ -1678,9 +1674,7 @@ impl DestinationSettingsWindow {
         let mut inst_combo = div().relative().w(px(260.0)).child(trigger);
         if inst_open {
             let list = combo_list("add-route-inst-list", inst_labels, add_inst_idx, 260.0, list_keys, &p, move |i, w, cx| inst_select(i, w, cx));
-            inst_combo = inst_combo.child(
-                div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
-            );
+            inst_combo = combo::with_drop_down(inst_combo, list, 3);
         }
 
         let scroll = sharex_ui::focus::keyed_scroll("dest-routes-list", window, cx);
@@ -1731,9 +1725,7 @@ impl DestinationSettingsWindow {
             let mut row_combo = div().relative().w(px(260.0)).child(trigger);
             if row_open {
                 let list = combo_list(("route-inst-list", idx), row_labels, cur_idx, 260.0, list_keys, &p, move |i, w, cx| row_select(i, w, cx));
-                row_combo = row_combo.child(
-                    div().absolute().top(px(32.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
-                );
+                row_combo = combo::with_drop_down(row_combo, list, 3);
             }
 
             let ft_del = route.file_type.clone();
@@ -1898,9 +1890,7 @@ impl DestinationSettingsWindow {
         let mut kind_combo = div().relative().w_full().child(trigger);
         if kind_open {
             let list = combo_list("new-inst-uploader-list", kind_labels, kind_idx, 260.0, list_keys, &p, move |i, w, cx| kind_select(i, w, cx));
-            kind_combo = kind_combo.child(
-                div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
-            );
+            kind_combo = combo::with_drop_down(kind_combo, list, 3);
         }
 
         // Left sidebar: instances list + create new
@@ -1919,10 +1909,11 @@ impl DestinationSettingsWindow {
         };
         let inst_list = sharex_ui::a11y::list_box(div().id("instances-list"), count).track_scroll(&scroll);
         let mut inst_list = sharex_ui::focus::list_keys(inst_list, &focus, count, current, sharex_ui::focus::ListKind::Vertical, select).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(3.0));
+        // Keyed by index, as the item elements are.
+        let pointer = sharex_ui::list_item::pointer("instances-list", |k| k.parse::<usize>().is_ok_and(|i| i < count), window, cx);
         for (idx, inst) in table.instances.iter().enumerate() {
             let selected = self.selected_instance_id.as_deref() == Some(inst.id.as_str());
             let focus = focus.clone();
-            let hover = hsla(p.control_background_hover);
             let fg = if selected { p.accent_foreground } else { p.text };
             let sub_fg = if selected { p.accent_foreground } else { p.text_secondary };
             let id_click = inst.id.clone();
@@ -1937,14 +1928,17 @@ impl DestinationSettingsWindow {
                     .flex_col()
                     .gap(px(1.0))
                     .when(selected, |d| d.bg(accent_gradient(&p)))
-                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    .map(|d| sharex_ui::list_item::hover_fill(d, SharedString::from(idx.to_string()), (!selected).then_some(p.control_background_hover), &pointer, window, cx))
                     .child(div().text_color(hsla(fg)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(inst.name.clone()))
                     .child(div().text_size(px(11.0)).font_weight(FontWeight::NORMAL).text_color(hsla(sub_fg)).child(inst.uploader.clone()))
                     .when(ring && current == Some(idx), |d| d.child(sharex_ui::combo::focus_ring(&p)))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        sharex_ui::focus::list_clicked(&focus, idx, current, w, cx);
-                        this.select_instance(Some(id_click.clone()), w, cx);
-                    })),
+                    // A list as the app's others: it selects as the button goes down (`ListBox`).
+                    .map(|d| {
+                        let view = cx.entity().downgrade();
+                        sharex_ui::focus::select_on_press(d, &focus, idx, current, move |w, cx| {
+                            let _ = view.update(cx, |this, cx| this.select_instance(Some(id_click.clone()), w, cx));
+                        })
+                    }),
             );
         }
 
@@ -1965,7 +1959,7 @@ impl DestinationSettingsWindow {
             .child(if table.instances.is_empty() {
                 div().flex_1().min_h(px(120.0)).relative().child(empty_state(i::SERVER, 22.0, p.text_secondary, "No instances yet.", &p)).into_any_element()
             } else {
-                inst_list.vertical_scroll_bar(&scroll, cx).into_any_element()
+                inst_list.child(sharex_ui::list_item::exit_tracker(&pointer)).vertical_scroll_bar(&scroll, cx).into_any_element()
             });
 
         // Right panel: selected instance editor
@@ -2052,9 +2046,7 @@ impl DestinationSettingsWindow {
                 let mut rep_combo = div().relative().w(px(220.0)).child(trigger);
                 if rep_open {
                     let list = combo_list("rep-inst-list", rep_labels, rep_idx, 220.0, list_keys, &p, move |i, w, cx| rep_select(i, w, cx));
-                    rep_combo = rep_combo.child(
-                        div().absolute().top(px(32.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)),
-                    );
+                    rep_combo = combo::with_drop_down(rep_combo, list, 3);
                 }
 
                 let can_remove = referencing.is_empty() || !replacements.is_empty();

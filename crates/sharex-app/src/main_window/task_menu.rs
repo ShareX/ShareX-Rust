@@ -185,9 +185,8 @@ impl Command {
     pub(super) fn available(self) -> bool {
         !matches!(
             self,
-            // The photo and pixel editors (PE-02, PE-05), the video and GIF trimmers (TL-35, TL-32), deleting from
-            // Amazon S3 (UP-18).
-            Command::PhotoEditor | Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely
+            // The pixel editor (PE-05), the GIF trimmer (TL-32), deleting from Amazon S3 (UP-18).
+            Command::PixelEditor | Command::TrimGif | Command::DeleteRemotely
         )
     }
 }
@@ -515,13 +514,13 @@ pub(super) fn route_key(key: &str, ctrl: bool, shift: bool, alt: bool, menu_open
 
 /// `TaskHelpers.ConfirmFileDelete` after its message box: whether to delete, and whether "Don't remind me again" turns
 /// `ShowFileDeleteConfirmation` off, which only Yes does.
-pub(super) fn file_delete_answer(result: DialogResult, dont_remind: bool) -> (bool, bool) {
+pub(crate) fn file_delete_answer(result: DialogResult, dont_remind: bool) -> (bool, bool) {
     let delete = result == DialogResult::Yes;
     (delete, delete && dont_remind)
 }
 
 /// The message box of `ConfirmFileDelete`.
-pub(super) fn file_delete_confirmation() -> MessageBox {
+pub(crate) fn file_delete_confirmation() -> MessageBox {
     MessageBox::new(
         tr(m::MainForm_tsmiDeleteSelectedFile_Click_Do_you_really_want_to_delete_this_file_),
         format!("ShareX - {}", tr(m::MainForm_tsmiDeleteSelectedFile_Click_File_delete_confirmation)),
@@ -857,7 +856,22 @@ impl MainWindow {
                     crate::ocr_window::ocr_file(file(t), task, cx);
                 }
             }
-            Command::PhotoEditor | Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely => {}
+            // `UploadInfoManager.TrimVideo`: `OpenVideoTrimmer` with the first selected task's video file. The tasks
+            // keep no settings of their own here, so the default task settings are used, as for the other commands.
+            Command::TrimVideo => {
+                if let Some((t, _)) = first.filter(|(_, s)| s.video_file) {
+                    let task = AppState::get(cx).default_task_settings();
+                    crate::video_trimmer_window::show(Some(file(t)), task, cx);
+                }
+            }
+            // `UploadInfoManager.EditImageInPhotoEditor`: every selected image file, in one editor.
+            Command::PhotoEditor => {
+                let files: Vec<PathBuf> = tasks.iter().zip(&statuses).filter(|(_, s)| s.image_file).map(|(t, _)| file(t)).collect();
+                if !files.is_empty() {
+                    crate::photo_editor::open(files, None, None, cx);
+                }
+            }
+            Command::PixelEditor | Command::TrimGif | Command::DeleteRemotely => {}
         }
     }
 
@@ -1133,7 +1147,7 @@ mod tests {
         assert_eq!(
             shape(&nodes),
             [
-                "Open>", "Copy>", "Upload", "Download", "EditImage", "!PhotoEditor", "!PixelEditor", "ResizeImage", "BeautifyImage", "ImageEffects", "PinToScreen", "DeleteItem",
+                "Open>", "Copy>", "Upload", "Download", "EditImage", "PhotoEditor", "!PixelEditor", "ResizeImage", "BeautifyImage", "ImageEffects", "PinToScreen", "DeleteItem",
                 "DeleteFile", "ShortenUrl>", "ShareUrl>", "AnalyzeImage", "GoogleLens", "BingVisualSearch", "QrCode", "Ocr", "ShowResponse", "-", "ClearTasks", "SwitchView",
             ]
         );
@@ -1182,7 +1196,7 @@ mod tests {
         let nodes = task_menu(&input(&[url, image, image]));
         assert_eq!(
             shape(&nodes),
-            ["Open>", "Copy>", "Download", "!PhotoEditor", "!PixelEditor", "ResizeImage", "DeleteItem", "ShortenUrl>", "ShareUrl>", "GoogleLens", "BingVisualSearch", "QrCode", "CombineImages>", "-", "ClearTasks", "SwitchView"]
+            ["Open>", "Copy>", "Download", "PhotoEditor", "!PixelEditor", "ResizeImage", "DeleteItem", "ShortenUrl>", "ShareUrl>", "GoogleLens", "BingVisualSearch", "QrCode", "CombineImages>", "-", "ClearTasks", "SwitchView"]
         );
         assert_eq!(shape(&children(&nodes, Submenu::CombineImages)), ["CombineImages(Horizontal)", "CombineImages(Vertical)"]);
         let copy = children(&nodes, Submenu::Copy);

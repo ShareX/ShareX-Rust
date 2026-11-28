@@ -867,6 +867,11 @@ pub struct UploadersConfig {
 
     #[serde(flatten)]
     pub other: Map<String, Value>,
+
+    /// The values the file held encrypted by legacy ShareX (`$DPAPIEncrypted$`), written back by `save` where the
+    /// user did not change them. Not a setting: never serialized.
+    #[serde(skip)]
+    pub legacy_secrets: crate::legacy_secrets::LegacySecrets,
 }
 
 impl Default for UploadersConfig {
@@ -1046,20 +1051,60 @@ impl Default for UploadersConfig {
             custom_url_sharing_service_selected: 0,
             application_version: String::new(),
             other: Map::new(),
+            legacy_secrets: Default::default(),
         }
     }
 }
 
 impl UploadersConfig {
+    /// Loads `UploadersConfig.json` (with the fallbacks of `SettingsBase`), reading the values legacy ShareX saved
+    /// encrypted ([`crate::legacy_secrets`]).
     pub fn load(path: &std::path::Path, backup_folder: Option<&std::path::Path>) -> Self {
-        sharex_core::settings::load(path, backup_folder)
+        sharex_core::settings::load_with(path, backup_folder, |raw| Ok(Self::from_legacy_value(raw)?))
+    }
+
+    /// The settings of an `UploadersConfig.json` text, reading the values legacy ShareX saved encrypted.
+    pub fn from_legacy_json(text: &str) -> serde_json::Result<Self> {
+        Self::from_legacy_value(serde_json::from_str(text.trim_start_matches('\u{feff}'))?)
+    }
+
+    /// The settings of an `UploadersConfig.json` value: every `$DPAPIEncrypted$` value is decrypted (Windows, the
+    /// user that saved it) or emptied, and remembered so that [`Self::save`] writes it back unchanged.
+    pub fn from_legacy_value(mut raw: Value) -> serde_json::Result<Self> {
+        let found = crate::legacy_secrets::unprotect_tree(&mut raw, &crate::legacy_secrets::unprotect);
+        let mut config: Self = serde_json::from_value(raw)?;
+        if !found.is_empty() {
+            let normalized = crate::legacy_secrets::legacy_value(&config)?;
+            config.legacy_secrets = crate::legacy_secrets::LegacySecrets::build(&normalized, found);
+            let (total, unreadable) = config.legacy_secrets.counts();
+            log::info!("uploaders settings: {total} encrypted value(s), {unreadable} cannot be read here and must be entered again");
+            for pointer in config.legacy_secrets.unreadable() {
+                log::warn!("uploaders settings: the encrypted value at {pointer} cannot be read here");
+            }
+        }
+        Ok(config)
     }
 
     pub fn save(&mut self, path: &std::path::Path, backup_folder: Option<&std::path::Path>) -> anyhow::Result<()> {
         self.application_version = sharex_core::settings::SHAREX_VERSION.into();
-        // The legacy file keeps its OAuth secrets and tokens, as C# ShareX writes them (SC-01).
+        if self.legacy_secrets.is_empty() {
+            // The legacy file keeps its OAuth secrets and tokens, as C# ShareX writes them (SC-01).
+            let _legacy = crate::oauth::legacy_file_guard();
+            return sharex_core::settings::save(self, path, backup_folder);
+        }
+        let file = self.as_saved()?;
         let _legacy = crate::oauth::legacy_file_guard();
-        sharex_core::settings::save(self, path, backup_folder)
+        sharex_core::settings::save(&file, path, backup_folder)
+    }
+
+    /// The settings as `UploadersConfig.json` holds them: the values the file held encrypted by legacy ShareX are
+    /// the encrypted values again, unless the user changed them. Serialize it with
+    /// [`crate::oauth::legacy_file_guard`] held, as [`Self::save`] and the settings export do.
+    pub fn as_saved(&self) -> serde_json::Result<Self> {
+        if self.legacy_secrets.is_empty() {
+            return Ok(self.clone());
+        }
+        crate::legacy_secrets::as_saved(self)
     }
 
     /// The selected custom uploader of a kind, if the index is valid.
@@ -1071,6 +1116,35 @@ impl UploadersConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_with_encrypted_values_loads_without_them_and_saves_them_back() {
+        let dir = std::env::temp_dir().join(format!("sharex-uploaders-dpapi-{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("UploadersConfig.json");
+        let blob = "$DPAPIEncrypted$AQAAANCMnd8BFdERjHoAwE/Cl+sBAAAA";
+        let text = format!(
+            r#"{{"MegaEmail":"a@b.c","MegaPassword":"{blob}","FTPAccountList":[{{"Name":"a","Host":"h","Password":"{blob}"}}],"EmailPassword":"{blob}"}}"#
+        );
+        std::fs::write(&path, &text).unwrap();
+        let mut cfg = UploadersConfig::load(&path, None);
+        if !cfg!(windows) {
+            // Nothing encrypted is kept in memory, where it could be sent.
+            assert_eq!(cfg.mega_password, "");
+            assert_eq!(cfg.ftp_account_list[0].password.as_deref(), Some(""));
+            assert_eq!(cfg.legacy_secrets.counts(), (3, 3));
+            assert!(!format!("{cfg:?}").contains("AQAAANCM"));
+        }
+        assert_eq!(UploadersConfig::from_legacy_json(&text).unwrap(), cfg);
+        cfg.email_password = "entered again".into();
+        cfg.save(&path, None).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["MegaPassword"], blob);
+        assert_eq!(saved["FTPAccountList"][0]["Password"], blob);
+        assert_eq!(saved["EmailPassword"], "entered again");
+        assert_eq!(saved["MegaEmail"], "a@b.c");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn image_host_settings_defaults_and_serde_roundtrip() {

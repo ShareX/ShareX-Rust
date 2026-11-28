@@ -7,7 +7,7 @@ mod preview;
 mod selection;
 mod task_list;
 pub(crate) use task_list::size_string;
-mod task_menu;
+pub(crate) mod task_menu;
 pub(crate) mod thumbnails;
 
 use crate::menus::{self, NavAction};
@@ -293,6 +293,17 @@ pub fn set_title(text: &str, cx: &mut App) {
             cx.notify();
         });
     }
+}
+
+/// The display the main window is on while it is shown (`mainWindow is { IsVisible: true }` in
+/// `DesktopServices.PlaceOnMainWindowScreen`); `None` while it is hidden to the tray or closed. Not from inside the
+/// main window's own update, which can't read it.
+pub fn visible_display(cx: &mut App) -> Option<gpui::DisplayId> {
+    let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)?;
+    handle
+        .update(cx, |_, window, cx| crate::sys::is_visible(crate::platform::native_handle(window)).then(|| window.display(cx).map(|d| d.id())).flatten())
+        .ok()
+        .flatten()
 }
 
 /// The main window's native handle (`TaskbarManager.MainWindowHandle`), while it is open, even hidden in the tray.

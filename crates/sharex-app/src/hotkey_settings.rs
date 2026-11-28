@@ -297,6 +297,45 @@ fn row_a11y(task: &str, hotkey: &str, index: usize, selected: bool) -> sharex_ui
     sharex_ui::a11y::OptionA11y::new(task.to_string(), index, selected, false).description(hotkey.to_string())
 }
 
+/// A row's background: `Border.hotkey-item` takes `hover` selected and with the pointer over it, over the
+/// `ListBoxItem`'s Fluent fill, which is `pressed` while a press on the row is held (it shows once the press is dragged
+/// off the row; a press on the row itself selects it).
+fn row_fill(selected: bool, over: bool, held: bool, hover: Rgba8, pressed: Rgba8) -> Option<Rgba8> {
+    if selected || over {
+        Some(hover)
+    } else if held {
+        Some(pressed)
+    } else {
+        None
+    }
+}
+
+/// The hotkey button's padding (`Button.hotkey-capture`, 16 each side) and border (ShareX's `Button`, 1 each side).
+const HOTKEY_BUTTON_CHROME: f32 = 2.0 * 16.0 + 2.0 * 1.0;
+/// The column spacing in a row's hotkey cell and the status icon's width after it.
+const HOTKEY_STATUS: f32 = 4.0 + 32.0;
+
+/// How wide the hotkey buttons and the hotkey column are, from the widths of the rows' hotkey texts (as drawn: "Press a
+/// hotkey" on the row being recorded) and of the "Hotkey" heading. The buttons share an `Auto` column
+/// (`SharedSizeGroup="HotkeyButtonWidth"`), so they're as wide as the widest one (a button has no minimum width). The
+/// heading and every row's hotkey cell share another (`HotkeyGroupWidth`); when the heading is the wider, a row's cell
+/// keeps its button and status icon at their own widths and the rest of the column stays empty after them. Avalonia
+/// rounds each desired width up to whole pixels.
+fn hotkey_column_width(texts: impl IntoIterator<Item = f32>, heading: f32) -> (f32, f32) {
+    let button = texts.into_iter().map(|w| w.ceil() + HOTKEY_BUTTON_CHROME).fold(None, |m: Option<f32>, w| Some(m.map_or(w, |m| m.max(w))));
+    let column = button.map_or(0.0, |b| b + HOTKEY_STATUS).max(heading.ceil());
+    (button.unwrap_or(0.0), column)
+}
+
+/// How wide `text` is in `family` at `size`, not rounded.
+fn text_width(text: &str, family: &'static str, size: f32, window: &Window) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let run = gpui::TextRun { len: text.len(), font: gpui::font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    f32::from(window.text_system().layout_line(text, px(size), &[run], None).width)
+}
+
 impl Render for HotkeySettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
@@ -389,7 +428,15 @@ impl Render for HotkeySettingsWindow {
                 cx.notify();
             }));
 
-        // The hotkey column is as wide as the widest hotkey (`SharedSizeGroup="HotkeyButtonWidth"`).
+        // The hotkey column is as wide as the widest hotkey button, or the heading ([`hotkey_column_width`]).
+        let hotkey_texts: Vec<String> = hotkeys
+            .iter()
+            .enumerate()
+            .map(|(index, hk)| if self.capturing == Some(index) { tr(m::HotkeySettingsWindow_PressAHotkey).to_string() } else { hk.hotkey_info.display() })
+            .collect();
+        let heading = tr(m::HotkeySettingsWindow_Hotkey).to_uppercase();
+        let (hotkey_button, hotkey_column) = hotkey_column_width(hotkey_texts.iter().map(|t| text_width(t, theme.font_family, 13.0, window)), text_width(&heading, theme.font_family, 12.0, window));
+        let hotkey_trailing = (hotkey_column - hotkey_button - HOTKEY_STATUS).max(0.0);
         // The `ListBox` is one tab stop: the arrow keys move the selection, and the buttons in a row are reached with
         // the pointer, not with Tab (`TabNavigation="Once"`).
         let focus = sharex_ui::focus::list_focus("hotkey-rows", window, cx);
@@ -408,14 +455,19 @@ impl Render for HotkeySettingsWindow {
         };
         let rows = sharex_ui::a11y::list_box(div().id("hotkey-rows"), hotkeys.len()).track_scroll(&scroll);
         let mut rows = sharex_ui::focus::list_keys(rows, &focus, hotkeys.len(), current, sharex_ui::focus::ListKind::Vertical, select).flex_1().overflow_y_scroll().flex().flex_col();
-        let hover = hsla(p.control_background_hover);
+        // `Border.hotkey-item` takes `Control.Background.Hover` with the pointer over it and selected; the `ListBoxItem`
+        // under it keeps Fluent's pressed fill (`list_medium`), which shows when a press on one of the row's buttons is
+        // dragged off the row. Keyed by row, as the row elements are.
+        let count = hotkeys.len();
+        let pointer = sharex_ui::list_item::pointer("hotkey-rows", |k| k.parse::<usize>().is_ok_and(|i| i < count), window, cx);
+        let hover = p.control_background_hover;
+        let pressed = p.list_medium();
         for (index, hk) in hotkeys.iter().enumerate() {
             let selected = self.selected == Some(index);
             let focus = focus.clone();
-            let capturing = self.capturing == Some(index);
             let job = hk.task_settings.job;
             let customized = !hk.task_settings.is_using_default_settings();
-            let hotkey_text = if capturing { tr(m::HotkeySettingsWindow_PressAHotkey).to_string() } else { hk.hotkey_info.display() };
+            let hotkey_text = hotkey_texts[index].clone();
             let status = crate::hotkeys::status(&hk.hotkey_info, cx);
             let (status_icon, status_color, status_text) = match status {
                 crate::hotkeys::HotkeyStatus::Registered => (i::CIRCLE_CHECK, Rgba8::rgb(0x13DD9A), tr(m::HotkeySettingsWindow_Registered)),
@@ -448,25 +500,31 @@ impl Render for HotkeySettingsWindow {
             }
             let mut a11y = row_a11y(sharex_core::text::hotkey_type_description(job), &hotkey_text, index, selected);
             a11y.focused = has_focus && current == Some(index);
+            let key = SharedString::from(index.to_string());
+            let (over, held) = sharex_ui::list_item::pointer_at(&key, &pointer, window, cx);
+            let view = cx.entity().downgrade();
             rows = rows.child(
                 sharex_ui::focus::list_item(a11y.apply(div().id(("row", index))))
                     .relative()
                     .px(px(4.0))
                     .py(px(3.0))
                     .rounded(px(4.0))
-                    .when(selected, |d| d.bg(hover))
-                    .hover(move |s| s.bg(hover))
+                    .when_some(row_fill(selected, over, held, hover, pressed), |d, fill| d.bg(hsla(fill)))
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .on_click(cx.listener(move |v, _, window, cx| {
-                        // A click on one of the row's buttons leaves the focus on the button.
-                        if window.focused(cx).is_none_or(|f| f == v.focus || f == focus) {
-                            sharex_ui::focus::list_clicked(&focus, index, current, window, cx);
-                        }
-                        v.selected = Some(index);
-                        cx.notify();
-                    }))
+                    // The `ListBox` selects as the button goes down; a left press on one of the row's buttons is the
+                    // button's (it takes the focus, `select_on_press` leaves it), and its click does what the button
+                    // does. The row's pointer tracking still sees it, as the reference's `ListBoxItem` shows it pressed.
+                    .map(|d| {
+                        sharex_ui::focus::select_on_press(d, &focus, index, current, move |_, cx| {
+                            let _ = view.update(cx, |v, cx| {
+                                v.selected = Some(index);
+                                cx.notify();
+                            });
+                        })
+                    })
+                    .child(sharex_ui::list_item::pointer_area(key, &pointer))
                     .child(task_cell)
                     .child(
                         sharex_ui::a11y::name(button_frame(("edit-row", index), &p, false, false), tr(m::HotkeySettingsWindow_EditTaskSettings))
@@ -482,9 +540,10 @@ impl Render for HotkeySettingsWindow {
                             })),
                     )
                     .child(
-                        sharex_ui::a11y::name(button_frame(("hotkey", index), &p, capturing, false), hotkey_text.clone())
+                        // Recording shows "Press a hotkey" on the button as it is: `Button.hotkey-capture` has no recording look.
+                        sharex_ui::a11y::name(button_frame(("hotkey", index), &p, false, false), hotkey_text.clone())
                             .tab_stop(false)
-                            .w(px(180.0))
+                            .w(px(hotkey_button))
                             .h(px(34.0))
                             .px(px(16.0))
                             .py(px(4.0))
@@ -492,7 +551,7 @@ impl Render for HotkeySettingsWindow {
                             .items_center()
                             .justify_center()
                             .whitespace_nowrap()
-                            .text_color(hsla(if capturing { p.accent_foreground } else { p.text }))
+                            .text_color(hsla(p.text))
                             .child(hotkey_text)
                             .on_click(cx.listener(move |v, _, _, cx| v.toggle_capture(index, cx))),
                     )
@@ -500,6 +559,8 @@ impl Render for HotkeySettingsWindow {
                         div()
                             .id(("status", index))
                             .w(px(32.0))
+                            // The column's room beyond the button and the icon, when the heading is the wider.
+                            .mr(px(hotkey_trailing))
                             .h(px(34.0))
                             .flex()
                             .items_center()
@@ -531,9 +592,9 @@ impl Render for HotkeySettingsWindow {
                     .text_size(px(12.0))
                     .text_color(hsla(p.text_secondary))
                     .child(div().flex_1().child(tr(m::HotkeySettingsWindow_Task).to_uppercase()))
-                    .child(div().w(px(216.0)).child(tr(m::HotkeySettingsWindow_Hotkey).to_uppercase())),
+                    .child(div().w(px(hotkey_column)).flex_none().whitespace_nowrap().child(heading)),
             )
-            .child(rows.vertical_scroll_bar(&scroll, cx))
+            .child(rows.child(sharex_ui::list_item::exit_tracker(&pointer)).vertical_scroll_bar(&scroll, cx))
             .when(empty, |d| {
                 d.child(
                     div()
@@ -612,10 +673,15 @@ impl Render for HotkeySettingsWindow {
                                 .gap(px(9.0))
                                 .child(icon(i::WARNING, 18.0, Rgba8::rgb(0xEF4444)))
                                 .child(div().flex_1().child(tr(m::HotkeySettingsWindow_GlobalHotkeysAreCurrentlyDisabled)))
-                                .child(sharex_ui::form::compact_button("enable-hotkeys", tr(m::HotkeySettingsWindow_EnableHotkeys), true, &p, |_, cx| {
-                                    AppState::get_mut(cx).config.disable_hotkeys = false;
-                                    cx.refresh_windows();
-                                })),
+                                // This window's `Button.compact` is 34 tall with padding 9,4 (the settings windows' is 32, 10,4).
+                                .child(
+                                    sharex_ui::form::compact_button("enable-hotkeys", tr(m::HotkeySettingsWindow_EnableHotkeys), true, &p, |_, cx| {
+                                        AppState::get_mut(cx).config.disable_hotkeys = false;
+                                        cx.refresh_windows();
+                                    })
+                                    .h(px(34.0))
+                                    .px(px(9.0)),
+                                ),
                         )
                     })
                     .child(list),
@@ -747,7 +813,34 @@ mod win_keys {
 
 #[cfg(test)]
 mod tests {
-    use super::row_a11y;
+    use super::{hotkey_column_width, row_a11y, row_fill};
+    use sharex_theme::Rgba8;
+
+    #[test]
+    fn a_rows_fill_follows_selection_pointer_and_a_held_press() {
+        let (hover, pressed) = (Rgba8::rgb(0x3A3A3A), Rgba8::rgb(0x505050));
+        // At rest, with the pointer over it, selected (measured 36 / 58 / 58 on the reference, dark).
+        assert_eq!(row_fill(false, false, false, hover, pressed), None);
+        assert_eq!(row_fill(false, true, false, hover, pressed), Some(hover));
+        assert_eq!(row_fill(true, false, false, hover, pressed), Some(hover));
+        // A press on one of its buttons: the pointer-over fill while on the row, Fluent's pressed fill (80) dragged off.
+        assert_eq!(row_fill(false, true, true, hover, pressed), Some(hover));
+        assert_eq!(row_fill(false, false, true, hover, pressed), Some(pressed));
+        // A selected row hides the pressed fill.
+        assert_eq!(row_fill(true, false, true, hover, pressed), Some(hover));
+    }
+
+    #[test]
+    fn the_hotkey_column_fits_the_widest_button_and_the_heading() {
+        // Every hotkey "None" (29.6px of text): 30 + 32 padding + 2 border = 64, then 4 + 32 for the status icon.
+        assert_eq!(hotkey_column_width([29.6, 29.6], 48.2), (64.0, 100.0));
+        // A long hotkey widens every row's column; the row being recorded counts with its "Press a hotkey" text.
+        assert_eq!(hotkey_column_width([29.6, 190.1, 88.0], 48.2), (191.0 + 34.0, 191.0 + 34.0 + 36.0));
+        // With no rows the heading alone sizes it.
+        assert_eq!(hotkey_column_width([], 48.2), (0.0, 49.0));
+        // The heading wins when it's wider than every row's cell; the buttons keep their own width.
+        assert_eq!(hotkey_column_width([1.0], 120.0), (35.0, 120.0));
+    }
 
     #[test]
     fn a_row_is_named_after_its_task_with_its_hotkey_after_it() {

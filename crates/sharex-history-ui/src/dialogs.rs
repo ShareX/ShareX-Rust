@@ -603,9 +603,11 @@ impl HistoryView {
         }));
         let trigger = combo::keyboard(trigger, &nav, keys, &p, window, cx);
         let list_keys = nav.read(cx).list();
-        let header_combo = div().relative().child(trigger).when(header_open, |d| {
-            let list = sharex_ui::form::combo_list("header-list", header_labels, header_index, 120.0, list_keys, &p, move |i, w, cx| select(i, w, cx));
-            d.child(gpui::deferred(div().absolute().top_0().left_0().child(gpui::anchored().child(div().pt(px(42.0)).child(list)))).with_priority(5))
+        // `ThumbnailHeaderPositionCombo` keeps the `ComboBox`'s left alignment: as wide as its text, not the column
+        // (measured: 70px for "Top"), and its list as wide as its longest item (79).
+        let header_combo = div().relative().flex().child(trigger).when(header_open, |d| {
+            let list = sharex_ui::form::combo_list("header-list", header_labels, header_index, 0.0, list_keys, &p, move |i, w, cx| select(i, w, cx));
+            sharex_ui::combo::with_drop_down(d, list, 5)
         });
         let mut grid = div()
             .flex()
@@ -613,7 +615,7 @@ impl HistoryView {
             .gap(px(10.0))
             .child(row(tr(s::HistoryWindows_Thumbnail_width), number_box("thumb-width", tr(s::HistoryWindows_Thumbnail_width), &width, 32, 800, 10, &p, cx)))
             .child(row(tr(s::HistoryWindows_Thumbnail_height), number_box("thumb-height", tr(s::HistoryWindows_Thumbnail_height), &height, 32, 800, 10, &p, cx)))
-            .child(row(tr(s::HistoryWindows_Thumbnail_header), header_combo.into_any_element()))
+            .child(row(tr(s::HistoryWindows_Thumbnail_header), div().flex().child(header_combo).into_any_element()))
             .child(row(tr(s::HistoryWindows_Items_per_batch), number_box("batch", tr(s::HistoryWindows_Items_per_batch), &batch, 0, 100000, 50, &p, cx)));
         for (id, text, on, index) in toggles {
             grid = grid.child(toggle_switch(

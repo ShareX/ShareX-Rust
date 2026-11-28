@@ -199,6 +199,9 @@ pub enum RegionResult {
         regions: Vec<PixelRect>,
         /// The window that was selected or is under the selection.
         window: Option<WindowInfo>,
+        /// The native handle of the window or control picked whole: one rectangular region exactly its bounds,
+        /// selected by clicking it (`AvaloniaRegionCaptureResult.WindowHandle`), for its transparent capture.
+        window_handle: Option<u64>,
     },
     /// The color under the pointer, from [`pick_color`].
     Color(Rgba8),
@@ -524,8 +527,13 @@ impl RegionCapture {
 
         let screen = bounds.offset(self.origin.0, self.origin.1);
         let window = if include_window_info { self.find_window_info(screen) } else { None };
+        let window_handle = (include_window_info && shapes.len() == 1 && shapes[0].is_rectangle())
+            .then_some(self.selected_window.as_ref())
+            .flatten()
+            .filter(|w| w.bounds == screen && w.handle != 0)
+            .map(|w| w.handle);
         let regions = rects.iter().map(|r| r.offset(self.origin.0, self.origin.1)).collect();
-        self.finish(RegionResult::Captured { image, rect: screen, regions, window }, cx);
+        self.finish(RegionResult::Captured { image, rect: screen, regions, window, window_handle }, cx);
     }
 
     /// `FindTopLevelWindowInfo`: the selected window, else the window under the pointer (the clicked one), else the
@@ -1630,7 +1638,7 @@ impl Render for RegionCapture {
         let toolbar = show_toolbar.then(|| {
             let leading = self.toolbar_leading(&p, cx);
             let main = toolbar::main_toolbar(self, Some(leading), false, window, cx);
-            let options = if self.region_tool { None } else { toolbar::options_toolbar(self, cx) };
+            let options = if self.region_tool { None } else { toolbar::options_toolbar(self, window.viewport_size(), cx) };
             // Anchored by its top centre, so it stays put when the options row changes its width.
             let m = &self.monitors[monitor_index].bounds;
             let (ax, ay) = self.clamped_toolbar_anchor();
