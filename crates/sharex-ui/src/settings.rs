@@ -1368,6 +1368,7 @@ impl Render for SettingsView {
                                         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                                             window.prevent_default();
                                             crate::focus::list_clicked(&focus, n, current, window, cx);
+                                            crate::focus::moved_without_adorner(window, cx);
                                             let _ = view.update(cx, |v, cx| {
                                                 v.nav_focus = Some(id);
                                                 v.nav_pressed = true;
@@ -1383,18 +1384,20 @@ impl Render for SettingsView {
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
                     .when(ring && keyboard, |d| d.child(crate::combo::focus_ring(&p)))
-                    // A double-click on the header toggles a parent (`OnHeaderDoubleTapped`), after the first press
-                    // selected it.
-                    // A left press on the row leaves the focus inside the item ([`SettingsView::nav_pressed`]); one on the
-                    // chevron says so itself, having prevented the default.
+                    // A left press on the row leaves the focus inside the item ([`SettingsView::nav_pressed`]), which
+                    // ends the item's adorner, even on the item the keyboard was on (`NavigationMethod.Pointer`). One on
+                    // the chevron does the same itself, having prevented the default.
                     .map(|d| {
                         let view = cx.entity().downgrade();
                         d.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                             if !window.default_prevented() {
+                                crate::focus::moved_without_adorner(window, cx);
                                 let _ = view.update(cx, |v, _| v.nav_pressed = true);
                             }
                         })
                     })
+                    // A double-click on the header toggles a parent (`OnHeaderDoubleTapped`), after the first press
+                    // selected it.
                     .when(is_parent, |d| {
                         let view = cx.entity().downgrade();
                         d.on_mouse_down(gpui::MouseButton::Left, move |e, window, cx| {
