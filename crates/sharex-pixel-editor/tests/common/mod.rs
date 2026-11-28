@@ -135,6 +135,12 @@ impl GoldenFile {
         }
     }
 
+    /// The expected value of a check the test compares itself (with a tolerance), as an array.
+    pub fn take(&mut self, name: &str) -> Vec<Value> {
+        self.seen.push(name.to_owned());
+        self.expected.get(name).and_then(Value::as_array).cloned().unwrap_or_else(|| panic!("{name}: not an array in the golden file"))
+    }
+
     /// Panics with every difference, and with checks the golden file has that the test never made.
     pub fn finish(self) {
         let mut failures = self.failures;

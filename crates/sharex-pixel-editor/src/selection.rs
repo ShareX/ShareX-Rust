@@ -83,6 +83,30 @@ impl SelectionMask {
         Self::new(width, height, data)
     }
 
+    /// The pixels of an ellipse that fits the rectangle (right and bottom exclusive), as the ellipse selection tool.
+    pub fn from_ellipse(width: i32, height: i32, rect: RectI) -> Self {
+        let mut data = vec![false; (width * height) as usize];
+        if rect.width() > 0 && rect.height() > 0 {
+            crate::raster::ellipse(rect.left, rect.top, rect.right - 1, rect.bottom - 1, true, &mut |x, y| {
+                if (x as u32) < width as u32 && (y as u32) < height as u32 {
+                    data[(y * width + x) as usize] = true;
+                }
+            });
+        }
+        Self::new(width, height, data)
+    }
+
+    /// The pixels of a polygon, filled with the even-odd rule and its outline, as the lasso tool.
+    pub fn from_polygon(width: i32, height: i32, points: &[crate::geometry::PointI]) -> Self {
+        let mut data = vec![false; (width * height) as usize];
+        crate::raster::fill_polygon(points, &mut |x, y| {
+            if (x as u32) < width as u32 && (y as u32) < height as u32 {
+                data[(y * width + x) as usize] = true;
+            }
+        });
+        Self::new(width, height, data)
+    }
+
     /// Combines a new selection with an existing one. `None` when the result selects nothing.
     pub fn combine(current: Option<&SelectionMask>, added: &SelectionMask, mode: SelectionMode) -> Option<SelectionMask> {
         match current {
