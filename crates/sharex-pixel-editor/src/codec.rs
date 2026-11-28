@@ -51,12 +51,27 @@ pub fn to_rgba(buffer: &PixelBuffer) -> Vec<u8> {
 /// `PixelBuffer.FromBitmap(SKBitmap.Decode(bytes))`: any image the `image` crate reads, with translucent colours
 /// rounded through premultiplication as Skia does and fully transparent pixels cleared.
 pub fn decode(bytes: &[u8]) -> Result<PixelBuffer> {
-    let image = image::load_from_memory(bytes).context("not an image")?.to_rgba8();
+    decode_bitmap(bytes)?.context("the image's pixels cannot be read")
+}
+
+/// [`decode`] with `SKBitmap.Decode`'s two ways of failing kept apart: an error when no codec can open the data (its
+/// format or header is unreadable; C# throws), `None` when the header reads but the pixels do not (C# gets null).
+pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().context("reading the image")?;
+    if reader.format().is_none() {
+        anyhow::bail!("not an image");
+    }
+    let header = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().context("reading the image")?;
+    if header.into_dimensions().is_err() {
+        anyhow::bail!("the image's header cannot be read");
+    }
+    let Ok(image) = reader.decode() else { return Ok(None) };
+    let image = image.to_rgba8();
     let mut buffer = from_rgba(image.width(), image.height(), image.as_raw());
     for p in buffer.pixels_mut() {
         *p = skia_premultiply_round_trip(*p);
     }
-    Ok(buffer)
+    Ok(Some(buffer))
 }
 
 /// A PNG of the buffer (straight alpha, 8 bits per channel). C# writes it with Skia, so the bytes differ; the pixels

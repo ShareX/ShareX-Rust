@@ -108,6 +108,41 @@ public static class FileScenarios
         return g;
     }
 
+    /// <summary>A 2x2 RGBA PNG with a valid header and an invalid scanline filter (9), so only its pixels fail.</summary>
+    private static byte[] BadFilterPng()
+    {
+        static uint Crc(byte[] data)
+        {
+            uint crc = 0xFFFFFFFF;
+            foreach (byte b in data)
+            {
+                crc ^= b;
+                for (int k = 0; k < 8; k++) crc = (crc & 1) != 0 ? 0xEDB88320 ^ (crc >> 1) : crc >> 1;
+            }
+            return crc ^ 0xFFFFFFFF;
+        }
+        static void Chunk(MemoryStream output, string type, byte[] data)
+        {
+            byte[] length = BitConverter.GetBytes(data.Length);
+            Array.Reverse(length);
+            output.Write(length);
+            byte[] typed = [.. Encoding.ASCII.GetBytes(type), .. data];
+            output.Write(typed);
+            byte[] crc = BitConverter.GetBytes(Crc(typed));
+            Array.Reverse(crc);
+            output.Write(crc);
+        }
+        using MemoryStream png = new();
+        png.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        Chunk(png, "IHDR", [0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+        using MemoryStream raw = new();
+        using (System.IO.Compression.ZLibStream zlib = new(raw, CompressionLevel.Optimal, true))
+            for (int row = 0; row < 2; row++) zlib.Write([9, 1, 2, 3, 255, 4, 5, 6, 255]);
+        Chunk(png, "IDAT", raw.ToArray());
+        Chunk(png, "IEND", []);
+        return png.ToArray();
+    }
+
     private static List<(string Name, string Json, (string Entry, byte[] Data)[] Entries)> CraftedProjects()
     {
         byte[] png = SpriteFile.EncodeImage(new Rng(15).Buffer(3, 2), ".png", 100);
@@ -142,9 +177,12 @@ public static class FileScenarios
         return
         [
             ("crafted", odd, [("cels/0.png", png), ("tilesets/0.png", tiles)]),
-            // SKBitmap.Decode throws for data it cannot read, so a damaged cel or tileset image fails the whole load.
+            // SKBitmap.Decode throws for data no codec opens, so such a cel or tileset image fails the whole load...
             ("crafted_damaged_cel", odd, [("cels/0.png", png), ("cels/1.png", [1, 2, 3, 4]), ("tilesets/0.png", tiles)]),
             ("crafted_damaged_tileset", odd, [("cels/0.png", png), ("tilesets/0.png", [5, 6, 7])]),
+            // ...but gives null for a PNG whose header reads and whose pixels do not, and the cel or tileset is left out.
+            ("crafted_bad_pixels_cel", odd, [("cels/0.png", png), ("cels/1.png", BadFilterPng()), ("tilesets/0.png", tiles)]),
+            ("crafted_bad_pixels_tileset", odd, [("cels/0.png", png), ("tilesets/0.png", BadFilterPng())]),
             ("crafted_bom", bomJson, []),
             ("crafted_too_big", "{ \"Width\": 9000, \"Height\": 2 }", []),
             ("crafted_zero", "{ \"Width\": 0, \"Height\": 2 }", []),
@@ -165,13 +203,14 @@ public static class FileScenarios
             if (!same) failures++;
             Console.WriteLine($"{Path.GetFileName(rust)}: {(same ? "C# reads the Rust file as it reads its own" : "DIFFERENT")}");
         }
-        // Every project the C# side saved must have come back from Rust (the crafted ones are only read).
-        int expectedFiles = Directory.GetFiles(Path.Combine(goldenFolder, "projects"), "*" + SpriteFile.ProjectExtension).Count(f => !Path.GetFileName(f).StartsWith("crafted"));
-        if (checkedFiles != expectedFiles)
+        // Every project the C# side saved must have come back from Rust, by name (the crafted ones are only read).
+        foreach (string saved in Directory.GetFiles(Path.Combine(goldenFolder, "projects"), "*" + SpriteFile.ProjectExtension).Where(f => !Path.GetFileName(f).StartsWith("crafted")))
         {
-            Console.WriteLine($"only {checkedFiles} of {expectedFiles} projects came back from Rust");
+            if (File.Exists(Path.Combine(rustFolder, Path.GetFileName(saved)))) continue;
+            Console.WriteLine($"{Path.GetFileName(saved)}: did not come back from Rust");
             failures++;
         }
+        _ = checkedFiles;
         return failures;
     }
 

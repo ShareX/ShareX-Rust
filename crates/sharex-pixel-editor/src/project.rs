@@ -339,8 +339,8 @@ fn entry_bytes(zip: &mut Archive, name: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Reads a tileset saved as one row of tiles; a missing image gives a tileset with only the empty tile. An image that
-/// cannot be read fails the load, as `SKBitmap.Decode` throws for it in C#.
+/// Reads a tileset saved as one row of tiles; a missing image, or one whose pixels cannot be read, gives a tileset with
+/// only the empty tile. Data no codec opens fails the load, as `SKBitmap.Decode` throws for it in C#.
 fn load_tileset(zip: &mut Archive, index: i32, tile_width: i32, tile_height: i32, count: i32) -> Result<Tileset> {
     let mut set = Tileset::new(tile_width, tile_height);
     if index < 0 || count <= 0 {
@@ -349,7 +349,9 @@ fn load_tileset(zip: &mut Archive, index: i32, tile_width: i32, tile_height: i32
     let Some(bytes) = entry_bytes(zip, &format!("tilesets/{index}.png")) else {
         return Ok(set);
     };
-    let strip = codec::decode(&bytes).with_context(|| format!("tileset {index} is damaged"))?;
+    let Some(strip) = codec::decode_bitmap(&bytes).with_context(|| format!("tileset {index} is damaged"))? else {
+        return Ok(set);
+    };
     for i in 0..count {
         set.tiles.push(Arc::new(strip.crop(RectI::from_xywh(i * tile_width, 0, tile_width, tile_height))));
     }
@@ -369,8 +371,9 @@ struct LoadState<'a> {
 }
 
 impl LoadState<'_> {
-    /// The image a cel names; `None` for an index out of range or a missing entry (not remembered, as in C#, so each
-    /// cel looks again). An image that cannot be read fails the load, as `SKBitmap.Decode` throws for it in C#.
+    /// The image a cel names; `None` for an index out of range, a missing entry or pixels that cannot be read (not
+    /// remembered, as in C#, so each cel looks again). Data no codec opens fails the load, as `SKBitmap.Decode`
+    /// throws for it in C#.
     fn load_image(&mut self, index: i32) -> Result<Option<CelImageId>> {
         if let Some(&image) = self.images.get(&index) {
             return Ok(Some(image));
@@ -381,7 +384,9 @@ impl LoadState<'_> {
         let Some(bytes) = entry_bytes(self.zip, &format!("cels/{index}.png")) else {
             return Ok(None);
         };
-        let decoded = codec::decode(&bytes).with_context(|| format!("cel image {index} is damaged"))?;
+        let Some(decoded) = codec::decode_bitmap(&bytes).with_context(|| format!("cel image {index} is damaged"))? else {
+            return Ok(None);
+        };
         let mut buffer = PixelBuffer::new(self.width, self.height);
         let at = &self.dto_images[index as usize];
         buffer.blit(&decoded, at.x, at.y, false, 255);

@@ -1687,6 +1687,544 @@
         },
         "crafted_damaged_cel": "error",
         "crafted_damaged_tileset": "error",
+        "crafted_bad_pixels_cel": {
+          "w": 4,
+          "h": 3,
+          "active_layer": 3,
+          "active_pixel_layer": -1,
+          "active_frame": 2,
+          "range": [
+            2,
+            2
+          ],
+          "frames": [
+            1,
+            65535,
+            50
+          ],
+          "palette": [
+            "FFFF0000",
+            "FFAABBCC",
+            "78123456"
+          ],
+          "selection": null,
+          "layers": [
+            {
+              "id": 1,
+              "name": "Base",
+              "parent": 0,
+              "depth": 0,
+              "visible": true,
+              "locked": false,
+              "opacity": 255,
+              "blend": "Multiply",
+              "effectively_visible": true,
+              "effectively_locked": false,
+              "reference": false,
+              "cels": [
+                [
+                  0,
+                  0
+                ],
+                null,
+                null
+              ],
+              "linked": [
+                false,
+                false,
+                false
+              ]
+            },
+            {
+              "id": 2,
+              "name": "Child",
+              "parent": 3,
+              "depth": 1,
+              "visible": true,
+              "locked": false,
+              "opacity": 255,
+              "blend": "Normal",
+              "effectively_visible": true,
+              "effectively_locked": false,
+              "reference": false,
+              "cels": [
+                [
+                  0,
+                  128
+                ],
+                null,
+                null
+              ],
+              "linked": [
+                false,
+                false,
+                false
+              ]
+            },
+            {
+              "id": 3,
+              "name": "Folder",
+              "parent": 0,
+              "depth": 0,
+              "visible": true,
+              "locked": false,
+              "opacity": 0,
+              "blend": "Multiply",
+              "effectively_visible": true,
+              "effectively_locked": false,
+              "collapsed": false
+            },
+            {
+              "id": 4,
+              "name": "Tiles",
+              "parent": 0,
+              "depth": 0,
+              "visible": true,
+              "locked": false,
+              "opacity": 255,
+              "blend": "Normal",
+              "effectively_visible": true,
+              "effectively_locked": false,
+              "reference": false,
+              "cels": [
+                [
+                  0,
+                  255
+                ],
+                [
+                  0,
+                  255
+                ],
+                null
+              ],
+              "linked": [
+                true,
+                true,
+                false
+              ]
+            },
+            {
+              "id": 5,
+              "name": "Missing tiles",
+              "parent": 0,
+              "depth": 0,
+              "visible": true,
+              "locked": false,
+              "opacity": 255,
+              "blend": "Normal",
+              "effectively_visible": true,
+              "effectively_locked": false,
+              "reference": false,
+              "cels": [
+                null,
+                null,
+                null
+              ],
+              "linked": [
+                false,
+                false,
+                false
+              ]
+            }
+          ],
+          "rows": [
+            5,
+            4,
+            3,
+            2,
+            1
+          ],
+          "rows_all": [
+            5,
+            4,
+            3,
+            2,
+            1
+          ],
+          "images": [
+            "4x3:0000000000000000000000000000000000000000FF3DE1EF7F06A36A0100FF00000000005D86D047FF38C0EF8004506C"
+          ],
+          "flat": [
+            "4x3:0000000000000000000000000000000000000000FF3DE1EF7F06A36A0100FF00000000005D86D047FF38C0EF8004506C",
+            "4x3:0000000000000000000000000000000000000000FF3DE1EF7F06A36A0100FF00000000005D86D047FF38C0EF8004506C",
+            "4x3:000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+          ],
+          "history": {
+            "index": -1,
+            "count": 0,
+            "names": [],
+            "can_undo": false,
+            "can_redo": false,
+            "undo_name": null,
+            "redo_name": null,
+            "modified": false
+          },
+          "tags": [
+            {
+              "name": "lower",
+              "from": 0,
+              "to": 1,
+              "color": "FF4A90D9",
+              "direction": "PingPong",
+              "repeat": 0
+            },
+            {
+              "name": "number",
+              "from": 1,
+              "to": 2,
+              "color": "0080FF00",
+              "direction": "PingPongReverse",
+              "repeat": 2
+            }
+          ],
+          "slices": [
+            {
+              "name": "flat",
+              "bounds": [
+                1,
+                1,
+                2,
+                2
+              ],
+              "color": "FF3FB950",
+              "center": [
+                0,
+                0,
+                1,
+                5
+              ],
+              "pivot": null
+            }
+          ],
+          "dirty": false,
+          "display_name": "crafted_bad_pixels_cel.sxpixel",
+          "total_duration": 65586,
+          "tag_at": [
+            null,
+            "lower",
+            "lower",
+            "number",
+            null
+          ],
+          "tilesets": [
+            {
+              "layer": 4,
+              "tile_width": 2,
+              "tile_height": 2,
+              "tiles": [
+                "2x2:00000000000000000000000000000000",
+                "2x2:FE4202310000000001FF000069AA8F72",
+                "2x2:FFEFB165FF1B558680F5C5A361054C27"
+              ],
+              "maps": [
+                [
+                  1,
+                  2,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  2,
+                  0,
+                  0
+                ],
+                null
+              ],
+              "rendered": [
+                true,
+                true,
+                null
+              ]
+            },
+            {
+              "layer": 5,
+              "tile_width": 2,
+              "tile_height": 2,
+              "tiles": [
+                "2x2:00000000000000000000000000000000"
+              ],
+              "maps": [
+                null,
+                null,
+                null
+              ],
+              "rendered": [
+                null,
+                null,
+                null
+              ]
+            }
+          ]
+        },
+        "crafted_bad_pixels_tileset": {
+          "w": 4,
+          "h": 3,
+          "active_layer": 3,
+          "active_pixel_layer": -1,
+          "active_frame": 2,
+          "range": [
+            2,
+            2
+          ],
+          "frames": [
+            1,
+            65535,
+            50
+          ],
+          "palette": [
+            "FFFF0000",
+            "FFAABBCC",
+            "78123456"
+          ],
+          "selection": null,
+          "layers": [
+            {
+              "id": 1,
+              "name": "Base",
+              "parent": 0,
+              "depth": 0,
+              "visible": true,
+              "locked": false,
+              "opacity": 255,
+              "blend": "Multiply",
+              "effectively_visible": true,
+              "effectively_locked": false,
+              "reference": false,
+              "cels": [
+                [
+                  0,
+                  0
+                ],
+                null,
+                null
+              ],
+              "linked": [
+                false,
+                false,
+                false
+              ]
+            },
+            {
+              "id": 2,
+              "name": "Child",
+              "parent": 3,
+              "depth": 1,
+              "visible": true,
+              "locked": false,
+              "opacity": 255,
+              "blend": "Normal",
+              "effectively_visible": true,
+              "effectively_locked": false,
+              "reference": false,
+              "cels": [
+                [
+                  0,
+                  128
+                ],
+                null,
+                null
+              ],
+              "linked": [
+                false,
+                false,
+                false
+              ]
+            },
+            {
+              "id": 3,
+              "name": "Folder",
+              "parent": 0,
+              "depth": 0,
+              "visible": true,
+              "locked": false,
+              "opacity": 0,
+              "blend": "Multiply",
+              "effectively_visible": true,
+              "effectively_locked": false,
+              "collapsed": false
+            },
+            {
+              "id": 4,
+              "name": "Tiles",
+              "parent": 0,
+              "depth": 0,
+              "visible": true,
+              "locked": false,
+              "opacity": 255,
+              "blend": "Normal",
+              "effectively_visible": true,
+              "effectively_locked": false,
+              "reference": false,
+              "cels": [
+                [
+                  0,
+                  255
+                ],
+                [
+                  0,
+                  255
+                ],
+                null
+              ],
+              "linked": [
+                true,
+                true,
+                false
+              ]
+            },
+            {
+              "id": 5,
+              "name": "Missing tiles",
+              "parent": 0,
+              "depth": 0,
+              "visible": true,
+              "locked": false,
+              "opacity": 255,
+              "blend": "Normal",
+              "effectively_visible": true,
+              "effectively_locked": false,
+              "reference": false,
+              "cels": [
+                null,
+                null,
+                null
+              ],
+              "linked": [
+                false,
+                false,
+                false
+              ]
+            }
+          ],
+          "rows": [
+            5,
+            4,
+            3,
+            2,
+            1
+          ],
+          "rows_all": [
+            5,
+            4,
+            3,
+            2,
+            1
+          ],
+          "images": [
+            "4x3:0000000000000000000000000000000000000000FF3DE1EF7F06A36A0100FF00000000005D86D047FF38C0EF8004506C"
+          ],
+          "flat": [
+            "4x3:0000000000000000000000000000000000000000FF3DE1EF7F06A36A0100FF00000000005D86D047FF38C0EF8004506C",
+            "4x3:0000000000000000000000000000000000000000FF3DE1EF7F06A36A0100FF00000000005D86D047FF38C0EF8004506C",
+            "4x3:000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+          ],
+          "history": {
+            "index": -1,
+            "count": 0,
+            "names": [],
+            "can_undo": false,
+            "can_redo": false,
+            "undo_name": null,
+            "redo_name": null,
+            "modified": false
+          },
+          "tags": [
+            {
+              "name": "lower",
+              "from": 0,
+              "to": 1,
+              "color": "FF4A90D9",
+              "direction": "PingPong",
+              "repeat": 0
+            },
+            {
+              "name": "number",
+              "from": 1,
+              "to": 2,
+              "color": "0080FF00",
+              "direction": "PingPongReverse",
+              "repeat": 2
+            }
+          ],
+          "slices": [
+            {
+              "name": "flat",
+              "bounds": [
+                1,
+                1,
+                2,
+                2
+              ],
+              "color": "FF3FB950",
+              "center": [
+                0,
+                0,
+                1,
+                5
+              ],
+              "pivot": null
+            }
+          ],
+          "dirty": false,
+          "display_name": "crafted_bad_pixels_tileset.sxpixel",
+          "total_duration": 65586,
+          "tag_at": [
+            null,
+            "lower",
+            "lower",
+            "number",
+            null
+          ],
+          "tilesets": [
+            {
+              "layer": 4,
+              "tile_width": 2,
+              "tile_height": 2,
+              "tiles": [
+                "2x2:00000000000000000000000000000000"
+              ],
+              "maps": [
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                null
+              ],
+              "rendered": [
+                true,
+                true,
+                null
+              ]
+            },
+            {
+              "layer": 5,
+              "tile_width": 2,
+              "tile_height": 2,
+              "tiles": [
+                "2x2:00000000000000000000000000000000"
+              ],
+              "maps": [
+                null,
+                null,
+                null
+              ],
+              "rendered": [
+                null,
+                null,
+                null
+              ]
+            }
+          ]
+        },
         "crafted_bom": {
           "w": 2,
           "h": 2,
