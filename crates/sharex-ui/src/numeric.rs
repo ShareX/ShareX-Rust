@@ -233,11 +233,16 @@ impl Decimal {
         }
     }
 
-    /// `self + other`, at the larger scale (as `decimal` adds); `None` past what a `decimal` holds.
+    /// `self + other`, at the larger scale (as `decimal` adds), with digits after the point rounded off when the sum
+    /// doesn't fit (8 + 0.0010000000474974513053894043 is 8.001000000047497451305389404); `None` past what a
+    /// `decimal` holds.
     pub fn checked_add(self, other: Decimal) -> Option<Self> {
         let scale = self.scale.max(other.scale);
         let mantissa = self.widen(scale)?.checked_add(other.widen(scale)?)?;
-        (mantissa.abs() <= MAX_MANTISSA).then_some(Decimal { mantissa, scale })
+        if mantissa.abs() <= MAX_MANTISSA {
+            return Some(Decimal { mantissa, scale });
+        }
+        Decimal::from_digits(mantissa < 0, &mantissa.unsigned_abs().to_string(), i64::from(scale))
     }
 
     pub fn negate(self) -> Self {
@@ -490,6 +495,8 @@ mod tests {
         assert!(d("10") > d("9.99"));
         assert_eq!(d("0.1").checked_add(d("0.2")).map(|v| v.to_string()).as_deref(), Some("0.3"));
         assert_eq!(d("50.50").checked_add(Decimal::whole(1)).map(|v| v.to_string()).as_deref(), Some("51.50"));
+        // A sum that doesn't fit at its scale loses digits after the point, as .NET 11 adds (checked with `dotnet run`).
+        assert_eq!(Decimal::from_f32(0.001).checked_add(d("8.0")).map(|v| v.to_string()).as_deref(), Some("8.001000000047497451305389404"));
         assert_eq!(Decimal::from_f64(0.5).to_string(), "0.5");
         assert_eq!(Decimal::from_f64(100.0).to_string(), "100");
         assert_eq!(Decimal::from_f64(f64::from(i32::MIN)).to_string(), "-2147483648");
