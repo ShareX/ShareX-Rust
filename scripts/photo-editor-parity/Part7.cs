@@ -13,7 +13,7 @@ static class Part7
     /// <summary>A float as "f" and its bits in hex, so the Rust test can tell floats from integers and count ULPs.</summary>
     public static string Bits(float v) => "f" + BitConverter.SingleToUInt32Bits(v).ToString("x8");
 
-    static string Bits(params float[] v) => string.Join(" ", v.Select(Bits));
+    public static string Bits(params float[] v) => string.Join(" ", v.Select(Bits));
 
     static string C(SKColor c) => $"{c.Red},{c.Green},{c.Blue},{c.Alpha}";
 
@@ -190,7 +190,7 @@ static class Part7
         return m;
     }
 
-    static void AddMask(PixelWriter w, string name, PixelSurface mask) => w.Add("mask/" + name, mask.Width, mask.Height, MaskBytes(mask));
+    public static void AddMask(PixelWriter w, string name, PixelSurface mask) => w.Add("mask/" + name, mask.Width, mask.Height, MaskBytes(mask));
 
     /// <summary>The paths FromPath fills, as the same commands the Rust test builds.</summary>
     public static SKPath PathCase(int index)
