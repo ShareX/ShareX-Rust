@@ -148,22 +148,22 @@ fn seconds_to_ms(seconds: f32) -> u32 {
     (seconds.max(0.0) * 1000.0) as u32
 }
 
-/// `CanExecute`: whether an action has something to act on. Pin to screen and Delete file are not ported, so they
-/// never can.
+/// `CanExecute`: whether an action has something to act on.
 pub fn can_execute(action: ToastClickAction, config: &NotificationConfig) -> bool {
     let has_file = config.has_file();
     let has_image_file = has_file && config.file_path.as_deref().is_some_and(sharex_core::files::is_image_file);
     let has_target = has_file || config.url.as_ref().is_some_and(|u| !u.trim().is_empty());
     let in_memory = config.has_image_in_memory();
     match action {
-        ToastClickAction::AnnotateImage | ToastClickAction::CopyImageToClipboard => has_image_file || in_memory,
+        ToastClickAction::AnnotateImage | ToastClickAction::CopyImageToClipboard | ToastClickAction::PinToScreen => has_image_file || in_memory,
         ToastClickAction::Upload => has_file || in_memory,
-        ToastClickAction::CopyFile | ToastClickAction::CopyFilePath | ToastClickAction::OpenFile | ToastClickAction::OpenFolder => {
-            has_file
-        }
+        ToastClickAction::CopyFile
+        | ToastClickAction::CopyFilePath
+        | ToastClickAction::OpenFile
+        | ToastClickAction::OpenFolder
+        | ToastClickAction::DeleteFile => has_file,
         ToastClickAction::CopyUrl | ToastClickAction::OpenUrl => has_target,
         ToastClickAction::CloseNotification => true,
-        ToastClickAction::PinToScreen | ToastClickAction::DeleteFile => false,
     }
 }
 
@@ -792,8 +792,57 @@ pub fn run_action(action: ToastClickAction, config: &NotificationConfig, cx: &mu
                 _ => {}
             }
         }
-        ToastClickAction::CloseNotification | ToastClickAction::PinToScreen | ToastClickAction::DeleteFile => {}
+        // `TaskHelpers.PinToScreen(image)` or `(filePath)`, with the default task settings.
+        ToastClickAction::PinToScreen => {
+            let task = AppState::get(cx).default_task_settings();
+            match (in_memory, file) {
+                (Some(image), _) => crate::pin_to_screen::pin_image((*image).clone(), &task, cx),
+                (None, Some(path)) => crate::pin_to_screen::pin_file(&path, &task, cx),
+                _ => {}
+            }
+        }
+        // `ConfirmFileDelete`, then `FileHelpers.DeleteFile(filePath, sendToRecycleBin: true)`.
+        ToastClickAction::DeleteFile => {
+            if let Some(path) = file {
+                delete_file(path, cx);
+            }
+        }
+        ToastClickAction::CloseNotification => {}
     }
+}
+
+/// The file of a notification to the Recycle Bin or the trash, asked first while `ShowFileDeleteConfirmation` is on
+/// (Yes with "Don't remind me again" turns it off).
+fn delete_file(path: std::path::PathBuf, cx: &mut App) {
+    let delete = move || {
+        if !path.is_file() {
+            return;
+        }
+        match crate::sys::recycle::send_to_recycle_bin(&path) {
+            Ok(()) => log::info!("File sent to the trash: {}", path.display()),
+            Err(e) => log::warn!("{} was not deleted: {e}", path.display()),
+        }
+    };
+    if !AppState::get(cx).config.show_file_delete_confirmation {
+        delete();
+        return;
+    }
+    let mb = crate::main_window::task_menu::file_delete_confirmation();
+    crate::message_box::show_over_active(
+        mb,
+        move |result, dont_remind, cx| {
+            let (delete_it, turn_off) = crate::main_window::task_menu::file_delete_answer(result, dont_remind);
+            if turn_off {
+                let state = AppState::get_mut(cx);
+                state.config.show_file_delete_confirmation = false;
+                state.save();
+            }
+            if delete_it {
+                delete();
+            }
+        },
+        cx,
+    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1348,9 +1397,10 @@ mod tests {
         for a in [ToastClickAction::CopyFile, ToastClickAction::OpenFolder, ToastClickAction::OpenUrl, ToastClickAction::CopyUrl] {
             assert!(!can_execute(a, &memory), "{a:?}");
         }
-        // The default buttons less Pin to screen, which is not ported.
+        // The default buttons, Pin to screen included (an image in memory can be pinned).
         let actions: Vec<_> = memory.visible_buttons().iter().map(|b| b.action).collect();
-        assert_eq!(actions, vec![ToastClickAction::CopyImageToClipboard, ToastClickAction::AnnotateImage, ToastClickAction::Upload]);
+        assert_eq!(actions, vec![ToastClickAction::CopyImageToClipboard, ToastClickAction::AnnotateImage, ToastClickAction::PinToScreen, ToastClickAction::Upload]);
+        assert!(!can_execute(ToastClickAction::DeleteFile, &memory), "no file to delete");
 
         // A saved image: its image is the file's, not one in memory.
         let mut saved = config();
@@ -1374,8 +1424,8 @@ mod tests {
         assert!(!can_execute(ToastClickAction::OpenFile, &url));
 
         // Not ported: never offered.
-        assert!(!can_execute(ToastClickAction::PinToScreen, &saved));
-        assert!(!can_execute(ToastClickAction::DeleteFile, &saved));
+        assert!(can_execute(ToastClickAction::PinToScreen, &saved) == can_execute(ToastClickAction::AnnotateImage, &saved));
+        assert!(can_execute(ToastClickAction::DeleteFile, &saved) == can_execute(ToastClickAction::OpenFile, &saved));
     }
 
     #[test]
