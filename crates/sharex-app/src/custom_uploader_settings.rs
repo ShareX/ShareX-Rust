@@ -410,7 +410,8 @@ impl CustomUploaderSettings {
         let headers = rows(&item.headers, window, cx);
         let arguments = rows(&item.arguments, window, cx);
         let data_text = item.data.clone();
-        let data = cx.new(|cx| sharex_ui::scroll_bar::text_area(sharex_ui::text_area::centred(TextareaState::new(window, cx)).default_value(data_text)));
+        // `TextWrapping="NoWrap"`: a long line runs off to the right and the box scrolls sideways.
+        let data = cx.new(|cx| sharex_ui::text_area::centred(TextareaState::new(window, cx).soft_wrap(false), cx).default_value(data_text));
         subs.push(cx.subscribe(&data, |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 this.apply(cx);
