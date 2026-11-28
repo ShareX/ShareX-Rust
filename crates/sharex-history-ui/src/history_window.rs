@@ -17,6 +17,7 @@ use sharex_core::settings::{HistorySettings, ImageHistorySettings};
 use sharex_history::{History, HistoryFilter, HistoryItem};
 use sharex_icons::app as i;
 use sharex_l10n::{history as s, tr};
+use sharex_ui::dismiss::Kind as DismissKind;
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu, Toggle};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::date_picker::{self, Field, Ymd};
@@ -1790,25 +1791,23 @@ impl Render for HistoryView {
             // open list or date flyout in the body stays above the layer that closes it.
             .when(self.popup.is_some() && self.popup != Some(Popup::Search), |d| {
                 let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |_, cx| {
+                d.child(dismiss_layer(DismissKind::Popup, move |_, cx| {
                     let _ = e.update(cx, |v, cx| v.close_overlays(cx));
                 }))
             })
-            // The search suggestions' popup is light-dismiss: a press of any button outside it closes them and goes
+            // The search suggestions' popup is light-dismiss too: a press of any button outside it closes them and goes
             // no further, and the search box keeps the keyboard.
             .when(self.popup == Some(Popup::Search), |d| {
                 let e = cx.entity().downgrade();
-                d.child(
-                    gpui::deferred(div().id("search-dismiss").absolute().inset_0().occlude().on_any_mouse_down(move |_, _, cx| {
-                        let _ = e.update(cx, |v, cx| v.close_search(cx));
-                        cx.stop_propagation();
-                    }))
-                    .with_priority(2),
-                )
+                d.child(dismiss_layer(DismissKind::Popup, move |_, cx| {
+                    let _ = e.update(cx, |v, cx| v.close_search(cx));
+                }))
             })
             .child(body)
+            // The item and column menus are `ContextMenu`s: the press that closes them goes on (a right-click on another
+            // row selects it and opens its menu).
             .when_some(menu, |d, (pos, menu)| {
-                d.child(dismiss_layer({
+                d.child(dismiss_layer(DismissKind::ContextMenu, {
                     let e = cx.entity().downgrade();
                     move |_, cx| {
                         let _ = e.update(cx, |v, cx| v.close_overlays(cx));

@@ -440,9 +440,10 @@ impl EditorView {
             .gap(px(12.0))
             .when(!can_smart, |d| d.opacity(0.5))
             .child(div().flex_1().child(tr(s::EditorView_SmartPadding)))
-            .child(sharex_ui::form::switch_pill(smart_on, p))
+            .child(sharex_ui::form::switch_pill(smart_on, can_smart, p))
             .when(can_smart, |d| {
-                d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                // The row is the `ToggleButton`: its pointer-over and pressed show on the switch.
+                d.group(sharex_ui::form::SWITCH_GROUP).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     this.editor.options.background_smart_padding = !smart_on;
                     this.background_changed(cx);
                 }))

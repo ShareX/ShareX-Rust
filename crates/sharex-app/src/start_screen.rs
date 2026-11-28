@@ -1120,7 +1120,7 @@ impl Render for StartScreen {
             .child(footer)
             .when(self.language_open || self.picker.is_some(), |d| {
                 let e = cx.entity().downgrade();
-                d.child(sharex_ui::flyout::dismiss_layer(move |w, cx| {
+                d.child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |w, cx| {
                     let _ = e.update(cx, |v, cx| {
                         let key = if v.language_open { LANGUAGE_POPUP } else { ACCENT_POPUP };
                         sharex_ui::dismiss::closed_by_press(key, w.mouse_position());

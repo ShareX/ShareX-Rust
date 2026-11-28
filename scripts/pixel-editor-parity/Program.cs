@@ -17,6 +17,10 @@ Golden[] files =
     DocumentScenarios.PaletteChecks(),
     DocumentScenarios.SelectionChecks(),
     DocumentScenarios.SpriteChecks(),
+    FrameScenarios.FrameChecks(),
+    DrawScenarios.RasterChecks(),
+    DrawScenarios.PainterChecks(),
+    DrawScenarios.EffectChecks(),
 ];
 foreach (Golden file in files)
 {
