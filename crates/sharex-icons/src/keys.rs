@@ -375,3 +375,173 @@ pub mod image_effect {
     pub const WAVES: &str = "image-effect/waves";
     pub const WIND: &str = "image-effect/wind";
 }
+
+/// The Photo editor's icons (`PhotoEditorIcons`): pixel line art drawn at the size each group is shown at. They stay
+/// Modern whatever icon pack the app uses (`IconPackScope.SetPack(window, IconPack.Modern)`).
+pub mod photo_editor {
+    // Tools, 20 px.
+    pub const MOVE: &str = "photo-editor/move";
+    pub const ARTBOARD: &str = "photo-editor/artboard";
+    pub const RECTANGULAR_MARQUEE: &str = "photo-editor/rectangular-marquee";
+    pub const ELLIPTICAL_MARQUEE: &str = "photo-editor/elliptical-marquee";
+    pub const SINGLE_ROW_MARQUEE: &str = "photo-editor/single-row-marquee";
+    pub const SINGLE_COLUMN_MARQUEE: &str = "photo-editor/single-column-marquee";
+    pub const LASSO: &str = "photo-editor/lasso";
+    pub const POLYGONAL_LASSO: &str = "photo-editor/polygonal-lasso";
+    pub const MAGNETIC_LASSO: &str = "photo-editor/magnetic-lasso";
+    pub const OBJECT_SELECTION: &str = "photo-editor/object-selection";
+    pub const QUICK_SELECTION: &str = "photo-editor/quick-selection";
+    pub const MAGIC_WAND: &str = "photo-editor/magic-wand";
+    pub const SELECTION_BRUSH: &str = "photo-editor/selection-brush";
+    pub const CROP: &str = "photo-editor/crop";
+    pub const PERSPECTIVE_CROP: &str = "photo-editor/perspective-crop";
+    pub const SLICE: &str = "photo-editor/slice";
+    pub const SLICE_SELECT: &str = "photo-editor/slice-select";
+    pub const FRAME: &str = "photo-editor/frame";
+    pub const EYEDROPPER: &str = "photo-editor/eyedropper";
+    pub const COLOR_SAMPLER: &str = "photo-editor/color-sampler";
+    pub const RULER: &str = "photo-editor/ruler";
+    pub const NOTE: &str = "photo-editor/note";
+    pub const COUNT: &str = "photo-editor/count";
+    pub const SPOT_HEALING_BRUSH: &str = "photo-editor/spot-healing-brush";
+    pub const HEALING_BRUSH: &str = "photo-editor/healing-brush";
+    pub const REMOVE: &str = "photo-editor/remove";
+    pub const PATCH: &str = "photo-editor/patch";
+    pub const CONTENT_AWARE_MOVE: &str = "photo-editor/content-aware-move";
+    pub const RED_EYE: &str = "photo-editor/red-eye";
+    pub const BRUSH: &str = "photo-editor/brush";
+    pub const PENCIL: &str = "photo-editor/pencil";
+    pub const COLOR_REPLACEMENT: &str = "photo-editor/color-replacement";
+    pub const MIXER_BRUSH: &str = "photo-editor/mixer-brush";
+    pub const ADJUSTMENT_BRUSH: &str = "photo-editor/adjustment-brush";
+    pub const CLONE_STAMP: &str = "photo-editor/clone-stamp";
+    pub const PATTERN_STAMP: &str = "photo-editor/pattern-stamp";
+    pub const HISTORY_BRUSH: &str = "photo-editor/history-brush";
+    pub const ART_HISTORY_BRUSH: &str = "photo-editor/art-history-brush";
+    pub const ERASER: &str = "photo-editor/eraser";
+    pub const BACKGROUND_ERASER: &str = "photo-editor/background-eraser";
+    pub const MAGIC_ERASER: &str = "photo-editor/magic-eraser";
+    pub const GRADIENT: &str = "photo-editor/gradient";
+    pub const PAINT_BUCKET: &str = "photo-editor/paint-bucket";
+    pub const BLUR: &str = "photo-editor/blur";
+    pub const SHARPEN: &str = "photo-editor/sharpen";
+    pub const SMUDGE: &str = "photo-editor/smudge";
+    pub const DODGE: &str = "photo-editor/dodge";
+    pub const BURN: &str = "photo-editor/burn";
+    pub const SPONGE: &str = "photo-editor/sponge";
+    pub const PEN: &str = "photo-editor/pen";
+    pub const FREEFORM_PEN: &str = "photo-editor/freeform-pen";
+    pub const CURVATURE_PEN: &str = "photo-editor/curvature-pen";
+    pub const ADD_ANCHOR_POINT: &str = "photo-editor/add-anchor-point";
+    pub const DELETE_ANCHOR_POINT: &str = "photo-editor/delete-anchor-point";
+    pub const CONVERT_POINT: &str = "photo-editor/convert-point";
+    pub const HORIZONTAL_TYPE: &str = "photo-editor/horizontal-type";
+    pub const VERTICAL_TYPE: &str = "photo-editor/vertical-type";
+    pub const HORIZONTAL_TYPE_MASK: &str = "photo-editor/horizontal-type-mask";
+    pub const VERTICAL_TYPE_MASK: &str = "photo-editor/vertical-type-mask";
+    pub const PATH_SELECTION: &str = "photo-editor/path-selection";
+    pub const DIRECT_SELECTION: &str = "photo-editor/direct-selection";
+    pub const RECTANGLE: &str = "photo-editor/rectangle";
+    pub const ELLIPSE: &str = "photo-editor/ellipse";
+    pub const TRIANGLE: &str = "photo-editor/triangle";
+    pub const POLYGON: &str = "photo-editor/polygon";
+    pub const LINE: &str = "photo-editor/line";
+    pub const CUSTOM_SHAPE: &str = "photo-editor/custom-shape";
+    pub const HAND: &str = "photo-editor/hand";
+    pub const ROTATE_VIEW: &str = "photo-editor/rotate-view";
+    pub const ZOOM: &str = "photo-editor/zoom";
+    pub const FREE_TRANSFORM: &str = "photo-editor/free-transform";
+
+    // Toolbar buttons below the tools, 20 px.
+    pub const EDIT_TOOLBAR: &str = "photo-editor/edit-toolbar";
+    pub const QUICK_MASK: &str = "photo-editor/quick-mask";
+    pub const SCREEN_MODE: &str = "photo-editor/screen-mode";
+
+    // Interface, 16 px.
+    pub const ZOOM_IN: &str = "photo-editor/zoom-in";
+    pub const ZOOM_OUT: &str = "photo-editor/zoom-out";
+    pub const SELECTION_NEW: &str = "photo-editor/selection-new";
+    pub const SELECTION_ADD: &str = "photo-editor/selection-add";
+    pub const SELECTION_SUBTRACT: &str = "photo-editor/selection-subtract";
+    pub const SELECTION_INTERSECT: &str = "photo-editor/selection-intersect";
+    pub const BRUSH_TIP: &str = "photo-editor/brush-tip";
+    pub const AIRBRUSH: &str = "photo-editor/airbrush";
+    pub const GRADIENT_LINEAR: &str = "photo-editor/gradient-linear";
+    pub const GRADIENT_RADIAL: &str = "photo-editor/gradient-radial";
+    pub const GRADIENT_ANGLE: &str = "photo-editor/gradient-angle";
+    pub const GRADIENT_REFLECTED: &str = "photo-editor/gradient-reflected";
+    pub const GRADIENT_DIAMOND: &str = "photo-editor/gradient-diamond";
+    pub const ALIGN_LEFT: &str = "photo-editor/align-left";
+    pub const ALIGN_HORIZONTAL_CENTER: &str = "photo-editor/align-horizontal-center";
+    pub const ALIGN_RIGHT: &str = "photo-editor/align-right";
+    pub const ALIGN_TOP: &str = "photo-editor/align-top";
+    pub const ALIGN_VERTICAL_CENTER: &str = "photo-editor/align-vertical-center";
+    pub const ALIGN_BOTTOM: &str = "photo-editor/align-bottom";
+    pub const TEXT_ORIENTATION: &str = "photo-editor/text-orientation";
+    pub const TEXT_ALIGN_LEFT: &str = "photo-editor/text-align-left";
+    pub const TEXT_ALIGN_CENTER: &str = "photo-editor/text-align-center";
+    pub const TEXT_ALIGN_RIGHT: &str = "photo-editor/text-align-right";
+    pub const FAUX_BOLD: &str = "photo-editor/faux-bold";
+    pub const FAUX_ITALIC: &str = "photo-editor/faux-italic";
+    pub const UNDERLINE: &str = "photo-editor/underline";
+    pub const STRIKETHROUGH: &str = "photo-editor/strikethrough";
+    pub const ALL_CAPS: &str = "photo-editor/all-caps";
+    pub const FRAME_RECTANGLE: &str = "photo-editor/frame-rectangle";
+    pub const FRAME_ELLIPSE: &str = "photo-editor/frame-ellipse";
+    pub const EYE: &str = "photo-editor/eye";
+    pub const LOCK: &str = "photo-editor/lock";
+    pub const MASK: &str = "photo-editor/mask";
+    pub const ADJUSTMENT: &str = "photo-editor/adjustment";
+    pub const FOLDER: &str = "photo-editor/folder";
+    pub const TILE_VIEW: &str = "photo-editor/tile-view";
+    pub const LIST_VIEW: &str = "photo-editor/list-view";
+    pub const NEW_LAYER: &str = "photo-editor/new-layer";
+    pub const TRASH: &str = "photo-editor/trash";
+    pub const SWAP_DIMENSIONS: &str = "photo-editor/swap-dimensions";
+    pub const PLUS: &str = "photo-editor/plus";
+    pub const SNAPSHOT: &str = "photo-editor/snapshot";
+    pub const NEW_DOCUMENT: &str = "photo-editor/new-document";
+    pub const SELECTION: &str = "photo-editor/selection";
+    pub const FILL_PATH: &str = "photo-editor/fill-path";
+    pub const STROKE_PATH: &str = "photo-editor/stroke-path";
+    pub const CLIPBOARD: &str = "photo-editor/clipboard";
+    pub const CAPTURE_REGION: &str = "photo-editor/capture-region";
+    pub const CAPTURE_SCREEN: &str = "photo-editor/capture-screen";
+    pub const WEB_COLOR: &str = "photo-editor/web-color";
+    pub const LOCK_TRANSPARENCY: &str = "photo-editor/lock-transparency";
+    pub const LOCK_PIXELS: &str = "photo-editor/lock-pixels";
+    pub const LOCK_POSITION: &str = "photo-editor/lock-position";
+
+    // Adjustments panel and adjustment layer menus, 16 px.
+    pub const ADJUSTMENT_BRIGHTNESS_CONTRAST: &str = "photo-editor/adjustment-brightness-contrast";
+    pub const ADJUSTMENT_LEVELS: &str = "photo-editor/adjustment-levels";
+    pub const ADJUSTMENT_CURVES: &str = "photo-editor/adjustment-curves";
+    pub const ADJUSTMENT_EXPOSURE: &str = "photo-editor/adjustment-exposure";
+    pub const ADJUSTMENT_VIBRANCE: &str = "photo-editor/adjustment-vibrance";
+    pub const ADJUSTMENT_HUE_SATURATION: &str = "photo-editor/adjustment-hue-saturation";
+    pub const ADJUSTMENT_COLOR_BALANCE: &str = "photo-editor/adjustment-color-balance";
+    pub const ADJUSTMENT_BLACK_AND_WHITE: &str = "photo-editor/adjustment-black-and-white";
+    pub const ADJUSTMENT_PHOTO_FILTER: &str = "photo-editor/adjustment-photo-filter";
+    pub const ADJUSTMENT_CHANNEL_MIXER: &str = "photo-editor/adjustment-channel-mixer";
+    pub const ADJUSTMENT_INVERT: &str = "photo-editor/adjustment-invert";
+    pub const ADJUSTMENT_POSTERIZE: &str = "photo-editor/adjustment-posterize";
+    pub const ADJUSTMENT_THRESHOLD: &str = "photo-editor/adjustment-threshold";
+    pub const ADJUSTMENT_GRADIENT_MAP: &str = "photo-editor/adjustment-gradient-map";
+    pub const ADJUSTMENT_SELECTIVE_COLOR: &str = "photo-editor/adjustment-selective-color";
+    pub const ADJUSTMENT_DESATURATE: &str = "photo-editor/adjustment-desaturate";
+    pub const ADJUSTMENT_COLOR_LOOKUP: &str = "photo-editor/adjustment-color-lookup";
+
+    // Layer badges and toolbar toggles, 12 px.
+    pub const LINK: &str = "photo-editor/link";
+    pub const EFFECTS: &str = "photo-editor/effects";
+    pub const SMART_OBJECT: &str = "photo-editor/smart-object";
+    pub const CLIPPING_MASK: &str = "photo-editor/clipping-mask";
+    pub const PANEL_MENU: &str = "photo-editor/panel-menu";
+    pub const TOOLBAR_EXPAND: &str = "photo-editor/toolbar-expand";
+    pub const TOOLBAR_COLLAPSE: &str = "photo-editor/toolbar-collapse";
+
+    // Chevrons and close crosses, 10 px.
+    pub const CHEVRON_DOWN: &str = "photo-editor/chevron-down";
+    pub const CHEVRON_RIGHT: &str = "photo-editor/chevron-right";
+    pub const CLOSE: &str = "photo-editor/close";
+}

@@ -1,0 +1,390 @@
+//! `EditorSettings`: the Photo editor's preferences, shortcuts and workspace layout, kept in `PhotoEditor.json` in
+//! the personal folder. The JSON has the C# property names (System.Text.Json's defaults with enums as strings), so
+//! either app reads what the other wrote. A file that doesn't load gives the defaults, as `Load` does.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// A `null` in the file reads as the default (`RecentFiles ??= []` and the other `??=` of `Normalize`).
+fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// `Panels ??= []` and `Panels.RemoveAll(p => p == null)`.
+fn panel_groups<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<PanelGroupLayout>, D::Error> {
+    Ok(Option::<Vec<Option<PanelGroupLayout>>>::deserialize(d)?.unwrap_or_default().into_iter().flatten().collect())
+}
+
+/// `ToolbarGroupLayout`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ToolbarGroupLayout {
+    #[serde(deserialize_with = "nullable")]
+    pub tools: Vec<String>,
+}
+
+/// `PanelGroupLayout`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct PanelGroupLayout {
+    #[serde(deserialize_with = "nullable")]
+    pub panels: Vec<String>,
+    pub selected: Option<String>,
+    pub collapsed: bool,
+    pub height: f64,
+}
+
+impl Default for PanelGroupLayout {
+    fn default() -> Self {
+        Self { panels: Vec::new(), selected: None, collapsed: false, height: 1.0 }
+    }
+}
+
+/// `System.Drawing.Point` as System.Text.Json writes it (`IsEmpty` is read-only, so it's ignored when read).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct DrawingPoint {
+    #[serde(skip_deserializing)]
+    pub is_empty: bool,
+    pub x: i32,
+    pub y: i32,
+}
+
+impl DrawingPoint {
+    pub fn new(x: i32, y: i32) -> Self {
+        Self { is_empty: x == 0 && y == 0, x, y }
+    }
+
+    pub fn empty(&self) -> bool {
+        self.x == 0 && self.y == 0
+    }
+}
+
+/// `System.Drawing.Size` as System.Text.Json writes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct DrawingSize {
+    #[serde(skip_deserializing)]
+    pub is_empty: bool,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl DrawingSize {
+    pub fn new(width: i32, height: i32) -> Self {
+        Self { is_empty: width == 0 && height == 0, width, height }
+    }
+
+    pub fn empty(&self) -> bool {
+        self.width == 0 && self.height == 0
+    }
+}
+
+/// `ShareX.HelpersLib.WindowState`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct WindowState {
+    #[serde(deserialize_with = "nullable")]
+    pub location: DrawingPoint,
+    #[serde(deserialize_with = "nullable")]
+    pub size: DrawingSize,
+    pub is_maximized: bool,
+}
+
+/// `ResampleMethod`, under the names the settings file stores.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Resample {
+    NearestNeighbor,
+    Bilinear,
+    #[default]
+    Bicubic,
+    BicubicSmoother,
+    BicubicSharper,
+    Lanczos,
+}
+
+impl From<Resample> for sharex_photo_editor::ResampleMethod {
+    fn from(r: Resample) -> Self {
+        use sharex_photo_editor::ResampleMethod as R;
+        match r {
+            Resample::NearestNeighbor => R::NearestNeighbor,
+            Resample::Bilinear => R::Bilinear,
+            Resample::Bicubic => R::Bicubic,
+            Resample::BicubicSmoother => R::BicubicSmoother,
+            Resample::BicubicSharper => R::BicubicSharper,
+            Resample::Lanczos => R::Lanczos,
+        }
+    }
+}
+
+/// `EditorSettings`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct EditorSettings {
+    pub history_states: i32,
+    pub grid_spacing: f32,
+    pub grid_subdivisions: i32,
+    #[serde(deserialize_with = "nullable")]
+    pub grid_color: String,
+    #[serde(deserialize_with = "nullable")]
+    pub guide_color: String,
+    pub checker_size: i32,
+    pub show_rulers: bool,
+    pub show_grid: bool,
+    pub show_guides: bool,
+    pub show_selection_edges: bool,
+    pub show_slices: bool,
+    pub show_notes: bool,
+    pub show_count: bool,
+    pub show_pixel_grid: bool,
+    pub snap: bool,
+    pub snap_to_guides: bool,
+    pub snap_to_grid: bool,
+    pub snap_to_document: bool,
+    pub lock_guides: bool,
+    pub move_auto_select: bool,
+    pub move_auto_select_groups: bool,
+    pub move_show_transform_controls: bool,
+    #[serde(deserialize_with = "nullable")]
+    pub foreground: String,
+    #[serde(deserialize_with = "nullable")]
+    pub background: String,
+    pub default_resample: Resample,
+    #[serde(deserialize_with = "nullable")]
+    pub recent_files: Vec<String>,
+    /// Shows the recent files on the start screen as tiles instead of a list.
+    pub recent_tiles: bool,
+    #[serde(deserialize_with = "nullable")]
+    pub swatches: Vec<String>,
+    /// Command id to key gesture (`"edit.undo"` = `"Ctrl+Z"`). Missing entries use the defaults.
+    #[serde(deserialize_with = "nullable")]
+    pub shortcuts: BTreeMap<String, String>,
+    /// A customized toolbar; empty means the default layout.
+    #[serde(deserialize_with = "nullable")]
+    pub toolbar: Vec<ToolbarGroupLayout>,
+    /// Tools removed from the toolbar through Edit Toolbar.
+    #[serde(deserialize_with = "nullable")]
+    pub hidden_tools: Vec<String>,
+    #[serde(deserialize_with = "panel_groups")]
+    pub panels: Vec<PanelGroupLayout>,
+    pub right_dock_width: f64,
+    pub right_dock_visible: bool,
+    pub toolbar_visible: bool,
+    pub toolbar_two_columns: bool,
+    pub options_visible: bool,
+    pub remember_window_state: bool,
+    #[serde(deserialize_with = "nullable")]
+    pub window_state: WindowState,
+    /// The last format chosen in Export As, as a file extension.
+    #[serde(deserialize_with = "nullable")]
+    pub export_format: String,
+    pub export_jpeg_quality: i32,
+    pub export_web_p_quality: i32,
+    pub export_web_p_lossless: bool,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            history_states: 50,
+            grid_spacing: 64.0,
+            grid_subdivisions: 4,
+            grid_color: "#80808080".into(),
+            guide_color: "#FF00C8FF".into(),
+            checker_size: 8,
+            show_rulers: true,
+            show_grid: false,
+            show_guides: true,
+            show_selection_edges: true,
+            show_slices: true,
+            show_notes: true,
+            show_count: true,
+            show_pixel_grid: true,
+            snap: true,
+            snap_to_guides: true,
+            snap_to_grid: false,
+            snap_to_document: true,
+            lock_guides: false,
+            move_auto_select: false,
+            move_auto_select_groups: false,
+            move_show_transform_controls: true,
+            foreground: "#000000".into(),
+            background: "#FFFFFF".into(),
+            default_resample: Resample::Bicubic,
+            recent_files: Vec::new(),
+            recent_tiles: false,
+            swatches: Vec::new(),
+            shortcuts: BTreeMap::new(),
+            toolbar: Vec::new(),
+            hidden_tools: Vec::new(),
+            panels: Vec::new(),
+            right_dock_width: 300.0,
+            right_dock_visible: true,
+            toolbar_visible: true,
+            toolbar_two_columns: true,
+            options_visible: true,
+            remember_window_state: true,
+            window_state: WindowState::default(),
+            export_format: ".png".into(),
+            export_jpeg_quality: 90,
+            export_web_p_quality: 90,
+            export_web_p_lossless: false,
+        }
+    }
+}
+
+/// How many recent files are kept (`AddRecentFile`).
+pub const MAX_RECENT_FILES: usize = 15;
+
+impl EditorSettings {
+    /// `Load`: the file's settings, normalized, or the defaults when there is no path, no file or it doesn't parse.
+    pub fn load(path: Option<&Path>) -> Self {
+        let Some(path) = path else { return Self::default() };
+        match std::fs::read(path) {
+            Ok(bytes) => Self::parse(&bytes).unwrap_or_else(|e| {
+                log::warn!("Photo editor settings could not be loaded: {e}");
+                Self::default()
+            }),
+            Err(_) => Self::default(),
+        }
+    }
+
+    /// Reads settings JSON (a UTF-8 byte order mark is skipped, as System.Text.Json does) and normalizes it. A JSON
+    /// `null` gives the defaults (`Deserialize(...) ?? new EditorSettings()`).
+    pub fn parse(bytes: &[u8]) -> serde_json::Result<Self> {
+        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        let settings: Option<EditorSettings> = serde_json::from_slice(bytes)?;
+        Ok(settings.unwrap_or_default().normalize())
+    }
+
+    /// `Normalize`: replaces out of range values read from a hand edited or older file.
+    fn normalize(mut self) -> Self {
+        self.history_states = self.history_states.clamp(5, 1000);
+        self.grid_subdivisions = self.grid_subdivisions.clamp(1, 100);
+        if !(self.grid_spacing >= 1.0) {
+            self.grid_spacing = 64.0;
+        }
+        self.checker_size = self.checker_size.clamp(2, 64);
+        if !(self.right_dock_width >= 0.0) {
+            self.right_dock_width = 300.0;
+        }
+        if self.export_format.is_empty() {
+            self.export_format = ".png".into();
+        }
+        self.export_jpeg_quality = self.export_jpeg_quality.clamp(1, 100);
+        self.export_web_p_quality = self.export_web_p_quality.clamp(1, 100);
+        self
+    }
+
+    /// `Save`: writes the settings, creating the folder; nothing without a path. A failure is logged.
+    pub fn save(&self, path: Option<&Path>) {
+        let Some(path) = path else { return };
+        let result = (|| -> anyhow::Result<()> {
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(path, serde_json::to_string_pretty(self)?)?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            log::warn!("Photo editor settings could not be saved: {e:#}");
+        }
+    }
+
+    /// `AddRecentFile`: moves `path` to the top of the recent files (paths compared without case), keeping 15.
+    pub fn add_recent_file(&mut self, path: &str) {
+        let lower = path.to_lowercase();
+        self.recent_files.retain(|p| p.to_lowercase() != lower);
+        self.recent_files.insert(0, path.to_string());
+        self.recent_files.truncate(MAX_RECENT_FILES);
+    }
+
+    /// The dock's width as the layout uses it (`Math.Clamp(Settings.RightDockWidth, 220, 600)`).
+    pub fn dock_width(&self) -> f32 {
+        use sharex_theme::photo_editor::metrics::{DOCK_MAX_WIDTH, DOCK_MIN_WIDTH};
+        (self.right_dock_width as f32).clamp(DOCK_MIN_WIDTH, DOCK_MAX_WIDTH)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_the_csharp_class() {
+        let s = EditorSettings::default();
+        assert_eq!((s.history_states, s.grid_spacing, s.grid_subdivisions, s.checker_size), (50, 64.0, 4, 8));
+        assert!(s.show_rulers && !s.show_grid && s.snap && !s.snap_to_grid && s.remember_window_state);
+        assert_eq!((s.right_dock_width, s.export_format.as_str()), (300.0, ".png"));
+    }
+
+    #[test]
+    fn reads_a_file_written_by_the_csharp_app() {
+        let json = "\u{feff}{\n  \"HistoryStates\": 2000,\n  \"GridSpacing\": 0,\n  \"ShowRulers\": false,\n  \"DefaultResample\": \"Lanczos\",\n  \"RecentFiles\": [\"C:\\\\a.png\"],\n  \"Shortcuts\": { \"edit.undo\": \"Ctrl+Alt+Z\" },\n  \"Panels\": [ { \"Panels\": [\"layers\"], \"Selected\": \"layers\", \"Collapsed\": false, \"Height\": 2 } ],\n  \"RightDockWidth\": 412.5,\n  \"WindowState\": { \"Location\": { \"IsEmpty\": false, \"X\": 10, \"Y\": 20 }, \"Size\": { \"IsEmpty\": false, \"Width\": 1500, \"Height\": 920 }, \"IsMaximized\": true },\n  \"ExportJpegQuality\": 0,\n  \"Unknown\": 1\n}";
+        let s = EditorSettings::parse(json.as_bytes()).unwrap();
+        assert_eq!(s.history_states, 1000);
+        assert_eq!(s.grid_spacing, 64.0);
+        assert!(!s.show_rulers);
+        assert_eq!(s.default_resample, Resample::Lanczos);
+        assert_eq!(s.recent_files, vec![r"C:\a.png".to_string()]);
+        assert_eq!(s.shortcuts.get("edit.undo").map(String::as_str), Some("Ctrl+Alt+Z"));
+        assert_eq!(s.panels[0].height, 2.0);
+        assert_eq!(s.right_dock_width, 412.5);
+        assert_eq!((s.window_state.location.x, s.window_state.size.height, s.window_state.is_maximized), (10, 920, true));
+        assert_eq!(s.export_jpeg_quality, 1);
+        // Missing keys keep the defaults.
+        assert!(s.show_guides);
+    }
+
+    #[test]
+    fn null_or_broken_files_give_the_defaults() {
+        assert_eq!(EditorSettings::parse(b"null").unwrap(), EditorSettings::default());
+        assert!(EditorSettings::parse(b"{").is_err());
+        let nulls = EditorSettings::parse(br#"{"RecentFiles":null,"Panels":[null,{"Panels":null}],"ExportFormat":null,"WindowState":null}"#).unwrap();
+        assert!(nulls.recent_files.is_empty());
+        assert_eq!(nulls.panels, vec![PanelGroupLayout::default()]);
+        assert_eq!(nulls.export_format, ".png");
+        let dir = std::env::temp_dir().join(format!("pe-settings-{}", std::process::id()));
+        let path = dir.join("PhotoEditor.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, b"not json").unwrap();
+        assert_eq!(EditorSettings::load(Some(&path)), EditorSettings::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saves_with_the_csharp_names_and_reads_back() {
+        let dir = std::env::temp_dir().join(format!("pe-settings-save-{}", std::process::id()));
+        let path = dir.join("sub").join("PhotoEditor.json");
+        let mut s = EditorSettings::default();
+        s.window_state = WindowState { location: DrawingPoint::new(5, 6), size: DrawingSize::new(1200, 800), is_maximized: false };
+        s.save(Some(&path));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"ExportWebPQuality\": 90") && text.contains("\"RightDockWidth\"") && text.contains("\"IsEmpty\": false"), "{text}");
+        assert_eq!(EditorSettings::load(Some(&path)).window_state.size, DrawingSize::new(1200, 800));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_files_move_to_the_top_without_case_and_keep_fifteen() {
+        let mut s = EditorSettings::default();
+        for i in 0..20 {
+            s.add_recent_file(&format!("C:\\f{i}.png"));
+        }
+        assert_eq!(s.recent_files.len(), 15);
+        s.add_recent_file("c:\\F10.PNG");
+        assert_eq!(s.recent_files[0], "c:\\F10.PNG");
+        assert_eq!(s.recent_files.len(), 15);
+        assert_eq!(s.recent_files.iter().filter(|p| p.to_lowercase() == "c:\\f10.png").count(), 1);
+    }
+
+    #[test]
+    fn dock_width_is_clamped_as_the_layout_does() {
+        let mut s = EditorSettings::default();
+        s.right_dock_width = 100.0;
+        assert_eq!(s.dock_width(), 220.0);
+        s.right_dock_width = 900.0;
+        assert_eq!(s.dock_width(), 600.0);
+    }
+}

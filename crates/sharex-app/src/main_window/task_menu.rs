@@ -185,9 +185,8 @@ impl Command {
     pub(super) fn available(self) -> bool {
         !matches!(
             self,
-            // The photo and pixel editors (PE-02, PE-05), the video and GIF trimmers (TL-35, TL-32), deleting from
-            // Amazon S3 (UP-18).
-            Command::PhotoEditor | Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely
+            // The pixel editor (PE-05), the video and GIF trimmers (TL-35, TL-32), deleting from Amazon S3 (UP-18).
+            Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely
         )
     }
 }
@@ -857,7 +856,14 @@ impl MainWindow {
                     crate::ocr_window::ocr_file(file(t), task, cx);
                 }
             }
-            Command::PhotoEditor | Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely => {}
+            // `UploadInfoManager.EditImageInPhotoEditor`: every selected image file, in one editor.
+            Command::PhotoEditor => {
+                let files: Vec<PathBuf> = tasks.iter().zip(&statuses).filter(|(_, s)| s.image_file).map(|(t, _)| file(t)).collect();
+                if !files.is_empty() {
+                    crate::photo_editor::open(files, None, None, cx);
+                }
+            }
+            Command::PixelEditor | Command::TrimVideo | Command::TrimGif | Command::DeleteRemotely => {}
         }
     }
 
@@ -1133,7 +1139,7 @@ mod tests {
         assert_eq!(
             shape(&nodes),
             [
-                "Open>", "Copy>", "Upload", "Download", "EditImage", "!PhotoEditor", "!PixelEditor", "ResizeImage", "BeautifyImage", "ImageEffects", "PinToScreen", "DeleteItem",
+                "Open>", "Copy>", "Upload", "Download", "EditImage", "PhotoEditor", "!PixelEditor", "ResizeImage", "BeautifyImage", "ImageEffects", "PinToScreen", "DeleteItem",
                 "DeleteFile", "ShortenUrl>", "ShareUrl>", "AnalyzeImage", "GoogleLens", "BingVisualSearch", "QrCode", "Ocr", "ShowResponse", "-", "ClearTasks", "SwitchView",
             ]
         );
@@ -1182,7 +1188,7 @@ mod tests {
         let nodes = task_menu(&input(&[url, image, image]));
         assert_eq!(
             shape(&nodes),
-            ["Open>", "Copy>", "Download", "!PhotoEditor", "!PixelEditor", "ResizeImage", "DeleteItem", "ShortenUrl>", "ShareUrl>", "GoogleLens", "BingVisualSearch", "QrCode", "CombineImages>", "-", "ClearTasks", "SwitchView"]
+            ["Open>", "Copy>", "Download", "PhotoEditor", "!PixelEditor", "ResizeImage", "DeleteItem", "ShortenUrl>", "ShareUrl>", "GoogleLens", "BingVisualSearch", "QrCode", "CombineImages>", "-", "ClearTasks", "SwitchView"]
         );
         assert_eq!(shape(&children(&nodes, Submenu::CombineImages)), ["CombineImages(Horizontal)", "CombineImages(Vertical)"]);
         let copy = children(&nodes, Submenu::Copy);
