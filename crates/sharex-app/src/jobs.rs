@@ -582,16 +582,47 @@ fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
         if let Some(eo) = &options.editor_options {
             editor_options_saver(Some(task.clone()))(eo, cx);
         }
-        if let sharex_region::RegionResult::Captured { image, rect, regions, window } = result {
+        if let sharex_region::RegionResult::Captured { image, rect, regions, window, window_handle } = result {
             let state = AppState::get_mut(cx);
             state.last_region = Some(rect);
             state.last_regions = regions;
+            // `TaskMetadata.UpdateInfo(windowInfo)`: the window's title and its process's name (Region Capture's window
+            // list leaves the name out).
             let meta = match window {
-                Some(w) => TaskMetadata { window_title: Some(w.title), process_name: Some(w.app_name), ..Default::default() },
+                Some(w) => {
+                    let process = if w.app_name.is_empty() { sharex_capture::process_name(w.pid) } else { w.app_name };
+                    TaskMetadata { window_title: Some(w.title), process_name: Some(process), ..Default::default() }
+                }
                 None => TaskMetadata::default(),
             };
             crate::sound::play(sharex_core::NotificationSound::Capture, &task);
-            tasks::run_capture_task(image, meta, task, cx);
+            // `CaptureWindowTransparentAsync`: a window captured whole gets its rounded corners and shadow, once the
+            // overlay is gone, around the region's own pixels.
+            let c = task.capture();
+            match window_handle.filter(|h| c.capture_transparent && sharex_capture::is_top_level_window(*h)) {
+                Some(handle) => {
+                    let options = sharex_capture::TransparentOptions {
+                        shadow: c.capture_shadow,
+                        shadow_offset: c.capture_shadow_offset,
+                        cursor: false,
+                        auto_hide_taskbar: c.capture_auto_hide_taskbar,
+                    };
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(Duration::from_millis(300)).await;
+                        cx.update(|cx| {
+                            let image = sharex_capture::capture_window_transparent_over(handle, &image, rect, &options)
+                                .unwrap_or_else(|e| {
+                                    log::warn!("transparent window capture failed: {e:#}");
+                                    None
+                                })
+                                .unwrap_or(image);
+                            tasks::run_capture_task(image, meta, task, cx);
+                        });
+                    })
+                    .detach();
+                }
+                None => tasks::run_capture_task(image, meta, task, cx),
+            }
         }
     });
     if let Err(e) = result {
