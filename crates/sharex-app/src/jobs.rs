@@ -46,6 +46,9 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, false, cx),
         HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, false, cx),
         HotkeyType::ScrollingCapture => crate::scrolling_capture_window::start_stop(task, cx),
+        HotkeyType::AutoCapture => crate::auto_capture_window::show(task, cx),
+        HotkeyType::StartAutoCapture => crate::auto_capture_window::start(task, cx),
+        HotkeyType::StopAutoCapture => crate::auto_capture_window::stop(cx),
         HotkeyType::ScreenRecorder => crate::screen_recording::start_stop_recording(
             sharex_core::enums::ScreenRecordOutput::FFmpeg,
             sharex_core::enums::ScreenRecordStartMethod::Region,
