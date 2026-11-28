@@ -456,6 +456,10 @@ pub struct SettingsView {
     /// The page the list's keyboard is on, when it isn't the selected one: a press on a parent's chevron focuses that
     /// parent without selecting it, and the arrow keys go on from there.
     nav_focus: Option<&'static str>,
+    /// Whether the list's focus came from a press on a page's row or chevron, which in Avalonia leaves the focus inside
+    /// the item rather than on it: the first Left or keypad - on an expanded parent then only focuses it
+    /// ([`settings_nav::still_pressed`]). A key that moves to an item, or the list losing the focus, ends it.
+    nav_pressed: bool,
     /// The page list's focus handle ([`crate::focus::list_focus`]), from the last render.
     nav_handle: Option<FocusHandle>,
     /// The page the list scrolls to on its next render, once the rows it shows are known.
@@ -562,6 +566,7 @@ impl SettingsView {
             search_pick: None,
             collapsed: HashSet::new(),
             nav_focus: None,
+            nav_pressed: false,
             nav_handle: None,
             reveal: None,
             closing: None,
@@ -1252,6 +1257,7 @@ impl Render for SettingsView {
         // chevron press focused before the list lost the focus.
         if !focus.is_focused(window) {
             self.nav_focus = None;
+            self.nav_pressed = false;
         }
         if let Some(n) = self.reveal.take().and_then(|id| visible.iter().position(|pg| pg.id == id)) {
             crate::focus::keyed_scroll("settings-nav", window, cx).scroll_to_item(n);
@@ -1266,7 +1272,10 @@ impl Render for SettingsView {
         let select = {
             let ids = ids.clone();
             move |n: usize, _: &mut Window, cx: &mut App| {
-                let _ = view.update(cx, |v, cx| v.select(ids[n], cx));
+                let _ = view.update(cx, |v, cx| {
+                    v.nav_pressed = false;
+                    v.select(ids[n], cx);
+                });
             }
         };
         let tree_keys = {
@@ -1283,22 +1292,27 @@ impl Render for SettingsView {
                 let Some(row) = current else { return };
                 // The numeric keypad's operators by their own names, as Avalonia tells `Key.Add` from `Key.OemPlus`.
                 let key = crate::sys::keypad_operator(&e.keystroke.key).unwrap_or(e.keystroke.key.as_str());
-                let action = settings_nav::tree_key(key, &levels, rows[row], |p| !collapsed.contains(page_ids[p]));
-                let _ = view.update(cx, |v, cx| match action {
-                    TreeKey::Collapse(p) => v.set_expanded(page_ids[p], false, window, cx),
-                    TreeKey::Expand(p) => v.set_expanded(page_ids[p], true, window, cx),
-                    TreeKey::Focus(p) => {
-                        v.select(page_ids[p], cx);
-                        crate::focus::moved_by_keyboard(window, cx);
-                    }
-                    TreeKey::Down => {
-                        if let Some(&p) = rows.get(row + 1) {
+                let action = view.update(cx, |v, cx| {
+                    let action = settings_nav::tree_key(key, &levels, rows[row], v.nav_pressed, |p| !collapsed.contains(page_ids[p]));
+                    v.nav_pressed = settings_nav::still_pressed(v.nav_pressed, action);
+                    match action {
+                        TreeKey::Collapse(p) => v.set_expanded(page_ids[p], false, window, cx),
+                        TreeKey::Expand(p) => v.set_expanded(page_ids[p], true, window, cx),
+                        TreeKey::Focus(p) => {
                             v.select(page_ids[p], cx);
                             crate::focus::moved_by_keyboard(window, cx);
                         }
+                        TreeKey::Down => {
+                            if let Some(&p) = rows.get(row + 1) {
+                                v.select(page_ids[p], cx);
+                                crate::focus::moved_by_keyboard(window, cx);
+                            }
+                        }
+                        TreeKey::None => {}
                     }
-                    TreeKey::None => {}
+                    action
                 });
+                let Ok(action) = action else { return };
                 if action != TreeKey::None {
                     cx.stop_propagation();
                 }
@@ -1378,8 +1392,10 @@ impl Render for SettingsView {
                                         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                                             window.prevent_default();
                                             crate::focus::list_clicked(&focus, n, current, window, cx);
+                                            crate::focus::moved_without_adorner(window, cx);
                                             let _ = view.update(cx, |v, cx| {
                                                 v.nav_focus = Some(id);
+                                                v.nav_pressed = true;
                                                 cx.notify();
                                             });
                                         })
@@ -1392,6 +1408,18 @@ impl Render for SettingsView {
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
                     .when(ring && keyboard, |d| d.child(crate::combo::focus_ring(&p)))
+                    // A left press on the row leaves the focus inside the item ([`SettingsView::nav_pressed`]), which
+                    // ends the item's adorner, even on the item the keyboard was on (`NavigationMethod.Pointer`). One on
+                    // the chevron does the same itself, having prevented the default.
+                    .map(|d| {
+                        let view = cx.entity().downgrade();
+                        d.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                            if !window.default_prevented() {
+                                crate::focus::moved_without_adorner(window, cx);
+                                let _ = view.update(cx, |v, _| v.nav_pressed = true);
+                            }
+                        })
+                    })
                     // A double-click on the header toggles a parent (`OnHeaderDoubleTapped`), after the first press
                     // selected it.
                     .when(is_parent, |d| {
