@@ -10,8 +10,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    // OUT_DIR is `<target>/<profile>/build/<pkg>-<hash>/out`; the executables are in `<target>/<profile>`.
-    let Some(profile_dir) = std::env::var_os("OUT_DIR").and_then(|d| std::path::Path::new(&d).ancestors().nth(3).map(std::path::Path::to_path_buf)) else {
+    // OUT_DIR is `<target>/<profile>/build/<pkg>-<hash>/out`, or `<target>/<profile>/build/<pkg>/<hash>/out` with Cargo's
+    // newer build directory layout; the executables are in `<target>/<profile>`.
+    let Some(profile_dir) = std::env::var_os("OUT_DIR").and_then(|d| {
+        let out_dir = std::path::Path::new(&d);
+        out_dir.ancestors().find(|a| a.file_name().is_some_and(|n| n == "build")).and_then(std::path::Path::parent).map(std::path::Path::to_path_buf)
+    }) else {
         return;
     };
     for name in MANIFESTS {

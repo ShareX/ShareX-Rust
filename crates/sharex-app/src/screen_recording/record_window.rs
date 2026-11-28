@@ -1,7 +1,8 @@
 //! Live screen recording control bar & 1px region border (`ScreenRecordWindow.axaml(.cs)`).
 
 use super::region_border::{
-    paint_dashed_rect, BorderAccent, BORDER_PIXELS, GOLDENROD, RECORDING_RED,
+    match_layer_monitor, monitor_local_border_rect, paint_dashed_rect, BorderAccent, LayerMonitor,
+    BORDER_PIXELS, GOLDENROD, RECORDING_RED,
 };
 use crate::actions_toolbar::{self, Rect};
 use gpui::{
@@ -18,6 +19,7 @@ use sharex_theme::Palette;
 use sharex_ui::cursor::size_all;
 use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{hsla, icon, Theme};
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -169,16 +171,16 @@ impl RecordWindowGeometry {
         let frame_left_px = (content_width_px - frame_width_px) / 2;
         let toolbar_left_px = (content_width_px - toolbar_width_px) / 2;
 
-        let toolbar_above = match work_area {
+        let (toolbar_above, toolbar_inside_bottom) = match work_area {
             Some(work) => {
                 let frame_top = region.y - BORDER_PIXELS;
                 let frame_bottom = frame_top + frame_height_px;
                 let fits_below =
                     frame_bottom + TOOLBAR_GAP_PIXELS + toolbar_height_px <= work.y + work.height;
                 let fits_above = frame_top - TOOLBAR_GAP_PIXELS - toolbar_height_px >= work.y;
-                !fits_below && fits_above
+                (!fits_below && fits_above, !fits_below && !fits_above)
             }
-            None => false,
+            None => (false, false),
         };
 
         let frame_top_px = if toolbar_above {
@@ -186,19 +188,28 @@ impl RecordWindowGeometry {
         } else {
             0
         };
-        let toolbar_top_px = if toolbar_above {
-            0
-        } else {
-            frame_height_px + TOOLBAR_GAP_PIXELS
-        };
-
         let window_origin_px = (
             region.x - frame_left_px - BORDER_PIXELS,
             region.y - frame_top_px - BORDER_PIXELS,
         );
+        let toolbar_top_px = if toolbar_above {
+            0
+        } else if toolbar_inside_bottom {
+            let work = work_area.expect("work_area present when toolbar_inside_bottom");
+            let inset_px = (16.0 * scale).ceil() as i32;
+            let screen_tb_top =
+                (work.y + work.height - toolbar_height_px - inset_px).max(work.y);
+            (screen_tb_top - window_origin_px.1).max(0)
+        } else {
+            frame_height_px + TOOLBAR_GAP_PIXELS
+        };
+
         let window_width_logical = content_width_px as f32 / scale;
-        let window_height_logical =
-            (frame_height_px + TOOLBAR_GAP_PIXELS) as f32 / scale + TOOLBAR_HEIGHT;
+        let window_height_logical = if toolbar_inside_bottom {
+            frame_height_px.max(toolbar_top_px + toolbar_height_px) as f32 / scale
+        } else {
+            (frame_height_px + TOOLBAR_GAP_PIXELS) as f32 / scale + TOOLBAR_HEIGHT
+        };
 
         Self {
             window_origin_px,
@@ -505,11 +516,15 @@ impl RecordControlState {
 /// Callback invoked by `ScreenRecordWindow` when the user triggers a recording control action.
 pub type OnRecordActions = Box<dyn Fn(Vec<RecordControlAction>, &mut App)>;
 
+type SharedOnRecordActions = Rc<dyn Fn(Vec<RecordControlAction>, &mut App)>;
+
 /// Live recording control bar & 1px region border window (`ScreenRecordWindow`).
 pub struct ScreenRecordWindow {
     pub state: RecordControlState,
     geometry: RecordWindowGeometry,
-    on_actions: OnRecordActions,
+    layer_monitor: Option<LayerMonitor>,
+    last_input_rect: Option<Bounds<Pixels>>,
+    on_actions: SharedOnRecordActions,
     dragging: Option<DragSession>,
     focus: FocusHandle,
 }
@@ -521,6 +536,20 @@ struct DragSession {
 }
 
 impl ScreenRecordWindow {
+    /// Computes the toolbar's monitor-local logical bounds for a full-output layer surface.
+    pub(crate) fn layer_toolbar_bounds(&self, lm: &LayerMonitor) -> Bounds<Pixels> {
+        let toolbar_w = self.state.displayed_toolbar_width();
+        let raw_left =
+            (self.geometry.window_origin_px.0 + self.geometry.toolbar_left_px - lm.bounds.x) as f32
+                / lm.scale;
+        let raw_top =
+            (self.geometry.window_origin_px.1 + self.geometry.toolbar_top_px - lm.bounds.y) as f32
+                / lm.scale;
+        let left = raw_left.clamp(0.0, (lm.logical.2 - toolbar_w).max(0.0));
+        let top = raw_top.clamp(0.0, (lm.logical.3 - TOOLBAR_HEIGHT).max(0.0));
+        Bounds::new(point(px(left), px(top)), size(px(toolbar_w), px(TOOLBAR_HEIGHT)))
+    }
+
     /// Opens the live recording window around `state.recording_region`.
     pub fn open(
         state: RecordControlState,
@@ -541,6 +570,90 @@ impl ScreenRecordWindow {
             work,
             scale,
         );
+        let title = SharedString::from(tr(sc::ScreenRecordWindow_Title));
+        let exclude = state.exclude_from_capture;
+        let on_actions: SharedOnRecordActions = Rc::from(on_actions);
+
+        let layer_monitor = if crate::sys::layer_record::use_layer_shell() {
+            match_layer_monitor(state.recording_region, cx)
+        } else {
+            None
+        };
+
+        if let Some(lm) = layer_monitor
+            && let Some(kind) =
+                crate::sys::layer_record::fullscreen_overlay_kind("sharex-record-overlay", true)
+        {
+            let layer_options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.0), px(0.0)),
+                    size(px(lm.logical.2.max(1.0)), px(lm.logical.3.max(1.0))),
+                ))),
+                display_id: lm.display_id,
+                titlebar: None,
+                focus: activate,
+                show: true,
+                kind,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                app_id: Some("ShareX".into()),
+                ..Default::default()
+            };
+            let title_layer = title.clone();
+            let state_layer = state.clone();
+            let on_actions_layer = on_actions.clone();
+            match cx.open_window(layer_options, move |window, cx| {
+                window.set_window_title(&title_layer);
+                let mut record_win = ScreenRecordWindow {
+                    state: state_layer,
+                    geometry,
+                    layer_monitor: Some(lm),
+                    last_input_rect: None,
+                    on_actions: on_actions_layer,
+                    dragging: None,
+                    focus: cx.focus_handle(),
+                };
+                let initial_tb = record_win.layer_toolbar_bounds(&lm);
+                record_win.last_input_rect = Some(initial_tb);
+                crate::sys::layer_record::set_input_region(window, Some(&[initial_tb]));
+                let view = cx.new(|cx| {
+                    record_win.focus = cx.focus_handle();
+                    if activate {
+                        window.focus(&record_win.focus, cx);
+                    }
+                    cx.spawn(async move |this, cx| loop {
+                        cx.background_executor().timer(Duration::from_millis(50)).await;
+                        let alive = this.update(cx, |_, cx| cx.notify()).is_ok();
+                        if !alive {
+                            break;
+                        }
+                    })
+                    .detach();
+                    record_win
+                });
+                let weak = view.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        if !matches!(
+                            this.state.status,
+                            ScreenRecordingStatus::Stopped | ScreenRecordingStatus::Aborted
+                        ) {
+                            let actions = this.state.confirm_abort();
+                            (this.on_actions)(actions, cx);
+                        }
+                    });
+                    true
+                });
+                view
+            }) {
+                Ok(handle) => return Ok(handle),
+                Err(e) if crate::sys::layer_record::unsupported(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+
         let logical_size = size(
             px(geometry.window_width_logical),
             px(geometry.window_height_logical),
@@ -560,8 +673,6 @@ impl ScreenRecordWindow {
                     )
                 });
 
-        let title = SharedString::from(tr(sc::ScreenRecordWindow_Title));
-        let exclude = state.exclude_from_capture;
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
@@ -611,6 +722,8 @@ impl ScreenRecordWindow {
                 ScreenRecordWindow {
                     state,
                     geometry,
+                    layer_monitor: None,
+                    last_input_rect: None,
                     on_actions,
                     dragging: None,
                     focus,
@@ -716,6 +829,9 @@ impl ScreenRecordWindow {
             work,
             scale,
         );
+        if self.layer_monitor.is_some() {
+            return;
+        }
         let w_px = (self.geometry.window_width_logical * scale).ceil() as i32;
         let h_px = (self.geometry.window_height_logical * scale).ceil() as i32;
         crate::platform::set_window_rect(
@@ -745,12 +861,15 @@ impl ScreenRecordWindow {
             .unwrap_or(PixelRect::new(0, 0, 1920, 1080))
     }
 
-    fn on_drag_start(&mut self, pos: gpui::Point<Pixels>, window: &Window) {
-        if !self.state.can_drag_region() {
-            return;
-        }
-        let scale = self.geometry.scale;
-        let pointer_px = sharex_capture::cursor_position().unwrap_or_else(|| {
+    fn pointer_px(&self, pos: gpui::Point<Pixels>, window: &Window) -> (i32, i32) {
+        sharex_capture::cursor_position().unwrap_or_else(|| {
+            if let Some(lm) = self.layer_monitor {
+                return (
+                    lm.bounds.x + (f32::from(pos.x) * lm.scale).round() as i32,
+                    lm.bounds.y + (f32::from(pos.y) * lm.scale).round() as i32,
+                );
+            }
+            let scale = self.geometry.scale;
             let origin = crate::platform::window_rect(window)
                 .map(|r| (r.0, r.1))
                 .unwrap_or(self.geometry.window_origin_px);
@@ -758,7 +877,14 @@ impl ScreenRecordWindow {
                 origin.0 + (f32::from(pos.x) * scale).round() as i32,
                 origin.1 + (f32::from(pos.y) * scale).round() as i32,
             )
-        });
+        })
+    }
+
+    fn on_drag_start(&mut self, pos: gpui::Point<Pixels>, window: &Window) {
+        if !self.state.can_drag_region() {
+            return;
+        }
+        let pointer_px = self.pointer_px(pos, window);
         self.dragging = Some(DragSession {
             pointer_origin_px: pointer_px,
             region_origin_px: (self.state.recording_region.x, self.state.recording_region.y),
@@ -771,16 +897,7 @@ impl ScreenRecordWindow {
             self.dragging = None;
             return;
         }
-        let scale = self.geometry.scale;
-        let pointer_px = sharex_capture::cursor_position().unwrap_or_else(|| {
-            let origin = crate::platform::window_rect(window)
-                .map(|r| (r.0, r.1))
-                .unwrap_or(self.geometry.window_origin_px);
-            (
-                origin.0 + (f32::from(pos.x) * scale).round() as i32,
-                origin.1 + (f32::from(pos.y) * scale).round() as i32,
-            )
-        });
+        let pointer_px = self.pointer_px(pos, window);
         let dx = pointer_px.0 - drag.pointer_origin_px.0;
         let dy = pointer_px.1 - drag.pointer_origin_px.1;
         let candidate = PixelRect::new(
@@ -841,19 +958,44 @@ impl ScreenRecordWindow {
 }
 
 impl Render for ScreenRecordWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let scale = self.geometry.scale;
 
-        let frame_left = self.geometry.frame_left_px as f32 / scale;
-        let frame_top = self.geometry.frame_top_px as f32 / scale;
-        let frame_w = self.geometry.frame_width_px as f32 / scale;
-        let frame_h = self.geometry.frame_height_px as f32 / scale;
-
-        let toolbar_left = self.geometry.toolbar_left_px as f32 / scale;
-        let toolbar_top = self.geometry.toolbar_top_px as f32 / scale;
-        let toolbar_w = self.state.displayed_toolbar_width();
+        let (frame_left, frame_top, frame_w, frame_h, toolbar_left, toolbar_top, toolbar_w) =
+            if let Some(lm) = self.layer_monitor {
+                let border_rect = monitor_local_border_rect(
+                    self.state.recording_region,
+                    lm.bounds,
+                    (lm.logical.2, lm.logical.3),
+                    lm.scale,
+                );
+                let tb_bounds = self.layer_toolbar_bounds(&lm);
+                if self.last_input_rect != Some(tb_bounds) {
+                    crate::sys::layer_record::set_input_region(window, Some(&[tb_bounds]));
+                    self.last_input_rect = Some(tb_bounds);
+                }
+                (
+                    f32::from(border_rect.origin.x),
+                    f32::from(border_rect.origin.y),
+                    f32::from(border_rect.size.width),
+                    f32::from(border_rect.size.height),
+                    f32::from(tb_bounds.origin.x),
+                    f32::from(tb_bounds.origin.y),
+                    f32::from(tb_bounds.size.width),
+                )
+            } else {
+                (
+                    self.geometry.frame_left_px as f32 / scale,
+                    self.geometry.frame_top_px as f32 / scale,
+                    self.geometry.frame_width_px as f32 / scale,
+                    self.geometry.frame_height_px as f32 / scale,
+                    self.geometry.toolbar_left_px as f32 / scale,
+                    self.geometry.toolbar_top_px as f32 / scale,
+                    self.state.displayed_toolbar_width(),
+                )
+            };
 
         let accent = self.state.accent().color();
         let border_layer = div()
@@ -1162,6 +1304,24 @@ mod tests {
             bottom.region_for_origin(bottom.window_origin_px, (640, 360)),
             PixelRect::new(200, 700, 640, 360)
         );
+    }
+
+    #[test]
+    fn geometry_keeps_toolbar_inside_work_area_for_fullscreen_region() {
+        let work = Rect::new(0, 0, 3840, 2160);
+        let full = RecordWindowGeometry::compute(
+            PixelRect::new(0, 0, 3840, 2160),
+            TOOLBAR_WIDTH,
+            Some(work),
+            1.25,
+        );
+        assert!(!full.toolbar_above);
+        assert_eq!(full.frame_top_px, 0);
+        let screen_tb_top = full.window_origin_px.1 + full.toolbar_top_px;
+        let screen_tb_bottom = screen_tb_top + full.toolbar_height_px;
+        assert!(screen_tb_top >= work.y);
+        assert!(screen_tb_bottom <= work.y + work.height);
+        assert!(full.window_height_logical <= 1728.0 + 2.0);
     }
 
     #[test]

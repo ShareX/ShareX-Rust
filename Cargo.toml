@@ -32,12 +32,17 @@ sharex-session = { path = "crates/sharex-session" }
 sharex-record = { path = "crates/sharex-record" }
 sharex-tools = { path = "crates/sharex-tools" }
 sharex-image-effects = { path = "crates/sharex-image-effects" }
+sharex-ocr = { path = "crates/sharex-ocr" }
+sharex-onnx = { path = "crates/sharex-onnx" }
+sharex-background-remover = { path = "crates/sharex-background-remover" }
 
 # Imaging.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tiff"] }
 tiny-skia = "0.11"
 # QR code and barcode encoding and decoding (ZXing port), without its image stack.
 rxing = { version = "0.9.4", default-features = false, features = ["encoders", "decoders", "full_barcode_format_support", "multi_barcode_readers", "encoding_rs"] }
+# OCR: ONNX Runtime, statically linked from its prebuilt release (downloaded and hash-checked by `ort-sys` at build time).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-24"] }
 resvg = "0.45"
 xcap = "0.9"
 

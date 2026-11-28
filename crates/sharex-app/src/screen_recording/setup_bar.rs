@@ -606,6 +606,101 @@ pub fn open(
     // Show the goldenrod region outline behind the setup bar.
     let outline = RegionOutlineWindow::open(region, title.clone(), BorderAccent::Waiting, cx).ok();
 
+    let reply_for_close = tx.clone();
+    let draft_rc = Rc::new(RefCell::new(draft));
+    let draft_for_close = draft_rc.clone();
+    let sources_rc = initial_sources;
+
+    if crate::sys::layer_record::use_layer_shell()
+        && let Some(lm) = super::region_border::match_layer_monitor(region, cx)
+    {
+        let left = ((pos.0 - lm.bounds.x) as f32 / lm.scale)
+            .clamp(0.0, (lm.logical.2 - bar_width).max(0.0));
+        let top = ((pos.1 - lm.bounds.y) as f32 / lm.scale)
+            .clamp(0.0, (lm.logical.3 - bar_height).max(0.0));
+        if let Some(kind) =
+            crate::sys::layer_record::floating_bar_kind("sharex-record-bar", top, left, true)
+        {
+            let layer_options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.0), px(0.0)),
+                    logical_size,
+                ))),
+                display_id: lm.display_id,
+                titlebar: None,
+                focus: true,
+                show: true,
+                kind,
+                is_movable: true,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                app_id: Some("ShareX".into()),
+                ..Default::default()
+            };
+            let title_layer = title.clone();
+            let draft_layer = draft_rc.clone();
+            let draft_close_layer = draft_for_close.clone();
+            let sources_layer = sources_rc.clone();
+            let err_layer = initial_error.clone();
+            let outline_layer = outline;
+            let tx_layer = tx.clone();
+            let reply_close_layer = reply_for_close.clone();
+
+            match cx.open_window(layer_options, move |window, cx| {
+                window.set_window_title(&title_layer);
+                let view = cx.new(|cx| {
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
+                    let activation = cx.observe_window_activation(
+                        window,
+                        |this: &mut ScreenRecorderBarWindow, window, cx| {
+                            if !window.is_window_active() && this.active_panel.is_some() {
+                                this.close_panel(window, cx);
+                            }
+                        },
+                    );
+                    ScreenRecorderBarWindow {
+                        draft: draft_layer,
+                        gif,
+                        native,
+                        region,
+                        capture_window,
+                        sources: sources_layer,
+                        active_panel: None,
+                        open_combo: None,
+                        camera_tab: CameraTab::Overlay,
+                        options_tab: OptionsTab::Recording,
+                        highlighter_view: None,
+                        error_message: err_layer,
+                        outline: outline_layer,
+                        reply: Some(tx_layer),
+                        closed: false,
+                        focus,
+                        panel_scroll: ScrollHandle::new(),
+                        _subscriptions: vec![activation],
+                    }
+                });
+                let weak = view.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.finish_cancelled(cx));
+                    let _ = reply_close_layer.try_send(SetupBarResult {
+                        record: false,
+                        settings: draft_close_layer.borrow().clone(),
+                        region,
+                        capture_window,
+                    });
+                    true
+                });
+                view
+            }) {
+                Ok(handle) => return Ok((handle, rx)),
+                Err(e) if crate::sys::layer_record::unsupported(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id,
@@ -620,10 +715,6 @@ pub fn open(
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
-
-    let reply_for_close = tx.clone();
-    let draft_rc = Rc::new(RefCell::new(draft));
-    let draft_for_close = draft_rc.clone();
 
     let handle = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
@@ -642,7 +733,7 @@ pub fn open(
                 native,
                 region,
                 capture_window,
-                sources: initial_sources,
+                sources: sources_rc,
                 active_panel: None,
                 open_combo: None,
                 camera_tab: CameraTab::Overlay,

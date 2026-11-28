@@ -107,6 +107,8 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         // `MouseHighlighterManager.Toggle` with the task's tools settings.
         HotkeyType::MouseHighlighter => crate::mouse_highlighter::toggle(&task.tools().mouse_highlighter_options, cx),
         HotkeyType::ImageComparer => crate::image_comparer_window::show(cx),
+        // `OpenBackgroundRemover` with the task's tools settings.
+        HotkeyType::BackgroundRemover => crate::background_remover_window::show(&task, cx),
         HotkeyType::BorderlessWindow => crate::borderless_window_window::show(&task, cx),
         HotkeyType::ActiveWindowBorderless => crate::borderless_window_window::toggle_active_window(&task),
         // `OpenQRCode`, or the scan of a file passed in (`OpenQRCodeScanFromImageFile`).
@@ -116,6 +118,11 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         },
         // `AnalyzeImage(filePath)` or `AnalyzeImage()`, with the task's tools settings.
         HotkeyType::AnalyzeImage => crate::analyze_image_window::show(file_path.clone(), &task, cx),
+        // `OCRImage(filePath)`, or `OCRImage()`: a region first.
+        HotkeyType::OCR => match file_path.clone() {
+            Some(path) => crate::ocr_window::ocr_file(path, task.clone(), cx),
+            None => crate::ocr_window::ocr_region(task.clone(), cx),
+        },
         HotkeyType::QRCodeDecodeFromScreen => crate::qr_code_window::show(crate::qr_code_window::Start::ScanScreen, cx),
         HotkeyType::QRCodeScanRegion => crate::qr_code_window::show(crate::qr_code_window::Start::ScanRegion, cx),
         HotkeyType::ColorPicker => crate::color_picker_window::show(&task, cx),
