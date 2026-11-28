@@ -232,7 +232,16 @@ pub(crate) fn render(view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorW
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(div().mb(px(14.0)).text_size(px(22.0)).font_weight(FontWeight::LIGHT).text_color(hsla(c::WHITE)).child(tr(s::PhotoEditorWindow_PhotoEditor)))
+        .child(
+            div()
+                .mb(px(14.0))
+                .text_size(px(22.0))
+                // Avalonia rounds a text line's height up to whole pixels (29.3 to 30 here).
+                .line_height(px((22.0 * Theme::get(cx).line_height).ceil()))
+                .font_weight(FontWeight::LIGHT)
+                .text_color(hsla(c::WHITE))
+                .child(tr(s::PhotoEditorWindow_PhotoEditor)),
+        )
         .child(action_button("pe-start-new", tr(s::StartScreen_NewFile), true, "file.new", cx))
         .child(action_button("pe-start-open", tr(s::EditorCommands_Open), false, "file.open", cx))
         .child(divider().my(px(8.0)))

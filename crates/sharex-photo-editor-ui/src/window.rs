@@ -249,13 +249,14 @@ const MAXIMIZE_GLYPH: &str = "M0.5 0.5 H9.5 V9.5 H0.5 Z";
 const RESTORE_GLYPH: &str = "M0.5 2.5 H7.5 V9.5 H0.5 Z M2.5 2.5 V0.5 H9.5 V7.5 H7.5";
 const CLOSE_GLYPH: &str = "M0 0 L10 10 M10 0 L0 10";
 
-/// A caption glyph: a 10 by 10 path stroked 1px wide (`CreateCaptionButton`).
-fn glyph(path: &str, color: Rgba8) -> sharex_ui::vector::Vector {
+/// A caption glyph: a 10 by 10 path stroked 1px wide (`CreateCaptionButton`). Avalonia doesn't clip the stroke to
+/// the path's box, so the close cross's ends spill a pixel past it: the glyph is drawn on a 12px canvas around it.
+fn glyph(path: &str, color: Rgba8) -> impl IntoElement {
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><path d="{path}" fill="none" stroke="{}" stroke-width="1"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="-1 -1 12 12"><path d="{path}" fill="none" stroke="{}" stroke-width="1"/></svg>"#,
         sharex_ui::vector::svg_hex(color)
     );
-    sharex_ui::vector::vector(svg, 10.0, 10.0)
+    div().ml(px(-1.0)).mt(px(-1.0)).child(sharex_ui::vector::vector(svg, 12.0, 12.0))
 }
 
 /// `Button.caption`: 46 by 32 with the hover and pressed fills, red for close with a white glyph.
