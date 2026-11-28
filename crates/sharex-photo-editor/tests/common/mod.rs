@@ -9,6 +9,8 @@ use std::path::Path;
 use sharex_photo_editor::tiny_skia::Pixmap;
 use sharex_photo_editor::{Layer, LayerContent, Mask, PhotoDocument, PointI, Surface, color};
 
+pub mod project_doc;
+
 pub const SIZE: i32 = 16;
 
 /// A premultiplied `0xAARRGGBB` pixel of a test pattern (`Fixtures.Pattern`).
@@ -173,7 +175,7 @@ pub fn compare_all(golden: &str, produced: &HashMap<String, Pixmap>, tolerance: 
     assert!(failures.is_empty(), "{golden}:\n{}", failures.join("\n"));
 }
 
-fn b(v: bool) -> &'static str {
+pub fn b(v: bool) -> &'static str {
     if v { "1" } else { "0" }
 }
 
@@ -291,7 +293,7 @@ pub fn dump_layer(l: &Layer) -> String {
     s
 }
 
-fn gradient(g: &sharex_photo_editor::GradientDefinition) -> String {
+pub fn gradient(g: &sharex_photo_editor::GradientDefinition) -> String {
     let stops: Vec<String> = g.stops.iter().map(|s| format!("{}:{}", s.position, s.color.to_hex(true))).collect();
     format!("{}/{}/{}/{}/{}", g.name, g.gradient_type.id(), g.angle, b(g.reverse), stops.join(";"))
 }
