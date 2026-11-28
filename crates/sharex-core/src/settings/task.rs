@@ -732,8 +732,6 @@ pub struct TaskSettingsCapture {
     pub capture_custom_region: DRect,
     pub capture_custom_window: String,
     pub region_capture_options: RegionCaptureOptions,
-    #[serde(deserialize_with = "null_as_default")]
-    pub scrolling_capture_options: ScrollingCaptureOptions,
     #[serde(rename = "FFmpegOptions", deserialize_with = "null_as_default")]
     pub ffmpeg_options: FFmpegOptions,
     pub screen_record_use_native: bool,
@@ -774,6 +772,8 @@ pub struct TaskSettingsCapture {
     pub screen_record_duration: f32,
     pub screen_record_two_pass_encoding: bool,
     pub screen_record_ask_confirmation_on_abort: bool,
+    #[serde(deserialize_with = "null_as_default")]
+    pub scrolling_capture_options: ScrollingCaptureOptions,
     #[serde(rename = "OCROptions", deserialize_with = "null_as_default")]
     pub ocr_options: OcrOptions,
     #[serde(flatten)]
