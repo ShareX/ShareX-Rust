@@ -305,6 +305,8 @@ impl ScrollingCaptureWindow {
         });
         subscriptions.push(cx.on_release(|this, cx| {
             this.stop.store(true, Ordering::Relaxed);
+            // Released while capturing (ShareX closing): the border must not stay behind.
+            this.close_border(cx);
             if let Some(g) = cx.try_global::<ScrollingCaptureGlobal>()
                 && g.window.is_some()
             {
