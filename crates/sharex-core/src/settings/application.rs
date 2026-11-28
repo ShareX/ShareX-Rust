@@ -119,6 +119,14 @@ pub struct ApplicationConfig {
     /// Last recorded region (`ApplicationConfig.ScreenRecordRegion`), used by `ScreenRecordStartMethod::LastRegion`.
     pub screen_record_region: DRect,
 
+    // Auto capture (`AutoCapture Form`)
+    /// The region Auto capture captures, in desktop pixels; empty until one is picked.
+    pub auto_capture_region: DRect,
+    /// Seconds between captures (a `decimal` in ShareX).
+    pub auto_capture_repeat_time: f64,
+    pub auto_capture_minimize_to_tray: bool,
+    pub auto_capture_wait_upload: bool,
+
     /// `SettingsBase.ApplicationVersion`: empty on the first run.
     pub application_version: String,
 
@@ -220,6 +228,10 @@ impl Default for ApplicationConfig {
             actions_toolbar_stay_top_most: true,
             quick_task_presets: QuickTaskInfo::default_presets(),
             screen_record_region: DRect::default(),
+            auto_capture_region: DRect::default(),
+            auto_capture_repeat_time: 60.0,
+            auto_capture_minimize_to_tray: true,
+            auto_capture_wait_upload: true,
             application_version: String::new(),
             other: Map::new(),
         }
