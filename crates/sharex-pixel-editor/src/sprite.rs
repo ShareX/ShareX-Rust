@@ -68,6 +68,14 @@ pub struct Sprite {
     pub file_path: Option<PathBuf>,
     history: History,
     version: u64,
+    slice_list: u64,
+}
+
+/// Hands out the identities of slice lists ([`Sprite::slice_list_id`]).
+static NEXT_SLICE_LIST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn new_slice_list_id() -> u64 {
+    NEXT_SLICE_LIST.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Sprite {
@@ -95,6 +103,7 @@ impl Sprite {
             file_path: None,
             history: History::new(),
             version: 0,
+            slice_list: new_slice_list_id(),
         }
     }
 
@@ -165,6 +174,17 @@ impl Sprite {
 
     pub fn touch(&mut self) {
         self.version += 1;
+    }
+
+    /// Stands for the identity of the C# `Slices` list object: it changes whenever the C# code gives the sprite a new
+    /// list of new slice objects (restoring a history state, adopting a loaded file, clearing them), so a tool holding
+    /// on to a slice can tell that its slice no longer belongs to the sprite (`Slices.Contains(slice)`).
+    pub fn slice_list_id(&self) -> u64 {
+        self.slice_list
+    }
+
+    pub(crate) fn renew_slice_list(&mut self) {
+        self.slice_list = new_slice_list_id();
     }
 
     /// The file name when the sprite has a path, else its title.
@@ -669,6 +689,7 @@ impl Sprite {
         self.frames = state.frames.clone();
         self.tags = state.tags.clone();
         self.slices = state.slices.clone();
+        self.renew_slice_list();
         self.palette = state.palette.clone();
         self.selection = state.selection.clone();
         self.active_layer = if self.find_layer(state.active_layer_id).is_some() {
@@ -721,6 +742,7 @@ impl Sprite {
         self.frames = if frames.is_empty() { vec![FrameInfo::default()] } else { frames };
         self.tags = tags;
         self.slices = slices;
+        self.renew_slice_list();
         // Fresh ids in drawing order, as `foreach (Layer layer in AllLayers) layer.Id = _nextLayerId++`.
         let mut next = self.next_layer_id;
         let frame_count = self.frames.len();

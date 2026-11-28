@@ -1,0 +1,694 @@
+//! The window-free half of the Pixel editor window (`UI/PixelEditorWindow.cs` and `PixelEditorWindow.Editing.cs`):
+//! the open sprites, the colours, the edit the tools make on the active cel (painters, commit and revert), the
+//! selection, and floating pixels that are being moved. The window owns an [`Editor`] and draws from it; the tools
+//! ([`crate::tools`]) act on it.
+//!
+//! Where the C# code refreshes a control (`RefreshPanels`, `RefreshOptions`, `Canvas.InvalidateVisual`) this bumps a
+//! revision the window watches, and where it opens a dialog it queues an [`EditorRequest`] the window answers.
+
+use std::sync::Arc;
+
+use sharex_l10n::{pixel_editor as text, tr};
+
+use crate::argb;
+use crate::buffer::PixelBuffer;
+use crate::effects;
+use crate::geometry::{PointI, RectI};
+use crate::layers::LayerId;
+use crate::painter::Painter;
+use crate::palettes;
+use crate::selection::SelectionMask;
+use crate::settings::EditorSettings;
+use crate::sprite::Sprite;
+use crate::tilemap;
+use crate::view::SpriteView;
+
+/// Pixels lifted off a cel that can be moved, scaled, rotated and flipped before they are dropped again (`Floating`).
+/// The cel always shows the base image with the transformed pixels drawn on top.
+#[derive(Clone, Debug)]
+pub struct Floating {
+    pub source: PixelBuffer,
+    /// Which pixels of the source belong to the selection; `None` when the whole source does.
+    pub source_mask: Option<Vec<bool>>,
+    /// The cel without the lifted pixels.
+    pub base: PixelBuffer,
+    pub layer: LayerId,
+    pub frame: i32,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub angle: f64,
+    pub flip_x: bool,
+    pub flip_y: bool,
+    /// Whether the dropped pixels stay selected.
+    pub selects: bool,
+    pub history_name: String,
+    /// An enlarged copy of the source used for smooth rotation, made when first needed.
+    pub smooth: Option<(PixelBuffer, Option<Vec<bool>>)>,
+}
+
+impl Floating {
+    pub fn center_x(&self) -> f64 {
+        self.x + self.width / 2.0
+    }
+
+    pub fn center_y(&self) -> f64 {
+        self.y + self.height / 2.0
+    }
+}
+
+/// Something a tool asks the window to do that needs a dialog or a command.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditorRequest {
+    /// The Text tool was clicked: ask for the text (`TextDialog`) and paste it at this pixel.
+    TextDialog { x: i32, y: i32 },
+    /// The Slice tool wants the properties of a slice edited (`SliceDialog`).
+    SliceProperties { slice: usize },
+}
+
+/// An edit of one cel in progress: the painter and the cel it paints on.
+pub struct Stroke {
+    pub painter: Painter,
+    layer: LayerId,
+    frame: i32,
+}
+
+impl Stroke {
+    pub fn layer(&self) -> LayerId {
+        self.layer
+    }
+
+    pub fn frame(&self) -> i32 {
+        self.frame
+    }
+
+    /// Runs a painter call on the cel's writable buffer. Does nothing when the cel went away (another sprite became
+    /// active, or the layer was removed) and the C# painter would be drawing on a detached buffer.
+    pub fn paint<R>(&mut self, editor: &mut Editor, f: impl FnOnce(&mut Painter, &mut PixelBuffer) -> R) -> Option<R> {
+        let sprite = editor.sprite_mut()?;
+        let size_matches = sprite.width() == self.painter.original().width() && sprite.height() == self.painter.original().height();
+        if sprite.pixel_layer(self.layer).is_none() || self.frame >= sprite.frame_count() || !size_matches {
+            return None;
+        }
+        let target = sprite.get_writable(self.layer, self.frame);
+        Some(f(&mut self.painter, target))
+    }
+}
+
+/// The open sprites and everything the tools need around them.
+pub struct Editor {
+    pub settings: EditorSettings,
+    views: Vec<SpriteView>,
+    active: Option<usize>,
+    foreground: u32,
+    background: u32,
+    /// A brush tip made from a selection; it replaces the round and square tips until it is cleared.
+    pub custom_tip: Option<Vec<PointI>>,
+    selected_tile: i32,
+    floating: Option<Floating>,
+    playing: bool,
+    status: Option<String>,
+    requests: Vec<EditorRequest>,
+    canvas_revision: u64,
+    panels_revision: u64,
+}
+
+impl Editor {
+    pub fn new(settings: EditorSettings) -> Self {
+        let foreground = argb::try_parse_hex(&settings.foreground).unwrap_or(argb::BLACK);
+        let background = argb::try_parse_hex(&settings.background).unwrap_or(argb::WHITE);
+        Self {
+            settings,
+            views: Vec::new(),
+            active: None,
+            foreground,
+            background,
+            custom_tip: None,
+            selected_tile: 1,
+            floating: None,
+            playing: false,
+            status: None,
+            requests: Vec::new(),
+            canvas_revision: 0,
+            panels_revision: 0,
+        }
+    }
+
+    // ------------------------------------------------------------------ views
+
+    pub fn views(&self) -> &[SpriteView] {
+        &self.views
+    }
+
+    pub fn active_index(&self) -> Option<usize> {
+        self.active
+    }
+
+    pub fn view(&self) -> Option<&SpriteView> {
+        self.active.and_then(|i| self.views.get(i))
+    }
+
+    pub fn view_mut(&mut self) -> Option<&mut SpriteView> {
+        self.active.and_then(|i| self.views.get_mut(i))
+    }
+
+    pub fn sprite(&self) -> Option<&Sprite> {
+        self.view().map(|v| &v.sprite)
+    }
+
+    pub fn sprite_mut(&mut self) -> Option<&mut Sprite> {
+        self.view_mut().map(|v| &mut v.sprite)
+    }
+
+    /// Adds a sprite as a new view (the first half of `OpenSprite`) and returns its index. The caller activates it,
+    /// which also tells the active tool ([`crate::tools::ToolManager::activate_view`]).
+    pub fn add_sprite(&mut self, mut sprite: Sprite, history_name: Option<&str>) -> usize {
+        sprite.history_mut().set_max_states(self.settings.history_states);
+        if sprite.palette.is_empty() {
+            sprite.palette = palettes::default_palette().to_vec();
+        }
+        sprite.init_history(history_name.unwrap_or(tr(text::History_Open)));
+        self.views.push(SpriteView::new(sprite));
+        self.views.len() - 1
+    }
+
+    /// Makes a view the active one, or none. The window-side part of `ActivateView` (tool deactivation) is in
+    /// [`crate::tools::ToolManager::activate_view`].
+    pub(crate) fn set_active_view(&mut self, index: Option<usize>) {
+        self.active = index.filter(|&i| i < self.views.len());
+        self.status = None;
+        self.panels_changed();
+        self.invalidate_canvas(None);
+    }
+
+    /// Removes a view (`CloseViewAsync` after the save question) and returns the one to activate next, if the closed
+    /// view was the active one.
+    pub(crate) fn remove_view(&mut self, index: usize) -> Option<Option<usize>> {
+        if index >= self.views.len() {
+            return None;
+        }
+        let was_active = self.active == Some(index);
+        self.views.remove(index);
+        match self.active {
+            Some(a) if a > index => self.active = Some(a - 1),
+            Some(a) if a == index => self.active = None,
+            _ => {}
+        }
+        self.invalidate_canvas(None);
+        if was_active {
+            Some(if self.views.is_empty() { None } else { Some(index.min(self.views.len() - 1)) })
+        } else {
+            None
+        }
+    }
+
+    // ------------------------------------------------------------------ colours and state
+
+    pub fn foreground(&self) -> u32 {
+        self.foreground
+    }
+
+    pub fn set_foreground(&mut self, color: u32) {
+        self.foreground = color;
+        self.settings.foreground = format!("#{}", argb::to_hex(color));
+        self.panels_changed();
+    }
+
+    pub fn background(&self) -> u32 {
+        self.background
+    }
+
+    pub fn set_background(&mut self, color: u32) {
+        self.background = color;
+        self.settings.background = format!("#{}", argb::to_hex(color));
+        self.panels_changed();
+    }
+
+    pub fn swap_colors(&mut self) {
+        let (f, b) = (self.background, self.foreground);
+        self.set_foreground(f);
+        self.set_background(b);
+    }
+
+    /// The tile the Tile Stamp tool places; 0 is the empty tile.
+    pub fn selected_tile(&self) -> i32 {
+        self.selected_tile
+    }
+
+    pub fn set_selected_tile(&mut self, tile: i32) {
+        self.selected_tile = tile.max(0);
+        self.panels_changed();
+    }
+
+    /// Remembers a colour that was painted with, for the recent colours of the Color panel.
+    pub fn add_recent_color(&mut self, color: u32) {
+        if color >> 24 == 0 {
+            return;
+        }
+        let recent = &mut self.settings.recent_colors;
+        if recent.first() == Some(&color) {
+            return;
+        }
+        if let Some(i) = recent.iter().position(|&c| c == color) {
+            recent.remove(i);
+        }
+        recent.insert(0, color);
+        recent.truncate(EditorSettings::MAX_RECENT_COLORS);
+        self.panels_changed();
+    }
+
+    /// The tool message shown in the status bar instead of the hint, if any.
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
+    pub fn set_status(&mut self, status: Option<String>) {
+        self.status = status;
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    /// Starts or stops the playing state. The frame timer is the window's.
+    pub fn set_playing(&mut self, playing: bool) {
+        self.playing = playing;
+    }
+
+    pub fn stop_playback(&mut self) {
+        if !self.playing {
+            return;
+        }
+        self.playing = false;
+        if let Some(view) = self.view_mut() {
+            view.play_frame = None;
+        }
+        self.invalidate_canvas(None);
+    }
+
+    /// Dialogs and commands the tools asked for since the last call.
+    pub fn take_requests(&mut self) -> Vec<EditorRequest> {
+        std::mem::take(&mut self.requests)
+    }
+
+    pub(crate) fn request(&mut self, request: EditorRequest) {
+        self.requests.push(request);
+    }
+
+    // ------------------------------------------------------------------ refreshing
+
+    /// Grows whenever the canvas (pixels, overlays or view) must be drawn again.
+    pub fn canvas_revision(&self) -> u64 {
+        self.canvas_revision
+    }
+
+    /// Grows whenever panels, the options bar or the colours must be refreshed.
+    pub fn panels_revision(&self) -> u64 {
+        self.panels_revision
+    }
+
+    /// Redraws the canvas after pixels changed, in an area or everywhere.
+    pub fn invalidate_canvas(&mut self, area: Option<RectI>) {
+        if let Some(view) = self.view_mut() {
+            view.mark_dirty(area);
+        }
+        self.canvas_revision += 1;
+    }
+
+    /// Redraws overlays (selection, tool preview) without compositing again.
+    pub fn invalidate_overlay(&mut self) {
+        self.canvas_revision += 1;
+    }
+
+    pub(crate) fn panels_changed(&mut self) {
+        self.panels_revision += 1;
+    }
+
+    // ------------------------------------------------------------------ painting
+
+    /// The layer tools paint on, or `None` (with a status message unless `quiet`) when the active layer cannot be
+    /// edited.
+    pub fn editable_layer(&mut self, quiet: bool) -> Option<LayerId> {
+        let sprite = self.sprite()?;
+        let active = sprite.active_layer();
+        let problem = match active {
+            Some(id) if sprite.pixel_layer(id).is_some() => {
+                if sprite.is_effectively_locked(id) {
+                    Some(text::Status_LayerLocked)
+                } else if !sprite.is_effectively_visible(id) {
+                    Some(text::Status_LayerHidden)
+                } else {
+                    None
+                }
+            }
+            _ => Some(text::Status_SelectPixelLayer),
+        };
+        if let Some(problem) = problem {
+            if !quiet {
+                self.set_status(Some(tr(problem).to_owned()));
+            }
+            return None;
+        }
+        active
+    }
+
+    /// Starts an edit of the active cel. The painter uses the foreground colour, or the background colour for the
+    /// right button.
+    pub fn create_painter(&mut self, secondary: bool) -> Option<Stroke> {
+        let layer = self.editable_layer(false)?;
+        self.view()?;
+        self.stop_playback();
+        self.commit_floating();
+        self.set_status(None);
+        let color = if secondary { self.background } else { self.foreground };
+        let (symmetry, tiled, lock) = (self.settings.symmetry, self.settings.tiled, self.settings.lock_to_palette);
+        let view = self.view_mut()?;
+        let (axis_x2, axis_y2) = (view.axis_x2, view.axis_y2);
+        let sprite = &mut view.sprite;
+        let frame = sprite.active_frame();
+        let original = match sprite.get_buffer(layer, frame) {
+            Some(buffer) => buffer.clone(),
+            None => Arc::new(PixelBuffer::new(sprite.width(), sprite.height())),
+        };
+        sprite.get_writable(layer, frame);
+        let mut painter = Painter::new(original);
+        painter.color = color;
+        painter.clip = sprite.selection.clone();
+        painter.symmetry = symmetry;
+        painter.axis_x2 = axis_x2;
+        painter.axis_y2 = axis_y2;
+        painter.tiled_x = tiled.horizontal();
+        painter.tiled_y = tiled.vertical();
+        painter.palette = Some(sprite.palette.clone());
+        painter.snap_palette = lock.then(|| sprite.palette.iter().copied().filter(|c| c >> 24 != 0).collect());
+        Some(Stroke { painter, layer, frame })
+    }
+
+    /// Records a history state after a change and refreshes the interface.
+    pub fn commit(&mut self, history_name: &str) {
+        let share = self.settings.tile_edits_shared;
+        let Some(sprite) = self.sprite_mut() else { return };
+        // Pixels painted on tilemap layers go back into their tiles before the state is recorded.
+        tilemap::sync(sprite, share);
+        sprite.push_history(history_name);
+        self.invalidate_canvas(None);
+        self.panels_changed();
+    }
+
+    /// Drops changes made since the last history state.
+    pub fn revert_edit(&mut self) {
+        let Some(sprite) = self.sprite_mut() else { return };
+        sprite.revert();
+        self.invalidate_canvas(None);
+    }
+
+    pub fn set_selection(&mut self, mask: Option<Arc<SelectionMask>>) {
+        let Some(sprite) = self.sprite_mut() else { return };
+        let same = match (&sprite.selection, &mask) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        let had = sprite.selection.is_some();
+        let name = match (&mask, had) {
+            (None, _) => text::History_Deselect,
+            (Some(_), true) => text::History_ModifySelection,
+            (Some(_), false) => text::History_Select,
+        };
+        sprite.selection = mask;
+        sprite.push_history(tr(name));
+        self.panels_changed();
+        self.invalidate_overlay();
+    }
+
+    /// The colour at a pixel, of the whole image (as last composited) or of the active layer only.
+    pub fn sample_color(&self, mut x: i32, mut y: i32, all_layers: bool) -> Option<u32> {
+        let view = self.view()?;
+        let sprite = &view.sprite;
+        let (w, h) = (sprite.width(), sprite.height());
+        if self.settings.tiled.horizontal() {
+            x = (x % w + w) % w;
+        }
+        if self.settings.tiled.vertical() {
+            y = (y % h + h) % h;
+        }
+        if !(0..w).contains(&x) || !(0..h).contains(&y) {
+            return None;
+        }
+        match sprite.active_layer().filter(|&l| sprite.pixel_layer(l).is_some()) {
+            Some(layer) if !all_layers => Some(sprite.get_buffer(layer, sprite.active_frame()).map_or(0, |b| b.get(x, y))),
+            _ => Some(view.composite().get(x, y)),
+        }
+    }
+
+    // ------------------------------------------------------------------ floating selection
+
+    /// Pixels being moved or transformed; they are part of the cel but not yet of the history.
+    pub fn floating(&self) -> Option<&Floating> {
+        self.floating.as_ref()
+    }
+
+    pub fn floating_mut(&mut self) -> Option<&mut Floating> {
+        self.floating.as_mut()
+    }
+
+    /// Lifts the selected pixels (or the whole cel) so they can be moved. Returns false when there is nothing to lift.
+    pub fn begin_floating(&mut self, copy: bool) -> bool {
+        let Some(layer) = self.editable_layer(false) else { return false };
+        self.stop_playback();
+        let sprite = self.sprite().expect("an editable layer has a sprite");
+        let frame = sprite.active_frame();
+        let Some(buffer) = sprite.get_buffer(layer, frame).cloned() else {
+            self.set_status(Some(tr(text::Status_NothingToMove).to_owned()));
+            return false;
+        };
+        let mut base = (*buffer).clone();
+        let (bounds, source, source_mask) = match sprite.selection.clone() {
+            Some(selection) => {
+                let bounds = selection.bounds();
+                let mut source = PixelBuffer::new(bounds.width(), bounds.height());
+                let mut mask = vec![false; (bounds.width() * bounds.height()) as usize];
+                let width = sprite.width();
+                for y in bounds.top..bounds.bottom {
+                    for x in bounds.left..bounds.right {
+                        let i = (y * width + x) as usize;
+                        if !selection.data()[i] {
+                            continue;
+                        }
+                        let s = ((y - bounds.top) * bounds.width() + (x - bounds.left)) as usize;
+                        mask[s] = true;
+                        source.pixels_mut()[s] = buffer.pixels()[i];
+                        if !copy {
+                            base.pixels_mut()[i] = 0;
+                        }
+                    }
+                }
+                (bounds, source, Some(mask))
+            }
+            None => {
+                let Some(content) = buffer.content_bounds() else {
+                    self.set_status(Some(tr(text::Status_NothingToMove).to_owned()));
+                    return false;
+                };
+                if !copy {
+                    base.clear();
+                }
+                (content, buffer.crop(content), None)
+            }
+        };
+        let selects = source_mask.is_some();
+        self.floating = Some(Floating {
+            source,
+            source_mask,
+            base,
+            layer,
+            frame,
+            x: bounds.left as f64,
+            y: bounds.top as f64,
+            width: bounds.width() as f64,
+            height: bounds.height() as f64,
+            angle: 0.0,
+            flip_x: false,
+            flip_y: false,
+            selects,
+            history_name: tr(text::History_Move).to_owned(),
+            smooth: None,
+        });
+        self.render_floating();
+        self.panels_changed();
+        true
+    }
+
+    /// Places an image on the active cel as a movable selection (`PasteFloating` without the switch to the Move tool,
+    /// which [`crate::tools::ToolManager::paste_floating`] adds). Returns false when the active layer can't be edited.
+    pub fn paste_floating_image(&mut self, image: PixelBuffer, x: i32, y: i32, history_name: &str) -> bool {
+        let Some(layer) = self.editable_layer(false) else { return false };
+        self.commit_floating();
+        self.stop_playback();
+        let sprite = self.sprite().expect("an editable layer has a sprite");
+        let frame = sprite.active_frame();
+        let base = match sprite.get_buffer(layer, frame) {
+            Some(buffer) => (**buffer).clone(),
+            None => PixelBuffer::new(sprite.width(), sprite.height()),
+        };
+        let (width, height) = (image.width() as f64, image.height() as f64);
+        self.floating = Some(Floating {
+            source: image,
+            source_mask: None,
+            base,
+            layer,
+            frame,
+            x: x as f64,
+            y: y as f64,
+            width,
+            height,
+            angle: 0.0,
+            flip_x: false,
+            flip_y: false,
+            selects: true,
+            history_name: history_name.to_owned(),
+            smooth: None,
+        });
+        self.render_floating();
+        true
+    }
+
+    /// Draws the floating pixels over their base on the cel, and selects them when they select.
+    pub fn render_floating(&mut self) {
+        let smooth_setting = self.settings.smooth_rotation;
+        let (Some(index), Some(f)) = (self.active, self.floating.as_mut()) else { return };
+        let Some(view) = self.views.get_mut(index) else { return };
+        let sprite = &mut view.sprite;
+        if sprite.pixel_layer(f.layer).is_none() || f.frame >= sprite.frame_count() {
+            return;
+        }
+        let (sw, sh) = (sprite.width(), sprite.height());
+        let target = sprite.get_writable(f.layer, f.frame);
+        let n = target.pixels().len().min(f.base.pixels().len());
+        target.pixels_mut()[..n].copy_from_slice(&f.base.pixels()[..n]);
+        let mut covered = f.selects.then(|| vec![false; (sw * sh) as usize]);
+        // Rotations off the right angles read from an enlarged, edge-smoothed copy so lines stay clean.
+        let smooth = smooth_setting && (f.angle % 90.0).abs() > 0.01;
+        if smooth && f.smooth.is_none() {
+            f.smooth = Some(effects::upscale_for_rotation(&f.source, f.source_mask.as_deref()));
+        }
+        let sample = if smooth { f.smooth.as_ref().map(|(image, mask)| (image, mask.as_deref())) } else { None };
+        effects::draw_transformed(
+            target,
+            &f.source,
+            f.source_mask.as_deref(),
+            f.x,
+            f.y,
+            f.width,
+            f.height,
+            f.angle,
+            f.flip_x,
+            f.flip_y,
+            covered.as_deref_mut(),
+            sample,
+        );
+        if let Some(covered) = covered {
+            let mask = SelectionMask::new(sw, sh, covered);
+            sprite.selection = if mask.is_empty() { None } else { Some(Arc::new(mask)) };
+        }
+        self.invalidate_canvas(None);
+    }
+
+    /// Drops the floating pixels where they are and records the change.
+    pub fn commit_floating(&mut self) {
+        let Some(f) = self.floating.take() else { return };
+        self.commit(&f.history_name);
+        self.panels_changed();
+    }
+
+    pub fn cancel_floating(&mut self) {
+        if self.floating.take().is_none() {
+            return;
+        }
+        self.revert_edit();
+        self.panels_changed();
+    }
+
+    /// Forgets the floating pixels without touching the sprite, after the history moved under them
+    /// (`AfterHistoryChange`).
+    pub(crate) fn drop_floating(&mut self) {
+        self.floating = None;
+    }
+}
+
+/// `string.Format` for the localized patterns: `{0}`, `{1}`... replaced by the values.
+pub(crate) fn format(pattern: &str, values: &[&dyn std::fmt::Display]) -> String {
+    let mut out = pattern.to_owned();
+    for (i, v) in values.iter().enumerate() {
+        out = out.replace(&format!("{{{i}}}"), &v.to_string());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor_with(sprite: Sprite) -> Editor {
+        let mut e = Editor::new(EditorSettings::default());
+        let i = e.add_sprite(sprite, None);
+        e.set_active_view(Some(i));
+        e
+    }
+
+    #[test]
+    fn recent_colors_move_to_the_front_and_keep_sixteen() {
+        let mut e = Editor::new(EditorSettings::default());
+        for c in 0..20u32 {
+            e.add_recent_color(0xFF00_0000 | c);
+        }
+        e.add_recent_color(0xFF00_0010);
+        e.add_recent_color(0x0012_3456);
+        let recent = &e.settings.recent_colors;
+        assert_eq!(recent.len(), 16);
+        assert_eq!(recent[0], 0xFF00_0010);
+        assert_eq!(recent[1], 0xFF00_0013);
+    }
+
+    #[test]
+    fn colors_write_the_settings_hex() {
+        let mut e = Editor::new(EditorSettings::default());
+        assert_eq!((e.foreground(), e.background()), (argb::BLACK, argb::WHITE));
+        e.set_foreground(0x80FF_0000);
+        assert_eq!(e.settings.foreground, "#FF000080");
+        e.swap_colors();
+        assert_eq!((e.foreground(), e.background()), (argb::WHITE, 0x80FF_0000));
+    }
+
+    #[test]
+    fn a_locked_layer_cannot_be_painted() {
+        let mut e = editor_with(Sprite::create(4, 4, "t", "Layer 1", 0));
+        let layer = e.sprite().unwrap().active_layer().unwrap();
+        e.sprite_mut().unwrap().find_layer_mut(layer).unwrap().locked = true;
+        assert!(e.create_painter(false).is_none());
+        assert_eq!(e.status(), Some(tr(text::Status_LayerLocked)));
+    }
+
+    #[test]
+    fn set_selection_names_the_history_step() {
+        let mut e = editor_with(Sprite::create(4, 4, "t", "Layer 1", 0));
+        let mask = Arc::new(SelectionMask::from_rect(4, 4, RectI::new(0, 0, 2, 2)));
+        e.set_selection(Some(mask.clone()));
+        // The same mask again records nothing.
+        e.set_selection(Some(mask));
+        e.set_selection(Some(Arc::new(SelectionMask::from_rect(4, 4, RectI::new(1, 1, 3, 3)))));
+        e.set_selection(None);
+        e.set_selection(None);
+        let names: Vec<&str> = e.sprite().unwrap().history().names().collect();
+        assert_eq!(names, [tr(text::History_Open), tr(text::History_Select), tr(text::History_ModifySelection), tr(text::History_Deselect)]);
+    }
+
+    #[test]
+    fn format_fills_the_placeholders() {
+        assert_eq!(format("X {0}  Y {1} {0}", &[&3, &-0.0f64]), "X 3  Y -0 3");
+    }
+}
