@@ -144,11 +144,12 @@ fn webp_lossless_len(file: &[u8]) -> u64 {
     total
 }
 
-/// The offsets of the `iCCP` chunks in the PNG that starts at `data[start..]`.
-fn png_profile_chunks(data: &[u8], start: usize, found: &mut Vec<usize>) {
+/// The offsets of the `iCCP` chunks in the PNG that starts at `data[start..]`, kept in memory reserved so that running
+/// out of it is an error.
+fn png_profile_chunks(data: &[u8], start: usize, found: &mut Vec<usize>) -> Result<()> {
     const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
     if start > data.len() || !data[start..].starts_with(SIGNATURE) {
-        return;
+        return Ok(());
     }
     let mut at = start + 8;
     while at + 12 <= data.len() {
@@ -159,6 +160,7 @@ fn png_profile_chunks(data: &[u8], start: usize, found: &mut Vec<usize>) {
             break;
         };
         if kind == b"iCCP" {
+            found.try_reserve(1).ok().context(NOT_ENOUGH_MEMORY)?;
             found.push(at);
         }
         if kind == b"IEND" {
@@ -166,6 +168,7 @@ fn png_profile_chunks(data: &[u8], start: usize, found: &mut Vec<usize>) {
         }
         at = next;
     }
+    Ok(())
 }
 
 /// Where the image the `image` crate's icon decoder reads starts: its `best_entry`, the last entry unless an earlier
@@ -211,7 +214,7 @@ fn without_png_profiles(format: image::ImageFormat, file: &[u8]) -> Result<std::
         _ => return Ok(std::borrow::Cow::Borrowed(file)),
     };
     let mut found = Vec::new();
-    png_profile_chunks(file, start, &mut found);
+    png_profile_chunks(file, start, &mut found)?;
     if found.is_empty() {
         return Ok(std::borrow::Cow::Borrowed(file));
     }
@@ -225,7 +228,7 @@ fn without_png_profiles(format: image::ImageFormat, file: &[u8]) -> Result<std::
         copy[at + 8 + len..at + 12 + len].copy_from_slice(&crc.to_be_bytes());
     }
     found.clear();
-    png_profile_chunks(&copy, start, &mut found);
+    png_profile_chunks(&copy, start, &mut found)?;
     if !found.is_empty() {
         anyhow::bail!("the image's colour profile cannot be skipped");
     }
