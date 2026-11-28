@@ -7923,6 +7923,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharex-media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "sharex-native-messaging-host"
 version = "0.1.0"
 dependencies = [
