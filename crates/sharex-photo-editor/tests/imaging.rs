@@ -34,41 +34,62 @@ fn ulps(a: u32, b: u32) -> u64 {
     (key(a) - key(b)).unsigned_abs()
 }
 
-/// Compares two text dumps token by token. `allowed(line)` is the largest ULP difference allowed for the floats on a
-/// line of the golden. Returns the largest difference seen per line kind (the first word).
-fn compare_text(name: &str, produced: &str, allowed: &dyn Fn(&str) -> u64) -> HashMap<String, u64> {
+/// How far a float in a text golden may be from C#'s: within `ulps` ULPs, or within `abs` of it (for values near
+/// zero, where a last-bit difference upstream is a huge number of ULPs).
+#[derive(Clone, Copy)]
+struct Tol {
+    ulps: u64,
+    abs: f32,
+}
+
+const EXACT: Tol = Tol { ulps: 0, abs: 0.0 };
+
+/// Compares two text dumps token by token: integers exactly, floats within `allowed(line)` for a line of the golden.
+/// Prints the largest ULP and absolute differences per line kind (the first word).
+fn compare_text(name: &str, produced: &str, allowed: &dyn Fn(&str) -> Tol) {
     let golden = read_text(name);
     let (g, p): (Vec<&str>, Vec<&str>) = (golden.lines().collect(), produced.lines().collect());
     assert_eq!(g.len(), p.len(), "{name}: number of lines");
-    let mut worst: HashMap<String, u64> = HashMap::new();
+    let mut worst: HashMap<String, (u64, f32)> = HashMap::new();
     let mut failures = Vec::new();
     for (i, (gl, pl)) in g.iter().zip(&p).enumerate() {
         let kind = gl.split([' ', ':']).next().unwrap_or("").to_string();
         let (gt, pt): (Vec<&str>, Vec<&str>) = (gl.split(' ').collect(), pl.split(' ').collect());
+        let tol = allowed(gl);
         let mut ok = gt.len() == pt.len();
-        let mut line_worst = 0;
+        let (mut line_ulps, mut line_abs) = (0u64, 0f32);
         if ok {
             for (a, b) in gt.iter().zip(&pt) {
                 let float = |t: &str| t.len() == 9 && t.starts_with('f') && u32::from_str_radix(&t[1..], 16).is_ok();
                 if float(a) && float(b) {
-                    let d = ulps(u32::from_str_radix(&a[1..], 16).unwrap(), u32::from_str_radix(&b[1..], 16).unwrap());
-                    line_worst = line_worst.max(d);
+                    let (x, y) = (u32::from_str_radix(&a[1..], 16).unwrap(), u32::from_str_radix(&b[1..], 16).unwrap());
+                    let d = ulps(x, y);
+                    let abs = (f32::from_bits(x) - f32::from_bits(y)).abs();
+                    let abs = if d == 0 { 0.0 } else if abs.is_nan() { f32::INFINITY } else { abs };
+                    line_ulps = line_ulps.max(d);
+                    line_abs = line_abs.max(abs);
+                    if d > tol.ulps && abs > tol.abs {
+                        ok = false;
+                    }
                 } else if a != b {
                     ok = false;
                 }
             }
         }
         let entry = worst.entry(kind).or_default();
-        *entry = (*entry).max(line_worst);
-        if !ok || line_worst > allowed(gl) {
-            failures.push(format!("line {}: {line_worst} ULPs\n  C#:   {gl}\n  Rust: {pl}", i + 1));
+        *entry = (entry.0.max(line_ulps), entry.1.max(line_abs));
+        if !ok {
+            failures.push(format!("line {}: {line_ulps} ULPs, {line_abs:e} apart
+  C#:   {gl}
+  Rust: {pl}", i + 1));
         }
     }
     let mut kinds: Vec<_> = worst.iter().collect();
-    kinds.sort();
-    println!("{name}: largest ULP difference by case: {kinds:?}");
-    assert!(failures.is_empty(), "{name}: {} lines differ\n{}", failures.len(), failures.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
-    worst
+    kinds.sort_by(|a, b| a.0.cmp(b.0));
+    println!("{name}: largest (ULP, absolute) difference by case: {kinds:?}");
+    assert!(failures.is_empty(), "{name}: {} lines differ
+{}", failures.len(), failures.iter().take(20).cloned().collect::<Vec<_>>().join("
+"));
 }
 
 const CHANNEL: [f32; 9] = [0.0, 0.0031, 0.04, 0.1, 0.25, 0.5, 0.73, 0.9, 1.0];
@@ -134,9 +155,11 @@ fn color_math_matches_csharp() {
             }
         }
     }
-    // Lab and the sRGB curves go through `powf` and `cbrt`, whose last bit can differ between C runtimes.
-    let worst = compare_text("imaging_color.txt", &s, &|line| if line.starts_with("rgb") || line.starts_with("linear") || line.starts_with("labToRgb") { 8 } else { 0 });
-    println!("imaging_color.txt: {worst:?}");
+    // Lab and the sRGB curves go through `powf` and `cbrt`. On Windows both sides call the same C runtime and match
+    // exactly; glibc's differ in the last bits.
+    // Lab channels run to about 100, so 1e-4 is a few ULPs there and far below a level (1/255) in sRGB.
+    let pow = Tol { ulps: 16, abs: 1e-4 };
+    compare_text("imaging_color.txt", &s, &|line| if line.starts_with("rgb") || line.starts_with("linear") || line.starts_with("labToRgb") { pow } else { EXACT });
 }
 
 fn dotnet_type(e: &LutError) -> &'static str {
@@ -174,7 +197,7 @@ fn color_lut_matches_csharp() {
             }
         }
     }
-    compare_text("imaging_lut.txt", &s, &|_| 0);
+    compare_text("imaging_lut.txt", &s, &|_| EXACT);
 }
 
 /// `Part7.Blobs`.
@@ -387,7 +410,7 @@ fn ops_tolerance(name: &str) -> Option<(u8, usize)> {
 #[test]
 fn image_and_mask_ops_match_csharp() {
     let (images, masks, text) = ops_cases();
-    compare_text("imaging_ops.txt", &text, &|_| 0);
+    compare_text("imaging_ops.txt", &text, &|_| EXACT);
     let goldens = read_pixels("imaging_ops.bin");
     assert_eq!(goldens.len(), images.len() + masks.len(), "number of cases");
     let (mut exact, mut report, mut failures) = (0, String::new(), Vec::new());
