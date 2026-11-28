@@ -84,12 +84,19 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-/// Copies the bytes of a blob DPAPI allocated, then frees it with `LocalFree`.
+/// Copies the bytes of a blob DPAPI allocated, then clears it (it may hold a decrypted password) and frees it with
+/// `LocalFree`.
 fn take_blob(out: DataBlob) -> Vec<u8> {
     if out.data.is_null() {
         return Vec::new();
     }
-    let bytes = unsafe { std::slice::from_raw_parts(out.data, out.size as usize) }.to_vec();
+    let len = out.size as usize;
+    let bytes = unsafe { std::slice::from_raw_parts(out.data, len) }.to_vec();
+    for i in 0..len {
+        // Volatile, so the clearing of memory about to be freed is not optimised away.
+        unsafe { std::ptr::write_volatile(out.data.add(i), 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
     unsafe { LocalFree(out.data.cast()) };
     bytes
 }

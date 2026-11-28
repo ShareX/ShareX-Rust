@@ -110,7 +110,8 @@ pub fn export_entries(state: &AppState) -> std::io::Result<Vec<(String, Vec<u8>)
     let mut config = state.config.clone();
     config.application_version = settings::SHAREX_VERSION.into();
     entries.push((transfer::APPLICATION_CONFIG_NAME.to_string(), serde_json::to_vec_pretty(&config).map_err(json)?));
-    let mut uploaders = state.uploaders.clone();
+    // As the file is saved: a value legacy ShareX stored encrypted stays encrypted unless the user changed it.
+    let mut uploaders = state.uploaders.as_saved().map_err(json)?;
     uploaders.application_version = settings::SHAREX_VERSION.into();
     let bytes = {
         let _legacy = sharex_uploaders::oauth::legacy_file_guard();

@@ -110,8 +110,8 @@ struct Entry {
     readable: bool,
     /// The digest of the value as loaded (the decrypted text, or empty).
     value: [u8; 32],
-    /// For a value inside a list (an FTP account), the digest of its list item without the value, so that a blob is
-    /// never put back into another account after the list changed.
+    /// For a value inside a list (an FTP account), the digest of what identifies its list item ([`item_digest`]), so
+    /// that a blob is never put back into another account after the list changed.
     item: Option<[u8; 32]>,
 }
 
@@ -134,7 +134,18 @@ fn split_pointer(pointer: &str) -> Option<(&str, String)> {
     Some((parent, last.replace("~1", "/").replace("~0", "~")))
 }
 
-/// The digest of the list item that holds `pointer`, without the value, when the value is inside a list.
+/// The fields that identify an account of a list of accounts: where it connects and as whom. Renaming the account
+/// or changing its other settings keeps its encrypted password; a different server or user name does not get it.
+fn identity_keys(list: &str) -> Option<&'static [&'static str]> {
+    match list {
+        "FTPAccountList" => Some(&["Protocol", "Host", "Port", "Username"]),
+        "LocalhostAccountList" => Some(&["LocalhostRoot", "Port", "UserName"]),
+        _ => None,
+    }
+}
+
+/// The digest of what identifies the list item that holds `pointer`, when the value is inside a list: its
+/// [`identity_keys`] for a list of accounts, otherwise the whole item without the value.
 fn item_digest(normalized: &Value, pointer: &str) -> Option<[u8; 32]> {
     let tokens: Vec<&str> = pointer.split('/').skip(1).collect();
     // The deepest array on the path: the item is the element of it the value is in.
@@ -154,6 +165,10 @@ fn item_digest(normalized: &Value, pointer: &str) -> Option<[u8; 32]> {
     let end = item_end?;
     let item_pointer: String = tokens[..end].iter().map(|t| format!("/{t}")).collect();
     let mut item = normalized.pointer(&item_pointer)?.clone();
+    if let Some(keys) = end.checked_sub(2).and_then(|i| tokens.get(i)).and_then(|list| identity_keys(list)) {
+        let identity: Vec<&Value> = keys.iter().map(|k| item.get(*k).unwrap_or(&Value::Null)).collect();
+        return Some(digest(&serde_json::to_vec(&identity).ok()?));
+    }
     let rest = &tokens[end..];
     if rest.is_empty() {
         // The value is the list item itself.
@@ -214,7 +229,12 @@ impl LegacySecrets {
     /// Puts the encrypted value back into `normalized` (the settings about to be saved) wherever the value is still
     /// the one that was loaded, in the same list item. A value the user changed is saved as it is now.
     pub(crate) fn restore(&self, normalized: &mut Value) {
-        for e in &self.entries {
+        self.restore_where(normalized, |_| true);
+    }
+
+    /// [`Self::restore`] for the entries `keep` accepts.
+    fn restore_where(&self, normalized: &mut Value, keep: impl Fn(&Entry) -> bool) {
+        for e in self.entries.iter().filter(|e| keep(e)) {
             let unchanged = normalized.pointer(&e.pointer).and_then(Value::as_str).is_some_and(|v| digest(v.as_bytes()) == e.value);
             if !unchanged || item_digest(normalized, &e.pointer) != e.item {
                 continue;
@@ -224,6 +244,60 @@ impl LegacySecrets {
             }
         }
     }
+
+    /// Keeps the entries whose pointer `keep` accepts.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.entries.retain(|e| keep(&e.pointer));
+    }
+}
+
+/// `config` as it is saved: every encrypted value the user did not change is the blob from the file again
+/// (`UploadersConfig.json` and the settings export).
+pub(crate) fn as_saved(config: &UploadersConfig) -> serde_json::Result<UploadersConfig> {
+    let mut value = legacy_value(config)?;
+    config.legacy_secrets.restore(&mut value);
+    from_legacy_free_value(value)
+}
+
+/// `config` with the blob back in every unreadable value that is still empty, except OAuth tokens (an account whose
+/// tokens cannot be read is signed out). For migrating to destination instances: the instance keeps the encrypted
+/// value, so it refuses to upload until the value is entered again instead of sending an empty one.
+pub(crate) fn with_unreadable_blobs(config: &UploadersConfig) -> serde_json::Result<UploadersConfig> {
+    let mut value = legacy_value(config)?;
+    config.legacy_secrets.restore_where(&mut value, |e| !e.readable && !is_oauth_pointer(&e.pointer));
+    from_legacy_free_value(value)
+}
+
+fn from_legacy_free_value(value: Value) -> serde_json::Result<UploadersConfig> {
+    let _legacy = crate::oauth::legacy_file_guard();
+    serde_json::from_value(value)
+}
+
+/// Whether `pointer` is inside an OAuth account (`ImgurOAuth2Info`, `FlickrOAuthInfo`, ...).
+fn is_oauth_pointer(pointer: &str) -> bool {
+    pointer.split('/').nth(1).is_some_and(|k| k.contains("OAuth"))
+}
+
+/// The destination a pointer into `UploadersConfig` belongs to ([`destination_of_key`] of its top-level key).
+pub(crate) fn destination_of_pointer(pointer: &str) -> Option<&'static str> {
+    pointer.split('/').nth(1).and_then(destination_of_key)
+}
+
+/// The names of what could not be read, for the migration report: `Mega: MegaPassword`.
+pub(crate) fn unreadable_report(config: &UploadersConfig) -> Vec<String> {
+    config
+        .legacy_secrets
+        .unreadable()
+        .map(|p| {
+            let field = split_pointer(p).map_or_else(String::new, |(_, last)| last);
+            let what = destination_of_pointer(p).unwrap_or("Settings");
+            if is_oauth_pointer(p) {
+                format!("{what}: the saved sign-in ({field}) was stored encrypted by ShareX and cannot be read here. Sign in again.")
+            } else {
+                format!("{what}: the saved {field} was stored encrypted by ShareX and cannot be read here. Enter it again in the destination settings.")
+            }
+        })
+        .collect()
 }
 
 /// The destination (`FileDestination`, `ImageDestination`, `TextDestination`, `UrlShortenerType` or
@@ -294,6 +368,10 @@ fn belongs_to(config: &UploadersConfig, pointer: &str, destination: &str) -> boo
     if !destination_of_key(key).is_some_and(|d| d.eq_ignore_ascii_case(destination)) {
         return false;
     }
+    // A value the configured mode does not use: Imgur's anonymous mode sends no OAuth token.
+    if key == "ImgurOAuth2Info" && config.imgur_account_type == crate::config::AccountType::Anonymous {
+        return false;
+    }
     let selected = match key {
         "FTPAccountList" => config.ftp_selected_file,
         "LocalhostAccountList" => config.localhost_selected_files,
@@ -321,13 +399,13 @@ pub fn refusal(config: &UploadersConfig, destination: &str) -> Option<String> {
     let pointer = blob.as_deref().or(pending.first().copied())?;
     let field = split_pointer(pointer).map_or_else(String::new, |(_, last)| last);
     Some(format!(
-        "The saved {field} of this destination was stored encrypted by ShareX and cannot be read here. Enter it again in the destination settings. Nothing was sent."
+        "The saved {field} of this destination was stored encrypted by ShareX and cannot be read here. Enter it again in the destination settings."
     ))
 }
 
 /// [`refusal`] as a failed upload.
 pub(crate) fn refuse(config: &UploadersConfig, destination: &str) -> Option<crate::UploadResult> {
-    refusal(config, destination).map(crate::UploadResult::error)
+    refusal(config, destination).map(|m| crate::UploadResult::error(format!("{m} Nothing was sent.")))
 }
 
 #[cfg(test)]
@@ -383,7 +461,7 @@ mod tests {
             "MegaPassword": "$DPAPIEncrypted$c2VjcmV0",
             "EmailPassword": "$DPAPIEncrypted$AAAA",
             "SendSpacePassword": "$DPAPIEncrypted$AAAB",
-            "FTPAccountList": [{"Name": "a", "Password": "$DPAPIEncrypted$AAAC"}, {"Name": "b", "Password": ""}]
+            "FTPAccountList": [{"Name": "a", "Host": "a.example", "Password": "$DPAPIEncrypted$AAAC"}, {"Name": "b", "Host": "b.example", "Password": ""}]
         });
         let mut loaded = file.clone();
         let found = unprotect_tree(&mut loaded, &fake);
@@ -408,7 +486,17 @@ mod tests {
         let mut removed = loaded.clone();
         removed["FTPAccountList"].as_array_mut().unwrap().remove(0);
         record.restore(&mut removed);
-        assert_eq!(removed["FTPAccountList"][0], json!({"Name": "b", "Password": ""}));
+        assert_eq!(removed["FTPAccountList"][0], json!({"Name": "b", "Host": "b.example", "Password": ""}));
+
+        // Renaming the account keeps its encrypted password; pointing it at another server does not.
+        let mut renamed = loaded.clone();
+        renamed["FTPAccountList"][0]["Name"] = json!("renamed");
+        record.restore(&mut renamed);
+        assert_eq!(renamed["FTPAccountList"][0]["Password"], file["FTPAccountList"][0]["Password"]);
+        let mut moved = loaded.clone();
+        moved["FTPAccountList"][0]["Host"] = json!("elsewhere.example");
+        record.restore(&mut moved);
+        assert_eq!(moved["FTPAccountList"][0]["Password"], "");
     }
 
     #[test]
@@ -483,7 +571,77 @@ mod tests {
         let target = crate::RouteTarget::Instance { id: inst.id.clone(), name: inst.name.clone(), uploader: inst.uploader.clone() };
         let interaction: std::sync::Arc<dyn crate::Interaction> = std::sync::Arc::new(crate::NoInteraction);
         let r = crate::routes::upload_resolved(&crate::Job::default(), &config, &routes, &target, std::sync::Arc::from(&b"x"[..]), "x.png", &interaction);
-        assert!(r.is_error() && r.errors_text().contains("MegaPassword"), "{}", r.errors_text());
+        assert!(r.is_error() && r.errors_text().contains("MegaPassword") && r.errors_text().contains("Nothing was sent"), "{}", r.errors_text());
+    }
+
+    /// A config loaded from `file` with nothing decryptable (as on Linux).
+    fn loaded(file: Value) -> UploadersConfig {
+        let mut raw = file;
+        let found = unprotect_tree(&mut raw, &|_| None);
+        let mut config: UploadersConfig = serde_json::from_value(raw).unwrap();
+        config.legacy_secrets = LegacySecrets::build(&legacy_value(&config).unwrap(), found);
+        config
+    }
+
+    fn instance(uploader: &str, settings: Value) -> crate::DestinationInstance {
+        crate::DestinationInstance { id: "i1".into(), name: "Mine".into(), uploader: uploader.into(), settings, accepts: Vec::new(), secret_ref: None }
+    }
+
+    #[test]
+    fn an_instance_with_its_own_settings_still_refuses_the_legacy_password_it_uses() {
+        let config = loaded(json!({"MegaEmail": "a@b.c", "MegaPassword": "$DPAPIEncrypted$AQAA"}));
+        let apply = |settings| crate::instance_secrets::try_apply_instance_to_config_with_secrets(&config, &instance("Mega", settings), None);
+        // The flat merge rebuilds the config; the unreadable password it still takes from the legacy account refuses.
+        let err = apply(json!({"MegaEmail": "other@b.c"})).unwrap_err();
+        assert!(err.contains("MegaPassword"), "{err}");
+        // An instance with its own password does not use the legacy one.
+        assert!(apply(json!({"MegaEmail": "other@b.c", "MegaPassword": "own"})).is_ok());
+    }
+
+    #[test]
+    fn an_ftp_instance_is_not_refused_for_another_accounts_password() {
+        let config = loaded(json!({"FTPAccountList": [{"Name": "a", "Host": "a.example", "Password": "$DPAPIEncrypted$AQAA"}]}));
+        let own = json!({"FTPAccountList": [{"Name": "b", "Host": "b.example", "Password": ""}]});
+        let (cfg, _) = crate::instance_secrets::try_apply_instance_to_config_with_secrets(&config, &instance("FTP", own), None).unwrap();
+        assert_eq!(refusal(&cfg, "FTP"), None);
+        assert!(cfg.legacy_secrets.is_empty());
+    }
+
+    #[test]
+    fn a_migrated_instance_keeps_the_unreadable_value_and_refuses_until_it_is_entered() {
+        // A Mega instance signs in with the session the legacy settings hold.
+        let config = loaded(json!({"MegaEmail": "a@b.c", "MegaSessionID": "$DPAPIEncrypted$AQAA", "MegaMasterKey": "$DPAPIEncrypted$AQAB"}));
+        let store = crate::oauth::MemorySecretStore::new();
+        let mut app = sharex_core::settings::ApplicationConfig::default();
+        app.default_task_settings.file_destination = "Mega".into();
+        let result = crate::instances::migrate_from_legacy_with_secrets(&app, &Default::default(), &config, Some(&store));
+        assert!(result.report.unmapped.iter().any(|u| u.contains("Mega") && u.contains("MegaSessionID")), "{:?}", result.report.unmapped);
+        let inst = result.table.instances.iter().find(|i| i.uploader == "Mega").expect("a Mega instance");
+        assert!(inst.secret_ref.is_some());
+        let err = crate::instance_secrets::try_apply_instance_to_config_with_secrets(&config, inst, Some(&store)).unwrap_err();
+        assert!((err.contains("MegaSessionID") || err.contains("MegaMasterKey")) && err.contains("again") && !err.contains("AQAA"), "{err}");
+    }
+
+    #[test]
+    fn the_export_holds_the_encrypted_values_as_the_file_does() {
+        let mut config = loaded(json!({"MegaPassword": "$DPAPIEncrypted$AQAA", "EmailPassword": "$DPAPIEncrypted$AQAB"}));
+        config.email_password = "entered".into();
+        let saved = config.as_saved().unwrap();
+        assert_eq!(saved.mega_password, "$DPAPIEncrypted$AQAA");
+        assert_eq!(saved.email_password, "entered");
+        // Nothing encrypted is left in the settings in use.
+        assert_eq!(config.mega_password, "");
+    }
+
+    #[test]
+    fn imgur_anonymous_uploads_do_not_need_the_unreadable_sign_in() {
+        let mut config = loaded(json!({
+            "ImgurAccountType": "Anonymous",
+            "ImgurOAuth2Info": {"Client_ID": "id", "Token": {"access_token": "$DPAPIEncrypted$AQAA", "refresh_token": "$DPAPIEncrypted$AQAB"}}
+        }));
+        assert_eq!(refusal(&config, "Imgur"), None);
+        config.imgur_account_type = crate::config::AccountType::User;
+        assert!(refusal(&config, "Imgur").is_some());
     }
 
     /// The Windows round trip: a value encrypted by `ProtectedData.Protect(…, null, CurrentUser)` as ShareX writes it

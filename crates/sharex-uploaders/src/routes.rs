@@ -1153,16 +1153,9 @@ pub fn upload_resolved_with_secrets(
                 // The pre-flight read the credentials a moment ago; if they cannot be read now, send nothing.
                 Err(e) => return UploadResult::error(format!("{e} Nothing was sent.")),
             };
+            // `try_apply_instance_to_config_with_secrets` refused a credential still encrypted by legacy ShareX, so
+            // nothing below (not even a token refresh) sends one.
             let mut instance_cfg = instance_cfg;
-            if inst.secret_ref.is_some() {
-                // The instance sends its own credentials, not the legacy account's: an empty one is its own choice
-                // (anonymous FTP, a guest paste), not a value that could not be read.
-                instance_cfg.legacy_secrets = Default::default();
-            }
-            // A credential still encrypted by legacy ShareX is never sent, not even to refresh a token.
-            if let Some(refused) = crate::legacy_secrets::refuse(&instance_cfg, uploader) {
-                return refused;
-            }
             let mut refresh_warning = None;
             if let Some(store) = secrets {
                 match crate::instance_oauth::refresh_before_upload(job, store, inst, &mut instance_cfg) {

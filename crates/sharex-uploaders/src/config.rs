@@ -1092,12 +1092,19 @@ impl UploadersConfig {
             let _legacy = crate::oauth::legacy_file_guard();
             return sharex_core::settings::save(self, path, backup_folder);
         }
-        // The values the file held encrypted go back as they were, unless the user changed them.
-        let mut value = crate::legacy_secrets::legacy_value(self)?;
-        self.legacy_secrets.restore(&mut value);
-        let file: Self = serde_json::from_value(value)?;
+        let file = self.as_saved()?;
         let _legacy = crate::oauth::legacy_file_guard();
         sharex_core::settings::save(&file, path, backup_folder)
+    }
+
+    /// The settings as `UploadersConfig.json` holds them: the values the file held encrypted by legacy ShareX are
+    /// the encrypted values again, unless the user changed them. Serialize it with
+    /// [`crate::oauth::legacy_file_guard`] held, as [`Self::save`] and the settings export do.
+    pub fn as_saved(&self) -> serde_json::Result<Self> {
+        if self.legacy_secrets.is_empty() {
+            return Ok(self.clone());
+        }
+        crate::legacy_secrets::as_saved(self)
     }
 
     /// The selected custom uploader of a kind, if the index is valid.
