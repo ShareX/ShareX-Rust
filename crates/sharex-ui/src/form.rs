@@ -214,6 +214,23 @@ pub fn combo_list(
     p: &Palette,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    combo_list_weighted(id, items, selected, min_width, keys, FontWeight::NORMAL, p, on_select)
+}
+
+/// [`combo_list`] with the items in `weight`. A C# `ComboBox` whose items are plain strings (`ItemsSource` of
+/// `string`) draws each through Avalonia's default data template, a `TextBlock`, which ShareX's base `TextBlock`
+/// style makes SemiBold.
+#[allow(clippy::too_many_arguments)]
+pub fn combo_list_weighted(
+    id: impl Into<ElementId>,
+    items: Vec<SharedString>,
+    selected: usize,
+    min_width: f32,
+    keys: crate::combo::ListKeys,
+    weight: FontWeight,
+    p: &Palette,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let on_select = std::rc::Rc::new(on_select);
     let hover = hsla(p.control_background_hover);
     let count = items.len();
@@ -239,7 +256,7 @@ pub fn combo_list(
                 .my(px(1.0))
                 .rounded(px(4.0))
                 .whitespace_nowrap()
-                .font_weight(FontWeight::NORMAL)
+                .font_weight(weight)
                 .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
                 .when(is_selected, |d| d.bg(accent_gradient(p)))
                 .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
@@ -248,7 +265,9 @@ pub fn combo_list(
                 .on_click(move |_, w, cx| f(i, w, cx)),
         );
     }
-    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0))
+    // No shadow: Fluent's `ComboBox` popup border sets no `BoxShadow` (measured on screen: nothing changes outside the
+    // C# drop-down when it opens), as for the menus (#567).
+    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0).content_top(4.0))
         .min_w(px(min_width))
         .max_h(px(400.0))
         .overflow_y_scroll()
@@ -257,13 +276,6 @@ pub fn combo_list(
         .border_1()
         .border_color(hsla(p.border))
         .rounded(px(6.0))
-        .shadow(vec![gpui::BoxShadow {
-            color: hsla(sharex_theme::Rgba8::argb(0x40000000)),
-            offset: gpui::point(px(0.0), px(8.0)),
-            blur_radius: px(16.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
         .into_any_element()
 }
 

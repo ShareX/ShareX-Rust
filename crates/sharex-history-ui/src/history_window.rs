@@ -1191,7 +1191,8 @@ impl HistoryView {
                 this.close_search(cx);
             }),
         );
-        gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(2)
+        // At the search box's top left, as for the filter lists ([`Self::list_popup`]).
+        gpui::deferred(div().absolute().top_0().left_0().child(gpui::anchored().child(div().pt(px(42.0)).child(list)))).with_priority(2)
     }
 
     fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1446,8 +1447,12 @@ impl HistoryView {
                     .cursor_pointer()
                     .child(icon(i::CHEVRON_DOWN, 14.0, p.text))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        // A press on the combo focuses it, and it gives the focus to its text box (`OnGotFocus`).
-                        this.adv.host.update(cx, |s, cx| s.focus(window, cx));
+                        // A press on the combo focuses it, and it gives the focus to its text box and selects the text
+                        // (`ComboBox.OnGotFocus`: `_inputTextBox.Focus(); _inputTextBox.SelectAll();`).
+                        this.adv.host.update(cx, |s, cx| {
+                            s.focus(window, cx);
+                            s.select_all(window, cx);
+                        });
                         this.popup = if this.popup == Some(Popup::Host) { None } else { Some(Popup::Host) };
                         cx.notify();
                     })),
@@ -1594,12 +1599,14 @@ impl HistoryView {
             _ => editable.as_ref().and_then(|(_, keys)| edit_combo::matching_item(&keys.items, &self.adv.host.read(cx).value())).unwrap_or(usize::MAX),
         };
         let labels: Vec<SharedString> = items.iter().cloned().map(SharedString::from).collect();
-        let list = sharex_ui::form::combo_list(
+        // `TypeFilterComboBox` and `HostFilterComboBox` get plain strings as items, so they are SemiBold `TextBlock`s.
+        let list = sharex_ui::form::combo_list_weighted(
             "filter-list",
             labels,
             selected,
             min_width,
             keys,
+            FontWeight::SEMIBOLD,
             &p,
             by_value(cx, move |this, i: usize, window, cx| match items.get(i) {
                 Some(v) => this.pick_from_list(popup, v, window, cx),
@@ -1614,7 +1621,13 @@ impl HistoryView {
             Some((state, keys)) => edit_combo::list(&state, keys, list, cx).into_any_element(),
             None => list,
         };
-        gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(2)
+        // Fluent's `ComboBox` popup is `Placement="Bottom"`: 2px below the 40px box and centred on it, so a list wider
+        // than the box (a long host) sticks out on both sides. The list sits in a box that doesn't shrink, so it keeps
+        // its content width instead of the box's.
+        let list = div().w(px(min_width)).flex().justify_center().child(div().flex_none().child(list));
+        // The `anchored` element is absolutely positioned. Left at its static place in the combo's (block) parent, it
+        // would sit below the box and the 42px would come on top of that; at the parent's top left it starts at the box.
+        gpui::deferred(div().absolute().top_0().left_0().child(gpui::anchored().child(div().pt(px(42.0)).child(list)))).with_priority(2)
     }
 
     /// A `DatePicker` (`FromDatePicker` or `ToDatePicker`).
