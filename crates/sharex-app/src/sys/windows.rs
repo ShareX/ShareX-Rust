@@ -235,6 +235,12 @@ pub fn make_frame_only(native_handle: isize, width: i32, height: i32, border: i3
         .detach();
 }
 
+/// Whether a window is minimized (`IsIconic`), which GPUI does not report.
+pub fn is_minimized(native_handle: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+    native_handle != 0 && unsafe { IsIconic(native_handle as windows_sys::Win32::Foundation::HWND) } != 0
+}
+
 /// Brings a window to the front by its native handle (`SetForegroundWindow`), so that GPUI's activation after it, which
 /// presses Alt to win the foreground, presses it in this window rather than in the one in front (whose access keys
 /// would show). Call it outside GPUI's updates: the activation messages come in synchronously.

@@ -36,6 +36,7 @@ pub mod hotkeys;
 pub mod icon_converter_window;
 pub mod icon_pack_prompt;
 pub mod image_combiner_window;
+pub mod auto_capture_window;
 pub mod background_remover_window;
 pub mod comparison_slider;
 pub mod image_comparer_window;

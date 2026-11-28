@@ -53,6 +53,12 @@ pub fn window_placement(_rect: super::DesktopRect, _cx: &gpui::App) -> Option<(g
 /// A frame-only, click-through window region is only set on Windows; elsewhere the border window is left as it is.
 pub fn make_frame_only(_native_handle: isize, _width: i32, _height: i32, _border: i32, _cx: &gpui::App) {}
 
+/// Whether a window is minimized: not read outside Windows yet (GPUI does not report it), so a tool that hides in
+/// the tray when minimized does so only from its Start button there.
+pub fn is_minimized(_native_handle: isize) -> bool {
+    false
+}
+
 /// Only needed on Windows, where GPUI's activation presses Alt.
 pub fn set_foreground(_native_handle: isize) {}
 

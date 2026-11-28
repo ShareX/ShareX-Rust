@@ -15,10 +15,6 @@ RegionCaptureOptions.ShowFPS # ShareX 21 key the Avalonia app dropped; Region Ca
 [known-sc01-gap]
 
 [csharp-only]
-ApplicationConfig.AutoCaptureMinimizeToTray # Auto capture tool settings: the tool is not ported yet; kept through `other`
-ApplicationConfig.AutoCaptureRegion # Auto capture tool settings: the tool is not ported yet; kept through `other`
-ApplicationConfig.AutoCaptureRepeatTime # Auto capture tool settings: the tool is not ported yet; kept through `other`
-ApplicationConfig.AutoCaptureWaitUpload # Auto capture tool settings: the tool is not ported yet; kept through `other`
 ApplicationConfig.AutoCleanupBackupFiles # Auto cleanup of backup and log files is not ported yet; kept through `other`
 ApplicationConfig.AutoCleanupLogFiles # Auto cleanup of backup and log files is not ported yet; kept through `other`
 ApplicationConfig.CheckPreReleaseUpdates # C# keeps it only for backward compatibility (TEMP in ApplicationConfig.cs); kept through `other`
