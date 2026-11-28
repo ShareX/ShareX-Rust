@@ -1,0 +1,329 @@
+//! macOS and Linux register the native messaging host with a manifest file in a folder each browser reads, instead of
+//! a registry key (#500, D074). The folders and the manifest are worked out here from a home folder, without touching
+//! the system, so the macOS layout is tested on Linux too; `sys::shell::NATIVE_MESSAGING` picks this system's layout.
+
+use super::Browser;
+use std::path::{Path, PathBuf};
+
+/// Where the browsers read native messaging manifests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// `~/.config/<browser>/NativeMessagingHosts`, `~/.mozilla/native-messaging-hosts`.
+    Linux,
+    /// `~/Library/Application Support/<browser>/NativeMessagingHosts`, `.../Mozilla/NativeMessagingHosts`.
+    MacOs,
+}
+
+/// The Chrome-family browsers' configuration folders under the home folder: Google Chrome first, then Chromium,
+/// Brave and Edge.
+pub fn chrome_family_folders(home: &Path, layout: Layout) -> Vec<PathBuf> {
+    match layout {
+        Layout::Linux => {
+            let config = home.join(".config");
+            ["google-chrome", "chromium", "BraveSoftware/Brave-Browser", "microsoft-edge"].iter().map(|f| config.join(f)).collect()
+        }
+        Layout::MacOs => {
+            let support = home.join("Library/Application Support");
+            ["Google/Chrome", "Chromium", "BraveSoftware/Brave-Browser", "Microsoft Edge"].iter().map(|f| support.join(f)).collect()
+        }
+    }
+}
+
+/// The host name, which is also the manifest's file name without `.json` (the browsers look the file up by name).
+pub fn host_name(browser: Browser) -> &'static str {
+    match browser {
+        Browser::Chrome => "com.getsharex.sharex",
+        Browser::Firefox => "ShareX",
+    }
+}
+
+/// Every manifest file a browser could read, whether or not the browser is installed: what turning off removes.
+pub fn all_manifests(home: &Path, layout: Layout, browser: Browser) -> Vec<PathBuf> {
+    let file = format!("{}.json", host_name(browser));
+    match browser {
+        Browser::Chrome => chrome_family_folders(home, layout).into_iter().map(|f| f.join("NativeMessagingHosts").join(&file)).collect(),
+        Browser::Firefox => vec![match layout {
+            Layout::Linux => home.join(".mozilla/native-messaging-hosts").join(file),
+            Layout::MacOs => home.join("Library/Application Support/Mozilla/NativeMessagingHosts").join(file),
+        }],
+    }
+}
+
+/// The manifests turning on writes: Google Chrome's always, and Chromium's, Brave's and Edge's when that browser's
+/// configuration folder is there. Firefox has one folder. The box reads as on when every one of these points at this
+/// host, so a browser installed later shows the box off until it is ticked again.
+pub fn target_manifests(home: &Path, layout: Layout, browser: Browser) -> Vec<PathBuf> {
+    let all = all_manifests(home, layout, browser);
+    match browser {
+        Browser::Chrome => {
+            let folders = chrome_family_folders(home, layout);
+            all.into_iter().zip(folders).enumerate().filter(|(i, (_, folder))| *i == 0 || folder.is_dir()).map(|(_, (m, _))| m).collect()
+        }
+        Browser::Firefox => all,
+    }
+}
+
+/// The manifest the build ships for Windows (`crates/sharex-native-messaging-host/assets`), which names the host, its
+/// description and the extension allowed to talk to it.
+fn asset(browser: Browser) -> &'static str {
+    match browser {
+        Browser::Chrome => include_str!("../../../sharex-native-messaging-host/assets/host-manifest-chrome.json"),
+        Browser::Firefox => include_str!("../../../sharex-native-messaging-host/assets/host-manifest-firefox.json"),
+    }
+}
+
+/// The manifest to write: the Windows one with `path` set to the host's absolute path (the browsers take a relative
+/// path on Windows only).
+pub fn manifest_json(browser: Browser, host: &Path) -> String {
+    let mut manifest: serde_json::Value = serde_json::from_str(asset(browser)).expect("the shipped manifest is JSON");
+    manifest["path"] = serde_json::Value::String(host.to_string_lossy().into_owned());
+    let mut text = serde_json::to_string_pretty(&manifest).expect("a JSON value serializes");
+    text.push('\n');
+    text
+}
+
+/// The native messaging host, next to ShareX's executable.
+pub fn host_path(exe: &Path) -> PathBuf {
+    exe.with_file_name(format!("sharex-native-messaging-host{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Whether `manifest` is a regular file (not a symlink) for this browser's host that starts `host`.
+fn points_at(manifest: &Path, browser: Browser, host: &Path) -> bool {
+    if !std::fs::symlink_metadata(manifest).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(manifest) else { return false };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+    value["name"] == host_name(browser) && value["path"].as_str().is_some_and(|p| Path::new(p) == host)
+}
+
+/// The box's state: every manifest turning on would write is there and starts this host.
+pub fn is_registered_in(home: &Path, layout: Layout, browser: Browser, host: &Path) -> bool {
+    target_manifests(home, layout, browser).iter().all(|m| points_at(m, browser, host))
+}
+
+/// Removes the manifests from every folder (regular files only) and, when `on`, writes them again pointing at `host`,
+/// as the C# app removes the key before writing it. Stops at the first error.
+pub fn set_in(home: &Path, layout: Layout, browser: Browser, host: &Path, on: bool) -> std::io::Result<()> {
+    for manifest in all_manifests(home, layout, browser) {
+        if std::fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
+            std::fs::remove_file(&manifest)?;
+        }
+    }
+    if !on {
+        return Ok(());
+    }
+    let contents = manifest_json(browser, host);
+    for manifest in target_manifests(home, layout, browser) {
+        write(&manifest, &contents)?;
+    }
+    Ok(())
+}
+
+/// Writes through a temp file in the same folder and a rename, so a browser never reads half a manifest. Anything still
+/// in the way (a symlink, a folder) is left alone.
+fn write(path: &Path, contents: &str) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} is in the way and was not replaced.", path.display())));
+    }
+    let parent = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let temp = parent.join(format!(".sharex-{}.tmp", std::process::id()));
+    let result = std::fs::write(&temp, contents).and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+/// The host this copy registers, or why none can be: an AppImage's executable is in a mount that is gone when it
+/// exits, and a Flatpak's or Snap's is a path only the sandbox sees. `exists` says whether the host file is there.
+pub fn resolve_host(appimage: bool, sandboxed: bool, exe: std::io::Result<PathBuf>, exists: impl Fn(&Path) -> bool) -> Result<PathBuf, String> {
+    if appimage {
+        return Err("Browser extension support is not available when ShareX runs as an AppImage.".into());
+    }
+    if sandboxed {
+        return Err("Browser extension support is not available in a Flatpak or Snap sandbox.".into());
+    }
+    let host = host_path(&exe.map_err(|e| e.to_string())?);
+    if !exists(&host) {
+        return Err(format!("File not found: {}", host.display()));
+    }
+    Ok(host)
+}
+
+fn current_host() -> Result<PathBuf, String> {
+    let appimage = std::env::var_os("APPIMAGE").is_some_and(|p| !p.is_empty());
+    let sandboxed = Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some_and(|s| !s.is_empty());
+    resolve_host(appimage, sandboxed, std::env::current_exe(), Path::is_file)
+}
+
+/// Whether the host is registered for this browser for the current user.
+pub fn enabled(layout: Layout, browser: Browser) -> bool {
+    let (Some(home), Ok(host)) = (dirs::home_dir(), current_host()) else { return false };
+    is_registered_in(&home, layout, browser, &host)
+}
+
+/// Registers or removes the host; the error is shown to the user. Turning off works without a host.
+pub fn set(layout: Layout, browser: Browser, on: bool) -> Result<(), String> {
+    let Some(home) = dirs::home_dir() else { return Err("The home folder could not be found.".into()) };
+    let host = match current_host() {
+        Ok(host) => host,
+        Err(_) if !on => PathBuf::new(),
+        Err(e) => return Err(e),
+    };
+    let result = set_in(&home, layout, browser, &host, on).map_err(|e| e.to_string());
+    if let Err(e) = &result {
+        log::error!("{browser:?} native messaging host: {e}");
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_home(test: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("sharex native messaging {test} {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    fn read(path: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_manifests_match_the_windows_ones_with_the_hosts_absolute_path() {
+        let host = Path::new("/opt/Share X/sharex-native-messaging-host");
+        let chrome: serde_json::Value = serde_json::from_str(&manifest_json(Browser::Chrome, host)).unwrap();
+        assert_eq!(
+            chrome,
+            serde_json::json!({
+                "name": "com.getsharex.sharex",
+                "description": "ShareX",
+                "path": "/opt/Share X/sharex-native-messaging-host",
+                "type": "stdio",
+                "allowed_origins": ["chrome-extension://nlkoigbdolhchiicbonbihbphgamnaoc/"]
+            })
+        );
+        let firefox: serde_json::Value = serde_json::from_str(&manifest_json(Browser::Firefox, host)).unwrap();
+        assert_eq!(
+            firefox,
+            serde_json::json!({
+                "name": "ShareX",
+                "description": "ShareX",
+                "path": "/opt/Share X/sharex-native-messaging-host",
+                "type": "stdio",
+                "allowed_extensions": ["firefox@getsharex.com"]
+            })
+        );
+        #[cfg(not(windows))]
+        assert_eq!(host_path(Path::new("/opt/Share X/sharex")), host);
+    }
+
+    #[test]
+    fn the_manifest_folders_are_each_browsers_own_on_linux_and_macos() {
+        let home = Path::new("/home/me");
+        assert_eq!(
+            all_manifests(home, Layout::Linux, Browser::Chrome),
+            [
+                "/home/me/.config/google-chrome/NativeMessagingHosts/com.getsharex.sharex.json",
+                "/home/me/.config/chromium/NativeMessagingHosts/com.getsharex.sharex.json",
+                "/home/me/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/com.getsharex.sharex.json",
+                "/home/me/.config/microsoft-edge/NativeMessagingHosts/com.getsharex.sharex.json",
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(all_manifests(home, Layout::Linux, Browser::Firefox), [PathBuf::from("/home/me/.mozilla/native-messaging-hosts/ShareX.json")]);
+        let home = Path::new("/Users/me");
+        assert_eq!(
+            all_manifests(home, Layout::MacOs, Browser::Chrome),
+            [
+                "/Users/me/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.getsharex.sharex.json",
+                "/Users/me/Library/Application Support/Chromium/NativeMessagingHosts/com.getsharex.sharex.json",
+                "/Users/me/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts/com.getsharex.sharex.json",
+                "/Users/me/Library/Application Support/Microsoft Edge/NativeMessagingHosts/com.getsharex.sharex.json",
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(
+            all_manifests(home, Layout::MacOs, Browser::Firefox),
+            [PathBuf::from("/Users/me/Library/Application Support/Mozilla/NativeMessagingHosts/ShareX.json")]
+        );
+    }
+
+    #[test]
+    fn chrome_and_the_installed_chromium_browsers_are_registered_and_read_back() {
+        for layout in [Layout::Linux, Layout::MacOs] {
+            let home = temp_home(&format!("{layout:?}"));
+            let host = Path::new("/opt/ShareX/sharex-native-messaging-host");
+            let all = all_manifests(&home, layout, Browser::Chrome);
+            let folders = chrome_family_folders(&home, layout);
+            // Brave is installed (its folder is there); Chromium and Edge are not.
+            std::fs::create_dir_all(&folders[2]).unwrap();
+            assert!(!is_registered_in(&home, layout, Browser::Chrome, host));
+            set_in(&home, layout, Browser::Chrome, host, true).unwrap();
+            assert!(all[0].is_file() && !all[1].exists() && all[2].is_file() && !all[3].exists(), "{layout:?}");
+            assert!(!folders[1].exists() && !folders[3].exists(), "{layout:?}");
+            assert_eq!(read(&all[0])["path"], "/opt/ShareX/sharex-native-messaging-host");
+            assert!(is_registered_in(&home, layout, Browser::Chrome, host));
+            // Another copy's host reads as off.
+            assert!(!is_registered_in(&home, layout, Browser::Chrome, Path::new("/elsewhere/sharex-native-messaging-host")));
+            // A browser installed later shows the box off until it is ticked again.
+            std::fs::create_dir_all(&folders[3]).unwrap();
+            assert!(!is_registered_in(&home, layout, Browser::Chrome, host));
+            set_in(&home, layout, Browser::Chrome, host, true).unwrap();
+            assert!(all[3].is_file() && is_registered_in(&home, layout, Browser::Chrome, host));
+            // Turning off removes every manifest and leaves the browsers' folders.
+            set_in(&home, layout, Browser::Chrome, host, false).unwrap();
+            assert!(all.iter().all(|m| !m.exists()) && folders[2].is_dir());
+            assert!(!is_registered_in(&home, layout, Browser::Chrome, host));
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
+    fn firefox_is_registered_in_its_one_folder_and_removed_again() {
+        let home = temp_home("firefox");
+        let host = Path::new("/opt/ShareX/sharex-native-messaging-host");
+        let manifest = home.join(".mozilla/native-messaging-hosts/ShareX.json");
+        set_in(&home, Layout::Linux, Browser::Firefox, host, true).unwrap();
+        assert_eq!(read(&manifest)["allowed_extensions"][0], "firefox@getsharex.com");
+        assert!(is_registered_in(&home, Layout::Linux, Browser::Firefox, host));
+        // A manifest naming another host is not ShareX's Firefox registration.
+        std::fs::write(&manifest, manifest_json(Browser::Chrome, host)).unwrap();
+        assert!(!is_registered_in(&home, Layout::Linux, Browser::Firefox, host));
+        set_in(&home, Layout::Linux, Browser::Firefox, host, false).unwrap();
+        assert!(!manifest.exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_manifest_is_neither_read_nor_replaced_nor_removed() {
+        let home = temp_home("symlink");
+        let host = Path::new("/opt/ShareX/sharex-native-messaging-host");
+        let manifest = home.join(".mozilla/native-messaging-hosts/ShareX.json");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        let real = home.join("real.json");
+        std::fs::write(&real, manifest_json(Browser::Firefox, host)).unwrap();
+        std::os::unix::fs::symlink(&real, &manifest).unwrap();
+        assert!(!is_registered_in(&home, Layout::Linux, Browser::Firefox, host));
+        assert!(set_in(&home, Layout::Linux, Browser::Firefox, host, true).is_err());
+        set_in(&home, Layout::Linux, Browser::Firefox, host, false).unwrap();
+        assert!(std::fs::symlink_metadata(&manifest).is_ok() && real.is_file());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_missing_host_an_appimage_or_a_sandbox_registers_nothing() {
+        let exe = || Ok(PathBuf::from("/opt/ShareX/sharex"));
+        assert_eq!(resolve_host(false, false, exe(), |_| true).unwrap(), Path::new("/opt/ShareX/sharex-native-messaging-host"));
+        assert_eq!(resolve_host(false, false, exe(), |_| false).unwrap_err(), "File not found: /opt/ShareX/sharex-native-messaging-host");
+        assert!(resolve_host(true, false, exe(), |_| true).unwrap_err().contains("AppImage"));
+        assert!(resolve_host(false, true, exe(), |_| true).unwrap_err().contains("Flatpak"));
+    }
+}

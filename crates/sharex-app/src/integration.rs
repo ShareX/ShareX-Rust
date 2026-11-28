@@ -4,7 +4,8 @@
 //! The keys, values and command lines are worked out here, without touching the system, so they are tested on every
 //! platform. They are written through a [`Registry`]: the current user's hive on Windows (`sys::shell`), a map in
 //! the tests. The C# app runs on Windows only, so on macOS and Linux [`sys::shell::AVAILABLE`] is false and the
-//! Integration page shows none of these options.
+//! Integration page shows none of these options; the browser extensions' native messaging host is registered there
+//! with manifest files instead ([`native_messaging`]).
 
 use crate::sys::shell as sys;
 use sharex_l10n::{main as m, tr};
@@ -324,6 +325,9 @@ pub fn browser_entry(browser: Browser, manifest: &Path) -> Entry {
 /// `CheckChromeExtensionSupport`, `CheckFirefoxAddonSupport`: the key points at this executable's manifest, and the
 /// manifest is there. False where the system has no registry.
 pub fn browser_enabled(browser: Browser) -> bool {
+    if let Some(layout) = sys::NATIVE_MESSAGING {
+        return native_messaging::enabled(layout, browser);
+    }
     let Ok(exe) = std::env::current_exe() else { return false };
     let manifest = browser.manifest_path(&exe);
     let entry = browser_entry(browser, &manifest);
@@ -331,11 +335,25 @@ pub fn browser_enabled(browser: Browser) -> bool {
 }
 
 /// `CreateChromeExtensionSupport`, `CreateFirefoxAddonSupport`: removes the key, then writes it again when turning on.
-/// Errors are logged, as the C# app writes them to the debug log.
-pub fn set_browser(browser: Browser, on: bool) {
-    let Ok(exe) = std::env::current_exe() else { return };
+/// On Windows errors are only logged, as the C# app writes them to the debug log; on macOS and Linux, which write
+/// manifest files instead (D074), the error is returned for the page to show.
+pub fn set_browser(browser: Browser, on: bool) -> Result<(), String> {
+    if let Some(layout) = sys::NATIVE_MESSAGING {
+        return native_messaging::set(layout, browser, on);
+    }
+    let Ok(exe) = std::env::current_exe() else { return Ok(()) };
     apply(&browser_entry(browser, &browser.manifest_path(&exe)), on, &format!("{browser:?} native messaging host"));
+    Ok(())
 }
+
+/// Whether this system has the Chrome extension and Firefox addon cards: Windows through the registry, macOS and
+/// Linux through manifest files.
+pub fn browsers_available() -> bool {
+    sys::AVAILABLE || sys::NATIVE_MESSAGING.is_some()
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+pub mod native_messaging;
 
 /// The Linux file manager entries (#399): "Upload with ShareX" and "Edit with ShareX Image editor" in the context
 /// menus of Dolphin, Nemo and Nautilus. The files are written by `sys::shell::file_manager`; this is the glue to the
