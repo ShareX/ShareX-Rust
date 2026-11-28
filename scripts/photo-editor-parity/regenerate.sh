@@ -19,5 +19,7 @@ if [ "${1:-}" = bench ]; then
     echo "Rust:"; cargo run -q --release -p sharex-photo-editor --example bench_compositor --manifest-path "$ROOT/Cargo.toml"
     exit
 fi
+# The Rust-written project the C# core opens (project_rs.sxpe), from the same document Part5.Build makes.
+cargo run -q -p sharex-photo-editor --example write_project_golden --manifest-path "$ROOT/Cargo.toml" -- "$ROOT/crates/sharex-photo-editor/tests/golden/project_rs.sxpe"
 "$EXE" "$ROOT/crates/sharex-photo-editor/tests/golden"
 cargo test -q -p sharex-photo-editor --manifest-path "$ROOT/Cargo.toml"

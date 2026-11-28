@@ -11,7 +11,8 @@ use crate::scroll_bar::ScrollBarExt;
 use crate::code_menu::CodeEntry;
 use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box, settings_text_box_for, text_box_frame_for};
 use crate::{hsla, icon, Theme};
-use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui::component::Sizable as _;
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -35,6 +36,8 @@ pub enum Row {
     Combo { label: Option<SharedString>, options: Vec<SharedString>, get: Get<usize>, set: Set<usize>, enabled: Option<Get<bool>>, min_width: f32 },
     /// `code_menu`: the box's variables menu ([`Row::code_menu`]).
     Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool, code_menu: Option<Vec<CodeEntry>> },
+    /// A multi-line text box ([`Row::text_area`]).
+    TextArea { label: Option<SharedString>, get: Get<String>, set: Set<String>, min_height: f32 },
     Number { label: SharedString, min: f64, max: f64, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString> },
     Buttons(Vec<(SharedString, Action)>),
     /// A text box with buttons after it (`Grid ColumnDefinitions="*,Auto,Auto"`), like a path with Browse and Open.
@@ -74,6 +77,14 @@ impl Row {
 
     pub fn text(label: impl Into<SharedString>, get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static) -> Self {
         Row::Text { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), password: false, code_menu: None }
+    }
+
+    /// A multi-line `TextBox.form-control` (`AcceptsReturn`, `TextWrapping = Wrap`, `MinHeight = min_height`): Enter
+    /// adds a line, long lines wrap, and with ShareX's `TextBox` style (`VerticalContentAlignment = Center`) the lines
+    /// sit in the middle of the box, which grows with them past `min_height` while the page scrolls
+    /// ([`crate::text_area::VerticalContent::Center`]).
+    pub fn text_area(label: impl Into<SharedString>, min_height: f32, get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static) -> Self {
+        Row::TextArea { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), min_height }
     }
 
     pub fn number(label: impl Into<SharedString>, min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Self {
@@ -154,7 +165,7 @@ impl Row {
     pub(crate) fn control_name(&self) -> SharedString {
         match self {
             Row::Check { label, .. } | Row::Number { label, .. } => label.clone(),
-            Row::Combo { label, .. } | Row::Text { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.clone().unwrap_or_default(),
+            Row::Combo { label, .. } | Row::Text { label, .. } | Row::TextArea { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.clone().unwrap_or_default(),
             Row::Visible { row, .. } => row.control_name(),
             _ => SharedString::default(),
         }
@@ -163,7 +174,7 @@ impl Row {
     fn label(&self) -> Option<&str> {
         match self {
             Row::Check { label, .. } | Row::Number { label, .. } | Row::LabeledCustom { label, .. } => Some(label),
-            Row::Combo { label, .. } | Row::Text { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.as_deref(),
+            Row::Combo { label, .. } | Row::Text { label, .. } | Row::TextArea { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.as_deref(),
             Row::Hint(t) => Some(t),
             Row::Visible { row, .. } => row.label(),
             _ => None,
@@ -257,6 +268,8 @@ pub struct SettingsView {
     /// without room there, above it (Avalonia's `Popup` placement).
     color_buttons: Rc<std::cell::RefCell<HashMap<String, gpui::Bounds<gpui::Pixels>>>>,
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
+    /// The states of the `Row::TextArea` boxes, by row key.
+    text_areas: HashMap<String, (Entity<TextareaState>, Subscription)>,
     /// The stored value each `Row::TextButtons` box last showed, by row key.
     synced: HashMap<String, String>,
     focus: FocusHandle,
@@ -331,6 +344,7 @@ impl SettingsView {
             open_color: None,
             color_buttons: Rc::default(),
             inputs: HashMap::new(),
+            text_areas: HashMap::new(),
             synced: HashMap::new(),
             focus: crate::focus::initial_focus(window, cx),
             page_scroll: gpui::ScrollHandle::new(),
@@ -413,6 +427,26 @@ impl SettingsView {
             }
         });
         self.inputs.insert(key.to_string(), (state.clone(), sub));
+        state
+    }
+
+    /// The state of a [`Row::TextArea`] box, made on its first render: wrapping, and as tall as its lines so the box
+    /// can centre them and grow with them ([`crate::text_area::centred`]).
+    fn text_area(&mut self, key: &str, value: String, set: Set<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
+        if let Some((state, _)) = self.text_areas.get(key) {
+            return state.clone();
+        }
+        let state = cx.new(|cx| crate::text_area::centred(TextareaState::new(window, cx).soft_wrap(true), cx).default_value(value));
+        let on_change = self.on_change.clone();
+        let sub = cx.subscribe(&state, move |_, state, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                let v = state.read(cx).value().to_string();
+                set(v, cx);
+                on_change(cx);
+                cx.notify();
+            }
+        });
+        self.text_areas.insert(key.to_string(), (state.clone(), sub));
         state
     }
 
@@ -509,6 +543,27 @@ impl SettingsView {
                     None => input,
                 };
                 let control = settings_text_box_for(&state.focus_handle(cx), true, &p, &d).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
+                labeled(label, div().flex_1().flex().child(control).into_any_element())
+            }
+            Row::TextArea { label, get, set, min_height } => {
+                let value = get(cx);
+                let state = self.text_area(&key, value, set.clone(), window, cx);
+                let size = gpui::component::Size::XSmall;
+                // `TextBox` text: Inter 14, at its own line height (ascent and descent), as Avalonia lays the lines.
+                let text_area = crate::text_menu::textarea(
+                    Textarea::new(&state).appearance(false).aria_label(row.control_name()).with_size(size).text_size(px(14.0)).line_height(px(14.0 * crate::fonts::INTER_LINE_HEIGHT)),
+                    &state,
+                );
+                // The box's padding (`ControlPadding`) less the editor padding GPUI Kit keeps at the text's left and right.
+                let px_frame = (d.settings_control_padding.left - f32::from(size.input_px())).max(0.0);
+                let control = crate::text_area::text_area_box(&state, crate::text_area::VerticalContent::Center, size, true, &p, text_area, cx)
+                    .min_w(px(300.0))
+                    .flex_1()
+                    .min_h(px(*min_height))
+                    .px(px(px_frame))
+                    .py(px(d.settings_control_padding.top))
+                    .child(crate::focus::reveal(&state.focus_handle(cx)))
+                    .into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
             Row::Number { label, min, max, get, set, suffix } => {
@@ -916,6 +971,7 @@ impl Render for SettingsView {
         // Inputs of other pages are dropped so they rebuild from the settings when shown again.
         let prefix = format!("{}-", self.selected);
         self.inputs.retain(|k, _| k.starts_with(&prefix));
+        self.text_areas.retain(|k, _| k.starts_with(&prefix));
         self.synced.retain(|k, _| k.starts_with(&prefix));
 
         let entity = cx.entity();

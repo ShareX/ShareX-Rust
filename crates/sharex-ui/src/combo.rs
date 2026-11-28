@@ -504,7 +504,7 @@ pub fn focus_ring(p: &Palette) -> impl IntoElement {
 /// - never past the bounds' top (a list taller than the bounds is made as tall as them, [`drop_down`]).
 ///
 /// The reference's bounds are the screen's work area, since its popup is a window of its own; a GPUI list is drawn in
-/// its window, so the window's are used (D067 in `DIFFERENCES.md`).
+/// its window, so the window's are used (D068 in `DIFFERENCES.md`).
 pub fn place_drop_down(anchor: Bounds<Pixels>, size: gpui::Size<Pixels>, viewport: gpui::Size<Pixels>) -> gpui::Point<Pixels> {
     let (w, h) = (size.width, size.height);
     let mut x = anchor.origin.x + (anchor.size.width - w) / 2.0;

@@ -519,6 +519,12 @@ pub fn both<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
     ScrollBar::new(handle, true, true)
 }
 
+/// The horizontal bar alone, for a viewer that never scrolls up and down (a centred text box, which grows instead).
+#[track_caller]
+pub(crate) fn horizontal<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
+    ScrollBar::new(handle, false, true)
+}
+
 /// See [`vertical`].
 pub struct ScrollBar {
     id: ElementId,
