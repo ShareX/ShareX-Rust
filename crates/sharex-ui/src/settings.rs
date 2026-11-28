@@ -1492,8 +1492,11 @@ impl Render for SettingsView {
 
         let page_scroll = self.page_scrolls.page(self.selected);
         // The bar keeps its state (a drag, the space an always-expanded bar took) for each page, as each C# page has its
-        // own `ScrollViewer`: a page shown for the first time lays out again once it knows it overflows.
-        let page_bar = crate::scroll_bar::vertical(&page_scroll).id(SharedString::from(format!("settings-page-bar-{}", self.selected)));
+        // own `ScrollViewer`, and lays the page out again when the space it kept for an always-expanded bar is wrong
+        // (shown for the first time, or shown again after a resize while it was hidden).
+        let page_bar = crate::scroll_bar::vertical(&page_scroll)
+            .id(SharedString::from(format!("settings-page-bar-{}", self.selected)))
+            .reserved_in_layout(crate::scroll_bar::reserved_width(&page_scroll, cx) > 0.0);
         let entity = cx.entity();
         // The window's focus, before Tab moves it to a control, needs a node of its own.
         crate::a11y::focus_container(div().id("settings"))
