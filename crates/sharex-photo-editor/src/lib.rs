@@ -8,6 +8,8 @@
 //! - [`compositor`] flattens a document or a set of layers into a premultiplied RGBA [`tiny_skia::Pixmap`].
 //! - [`blend`] has the blend modes and the CPU blend maths painting tools use; [`layer_ops`] paints onto and erases
 //!   pixel layers through a coverage mask and the selection.
+//! - [`transforms`] has the Image menu's transforms (crop, resize, canvas size, rotate, flip, perspective crop),
+//!   which resample through [`resample`] as Skia does.
 //!
 //! Pixels are premultiplied RGBA. Surfaces are shared between the document and its history until written
 //! ([`Surface::make_mut`]), as the C# copy-on-write surfaces are. Names shown to the user come from the C#
