@@ -530,7 +530,7 @@ impl SettingsView {
                     let list = combo_list(SharedString::from(format!("{key}-list")), options.clone(), selected, *min_width, nav.read(cx).list(), &p, move |i, w, cx| {
                         select(i, w, cx)
                     });
-                    wrapper = wrapper.child(div().absolute().top(px(control_h + 2.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(2)));
+                    wrapper = crate::combo::with_drop_down(wrapper, list, 2);
                 }
                 labeled(label, wrapper.into_any_element())
             }

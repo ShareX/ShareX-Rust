@@ -235,6 +235,10 @@ pub fn list(state: &Entity<EditComboState>, keys: Rc<EditComboKeys>, list: gpui:
                 }
                 Some(Action::Close) => (keys.set_open)(false, window, cx),
                 Some(Action::Tab { back }) => tab(back, true, keys, window, cx),
+                Some(Action::Page(down)) => state.update(cx, |s, cx| {
+                    combo::page(&s.scroll, down);
+                    cx.notify();
+                }),
                 Some(_) => {}
                 None => {
                     let Some(text) = typed_text(e) else { return };

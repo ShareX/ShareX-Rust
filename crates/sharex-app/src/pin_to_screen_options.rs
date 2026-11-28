@@ -380,7 +380,7 @@ impl OptionsWindow {
         let mut el = div().relative().flex_1().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if self.placement_open {
             let list = form::combo_list("pin-placement-list", names, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().right_0().child(list)).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el.into_any_element()
     }

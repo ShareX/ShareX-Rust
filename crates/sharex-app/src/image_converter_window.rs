@@ -493,7 +493,7 @@ impl ImageConverterWindow {
         if self.open_combo == Some(combo) {
             let list = combo_list(SharedString::from(format!("{id}-list")), items, selected, 180.0, list_keys, p, move |i, w, cx| select(i, w, cx));
             // Kept inside the window, as Avalonia's popup moves to stay on screen.
-            el = el.child(div().absolute().top(px(44.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el
     }

@@ -227,7 +227,7 @@ impl ImageEffectsWindow {
         let mut el = div().relative().flex_1().min_w_0().child(button);
         if self.open_combo == Some(combo) {
             let list = combo_list_weighted(SharedString::from(format!("{id}-list")), items, selected, width, list_keys, weight, p,move |i, w, cx| select(i, w, cx));
-            el = el.child(div().absolute().top(px(36.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(4)));
+            el = sharex_ui::combo::with_drop_down(el, list, 4);
         }
         el
     }
