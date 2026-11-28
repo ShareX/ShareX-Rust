@@ -1625,8 +1625,8 @@ impl HistoryView {
         };
         // Fluent's `ComboBox` popup is `Placement="Bottom"`: 2px below the 40px box and centred on it, so a Host list
         // wider than the box (a long host) sticks out on both sides; GPUI measures the whole list and keeps it in the
-        // window. `min_width` is the Host box's laid-out width; the Type list is at least as wide as its box, so it
-        // starts at the box's left edge.
+        // window. `min_width` is the Host box's laid-out width. The Type list starts at its box's left edge: its 96 is
+        // not the box's width (the box is as wide as its text), so centring on it would be off.
         // The `anchored` element is absolutely positioned. Left at its static place in the combo's (block) parent, it
         // would sit below the box and the 42px would come on top of that; at the parent's top left it starts at the box.
         let anchored = match popup {

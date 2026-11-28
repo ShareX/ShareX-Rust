@@ -537,10 +537,11 @@ impl ScrollBar {
         Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0, anchor_top: 0.0 }
     }
 
-    /// For a viewer with top padding: puts the bar's zero-size layout anchor that far down, where the content starts.
-    /// GPUI measures a viewer's content from its children's bounds and then adds its padding, so an anchor at the
-    /// padding edge counts the top padding twice and makes content that fits scroll by that much (a combo box's
-    /// three-item drop-down showed a collapsed thumb).
+    /// Puts the bar's zero-size layout anchor `top` down from the viewer's padding edge. GPUI measures a viewer's
+    /// content as the span of its children's border boxes plus its padding, leaving out the outer margins and the
+    /// border, so with the anchor at the padding edge a padded viewer whose content fits still scrolled a little
+    /// (a combo box's three-item drop-down showed a collapsed thumb). The value makes the measured content equal the
+    /// real one: for [`crate::form::combo_list`] (1px border, 4px padding, 1px item margins) it is 1.
     pub fn content_top(mut self, top: f32) -> Self {
         self.anchor_top = top;
         self

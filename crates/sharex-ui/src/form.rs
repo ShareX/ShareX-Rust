@@ -269,7 +269,7 @@ pub fn combo_list_weighted(
     }
     // No shadow: Fluent's `ComboBox` popup border sets no `BoxShadow` (measured on screen: nothing changes outside the
     // C# drop-down when it opens), as for the menus (#567).
-    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0).content_top(4.0))
+    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0).content_top(1.0))
         .min_w(px(min_width))
         .max_h(px(400.0))
         .overflow_y_scroll()
