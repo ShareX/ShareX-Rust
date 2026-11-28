@@ -177,7 +177,16 @@ impl AdaptiveGifQuantizer {
 
     /// Adds one tightly packed, opaque BGRA frame to the histogram (`ColorMoments.AddPixels`).
     pub(crate) fn add_frame(&mut self, bgra: &[u8], width: usize, height: usize) {
+        let Some(pixel_count) = width.checked_mul(height) else {
+            return;
+        };
+        if pixel_count == 0 {
+            return;
+        }
         let (pixels, _) = bgra.as_chunks::<4>();
+        if pixels.len() < pixel_count {
+            return;
+        }
         let mut previous_color = u32::MAX;
         for y in 0..height {
             let row = &pixels[y * width..(y + 1) * width];
@@ -217,7 +226,9 @@ impl AdaptiveGifQuantizer {
                 self.add_flat_run(run_color, run_length);
             }
         }
-        self.opaque_pixels += (width * height) as i64;
+        self.opaque_pixels = self
+            .opaque_pixels
+            .saturating_add((width as i64).saturating_mul(height as i64));
     }
 
     fn add_flat_run(&mut self, color: u32, length: i64) {
@@ -241,7 +252,9 @@ impl AdaptiveGifQuantizer {
                 self.flat_heap.pop();
                 self.flat_heap.push(Reverse((self.flat[slot].count, slot)));
             }
-            let Reverse((_, slot)) = self.flat_heap.pop().expect("flat candidates are full");
+            let Some(Reverse((_, slot))) = self.flat_heap.pop() else {
+                return;
+            };
             let evicted = &mut self.flat[slot];
             self.flat_by_color.remove(&evicted.color);
             let minimum = evicted.count;
@@ -259,6 +272,8 @@ impl AdaptiveGifQuantizer {
     /// Builds the palette and its mapper (`CreatePalette` + `GifPaletteMapper`).
     pub(crate) fn build(mut self) -> GifPaletteMapper {
         let palette = self.create_palette(MAX_PALETTE);
+        // Free the ~8.8 MiB histogram before constructing the mapper.
+        drop(self);
         GifPaletteMapper::new(palette)
     }
 
@@ -470,8 +485,9 @@ impl GifPaletteMapper {
             exact,
             nodes: Vec::with_capacity(palette.len()),
             root: -1,
-            nearest: vec![0; 1 << 24],
-            known: vec![0; 1 << 18],
+            // Allocated lazily on the first non-exact pixel so exact-palette recordings use 0 bytes.
+            nearest: Vec::new(),
+            known: Vec::new(),
             errors: Vec::new(),
             below: Vec::new(),
             palette,
@@ -530,6 +546,10 @@ impl GifPaletteMapper {
 
     #[inline]
     fn nearest(&mut self, r: i32, g: i32, b: i32) -> u8 {
+        if self.nearest.is_empty() {
+            self.nearest = vec![0; 1 << 24];
+            self.known = vec![0; 1 << 18];
+        }
         let color = ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
         let (word, bit) = (color as usize >> 6, 1u64 << (color & 63));
         if self.known[word] & bit != 0 {
@@ -566,8 +586,19 @@ impl GifPaletteMapper {
 
     /// Maps a tightly packed BGRA frame (alpha ignored) to palette indices in `out`.
     pub(crate) fn quantize(&mut self, bgra: &[u8], width: usize, height: usize, out: &mut [u8]) {
+        let Some(pixel_count) = width.checked_mul(height) else {
+            return;
+        };
+        if pixel_count == 0 {
+            return;
+        }
         let (pixels, _) = bgra.as_chunks::<4>();
-        let len = (width + 2) * 3;
+        if pixels.len() < pixel_count || out.len() < pixel_count {
+            return;
+        }
+        let Some(len) = width.checked_add(2).and_then(|n| n.checked_mul(3)) else {
+            return;
+        };
         self.errors.clear();
         self.errors.resize(len, 0);
         self.below.clear();
@@ -636,6 +667,10 @@ mod tests {
         let mut out = vec![0u8; 4];
         mapper.quantize(&bgra, 4, 1, &mut out);
         assert_eq!(out, vec![2, 1, 0, 2]);
+        assert!(
+            mapper.nearest.is_empty() && mapper.known.is_empty(),
+            "exact-palette recordings must not allocate the 2^24 nearest-color table"
+        );
     }
 
     #[test]

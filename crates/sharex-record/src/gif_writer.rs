@@ -49,9 +49,10 @@ struct CacheThreadOutput {
 /// an adaptive looping GIF when [`GifWriter::finish`] is called.
 pub struct GifWriter {
     output_path: PathBuf,
-    width: u32,
-    height: u32,
+    width: u16,
+    height: u16,
     frame_bytes: usize,
+    queue_capacity: usize,
     sender: Option<SyncSender<CachedFrame>>,
     pool: Arc<Mutex<Vec<Vec<u8>>>>,
     cache_failed: Arc<AtomicBool>,
@@ -73,9 +74,8 @@ impl GifWriter {
         if width == 0 || height == 0 {
             bail!("GIF dimensions must be non-zero.");
         }
-        if width > u16::MAX as u32 || height > u16::MAX as u32 {
-            bail!("GIF dimensions exceed 65535 x 65535.");
-        }
+        let width = u16::try_from(width).map_err(|_| anyhow::anyhow!("GIF dimensions exceed 65535 x 65535."))?;
+        let height = u16::try_from(height).map_err(|_| anyhow::anyhow!("GIF dimensions exceed 65535 x 65535."))?;
         let frame_bytes = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(4))
@@ -119,6 +119,7 @@ impl GifWriter {
             width,
             height,
             frame_bytes,
+            queue_capacity,
             sender: Some(sender),
             pool,
             cache_failed,
@@ -133,7 +134,9 @@ impl GifWriter {
         if self.cache_failed.load(Ordering::Acquire) {
             bail!("GIF frame caching failed.");
         }
-        let row_bytes = (self.width as usize) * 4;
+        let row_bytes = (self.width as usize)
+            .checked_mul(4)
+            .context("BGRA row byte size overflow")?;
         if stride < row_bytes {
             bail!("BGRA stride ({stride}) is smaller than row width ({row_bytes}).");
         }
@@ -151,7 +154,7 @@ impl GifWriter {
         let mut pixels = self
             .pool
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .pop()
             .unwrap_or_else(|| vec![0u8; self.frame_bytes]);
         if pixels.len() != self.frame_bytes {
@@ -182,8 +185,8 @@ impl GifWriter {
     }
 
     fn return_buffer(&self, buf: Vec<u8>) {
-        let mut pool = self.pool.lock().unwrap();
-        if pool.len() < 8 {
+        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.len() < self.queue_capacity {
             pool.push(buf);
         }
     }
@@ -222,15 +225,28 @@ impl GifWriter {
         progress(0);
         let mut report = |pct: u8| {
             let pct = pct.min(100);
-            if pct != last_progress {
+            if pct > last_progress {
                 last_progress = pct;
                 progress(pct);
             }
         };
 
+        // Reuse one pooled capture buffer for decoding and free the rest before encoding starts.
+        let mut bgra = {
+            let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+            let reused = pool.pop();
+            pool.clear();
+            pool.shrink_to_fit();
+            reused
+        }
+        .unwrap_or_else(|| vec![0u8; self.frame_bytes]);
+        if bgra.len() != self.frame_bytes {
+            bgra.resize(self.frame_bytes, 0);
+        }
+
         let encode_result = (|| -> Result<()> {
             let (width, height) = (self.width as usize, self.height as usize);
-            let mut bgra = vec![0u8; self.frame_bytes];
+            let mut compressed = Vec::new();
 
             // Analyze the lossless cache once to build a stable palette for the whole recording.
             file.seek(SeekFrom::Start(0))?;
@@ -240,9 +256,9 @@ impl GifWriter {
                 if aborted() {
                     bail!("GIF encoding aborted.");
                 }
-                read_cached_frame(&mut reader, &mut bgra)?;
+                read_cached_frame(&mut reader, &mut compressed, &mut bgra)?;
                 quantizer.add_frame(&bgra, width, height);
-                report(((index + 1) * 20 / frame_count) as u8);
+                report((((index + 1) as u128 * 20) / frame_count as u128) as u8);
             }
             drop(reader);
             let mut mapper = quantizer.build();
@@ -253,8 +269,8 @@ impl GifWriter {
                 .with_context(|| format!("creating GIF output {}", self.output_path.display()))?;
             let mut encoder = gif::Encoder::new(
                 BufWriter::with_capacity(256 * 1024, out_file),
-                self.width as u16,
-                self.height as u16,
+                self.width,
+                self.height,
                 &mapper.palette_rgb(),
             )?;
             encoder.set_repeat(gif::Repeat::Infinite)?;
@@ -268,7 +284,7 @@ impl GifWriter {
                 if aborted() {
                     bail!("GIF encoding aborted.");
                 }
-                let timestamp_ns = read_cached_frame(&mut reader, &mut bgra)?;
+                let timestamp_ns = read_cached_frame(&mut reader, &mut compressed, &mut bgra)?;
                 mapper.quantize(&bgra, width, height, &mut image);
                 // Shared palette indices identify all changed pixels, including restored background.
                 // Skip duplicate frames and encode the rectangle containing the changes.
@@ -287,9 +303,16 @@ impl GifWriter {
                     None => previous = Some(std::mem::replace(&mut image, vec![0u8; pixel_count])),
                 }
                 if index + 1 < frame_count {
-                    report((20 + (index + 1) * 80 / frame_count) as u8);
+                    report((20 + ((index + 1) as u128 * 80) / frame_count as u128) as u8);
                 }
             }
+            // Free the mapper (and its nearest-color table) and frame buffers before final flush.
+            drop(mapper);
+            drop(reader);
+            drop(compressed);
+            drop(bgra);
+            drop(image);
+            drop(previous);
 
             if aborted() {
                 bail!("GIF encoding aborted.");
@@ -349,7 +372,7 @@ fn run_cache_writer(
         writer.write_all(&encoded)?;
         frame_count += 1;
 
-        let mut guard = pool.lock().unwrap();
+        let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() < pool_limit {
             guard.push(frame.pixels);
         }
@@ -360,14 +383,24 @@ fn run_cache_writer(
     Ok(CacheThreadOutput { file, frame_count })
 }
 
-fn read_cached_frame<R: Read>(reader: &mut R, dst: &mut [u8]) -> Result<i64> {
+fn read_cached_frame<R: Read>(reader: &mut R, scratch: &mut Vec<u8>, dst: &mut [u8]) -> Result<i64> {
     let mut header = [0u8; 16];
     reader.read_exact(&mut header)?;
     let timestamp_ns = i64::from_le_bytes(header[0..8].try_into().unwrap());
-    let compressed_len = u64::from_le_bytes(header[8..16].try_into().unwrap()) as usize;
-    let mut compressed = vec![0u8; compressed_len];
-    reader.read_exact(&mut compressed)?;
-    rle_decode_pixels(&compressed, dst)?;
+    let compressed_len_u64 = u64::from_le_bytes(header[8..16].try_into().unwrap());
+    // Every RLE control byte produces at least one 4-byte pixel, so worst-case size is 5 bytes/pixel.
+    let max_compressed_len = dst.len().saturating_add(dst.len() / 4).saturating_add(1);
+    let compressed_len = usize::try_from(compressed_len_u64)
+        .ok()
+        .filter(|&len| len <= max_compressed_len)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Corrupted RLE frame cache: compressed length {compressed_len_u64} exceeds limit {max_compressed_len}."
+            )
+        })?;
+    scratch.resize(compressed_len, 0);
+    reader.read_exact(&mut scratch[..compressed_len])?;
+    rle_decode_pixels(&scratch[..compressed_len], dst)?;
     Ok(timestamp_ns)
 }
 
@@ -414,7 +447,8 @@ fn rle_decode_pixels(src: &[u8], dst: &mut [u8]) -> Result<()> {
         si += 1;
         let n = ((ctrl & 0x7F) as usize) + 1;
         if ctrl & 0x80 != 0 {
-            if si + 4 > src.len() || di + n * 4 > dst.len() {
+            let bytes = n * 4;
+            if src.len() - si < 4 || dst.len() - di < bytes {
                 bail!("Corrupted RLE frame cache (run overflow).");
             }
             let pixel = &src[si..si + 4];
@@ -425,7 +459,7 @@ fn rle_decode_pixels(src: &[u8], dst: &mut [u8]) -> Result<()> {
             }
         } else {
             let bytes = n * 4;
-            if si + bytes > src.len() || di + bytes > dst.len() {
+            if src.len() - si < bytes || dst.len() - di < bytes {
                 bail!("Corrupted RLE frame cache (literal overflow).");
             }
             dst[di..di + bytes].copy_from_slice(&src[si..si + bytes]);
@@ -456,6 +490,9 @@ struct PatchFrame {
 
 /// The rectangle containing every index that differs from `previous` (`GetChangedBounds`).
 fn changed_bounds(previous: &[u8], image: &[u8], width: usize) -> Option<Rect> {
+    if width == 0 {
+        return None;
+    }
     let (mut left, mut top, mut right, mut bottom) = (width, usize::MAX, 0usize, None::<usize>);
     for (y, (current, before)) in image.chunks_exact(width).zip(previous.chunks_exact(width)).enumerate() {
         let Some(first) = current.iter().zip(before).position(|(a, b)| a != b) else {
@@ -479,6 +516,7 @@ fn changed_bounds(previous: &[u8], image: &[u8], width: usize) -> Option<Rect> {
 
 /// Crops `image` to `bounds`; pixels equal to `previous` become a borrowed transparent index (`CropFrame`).
 fn crop_frame(image: &[u8], previous: Option<&[u8]>, width: usize, bounds: Rect, palette_len: usize) -> PatchFrame {
+    let palette_len = palette_len.min(256);
     let rows = bounds.y..bounds.y + bounds.height;
     let span = |y: usize| y * width + bounds.x..y * width + bounds.x + bounds.width;
     let mut transparent = None;
@@ -524,19 +562,23 @@ fn write_patch<W: Write>(
     until_ns: i64,
     written_cs: &mut i64,
 ) -> Result<()> {
+    let left = u16::try_from(frame.bounds.x).context("GIF frame left exceeds u16::MAX")?;
+    let top = u16::try_from(frame.bounds.y).context("GIF frame top exceeds u16::MAX")?;
+    let width = u16::try_from(frame.bounds.width).context("GIF frame width exceeds u16::MAX")?;
+    let height = u16::try_from(frame.bounds.height).context("GIF frame height exceeds u16::MAX")?;
     // Round cumulative timestamps to avoid drift at rates such as 15 FPS, enforcing >= 10 ms.
     let target_cs = (until_ns.saturating_add(NS_PER_CENTISECOND / 2)) / NS_PER_CENTISECOND;
-    let end_cs = (*written_cs + 1).max(target_cs);
+    let end_cs = written_cs.saturating_add(1).max(target_cs);
     while *written_cs < end_cs {
         let delay_cs = (end_cs - *written_cs).min(u16::MAX as i64);
         let gif_frame = gif::Frame {
             delay: delay_cs as u16,
             dispose: gif::DisposalMethod::Keep,
             transparent: frame.transparent,
-            left: frame.bounds.x as u16,
-            top: frame.bounds.y as u16,
-            width: frame.bounds.width as u16,
-            height: frame.bounds.height as u16,
+            left,
+            top,
+            width,
+            height,
             buffer: Cow::Borrowed(&frame.pixels),
             ..gif::Frame::default()
         };
@@ -617,13 +659,12 @@ mod tests {
                 num / den
             })
             .collect();
-        assert_eq!(delays_ms[0], 120);
-        assert!(delays_ms[1] >= 10, "minimum GIF delay is 10 ms, got {}", delays_ms[1]);
-        assert!(delays_ms[2] >= 10);
+        assert_eq!(delays_ms, vec![120, 10, 170]);
 
-        // Check BGRA->RGBA swap and opaque alpha on first frame.
-        let p0 = frames[0].buffer().get_pixel(0, 0).0;
-        assert_eq!(p0, [255, 0, 0, 255]);
+        // Check BGRA->RGBA swap and opaque alpha on every frame.
+        assert_eq!(frames[0].buffer().get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(frames[1].buffer().get_pixel(0, 0).0, [0, 255, 0, 255]);
+        assert_eq!(frames[2].buffer().get_pixel(0, 0).0, [0, 0, 255, 255]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -850,6 +891,241 @@ mod tests {
         let mut decoded = vec![0u8; src.len()];
         rle_decode_pixels(&encoded, &mut decoded).unwrap();
         assert_eq!(decoded, src);
+    }
+
+    #[test]
+    fn rejects_zero_oversized_empty_and_mismatched_inputs() {
+        let dir = std::env::temp_dir().join(format!("sharex-gif-err-{}", uuid::Uuid::new_v4()));
+        let output = dir.join("err.gif");
+
+        assert!(GifWriter::new(&output, 0, 16).is_err());
+        assert!(GifWriter::new(&output, 16, 0).is_err());
+        assert!(GifWriter::new(&output, 65_536, 16).is_err());
+        assert!(GifWriter::new(&output, 16, 65_536).is_err());
+        assert_eq!(changed_bounds(&[], &[], 0), None);
+        assert_eq!(changed_bounds(&[1, 2], &[3, 4], 0), None);
+
+        // Zero frames captured returns an error and leaves no output or cache file.
+        let writer = GifWriter::new(&output, 8, 8).unwrap();
+        // Undersized stride and undersized buffer are rejected without panicking.
+        let tiny = vec![0u8; 16];
+        assert!(writer.try_write_bgra(&tiny, 16, 0).is_err());
+        assert!(writer.try_write_bgra(&tiny, 32, 0).is_err());
+        assert!(writer.finish(100_000_000, |_| {}, || false).is_err());
+        assert!(!output.exists());
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert!(entries.is_empty(), "zero-frame failure must delete temp cache");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn encodes_odd_and_one_by_one_and_single_color_gifs() {
+        let dir = std::env::temp_dir().join(format!("sharex-gif-odd-{}", uuid::Uuid::new_v4()));
+
+        // 1x1 single-color single-frame GIF: tests minimal palette, odd size, and last-frame delay.
+        let one_px = solid_bgra(1, 1, 4, 40, 80, 120, 0);
+        let (out_1x1, progress_1) = encode(&dir, 1, 1, &[(one_px, 0)], 250_000_000);
+        assert_eq!(progress_1, vec![0, 20, 100]);
+        let raw = std::fs::read(&out_1x1).unwrap();
+        assert!(raw.starts_with(b"GIF89a"));
+        assert_eq!(raw.last(), Some(&0x3B), "GIF must end with 0x3B trailer");
+        let (w1, h1, f1) = decode(&out_1x1);
+        assert_eq!((w1, h1), (1, 1));
+        assert_eq!(f1.len(), 1);
+        assert_eq!((f1[0].left, f1[0].top, f1[0].width, f1[0].height), (0, 0, 1, 1));
+        assert_eq!(f1[0].dispose, gif::DisposalMethod::Keep);
+        assert_eq!(f1[0].delay_cs, 25);
+        assert_eq!(f1[0].canvas, vec![[120, 80, 40]]);
+
+        // 13x17 odd dimensions with 2 frames and a partial update.
+        let odd_dir = dir.join("odd");
+        let (w, h) = (13u32, 17u32);
+        let a = solid_bgra(w, h, w as usize * 4, 10, 20, 30, 255);
+        let mut b = a.clone();
+        // Change two non-adjacent pixels at (1, 2) and (12, 16).
+        let set_px = |buf: &mut [u8], x: usize, y: usize, rgb: [u8; 3]| {
+            let o = (y * w as usize + x) * 4;
+            buf[o..o + 4].copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
+        };
+        set_px(&mut b, 1, 2, [200, 10, 50]);
+        set_px(&mut b, 12, 16, [10, 220, 90]);
+        let (out_odd, progress_odd) = encode(&odd_dir, w, h, &[(a.clone(), 0), (b.clone(), 100_000_000)], 220_000_000);
+        assert_eq!(progress_odd.first(), Some(&0));
+        assert_eq!(progress_odd.last(), Some(&100));
+        assert!(progress_odd.windows(2).all(|p| p[0] < p[1]));
+        let (dw, dh, decoded) = decode(&out_odd);
+        assert_eq!((dw, dh), (13, 17));
+        assert_eq!(decoded.len(), 2);
+        assert_eq!((decoded[0].left, decoded[0].top, decoded[0].width, decoded[0].height), (0, 0, 13, 17));
+        assert_eq!((decoded[1].left, decoded[1].top, decoded[1].width, decoded[1].height), (1, 2, 12, 15));
+        assert!(decoded[1].transparent.is_some());
+        assert_eq!(decoded[0].delay_cs, 10);
+        assert_eq!(decoded[1].delay_cs, 12);
+        assert_eq!(decoded[0].canvas, source_rgb(&a));
+        assert_eq!(decoded[1].canvas, source_rgb(&b));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_256_color_palette_never_collides_transparency_with_real_colors() {
+        let dir = std::env::temp_dir().join(format!("sharex-gif-256-{}", uuid::Uuid::new_v4()));
+        // 17x16 = 272 pixels, using all 256 exact grayscale values 0..=255.
+        let (w, h) = (17u32, 16u32);
+        let make_frame = |f: &dyn Fn(usize, usize) -> u8| -> Vec<u8> {
+            let mut buf = vec![0u8; w as usize * h as usize * 4];
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    let v = f(x, y);
+                    let o = (y * w as usize + x) * 4;
+                    buf[o..o + 4].copy_from_slice(&[v, v, v, 255]);
+                }
+            }
+            buf
+        };
+
+        // Frame 0: columns 0..16 hold 0..=255, column 16 holds 0.
+        let f0 = make_frame(&|x, y| if x < 16 { (y * 16 + x) as u8 } else { 0 });
+        // Frame 1: shift every pixel in columns 0..16 by +1 (all 256 colors changed!) while column 16 stays 0 (unchanged).
+        // Because all 256 palette entries are used by changed pixels, transparent MUST be None.
+        let f1 = make_frame(&|x, y| if x < 16 { ((y * 16 + x + 1) & 255) as u8 } else { 0 });
+        // Frame 2: only change two corners (0,0) and (2,2) to color 5, leaving (1,1) unchanged (which has color 18,
+        // and index 0 is unused by changed pixels so index 0 is borrowed as transparent while (0,0) had color 1).
+        let mut f2 = f1.clone();
+        for (x, y) in [(0usize, 0usize), (2, 2)] {
+            let o = (y * w as usize + x) * 4;
+            f2[o..o + 4].copy_from_slice(&[5, 5, 5, 255]);
+        }
+        // Frame 3: draw color 0 (the previously borrowed transparent index!) at (1, 1).
+        let mut f3 = f2.clone();
+        let o = (w as usize + 1) * 4;
+        f3[o..o + 4].copy_from_slice(&[0, 0, 0, 255]);
+
+        let frames = vec![
+            (f0.clone(), 0),
+            (f1.clone(), 100_000_000),
+            (f2.clone(), 200_000_000),
+            (f3.clone(), 300_000_000),
+        ];
+        let (output, _) = encode(&dir, w, h, &frames, 400_000_000);
+        let (_, _, decoded) = decode(&output);
+        assert_eq!(decoded.len(), 4);
+        assert_eq!(decoded[0].transparent, None);
+        assert_eq!(
+            decoded[1].transparent, None,
+            "when all 256 colors appear in changed pixels, no transparent index may collide"
+        );
+        assert!(decoded[2].transparent.is_some());
+        assert_eq!(decoded[0].canvas, source_rgb(&f0));
+        assert_eq!(decoded[1].canvas, source_rgb(&f1));
+        assert_eq!(decoded[2].canvas, source_rgb(&f2));
+        assert_eq!(decoded[3].canvas, source_rgb(&f3));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cumulative_centisecond_delays_do_not_drift_and_preserve_last_and_long_frames() {
+        let dir = std::env::temp_dir().join(format!("sharex-gif-delay-{}", uuid::Uuid::new_v4()));
+        let (w, h) = (8u32, 8u32);
+
+        // 15 FPS over 1.000 s (15 distinct frames): must sum to exactly 100 cs with no drift.
+        let frames_15fps: Vec<(Vec<u8>, i64)> = (0..15)
+            .map(|i| {
+                let c = (i * 15) as u8;
+                (solid_bgra(w, h, w as usize * 4, c, c, c, 255), (i as i64) * 1_000_000_000 / 15)
+            })
+            .collect();
+        let (out_15, progress_15) = encode(&dir, w, h, &frames_15fps, 1_000_000_000);
+        assert!(progress_15.contains(&20), "palette phase reaches 20: {progress_15:?}");
+        assert_eq!(progress_15.last(), Some(&100));
+        assert!(progress_15.windows(2).all(|p| p[0] < p[1]));
+
+        let (_, _, decoded_15) = decode(&out_15);
+        assert_eq!(decoded_15.len(), 15);
+        let delays: Vec<u16> = decoded_15.iter().map(|f| f.delay_cs).collect();
+        // Matches C# `(i * 100_000_000 / 15 + 5_000_000) / 10_000_000` diffs.
+        assert_eq!(delays, vec![7, 6, 7, 7, 6, 7, 7, 6, 7, 7, 6, 7, 7, 6, 7]);
+        assert_eq!(delays.iter().map(|&d| d as u32).sum::<u32>(), 100);
+
+        // Long delay (> u16::MAX centiseconds = 655.35 s) splits cleanly across GIF frames.
+        let long_dir = dir.join("long");
+        let a = solid_bgra(w, h, w as usize * 4, 20, 40, 60, 255);
+        let b = solid_bgra(w, h, w as usize * 4, 60, 40, 20, 255);
+        let (out_long, _) = encode(
+            &long_dir,
+            w,
+            h,
+            &[(a.clone(), 0), (b.clone(), 100_000_000), (b.clone(), 200_000_000)],
+            700_000_000_000,
+        );
+        let (_, _, decoded_long) = decode(&out_long);
+        assert_eq!(decoded_long.len(), 3);
+        assert_eq!(decoded_long[0].delay_cs, 10);
+        assert_eq!(decoded_long[1].delay_cs, u16::MAX);
+        assert_eq!(decoded_long[2].delay_cs, (70_000 - 10 - u16::MAX as u32) as u16);
+        assert_eq!(decoded_long[2].dispose, gif::DisposalMethod::Keep);
+        assert_eq!(decoded_long[2].canvas, source_rgb(&b));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changed_bounds_covers_corners_and_varying_right_edges() {
+        let base = vec![0u8; 5 * 4];
+        // Identical -> None.
+        assert_eq!(changed_bounds(&base, &base, 5), None);
+
+        // Single pixel at bottom-right corner (4, 3).
+        let mut br = base.clone();
+        br[3 * 5 + 4] = 1;
+        assert_eq!(changed_bounds(&base, &br, 5), Some(Rect { x: 4, y: 3, width: 1, height: 1 }));
+
+        // Row 0 differs at x=3, row 2 differs at x=1 -> x=1..=3, y=0..=2.
+        let mut shrink_right = base.clone();
+        shrink_right[3] = 2;
+        shrink_right[2 * 5 + 1] = 2;
+        assert_eq!(
+            changed_bounds(&base, &shrink_right, 5),
+            Some(Rect { x: 1, y: 0, width: 3, height: 3 })
+        );
+
+        // Row 0 differs at x=4 (right edge), row 1 also differs at x=4 -> no out-of-bounds slice.
+        let mut right_edge = base.clone();
+        right_edge[4] = 3;
+        right_edge[5 + 4] = 3;
+        assert_eq!(
+            changed_bounds(&base, &right_edge, 5),
+            Some(Rect { x: 4, y: 0, width: 1, height: 2 })
+        );
+    }
+
+    #[test]
+    fn corrupted_rle_length_returns_error_without_allocating() {
+        let mut bad = Vec::new();
+        bad.extend_from_slice(&0i64.to_le_bytes());
+        bad.extend_from_slice(&u64::MAX.to_le_bytes());
+        let mut reader = std::io::Cursor::new(bad);
+        let mut scratch = Vec::new();
+        let mut dst = vec![0u8; 64];
+        assert!(read_cached_frame(&mut reader, &mut scratch, &mut dst).is_err());
+        assert!(scratch.is_empty());
+    }
+
+    #[test]
+    fn return_buffer_respects_queue_capacity() {
+        let dir = std::env::temp_dir().join(format!("sharex-gif-pool-{}", uuid::Uuid::new_v4()));
+        let output = dir.join("pool.gif");
+        // 3840x2160 frame_bytes = 33_177_600 -> queue_capacity = 64 MiB / 31.6 MiB = 2.
+        let writer = GifWriter::new(&output, 3840, 2160).unwrap();
+        assert_eq!(writer.queue_capacity, 2);
+        for _ in 0..6 {
+            writer.return_buffer(Vec::new());
+        }
+        assert_eq!(writer.pool.lock().unwrap().len(), 2);
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
