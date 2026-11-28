@@ -73,8 +73,9 @@ pub struct BrushBase {
     pub(crate) last_stroke_end: Option<Point>,
     pub(crate) last_pressure: f32,
     pub(crate) timer: bool,
-    /// The document's [`crate::document::PhotoDocument::state_generation`] when the stroke started.
-    pub(crate) stroke_generation: u64,
+    /// The document's state and layer tree generations when the stroke started
+    /// ([`crate::document::PhotoDocument::state_generation`], [`crate::document::PhotoDocument::layers_generation`]).
+    pub(crate) stroke_generation: (u64, u64),
 }
 
 impl Default for BrushBase {
@@ -96,7 +97,7 @@ impl Default for BrushBase {
             last_stroke_end: None,
             last_pressure: 1.0,
             timer: false,
-            stroke_generation: 0,
+            stroke_generation: (0, 0),
         }
     }
 }
@@ -200,15 +201,17 @@ impl BrushBase {
         })
     }
 
-    /// True when a restored state replaced the document's (an undo, say) since the stroke started. C#'s stroke kept
-    /// the layer surface it started on, which the undo took out of the document, so the rest of the stroke must not
-    /// write into what the undo put back. The quick mask is the stroke's own copy in C# too, and goes on being
-    /// painted and shown.
+    /// True when the stroke's surface was replaced since the stroke started: a restored state (an undo, say) replaces
+    /// layers and channels, a new layer tree (Flatten Image) only layers. C#'s stroke kept the surface it started on,
+    /// which is no longer in the document, so the rest of the stroke must not write into what replaced it. The quick
+    /// mask is the stroke's own copy in C# too, and goes on being painted and shown.
     fn state_replaced(&self, host: &dyn EditorHost) -> bool {
-        if self.target.as_ref().is_some_and(|t| t.surface == PaintSurface::QuickMask) {
-            return false;
+        let Some(doc) = host.document() else { return true };
+        match self.target.as_ref().map(|t| &t.surface) {
+            Some(PaintSurface::QuickMask) => false,
+            Some(PaintSurface::Channel(_)) => doc.state_generation() != self.stroke_generation.0,
+            _ => doc.layers_generation() != self.stroke_generation.1,
         }
-        host.document().is_none_or(|d| d.state_generation() != self.stroke_generation)
     }
 
     /// Drops a stroke a restored state replaced the surface of (see [`Self::state_replaced`]): the rest of it would
@@ -271,7 +274,7 @@ impl BrushBase {
         });
         let dirty = stroke.dirty();
         self.stroke = Some(stroke);
-        self.stroke_generation = host.document().map_or(0, |d| d.state_generation());
+        self.stroke_generation = host.document().map_or((0, 0), |d| (d.state_generation(), d.layers_generation()));
         self.apply_target(host);
         host.invalidate_canvas(Some(dirty));
         if self.airbrush {

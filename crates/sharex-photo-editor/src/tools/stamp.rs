@@ -160,8 +160,11 @@ impl BrushKind for PatternStampKind {
     fn hint(&self) -> &'static str {
         tr(s::StampTools_PatternStampHint)
     }
+    /// C#'s window always has its default patterns (`Host.Patterns[0]`); with none there is nothing to paint.
+    fn can_start(&mut self, _base: &mut BrushBase, host: &mut dyn EditorHost, _input: &ToolInput) -> bool {
+        host.pattern().is_some() || !host.patterns().is_empty()
+    }
     fn configure_stroke(&mut self, _base: &BrushBase, host: &mut dyn EditorHost, stroke: &mut BrushStroke, input: &ToolInput) {
-        // C#'s window always has its default patterns; with none there is nothing to paint.
         let Some(pattern) = host.pattern().or_else(|| host.patterns().first().cloned()) else { return };
         let origin = if self.aligned { Point::default() } else { input.doc };
         let (ox, oy) = (origin.x as i32, origin.y as i32);

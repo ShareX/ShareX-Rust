@@ -972,3 +972,54 @@ fn a_quick_mask_stroke_goes_on_after_an_undo() {
     assert_eq!(doc.selection_at(2, 2), 1.0, "the box from before the undo is in it");
     assert!(doc.selection_at(22, 12) > 0.5, "and the stroke: {}", doc.selection_at(22, 12));
 }
+
+fn one_layer_host() -> TestHost {
+    let mut host = TestHost::new();
+    let mut doc = PhotoDocument::with_options(32, 24, 72.0, false, None);
+    let root = doc.root().id();
+    let layer = raster_at("Base", 0, 32, 24, 0, 0);
+    let id = layer.id();
+    doc.add_to_group(root, layer, None);
+    doc.active_layer = Some(id);
+    doc.init_history("Open");
+    host.document = Some(doc);
+    host.view = Some(DocumentView::new(32, 24));
+    host
+}
+
+/// A new layer tree (Flatten Image) leaves the channels, so a stroke on an alpha channel goes on.
+#[test]
+fn a_channel_stroke_goes_on_over_a_new_layer_tree() {
+    let mut host = one_layer_host();
+    let doc = host.document.as_mut().unwrap();
+    doc.channels.push(AlphaChannel { name: "Alpha 1".into(), mask: mask_sized(1, 32, 24), visible: false });
+    doc.active_channel = Some(0);
+    let before = doc.channels[0].mask.as_data().data().to_vec();
+    let mut manager = ToolManager::new(&host);
+    let at = |x: f32, y: f32| ToolInput { doc: Point::new(x, y), left_button: true, ..ToolInput::default() };
+    host.foreground = Color::WHITE;
+    let brush = manager.get_mut(ToolId::Brush).unwrap();
+    brush.pointer_down(&mut host, &at(8.0, 12.0));
+    let doc = host.document.as_mut().unwrap();
+    let root = doc.root().clone();
+    doc.replace_root(root);
+    brush.pointer_move(&mut host, &at(24.0, 12.0));
+    brush.pointer_up(&mut host, &at(24.0, 12.0));
+    let doc = host.document.as_ref().unwrap();
+    assert_ne!(doc.channels[0].mask.as_data().data(), before.as_slice(), "the stroke painted the channel");
+    assert_eq!(doc.history().current().unwrap().name, "Brush");
+}
+
+/// With no patterns at all the Pattern Stamp paints nothing (C#'s window always has its defaults).
+#[test]
+fn the_pattern_stamp_needs_a_pattern() {
+    let mut host = one_layer_host();
+    host.patterns.clear();
+    host.pattern = None;
+    let mut manager = ToolManager::new(&host);
+    let at = |x: f32, y: f32| ToolInput { doc: Point::new(x, y), left_button: true, ..ToolInput::default() };
+    let stamp = manager.get_mut(ToolId::PatternStamp).unwrap();
+    stamp.pointer_down(&mut host, &at(16.0, 12.0));
+    stamp.pointer_up(&mut host, &at(16.0, 12.0));
+    assert_eq!(host.document.as_ref().unwrap().history().current().unwrap().name, "Open");
+}
