@@ -105,7 +105,7 @@ impl GradientTool {
             // Gradients on masks write grey levels.
             let rendered = layer_ops::render_gradient(gradient, self.start, self.end, w, h, self.dither);
             let quick = doc.quick_mask;
-            let weights: Vec<f32> = (0..w * h).map(|i| self.opacity * if quick { 1.0 } else { doc.selection_at(i % w, i / w) }).collect();
+            let selection = if quick { None } else { doc.selection().cloned() };
             let mut quick_target = quick.then(|| doc.selection().cloned().unwrap_or_else(|| crate::surface::Mask::new(w, h, 255)));
             let target = match &mut quick_target {
                 Some(m) => m.make_mut(),
@@ -121,7 +121,7 @@ impl GradientTool {
                     let i = ((y * w + x) * 4) as usize;
                     let (r, g, b, a) = color_math::unpack(color::load(&rendered.data()[i..i + 4]));
                     let v = color_math::luminance(r, g, b) * a * 255.0;
-                    let weight = weights[(y * w + x) as usize];
+                    let weight = self.opacity * selection.as_ref().map_or(1.0, |m| m.get(x, y) as f32 / 255.0);
                     let m = &mut data[(y * tw + x) as usize];
                     *m = (*m as f32 * (1.0 - weight) + v * weight) as u8;
                 }
@@ -314,7 +314,13 @@ impl Tool for PaintBucketTool {
         }
         let sample = host.sample_image(self.all_layers);
         let mask = flood_fill::select(&sample, p.x, p.y, self.tolerance, self.contiguous, self.anti_alias);
-        let pattern = self.use_pattern.then(|| host.pattern().or_else(|| host.patterns().first().cloned()).expect("a pattern"));
+        let pattern = if self.use_pattern {
+            // C#'s window always has its default patterns; with none there is nothing to fill with.
+            let Some(p) = host.pattern().or_else(|| host.patterns().first().cloned()) else { return };
+            Some(p)
+        } else {
+            None
+        };
         let fill = color_math::from_color(host.foreground());
         let doc = host.document_mut().unwrap();
         let changed = match &pattern {

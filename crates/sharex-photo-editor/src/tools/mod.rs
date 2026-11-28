@@ -305,7 +305,8 @@ pub trait EditorHost {
     /// The signed-in user's name, a new note's author (`Environment.UserName`).
     fn user_name(&self) -> String;
     fn run_command(&mut self, command: EditorCommand);
-    /// The gradient the Gradient tool and gradient fills start from (`Gradient`).
+    /// The gradient the Gradient tool and gradient fills start from (`Gradient`), resolved with the current colours
+    /// (`ResolveColors`), as C#'s window returns it: the dynamic presets follow the foreground and background.
     fn gradient(&self) -> GradientDefinition;
     fn set_gradient(&mut self, gradient: GradientDefinition);
     /// The pattern the Paint Bucket and pattern fills use (`Pattern`), and the patterns to choose from.
