@@ -213,7 +213,7 @@ impl Pages {
         let t = self.t;
         let ui = ui.cloned();
         (t != Target::Default).then(|| {
-            Card::untitled(vec![Row::check(
+            Card::override_card(vec![Row::check(
                 tr(label),
                 move |cx| t.overrides(use_default_flag, cx),
                 move |v, cx| {

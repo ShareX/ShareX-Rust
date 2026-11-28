@@ -235,15 +235,23 @@ pub struct Card {
     pub spacing: f32,
     /// Text of custom rows that the settings search finds (`SettingsSearch` indexes every text in the card).
     pub search_terms: Vec<SharedString>,
+    /// A hotkey's "Override ... settings" card (`Border.override-card`) rather than a `section-card`.
+    pub override_card: bool,
 }
 
 impl Card {
     pub fn new(title: impl Into<SharedString>, rows: Vec<Row>) -> Self {
-        Self { title: Some(title.into()), rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new() }
+        Self { title: Some(title.into()), rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new(), override_card: false }
     }
 
     pub fn untitled(rows: Vec<Row>) -> Self {
-        Self { title: None, rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new() }
+        Self { title: None, rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new(), override_card: false }
+    }
+
+    /// The card of a hotkey's "Override ... settings" check box (`OverrideCard`, `Border.override-card`): outlined in
+    /// `Accent.Border`, with a fixed 12,8 padding that doesn't follow the settings spacing, 8 above the next card.
+    pub fn override_card(rows: Vec<Row>) -> Self {
+        Self { override_card: true, ..Self::untitled(rows) }
     }
 
     /// Rows laid out on the page itself, 8px above the next card, with no card around them.
@@ -1024,6 +1032,8 @@ impl Render for SettingsView {
                 }
                 content = content.child(if card.bare {
                     div().mb(px(8.0)).child(body)
+                } else if card.override_card {
+                    div().mb(px(8.0)).px(px(12.0)).py(px(8.0)).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.accent_border)).rounded(px(6.0)).child(body)
                 } else {
                     crate::flyout::thickness_padding(div().mb(px(d.settings_card_margin.bottom)), d.settings_card_padding).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).child(body)
                 });
