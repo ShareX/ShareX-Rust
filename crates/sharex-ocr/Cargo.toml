@@ -1,0 +1,12 @@
+[package]
+name = "sharex-ocr"
+description = "Offline OCR with the PaddleOCR PP-OCRv6 ONNX models (ShareX.OCR), without any window."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+ort.workspace = true
+sharex-onnx.workspace = true
