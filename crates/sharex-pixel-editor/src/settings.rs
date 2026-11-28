@@ -57,9 +57,10 @@ fn strings<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     Ok(Option::<Vec<Option<String>>>::deserialize(d)?.unwrap_or_default().into_iter().flatten().collect())
 }
 
-/// An enum as `JsonStringEnumConverter` reads it: the name in any case, or its number (as a number or a string), or a
-/// comma-separated list of those, whose values are OR-ed (`"Horizontal, Vertical"` is `Both`). A number outside
-/// `Int32` fails as in C#; a value past the last one reads as the default, where C# would keep an undefined value.
+/// An enum as `JsonStringEnumConverter` reads it: its number (a JSON number, or a string that is only the number),
+/// or a comma-separated list of names in any case, whose values are OR-ed (`"Horizontal, Vertical"` is `Both`), with
+/// at most one trailing comma. Numbers inside a list, empty entries and numbers outside `Int32` fail as in C#; a value
+/// past the last one reads as the default, where C# would keep an undefined value.
 trait NamedEnum: Sized + Default + Copy + 'static {
     const VALUES: &'static [(&'static str, Self)];
 }
@@ -68,21 +69,21 @@ fn named<'de, D: Deserializer<'de>, T: NamedEnum>(d: D) -> Result<T, D::Error> {
     use serde::de::Error;
     let by_value = |v: i32| usize::try_from(v).ok().and_then(|i| T::VALUES.get(i)).map_or(T::default(), |v| v.1);
     // The values are the declaration order, as the C# enums number them.
-    let value_of = |part: &str| -> Option<i32> {
+    let name_value = |part: &str| -> Option<i32> {
         let part = part.trim();
-        T::VALUES
-            .iter()
-            .position(|v| v.0 == part)
-            .or_else(|| T::VALUES.iter().position(|v| v.0.eq_ignore_ascii_case(part)))
-            .map(|i| i as i32)
-            .or_else(|| part.parse::<i32>().ok())
+        T::VALUES.iter().position(|v| v.0 == part).or_else(|| T::VALUES.iter().position(|v| v.0.eq_ignore_ascii_case(part))).map(|i| i as i32)
     };
     match serde_json::Value::deserialize(d)? {
         serde_json::Value::Number(n) => n.as_i64().and_then(|v| i32::try_from(v).ok()).map(by_value).ok_or_else(|| D::Error::custom("not an Int32 enum number")),
         serde_json::Value::String(text) => {
+            if let Ok(number) = text.trim().parse::<i32>() {
+                return Ok(by_value(number));
+            }
+            let list = text.trim();
+            let list = list.strip_suffix(',').unwrap_or(list);
             let mut value = 0;
-            for part in text.split(',') {
-                value |= value_of(part).ok_or_else(|| D::Error::custom(format!("unknown enum value {text}")))?;
+            for part in list.split(',') {
+                value |= name_value(part).ok_or_else(|| D::Error::custom(format!("unknown enum value {text}")))?;
             }
             Ok(by_value(value))
         }
@@ -158,12 +159,17 @@ fn shortcuts_in<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, Option<S
     d.deserialize_option(Visitor)
 }
 
-/// `StringComparison.OrdinalIgnoreCase`'s key: each character upper-cased on its own, kept when that would make more
-/// than one character (`ß` stays `ß`, where `to_uppercase` gives `SS`) or would turn a non-ASCII character into an
-/// ASCII one (.NET's ordinal casing leaves the dotless `ı` and the long `ſ` alone).
+/// `StringComparison.OrdinalIgnoreCase`'s key: each character mapped to its simple upper case on its own. Rust gives
+/// the full mapping, which is one character for all but a few: those with no simple upper case keep themselves (`ß`
+/// stays `ß`, where `to_uppercase` gives `SS`), and the Greek letters with a subscript iota take their title-case
+/// letter (`ᾀ` is `ᾈ`). .NET's ordinal casing also leaves non-ASCII letters that would become ASCII alone (the
+/// dotless `ı`, the long `ſ`).
 fn ordinal_upper(text: &str) -> String {
     text.chars()
         .map(|c| {
+            if let Some(title) = iota_subscript_upper(c) {
+                return title;
+            }
             let mut upper = c.to_uppercase();
             match (upper.next(), upper.next()) {
                 (Some(u), None) if c.is_ascii() || !u.is_ascii() => u,
@@ -171,6 +177,20 @@ fn ordinal_upper(text: &str) -> String {
             }
         })
         .collect()
+}
+
+/// The simple upper case of the Greek small letters with a subscript iota (`UnicodeData.txt`), whose full upper case
+/// is two letters.
+fn iota_subscript_upper(c: char) -> Option<char> {
+    let u = c as u32;
+    let mapped = match u {
+        0x1F80..=0x1F87 | 0x1F90..=0x1F97 | 0x1FA0..=0x1FA7 => u + 8,
+        0x1FB3 => 0x1FBC,
+        0x1FC3 => 0x1FCC,
+        0x1FF3 => 0x1FFC,
+        _ => return None,
+    };
+    char::from_u32(mapped)
 }
 
 /// `EditorSettings`, field for field. The window state (`WindowState`) is kept by the window crate's settings file.
@@ -512,6 +532,12 @@ mod tests {
         assert_eq!(serde_json::to_value(&unbound).unwrap()["Shortcuts"]["edit.undo"], serde_json::Value::Null);
         assert!(serde_json::from_str::<EditorSettings>(r#"{"Ink":"Sparkle"}"#).is_err());
         assert!(serde_json::from_str::<EditorSettings>(r#"{"Ink":4294967296}"#).is_err());
+        // One trailing comma is allowed; numbers inside a list and empty entries aren't.
+        let trailing: EditorSettings = serde_json::from_str(r#"{"Tiled":"Horizontal,"}"#).unwrap();
+        assert_eq!(trailing.tiled, TiledMode::Horizontal);
+        for bad in [r#"{"Tiled":"Horizontal, 2"}"#, r#"{"Tiled":"1, 2"}"#, r#"{"Tiled":"Horizontal,,Vertical"}"#, r#"{"Tiled":","}"#] {
+            assert!(serde_json::from_str::<EditorSettings>(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -535,5 +561,10 @@ mod tests {
         s.add_recent_file("ſ.png");
         s.add_recent_file("s.png");
         assert_eq!(&s.recent_files[..4], ["s.png", "ſ.png", "I.png", "ı.png"]);
+        // ᾀ and its title-case letter ᾈ are the same file.
+        s.add_recent_file("\u{1F80}.png");
+        s.add_recent_file("\u{1F88}.png");
+        assert_eq!(s.recent_files[0], "\u{1F88}.png");
+        assert_ne!(s.recent_files[1], "\u{1F80}.png");
     }
 }
