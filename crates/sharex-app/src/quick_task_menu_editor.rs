@@ -296,6 +296,10 @@ impl QuickTaskMenuEditor {
                     v.open_editor(Some(selected), window, cx);
                 }
             }));
+        // `:pointerover` on the `ListBoxItem`, which a held press keeps (#697).
+        let count = list.len();
+        let pointer = sharex_ui::list_item::pointer("quick-task-list", |k| k.parse().is_ok_and(|i: usize| i < count), window, cx);
+        rows = rows.child(sharex_ui::list_item::exit_tracker(&pointer));
         for (index, task) in list.iter().enumerate() {
             let is_selected = selected == Some(index);
             let focus = focus.clone();
@@ -326,7 +330,7 @@ impl QuickTaskMenuEditor {
             let a11y = sharex_ui::a11y::OptionA11y::new(title, index, is_selected, is_selected && list_focused).description(summary);
             rows = rows.child(
                 // The `ListBoxItem`, padding 2: a press anywhere on it selects, and it is the option screen readers see.
-                sharex_ui::focus::list_item(a11y.apply(div().id(("quick-task-item", index))).p(px(2.0)))
+                sharex_ui::list_item::track(sharex_ui::focus::list_item(a11y.apply(div().id(("quick-task-item", index))).p(px(2.0))), index.to_string().into(), &pointer)
                     .map(|d| {
                         let view = cx.entity().downgrade();
                         sharex_ui::focus::select_on_press(d, &focus, index, selected, move |_, cx| {
@@ -345,8 +349,7 @@ impl QuickTaskMenuEditor {
                             .rounded(px(4.0))
                             .flex()
                             .items_center()
-                            .when(is_selected, |d| d.bg(hover))
-                            .hover(move |s| s.bg(hover))
+                            .when(is_selected || sharex_ui::list_item::is_pointer_over(&index.to_string(), &pointer, window, cx), |d| d.bg(hover))
                             .child(content)
                             .when(ring && current == Some(index), |d| d.relative().child(sharex_ui::combo::focus_ring(&p))),
                     ),
