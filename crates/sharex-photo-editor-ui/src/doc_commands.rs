@@ -1,0 +1,529 @@
+//! The Image, Layer and Select menus' commands that need no dialog (`EditorCommands.Image.cs`, `.Layer.cs`,
+//! `.Select.cs`): each edits the active document through the core and records a history state, or says why it can't
+//! (`ShowMessage`). The document's changes reach the canvas on the next frame (`take_changes`).
+
+use crate::window::PhotoEditorWindow;
+use gpui::{Context, Window};
+use sharex_l10n::{photo_editor as s, tr, Key};
+use sharex_photo_editor::adjustment::{AdjustmentKind, AdjustmentSettings};
+use sharex_photo_editor::color::Color;
+use sharex_photo_editor::commands::{CommandOutcome, LayerAlignment, MaskMode};
+use sharex_photo_editor::geometry::{Matrix, RectI};
+use sharex_photo_editor::imaging::{adjustments, mask_ops, smart_filters};
+use sharex_photo_editor::layer::{LayerContent, LayerId};
+use sharex_photo_editor::style::LayerStyle;
+use sharex_photo_editor::surface::Mask;
+use sharex_photo_editor::{transforms, PhotoDocument};
+
+/// The commands this module runs.
+pub const PORTED: &[&str] = &[
+    "image.mode.grayscale",
+    "image.adjust.Invert",
+    "image.adjust.Desaturate",
+    "image.adjust.equalize",
+    "image.autoTone",
+    "image.autoContrast",
+    "image.autoColor",
+    "image.rotate180",
+    "image.rotate90cw",
+    "image.rotate90ccw",
+    "image.flipH",
+    "image.flipV",
+    "image.crop",
+    "image.revealAll",
+    "image.duplicate",
+    "layer.new",
+    "layer.newViaCopy",
+    "layer.newViaCut",
+    "layer.newGroup",
+    "layer.group",
+    "layer.ungroup",
+    "layer.duplicate",
+    "layer.delete",
+    "layer.style.copy",
+    "layer.style.paste",
+    "layer.style.clear",
+    "layer.rasterizeStyle",
+    "layer.mask.revealAll",
+    "layer.mask.hideAll",
+    "layer.mask.revealSelection",
+    "layer.mask.hideSelection",
+    "layer.mask.fromTransparency",
+    "layer.mask.delete",
+    "layer.mask.apply",
+    "layer.mask.toggle",
+    "layer.mask.edit",
+    "layer.clip",
+    "layer.smart.convert",
+    "layer.rasterize",
+    "layer.arrange.front",
+    "layer.arrange.forward",
+    "layer.arrange.backward",
+    "layer.arrange.back",
+    "layer.align.left",
+    "layer.align.hcenter",
+    "layer.align.right",
+    "layer.align.top",
+    "layer.align.vcenter",
+    "layer.align.bottom",
+    "layer.mergeDown",
+    "layer.mergeVisible",
+    "layer.stampVisible",
+    "layer.flatten",
+    "layer.lock",
+    "layer.link",
+    "layer.hide",
+    "layer.fromBackground",
+    "layer.toBackground",
+    "layer.selectNext",
+    "layer.selectPrevious",
+    "select.all",
+    "select.deselect",
+    "select.reselect",
+    "select.inverse",
+    "select.allLayers",
+];
+
+/// `layer.adjust.<Kind>`: New Adjustment Layer, a command per kind.
+fn adjustment_layer_kind(id: &str) -> Option<AdjustmentKind> {
+    let name = id.strip_prefix("layer.adjust.")?;
+    AdjustmentKind::ALL.iter().copied().find(|k| format!("{k:?}") == name)
+}
+
+/// Whether the module runs `id`.
+pub fn ports(id: &str) -> bool {
+    PORTED.contains(&id) || adjustment_layer_kind(id).is_some()
+}
+
+fn alignment(id: &str) -> Option<LayerAlignment> {
+    Some(match id {
+        "layer.align.left" => LayerAlignment::Left,
+        "layer.align.hcenter" => LayerAlignment::HorizontalCenter,
+        "layer.align.right" => LayerAlignment::Right,
+        "layer.align.top" => LayerAlignment::Top,
+        "layer.align.vcenter" => LayerAlignment::VerticalCenter,
+        "layer.align.bottom" => LayerAlignment::Bottom,
+        _ => return None,
+    })
+}
+
+fn mask_mode(id: &str) -> Option<MaskMode> {
+    Some(match id {
+        "layer.mask.revealAll" => MaskMode::RevealAll,
+        "layer.mask.hideAll" => MaskMode::HideAll,
+        "layer.mask.revealSelection" => MaskMode::RevealSelection,
+        "layer.mask.hideSelection" => MaskMode::HideSelection,
+        "layer.mask.fromTransparency" => MaskMode::FromTransparency,
+        _ => return None,
+    })
+}
+
+fn arrange_delta(id: &str) -> Option<i32> {
+    Some(match id {
+        "layer.arrange.front" => i32::MAX,
+        "layer.arrange.forward" => 1,
+        "layer.arrange.backward" => -1,
+        "layer.arrange.back" => i32::MIN,
+        _ => return None,
+    })
+}
+
+/// `CanReselect`: a last selection of the document's size.
+fn can_reselect(doc: &PhotoDocument) -> bool {
+    doc.last_selection().is_some_and(|m| m.width() == doc.width() && m.height() == doc.height())
+}
+
+/// `CanExecute` of the module's commands, on the active document.
+pub fn can_execute(id: &str, doc: Option<&PhotoDocument>, copied_style: bool) -> bool {
+    let Some(doc) = doc else { return false };
+    let active = doc.active();
+    let has_layer = active.is_some();
+    let has_selection = doc.has_selection();
+    if adjustment_layer_kind(id).is_some() {
+        return true;
+    }
+    if alignment(id).is_some() {
+        return has_layer;
+    }
+    match id {
+        "image.crop" => has_selection,
+        "layer.newViaCopy" | "layer.group" | "layer.duplicate" | "layer.delete" | "layer.style.copy" | "layer.style.clear" | "layer.rasterizeStyle" | "layer.clip"
+        | "layer.smart.convert" | "layer.mergeDown" | "layer.lock" | "layer.link" | "layer.hide" | "layer.selectNext" | "layer.selectPrevious" => has_layer,
+        "layer.newViaCut" | "select.deselect" => has_selection,
+        "layer.ungroup" => active.is_some_and(|l| l.is_group()),
+        "layer.style.paste" => copied_style && has_layer,
+        "layer.mask.revealAll" | "layer.mask.hideAll" => has_layer,
+        "layer.mask.revealSelection" | "layer.mask.hideSelection" => has_selection && has_layer,
+        "layer.mask.fromTransparency" => active.is_some_and(|l| l.is_raster()),
+        "layer.mask.delete" | "layer.mask.toggle" | "layer.mask.edit" => active.is_some_and(|l| l.mask.is_some()),
+        "layer.mask.apply" => active.is_some_and(|l| l.is_raster() && l.mask.is_some()),
+        "layer.rasterize" => active.is_some_and(|l| matches!(l.content, LayerContent::Text(_) | LayerContent::Shape(_) | LayerContent::SmartObject(_) | LayerContent::Fill(_) | LayerContent::Frame(_))),
+        "layer.arrange.front" | "layer.arrange.forward" | "layer.arrange.backward" | "layer.arrange.back" => has_layer,
+        "layer.fromBackground" => active.is_some_and(|l| l.is_raster() && l.is_background),
+        "layer.toBackground" => active.is_some_and(|l| l.is_raster() && !l.is_background),
+        "select.reselect" => can_reselect(doc),
+        _ => true,
+    }
+}
+
+/// `IsChecked` of the module's commands that show a check mark.
+pub fn is_checked(id: &str, doc: Option<&PhotoDocument>) -> Option<bool> {
+    match id {
+        "layer.mask.edit" => Some(doc.is_some_and(|d| d.editing_mask)),
+        "layer.clip" => Some(doc.and_then(|d| d.active()).is_some_and(|l| l.is_clipped)),
+        "layer.lock" => Some(doc.and_then(|d| d.active()).is_some_and(|l| l.lock_all)),
+        _ => None,
+    }
+}
+
+/// `string.Format` with one argument.
+fn format1(template: &str, arg: &str) -> String {
+    template.replacen("{0}", arg, 1)
+}
+
+/// `EditableRaster`: the active pixel layer that can be edited, or the message saying why not.
+fn editable_raster(doc: &PhotoDocument, action: &str) -> Result<LayerId, String> {
+    match doc.active() {
+        Some(l) if l.is_raster() && l.can_edit_pixels() => Ok(l.id()),
+        Some(l) if l.is_raster() => Err(format1(tr(s::EditorCommands_CannotActionLayerLocked), action)),
+        Some(_) => Err(format1(tr(s::EditorCommands_CannotActionNotPixelLayer), action)),
+        None => Err(format1(tr(s::EditorCommands_CannotActionNoActiveLayer), action)),
+    }
+}
+
+/// `BeginSelectionEdit` and the edit: the layer covering the document, the selected area in surface pixels and the
+/// selection's weight, given to `edit`.
+fn edit_in_selection(doc: &mut PhotoDocument, layer: LayerId, edit: impl FnOnce(&mut tiny_skia::Pixmap, RectI, Option<adjustments::Weight>)) {
+    let bounds = doc.bounds();
+    let mut area = doc.selection_bounds();
+    let selection = doc.selection().cloned();
+    let Some(l) = doc.find_layer_mut(layer) else { return };
+    let LayerContent::Raster(raster) = &mut l.content else { return };
+    raster.ensure_covers(bounds);
+    let offset = raster.offset;
+    let pixmap = raster.surface.make_mut();
+    area.offset(-offset.x, -offset.y);
+    let area = RectI::intersection(area, RectI::from_xywh(0, 0, pixmap.width() as i32, pixmap.height() as i32));
+    match &selection {
+        Some(mask) => {
+            let weight = move |x: i32, y: i32| mask.get(x + offset.x, y + offset.y) as f32 / 255.0;
+            edit(pixmap, area, Some(&weight));
+        }
+        None => edit(pixmap, area, None),
+    }
+    doc.invalidate(None);
+}
+
+impl PhotoEditorWindow {
+    /// `w.Foreground` / `w.Background`: the colours in the settings.
+    pub(crate) fn foreground_color(&self) -> Color {
+        Color::parse_hex(&self.settings.foreground).unwrap_or(Color::BLACK)
+    }
+
+    pub(crate) fn background_color(&self) -> Color {
+        Color::parse_hex(&self.settings.background).unwrap_or(Color::WHITE)
+    }
+
+    /// What a command of the core did: a message shown, or nothing more to do (the history state is recorded).
+    fn outcome(&mut self, outcome: CommandOutcome, window: &mut Window, cx: &mut Context<Self>) {
+        if let CommandOutcome::Message(key) = outcome {
+            self.show_message(tr(key).to_string(), window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The active document's entry, mutably.
+    fn active_entry(&mut self) -> Option<&mut crate::documents::DocumentEntry> {
+        self.active.map(|i| &mut self.docs[i])
+    }
+
+    /// Runs one of the module's commands.
+    pub(crate) fn execute_document_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (foreground, background) = (self.foreground_color(), self.background_color());
+        if let Some(kind) = adjustment_layer_kind(id) {
+            if let Some(entry) = self.active_entry() {
+                // `NewAdjustmentLayer`; the Properties panel it shows comes with the panels (#122).
+                entry.doc.new_adjustment_layer(kind, foreground, background);
+            }
+            cx.notify();
+            return;
+        }
+        let Some(entry) = self.active_entry() else { return };
+        let doc = &mut entry.doc;
+        let outcome = if let Some(mode) = mask_mode(id) {
+            doc.add_mask(mode)
+        } else if let Some(a) = alignment(id) {
+            doc.align_layers(a)
+        } else if let Some(delta) = arrange_delta(id) {
+            doc.arrange(delta)
+        } else {
+            match id {
+                "layer.new" => doc.new_layer(),
+                "layer.newViaCopy" | "layer.newViaCut" => doc.layer_via(id == "layer.newViaCut", background),
+                "layer.newGroup" => doc.new_group(),
+                "layer.group" => doc.group_layers(),
+                "layer.ungroup" => doc.ungroup(),
+                "layer.duplicate" => doc.duplicate_layers(),
+                "layer.delete" => doc.delete_layers(),
+                "layer.style.copy" => {
+                    self.copied_style = self.docs[self.active.unwrap_or(0)].doc.copy_layer_style();
+                    return;
+                }
+                "layer.style.paste" => match self.copied_style.clone() {
+                    Some(style) => self.docs[self.active.unwrap_or(0)].doc.paste_layer_style(&style),
+                    None => CommandOutcome::Nothing,
+                },
+                "layer.style.clear" => doc.clear_layer_style(),
+                "layer.rasterizeStyle" => doc.rasterize(true),
+                "layer.rasterize" => doc.rasterize(false),
+                "layer.mask.delete" => doc.delete_mask(),
+                "layer.mask.apply" => doc.apply_mask(),
+                "layer.mask.toggle" => doc.toggle_mask_enabled(),
+                "layer.mask.edit" => {
+                    doc.toggle_edit_mask();
+                    CommandOutcome::Nothing
+                }
+                "layer.clip" => doc.toggle_clipping(),
+                "layer.smart.convert" => doc.convert_to_smart_object(),
+                "layer.mergeDown" => doc.merge_down(),
+                "layer.mergeVisible" => doc.merge_visible(),
+                "layer.stampVisible" => doc.stamp_visible(),
+                "layer.flatten" => doc.flatten_image(),
+                "layer.lock" => doc.toggle_lock_all(),
+                "layer.link" => doc.toggle_link_layers(),
+                "layer.hide" => doc.toggle_hide_layers(),
+                "layer.fromBackground" => doc.layer_from_background(),
+                "layer.toBackground" => doc.background_from_layer(background),
+                "layer.selectNext" => {
+                    doc.select_adjacent(-1);
+                    CommandOutcome::Nothing
+                }
+                "layer.selectPrevious" => {
+                    doc.select_adjacent(1);
+                    CommandOutcome::Nothing
+                }
+                "select.all" => {
+                    let (w, h) = (doc.width(), doc.height());
+                    doc.set_selection(Some(mask_ops::from_rect(doc.bounds(), w, h)));
+                    commit(doc, s::EditorCommands_SelectAll)
+                }
+                "select.deselect" => {
+                    doc.set_selection(None);
+                    commit(doc, s::EditorCommands_Deselect)
+                }
+                "select.reselect" => {
+                    if !can_reselect(doc) {
+                        return;
+                    }
+                    let last = doc.last_selection().map(Mask::deep_clone);
+                    doc.set_selection(last);
+                    commit(doc, s::EditorCommands_Reselect)
+                }
+                "select.inverse" => {
+                    // `Inverse`: the selection's opposite, everything when nothing is selected.
+                    let mut mask = doc.selection().map_or_else(|| Mask::new(doc.width(), doc.height(), 0), Mask::deep_clone);
+                    mask.make_mut().invert();
+                    doc.set_selection(Some(mask));
+                    commit(doc, s::EditorCommands_Inverse)
+                }
+                "select.allLayers" => {
+                    // Not a history step: the Layers panel shows the selection.
+                    let ids: Vec<LayerId> = doc.all_layers().into_iter().filter(|l| !l.is_background).map(|l| l.id()).collect();
+                    doc.selected_layer_ids.extend(ids);
+                    doc.notify_structure_changed();
+                    CommandOutcome::Nothing
+                }
+                "image.mode.grayscale" => return self.adjust_directly(AdjustmentSettings::new(AdjustmentKind::Desaturate), tr(s::EditorCommands_Grayscale), window, cx),
+                "image.adjust.Invert" | "image.adjust.Desaturate" => {
+                    let kind = if id == "image.adjust.Invert" { AdjustmentKind::Invert } else { AdjustmentKind::Desaturate };
+                    return self.adjust_directly(AdjustmentSettings::new(kind), kind.name(), window, cx);
+                }
+                "image.adjust.equalize" => return self.equalize(window, cx),
+                "image.autoTone" => return self.auto_levels(true, tr(s::EditorCommands_AutoTone), window, cx),
+                "image.autoContrast" => return self.auto_levels(false, tr(s::EditorCommands_AutoContrast), window, cx),
+                "image.autoColor" => return self.auto_levels(true, tr(s::EditorCommands_AutoColor), window, cx),
+                "image.rotate180" | "image.rotate90cw" | "image.rotate90ccw" => {
+                    let degrees: f32 = match id {
+                        "image.rotate180" => 180.0,
+                        "image.rotate90cw" => 90.0,
+                        _ => -90.0,
+                    };
+                    let history = format1(tr(s::EditorCommands_RotateCanvasDegrees), &degrees.to_string());
+                    return self.edit_document(tr(s::EditorCommands_ActionRotateCanvas), &history, move |d| {
+                        transforms::rotate(d, degrees, background);
+                        true
+                    }, window, cx);
+                }
+                "image.flipH" | "image.flipV" => {
+                    let horizontal = id == "image.flipH";
+                    let history = tr(if horizontal { s::EditorCommands_FlipCanvasHorizontal } else { s::EditorCommands_FlipCanvasVertical });
+                    return self.edit_document(tr(s::EditorCommands_ActionFlipCanvas), history, move |d| {
+                        transforms::flip(d, horizontal);
+                        true
+                    }, window, cx);
+                }
+                "image.crop" => {
+                    let bounds = doc.selection_bounds();
+                    return self.edit_document(tr(s::EditorCommands_ActionCropImage), tr(s::EditorCommands_Crop), move |d| {
+                        d.set_selection_live(None);
+                        transforms::crop(d, bounds, true, background);
+                        true
+                    }, window, cx);
+                }
+                "image.revealAll" => {
+                    return self.edit_document(tr(s::EditorCommands_ActionRevealAll), tr(s::EditorCommands_RevealAll), move |d| {
+                        let bounds = transforms::content_bounds(d);
+                        if bounds == d.bounds() {
+                            return false;
+                        }
+                        let matrix = Matrix::translation(-bounds.left as f32, -bounds.top as f32);
+                        transforms::apply_matrix(d, &matrix, bounds.width(), bounds.height(), sharex_photo_editor::ResampleMethod::NearestNeighbor, Some(background), true);
+                        true
+                    }, window, cx);
+                }
+                "image.duplicate" => return self.duplicate_document(cx),
+                _ => CommandOutcome::Nothing,
+            }
+        };
+        self.outcome(outcome, window, cx);
+    }
+
+    /// `ApplyAdjustmentDirect`: an adjustment on the active layer within the selection, without a dialog; on a smart
+    /// object it becomes a smart filter.
+    fn adjust_directly(&mut self, settings: AdjustmentSettings, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.active_entry() else { return };
+        let doc = &mut entry.doc;
+        if let Some(layer) = doc.active_mut() {
+            if let LayerContent::SmartObject(smart) = &mut layer.content {
+                // `AddSmartFilter`.
+                let filter = smart_filters::create_adjustment(name, &settings, smart.filters.len());
+                let history = format1(tr(s::EditorCommands_SmartFilterHistory), &filter.name);
+                smart.filters.push(filter);
+                doc.notify_structure_changed();
+                doc.invalidate(None);
+                doc.commit(history);
+                cx.notify();
+                return;
+            }
+        }
+        match editable_raster(doc, &name.to_lowercase()) {
+            Ok(layer) => {
+                edit_in_selection(doc, layer, |pixmap, area, weight| adjustments::apply(&settings, pixmap, area, weight));
+                doc.commit(name);
+                cx.notify();
+            }
+            Err(message) => self.show_message(message, window, cx),
+        }
+    }
+
+    /// `Equalize`.
+    fn equalize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.active_entry() else { return };
+        let doc = &mut entry.doc;
+        match editable_raster(doc, tr(s::EditorCommands_ActionEqualize)) {
+            Ok(layer) => {
+                edit_in_selection(doc, layer, |pixmap, area, weight| adjustments::equalize(pixmap, area, weight));
+                doc.commit(tr(s::EditorCommands_Equalize));
+                cx.notify();
+            }
+            Err(message) => self.show_message(message, window, cx),
+        }
+    }
+
+    /// `AutoLevels`: Auto Tone and Auto Color clip 0.1% per channel, Auto Contrast 0.5% of the luminosity.
+    fn auto_levels(&mut self, per_channel: bool, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.active_entry() else { return };
+        let doc = &entry.doc;
+        let layer = match editable_raster(doc, &name.to_lowercase()) {
+            Ok(layer) => layer,
+            Err(message) => return self.show_message(message, window, cx),
+        };
+        let Some(LayerContent::Raster(raster)) = doc.find_layer(layer).map(|l| &l.content) else { return };
+        let settings = adjustments::auto_levels(raster.surface.pixmap(), per_channel, if per_channel { 0.001 } else { 0.005 });
+        self.adjust_directly(settings, name, window, cx);
+    }
+
+    /// `EditDocumentAsync`: a whole-document edit on a copy, swapped in only when it did something, the view fitted to
+    /// the result. `edit` returns false when it found nothing to do. (The reference runs documents of 3 million layer
+    /// pixels or more on a background thread behind its busy overlay, which comes with the dialogs, #122.)
+    fn edit_document(&mut self, _action: &str, history: &str, edit: impl FnOnce(&mut PhotoDocument) -> bool, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.active_entry() else { return };
+        let doc = &mut entry.doc;
+        let before = doc.capture_state();
+        let mut work = PhotoDocument::with_options(doc.width(), doc.height(), doc.resolution, false, None);
+        work.restore_state(&before);
+        if !edit(&mut work) {
+            return;
+        }
+        let after = work.capture_state();
+        let selected: Vec<LayerId> = doc.selected_layer_ids.iter().copied().collect();
+        doc.restore_state(&after);
+        for id in selected {
+            if doc.find_layer(id).is_some() {
+                doc.selected_layer_ids.insert(id);
+            }
+        }
+        let bounds = doc.bounds();
+        entry.view.doc_width = bounds.width() as f64;
+        entry.view.doc_height = bounds.height() as f64;
+        entry.view.fit_on_screen();
+        entry.doc.commit(history);
+        cx.notify();
+    }
+
+    /// `DuplicateDocument`: a new document with copies of the layers, the selection and the channels, titled "{name}
+    /// copy", its history starting at Duplicate Image.
+    fn duplicate_document(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.active_entry() else { return };
+        let source = &entry.doc;
+        let mut copy = PhotoDocument::with_options(source.width(), source.height(), source.resolution, false, None);
+        copy.restore_state(&source.capture_state());
+        if let LayerContent::Group(root) = &mut copy.root_mut().content {
+            root.children = root.children.iter().map(|l| l.duplicate()).collect();
+        }
+        copy.set_selection_live(source.selection().map(Mask::deep_clone));
+        for channel in &mut copy.channels {
+            channel.mask = channel.mask.deep_clone();
+        }
+        copy.active_layer = copy.root().children().last().map(|l| l.id());
+        copy.title = format1(tr(s::LayerNames_Copy), source.display_name().trim_end_matches('*'));
+        self.open_document(copy, Some(tr(s::EditorCommands_DuplicateImage)), cx);
+    }
+}
+
+/// `w.Commit(name)` for a command that edits the document here.
+fn commit(doc: &mut PhotoDocument, name: Key) -> CommandOutcome {
+    doc.commit(tr(name));
+    CommandOutcome::Committed(name)
+}
+
+/// The style a Copy Layer Style keeps for Paste (`_copiedStyle`), per window.
+pub type CopiedStyle = Option<LayerStyle>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ported_commands_are_registered() {
+        for id in PORTED {
+            assert!(crate::commands::get(id).is_some(), "{id}");
+        }
+        for kind in AdjustmentKind::ALL {
+            let id = format!("layer.adjust.{kind:?}");
+            if crate::commands::get(&id).is_some() {
+                assert!(ports(&id), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn select_all_then_inverse_selects_nothing() {
+        let mut doc = PhotoDocument::new(4, 3);
+        let (w, h) = (doc.width(), doc.height());
+        doc.set_selection(Some(mask_ops::from_rect(doc.bounds(), w, h)));
+        let mut mask = doc.selection().map(Mask::deep_clone).expect("selected");
+        mask.make_mut().invert();
+        assert!(mask.data().iter().all(|&v| v == 0));
+    }
+}

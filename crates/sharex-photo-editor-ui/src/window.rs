@@ -38,6 +38,8 @@ pub struct PhotoEditorWindow {
     menu_headers: Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     /// The recent files that exist, read when a menu opens (`RecentFiles` checks them as its submenu opens).
     pub(crate) menu_recent: Vec<std::path::PathBuf>,
+    /// The style Copy Layer Style keeps for Paste Layer Style (`_copiedStyle`).
+    pub(crate) copied_style: crate::doc_commands::CopiedStyle,
     /// A status message (`SetStatus`); the tool's hint comes with the tools.
     status_text: Option<String>,
     /// Set for a window opened by an after capture task (`TaskDocument`): closing it hands the image back.
@@ -145,6 +147,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             open_menu: None,
             menu_headers: Default::default(),
             menu_recent: Vec::new(),
+            copied_style: None,
             status_text: None,
         });
         // `ApplyVisibility` refreshes the start screen as it first shows.
@@ -203,7 +206,7 @@ impl PhotoEditorWindow {
     }
 
     /// `OpenDocument`.
-    fn open_document(&mut self, doc: sharex_photo_editor::PhotoDocument, history_name: Option<&str>, cx: &mut Context<Self>) {
+    pub(crate) fn open_document(&mut self, doc: sharex_photo_editor::PhotoDocument, history_name: Option<&str>, cx: &mut Context<Self>) {
         self.docs.push(DocumentEntry::new(doc, self.settings.history_states, history_name));
         self.activate(self.docs.len() - 1, cx);
     }

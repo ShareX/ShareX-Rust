@@ -9,6 +9,7 @@
 
 pub mod commands;
 pub mod display;
+mod doc_commands;
 pub mod documents;
 pub mod layout;
 pub mod ruler;
