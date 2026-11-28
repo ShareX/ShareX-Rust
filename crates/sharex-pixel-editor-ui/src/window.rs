@@ -292,12 +292,9 @@ impl PixelEditorWindow {
         }
     }
 
-    /// `ShowMessage`: a message box over the window, titled with the editor's name. The Photo editor's own dialogs
-    /// (`DialogBuilder`) come with the dialogs (#125, part 8); until then this is ShareX's message box.
+    /// `ShowMessage`: the editor's message dialog over the window, titled with its name (`DialogBuilder.ShowMessageAsync`).
     pub(crate) fn show_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        use sharex_ui::message_box::{Buttons, MessageBox, show_over};
-        let mb = MessageBox::new(text, tr(s::Window_Name).to_string(), Buttons::Ok);
-        show_over(Some(window.window_handle()), mb, |_, _, _| {}, cx);
+        sharex_photo_editor_ui::dialogs::message(window.window_handle(), tr(s::Window_Name).to_string(), text, |_| {}, cx);
     }
 
     /// `SetStatus`: a message in the status bar; `None` goes back to the tool's hint. The tools set it too.
@@ -422,8 +419,8 @@ impl PixelEditorWindow {
     /// `OnClosing`: asks about each sprite with unsaved changes first (the window stays open while it asks), then
     /// saves the settings.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // A question is open already (the owner of a modal box doesn't close).
-        if sharex_ui::message_box::blocks(window.window_handle(), cx) {
+        // A question is open already (the owner of a modal dialog doesn't close).
+        if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return false;
         }
         self.editor.commit_floating();
@@ -667,8 +664,8 @@ impl PixelEditorWindow {
     /// `OnKeyDownTunnel`: Space held makes the left button pan, then the tools' keys (`tool_key`). Typing in a text
     /// box keeps its keys.
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // A message box over the window takes the keys (`ShowDialog` disables its owner).
-        if sharex_ui::message_box::blocks(window.window_handle(), cx) {
+        // A dialog over the window takes the keys (`ShowDialog` disables its owner).
+        if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
         // An open list or menu of the options bar closes on Escape.
@@ -840,8 +837,8 @@ impl Render for PixelEditorWindow {
             .child(body)
             .child(status_bar)
             .children(self.options_popup_layer(cx))
-            // Where the system can't disable the window under a message box, a layer takes its clicks.
-            .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
+            // Where the system can't disable the window under a dialog, a layer takes its clicks.
+            .children(sharex_photo_editor_ui::dialogs::owner_blocker(window.window_handle(), cx))
     }
 }
 
