@@ -72,6 +72,10 @@ impl EditorHost for BenchHost {
     fn run_busy(&mut self, job: BusyJob) {
         self.busy = Some((job.tool, (job.work)(&mut |_| {})));
     }
+    fn settings(&self) -> sharex_photo_editor::tools::ToolSettings {
+        Default::default()
+    }
+    fn set_settings(&mut self, _: sharex_photo_editor::tools::ToolSettings) {}
 }
 
 /// Times a tool's events on a fresh 1920 x 1080 document at 100%, best of `runs` after one warm-up.
@@ -220,5 +224,37 @@ fn main() {
             t.pointer_move(h, &at(400.0 + i as f32 * 8.0, 400.0 + i as f32 * 3.0));
         }
         t.pointer_up(h, &at(1200.0, 700.0));
+    });
+    tool(&image, "crop to 1760 x 990", ToolId::Crop, 3, &|t, h| {
+        t.pointer_down(h, &at(2.0, 2.0));
+        t.pointer_move(h, &at(160.0, 90.0));
+        t.pointer_up(h, &at(160.0, 90.0));
+        t.commit(h);
+    });
+    tool(&image, "crop rotated 5 degrees", ToolId::Crop, 3, &|t, h| {
+        t.pointer_down(h, &at(1930.0, 540.0));
+        t.pointer_move(h, &at(1930.0, 708.0));
+        t.pointer_up(h, &at(1930.0, 708.0));
+        t.commit(h);
+    });
+    tool(&image, "perspective crop", ToolId::PerspectiveCrop, 3, &|t, h| {
+        t.pointer_down(h, &at(100.0, 100.0));
+        t.pointer_move(h, &at(1800.0, 1000.0));
+        t.pointer_up(h, &at(1800.0, 1000.0));
+        t.pointer_down(h, &at(1800.0, 100.0));
+        t.pointer_move(h, &at(1700.0, 150.0));
+        t.pointer_up(h, &at(1700.0, 150.0));
+        t.commit(h);
+    });
+    tool(&image, "frame from the layer", ToolId::Frame, 3, &|t, h| {
+        let ctrl = |x, y| ToolInput { modifiers: Modifiers { control: true, ..Modifiers::default() }, ..at(x, y) };
+        t.pointer_down(h, &ctrl(100.0, 100.0));
+        t.pointer_move(h, &ctrl(1800.0, 1000.0));
+        t.pointer_up(h, &ctrl(1800.0, 1000.0));
+    });
+    tool(&image, "artboard around the layer", ToolId::Artboard, 3, &|t, h| {
+        t.pointer_down(h, &at(0.0, 0.0));
+        t.pointer_move(h, &at(1920.0, 1080.0));
+        t.pointer_up(h, &at(1920.0, 1080.0));
     });
 }
