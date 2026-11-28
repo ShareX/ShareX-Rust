@@ -17,7 +17,7 @@ use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::{button_icon, text_button_frame, ButtonContent};
 use sharex_ui::fields::{by_value, combo, empty_state, input, text_box_for, watermark};
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
-use sharex_ui::form::{check_box, combo_list_weighted};
+use sharex_ui::form::{check_box, combo_list};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::text_area::{text_area_box, VerticalContent};
 use sharex_ui::tooltip::Tooltip;
@@ -1138,7 +1138,7 @@ impl CustomUploaderSettings {
     fn combo_popup(&self, which: Combo, items: Vec<SharedString>, selected: usize, width: f32, keys: combo::ListKeys, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         // The C# combos here list plain strings (GET, POST, ...), so their items are SemiBold `TextBlock`s.
-        let list = combo_list_weighted("combo-list", items, selected, width, keys, FontWeight::SEMIBOLD, &p, by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx)));
+        let list = combo_list("combo-list", items, selected, width, keys, &p,by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx)));
         gpui::deferred(div().absolute().top_0().left_0().child(gpui::anchored().child(div().pt(px(32.0)).child(list)))).with_priority(2)
     }
 

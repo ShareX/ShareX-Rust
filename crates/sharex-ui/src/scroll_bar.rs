@@ -533,23 +533,25 @@ pub struct ScrollBar {
     horizontal: bool,
     /// The viewer's border, which GPUI clips its children inside of.
     border: f32,
-    /// How far down from the viewer's padding edge the bar's layout anchor sits ([`ScrollBar::content_top`]).
-    anchor_top: f32,
+    /// The viewer's top padding, when the bar's layout anchor makes up for the border ([`ScrollBar::viewer_padding`]).
+    padding_top: Option<f32>,
 }
 
 impl ScrollBar {
     #[track_caller]
     fn new<H: ScrollbarHandle + Clone>(handle: &H, vertical: bool, horizontal: bool) -> Self {
-        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0, anchor_top: 0.0 }
+        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0, padding_top: None }
     }
 
-    /// Puts the bar's zero-size layout anchor `top` down from the viewer's padding edge. GPUI measures a viewer's
-    /// content as the span of its children's border boxes plus its padding, leaving out the outer margins and the
-    /// border, so with the anchor at the padding edge a padded viewer whose content fits still scrolled a little
-    /// (a combo box's three-item drop-down showed a collapsed thumb). The value makes the measured content equal the
-    /// real one: for [`crate::form::combo_list`] (1px border, 4px padding, 1px item margins) it is 1.
-    pub fn content_top(mut self, top: f32) -> Self {
-        self.anchor_top = top;
+    /// Places the bar's zero-size layout anchor so that GPUI measures the content of a bordered viewer with `top`
+    /// px of vertical padding (the same at the bottom) and rows that touch it as tall as it really is. GPUI measures
+    /// a viewer's content as the span of its children's border boxes plus its padding, leaving out the border, so a
+    /// padded viewer whose content fits still scrolled a little (a combo box's three-item drop-down showed a collapsed
+    /// thumb), and one that overflows stopped short of its end. The anchor sits twice the border above the first row,
+    /// worked out in device pixels as GPUI rounds the padding, the border and the anchor's inset
+    /// ([`anchor_inset`]), so it holds at fractional scales too.
+    pub fn viewer_padding(mut self, top: f32) -> Self {
+        self.padding_top = Some(top);
         self
     }
 
@@ -669,7 +671,8 @@ impl Element for ScrollBar {
         // A zero-size absolute child at the top left: it takes no room in the viewer's content and adds nothing to its
         // extent (left at its static place, it would sit below the last child's bottom margin).
         let mut style = Style { position: gpui::Position::Absolute, ..Style::default() };
-        style.inset.top = px(self.anchor_top).into();
+        let top = self.padding_top.map_or(0.0, |padding| anchor_inset(padding, self.border, window.scale_factor()));
+        style.inset.top = px(top).into();
         style.inset.left = px(0.0).into();
         (window.request_layout(style, [], cx), ())
     }
@@ -1138,8 +1141,43 @@ fn paint_arrow(button: Bounds<Pixels>, arrow: Arrow, color: Hsla, window: &mut W
     }
 }
 
+/// GPUI's rounding of a length to device pixels (`round_to_device_pixel`: half toward zero).
+fn device_px(logical: f32, scale: f32) -> f32 {
+    let v = logical * scale;
+    (v.abs() - 0.5).ceil().copysign(v)
+}
+
+/// GPUI's rounding of a border to device pixels (`round_stroke_to_device_pixel`: at least one).
+fn device_stroke(logical: f32, scale: f32) -> f32 {
+    if logical == 0.0 { 0.0 } else { device_px(logical.max(0.0), scale).max(1.0) }
+}
+
+/// The inset from the viewer's padding edge, in logical px, that puts the anchor twice the border above the first row
+/// once GPUI has rounded everything to device pixels: `padding - 2 * border`, in whole device pixels.
+fn anchor_inset(padding: f32, border: f32, scale: f32) -> f32 {
+    (device_px(padding, scale) - 2.0 * device_stroke(border, scale)) / scale
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_anchor_makes_a_padded_bordered_viewer_measure_its_real_height_at_any_scale() {
+        // In device pixels, as GPUI lays it out: border, padding, `rows` rows of `row` px, padding, border. GPUI's
+        // content is the last row's bottom minus the topmost child's top (the anchor or the first row) plus the
+        // padding; the viewer is its whole height. They must be equal (no scroll bar when it fits, the last pixel
+        // reachable when it doesn't).
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0] {
+            for (padding, row) in [(4.0, 34.0), (2.0, 39.0)] {
+                let (b, p) = (super::device_stroke(1.0, scale), super::device_px(padding, scale));
+                let rows = 3.0 * super::device_px(row, scale);
+                let anchor = b + super::device_px(super::anchor_inset(padding, 1.0, scale), scale);
+                let first = b + p;
+                let measured = (first + rows) - anchor.min(first) + 2.0 * p;
+                assert_eq!(measured, 2.0 * b + 2.0 * p + rows, "scale {scale}, padding {padding}");
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -386,7 +386,12 @@ impl MetadataWindow {
         cx.notify();
         let path = self.state.file_path.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { metadata::strip(&path) }).await;
+            let result = cx.background_executor().spawn(async move {
+                // After any hotkey or command line strip of the same file (#586).
+                let _lock = crate::jobs::StripLock::acquire(&path);
+                metadata::strip(&path)
+            })
+            .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.state.finish_strip(result) {
                     // A strip that worked (`StripMetadataAsync`, then the ActionCompleted sound).

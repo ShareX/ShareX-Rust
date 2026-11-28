@@ -16,6 +16,7 @@
 //! `scripts/photo-editor-parity` runs the C# core on fixed documents and writes the golden files the tests in
 //! `tests/` compare against.
 
+pub mod adjustment;
 pub mod blend;
 pub mod color;
 pub mod commands;
@@ -25,9 +26,13 @@ pub mod font;
 pub mod geometry;
 pub mod history;
 pub mod items;
+pub mod kinds;
 pub mod layer;
 pub mod layer_ops;
+pub mod resources;
+pub mod sample;
 pub mod skia;
+pub mod style;
 pub mod shape;
 pub mod surface;
 pub mod text;
@@ -39,7 +44,11 @@ pub use commands::{CommandOutcome, DropPosition, LayerAlignment, MaskMode};
 pub use document::{Changes, Invalidation, PhotoDocument};
 pub use geometry::{Matrix, Point, PointI, Rect, RectI, Size};
 pub use history::{DocumentState, EntryId, History, HistoryEntry};
+pub use adjustment::{AdjustmentKind, AdjustmentSettings, ColorLut};
+pub use kinds::{AdjustmentContent, FillContent, FillKind, FrameContent, SmartFilter, SmartFilterRecipe, SmartObjectContent};
 pub use layer::{GroupContent, Layer, LayerContent, LayerId, LayerKind, RasterContent};
+pub use resources::{GradientDefinition, GradientStop, GradientType, PatternDefinition};
+pub use style::LayerStyle;
 pub use shape::{ShapeContent, StrokeCap, StrokeJoin, StrokePosition};
 pub use surface::{Mask, Surface};
 pub use text::{TextAlignment, TextAntiAlias, TextContent};

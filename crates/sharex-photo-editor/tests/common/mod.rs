@@ -244,9 +244,56 @@ pub fn dump_layer(l: &Layer) -> String {
             g.artboard_bounds.map_or("-".to_string(), |a| format!("{},{},{},{}", a.left, a.top, a.right, a.bottom))
         )
         .unwrap(),
+        LayerContent::Fill(f) => write!(
+            s,
+            " fill={} color={} gradient={} pattern={} scale={}",
+            f.fill_kind.id(),
+            f.color.to_hex(true),
+            gradient(&f.gradient),
+            f.pattern.as_ref().map_or("-", |p| p.name.as_str()),
+            f.pattern_scale
+        )
+        .unwrap(),
+        LayerContent::SmartObject(so) => write!(
+            s,
+            " source={}x{} px={} transform={} filters={}",
+            so.source.width(),
+            so.source.height(),
+            hash(so.source.pixmap().data()),
+            so.transform.values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(","),
+            so.filters.len()
+        )
+        .unwrap(),
+        LayerContent::Adjustment(a) => write!(
+            s,
+            " adjustment={} values={} gradient={}",
+            a.settings.kind.id(),
+            a.settings.values.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(";"),
+            a.settings.gradient.as_ref().map_or("-".to_string(), gradient)
+        )
+        .unwrap(),
         _ => {}
     }
+    match &l.style {
+        None => s.push_str(" style=-"),
+        Some(st) => write!(
+            s,
+            " style={}{}{}{}{}/{}",
+            b(st.drop_shadow),
+            b(st.stroke),
+            b(st.outer_glow),
+            b(st.color_overlay),
+            b(st.inner_shadow),
+            st.stroke_size
+        )
+        .unwrap(),
+    }
     s
+}
+
+fn gradient(g: &sharex_photo_editor::GradientDefinition) -> String {
+    let stops: Vec<String> = g.stops.iter().map(|s| format!("{}:{}", s.position, s.color.to_hex(true))).collect();
+    format!("{}/{}/{}/{}/{}", g.name, g.gradient_type.id(), g.angle, b(g.reverse), stops.join(";"))
 }
 
 /// Splits a text golden into its `## label` sections.
