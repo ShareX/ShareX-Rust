@@ -60,11 +60,13 @@ pub struct PixelEditorWindow {
     /// Alt was down at the last change of modifiers, so only its press and release switch tools.
     alt_held: bool,
     /// The status bar's zoom box (`_zoomBox`): Enter zooms to the percentage typed.
-    zoom_box: Entity<InputState>,
+    pub(crate) zoom_box: Entity<InputState>,
     /// A guide being dragged out of a ruler (`Ruler._dragging`) or by the Move tool (`CanvasView._guideDrag`).
     pub(crate) ruler_drag: Option<crate::rulers::GuideDrag>,
     /// The painting tool Alt switched away from, to go back to when it is let go (`_springReturn`).
     pub(crate) spring_return: Option<sharex_pixel_editor::tools::ToolId>,
+    /// The options bar's number boxes and open lists.
+    pub(crate) options_bar: crate::options_bar::OptionsBarState,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -213,6 +215,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             zoom_box: zoom_box.clone(),
             ruler_drag: None,
             spring_return: None,
+            options_bar: Default::default(),
         });
         view.update(cx, |v, cx| {
             v.track_placement(window);
@@ -358,8 +361,19 @@ impl PixelEditorWindow {
         cx.notify();
     }
 
-    /// Runs a menu, start screen or tool command (`Execute`). The commands come with part 5 of #125.
-    pub(crate) fn execute(&mut self, command: &str, _window: &mut Window, _cx: &mut Context<Self>) {
+    /// Runs a menu, start screen or tool command (`Execute`). So far the view toggles of the options bar; the rest
+    /// come with the commands (#125, part 5).
+    pub(crate) fn execute(&mut self, command: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        if crate::options_bar::run_view_toggle(&mut self.editor.settings, command) {
+            // `View` commands redraw the overlay; the onion skin composites again (`InvalidateCanvas`).
+            if command == "frame.onionSkin" {
+                self.editor.invalidate_canvas(None);
+            } else {
+                self.editor.invalidate_overlay();
+            }
+            cx.notify();
+            return;
+        }
         log::warn!("Pixel editor: the {command} command is not ported yet");
     }
 
@@ -654,7 +668,22 @@ impl PixelEditorWindow {
     /// box keeps its keys.
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // A message box over the window takes the keys (`ShowDialog` disables its owner).
-        if self.zoom_box.read(cx).focus_handle(cx).is_focused(window) || sharex_ui::message_box::blocks(window.window_handle(), cx) {
+        if sharex_ui::message_box::blocks(window.window_handle(), cx) {
+            return;
+        }
+        // An open list or menu of the options bar closes on Escape.
+        if e.keystroke.key == "escape" && (self.options_bar.open_combo.is_some() || self.options_bar.preset_menu.is_some()) {
+            self.options_bar.open_combo = None;
+            self.options_bar.preset_menu = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        // Text boxes keep their keys (`IsTextInput`); a number box spins on Up and Down.
+        if self.typing_in_text_box(window, cx) {
+            if matches!(e.keystroke.key.as_str(), "up" | "down") && self.spin_number_box(e.keystroke.key == "up", None, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         if e.keystroke.key == "space" {
@@ -675,7 +704,7 @@ impl PixelEditorWindow {
             return;
         }
         self.alt_held = alt;
-        if alt && self.zoom_box.read(cx).focus_handle(cx).is_focused(window) {
+        if alt && self.typing_in_text_box(window, cx) {
             return;
         }
         self.alt_changed(alt, cx);
@@ -807,9 +836,10 @@ impl Render for PixelEditorWindow {
             .text_color(hsla(c::TEXT))
             .relative()
             .when(vis.title_bar, |d| d.child(self.title_bar(window, cx)))
-            .when(vis.options, |d| d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).bg(hsla(c::CHROME))))
+            .when(vis.options, |d| d.child(self.options_bar(window, cx)))
             .child(body)
             .child(status_bar)
+            .children(self.options_popup_layer(cx))
             // Where the system can't disable the window under a message box, a layer takes its clicks.
             .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
     }
