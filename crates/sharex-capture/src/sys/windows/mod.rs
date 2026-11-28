@@ -2,6 +2,7 @@
 //! correction (`windows`, DXGI Desktop Duplication). Screen capture itself goes through xcap (DXGI).
 
 pub(crate) mod hdr;
+pub(crate) mod transparent;
 pub(crate) mod input;
 mod cursor;
 mod wallpaper;

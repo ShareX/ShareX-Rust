@@ -10,6 +10,7 @@ use image::RgbaImage;
 pub mod hdr;
 pub mod input;
 pub mod scrolling;
+pub mod transparent;
 mod sys;
 
 /// A rectangle in capture pixels.
@@ -455,6 +456,62 @@ pub fn cursor_image(screenshot: Option<&Screenshot>) -> Option<(RgbaImage, (i32,
     {
         let _ = screenshot;
         None
+    }
+}
+
+/// How [`capture_window_transparent`] captures (the task's capture settings).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransparentOptions {
+    /// `CaptureShadow`: the window's shadow is captured too, unless it is maximized.
+    pub shadow: bool,
+    /// `CaptureShadowOffset`: how far around the window the shadow is looked for.
+    pub shadow_offset: i32,
+    /// `CaptureCursor`: the cursor is drawn in.
+    pub cursor: bool,
+}
+
+/// `Screenshot.CaptureWindowTransparent`: the window with its rounded corners (and its shadow) transparent, captured
+/// over a background that turns white, black and white again under it ([`transparent`]). When the background can't be
+/// put under the window, the window is captured plainly; when the two white captures differ (the window changed
+/// meanwhile), the last one is used as it is, opaque. `None` where the system can't do it (Windows only, as in ShareX),
+/// for the caller to capture the window plainly.
+pub fn capture_window_transparent(handle: u64, options: &TransparentOptions) -> Result<Option<RgbaImage>> {
+    #[cfg(target_os = "windows")]
+    {
+        let Some((window, _)) = window_by_handle(handle) else { anyhow::bail!("the window is gone") };
+        let shadow = options.shadow && !sys::windows::transparent::is_maximized(handle);
+        let screens: Vec<PixelRect> = monitors()?.iter().map(|m| m.bounds).collect();
+        let rect = transparent::capture_rect(window.bounds, shadow, options.shadow_offset, &screens);
+        let (mut image, transparent) = match sys::windows::transparent::capture_over_backgrounds(handle, rect)? {
+            None => (capture_rect(window.bounds)?, false),
+            Some([white, black, white2]) if white == white2 => match transparent::create_transparent_image(&white, &black) {
+                Some(image) => (image, true),
+                None => (white2, false),
+            },
+            Some([_, _, white2]) => {
+                log::debug!("transparent capture failed: the window changed between the captures");
+                (white2, false)
+            }
+        };
+        // The plain fallback is the window's own rectangle; the others are the whole capture rectangle.
+        let origin = if image.dimensions() == (rect.width, rect.height) { (rect.x, rect.y) } else { (window.bounds.x, window.bounds.y) };
+        if options.cursor
+            && let Some((cursor, (x, y))) = cursor_image(None)
+        {
+            image::imageops::overlay(&mut image, &cursor, (x - origin.0) as i64, (y - origin.1) as i64);
+        }
+        if transparent {
+            image = transparent::auto_crop(image);
+            if !options.shadow {
+                transparent::trim_shadow(&mut image, sys::windows::transparent::is_windows_11());
+            }
+        }
+        Ok(Some(image))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (handle, options);
+        Ok(None)
     }
 }
 

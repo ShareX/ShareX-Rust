@@ -349,6 +349,21 @@ pub(crate) fn capture_screen(task: &TaskSettings) -> anyhow::Result<Screenshot> 
     Ok(screenshot)
 }
 
+/// `CaptureActiveWindowTransparent` and `CaptureWindowTransparent`: the window with transparent corners (and its shadow)
+/// when the task's Capture transparent is on and it isn't capturing the client area only; `None` otherwise, or when it
+/// could not be done, for the plain capture.
+fn transparent_window(handle: u64, task: &TaskSettings) -> Option<image::RgbaImage> {
+    let c = task.capture();
+    if !c.capture_transparent || c.capture_client_area {
+        return None;
+    }
+    let options = sharex_capture::TransparentOptions { shadow: c.capture_shadow, shadow_offset: c.capture_shadow_offset, cursor: c.show_cursor };
+    sharex_capture::capture_window_transparent(handle, &options).unwrap_or_else(|e| {
+        log::warn!("transparent window capture failed: {e:#}");
+        None
+    })
+}
+
 fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
     // `CaptureBase.Capture`: "Only apply effects to region capture" leaves the effects out of every other capture.
     if task.image().image_effect_only_region_capture && !matches!(kind, CaptureKind::Region | CaptureKind::LastRegion) {
@@ -389,7 +404,7 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
         CaptureKind::Window(handle) => {
             let Some((window, client)) = sharex_capture::window_by_handle(handle) else { return };
             let rect = if task.capture().capture_client_area { client } else { window.bounds };
-            let image = screenshot.crop(rect);
+            let image = transparent_window(handle, &task).or_else(|| screenshot.crop(rect));
             let meta = TaskMetadata { window_title: Some(window.title), process_name: Some(window.app_name), ..Default::default() };
             finish(image, meta, task, cx);
         }
@@ -400,7 +415,7 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
         CaptureKind::ActiveWindow => {
             let Some((window, client)) = sharex_capture::active_window() else { return };
             let rect = if task.capture().capture_client_area { client } else { window.bounds };
-            let image = screenshot.crop(rect);
+            let image = transparent_window(window.handle, &task).or_else(|| screenshot.crop(rect));
             let meta = TaskMetadata { window_title: Some(window.title), process_name: Some(window.app_name), ..Default::default() };
             finish(image, meta, task, cx);
         }
