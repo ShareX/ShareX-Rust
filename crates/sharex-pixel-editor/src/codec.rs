@@ -71,12 +71,36 @@ fn try_zeroed(len: usize) -> Result<Vec<u8>> {
     Ok(buffer)
 }
 
-/// What a decoder may allocate for itself while it reads the pixels, beyond the buffer it reads them into: as much
-/// again as that buffer or one RGBA frame of the image, whichever is larger, and 16 MiB more. That covers the
-/// decoders' own buffers: GIF's frame buffer when the first frame does not fill the image, TIFF's decoding buffer
-/// (as large as the output) and strips, JPEG's colour planes, WebP's, and PNG's rows.
-fn decoder_scratch(width: u32, height: u32, total: u64) -> u64 {
-    total.max(u64::from(width) * u64::from(height) * 4).saturating_add(16 << 20)
+/// The memory a decoder of `format` may use for its own buffers while it reads the pixels, beyond the buffer it reads
+/// them into: `(budget, probe)`. The decoder is held to `budget` where the `image` crate counts its allocations;
+/// `probe` is what is checked before it starts, the budget and what the decoder allocates without counting it. Each
+/// is sized from the decoder's buffers in `image` 0.25, with 16 MiB more for small tables and rows:
+/// - PNG: two rows (the current one and the one before, for the filters).
+/// - GIF (counted): a frame buffer when the first frame does not fill the image, here up to one RGBA frame of the
+///   image; not counted, the frame's palette indexes, a quarter of that again.
+/// - TIFF (counted): a decoding buffer as large as the samples before conversion (8 bytes a pixel for 16-bit CMYK),
+///   and the compressed strips or tiles, which cannot be larger than the file.
+/// - JPEG: the colour planes, and for a progressive image 2 bytes a sample of coefficients, up to 4 components.
+/// - WebP: the lossless ARGB image and its transforms, or the lossy planes and alpha; for an animation, the frame.
+/// - BMP, ICO: rows, and for an icon the image inside it.
+fn decoder_scratch(format: image::ImageFormat, width: u32, height: u32, total: u64, file_len: u64) -> (u64, u64) {
+    use image::ImageFormat;
+    let pixels = u64::from(width) * u64::from(height);
+    let row = if height == 0 { 0 } else { total / u64::from(height) };
+    let extra: u64 = 16 << 20;
+    let budget = match format {
+        ImageFormat::Png => 2 * row,
+        ImageFormat::Gif => 4 * pixels,
+        ImageFormat::Tiff => total.max(8 * pixels) + file_len,
+        ImageFormat::Jpeg => 12 * pixels,
+        ImageFormat::WebP => 8 * pixels,
+        _ => total.max(4 * pixels) + 2 * row,
+    } + extra;
+    let probe = match format {
+        ImageFormat::Gif => budget + budget / 4,
+        _ => budget,
+    };
+    (budget, probe)
 }
 
 /// The output buffer of `total` bytes, after checking that `scratch` more bytes can be had for the decoder: they are
@@ -129,16 +153,16 @@ fn to_argb(raw: &[u8], color: image::ColorType, pixels: usize) -> Result<Vec<u32
 /// `None` when the header reads but the pixels do not (C# gets null).
 ///
 /// One decoder reads the header and then the pixels. Before it reads them, the output buffer is reserved, and the
-/// decoder's own buffers ([`decoder_scratch`]) are probed: reserved and released, so that a file the memory cannot
-/// hold is an error rather than an abort inside the decoder. The decoder is held to that budget where the `image`
-/// crate counts its allocations (GIF and TIFF); the other decoders allocate rows or planes well within it. Another
+/// memory for the decoder's own buffers ([`decoder_scratch`]) is probed: reserved and released, so that a file the
+/// memory cannot hold is an error rather than an abort inside the decoder. The decoder is held to that budget where
+/// the `image` crate counts its allocations (GIF and TIFF); the others allocate rows or planes within it. Another
 /// thread could in theory take the probed memory before the decoder does; the probe makes that unlikely, not
 /// impossible.
 pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().context("reading the image")?;
-    if reader.format().is_none() {
+    let Some(format) = reader.format() else {
         anyhow::bail!("not an image");
-    }
+    };
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     // A buffer's sides are `i32`.
@@ -158,9 +182,9 @@ pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
     if total.max(u64::from(w) * u64::from(h) * 4) > MAX_DECODE_BYTES {
         anyhow::bail!("the image is too large to decode ({w} x {h})");
     }
-    let scratch = decoder_scratch(w, h, total);
+    let (budget, probe) = decoder_scratch(format, w, h, total, bytes.len() as u64);
     let mut decoder_limits = image::Limits::default();
-    decoder_limits.max_alloc = Some(scratch);
+    decoder_limits.max_alloc = Some(budget);
     decoder_limits.max_image_width = Some(i32::MAX as u32);
     decoder_limits.max_image_height = Some(i32::MAX as u32);
     match image::ImageDecoder::set_limits(&mut decoder, decoder_limits) {
@@ -169,7 +193,7 @@ pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
         Err(e) => return Err(anyhow::Error::new(e).context("the image's header cannot be read")),
     }
     let color = image::ImageDecoder::color_type(&decoder);
-    let mut raw = reserve_for_decode(total, scratch)?;
+    let mut raw = reserve_for_decode(total, probe)?;
     match image::ImageDecoder::read_image(decoder, &mut raw) {
         Ok(()) => {}
         Err(image::ImageError::Limits(e)) => return Err(too_large(e)),
@@ -255,8 +279,8 @@ mod tests {
 
     #[test]
     fn a_decoder_is_held_to_the_memory_probed_for_it() {
-        // A 1 x 1 GIF whose first frame is 3000 x 3000: the decoder wants a 36 MB frame buffer, more than the
-        // 16 MiB and a frame of the image probed for it, so opening fails instead of allocating it.
+        // A 1 x 1 GIF whose first frame is 3000 x 3000: the decoder wants a 36 MB frame buffer, more than the one
+        // frame of the image and 16 MiB it may use, so opening fails instead of allocating it.
         let mut gif = b"GIF89a".to_vec();
         gif.extend_from_slice(&[1, 0, 1, 0, 0, 0, 0]);
         gif.push(0x2C);
@@ -272,6 +296,64 @@ mod tests {
         gif[6..8].copy_from_slice(&3000u16.to_le_bytes());
         gif[8..10].copy_from_slice(&3000u16.to_le_bytes());
         assert!(decode_bitmap(&gif).unwrap().is_none());
+    }
+
+    /// An uncompressed little-endian TIFF of `width` x `height` RGBA 16-bit samples in one strip, every sample `value`.
+    fn tiff_rgba16_one_strip(width: u32, height: u32, value: u16) -> Vec<u8> {
+        let data_len = width * height * 8;
+        let entries: [(u16, u16, u32, u32); 10] = [
+            (256, 4, 1, width),        // ImageWidth
+            (257, 4, 1, height),       // ImageLength
+            (258, 3, 4, 0),            // BitsPerSample, at an offset (filled in below)
+            (259, 3, 1, 1),            // Compression: none
+            (262, 3, 1, 2),            // Photometric: RGB
+            (273, 4, 1, 0),            // StripOffsets (filled in below)
+            (277, 3, 1, 4),            // SamplesPerPixel
+            (278, 4, 1, height),       // RowsPerStrip: all of them
+            (279, 4, 1, data_len),     // StripByteCounts
+            (338, 3, 1, 2),            // ExtraSamples: straight alpha
+        ];
+        let ifd_len = 2 + entries.len() as u32 * 12 + 4;
+        let bits_at = 8 + ifd_len;
+        let data_at = bits_at + 8;
+        let mut tiff = b"II*\0".to_vec();
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for (tag, kind, count, value) in entries {
+            let value = match tag {
+                258 => bits_at,
+                273 => data_at,
+                _ => value,
+            };
+            tiff.extend_from_slice(&tag.to_le_bytes());
+            tiff.extend_from_slice(&kind.to_le_bytes());
+            tiff.extend_from_slice(&count.to_le_bytes());
+            if kind == 3 && count == 1 {
+                tiff.extend_from_slice(&(value as u16).to_le_bytes());
+                tiff.extend_from_slice(&[0, 0]);
+            } else {
+                tiff.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        for _ in 0..4 {
+            tiff.extend_from_slice(&16u16.to_le_bytes());
+        }
+        let sample = value.to_le_bytes();
+        tiff.reserve(data_len as usize);
+        for _ in 0..data_len / 2 {
+            tiff.extend_from_slice(&sample);
+        }
+        tiff
+    }
+
+    #[test]
+    fn a_large_tiff_strip_is_within_the_decoders_budget() {
+        // 1500 x 1500 RGBA 16-bit in one 18 MB strip: TIFF's decoding buffer is as large as the image, and the strip
+        // is read whole besides, so the budget has room for both.
+        let buffer = decode_bitmap(&tiff_rgba16_one_strip(1500, 1500, 0xFFFF)).unwrap().unwrap();
+        assert_eq!((buffer.width(), buffer.height()), (1500, 1500));
+        assert!(buffer.pixels().iter().all(|&p| p == 0xFFFF_FFFF));
     }
 
     fn crc32(data: &[u8]) -> u32 {
