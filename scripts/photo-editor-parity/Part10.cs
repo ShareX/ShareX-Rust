@@ -221,6 +221,7 @@ static class Part10
                      ("unicodeDigits", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "d\U0001F4A51.5" } }),
                      ("unicodeString", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "s\U0001F4A5abc" } }),
                      ("decimalTrailingSign", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "m:1-" } }),
+                     ("decimalSpacedSign", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "m:1 -" } }),
                      ("decimalRoundsOver", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "m:79228162514264337593543950335.5" } }),
                      ("decimalRoundsUnder", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "m:79228162514264337593543950335.4" } }),
                  })

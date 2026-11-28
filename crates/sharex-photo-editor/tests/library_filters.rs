@@ -251,8 +251,13 @@ fn effects_through_library_recipes_match_csharp() {
     let mut measured = String::from("# name max-level-difference differing-channels (see tests/library_filters.rs)\n");
     let writing = std::env::var("PE_WRITE_BASELINE").is_ok();
     let base = if writing { HashMap::new() } else { baseline() };
+    use sharex_photo_editor::font::Font;
     let missing_font = |run: &str| {
-        FONT_RUNS.iter().find(|(r, _)| *r == run).is_some_and(|(_, font)| !sharex_photo_editor::font::Font::family_exists(font))
+        // The macOS frame asks for San Francisco first and falls back to Segoe UI, which its baseline was drawn in.
+        if run == "macos_window/alternate" && Font::family_exists("San Francisco") {
+            return true;
+        }
+        FONT_RUNS.iter().find(|(r, _)| *r == run).is_some_and(|(_, font)| !Font::family_exists(font))
     };
     let (mut exact, mut total, mut worse) = (0, 0, Vec::new());
     for (name, g) in goldens.iter().filter(|(n, _)| n.starts_with("effect/")) {
@@ -387,6 +392,7 @@ fn library_recipes_match_csharp() {
         ("unicodeDigits", one("d\u{1F4A5}1.5")),
         ("unicodeString", one("s\u{1F4A5}abc")),
         ("decimalTrailingSign", one("m:1-")),
+        ("decimalSpacedSign", one("m:1 -")),
         ("decimalRoundsOver", one("m:79228162514264337593543950335.5")),
         ("decimalRoundsUnder", one("m:79228162514264337593543950335.4")),
     ];
@@ -397,4 +403,14 @@ fn library_recipes_match_csharp() {
     }
     let expected: String = golden.lines().filter(|l| l.starts_with("restore ")).map(|l| format!("{l}\n")).collect();
     assert_eq!(s, expected);
+
+    // What some of those values read as.
+    use library_effects::{StoredValue, decode_value};
+    assert_eq!(decode_value("s\u{1F4A5}abc"), Some(StoredValue::Text("\u{FFFD}abc".into())));
+    assert_eq!(decode_value("m:1-"), Some(StoredValue::Decimal("-1".into())));
+    assert_eq!(decode_value("m:1 -"), Some(StoredValue::Decimal("-1".into())));
+    assert_eq!(decode_value("m: 1,234.5 "), Some(StoredValue::Decimal("1234.5".into())));
+    assert_eq!(decode_value("d\u{1F4A5}1.5"), None);
+    assert_eq!(decode_value("\u{1F4A5}"), Some(StoredValue::None));
+    assert_eq!(decode_value("d"), Some(StoredValue::None));
 }

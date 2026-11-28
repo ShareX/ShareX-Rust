@@ -90,14 +90,12 @@ pub fn decode_value(text: &str) -> Option<StoredValue> {
     // C# tests `Length < 2` and takes `text[2..]`, both in UTF-16 units.
     let mut chars = text.char_indices();
     let Some((_, tag)) = chars.next() else { return Some(StoredValue::None) };
-    if text.encode_utf16().count() < 2 {
-        return Some(StoredValue::None);
-    }
     if tag.len_utf16() == 2 {
         // The tag is half of a surrogate pair, which no case matches.
         return Some(StoredValue::None);
     }
-    let (i, second) = chars.next()?;
+    // One UTF-16 unit only: `Length < 2`.
+    let Some((i, second)) = chars.next() else { return Some(StoredValue::None) };
     if second.len_utf16() == 2 {
         // The cut falls inside a surrogate pair: the body starts with a lone low surrogate, which no number, colour
         // or enum parses, and which a string keeps (as U+FFFD here).
@@ -136,15 +134,19 @@ pub fn decode_value(text: &str) -> Option<StoredValue> {
 /// sign, group separators in the whole part, one decimal point, no exponent, and at most `decimal.MaxValue` after
 /// rounding. Returns the value as invariant text without group separators.
 fn parse_decimal(text: &str) -> Option<String> {
-    let t = text.trim_matches(|c: char| c == ' ' || ('\t'..='\r').contains(&c));
+    let white = |c: char| c == ' ' || ('\t'..='\r').contains(&c);
+    let t = text.trim_matches(white);
+    // A trailing sign may have white space before it (`1 -`).
     let (sign, digits) = if let Some(rest) = t.strip_prefix('-') {
         ("-", rest)
     } else if let Some(rest) = t.strip_prefix('+') {
         ("", rest)
     } else if let Some(rest) = t.strip_suffix('-') {
-        ("-", rest)
+        ("-", rest.trim_end_matches(white))
+    } else if let Some(rest) = t.strip_suffix('+') {
+        ("", rest.trim_end_matches(white))
     } else {
-        ("", t.strip_suffix('+').unwrap_or(t))
+        ("", t)
     };
     let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
     // A group separator can't come first.
