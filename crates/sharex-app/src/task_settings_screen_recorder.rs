@@ -869,7 +869,7 @@ impl Pages {
                     m::TaskSettingsWindow_StartDelaySeconds,
                     "sr-start-delay",
                     |_| NumberSpec::float(0.0, 3600.0, 0.1),
-                    |c| c.screen_record_start_delay as f64,
+                    |c| super::f32_number(c.screen_record_start_delay as f64),
                     |c, v| c.screen_record_start_delay = clamp_float_seconds(v, 0.0, 3600.0),
                     |e| e.start_delay_seconds,
                 ),
@@ -886,7 +886,7 @@ impl Pages {
                     m::TaskSettingsWindow_DurationSeconds,
                     "sr-duration",
                     |_| NumberSpec::float(0.0, 86400.0, 0.1),
-                    |c| c.screen_record_duration as f64,
+                    |c| super::f32_number(c.screen_record_duration as f64),
                     |c, v| c.screen_record_duration = clamp_float_seconds(v, 0.0, 86400.0),
                     |e| e.duration_seconds,
                 ),
@@ -1228,6 +1228,9 @@ mod tests {
 
         assert_eq!(clamp_float_seconds(-5.0, 0.0, 3600.0), 0.0);
         assert_eq!(clamp_float_seconds(0.1 + 0.2, 0.0, 3600.0), 0.3);
+        // A float setting reads back as the number it holds.
+        assert_eq!(super::super::f32_number(0.1f32 as f64), 0.1);
+        assert_eq!(super::super::f32_number(f64::from(12.3f32)), 12.3);
         // A typed value keeps its digits (`(float)value`): 0.125 isn't stored as 0.13.
         assert_eq!(clamp_float_seconds(0.125, 0.0, 3600.0), 0.125);
         assert_eq!(clamp_float_seconds(99999.0, 0.0, 86400.0), 86400.0);

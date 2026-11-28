@@ -164,7 +164,7 @@ impl Pages {
     /// A float setting's number box, stepped by 0.1 (`Number(..., 0.1m)`).
     fn float_number(&self, label: Key, path: &'static str, min: f64, max: f64) -> Row {
         let t = self.t;
-        Row::number(tr(label), min, max, move |cx| t.get(path, cx).as_f64().unwrap_or(0.0), move |v, cx| t.set(path, Value::from(v), cx)).step(0.1)
+        Row::number(tr(label), min, max, move |cx| f32_number(t.get(path, cx).as_f64().unwrap_or(0.0)), move |v, cx| t.set(path, Value::from(v), cx)).step(0.1)
     }
 
     /// One half of a `"w, h"` size value.
@@ -1811,6 +1811,12 @@ fn ensure_ui_input_with_enter(
         u.inputs.insert(key.to_string(), (input_state.clone(), sub));
     });
     input_state
+}
+
+/// A `float` setting's value, read as an `f64`, as the number it holds (`(decimal)value`): 0.1 rather than the
+/// 0.10000000149011612 its widening gives, so the box shows 0.1 and steps from it.
+pub(crate) fn f32_number(v: f64) -> f64 {
+    (v as f32).to_string().parse().unwrap_or(v)
 }
 
 type GetNumber = Rc<dyn Fn(&App) -> f64>;
