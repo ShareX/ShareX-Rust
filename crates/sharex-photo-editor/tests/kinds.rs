@@ -19,7 +19,11 @@ use sharex_photo_editor::{
 const S: i32 = 32;
 
 fn flat(layers: Vec<Layer>) -> Pixmap {
-    let mut doc = PhotoDocument::with_options(S, S, 72.0, false, None);
+    flat_sized(S, layers)
+}
+
+fn flat_sized(size: i32, layers: Vec<Layer>) -> Pixmap {
+    let mut doc = PhotoDocument::with_options(size, size, 72.0, false, None);
     let root = doc.root().id();
     for l in layers {
         doc.add_to_group(root, l, None);
@@ -78,7 +82,16 @@ fn produce() -> HashMap<String, Pixmap> {
         stops: vec![GradientStop::new(0.0, Color::rgb(255, 0, 0)), GradientStop::new(0.0, Color::rgb(0, 0, 255)), GradientStop::new(1.0, Color::rgb(0, 255, 0))],
         ..GradientDefinition::default()
     };
-    out.insert("fill/Angle/hard_stop".into(), flat(vec![fill(FillContent { fill_kind: FillKind::Gradient, gradient: hard, ..FillContent::default() })]));
+    out.insert("fill/Angle/hard_stop".into(), flat_sized(31, vec![fill(FillContent { fill_kind: FillKind::Gradient, gradient: hard, ..FillContent::default() })]));
+    for (name, tile, scale) in [
+        ("fill/pattern_tiny", pixmap(2, 6, 5), 0.01f32),
+        ("fill/pattern_stripe_half", pixmap(1, 3, 2), 0.5),
+        ("fill/pattern_zero", pixmap(2, 6, 5), 0.0),
+    ] {
+        let pattern = PatternDefinition { name: "Tile".into(), tile: std::sync::Arc::new(tile) };
+        let f = FillContent { fill_kind: FillKind::Pattern, pattern: Some(pattern), pattern_scale: scale, ..FillContent::default() };
+        out.insert(name.into(), flat(vec![fill(f)]));
+    }
     for ellipse in [false, true] {
         let mut frame = FrameContent::new(Rect::new(4.0, 5.0, 27.0, 24.0), ellipse);
         frame.stroke_color = Color::rgb(200, 30, 30);
@@ -94,6 +107,10 @@ fn produce() -> HashMap<String, Pixmap> {
     let mut native = FrameContent::new(Rect::new(4.0, 5.0, 16.0, 14.0), false);
     native.place_content(surface(1, 12, 9));
     out.insert("frame/native".into(), flat(vec![Layer::frame("Frame", native)]));
+    let mut moved = FrameContent::new(Rect::new(4.0, 5.0, 16.0, 14.0), false);
+    moved.place_content(surface(1, 12, 9));
+    moved.translate(1.25, 0.5);
+    out.insert("frame/native_fractional".into(), flat(vec![Layer::frame("Frame", moved)]));
     let mut smart = SmartObjectContent::new(surface(1, 16, 12));
     smart.transform = Matrix::translation(5.0, 7.0);
     out.insert("smart/translate".into(), flat(vec![Layer::smart_object("Smart", smart)]));
@@ -106,6 +123,9 @@ fn produce() -> HashMap<String, Pixmap> {
     let mut perspective = SmartObjectContent::new(surface(1, 16, 12));
     perspective.transform = Matrix::new([1.1, 0.2, 3.0, 0.05, 0.9, 4.0, 0.004, 0.002, 1.0]);
     out.insert("smart/perspective".into(), flat(vec![Layer::smart_object("Smart", perspective)]));
+    let mut horizon = SmartObjectContent::new(surface(1, 16, 12));
+    horizon.transform = Matrix::new([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -0.125, 0.0, 1.0]);
+    out.insert("smart/horizon".into(), flat(vec![Layer::smart_object("Smart", horizon)]));
 
     let styles: Vec<StyleCase> = vec![
         ("drop_shadow", Box::new(|s| s.drop_shadow = true)),
@@ -185,6 +205,9 @@ fn produce() -> HashMap<String, Pixmap> {
     on_base.blend_mode = LayerBlendMode::Multiply;
     on_base.opacity = 0.8;
     out.insert("style/on_base".into(), flat(vec![raster_at("Base", 0, S, S, 0, 0), on_base]));
+    let mut edge = Layer::raster("Full", surface(2, S, S), PointI::new(0, 0));
+    edge.style = Some(LayerStyle { inner_shadow: true, inner_shadow_size: 4.0, inner_shadow_distance: 1.0, ..LayerStyle::default() });
+    out.insert("style/inner_shadow_edge".into(), flat(vec![edge]));
     let mut none = Layer::raster("Shape", surface(2, 14, 12), PointI::new(8, 9));
     none.style = Some(LayerStyle::default());
     none.fill_opacity = 0.5;
@@ -195,20 +218,23 @@ fn produce() -> HashMap<String, Pixmap> {
 /// Measured against C#, per case:
 /// - solid and pattern fills (also at 50% and 75%), rectangle frames, strokes, color overlays, inner shadows and
 ///   styles without effects: the same pixels;
-/// - gradients: 1 level in about 750 of 4096 channels (Skia interpolates in its float pipeline), 4 for hard stops;
+/// - gradients: 1 level in about 750 of 4096 channels (Skia interpolates in its float pipeline); a hard stop on the
+///   sweep's start ray is exact;
 /// - an ellipse frame: 3 levels on its antialiased edge (tiny-skia supersamples, Skia computes coverage); a frame at
-///   its content's size: 1 level in 2 channels;
+///   its content's size: 1 level in up to 8 channels, also at a fractional position;
 /// - smart objects: 1 level in up to 40 channels (the cubic resampler); through perspective, 16 levels in 37
-///   channels on the antialiased edge (coverage from 16 samples a pixel);
-/// - outer glow and drop shadows: 1 level in up to 126 channels (the fractional shadow offset, sampled bilinearly).
+///   channels on the antialiased edge, 8 in 99 across the horizon (coverage from 16 samples a pixel);
+/// - outer glow, drop shadows and an inner shadow at the document's edge: 1 level in up to 126 channels.
 #[test]
 fn kinds_and_styles_match_csharp() {
     compare_all("kinds.bin", &produce(), &|name| match name {
-        "fill/Angle/hard_stop" => Some((1, 4)),
         n if n.starts_with("fill/") && !n.contains("pattern") && n != "fill/solid" => Some((1, 800)),
         "frame/ellipse" => Some((3, 250)),
         "frame/native" => Some((1, 4)),
+        "frame/native_fractional" => Some((1, 10)),
         "smart/perspective" => Some((16, 40)),
+        "smart/horizon" => Some((8, 100)),
+        "style/inner_shadow_edge" => Some((1, 100)),
         n if n.starts_with("smart/") => Some((1, 40)),
         "style/outer_glow" | "style/drop_shadow" | "style/drop_shadow_angle" | "style/shadow_half_pixel" | "style/all" | "style/on_base" => Some((1, 130)),
         _ => None,

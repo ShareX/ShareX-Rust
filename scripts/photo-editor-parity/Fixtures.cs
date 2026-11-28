@@ -178,13 +178,13 @@ static class Dump
                 sb.Append($" expanded={B(g.Expanded)} artboard={(g.ArtboardBounds is SKRectI a ? $"{a.Left},{a.Top},{a.Right},{a.Bottom}" : "-")}");
                 break;
             case FillLayer f:
-                sb.Append($" fill={f.FillKind} color={ShareX.PhotoEditor.Imaging.ColorMath.ToHex(f.Color, true)} gradient={f.Gradient.Name}/{f.Gradient.Type}/{f.Gradient.Stops.Count} pattern={f.Pattern?.Name ?? "-"} scale={Fixtures.F(f.PatternScale)}");
+                sb.Append($" fill={f.FillKind} color={ShareX.PhotoEditor.Imaging.ColorMath.ToHex(f.Color, true)} gradient={Gradient(f.Gradient)} pattern={f.Pattern?.Name ?? "-"} scale={Fixtures.F(f.PatternScale)}");
                 break;
             case SmartObjectLayer so:
                 sb.Append($" source={so.Source.Width}x{so.Source.Height} px={Fixtures.Hash(Fixtures.Rgba(so.Source.Bitmap))} transform={string.Join(",", so.Transform.Values.Select(Fixtures.F))} filters={so.Filters.Count}");
                 break;
             case AdjustmentLayer ad:
-                sb.Append($" adjustment={ad.Settings.Kind} values={ad.Settings.Values.Count} gradient={ad.Settings.Gradient?.Name ?? "-"}");
+                sb.Append($" adjustment={ad.Settings.Kind} values={string.Join(";", ad.Settings.Values.Select(v => $"{v.Key}={Fixtures.F(v.Value)}"))} gradient={(ad.Settings.Gradient != null ? Gradient(ad.Settings.Gradient) : "-")}");
                 break;
         }
         LayerStyle? st = l.Style;
@@ -193,6 +193,9 @@ static class Dump
     }
 
     public static string Name(Layer? l) => l == null ? "-" : $"\"{l.Name}\"";
+
+    public static string Gradient(GradientDefinition g) =>
+        $"{g.Name}/{g.Type}/{Fixtures.F(g.Angle)}/{B(g.Reverse)}/{string.Join(";", g.Stops.Select(s => $"{Fixtures.F(s.Position)}:{ShareX.PhotoEditor.Imaging.ColorMath.ToHex(s.Color, true)}"))}";
 
     public static string B(bool b) => b ? "1" : "0";
 }

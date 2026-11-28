@@ -227,11 +227,69 @@ impl GradientDefinition {
     }
 }
 
-/// Skia's sweep gradient from 0 to 360 degrees, rotated by `angle` around `center` (tiny-skia has none): each pixel's
-/// angle around the center, from the rotated x axis clockwise, picks the color, interpolated unpremultiplied as
-/// Skia's gradients are, then premultiplied.
+/// SkiaSharp's `SKMatrix.CreateRotationDegrees(degrees, px, py)`.
+fn rotation_about(degrees: f32, px: f32, py: f32) -> Matrix {
+    if degrees == 0.0 {
+        return Matrix::IDENTITY;
+    }
+    let radians = degrees * (std::f64::consts::PI / 180.0) as f32;
+    let (sin, cos) = ((radians as f64).sin() as f32, (radians as f64).cos() as f32);
+    let one_minus_cos = 1.0 - cos;
+    Matrix::new([cos, -sin, sin * py + one_minus_cos * px, sin, cos, -sin * px + one_minus_cos * py, 0.0, 0.0, 1.0])
+}
+
+/// Skia's `SkMatrix::invert` of an affine matrix: the determinant and products in doubles.
+fn skia_invert(m: &Matrix) -> Option<Matrix> {
+    let v = m.values.map(|x| x as f64);
+    let det = v[0] * v[4] - v[1] * v[3];
+    if det.abs() <= (1.0f64 / 4096.0).powi(3) {
+        return None;
+    }
+    let inv = 1.0 / det;
+    Some(Matrix::new([
+        (v[4] * inv) as f32,
+        (-v[1] * inv) as f32,
+        ((v[1] * v[5] - v[4] * v[2]) * inv) as f32,
+        (-v[3] * inv) as f32,
+        (v[0] * inv) as f32,
+        ((v[3] * v[2] - v[0] * v[5]) * inv) as f32,
+        0.0,
+        0.0,
+        1.0,
+    ]))
+}
+
+/// Skia's `xy_to_unit_angle` stage: the angle of (x, y) in turns, from a 7th degree polynomial for atan.
+// The coefficients are Skia's literals, kept as written.
+#[allow(clippy::excessive_precision)]
+fn unit_angle(x: f32, y: f32) -> f32 {
+    let (xabs, yabs) = (x.abs(), y.abs());
+    let slope = xabs.min(yabs) / xabs.max(yabs);
+    let s = slope * slope;
+    let mut phi = slope
+        * (0.159_121_170_639_991_76
+            + s * (-5.185_396_969_318_389_9e-2 + s * (2.476_101_927_459_24e-2 + s * (-7.054_738_234_728_574_8e-3))));
+    if xabs < yabs {
+        phi = 0.25 - phi;
+    }
+    if x < 0.0 {
+        phi = 0.5 - phi;
+    }
+    if y < 0.0 {
+        phi = 1.0 - phi;
+    }
+    if phi.is_nan() { 0.0 } else { phi }
+}
+
+/// Skia's sweep gradient from 0 to 360 degrees with the local matrix `CreateRotationDegrees(angle, center)`
+/// (tiny-skia has none), with Skia's arithmetic so pixels on a stop's ray fall on the same side: the inverse of the
+/// canvas move and the local matrix, each pixel center mapped with fused multiply-adds, `xy_to_unit_angle`, then the
+/// stops interpolated unpremultiplied, premultiplied and drawn with Source Over.
 fn sweep_fill(target: &mut Pixmap, rect: Rect, center: Point, angle: f32, colors: &[Color], positions: &[f32], offset: Transform) {
-    let inverse = Matrix::rotation_degrees(-angle);
+    let local = rotation_about(angle, center.x, center.y);
+    let total = Matrix::concat(&Matrix::translation(offset.tx, offset.ty), &local);
+    let Some(inverse) = skia_invert(&total) else { return };
+    let m = inverse.values;
     let (w, h) = (target.width() as i32, target.height() as i32);
     let (ox, oy) = (offset.tx, offset.ty);
     let x0 = ((rect.left + ox).floor() as i32).max(0);
@@ -241,17 +299,13 @@ fn sweep_fill(target: &mut Pixmap, rect: Rect, center: Point, angle: f32, colors
     let data = target.data_mut();
     for y in y0..y1 {
         for x in x0..x1 {
-            let local = inverse.map_point(Point::new(x as f32 + 0.5 - ox - center.x, y as f32 + 0.5 - oy - center.y));
-            let mut t = local.y.atan2(local.x) / (2.0 * std::f32::consts::PI);
-            if t < 0.0 {
-                t += 1.0;
-            }
-            let c = gradient_at(colors, positions, t);
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let lx = px.mul_add(m[0], py.mul_add(m[1], m[2])) - center.x;
+            let ly = px.mul_add(m[3], py.mul_add(m[4], m[5])) - center.y;
+            let c = gradient_at(colors, positions, unit_angle(lx, ly));
             let i = ((y * w + x) * 4) as usize;
-            let s = color::pack_unpremul(c[0], c[1], c[2], c[3]);
             let d = color::load(&data[i..i + 4]);
-            let (sr, sg, sb, sa) = color::unpack(s);
-            color::store(&mut data[i..i + 4], crate::blend::composite_pixel(d, sr, sg, sb, sa, crate::LayerBlendMode::Normal, false));
+            color::store(&mut data[i..i + 4], crate::blend::composite_pixel(d, c[0], c[1], c[2], c[3], crate::LayerBlendMode::Normal, false));
         }
     }
 }

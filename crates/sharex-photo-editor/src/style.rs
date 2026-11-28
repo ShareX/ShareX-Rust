@@ -157,13 +157,20 @@ fn radius(r: f32) -> usize {
 /// `SKImageFilter.CreateDropShadowOnly(dx, dy, sigma, sigma, color)`: the blurred alpha in `color`, moved by
 /// (`dx`, `dy`) with bilinear sampling (a half-pixel move splits a pixel between two), the same size as the source.
 fn drop_shadow_only(source: &Pixmap, dx: f32, dy: f32, sigma: f32, color: Color) -> Pixmap {
-    let mut blurred = source.clone();
+    // Blur on a canvas padded by the blur's reach and the offset, so the halo outside the source can move in.
+    let pad = sharex_imaging::effects::skia::blur_reach(sigma) as i32 + dx.abs().ceil() as i32 + dy.abs().ceil() as i32 + 1;
+    let (w, h) = (source.width() as i32, source.height() as i32);
+    let (pw, ph) = (w + 2 * pad, h + 2 * pad);
+    let mut blurred = new_pixmap(pw, ph);
+    crate::surface::copy_into(&mut blurred, source, pad, pad);
     sharex_imaging::effects::skia::blur_pixmap(&mut blurred, sigma, sigma);
     let colored = tint(&blurred, color);
-    let (w, h) = (source.width() as i32, source.height() as i32);
     let mut out = new_pixmap(w, h);
     let src = colored.data();
-    let at = |x: i32, y: i32, c: usize| if x < 0 || y < 0 || x >= w || y >= h { 0.0 } else { src[((y * w + x) * 4) as usize + c] as f32 };
+    let at = |x: i32, y: i32, c: usize| {
+        let (x, y) = (x + pad, y + pad);
+        if x < 0 || y < 0 || x >= pw || y >= ph { 0.0 } else { src[((y * pw + x) * 4) as usize + c] as f32 }
+    };
     let (ix, iy) = (dx.floor() as i32, dy.floor() as i32);
     let (fx, fy) = (dx - ix as f32, dy - iy as f32);
     let data = out.data_mut();

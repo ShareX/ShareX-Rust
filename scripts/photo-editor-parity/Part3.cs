@@ -16,6 +16,14 @@ static class Part3
         return doc;
     }
 
+    static void AddSized(PixelWriter w, string name, int size, params Layer[] layers)
+    {
+        using PhotoDocument doc = new(size, size, 72, createBackground: false) { Title = "Test" };
+        foreach (Layer l in layers) doc.Root.Add(l);
+        using SKBitmap flat = Compositor.Flatten(doc);
+        w.Add(name, flat);
+    }
+
     static void Add(PixelWriter w, string name, params Layer[] layers)
     {
         using PhotoDocument doc = Doc32(layers);
@@ -55,7 +63,14 @@ static class Part3
             hard.Stops.Add(new GradientStop(0, new SKColor(255, 0, 0)));
             hard.Stops.Add(new GradientStop(0, new SKColor(0, 0, 255)));
             hard.Stops.Add(new GradientStop(1, new SKColor(0, 255, 0)));
-            Add(w, "fill/Angle/hard_stop", new FillLayer("Fill") { FillKind = FillKind.Gradient, Gradient = hard });
+            AddSized(w, "fill/Angle/hard_stop", 31, new FillLayer("Fill") { FillKind = FillKind.Gradient, Gradient = hard });
+        }
+        {
+            PixelSurface tile = Surface(2, 6, 5);
+            Add(w, "fill/pattern_tiny", new FillLayer("Fill") { FillKind = FillKind.Pattern, Pattern = new PatternDefinition("Tile", tile.Bitmap), PatternScale = 0.01f });
+            PixelSurface stripe = Surface(1, 3, 2);
+            Add(w, "fill/pattern_stripe_half", new FillLayer("Fill") { FillKind = FillKind.Pattern, Pattern = new PatternDefinition("Stripe", stripe.Bitmap), PatternScale = 0.5f });
+            Add(w, "fill/pattern_zero", new FillLayer("Fill") { FillKind = FillKind.Pattern, Pattern = new PatternDefinition("Tile", tile.Bitmap), PatternScale = 0 });
         }
         foreach (bool ellipse in new[] { false, true })
         {
@@ -68,6 +83,10 @@ static class Part3
             FrameLayer native = new("Frame", new SKRect(4, 5, 16, 14), false);
             native.PlaceContent(Surface(1, 12, 9));
             Add(w, "frame/native", native);
+            FrameLayer moved = new("Frame", new SKRect(4, 5, 16, 14), false);
+            moved.PlaceContent(Surface(1, 12, 9));
+            moved.Translate(1.25f, 0.5f);
+            Add(w, "frame/native_fractional", moved);
         }
         {
             SmartObjectLayer smart = new("Smart", Surface(1, 16, 12)) { Transform = SKMatrix.CreateTranslation(5, 7) };
@@ -76,6 +95,7 @@ static class Part3
             Add(w, "smart/rotate_scale", turned);
             Add(w, "smart/fractional_move", new SmartObjectLayer("Smart", Surface(1, 16, 12)) { Transform = SKMatrix.CreateTranslation(5.25f, 7.5f) });
             Add(w, "smart/perspective", new SmartObjectLayer("Smart", Surface(1, 16, 12)) { Transform = new SKMatrix(1.1f, 0.2f, 3, 0.05f, 0.9f, 4, 0.004f, 0.002f, 1) });
+            Add(w, "smart/horizon", new SmartObjectLayer("Smart", Surface(1, 16, 12)) { Transform = new SKMatrix(1, 0, 0, 0, 1, 0, -0.125f, 0, 1) });
         }
 
         var styles = new (string, Action<LayerStyle>)[]
@@ -101,6 +121,8 @@ static class Part3
         {
             LayerStyle style = new() { Stroke = true, DropShadow = true };
             Add(w, "style/on_base", new RasterLayer("Base", Surface(0, S, S)), new RasterLayer("Shape", Surface(2, 14, 12), new SKPointI(8, 9)) { Style = style, BlendMode = LayerBlendMode.Multiply, Opacity = 0.8f });
+            // An inner shadow on a layer filling the document: the blur's halo outside the document moves in.
+            Add(w, "style/inner_shadow_edge", new RasterLayer("Full", Surface(2, S, S)) { Style = new LayerStyle { InnerShadow = true, InnerShadowSize = 4, InnerShadowDistance = 1 } });
             LayerStyle none = new();
             Add(w, "style/none", new RasterLayer("Shape", Surface(2, 14, 12), new SKPointI(8, 9)) { Style = none, FillOpacity = 0.5f });
         }

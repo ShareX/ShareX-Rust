@@ -145,7 +145,7 @@ impl FrameContent {
             if sx == 1.0 && sy == 1.0 {
                 // Unscaled: tiny-skia would sample with nearest neighbour, Skia keeps the cubic.
                 let m = Matrix::translation(self.content_rect.left + offset.tx, self.content_rect.top + offset.ty);
-                crate::sample::draw_image(target, content.pixmap(), &m, Some(&clip));
+                crate::sample::draw_image(target, content.pixmap(), &m, Some(&clip), false);
                 return self.render_outline(target, &path, offset);
             }
             let place = Transform::from_row(sx, 0.0, 0.0, sy, self.content_rect.left, self.content_rect.top);
@@ -166,22 +166,54 @@ impl FrameContent {
     }
 }
 
-/// A repeating tile scaled by `scale`, nearest neighbour as Skia picks texels: each pixel center mapped into the tile,
-/// and on an exact texel boundary the lower texel (measured at 50% and 75%), then wrapped.
+/// A repeating tile scaled by `scale` with Source Over, as Skia's legacy bitmap sampler picks texels for a scaled,
+/// repeating, nearest-neighbour image shader (`SkBitmapProcState`'s `nofilter_scale` with `repeat`): the inverse
+/// matrix in floats, divided by the tile size so a tile spans 0..1, each span's first pixel center mapped and moved
+/// down by 1/65536 ("our rasterizer biases upward"), then stepped in 32.32 fixed point, the 16.16 fraction times the
+/// tile size picking the texel. A zero or non-finite scale has no shader, so C# fills with the paint's opaque black.
 fn pattern_fill(target: &mut Pixmap, tile: &Pixmap, scale: f32, document_width: i32, document_height: i32, offset: Transform) {
-    let (tw, th) = (tile.width() as i32, tile.height() as i32);
     let (w, h) = (target.width() as i32, target.height() as i32);
     let (ox, oy) = (offset.tx as i32, offset.ty as i32);
-    let wrap = |v: f32, n: i32| (v.ceil() as i32 - 1).rem_euclid(n);
-    let src = tile.data();
+    let (x0, x1, y0, y1) = (ox.max(0), (document_width + ox).min(w), oy.max(0), (document_height + oy).min(h));
     let data = target.data_mut();
-    for y in oy.max(0)..(document_height + oy).min(h) {
-        let ly = wrap(((y - oy) as f32 + 0.5) / scale, th);
-        for x in ox.max(0)..(document_width + ox).min(w) {
-            let lx = wrap(((x - ox) as f32 + 0.5) / scale, tw);
+    if !scale.is_finite() || scale == 0.0 {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let d = ((y * w + x) * 4) as usize;
+                data[d..d + 4].copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+        return;
+    }
+    let (tw, th) = (tile.width() as i32, tile.height() as i32);
+    let inv = 1.0f32 / scale;
+    let (sx, sy) = (inv * (1.0f32 / tw as f32), inv * (1.0f32 / th as f32));
+    let (tx, ty) = ((-(ox as f32) * inv) * (1.0f32 / tw as f32), (-(oy as f32) * inv) * (1.0f32 / th as f32));
+    let fractional = |v: f32| (v as f64 * 4294967296.0) as i64;
+    const BIAS: i64 = 1 << 16;
+    let texel = |fixed: i64, n: i32| ((((fixed as i32) & 0xFFFF) as u32 * n as u32) >> 16) as i32;
+    let dx = fractional(sx);
+    let src = tile.data();
+    for y in y0..y1 {
+        let fy = fractional((y as f32 + 0.5) * sy + ty) - BIAS;
+        let ly = texel(fy >> 16, th);
+        let mut fx = fractional((x0 as f32 + 0.5) * sx + tx) - BIAS;
+        for x in x0..x1 {
+            let lx = texel(fx >> 16, tw);
+            fx = fx.wrapping_add(dx);
             let s = ((ly * tw + lx) * 4) as usize;
             let d = ((y * w + x) * 4) as usize;
-            data[d..d + 4].copy_from_slice(&src[s..s + 4]);
+            let (sp, dp) = (crate::color::load(&src[s..s + 4]), crate::color::load(&data[d..d + 4]));
+            let sa = sp >> 24;
+            let out = if sa == 255 {
+                sp
+            } else {
+                // Source Over of premultiplied pixels, as the sprite blitter does it.
+                let k = 256 - sa;
+                let ch = |sh: u32| ((sp >> sh) & 0xFF) + ((((dp >> sh) & 0xFF) * k) >> 8);
+                (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)
+            };
+            crate::color::store(&mut data[d..d + 4], out);
         }
     }
 }
@@ -260,7 +292,7 @@ impl SmartObjectContent {
         let v = &full_matrix.values;
         let moves_only = v[0] == 1.0 && v[1] == 0.0 && v[3] == 0.0 && v[4] == 1.0;
         let Some(t) = self.transform.to_transform().filter(|_| !moves_only) else {
-            crate::sample::draw_image(target, self.source.pixmap(), &full_matrix, None);
+            crate::sample::draw_image(target, self.source.pixmap(), &full_matrix, None, true);
             return;
         };
         let full = offset.pre_concat(t);

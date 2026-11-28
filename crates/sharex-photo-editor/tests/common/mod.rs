@@ -246,12 +246,10 @@ pub fn dump_layer(l: &Layer) -> String {
         .unwrap(),
         LayerContent::Fill(f) => write!(
             s,
-            " fill={} color={} gradient={}/{}/{} pattern={} scale={}",
+            " fill={} color={} gradient={} pattern={} scale={}",
             f.fill_kind.id(),
             f.color.to_hex(true),
-            f.gradient.name,
-            f.gradient.gradient_type.id(),
-            f.gradient.stops.len(),
+            gradient(&f.gradient),
             f.pattern.as_ref().map_or("-", |p| p.name.as_str()),
             f.pattern_scale
         )
@@ -270,8 +268,8 @@ pub fn dump_layer(l: &Layer) -> String {
             s,
             " adjustment={} values={} gradient={}",
             a.settings.kind.id(),
-            a.settings.values.len(),
-            a.settings.gradient.as_ref().map_or("-", |g| g.name.as_str())
+            a.settings.values.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(";"),
+            a.settings.gradient.as_ref().map_or("-".to_string(), gradient)
         )
         .unwrap(),
         _ => {}
@@ -291,6 +289,11 @@ pub fn dump_layer(l: &Layer) -> String {
         .unwrap(),
     }
     s
+}
+
+fn gradient(g: &sharex_photo_editor::GradientDefinition) -> String {
+    let stops: Vec<String> = g.stops.iter().map(|s| format!("{}:{}", s.position, s.color.to_hex(true))).collect();
+    format!("{}/{}/{}/{}/{}", g.name, g.gradient_type.id(), g.angle, b(g.reverse), stops.join(";"))
 }
 
 /// Splits a text golden into its `## label` sections.

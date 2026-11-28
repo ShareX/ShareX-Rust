@@ -442,28 +442,28 @@ doc 16x16 res=72 active="Color Fill" editingMask=0 selected=[Color Fill] selecti
   Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725 style=-
   Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02 style=-
   Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077 style=-
-  Fill "Color Fill" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=6fe5a4686ab81165 maskOn=1 fill=SolidColor color=0AC85AFF gradient=Foreground to Background/Linear/2 pattern=- scale=1 style=-
+  Fill "Color Fill" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=6fe5a4686ab81165 maskOn=1 fill=SolidColor color=0AC85AFF gradient=Foreground to Background/Linear/90/0/0:000000FF;1:FFFFFFFF pattern=- scale=1 style=-
 ## fill_layer_gradient
 history: [Open, New Fill Layer] index=1
 doc 16x16 res=72 active="Gradient Fill" editingMask=0 selected=[Gradient Fill] selection=-
   Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725 style=-
   Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02 style=-
   Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077 style=-
-  Fill "Gradient Fill" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 fill=Gradient color=808080FF gradient=Test/Radial/3 pattern=- scale=1 style=-
+  Fill "Gradient Fill" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 fill=Gradient color=808080FF gradient=Test/Radial/0/0/0:FF0000FF;0.4:00C83280;1:1428FFFF pattern=- scale=1 style=-
 ## adjustment_layer
 history: [Open, New Levels Layer] index=1
 doc 16x16 res=72 active="Levels 1" editingMask=0 selected=[Levels 1] selection=-
   Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725 style=-
   Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02 style=-
   Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077 style=-
-  Adjustment "Levels 1" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=2590af3457808025 maskOn=1 adjustment=Levels values=12 gradient=- style=-
+  Adjustment "Levels 1" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=2590af3457808025 maskOn=1 adjustment=Levels values=rgb.inWhite=255;rgb.gamma=1;rgb.outWhite=255;r.inWhite=255;r.gamma=1;r.outWhite=255;g.inWhite=255;g.gamma=1;g.outWhite=255;b.inWhite=255;b.gamma=1;b.outWhite=255 gradient=- style=-
 ## adjustment_layer_masked
 history: [Open, New Gradient Map Layer] index=1
 doc 16x16 res=72 active="Gradient Map 1" editingMask=0 selected=[Gradient Map 1] selection=41c2645038748e05
   Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725 style=-
   Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02 style=-
   Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077 style=-
-  Adjustment "Gradient Map 1" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 adjustment=GradientMap values=0 gradient=Foreground to Background style=-
+  Adjustment "Gradient Map 1" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 adjustment=GradientMap values= gradient=Foreground to Background/Linear/90/0/0:FF0000FF;1:0000FFFF style=-
 ## smart_object
 history: [Open, Convert to Smart Object] index=1
 doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
@@ -516,7 +516,7 @@ doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[Layer 4] selection=-
   Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725 style=-
   Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02 style=-
   Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077 style=-
-  Adjustment "Invert 1" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=2590af3457808025 maskOn=1 adjustment=Invert values=0 gradient=- style=-
+  Adjustment "Invert 1" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=2590af3457808025 maskOn=1 adjustment=Invert values= gradient=- style=-
   Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=51d88627df287325 style=-
 ## delete_group_and_child/ids
 selected ids left: 0

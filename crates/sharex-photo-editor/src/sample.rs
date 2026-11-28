@@ -31,9 +31,9 @@ fn sample(source: &Pixmap, x: f32, y: f32) -> [f32; 4] {
     let wy = [mitchell(1.0 + fy), mitchell(fy), mitchell(1.0 - fy), mitchell(2.0 - fy)];
     let mut out = [0f32; 4];
     for (j, wyj) in wy.iter().enumerate() {
-        let py = (iy + j as i32 - 1).clamp(0, h - 1);
+        let py = iy.saturating_add(j as i32 - 1).clamp(0, h - 1);
         for (i, wxi) in wx.iter().enumerate() {
-            let px = (ix + i as i32 - 1).clamp(0, w - 1);
+            let px = ix.saturating_add(i as i32 - 1).clamp(0, w - 1);
             let k = ((py * w + px) * 4) as usize;
             let weight = wyj * wxi;
             for (c, o) in out.iter_mut().enumerate() {
@@ -45,8 +45,27 @@ fn sample(source: &Pixmap, x: f32, y: f32) -> [f32; 4] {
     [out[0].clamp(0.0, a), out[1].clamp(0.0, a), out[2].clamp(0.0, a), a]
 }
 
-/// How much of a target pixel the mapped image rectangle covers: exact for a move, 4 x 4 samples otherwise.
-fn coverage(inverse: &Matrix, translate_only: bool, w: f32, h: f32, x: i32, y: i32) -> f32 {
+/// Whether a source point is inside the image and in front of the perspective horizon (`w > 0`).
+fn visible(matrix: &Matrix, p: Point, w: f32, h: f32) -> bool {
+    let v = &matrix.values;
+    p.x >= 0.0 && p.x < w && p.y >= 0.0 && p.y < h && v[6] * p.x + v[7] * p.y + v[8] > 0.0
+}
+
+/// How much of a target pixel the mapped image rectangle covers: exact for a move, 4 x 4 samples otherwise; without
+/// antialiasing, whether the pixel's center is inside.
+fn coverage(matrix: &Matrix, inverse: &Matrix, translate_only: bool, anti_alias: bool, w: f32, h: f32, x: i32, y: i32) -> f32 {
+    if !anti_alias {
+        if translate_only {
+            // Skia fills an aliased rectangle between its edges rounded half up.
+            let v = &inverse.values;
+            let round = |e: f32| (e + 0.5).floor() as i32;
+            let (left, top) = (-v[2], -v[5]);
+            let inside = x >= round(left) && x < round(left + w) && y >= round(top) && y < round(top + h);
+            return if inside { 1.0 } else { 0.0 };
+        }
+        let p = inverse.map_point(Point::new(x as f32 + 0.5, y as f32 + 0.5));
+        return if visible(matrix, p, w, h) { 1.0 } else { 0.0 };
+    }
     if translate_only {
         let v = &inverse.values;
         // The image rectangle in target space is (-tx .. w - tx) after inverting a pure move.
@@ -58,7 +77,7 @@ fn coverage(inverse: &Matrix, translate_only: bool, w: f32, h: f32, x: i32, y: i
     for j in 0..4 {
         for i in 0..4 {
             let p = inverse.map_point(Point::new(x as f32 + (i as f32 + 0.5) / 4.0, y as f32 + (j as f32 + 0.5) / 4.0));
-            if p.x >= 0.0 && p.x < w && p.y >= 0.0 && p.y < h {
+            if visible(matrix, p, w, h) {
                 inside += 1;
             }
         }
@@ -67,22 +86,33 @@ fn coverage(inverse: &Matrix, translate_only: bool, w: f32, h: f32, x: i32, y: i
 }
 
 /// Draws `source` through `matrix` (source to target) onto `target` with Source Over, Mitchell-sampled, its edges
-/// antialiased, optionally through a clip coverage mask of the target's size.
-pub fn draw_image(target: &mut Pixmap, source: &Pixmap, matrix: &Matrix, clip: Option<&tiny_skia::Mask>) {
+/// antialiased or not, optionally through a clip coverage mask of the target's size. A source that crosses the
+/// perspective horizon is drawn where it is in front of it.
+pub fn draw_image(target: &mut Pixmap, source: &Pixmap, matrix: &Matrix, clip: Option<&tiny_skia::Mask>, anti_alias: bool) {
     let Some(inverse) = invert(matrix) else { return };
     let (w, h) = (source.width() as f32, source.height() as f32);
-    let corners = [Point::new(0.0, 0.0), Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)].map(|p| matrix.map_point(p));
     let (tw, th) = (target.width() as i32, target.height() as i32);
-    let x0 = (corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min).floor() as i32).max(0);
-    let x1 = (corners.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max).ceil() as i32).min(tw);
-    let y0 = (corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min).floor() as i32).max(0);
-    let y1 = (corners.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max).ceil() as i32).min(th);
+    let v = &matrix.values;
+    let raw = [Point::new(0.0, 0.0), Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)];
+    let behind = raw.iter().any(|p| v[6] * p.x + v[7] * p.y + v[8] <= 0.0);
+    let (x0, x1, y0, y1) = if behind {
+        // The corners do not bound the image across the horizon: look at the whole target.
+        (0, tw, 0, th)
+    } else {
+        let corners = raw.map(|p| matrix.map_point(p));
+        (
+            (corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min).floor() as i32).max(0),
+            (corners.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max).ceil() as i32).min(tw),
+            (corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min).floor() as i32).max(0),
+            (corners.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max).ceil() as i32).min(th),
+        )
+    };
     let v = &matrix.values;
     let translate_only = v[0] == 1.0 && v[1] == 0.0 && v[3] == 0.0 && v[4] == 1.0 && v[6] == 0.0 && v[7] == 0.0 && v[8] == 1.0;
     let data = target.data_mut();
     for y in y0..y1 {
         for x in x0..x1 {
-            let mut cov = coverage(&inverse, translate_only, w, h, x, y);
+            let mut cov = coverage(matrix, &inverse, translate_only, anti_alias, w, h, x, y);
             if let Some(mask) = clip {
                 cov *= mask.data()[(y * tw + x) as usize] as f32 / 255.0;
             }
