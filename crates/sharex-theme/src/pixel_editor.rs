@@ -1,6 +1,7 @@
 //! The Pixel editor's look. Its window applies the Photo editor's theme (`PhotoEditorTheme.Apply`), so it shares
 //! [`crate::photo_editor`]'s colours and metrics; what differs is here: its own literal colours (`UI/Ui.cs`), the
-//! window's size and the start screen's layout (`UI/StartScreen.cs`).
+//! window's size, the start screen's layout (`UI/StartScreen.cs`), the canvas (`UI/CanvasView.cs`), the document tabs
+//! and the status bar (`PixelEditorWindow.cs`).
 
 /// `Ui.*` brushes that differ from the Photo editor theme's keys. The others (`Chrome`, `Deep`, `Gutter`, `Divider`,
 /// `Hover`, `RowSelected`, `TextBrush`) are the theme's own values.
@@ -16,6 +17,14 @@ pub mod colors {
     pub const START_CARD_HOVER: Rgba8 = Rgba8::rgb(0x3E3E3E);
     pub const START_THUMB: Rgba8 = Rgba8::rgb(0x262626);
     pub const START_BACKGROUND: Rgba8 = Rgba8::rgb(0x282828);
+    /// `CanvasView.Pasteboard`, around the sprite.
+    pub const PASTEBOARD: Rgba8 = Rgba8::rgb(0x282828);
+    /// The sprite's shadow (`Color.FromArgb(110, 0, 0, 0)`, 2 screen pixels around it).
+    pub const SHADOW: Rgba8 = Rgba8 { r: 0, g: 0, b: 0, a: 110 };
+    /// The pixel grid's pen (`Color.FromArgb(46, 0, 0, 0)`).
+    pub const PIXEL_GRID: Rgba8 = Rgba8 { r: 0, g: 0, b: 0, a: 46 };
+    /// A document tab that isn't the active one (`Color.FromRgb(0x2A, 0x2A, 0x2A)`).
+    pub const TAB_INACTIVE: Rgba8 = Rgba8::rgb(0x2A2A2A);
 }
 
 /// Sizes in DIPs.
@@ -41,4 +50,26 @@ pub mod metrics {
     pub const START_MAX_WIDTH: f32 = 980.0;
     /// The recent file rows: a 44px thumbnail, 6 padding, radius 3.
     pub const START_THUMB_SIZE: f32 = 44.0;
+
+    /// The sprite's shadow reaches 2 screen pixels past it (`area.Inflate(2 / zoom)`).
+    pub const SHADOW_SIZE: f32 = 2.0;
+    /// A document tab (`RefreshTabs`): padding 12 left and 6 right, 1 between tabs, 8 between the text and the close
+    /// button, a 2px accent line on top of the active one; the close button 16 square with a 10px icon, padded 3.
+    pub const TAB_PADDING_LEFT: f32 = 12.0;
+    pub const TAB_PADDING_RIGHT: f32 = 6.0;
+    pub const TAB_GAP: f32 = 1.0;
+    pub const TAB_SPACING: f32 = 8.0;
+    pub const TAB_ACCENT: f32 = 2.0;
+    pub const TAB_CLOSE_SIZE: f32 = 16.0;
+    pub const TAB_CLOSE_ICON_SIZE: f32 = 10.0;
+    /// The close button of a tab that isn't active (`Opacity = 0.6`).
+    pub const TAB_CLOSE_INACTIVE_OPACITY: f32 = 0.6;
+    /// The status bar (`statusBar`): the zoom box 54 by 18 with 4 padding across, then the sprite and pointer readouts
+    /// 10 in from each side (the pointer's at least 150 wide), 4 apart.
+    pub const ZOOM_BOX_WIDTH: f32 = 54.0;
+    pub const ZOOM_BOX_HEIGHT: f32 = 18.0;
+    pub const ZOOM_BOX_PADDING_X: f32 = 4.0;
+    pub const STATUS_INFO_MARGIN_X: f32 = 10.0;
+    pub const CURSOR_INFO_MIN_WIDTH: f32 = 150.0;
+    pub const STATUS_SPACING: f32 = 4.0;
 }

@@ -841,7 +841,7 @@ impl PhotoEditorWindow {
     fn on_wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.active else { return };
         let (x, y) = self.canvas_point(e.position);
-        let notches = crate::wheel::notches(e.delta, e.modifiers.shift, sys::wheel_amounts());
+        let notches = sharex_ui::wheel::notches(e.delta, e.modifiers.shift);
         let view = &mut self.docs[i].view;
         match crate::wheel::wheel_action(notches, e.modifiers.control || e.modifiers.alt, e.modifiers.shift) {
             crate::wheel::WheelAction::Zoom(f) => view.zoom_at(view.zoom * f, (x as f64, y as f64)),

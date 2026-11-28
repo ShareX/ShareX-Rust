@@ -153,6 +153,13 @@ impl Editor {
         self.active.and_then(|i| self.views.get_mut(i))
     }
 
+    /// The active view with the settings, borrowed together: the canvas composites the view with them
+    /// (`View.Update(Settings)`).
+    pub fn view_with_settings(&mut self) -> Option<(&mut SpriteView, &EditorSettings)> {
+        let view = self.active.and_then(|i| self.views.get_mut(i))?;
+        Some((view, &self.settings))
+    }
+
     pub fn sprite(&self) -> Option<&Sprite> {
         self.view().map(|v| &v.sprite)
     }

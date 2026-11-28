@@ -4,7 +4,10 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::{EditorHost, Key, Modifiers, Tool, ToolId};
-use super::{ColorSamplerTool, CountTool, EyedropperTool, HandTool, NoteTool, RotateViewTool, ZoomTool};
+use super::{
+    ColorSamplerTool, CountTool, EyedropperTool, HandTool, LassoTool, MagicWandTool, MagneticLassoTool, MarqueeTool, NoteTool, ObjectSelectionTool,
+    PolygonalLassoTool, QuickSelectionTool, RotateViewTool, SelectionBrushTool, SingleLineMarqueeTool, ZoomTool,
+};
 
 /// A toolbar slot: one or more tools sharing a flyout (`ToolGroup`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +85,17 @@ pub fn shortcut(id: ToolId) -> Option<char> {
 /// Every tool ported so far (`ToolRegistry.CreateAll`). The rest of #123 adds the others.
 fn create_all(host: &dyn EditorHost) -> Vec<Box<dyn Tool>> {
     vec![
+        Box::new(MarqueeTool::new(false)),
+        Box::new(MarqueeTool::new(true)),
+        Box::new(SingleLineMarqueeTool::new(true)),
+        Box::new(SingleLineMarqueeTool::new(false)),
+        Box::new(LassoTool::default()),
+        Box::new(PolygonalLassoTool::default()),
+        Box::new(MagneticLassoTool::default()),
+        Box::new(ObjectSelectionTool::default()),
+        Box::new(QuickSelectionTool::default()),
+        Box::new(MagicWandTool::default()),
+        Box::new(SelectionBrushTool::default()),
         Box::new(EyedropperTool::default()),
         Box::new(ColorSamplerTool::default()),
         Box::new(NoteTool::new(host.user_name())),
@@ -286,6 +300,13 @@ impl ToolManager {
 
     pub fn key_up(&mut self, host: &mut dyn EditorHost, key: Key, modifiers: Modifiers) -> bool {
         self.active_mut().key_up(host, key, modifiers)
+    }
+
+    /// Hands a finished [`super::BusyJob`]'s result back to the tool that started it.
+    pub fn busy_finished(&mut self, host: &mut dyn EditorHost, tool: ToolId, result: super::BusyResult) {
+        if let Some(t) = self.tools.get_mut(&tool) {
+            t.busy_finished(host, result);
+        }
     }
 
     /// Hands the answer to a [`super::TextPrompt`] back to the tool that asked.
