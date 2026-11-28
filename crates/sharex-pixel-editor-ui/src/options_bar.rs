@@ -26,12 +26,15 @@ pub(crate) struct OptionsBarState {
     /// What the bar was built for: each item's kind and label.
     shape: Vec<String>,
     inputs: Vec<Option<NumberInput>>,
-    open_combo: Option<usize>,
-    preset_menu: Option<Entity<sharex_ui::flyout::FlyoutMenu>>,
+    pub(crate) open_combo: Option<usize>,
+    pub(crate) preset_menu: Option<Entity<sharex_ui::flyout::FlyoutMenu>>,
 }
 
 struct NumberInput {
     state: Entity<InputState>,
+    min: i32,
+    max: i32,
+    set: OnInt,
     _subscription: Subscription,
 }
 
@@ -142,10 +145,15 @@ impl PixelEditorWindow {
     /// The number boxes for `items`, made again when the options changed shape (`RefreshOptions` builds new controls),
     /// and their text brought up to a value changed elsewhere while they aren't being typed in.
     fn sync_number_boxes(&mut self, items: &[Item], window: &mut Window, cx: &mut Context<Self>) {
-        let shape: Vec<String> = items.iter().map(shape_of).collect();
+        // The tool and the slice the options are for, then each item: another slice with the same name gets new boxes.
+        let tool = self.tools.active_id();
+        let mut shape = vec![format!("{tool:?} {:?}", self.tools.active().selected_slice(&self.editor))];
+        shape.extend(items.iter().map(shape_of));
         if shape != self.options_bar.shape {
             self.options_bar.shape = shape;
+            // `RefreshOptions` builds new controls: an open list or menu goes with the old ones.
             self.options_bar.open_combo = None;
+            self.options_bar.preset_menu = None;
             self.options_bar.inputs = items
                 .iter()
                 .map(|item| {
@@ -154,16 +162,21 @@ impl PixelEditorWindow {
                     let (min, max, set): (i32, i32, OnInt) = (*min, *max, set.clone());
                     // `NumericUpDown`: each change of the text that is a number in the range is stored at once; the
                     // box shows whole numbers (`FormatString = "0"`) and stores `(int)Value`.
-                    let subscription = cx.subscribe_in(&state, window, move |v, state, e: &InputEvent, window, cx| {
-                        if let InputEvent::Change = e
-                            && let Ok(n) = state.read(cx).value().trim().parse::<f64>()
-                            && n >= min as f64
-                            && n <= max as f64
-                        {
-                            set(v, n.trunc() as i32, window, cx);
+                    let on_change = set.clone();
+                    let subscription = cx.subscribe_in(&state, window, move |v, state, e: &InputEvent, window, cx| match e {
+                        InputEvent::Change => {
+                            if let Ok(n) = state.read(cx).value().trim().parse::<f64>()
+                                && n >= min as f64
+                                && n <= max as f64
+                            {
+                                on_change(v, n.trunc() as i32, window, cx);
+                            }
                         }
+                        // `OnLostFocus` shows the value again over text that wasn't one.
+                        InputEvent::Blur => cx.notify(),
+                        _ => {}
                     });
-                    Some(NumberInput { state, _subscription: subscription })
+                    Some(NumberInput { state, min, max, set, _subscription: subscription })
                 })
                 .collect();
             return;
@@ -249,8 +262,19 @@ impl PixelEditorWindow {
                     .gap(px(6.0))
                     .child(div().whitespace_nowrap().child(label.clone()))
                     // The box is 22 high (`MinHeight = 22`); the input keeps to it.
-                    .child(controls::field(("px-option-number", i)).w(px(width)).h(px(22.0)).flex().items_center().px(px(5.0)).overflow_hidden().when_some(input, |d, state| {
-                        d.child(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().h(px(20.0)).text_size(px(12.0)), label))
+                    .child(controls::field(("px-option-number", i)).w(px(width)).h(px(22.0)).flex().items_center().px(px(5.0)).overflow_hidden()
+                        .on_scroll(cx.listener(|v, e: &gpui::ScrollEvent, window, cx| {
+                            let (_, dy) = sharex_ui::wheel::notches(e.delta, e.modifiers.shift);
+                            if dy != 0.0 && v.spin_number_box(dy > 0.0, window, cx) {
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .when_some(input, |d, state| {
+                        // ShareX's text box menu on a right-click (#568), as every text box has.
+                        d.child(sharex_ui::text_menu::input(
+                            sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().h(px(20.0)).text_size(px(12.0)), label),
+                            &state,
+                        ))
                     }))
                     .when_some(suffix, |d, suffix| d.child(div().ml(px(-3.0)).mr(px(2.0)).text_color(hsla(c::TEXT_DIM)).child(suffix)))
                     .into_any_element()
@@ -308,6 +332,8 @@ impl PixelEditorWindow {
     fn combo_element(&mut self, i: usize, label: String, items: Vec<String>, selected: usize, set: OnInt, cx: &mut Context<Self>) -> AnyElement {
         let open = self.options_bar.open_combo == Some(i);
         let chosen = items.get(selected).cloned().unwrap_or_default();
+        let palette = sharex_ui::Theme::get(cx).palette.clone();
+        let (accent, accent_text) = (palette.accent, palette.accent_foreground);
         let list = open.then(|| {
             let rows = items.into_iter().enumerate().map(|(j, text)| {
                 let set = set.clone();
@@ -320,19 +346,20 @@ impl PixelEditorWindow {
                     .items_center()
                     .whitespace_nowrap()
                     .when(j == selected, |d| d.bg(hsla(c::PRESSED)).text_color(hsla(c::WHITE)))
-                    .hover(|s| s.bg(hsla(c::SELECTED)))
+                    // `ComboBoxItem:pointerover`: the accent with its text colour, the selected item too.
+                    .hover(move |s| s.bg(hsla(accent)).text_color(hsla(accent_text)))
                     .on_click(cx.listener(move |v, _, window, cx| {
                         v.options_bar.open_combo = None;
                         set(v, j as i32, window, cx);
                     }))
                     .child(text)
             });
-            deferred(
+            // Under the box, from its left edge (an `anchored` in a flex row would start where the row puts it).
+            div().absolute().top(px(22.0)).left_0().child(deferred(
                 anchored().snap_to_window_with_margin(px(4.0)).child(
                     div()
                         .id(("px-combo-list", i))
                         .occlude()
-                        .mt(px(24.0))
                         .min_w(px(96.0))
                         .py(px(3.0))
                         .rounded(px(3.0))
@@ -341,14 +368,10 @@ impl PixelEditorWindow {
                         .bg(hsla(c::MENU))
                         .text_size(px(12.0))
                         .text_color(hsla(c::TEXT))
-                        .on_mouse_down_out(cx.listener(|v, _, _, cx| {
-                            v.options_bar.open_combo = None;
-                            cx.notify();
-                        }))
                         .children(rows),
                 ),
             )
-            .with_priority(4)
+            .with_priority(4))
         });
         div()
             .flex()
@@ -366,6 +389,41 @@ impl PixelEditorWindow {
                 ),
             )
             .into_any_element()
+    }
+
+    /// Whether a text box of the window has the keyboard (`IsTextInput`): the zoom box or a number box of the bar.
+    pub(crate) fn typing_in_text_box(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.zoom_box.read(cx).focus_handle(cx).is_focused(window)
+            || self.options_bar.inputs.iter().flatten().any(|n| n.state.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// `NumericUpDown`'s spin (Up, Down or the wheel over the focused box): the value steps by 1 within the range; a
+    /// box without a number goes to the minimum going up and the maximum going down. Returns whether a box took it.
+    pub(crate) fn spin_number_box(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(n) = self.options_bar.inputs.iter().flatten().find(|n| n.state.read(cx).focus_handle(cx).is_focused(window)) else { return false };
+        let (state, min, max, set) = (n.state.clone(), n.min, n.max, n.set.clone());
+        let next = match state.read(cx).value().trim().parse::<f64>() {
+            Ok(v) => (v.trunc() as i64 + if up { 1 } else { -1 }).clamp(min as i64, max as i64) as i32,
+            Err(_) => if up { min } else { max },
+        };
+        state.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+        set(self, next, window, cx);
+        true
+    }
+
+    /// A press outside the open preset menu or combo list closes it and goes no further (`Popup` light dismiss).
+    pub(crate) fn options_popup_layer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.options_bar.preset_menu.is_none() && self.options_bar.open_combo.is_none() {
+            return None;
+        }
+        let view = cx.entity().downgrade();
+        Some(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
+            let _ = view.update(cx, |v, cx| {
+                v.options_bar.preset_menu = None;
+                v.options_bar.open_combo = None;
+                cx.notify();
+            });
+        }))
     }
 
     /// The preset button's menu: the tools of the active tool's group (`MenuFlyout` of `Tools.GroupOf(tool).Tools`).

@@ -40,7 +40,8 @@ pub fn button(id: impl Into<ElementId>, text: impl Into<SharedString>, accent_bo
         .text_size(px(12.0))
         .text_color(hsla(c::TEXT))
         .whitespace_nowrap()
-        .hover(move |s| s.bg(hsla(c::HOVER)).border_color(hsla(if accent_border.is_some() { border } else { BUTTON_BORDER_HOVER })))
+        // The hover outline wins over a primary button's accent one (a style trigger beats the template binding).
+        .hover(|s| s.bg(hsla(c::HOVER)).border_color(hsla(BUTTON_BORDER_HOVER)))
         .active(|s| s.bg(hsla(c::PRESSED)))
 }
 
