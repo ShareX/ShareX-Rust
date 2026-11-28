@@ -615,7 +615,7 @@ impl HistoryView {
             .gap(px(10.0))
             .child(row(tr(s::HistoryWindows_Thumbnail_width), number_box("thumb-width", tr(s::HistoryWindows_Thumbnail_width), &width, 32, 800, 10, &p, cx)))
             .child(row(tr(s::HistoryWindows_Thumbnail_height), number_box("thumb-height", tr(s::HistoryWindows_Thumbnail_height), &height, 32, 800, 10, &p, cx)))
-            .child(row(tr(s::HistoryWindows_Thumbnail_header), header_combo.into_any_element()))
+            .child(row(tr(s::HistoryWindows_Thumbnail_header), div().flex().child(header_combo).into_any_element()))
             .child(row(tr(s::HistoryWindows_Items_per_batch), number_box("batch", tr(s::HistoryWindows_Items_per_batch), &batch, 0, 100000, 50, &p, cx)));
         for (id, text, on, index) in toggles {
             grid = grid.child(toggle_switch(

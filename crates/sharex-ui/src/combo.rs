@@ -451,9 +451,7 @@ fn handle_key(e: &KeyDownEvent, state: &Entity<ComboState>, keys: &ComboKeys, wi
             cx.notify();
         }),
         Action::Page(down) => state.update(cx, |s, cx| {
-            let page = s.scroll.bounds().size.height - px(2.0 * LIST_BORDER);
-            let y = page_offset(s.scroll.offset().y, s.scroll.max_offset().y, page, down);
-            s.scroll.set_offset(gpui::point(s.scroll.offset().x, y));
+            page(&s.scroll, down);
             cx.notify();
         }),
         Action::Tab { back } => tab(back, keys, window, cx),
@@ -463,6 +461,13 @@ fn handle_key(e: &KeyDownEvent, state: &Entity<ComboState>, keys: &ComboKeys, wi
 
 /// The border of a [`crate::form::combo_list`], inside which its `ScrollViewer` pages.
 const LIST_BORDER: f32 = 1.0;
+
+/// Scrolls an open list a page down or up (`ScrollViewer.PageDown`), leaving its highlight where it is.
+pub(crate) fn page(scroll: &ScrollHandle, down: bool) {
+    let page = scroll.bounds().size.height - px(2.0 * LIST_BORDER);
+    let y = page_offset(scroll.offset().y, scroll.max_offset().y, page, down);
+    scroll.set_offset(gpui::point(scroll.offset().x, y));
+}
 
 /// The scroll offset (GPUI's: 0 at the top, `-max` at the end) after a page down or up of `page`, stopping at the ends
 /// (`ScrollViewer.PageDown`: the viewport's height).
@@ -527,7 +532,8 @@ pub fn place_drop_down(anchor: Bounds<Pixels>, size: gpui::Size<Pixels>, viewpor
 
 /// Adds a combo box's open `list` to `wrapper`, the element that holds the closed box as its first child: the list is
 /// placed as the reference places it ([`place_drop_down`]) from the box's bounds, and drawn over the window at
-/// `priority`. It is at most as tall as the window; its width is the list's own (the `min_width` its caller gives).
+/// `priority`. It is at least as wide as `wrapper` (Fluent binds the popup's `MinWidth` to the combo's width: keep the
+/// wrapper as wide as the box) and at most as tall as the window.
 pub fn with_drop_down(wrapper: gpui::Div, list: impl IntoElement, priority: usize) -> gpui::Div {
     let anchor = Rc::new(std::cell::Cell::new(None));
     let seen = anchor.clone();
@@ -566,7 +572,7 @@ impl gpui::Element for DropDown {
     fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, gpui::LayoutId) {
         let list = self.list.take().unwrap_or_else(|| div().into_any_element());
         // A flex column, so the list (a scrolling element, whose automatic minimum height is 0) shrinks to the window.
-        let mut child = div().absolute().top_0().left_0().max_h(window.viewport_size().height).flex().flex_col().child(list).into_any_element();
+        let mut child = div().absolute().top_0().left_0().min_w(gpui::relative(1.0)).max_h(window.viewport_size().height).flex().flex_col().child(list).into_any_element();
         let child_id = child.request_layout(window, cx);
         self.child = Some(child);
         let style = gpui::Style { position: gpui::Position::Absolute, inset: gpui::Edges::all(gpui::Length::Definite(px(0.0).into())), ..gpui::Style::default() };

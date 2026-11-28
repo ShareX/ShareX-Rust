@@ -1552,8 +1552,9 @@ impl HistoryView {
                             .relative()
                             .flex_1()
                             .min_w_0()
-                            // The box first: its list is placed from the first child's bounds.
-                            .child(host_frame)
+                            // The box first, in a wrapper as wide as the box: its list is placed from the first
+                            // child's bounds and is at least as wide as the wrapper.
+                            .child(div().relative().flex().w(px(host_width)).max_w_full().child(host_frame).when_some(host_list, |d, list| sharex_ui::combo::with_drop_down(d, list, 2)))
                             .child(
                                 gpui::canvas(
                                     move |bounds, window, _| {
@@ -1568,7 +1569,6 @@ impl HistoryView {
                                 .absolute()
                                 .inset_0(),
                             )
-                            .when_some(host_list, |d, list| sharex_ui::combo::with_drop_down(d, list, 2))
                     }),
             )
             // Fluent's `CheckBox` is left aligned, so it is as wide as its label (97 on the reference), not the panel.
