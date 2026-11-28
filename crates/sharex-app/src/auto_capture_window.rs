@@ -153,6 +153,8 @@ pub(crate) fn capture_task(task: &TaskSettings) -> TaskSettings {
 pub struct AutoCaptureWindow {
     task: TaskSettings,
     running: bool,
+    /// `Stop` ran: the status icon turns gray.
+    stopped: bool,
     count: u32,
     delay_ms: u64,
     wait_uploads: bool,
@@ -197,6 +199,7 @@ impl AutoCaptureWindow {
         Self {
             task: AppState::get(cx).default_task_settings(),
             running: false,
+            stopped: false,
             count: 0,
             delay_ms: 0,
             wait_uploads: false,
@@ -302,6 +305,7 @@ impl AutoCaptureWindow {
     /// `Stop`.
     fn stop(&mut self) {
         self.running = false;
+        self.stopped = true;
         self.timer = None;
         self.status_timer = None;
         self.since = None;
@@ -564,16 +568,15 @@ impl Render for AutoCaptureWindow {
 
         // `UpdateStatus` while running, `Ready` with a gray icon after Stop, the secondary text colour before.
         let (status_text, percentage, status_color) = match (self.running, self.since) {
+            // Before the first capture the stopwatch reads 0, so the whole wait is left.
             (true, since) => {
                 let elapsed = since.map_or(0, |s| s.elapsed().as_millis() as u64);
                 let (left, percentage) = countdown(self.delay_ms, elapsed);
                 let text = tr(m::AutoCaptureWindow_Status).replace("{0}", &left).replace("{1}", &percentage.to_string()).replace("{2}", &self.count.to_string());
                 (text, percentage.clamp(0, 100), DODGER_BLUE)
             }
-            (false, _) => (tr(m::AutoCaptureWindow_Ready).to_owned(), 0, if self.count > 0 { GRAY } else { p.text_secondary }),
+            (false, _) => (tr(m::AutoCaptureWindow_Ready).to_owned(), 0, if self.stopped { GRAY } else { p.text_secondary }),
         };
-        let status_color = if self.running && self.since.is_none() { p.text_secondary } else { status_color };
-        let status_text = if self.running && self.since.is_none() { tr(m::AutoCaptureWindow_Ready).to_owned() } else { status_text };
         let track = if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) };
         let footer = div()
             .flex_none()
