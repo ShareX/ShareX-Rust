@@ -79,6 +79,8 @@ impl RoundedText {
     /// string content takes a click there and nowhere around it (a `ToggleSwitch`'s header): the rows of its ink
     /// ([`text_hit_rows`]), across the text's laid-out width. The glyphs' rounded-out boxes fill that width in the
     /// reference: "Remember window size and position" is 230 wide and takes a click in its first and last columns.
+    /// A cluster with marks counts each of its characters' boxes at each of its glyphs' vertical offsets, which can
+    /// take a little more than the ink: GPUI gives bounds only for a character, not for a shaped glyph.
     pub(crate) fn report_hit_bounds(mut self, cell: Rc<Cell<Option<Bounds<Pixels>>>>) -> Self {
         self.hit = Some(cell);
         self
@@ -214,7 +216,7 @@ mod tests {
         // Inter 13 in a 16px line: ascent 12.59 and descent 3.14 (1984 and 494 of 2048), so GPUI's baseline is at
         // 12.73. Its tall letters reach 9.8 above the baseline, round ones 0.2 below it and "p" 3.1 below it.
         let baseline = painted_baseline(16.0, 13.0 * 1984.0 / 2048.0, 13.0 * 494.0 / 2048.0);
-        assert!((baseline - 12.725).abs() < 1e-3, "{baseline}");
+        assert!((baseline - 12.729).abs() < 1e-3, "{baseline}");
         let rows = |(top, bottom): (f32, f32)| (top.ceil() as i32, bottom.ceil() as i32 - 1);
         // Measured on the reference (#687): "Remember search text" takes rows 3 to 13, and "Remember window size and
         // position" rows 3 to 15, cut by its line box.

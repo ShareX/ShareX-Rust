@@ -1477,7 +1477,7 @@ mod tests {
         // at 449,347 with posted clicks. Its header's ink takes rows 3 to 15 of its 16px line (`text_hit_rows`: the
         // baseline at 12.73, so its top at 2.73), the switch area 449..500 by 374..395.
         let control = bounds(449.0, 347.0, 230.0, 54.0);
-        let header = bounds(449.0, 347.0 + 2.725, 230.0, 16.0 - 2.725);
+        let header = bounds(449.0, 347.0 + 2.729, 230.0, 16.0 - 2.729);
         assert_eq!(header_switch_area(control), bounds(449.0, 374.0, 52.0, 22.0));
         let takes = [(469.0, 385.0), (495.0, 385.0), (500.0, 385.0), (449.0, 385.0), (449.0, 355.0), (678.0, 355.0), (500.0, 350.0), (500.0, 362.0), (470.0, 374.0), (470.0, 395.0)];
         for at in takes {
@@ -1511,7 +1511,7 @@ mod tests {
     fn the_dead_zones_and_the_hits_tile_the_control() {
         // "Remember search text": 142x54, its ink in rows 3 to 13, so the header's last two rows pass the pointer too.
         let control = bounds(449.0, 279.0, 142.0, 54.0);
-        let hits = [bounds(449.0, 281.725, 142.0, 11.0), header_switch_area(control)];
+        let hits = [bounds(449.0, 281.729, 142.0, 11.0), header_switch_area(control)];
         let zones = switch_dead_zones(control, &hits);
         let area = |b: &Bounds<Pixels>| f32::from(b.size.width).max(0.0) * f32::from(b.size.height).max(0.0);
         let total: f32 = zones.iter().chain(&hits).map(area).sum();
