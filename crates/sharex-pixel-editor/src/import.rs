@@ -537,7 +537,7 @@ mod tests {
 
     #[test]
     fn a_gif_without_a_screen_does_not_panic() {
-        // A 0 x 0 logical screen with two 4 x 4 frames: C# grows the canvas to the frame (D070); here it does not open.
+        // A 0 x 0 logical screen with two 4 x 4 frames: C# grows the canvas to the frame (D072); here it does not open.
         let mut gif = b"GIF89a".to_vec();
         gif.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0]);
         for _ in 0..2 {

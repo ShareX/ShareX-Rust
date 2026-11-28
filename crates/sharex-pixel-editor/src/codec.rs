@@ -305,7 +305,7 @@ fn to_argb(raw: &[u8], color: image::ColorType, pixels: usize) -> Result<Vec<u32
 /// impossible.
 ///
 /// A PNG with alpha that ends early keeps the rows read before it, the rest transparent, as Skia's `IncompleteInput`
-/// does; other images cut short give `None` (`DIFFERENCES.md` D070).
+/// does; other images cut short give `None` (`DIFFERENCES.md` D072).
 pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
     decode_image(bytes, false)
 }
@@ -380,7 +380,7 @@ pub(crate) fn decode_with(bytes: &[u8], orient: bool, premultiply: Premultiply) 
         Err(image::ImageError::Limits(e)) => return Err(too_large(e)),
         // Cut short: a PNG with alpha, not interlaced, keeps the rows read so far and the rest stays transparent, as
         // Skia's `IncompleteInput`. The decoder stopped before turning 16-bit samples to native order, so that is done
-        // here. Other images cut short do not open (D070).
+        // here. Other images cut short do not open (D072).
         Err(image::ImageError::IoError(e))
             if e.kind() == std::io::ErrorKind::UnexpectedEof && format == image::ImageFormat::Png && color.has_alpha() && !png_interlaced(bytes) =>
         {
@@ -393,7 +393,7 @@ pub(crate) fn decode_with(bytes: &[u8], orient: bool, premultiply: Premultiply) 
         }
         Err(_) => return Ok(None),
     }
-    // The JPEG decoder hands back whatever it has when the data ends early; such a file does not open (D070).
+    // The JPEG decoder hands back whatever it has when the data ends early; such a file does not open (D072).
     if format == image::ImageFormat::Jpeg && !jpeg_complete(bytes) {
         return Ok(None);
     }

@@ -45,7 +45,7 @@ fn largest_difference(a: &PixelBuffer, b: &PixelBuffer) -> i32 {
 /// 4 levels at most (lossy WebP matches exactly). A wrong orientation would be far further off.
 const LOSSY_TOLERANCE: i32 = 4;
 
-/// Files that open differently on purpose (`DIFFERENCES.md` D070), with what opens here: `error`, or the size and the
+/// Files that open differently on purpose (`DIFFERENCES.md` D072), with what opens here: `error`, or the size and the
 /// number of frames.
 const DIFFERENT: [(&str, &str); 5] = [
     // Cut short without alpha, or a GIF cut short: Skia keeps what it read; here it does not open.
@@ -72,7 +72,7 @@ fn images_open_as_in_csharp() {
                 Ok(sprite) => format!("{}x{}:{}", sprite.width(), sprite.height(), sprite.frame_count()),
                 Err(_) => "error".to_owned(),
             };
-            assert_eq!(opened, *here, "{name}: opens here differently from what D070 says");
+            assert_eq!(opened, *here, "{name}: opens here differently from what D072 says");
             continue;
         }
         match (&expected, actual) {
@@ -148,7 +148,7 @@ fn a_spacing_that_cancels_the_cell_ends() {
 
 #[test]
 fn a_jpeg_cut_short_does_not_open() {
-    // The JPEG decoder hands back garbage for rows it never read, so a JPEG without its end marker does not open (D070).
+    // The JPEG decoder hands back garbage for rows it never read, so a JPEG without its end marker does not open (D072).
     let bytes = std::fs::read(golden_dir("import").join("plain.jpg")).unwrap();
     assert!(import::load_image_bytes(&bytes, ".jpg", "plain", "Layer 1").is_ok());
     for cut in [bytes.len() - 2, bytes.len() * 2 / 3] {
