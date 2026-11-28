@@ -190,3 +190,93 @@ pub fn set_cursor_position(x: i32, y: i32) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
     unsafe { SetCursorPos(x, y) != 0 }
 }
+
+/// A window's frame bounds and client area by its handle, `None` when it is gone.
+pub fn window_info(handle: u64) -> Option<(WindowInfo, PixelRect)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+    let hwnd = handle as HWND;
+    if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
+        return None;
+    }
+    let bounds = window_rect(hwnd);
+    let client = client_rect(hwnd).unwrap_or(bounds);
+    let window_pid = pid(hwnd);
+    Some((WindowInfo { title: text(hwnd), app_name: process_name(window_pid), pid: window_pid, bounds, handle }, client))
+}
+
+/// `NativeMethods.SearchWindow`: the window titled exactly `title` (`FindWindow`), else the first visible top-level
+/// window whose title contains it, ignoring case (ShareX looks through the processes' main windows).
+pub fn find_window(title: &str) -> Option<u64> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
+    if !hwnd.is_null() {
+        return Some(hwnd as u64);
+    }
+    let needle = title.to_lowercase();
+    // Minimized windows count: the capture restores them.
+    visible_windows().into_iter().find(|w| w.title.to_lowercase().contains(&needle)).map(|w| w.handle)
+}
+
+/// `WindowInfo.IsMinimized`, `Restore`, `IsActive` and `Activate`: restores a minimized window and brings it to the
+/// front. Returns (was minimized, was active).
+pub fn restore_and_activate(handle: u64) -> (bool, bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
+    let hwnd = handle as HWND;
+    unsafe {
+        let minimized = IsIconic(hwnd) != 0;
+        if minimized {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        let active = GetForegroundWindow() == hwnd;
+        if !active {
+            SetForegroundWindow(hwnd);
+        }
+        (minimized, active)
+    }
+}
+
+/// `MakeActiveWindowTopMost`: turns the foreground window's topmost state over (`WindowInfo.TopMost`). Returns whether
+/// there was a window.
+pub fn toggle_foreground_topmost() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        WS_EX_TOPMOST,
+    };
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return false;
+        }
+        let topmost = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+        let after = if topmost { HWND_NOTOPMOST } else { HWND_TOPMOST };
+        SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != 0
+    }
+}
+
+unsafe extern "system" fn enum_visible(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let out = unsafe { &mut *(lparam as *mut Vec<WindowInfo>) };
+    if unsafe { IsWindowVisible(hwnd) } == 0 {
+        return 1;
+    }
+    let mut cloaked = 0u32;
+    unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, &mut cloaked as *mut u32 as *mut _, 4) };
+    let title = text(hwnd);
+    let class = class_name(hwnd);
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe { GetWindowRect(hwnd, &mut r) };
+    let bounds = rect(r);
+    if cloaked != 0 || title.is_empty() || class.eq_ignore_ascii_case("Progman") || class.eq_ignore_ascii_case("Button") || bounds.width == 0 || bounds.height == 0 {
+        return 1;
+    }
+    out.push(WindowInfo { title, app_name: String::new(), pid: pid(hwnd), bounds, handle: hwnd as u64 });
+    1
+}
+
+/// `WindowsList.GetVisibleWindowsList`: visible, uncloaked top-level windows with a title, in z-order, minimized ones
+/// and ShareX's own included, without the desktop (`Progman`) and `Button` windows.
+pub fn visible_windows() -> Vec<WindowInfo> {
+    let mut out: Vec<WindowInfo> = Vec::new();
+    unsafe { EnumWindows(Some(enum_visible), &mut out as *mut Vec<WindowInfo> as LPARAM) };
+    out
+}
