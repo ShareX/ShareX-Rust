@@ -605,6 +605,9 @@ impl Sprite {
 
     /// The buffer to paint on: creates the cel when the frame has none and copies a buffer the history or another
     /// image still shares. Panics when `layer` is not a pixel layer or `frame` is out of range, where C# throws.
+    ///
+    /// A buffer held anywhere else counts as shared too, so code outside the sprite (a window's texture cache) must
+    /// not keep clones of cel buffers between frames: each write would then look like a new buffer to a stroke.
     pub fn get_writable(&mut self, layer: LayerId, frame: i32) -> &mut PixelBuffer {
         let (width, height) = (self.width, self.height);
         let existing = self.pixel_layer(layer).expect("not a pixel layer of this sprite").cels[frame as usize];
