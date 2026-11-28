@@ -218,7 +218,7 @@ impl MouseHighlighterSettings {
     }
 
     /// `ColorRow`'s button: the 28 x 20 swatch with a grey border, and its `ColorView` flyout.
-    fn color_button(&self, target: ColorTarget, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn color_button(&self, target: ColorTarget, enabled: bool, p: &Palette, viewport: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let color = target.get(&(self.get)(cx));
         // `HorizontalAlignment="Left"`: as wide as its swatch, which has no checkerboard (`Brushes.Gray` border).
         let button = sharex_ui::dialog::button_for(target.key(), sharex_ui::controls::ButtonContent::Text, enabled, p)
@@ -230,6 +230,20 @@ impl MouseHighlighterSettings {
         let mut el = div().relative().flex().child(button);
         if let Some(open) = self.picker.as_ref().filter(|o| o.target == target) {
             let view = cx.entity().downgrade();
+            // `ColorView` in a `Popup` with light dismiss: a press outside it closes it and goes no further, its button's
+            // too.
+            el = el.child(sharex_ui::dismiss::window_layer(
+                SharedString::from(format!("{}-dismiss", target.key())),
+                sharex_ui::dismiss::Kind::Popup,
+                2,
+                viewport,
+                move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.picker = None;
+                        cx.notify();
+                    });
+                },
+            ));
             el = el.child(
                 div().absolute().top(px(36.0)).left_0().child(
                     gpui::deferred(
@@ -242,12 +256,6 @@ impl MouseHighlighterSettings {
                                 .border_color(hsla(p.border))
                                 .rounded(px(4.0))
                                 .p(px(8.0))
-                                .on_mouse_down_out(move |_, _, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        this.picker = None;
-                                        cx.notify();
-                                    });
-                                })
                                 .child(open.picker.clone()),
                         ),
                     )
@@ -382,13 +390,14 @@ impl Render for MouseHighlighterSettings {
             }
         }
         let ripple = o.mode == MouseHighlightMode::Ripple;
+        let viewport = window.viewport_size();
         let enabled_color_row = |this: &Self, id: &'static str, label: &'static str, on: bool, f: fn(&mut MouseHighlighterOptions, bool), target: ColorTarget, cx: &mut Context<Self>| {
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.0))
                 .child(div().flex_1().min_w_0().flex().child(this.check(id, label, on, enabled, f, &p, cx)))
-                .child(div().w(px(EDITOR_WIDTH)).flex_none().child(this.color_button(target, enabled && on, &p, cx)))
+                .child(div().w(px(EDITOR_WIDTH)).flex_none().child(this.color_button(target, enabled && on, &p, viewport, cx)))
         };
         let mut panel = div().flex().flex_col().gap(px(12.0)).child(Self::row(tr(t::MouseHighlighter_Mode), self.mode_combo(enabled, &p, window, cx)));
         panel = panel.child(enabled_color_row(self, "mh-primary", tr(t::MouseHighlighter_PrimaryColor), o.highlight_primary_clicks, |o, v| o.highlight_primary_clicks = v, ColorTarget::Primary, cx));
@@ -417,7 +426,7 @@ impl Render for MouseHighlighterSettings {
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(Self::row(tr(t::MouseHighlighter_AlwaysColor), self.color_button(ColorTarget::Always, enabled, &p, cx)))
+                .child(Self::row(tr(t::MouseHighlighter_AlwaysColor), self.color_button(ColorTarget::Always, enabled, &p, viewport, cx)))
                 .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(Rgba8::rgb(0x808080))).child(tr(t::MouseHighlighter_AlwaysColorHelp)))
                 .child(self.number(Number::Radius, enabled, &p, cx))
                 .child(self.number(Number::FadeDelay, enabled, &p, cx))

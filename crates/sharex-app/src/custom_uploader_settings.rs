@@ -1658,11 +1658,13 @@ impl Render for CustomUploaderSettings {
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
             .flex()
-            .child(library)
-            .child(editor)
+            // Before the body: deferred layers of the same priority stack in the order they are laid out, so the open
+            // list or menu in the body stays above the layer that closes it.
             .when(self.open_combo.is_some() || self.open_syntax_menu.is_some(), |d| {
                 let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |_, cx| {
+                // A syntax menu is a `ContextMenu`, which lets the press through; a combo box's drop-down doesn't.
+                let kind = if self.open_syntax_menu.is_some() { sharex_ui::dismiss::Kind::ContextMenu } else { sharex_ui::dismiss::Kind::Popup };
+                d.child(dismiss_layer(kind, move |_, cx| {
                     let _ = e.update(cx, |v, cx| {
                         v.open_combo = None;
                         v.open_syntax_menu = None;
@@ -1670,6 +1672,8 @@ impl Render for CustomUploaderSettings {
                     });
                 }))
             })
+            .child(library)
+            .child(editor)
             .children(modal)
             // A message box over the window, where the system does not disable it: the window takes no clicks.
             .children(crate::message_box::owner_blocker(window.window_handle(), cx))
