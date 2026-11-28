@@ -1,0 +1,12 @@
+## work
+history=[Open, Work] index=1 paths=[] work=2 active=Work Path
+## saved
+history=[Open, Work, Save] index=2 paths=[Path 1, Path 2] work=2 active=Path 2
+## undo_saved
+history=[Open, Work, Save] index=1 paths=[] work=2 active=-
+## redo
+history=[Open, Work, Save] index=2 paths=[Path 1, Path 2] work=2 active=-
+## jump_start_from_work
+history=[Open, Work, Save] index=0 paths=[] work=- active=-
+## jump_end
+history=[Open, Work, Save] index=2 paths=[Path 1, Path 2] work=2 active=-

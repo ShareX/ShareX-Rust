@@ -8,3 +8,5 @@ license.workspace = true
 [dependencies]
 sharex-l10n.workspace = true
 tiny-skia.workspace = true
+# The same version as sharex-render, for its fontdb and ttf-parser (text layers).
+cosmic-text = "0.14"

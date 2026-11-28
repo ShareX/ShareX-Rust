@@ -1,0 +1,355 @@
+//! Text layers: point and paragraph text, horizontal and vertical, with a transform around the block
+//! (`Core/TextLayer.cs`).
+
+use tiny_skia::{LineCap, Path, PathBuilder, Pixmap, Stroke, Transform};
+
+use crate::color::Color;
+use crate::font::{DEFAULT_FAMILY, Font};
+use crate::geometry::{Matrix, Point, Rect, RectI, Size};
+use crate::shape::paint;
+use crate::surface::{copy_into, new_pixmap};
+
+/// Paragraph alignment (`TextAlignment`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextAlignment {
+    #[default]
+    Left,
+    Center,
+    Right,
+    Justify,
+}
+
+impl TextAlignment {
+    pub fn id(self) -> &'static str {
+        match self {
+            TextAlignment::Left => "Left",
+            TextAlignment::Center => "Center",
+            TextAlignment::Right => "Right",
+            TextAlignment::Justify => "Justify",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<TextAlignment> {
+        [TextAlignment::Left, TextAlignment::Center, TextAlignment::Right, TextAlignment::Justify].into_iter().find(|a| a.id() == id)
+    }
+}
+
+/// Text antialiasing (`TextAntiAlias`); only None draws aliased, Sharp and Crisp hint fully in C#.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextAntiAlias {
+    None,
+    Sharp,
+    Crisp,
+    Strong,
+    #[default]
+    Smooth,
+}
+
+impl TextAntiAlias {
+    pub fn id(self) -> &'static str {
+        match self {
+            TextAntiAlias::None => "None",
+            TextAntiAlias::Sharp => "Sharp",
+            TextAntiAlias::Crisp => "Crisp",
+            TextAntiAlias::Strong => "Strong",
+            TextAntiAlias::Smooth => "Smooth",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<TextAntiAlias> {
+        [TextAntiAlias::None, TextAntiAlias::Sharp, TextAntiAlias::Crisp, TextAntiAlias::Strong, TextAntiAlias::Smooth]
+            .into_iter()
+            .find(|a| a.id() == id)
+    }
+}
+
+/// One laid-out line, or one character of vertical text: its text, baseline origin and width.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextRun {
+    pub text: String,
+    pub origin: Point,
+    pub width: f32,
+}
+
+/// A text layer's content (`TextLayer`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextContent {
+    pub text: String,
+    pub font_family: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub faux_bold: bool,
+    pub faux_italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub all_caps: bool,
+    pub font_size: f32,
+    pub color: Color,
+    pub alignment: TextAlignment,
+    pub vertical: bool,
+    /// Top-left of the text block (point text) or of the paragraph box.
+    pub position: Point,
+    /// Paragraph box size; zero means point text.
+    pub box_size: Size,
+    /// Character tracking in thousandths of an em.
+    pub tracking: f32,
+    /// Line spacing as a multiple of the font size.
+    pub leading: f32,
+    pub anti_alias: TextAntiAlias,
+    /// A transform around the text block's center.
+    pub transform: Matrix,
+}
+
+impl Default for TextContent {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            font_family: DEFAULT_FAMILY.into(),
+            bold: false,
+            italic: false,
+            faux_bold: false,
+            faux_italic: false,
+            underline: false,
+            strikethrough: false,
+            all_caps: false,
+            font_size: 48.0,
+            color: Color::BLACK,
+            alignment: TextAlignment::Left,
+            vertical: false,
+            position: Point::default(),
+            box_size: Size::default(),
+            tracking: 0.0,
+            leading: 1.2,
+            anti_alias: TextAntiAlias::Smooth,
+            transform: Matrix::IDENTITY,
+        }
+    }
+}
+
+impl TextContent {
+    pub fn is_paragraph(&self) -> bool {
+        self.box_size.width > 0.0 && self.box_size.height > 0.0
+    }
+
+    /// The font the layer draws with (`CreateFont`).
+    pub fn font(&self) -> Font {
+        let mut font = Font::new(&self.font_family, self.bold, self.italic, self.font_size);
+        font.embolden = self.faux_bold;
+        font.skew_x = if self.faux_italic { -0.25 } else { 0.0 };
+        font.aliased = self.anti_alias == TextAntiAlias::None;
+        font
+    }
+
+    /// The text as drawn: upper case with All Caps, a character at a time as .NET's `ToUpperInvariant` maps them.
+    fn display_text(&self) -> String {
+        if !self.all_caps {
+            return self.text.clone();
+        }
+        self.text
+            .chars()
+            .map(|c| {
+                let mut upper = c.to_uppercase();
+                match (upper.next(), upper.next()) {
+                    (Some(u), None) => u,
+                    _ => c,
+                }
+            })
+            .collect()
+    }
+
+    /// Lays the text out as runs in untransformed document coordinates (`Layout`): lines of point text, lines of
+    /// paragraph text wrapped at spaces, or one run per character in columns for vertical text.
+    pub fn layout(&self, font: &Font) -> Vec<TextRun> {
+        let mut runs = Vec::new();
+        let line_height = self.font_size * self.leading;
+        let ascent = -font.metrics().ascent;
+        let text = self.display_text().replace("\r\n", "\n");
+        let paragraphs: Vec<&str> = text.split('\n').collect();
+        let p = self.position;
+
+        if self.vertical {
+            let mut column_x = p.x + if self.is_paragraph() { self.box_size.width - line_height } else { 0.0 };
+            for paragraph in &paragraphs {
+                let mut y = p.y + ascent;
+                for c in paragraph.chars() {
+                    let s = c.to_string();
+                    let w = font.measure_text(&s);
+                    if self.is_paragraph() && y - ascent + line_height > p.y + self.box_size.height && y > p.y + ascent {
+                        column_x -= line_height;
+                        y = p.y + ascent;
+                    }
+                    runs.push(TextRun { text: s, origin: Point::new(column_x + (line_height - w) / 2.0, y), width: w });
+                    y += self.font_size * (1.0 + self.tracking / 1000.0);
+                }
+                column_x -= line_height;
+            }
+            return runs;
+        }
+
+        let mut lines: Vec<String> = Vec::new();
+        for paragraph in &paragraphs {
+            if !self.is_paragraph() {
+                lines.push(paragraph.to_string());
+                continue;
+            }
+            let mut current = String::new();
+            for word in paragraph.split(' ') {
+                let candidate = if current.is_empty() { word.to_string() } else { format!("{current} {word}") };
+                if !current.is_empty() && self.measure_line(font, &candidate) > self.box_size.width {
+                    lines.push(std::mem::replace(&mut current, word.to_string()));
+                } else {
+                    current = candidate;
+                }
+            }
+            lines.push(current);
+        }
+
+        let block_width = if self.is_paragraph() { self.box_size.width } else { 0.0 };
+        let mut baseline = p.y + ascent;
+        for line in lines {
+            let width = self.measure_line(font, &line);
+            let x = match self.alignment {
+                TextAlignment::Center if self.is_paragraph() => p.x + (block_width - width) / 2.0,
+                TextAlignment::Center => p.x - width / 2.0,
+                TextAlignment::Right if self.is_paragraph() => p.x + block_width - width,
+                TextAlignment::Right => p.x - width,
+                _ => p.x,
+            };
+            runs.push(TextRun { text: line, origin: Point::new(x, baseline), width });
+            baseline += line_height;
+        }
+        runs
+    }
+
+    /// A line's width with tracking (`MeasureLine`).
+    pub fn measure_line(&self, font: &Font, line: &str) -> f32 {
+        if line.is_empty() {
+            return 0.0;
+        }
+        let mut width = font.measure_text(line);
+        if self.tracking != 0.0 {
+            width += self.font_size * self.tracking / 1000.0 * (line.chars().count() as f32 - 1.0);
+        }
+        width
+    }
+
+    /// Adds a run's outlines, a character at a time with tracking.
+    fn append_run(&self, pb: &mut PathBuilder, font: &Font, text: &str, origin: Point) {
+        if self.tracking == 0.0 {
+            font.append_text_path(pb, text, origin);
+            return;
+        }
+        let mut x = origin.x;
+        let extra = self.font_size * self.tracking / 1000.0;
+        for c in text.chars() {
+            let s = c.to_string();
+            font.append_text_path(pb, &s, Point::new(x, origin.y));
+            x += font.measure_text(&s) + extra;
+        }
+    }
+
+    /// The text's outline in document coordinates with the layer transform (`GetTextPath`).
+    pub fn text_path(&self) -> Option<Path> {
+        let font = self.font();
+        let mut pb = PathBuilder::new();
+        for run in self.layout(&font) {
+            if !run.text.is_empty() {
+                self.append_run(&mut pb, &font, &run.text, run.origin);
+            }
+        }
+        let path = pb.finish()?;
+        if self.transform.is_identity() { Some(path) } else { path.transform(self.transform_around_block().to_transform()?) }
+    }
+
+    /// The untransformed bounds of the text block (`GetBlockBounds`).
+    pub fn block_bounds(&self) -> Rect {
+        if self.is_paragraph() {
+            return Rect::from_xywh(self.position.x, self.position.y, self.box_size.width, self.box_size.height);
+        }
+        let font = self.font();
+        let runs = self.layout(&font);
+        let metrics = font.metrics();
+        if runs.is_empty() {
+            return Rect::from_xywh(self.position.x, self.position.y, 1.0, self.font_size);
+        }
+        let left = runs.iter().map(|r| r.origin.x).fold(f32::INFINITY, f32::min);
+        let right = runs.iter().map(|r| r.origin.x + r.width.max(1.0)).fold(f32::NEG_INFINITY, f32::max);
+        let top = runs.iter().map(|r| r.origin.y).fold(f32::INFINITY, f32::min) + metrics.ascent;
+        let bottom = runs.iter().map(|r| r.origin.y).fold(f32::NEG_INFINITY, f32::max) + metrics.descent;
+        Rect::new(left, top, right, bottom)
+    }
+
+    /// The layer transform applied around the block's center (`GetTransformAroundBlock`).
+    pub fn transform_around_block(&self) -> Matrix {
+        if self.transform.is_identity() {
+            return Matrix::IDENTITY;
+        }
+        let block = self.block_bounds();
+        let (cx, cy) = (block.mid_x(), block.mid_y());
+        Matrix::translation(-cx, -cy).post_concat(&self.transform).post_concat(&Matrix::translation(cx, cy))
+    }
+
+    /// The block grown by a quarter of the font size, transformed (`GetContentBounds`).
+    pub fn content_bounds(&self) -> Rect {
+        let mut bounds = self.block_bounds();
+        bounds.inflate(self.font_size * 0.25, self.font_size * 0.25);
+        if self.transform.is_identity() { bounds } else { self.transform_around_block().map_rect(bounds) }
+    }
+
+    /// Draws the text in document coordinates moved by (`dx`, `dy`) whole pixels (`RenderContent`). C# draws it into
+    /// a cached bitmap the size of the rounded-up content bounds first, so anything outside those bounds is cut off.
+    pub fn render(&self, target: &mut Pixmap, dx: i32, dy: i32) {
+        let mut bounds = self.content_bounds().ceiling();
+        if bounds.width() <= 0 || bounds.height() <= 0 {
+            bounds = RectI::from_xywh(self.position.x as i32, self.position.y as i32, 1, 1);
+        }
+        let mut cache = new_pixmap(bounds.width(), bounds.height());
+        let around = self.transform_around_block().to_transform().unwrap_or_default();
+        let transform = Transform::from_translate(-bounds.left as f32, -bounds.top as f32).pre_concat(around);
+        self.draw_text(&mut cache, transform);
+        // The cached bitmap is drawn with Source Over onto transparent content, which is a copy.
+        copy_into(target, &cache, bounds.left + dx, bounds.top + dy);
+    }
+
+    fn draw_text(&self, target: &mut Pixmap, transform: Transform) {
+        let font = self.font();
+        let mut fill = paint(self.color);
+        fill.anti_alias = self.anti_alias != TextAntiAlias::None;
+        let bold = font.embolden.then(|| Stroke { width: font.embolden_width(), ..Stroke::default() });
+        for run in self.layout(&font) {
+            let mut pb = PathBuilder::new();
+            self.append_run(&mut pb, &font, &run.text, run.origin);
+            if let Some(path) = pb.finish() {
+                target.fill_path(&path, &fill, tiny_skia::FillRule::Winding, transform, None);
+                if let Some(stroke) = &bold {
+                    target.stroke_path(&path, &fill, stroke, transform, None);
+                }
+            }
+            if !self.vertical && (self.underline || self.strikethrough) && run.width > 0.0 {
+                let thickness = (self.font_size / 15.0).max(1.0);
+                let line = Stroke { width: thickness, line_cap: LineCap::Butt, ..Stroke::default() };
+                let mut line_paint = paint(self.color);
+                line_paint.anti_alias = true;
+                let mut draw_line = |y: f32| {
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(run.origin.x, y);
+                    pb.line_to(run.origin.x + run.width, y);
+                    if let Some(path) = pb.finish() {
+                        target.stroke_path(&path, &line_paint, &line, transform, None);
+                    }
+                };
+                if self.underline {
+                    draw_line(run.origin.y + thickness * 2.0);
+                }
+                if self.strikethrough {
+                    draw_line(run.origin.y - self.font_size * 0.3);
+                }
+            }
+        }
+    }
+
+    /// Moves the text (`Translate`).
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        self.position = Point::new(self.position.x + dx, self.position.y + dy);
+    }
+}

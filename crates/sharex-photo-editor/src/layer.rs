@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::blend::LayerBlendMode;
 use crate::color::Color;
 use crate::geometry::{PointI, Rect, RectI, round_i};
+use crate::shape::ShapeContent;
 use crate::surface::{Mask, Surface, copy_into, new_pixmap};
+use crate::text::TextContent;
 
 /// A layer's identity, shared by the history copies of the same layer (`Layer.Id`).
 pub type LayerId = u64;
@@ -111,6 +113,8 @@ impl GroupContent {
 pub enum LayerContent {
     Raster(RasterContent),
     Group(GroupContent),
+    Shape(ShapeContent),
+    Text(TextContent),
 }
 
 /// A layer of any kind (`Layer`).
@@ -177,14 +181,54 @@ impl Layer {
         layer
     }
 
+    /// A shape layer (`new ShapeLayer(name, path)`).
+    pub fn shape(name: impl Into<String>, shape: ShapeContent) -> Self {
+        Self::with_content(name, LayerContent::Shape(shape))
+    }
+
+    /// A text layer (`new TextLayer(name)` with its properties set).
+    pub fn text(name: impl Into<String>, text: TextContent) -> Self {
+        Self::with_content(name, LayerContent::Text(text))
+    }
+
     pub fn id(&self) -> LayerId {
         self.id
+    }
+
+    pub fn as_shape(&self) -> Option<&ShapeContent> {
+        match &self.content {
+            LayerContent::Shape(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_shape_mut(&mut self) -> Option<&mut ShapeContent> {
+        match &mut self.content {
+            LayerContent::Shape(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_text(&self) -> Option<&TextContent> {
+        match &self.content {
+            LayerContent::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn as_text_mut(&mut self) -> Option<&mut TextContent> {
+        match &mut self.content {
+            LayerContent::Text(t) => Some(t),
+            _ => None,
+        }
     }
 
     pub fn kind(&self) -> LayerKind {
         match &self.content {
             LayerContent::Raster(_) => LayerKind::Raster,
             LayerContent::Group(_) => LayerKind::Group,
+            LayerContent::Shape(_) => LayerKind::Shape,
+            LayerContent::Text(_) => LayerKind::Text,
         }
     }
 
@@ -261,6 +305,7 @@ impl Layer {
                     *child = child.duplicate();
                 }
             }
+            LayerContent::Shape(_) | LayerContent::Text(_) => {}
         }
     }
 
@@ -279,6 +324,8 @@ impl Layer {
                 }
                 bounds
             }
+            LayerContent::Shape(s) => s.content_bounds(),
+            LayerContent::Text(t) => t.content_bounds(),
         }
     }
 
@@ -300,6 +347,8 @@ impl Layer {
                     bounds.offset(round_i(dx), round_i(dy));
                 }
             }
+            LayerContent::Shape(s) => s.path.offset(crate::geometry::Point::new(dx, dy)),
+            LayerContent::Text(t) => t.translate(dx, dy),
         }
     }
 
@@ -315,6 +364,7 @@ impl Layer {
                     child.for_each_surface(f);
                 }
             }
+            LayerContent::Shape(_) | LayerContent::Text(_) => {}
         }
     }
 
