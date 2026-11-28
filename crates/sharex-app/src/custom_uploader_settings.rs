@@ -1662,7 +1662,9 @@ impl Render for CustomUploaderSettings {
             .child(editor)
             .when(self.open_combo.is_some() || self.open_syntax_menu.is_some(), |d| {
                 let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |_, cx| {
+                // A syntax menu is a `ContextMenu`, which lets the press through; a combo box's drop-down doesn't.
+                let kind = if self.open_syntax_menu.is_some() { sharex_ui::dismiss::Kind::ContextMenu } else { sharex_ui::dismiss::Kind::Popup };
+                d.child(dismiss_layer(kind, move |_, cx| {
                     let _ = e.update(cx, |v, cx| {
                         v.open_combo = None;
                         v.open_syntax_menu = None;

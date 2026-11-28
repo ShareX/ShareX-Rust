@@ -759,29 +759,16 @@ impl Element for ScrollBar {
     }
 }
 
-/// The open menu at `position`, over a window-wide layer that closes it on a press of either button outside it (a
-/// popup's light dismiss).
+/// The open menu at `position`, over a window-wide layer that closes it on a press of any button outside it, which
+/// goes no further (the light dismiss of a `MenuFlyout`).
 fn menu_layer(position: Point<Pixels>, menu: Entity<FlyoutMenu>, state: WeakEntity<BarState>, view: gpui::EntityId, window: &Window) -> AnyElement {
-    let viewport = window.viewport_size();
-    let close = move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
-        cx.stop_propagation();
-        close_menu(&state, view, cx);
-    };
     gpui::div()
-        .child(
-            gpui::deferred(
-                gpui::anchored().position(point(px(0.0), px(0.0))).child(
-                    gpui::div()
-                        .id("scroll-bar-menu-dismiss")
-                        .w(viewport.width)
-                        .h(viewport.height)
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, close.clone())
-                        .on_mouse_down(MouseButton::Right, close),
-                ),
-            )
-            .with_priority(MENU_PRIORITY - 1),
-        )
+        .child(gpui::div().id("scroll-bar-menu-dismiss").child(crate::dismiss::window_layer(
+            crate::dismiss::Kind::Popup,
+            MENU_PRIORITY - 1,
+            window.viewport_size(),
+            move |_, cx| close_menu(&state, view, cx),
+        )))
         // `PlacementMode.Pointer`: the top left at the pointer, flipped to the other side where it doesn't fit.
         .child(gpui::deferred(gpui::anchored().position(position).child(menu)).with_priority(MENU_PRIORITY))
         .into_any_element()

@@ -715,29 +715,14 @@ fn build(id: SharedString, text: SharedString, on_click: Option<ClickAction>, wi
             .size_0()
         })
         .when_some(menu, |d, (position, menu)| {
-            // A press of either button outside the flyout closes it and goes no further (light dismiss).
-            let size = window.viewport_size();
-            let (left, right) = (state.downgrade(), state.downgrade());
-            d.child(
-                gpui::deferred(
-                    gpui::anchored().position(point(px(0.0), px(0.0))).child(
-                        div()
-                            .id(SharedString::from(format!("{id}-dismiss")))
-                            .w(size.width)
-                            .h(size.height)
-                            .occlude()
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                cx.stop_propagation();
-                                close_menu(&left, cx);
-                            })
-                            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
-                                cx.stop_propagation();
-                                close_menu(&right, cx);
-                            }),
-                    ),
-                )
-                .with_priority(2),
-            )
+            // A press of any button outside the flyout closes it and goes no further (a `MenuFlyout`'s light dismiss).
+            let state = state.downgrade();
+            d.child(div().id(SharedString::from(format!("{id}-dismiss"))).child(crate::dismiss::window_layer(
+                crate::dismiss::Kind::Popup,
+                2,
+                window.viewport_size(),
+                move |_, cx| close_menu(&state, cx),
+            )))
             .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
         })
 }

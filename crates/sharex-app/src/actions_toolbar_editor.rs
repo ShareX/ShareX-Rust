@@ -403,7 +403,7 @@ impl Render for ActionsToolbarEditor {
             .bg(hsla(p.background_main))
             .child(div().size_full().px(px(12.0)).pb(px(12.0)).flex().flex_col().gap(px(8.0)).child(toolbar).child(list_box).child(footer))
             .when(self.add_menu.is_some(), |d| {
-                d.child(dismiss_layer(move |_, cx| {
+                d.child(dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, move |_, cx| {
                     entity.update(cx, |v, cx| {
                         v.add_menu = None;
                         cx.notify();

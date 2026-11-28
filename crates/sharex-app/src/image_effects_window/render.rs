@@ -375,9 +375,19 @@ impl Render for ImageEffectsWindow {
                     .child(self.preview_panel(&p, cx)),
             )
             .child(self.bottom_bar(&p, cx))
+            // The Add effect menu is a `ContextMenu` (`OnAddEffectClick`): the press that closes it goes on.
+            .when(self.add_menu.is_some(), |d| {
+                let e = cx.entity().downgrade();
+                d.child(dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, move |_, cx| {
+                    let _ = e.update(cx, |v, cx| {
+                        v.add_menu = None;
+                        cx.notify();
+                    });
+                }))
+            })
             .when(popups_open, |d| {
                 let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |w, cx| {
+                d.child(dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |w, cx| {
                     let _ = e.update(cx, |v, cx| {
                         let key = match (&v.open_combo, &v.picker, &v.gradient) {
                             (Some(combo), _, _) => combo.id().to_string(),

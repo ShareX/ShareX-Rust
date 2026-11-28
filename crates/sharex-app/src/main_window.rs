@@ -20,6 +20,7 @@ use gpui::{
 use sharex_core::TaskViewMode;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
+use sharex_ui::dismiss::Kind as DismissKind;
 use sharex_ui::flyout::{dismiss_layer, FlyoutMenu};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::tool_grid::ToolGrid;
@@ -892,15 +893,8 @@ impl Render for MainWindow {
             }))
             // A file drag never presses a button, so a press while one seems to be over the window means it is stale (X11
             // can start one from a file list that arrives after the drag left). Drop it so the release uploads nothing.
-            .capture_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, window, cx| {
+            .capture_any_mouse_down(cx.listener(|v, _: &MouseDownEvent, window, cx| {
                 v.preview_window_press();
-                // A context menu closes on a press outside it, and the press goes on to what is under it, as the
-                // `ContextMenu`'s light dismiss passes it through: a right press on another task selects it and its
-                // release opens that task's menu.
-                if v.task_area_menu.as_ref().is_some_and(|(_, menu)| !menu.read(cx).contains(e.position, cx)) {
-                    v.task_area_menu = None;
-                    cx.notify();
-                }
                 if v.dragged_files.take().is_some() {
                     cx.stop_active_drag(window);
                     cx.notify();
@@ -930,17 +924,30 @@ impl Render for MainWindow {
                     .child(div().flex_1().min_w_0().relative().child(content))
                     .when_some(drop_overlay, |d, kind| d.child(Self::drop_overlay(kind, cx))),
             )
-            .when(self.flyout.is_some(), |d| {
-                d.child(dismiss_layer(move |_, cx| {
+            // The navigation menus are `ContextMenu`s, which let the press that closes them through (a click on another
+            // menu button opens its menu); the Tools grid is a `Flyout`, which doesn't.
+            .when_some(self.flyout.as_ref().map(|(_, f)| match f {
+                NavFlyout::Menu(_) => DismissKind::ContextMenu,
+                NavFlyout::Grid(_) => DismissKind::Popup,
+            }), |d, kind| {
+                let entity = entity.clone();
+                d.child(dismiss_layer(kind, move |_, cx| {
                     entity.update(cx, |v, cx| {
                         v.flyout = None;
                         cx.notify();
                     })
                 }))
             })
-            // `PlacementMode.Pointer`: the menu's top-left at the pointer.
+            // `PlacementMode.Pointer`: the menu's top-left at the pointer. A `ContextMenu`: a right press on another task
+            // closes it and selects that task, and its release opens that task's menu.
             .when_some(task_area_menu, |d, (position, menu)| {
-                d.child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
+                d.child(dismiss_layer(DismissKind::ContextMenu, move |_, cx| {
+                    entity.update(cx, |v, cx| {
+                        v.task_area_menu = None;
+                        cx.notify();
+                    })
+                }))
+                .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
             })
             .children(self.message.clone().map(|text| {
                 div().absolute().bottom(px(20.0)).left_0().right_0().flex().justify_center().child(

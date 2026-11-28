@@ -57,7 +57,7 @@ use gpui::{
     point, px, size, AnyElement, App, AppContext as _, AvailableSpace, Bounds, DispatchPhase, Element, ElementId, Entity,
     FocusHandle, Focusable as _, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement,
     IntoElement, KeyUpEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, PlatformInput, Point, SharedString, Size, Style, Styled as _, Window, prelude::FluentBuilder as _,
+    Pixels, PlatformInput, Point, SharedString, Size, Style, Window,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -828,33 +828,15 @@ fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, m
     right_edge_aligned_top(target, menu, viewport, px(4.0))
 }
 
-/// The open flyout. A flyout or a menu that takes the focus lies over a window-wide layer that closes it on a press of
-/// either button outside it (a popup's light dismiss), as the scroll bar menu draws its own. A code menu has none: a
-/// press outside it closes it and goes on to what is under it ([`TextBoxMenu`]'s paint), as C#'s `ContextMenu` lets
-/// it through (`OverlayDismissEventPassThrough`), so a click on its box closes and opens it again.
-fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, window: &Window) -> AnyElement {
-    let viewport = window.viewport_size();
-    let close_on_press = move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
-        cx.stop_propagation();
-        close(&slot, view, cx);
-    };
+/// The open flyout, over a window-wide layer ([`crate::dismiss::window_layer`]) that closes it on a press of any button
+/// outside it, as the scroll bar menu draws its own. The Cut, Copy and Paste flyout is a `MenuFlyout`, whose layer takes
+/// the press. A variables or code menu is a ShareX `ContextMenu`, which lets it through
+/// (`OverlayDismissEventPassThrough`): a click on another box focuses it, a right-click on one opens its menu, and a
+/// click on a code menu's own box closes the menu and opens it again.
+fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, context_menu: bool, window: &Window) -> AnyElement {
+    let kind = if context_menu { crate::dismiss::Kind::ContextMenu } else { crate::dismiss::Kind::Popup };
     gpui::div()
-        .when(open.code.is_none(), |d| {
-            d.child(
-                gpui::deferred(
-                    gpui::anchored().position(point(px(0.0), px(0.0))).child(
-                        gpui::div()
-                            .id("text-box-menu-dismiss")
-                            .w(viewport.width)
-                            .h(viewport.height)
-                            .occlude()
-                            .on_mouse_down(MouseButton::Left, close_on_press.clone())
-                            .on_mouse_down(MouseButton::Right, close_on_press),
-                    ),
-                )
-                .with_priority(MENU_PRIORITY - 1),
-            )
-        })
+        .child(gpui::div().id("text-box-menu-dismiss").child(crate::dismiss::window_layer(kind, MENU_PRIORITY - 1, window.viewport_size(), move |_, cx| close(&slot, view, cx))))
         // Flipped or pushed in where it doesn't fit, as a popup is.
         .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(open.menu.clone())).with_priority(MENU_PRIORITY))
         .into_any_element()
@@ -949,7 +931,8 @@ impl Element for TextBoxMenu {
         let layer = slot.read(cx).menu.clone().map(|open| {
             let menu_size = open.menu.read(cx).size(cx);
             let position = menu_position(open.place, slot.read(cx), (self.target.text_area)(cx), menu_size, window.viewport_size());
-            let mut layer = menu_layer(position, &open, slot.downgrade(), view, window);
+            let context_menu = !matches!(self.kind, Kind::Flyout);
+            let mut layer = menu_layer(position, &open, slot.downgrade(), view, context_menu, window);
             layer.prepaint_as_root(point(px(0.0), px(0.0)), size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
             layer
         });
@@ -960,15 +943,6 @@ impl Element for TextBoxMenu {
         // The listeners go first, on this element's dispatch node: painting a child moves the active node into it,
         // where the text box's focus path doesn't pass.
         let view = window.current_view();
-        // A press outside an open code menu closes it and goes on (`OverlayDismissEventPassThrough`).
-        if let Some(open) = p.slot.read(cx).menu.as_ref().filter(|m| m.code.is_some()) {
-            let (slot, menu) = (p.slot.downgrade(), open.menu.downgrade());
-            window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && FORWARDING.get().is_none() && menu.upgrade().is_some_and(|m| !m.read(cx).contains(e.position, cx)) {
-                    close(&slot, view, cx);
-                }
-            });
-        }
         // Before the text box handles a right-press (it moves the caret there, or collapses a selection the press is
         // outside of), keep the caret and selection to put back when the flyout opens, and what has the focus: GPUI
         // Kit focuses the box on any press, Avalonia's `FocusManager` on a left one only.

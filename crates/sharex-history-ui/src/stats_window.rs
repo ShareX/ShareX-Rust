@@ -1158,7 +1158,7 @@ impl Render for StatsView {
             .when_some(tooltip, |d, (pos, view)| d.child(gpui::deferred(gpui::anchored().position(pos + point(px(12.0), px(18.0))).child(view)).with_priority(4)))
             .when(self.span_open, |d| {
                 let e = cx.entity().downgrade();
-                d.child(sharex_ui::flyout::dismiss_layer(move |_, cx| {
+                d.child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
                     let _ = e.update(cx, |v, cx| {
                         v.span_open = false;
                         cx.notify();

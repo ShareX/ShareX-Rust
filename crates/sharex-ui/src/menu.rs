@@ -290,32 +290,22 @@ impl RenderOnce for Menu {
             panel = panel.child(child);
         }
 
-        // The menu itself; the top level also brings the outside-press layer under it.
+        // The menu itself; the top level also brings the outside-press layer under it: a `ContextMenu` lets the press
+        // that closes it through, a `MenuFlyout` doesn't.
         let mut root = div().child(gpui::deferred(panel).with_priority(PANEL_PRIORITY + self.depth));
         if self.depth == 0 {
             if let Some(dismiss) = self.on_dismiss.clone() {
-                let size = window.viewport_size();
-                let right = dismiss.clone();
-                root = root.child(
-                    gpui::deferred(
-                        gpui::anchored().position(gpui::point(px(0.0), px(0.0))).child(
-                            div()
-                                .id(SharedString::from(format!("{:?}-dismiss", self.id)))
-                                .w(size.width)
-                                .h(size.height)
-                                .occlude()
-                                .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| {
-                                    cx.stop_propagation();
-                                    dismiss(w, cx)
-                                })
-                                .on_mouse_down(gpui::MouseButton::Right, move |_, w, cx| {
-                                    cx.stop_propagation();
-                                    right(w, cx)
-                                }),
-                        ),
-                    )
-                    .with_priority(DISMISS_PRIORITY),
-                );
+                let kind = match self.style {
+                    MenuStyle::Context => crate::dismiss::Kind::ContextMenu,
+                    MenuStyle::Flyout => crate::dismiss::Kind::Popup,
+                };
+                let layer = div().id(SharedString::from(format!("{:?}-dismiss", self.id))).child(crate::dismiss::window_layer(
+                    kind,
+                    DISMISS_PRIORITY,
+                    window.viewport_size(),
+                    move |w, cx| dismiss(w, cx),
+                ));
+                root = root.child(layer);
             }
         }
         root
