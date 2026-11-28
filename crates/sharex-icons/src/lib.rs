@@ -177,6 +177,17 @@ mod tests {
     }
 
     #[test]
+    fn every_pixel_editor_key_exists() {
+        // `pixel_editor` is generated from `PixelEditorIcons.cs`; every key it names must have its SVG.
+        let source = include_str!("keys.rs");
+        let keys: Vec<&str> = source.split('"').filter(|s| s.starts_with("pixel-editor/")).collect();
+        assert_eq!(keys.len(), 84);
+        for key in keys {
+            assert!(exists(key), "missing icon {key}");
+        }
+    }
+
+    #[test]
     fn legacy_falls_back_to_modern() {
         assert!(svg_source(app::CAPTION_CLOSE, IconPack::Legacy, true).is_some());
         assert_eq!(

@@ -37,7 +37,7 @@ pub struct PhotoEditorWindow {
 }
 
 /// The `ToolTip` style of `PhotoEditorTheme.axaml`: light and compact.
-pub(crate) fn tooltip_style() -> sharex_ui::tooltip::TooltipStyle {
+pub fn tooltip_style() -> sharex_ui::tooltip::TooltipStyle {
     sharex_ui::tooltip::TooltipStyle {
         background: c::TOOLTIP_BACKGROUND,
         foreground: c::TOOLTIP_FOREGROUND,
@@ -49,7 +49,7 @@ pub(crate) fn tooltip_style() -> sharex_ui::tooltip::TooltipStyle {
 }
 
 /// A tooltip builder in the editor's style.
-pub(crate) fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let text: SharedString = text.into();
     move |window, cx| sharex_ui::tooltip::Tooltip::view_styled(text.clone(), tooltip_style(), window, cx)
 }
@@ -257,14 +257,14 @@ fn status_bar() -> impl IntoElement {
         .child(div().mx(px(m::STATUS_MARGIN_X)).h_full().flex().items_center().text_size(px(m::SMALL_FONT_SIZE)).text_color(hsla(c::TEXT_DIM)))
 }
 
-const MINIMIZE_GLYPH: &str = "M0 5.5 H10";
-const MAXIMIZE_GLYPH: &str = "M0.5 0.5 H9.5 V9.5 H0.5 Z";
-const RESTORE_GLYPH: &str = "M0.5 2.5 H7.5 V9.5 H0.5 Z M2.5 2.5 V0.5 H9.5 V7.5 H7.5";
-const CLOSE_GLYPH: &str = "M0 0 L10 10 M10 0 L0 10";
+pub const MINIMIZE_GLYPH: &str = "M0 5.5 H10";
+pub const MAXIMIZE_GLYPH: &str = "M0.5 0.5 H9.5 V9.5 H0.5 Z";
+pub const RESTORE_GLYPH: &str = "M0.5 2.5 H7.5 V9.5 H0.5 Z M2.5 2.5 V0.5 H9.5 V7.5 H7.5";
+pub const CLOSE_GLYPH: &str = "M0 0 L10 10 M10 0 L0 10";
 
 /// A caption glyph: a 10 by 10 path stroked 1px wide (`CreateCaptionButton`). Avalonia doesn't clip the stroke to
 /// the path's box, so the close cross's ends spill a pixel past it: the glyph is drawn on a 12px canvas around it.
-fn glyph(path: &str, color: Rgba8) -> impl IntoElement {
+pub fn glyph(path: &str, color: Rgba8) -> impl IntoElement {
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="-1 -1 12 12"><path d="{path}" fill="none" stroke="{}" stroke-width="1"/></svg>"#,
         sharex_ui::vector::svg_hex(color)
@@ -273,7 +273,7 @@ fn glyph(path: &str, color: Rgba8) -> impl IntoElement {
 }
 
 /// `Button.caption`: 46 by 32 with the hover and pressed fills, red for close with a white glyph.
-fn caption_button(id: &'static str, tip: &'static str, path: &str, area: WindowControlArea, close: bool) -> gpui::Stateful<gpui::Div> {
+pub fn caption_button(id: &'static str, tip: &'static str, path: &str, area: WindowControlArea, close: bool) -> gpui::Stateful<gpui::Div> {
     let group = SharedString::from(format!("{id}-group"));
     let (hover, pressed) = if close { (c::CLOSE_HOVER, c::CLOSE_PRESSED) } else { (c::HOVER, c::PRESSED) };
     let glyphs = div().relative().size(px(10.0)).child(div().absolute().top_0().left_0().child(glyph(path, c::TEXT))).when(close, |d| {
@@ -325,7 +325,7 @@ fn menu_bar() -> impl IntoElement {
 
 /// `AccessText`: the label without its access key marker (`_File` shows as File, `__` as one underscore), and the
 /// index of the access key's character in what is shown.
-pub(crate) fn access_text(text: &str) -> (String, Option<usize>) {
+pub fn access_text(text: &str) -> (String, Option<usize>) {
     let mut shown = String::with_capacity(text.len());
     let mut key = None;
     let mut chars = text.chars().peekable();
