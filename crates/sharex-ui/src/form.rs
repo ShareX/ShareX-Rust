@@ -572,8 +572,8 @@ pub fn toggle_switch(
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let toggle: SwitchToggle = Rc::new(move |_, w, cx| on_toggle(!on, w, cx));
-    let suppress = Rc::new(Cell::new(false));
-    let pill = drag_pill(on, true, p, toggle.clone(), suppress.clone());
+    let clicks = Rc::new(SwitchClicks::default());
+    let pill = drag_pill(on, true, p, toggle.clone(), clicks.clone());
     let header: SharedString = header.into();
     crate::a11y::switch(div().id(id), header.clone(), on)
         .self_start()
@@ -585,7 +585,7 @@ pub fn toggle_switch(
         .child(content_text(div().mb(px(6.0)).flex()).child(crate::rounded_text::rounded_text(header)))
         .child(div().h(px(32.0)).flex().items_center().child(pill))
         .cursor_pointer()
-        .on_click(click_unless_dragged(toggle, suppress))
+        .on_click(click_unless_dragged(toggle, clicks))
         .map(|d| crate::focus::tab_stop(d, true, p))
 }
 
@@ -614,27 +614,37 @@ fn knob_color(on: bool, enabled: bool, p: &Palette) -> Rgba8 {
 /// What a switch does when its state changes from a click, a key or a drag of its knob.
 type SwitchToggle = Rc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
 
+/// What a switch's click handler and its knob tell each other between two frames (both are made with the switch).
+#[derive(Default)]
+struct SwitchClicks {
+    /// The knob's release is not a click: set by the knob before the switch's click for that release comes.
+    suppress: Cell<bool>,
+    /// A key or a screen reader toggled the switch: a press on the knob is over, as the next frame would see.
+    toggled: Cell<bool>,
+}
+
 /// The switch's click handler: `toggle`, except for the pointer click that ends a drag of the knob
-/// (`KnobsPanel_PointerReleased` marks that release handled, so `Button` doesn't click). The knob sets `suppress`
-/// for that release, before the click comes.
-fn click_unless_dragged(toggle: SwitchToggle, suppress: Rc<Cell<bool>>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+/// (`KnobsPanel_PointerReleased` marks that release handled, so `Button` doesn't click).
+fn click_unless_dragged(toggle: SwitchToggle, clicks: Rc<SwitchClicks>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
     move |e, w, cx| {
-        if matches!(e, gpui::ClickEvent::Mouse(_)) && suppress.replace(false) {
-            return;
+        match e {
+            gpui::ClickEvent::Mouse(_) if clicks.suppress.replace(false) => return,
+            gpui::ClickEvent::Mouse(_) => {}
+            _ => clicks.toggled.set(true),
         }
         toggle(e, w, cx)
     }
 }
 
 /// The pill of a switch whose knob follows a drag ([`SwitchKnob`]), at rest where the state puts it.
-fn drag_pill(on: bool, enabled: bool, p: &Palette, toggle: SwitchToggle, suppress: Rc<Cell<bool>>) -> gpui::Div {
+fn drag_pill(on: bool, enabled: bool, p: &Palette, toggle: SwitchToggle, clicks: Rc<SwitchClicks>) -> gpui::Div {
     div()
         .flex_none()
         .relative()
         .w(px(SWITCH_PILL.0))
         .h(px(SWITCH_PILL.1))
         .child(switch_track(on, enabled, p))
-        .child(SwitchKnob { on, enabled, color: knob_color(on, enabled, p), toggle, suppress })
+        .child(SwitchKnob { on, enabled, color: knob_color(on, enabled, p), toggle, clicks })
 }
 
 /// `PART_SwitchKnob`'s width: how far `PART_MovingKnobs` travels (its `Canvas.Left`, 0 off and 20 on).
@@ -780,7 +790,7 @@ struct SwitchKnob {
     enabled: bool,
     color: Rgba8,
     toggle: SwitchToggle,
-    suppress: Rc<Cell<bool>>,
+    clicks: Rc<SwitchClicks>,
 }
 
 impl IntoElement for SwitchKnob {
@@ -896,12 +906,17 @@ impl Element for SwitchKnob {
             }
         });
         window.on_mouse_event({
-            let (state, toggle, suppress) = (frame.state.clone(), self.toggle.clone(), self.suppress.clone());
+            let (state, toggle, clicks) = (frame.state.clone(), self.toggle.clone(), self.clicks.clone());
             move |e: &MouseUpEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture || e.button != MouseButton::Left {
                     return;
                 }
+                let keyed = clicks.toggled.replace(false);
                 let (press, cancelled) = state.update(cx, |s, cx| {
+                    // A key toggled the switch before the frame that would have ended the press was drawn.
+                    if keyed {
+                        s.cancel();
+                    }
                     let press = s.press.take();
                     if press.is_some() {
                         cx.notify();
@@ -910,7 +925,7 @@ impl Element for SwitchKnob {
                 });
                 let released = press.as_ref().map(|(press, _)| press.released());
                 // The switch's own click comes after this, in the bubble phase.
-                suppress.set(release_suppresses_click(released, cancelled));
+                clicks.suppress.set(release_suppresses_click(released, cancelled));
                 if let (Some(KnobRelease::Set(state)), Some((_, down))) = (released, press)
                     && state != on
                 {
@@ -996,18 +1011,18 @@ fn switch_with(
     let layout = switch_layout(0.0);
     let (_, top, empty_width, area_height) = layout.area;
     let toggle: SwitchToggle = Rc::new(on_click);
-    let suppress = Rc::new(Cell::new(false));
+    let clicks = Rc::new(SwitchClicks::default());
     let area = crate::a11y::switch(div().id(id), name, on)
         .flex_none()
         .h(px(area_height))
         .flex()
         .items_center()
-        .child(drag_pill(on, enabled, p, toggle.clone(), suppress.clone()).mr(px(SWITCH_CONTENT_GAP)))
+        .child(drag_pill(on, enabled, p, toggle.clone(), clicks.clone()).mr(px(SWITCH_CONTENT_GAP)))
         .map(|d| match content {
             Some(content) => d.child(content),
             None => d.w(px(empty_width)),
         })
-        .when(enabled, |d| d.cursor_pointer().on_click(click_unless_dragged(toggle, suppress)))
+        .when(enabled, |d| d.cursor_pointer().on_click(click_unless_dragged(toggle, clicks)))
         .map(|d| crate::focus::tab_stop(d, enabled, p));
     div().flex_none().h(px(layout.size.1)).py(px(top)).flex().child(area)
 }
