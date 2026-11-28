@@ -46,6 +46,7 @@ using (PixelWriter w = new(Path.Combine(output, "transforms.bin")))
 }
 Part5.Write(output);
 Part6.Write(output);
+Part7.Write(output);
 Console.WriteLine($"wrote {output}");
 
 static class Cases
