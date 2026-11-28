@@ -154,6 +154,10 @@ fn a_jpeg_cut_short_does_not_open() {
     for cut in [bytes.len() - 2, bytes.len() * 2 / 3] {
         assert!(import::load_image_bytes(&bytes[..cut], ".jpg", "plain", "Layer 1").is_err(), "cut at {cut}");
     }
+    // Stray bytes between two segments are skipped, as libjpeg skips them.
+    let junk = [&bytes[..20], &[0, 0][..], &bytes[20..]].concat();
+    assert_eq!(&bytes[20..22], &[0xFF, 0xDB], "the second segment starts at 20 (after APP0)");
+    assert!(import::load_image_bytes(&junk, ".jpg", "plain", "Layer 1").is_ok(), "stray bytes");
     // Data after the end marker (a motion photo's video) does not count, whatever bytes it holds.
     for trailer in [&[0xFF, 0xDA, 0, 4, 1, 2][..], &[0x12, 0xFF, 0xD9, 0xFF, 0xDA, 0xFF][..]] {
         let longer = [&bytes[..], trailer].concat();

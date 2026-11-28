@@ -417,10 +417,9 @@ fn jpeg_complete(bytes: &[u8]) -> bool {
     }
     let mut at = 2;
     loop {
-        // A marker, after any fill bytes.
-        if bytes.get(at) != Some(&0xFF) {
-            return false;
-        }
+        // A marker, after any stray bytes (libjpeg skips them with a warning) and fill bytes.
+        let Some(offset) = bytes.get(at..).and_then(|rest| rest.iter().position(|&b| b == 0xFF)) else { return false };
+        at += offset;
         while bytes.get(at) == Some(&0xFF) {
             at += 1;
         }
