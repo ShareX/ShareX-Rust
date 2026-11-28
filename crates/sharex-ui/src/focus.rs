@@ -745,7 +745,7 @@ impl Element for FocusMark {
 }
 
 /// Scrolls the innermost scroll viewer being prepainted so that `bounds` is in view, from the next frame.
-fn bring_into_view(bounds: Bounds<Pixels>, window: &mut Window) {
+pub(crate) fn bring_into_view(bounds: Bounds<Pixels>, window: &mut Window) {
     let Some(scroll) = VIEWERS.with(|v| v.borrow().last().cloned()) else { return };
     let offset = reveal_offset(scroll.bounds(), bounds, scroll.offset(), scroll.max_offset());
     if offset != scroll.offset() {

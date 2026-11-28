@@ -762,7 +762,7 @@ mod tests {
 
         state.begin_load();
         state.finish_load(Err(MetadataError::FileNotFound), false);
-        assert_eq!(state.empty_message.text(), "Unable to read metadata\\nThe selected file could not be found.");
+        assert_eq!(state.empty_message.text(), "Unable to read metadata\nThe selected file could not be found.");
         assert!(state.entries.is_empty());
     }
 
@@ -819,7 +819,7 @@ mod tests {
         assert!(state.begin_strip());
         assert!(!state.finish_strip(Err(MetadataError::Other("locked".into()))));
         assert!(!state.busy);
-        assert_eq!(state.empty_message.text(), "Unable to strip metadata\\nlocked");
+        assert_eq!(state.empty_message.text(), "Unable to strip metadata\nlocked");
 
         std::fs::remove_file(&file).unwrap();
         assert!(!state.can_strip(), "a file that is gone cannot be stripped");

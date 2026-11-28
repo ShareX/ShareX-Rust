@@ -778,7 +778,14 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
     }
     let keyboard = {
         let width = menu.read(cx).size(cx).width;
-        slot.read(cx).bounds.map_or_else(|| window.mouse_position(), |b| keyboard_position(b, width))
+        // Below the box, its frame when it has one (a centred text area is shorter than its box), centred on the
+        // input (a numeric box's frame holds its spin buttons too).
+        let s = slot.read(cx);
+        let anchor = match (s.bounds, s.frame) {
+            (Some(input), Some(frame)) => Some(Bounds::from_corners(point(input.left(), frame.top()), point(input.right(), frame.bottom()))),
+            (input, frame) => input.or(frame),
+        };
+        anchor.map_or_else(|| window.mouse_position(), |b| keyboard_position(b, width))
     };
     let open = OpenMenu { place: place(origin, code, keyboard), menu, code: if code { (target.value)(cx) } else { None } };
     slot.update(cx, |s, _| s.menu = Some(open));
