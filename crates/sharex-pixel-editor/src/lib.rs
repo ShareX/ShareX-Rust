@@ -9,8 +9,8 @@
 //! image table, and pixel buffers are shared copy-on-write (`Arc`) between the sprite and its history.
 //!
 //! Landed so far: the document, colours, pixel buffers, the selection mask, the compositor, the palette, the frame
-//! operations, the rasterizers, the painter and the image effects. Whole-sprite operations, tilemaps, the pixel font
-//! and the files follow.
+//! operations, the rasterizers, the painter, the image effects, the whole-sprite operations, tilemaps and the pixel
+//! font. The files follow.
 
 pub mod argb;
 pub mod buffer;
@@ -22,11 +22,13 @@ pub mod history;
 pub mod layers;
 pub mod painter;
 pub mod palettes;
+pub mod pixel_font;
 pub mod raster;
 mod resample;
 pub mod selection;
 pub mod sprite;
 pub mod sprite_ops;
+pub mod tilemap;
 
 pub use buffer::PixelBuffer;
 pub use geometry::{PointI, RectI};
