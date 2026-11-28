@@ -1154,6 +1154,10 @@ pub fn upload_resolved_with_secrets(
                 Err(e) => return UploadResult::error(format!("{e} Nothing was sent.")),
             };
             let mut instance_cfg = instance_cfg;
+            // A credential still encrypted by legacy ShareX is never sent, not even to refresh a token.
+            if let Some(refused) = crate::legacy_secrets::refuse(&instance_cfg, uploader) {
+                return refused;
+            }
             let mut refresh_warning = None;
             if let Some(store) = secrets {
                 match crate::instance_oauth::refresh_before_upload(job, store, inst, &mut instance_cfg) {

@@ -1,4 +1,4 @@
-//! Windows CSPRNG (`BCryptGenRandom`) and Windows Credential Manager (`advapi32`).
+//! Windows CSPRNG (`BCryptGenRandom`), Windows Credential Manager (`advapi32`) and DPAPI (`crypt32`).
 
 use super::OsSecretError;
 use std::ffi::c_void;
@@ -48,6 +48,82 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetLastError() -> u32;
+    fn LocalFree(mem: *mut c_void) -> *mut c_void;
+}
+
+/// `CRYPT_INTEGER_BLOB` (`DATA_BLOB`).
+#[repr(C)]
+struct DataBlob {
+    size: u32,
+    data: *mut u8,
+}
+
+/// `CRYPTPROTECT_UI_FORBIDDEN`: fail rather than show a prompt.
+const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+
+#[link(name = "crypt32")]
+unsafe extern "system" {
+    fn CryptUnprotectData(
+        data_in: *const DataBlob,
+        description: *mut *mut u16,
+        entropy: *const DataBlob,
+        reserved: *mut c_void,
+        prompt: *const c_void,
+        flags: u32,
+        data_out: *mut DataBlob,
+    ) -> i32;
+    #[cfg(test)]
+    fn CryptProtectData(
+        data_in: *const DataBlob,
+        description: *const u16,
+        entropy: *const DataBlob,
+        reserved: *mut c_void,
+        prompt: *const c_void,
+        flags: u32,
+        data_out: *mut DataBlob,
+    ) -> i32;
+}
+
+/// Copies the bytes of a blob DPAPI allocated, then frees it with `LocalFree`.
+fn take_blob(out: DataBlob) -> Vec<u8> {
+    if out.data.is_null() {
+        return Vec::new();
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(out.data, out.size as usize) }.to_vec();
+    unsafe { LocalFree(out.data.cast()) };
+    bytes
+}
+
+/// `ProtectedData.Unprotect(blob, null, scope)`: no entropy, as ShareX's `DPAPI.Decrypt` calls it. The scope
+/// (current user or local machine) is recorded in the blob, so it needs no flag here. `None` when DPAPI refuses it
+/// (another user or computer, or not a DPAPI blob).
+pub fn dpapi_unprotect(blob: &[u8]) -> Option<Vec<u8>> {
+    let size = u32::try_from(blob.len()).ok()?;
+    let input = DataBlob { size, data: blob.as_ptr().cast_mut() };
+    let mut out = DataBlob { size: 0, data: ptr::null_mut() };
+    let ok = unsafe {
+        CryptUnprotectData(&input, ptr::null_mut(), ptr::null(), ptr::null_mut(), ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+    };
+    if ok == 0 {
+        return None;
+    }
+    Some(take_blob(out))
+}
+
+/// `ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser)`, as ShareX's `DPAPI.Encrypt` calls it. Only
+/// the tests write blobs: the port never saves a value encrypted.
+#[cfg(test)]
+pub fn dpapi_protect(data: &[u8]) -> Option<Vec<u8>> {
+    let size = u32::try_from(data.len()).ok()?;
+    let input = DataBlob { size, data: data.as_ptr().cast_mut() };
+    let mut out = DataBlob { size: 0, data: ptr::null_mut() };
+    let ok = unsafe {
+        CryptProtectData(&input, ptr::null(), ptr::null(), ptr::null_mut(), ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+    };
+    if ok == 0 {
+        return None;
+    }
+    Some(take_blob(out))
 }
 
 pub fn os_random(buf: &mut [u8]) -> std::io::Result<()> {

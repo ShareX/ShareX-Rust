@@ -83,7 +83,8 @@ pub fn prepare_import(path: &Path) -> Result<PreparedImport, TransferError> {
         None => None,
     };
     let uploaders = match &package.uploaders {
-        Some(t) => Some((serde_json::from_str(json_text(t)).map_err(|e| invalid(transfer::UPLOADERS_CONFIG_NAME, e))?, t.clone())),
+        // Read like the file it becomes: values legacy ShareX saved encrypted are decrypted or emptied, never kept.
+        Some(t) => Some((UploadersConfig::from_legacy_json(json_text(t)).map_err(|e| invalid(transfer::UPLOADERS_CONFIG_NAME, e))?, t.clone())),
         None => None,
     };
     let routes = match &package.routes {
