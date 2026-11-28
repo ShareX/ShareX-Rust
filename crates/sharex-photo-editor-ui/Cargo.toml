@@ -21,6 +21,7 @@ log.workspace = true
 chrono.workspace = true
 tiny-skia.workspace = true
 sharex-render.workspace = true
+arboard.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The system's wheel settings (`sys/windows.rs`), as sharex-ui and sharex-app read Windows settings.

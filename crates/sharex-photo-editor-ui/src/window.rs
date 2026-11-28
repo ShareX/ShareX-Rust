@@ -29,8 +29,12 @@ pub(crate) type TaskSlot = Rc<RefCell<Option<TaskCallback>>>;
 pub struct PhotoEditorWindow {
     pub(crate) services: PhotoEditorServices,
     pub(crate) settings: EditorSettings,
-    screen_mode: ScreenMode,
-    panels_hidden: bool,
+    pub(crate) screen_mode: ScreenMode,
+    pub(crate) panels_hidden: bool,
+    /// The main menu open under its header (`Menu`), by header.
+    open_menu: Option<(usize, gpui::Entity<sharex_ui::flyout::FlyoutMenu>)>,
+    /// A status message (`SetStatus`); the tool's hint comes with the tools.
+    status_text: Option<String>,
     /// Set for a window opened by an after capture task (`TaskDocument`): closing it hands the image back.
     task: Option<TaskSlot>,
     focus: FocusHandle,
@@ -133,6 +137,8 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             task_result: None,
             window_title: title.to_string(),
             zoomed: None,
+            open_menu: None,
+            status_text: None,
         });
         // `ApplyVisibility` refreshes the start screen as it first shows.
         view.update(cx, |v, _| v.refresh_start_screen());
@@ -240,7 +246,7 @@ impl PhotoEditorWindow {
     }
 
     /// `EditorCommands.OpenAsync`: the files picked in the system's dialog, one after another.
-    fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
@@ -254,12 +260,49 @@ impl PhotoEditorWindow {
         .detach();
     }
 
-    /// Runs a menu or start screen command (`Execute`). The other commands come with their parts of #122; until then
-    /// they do nothing.
-    pub(crate) fn execute(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match command {
-            "file.open" => self.open_dialog(window, cx),
-            _ => log::warn!("Photo editor: the {command} command is not ported yet"),
+    /// `SetStatus`.
+    pub(crate) fn set_status(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        self.status_text = text;
+        cx.notify();
+    }
+
+    /// `ClearRecentFiles`: the list emptied and saved, the start screen read again.
+    pub(crate) fn clear_recent_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.recent_files.clear();
+        self.save_settings(window);
+        self.refresh_start_screen();
+        cx.notify();
+    }
+
+    /// `TogglePanels` (Tab): the toolbar, options bar and dock hide and come back.
+    pub(crate) fn toggle_panels(&mut self, cx: &mut Context<Self>) {
+        self.panels_hidden = !self.panels_hidden;
+        cx.notify();
+    }
+
+    /// Opens the main menu under header `index`, or closes it when it is the one open.
+    fn toggle_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_menu.as_ref().is_some_and(|(i, _)| *i == index) {
+            self.close_menu(cx);
+            return;
+        }
+        let view = cx.entity();
+        let menu = crate::menu_bar::open(index, &view, window, cx);
+        self.open_menu = Some((index, menu));
+        cx.notify();
+    }
+
+    /// While a menu is open, the pointer moving onto another header opens that one (`Menu`'s behaviour).
+    fn hover_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_menu.as_ref().is_some_and(|(i, _)| *i != index) {
+            self.open_menu = None;
+            self.toggle_menu(index, window, cx);
+        }
+    }
+
+    pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.open_menu.take().is_some() {
+            cx.notify();
         }
     }
 
@@ -309,7 +352,7 @@ impl PhotoEditorWindow {
     }
 
     /// The caption's close button: closes as the system's close does.
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing(window, cx) {
             window.remove_window();
         }
@@ -322,6 +365,55 @@ impl PhotoEditorWindow {
             self.title_icon = Some((px_size, image));
         }
         self.title_icon.as_ref().and_then(|(_, i)| i.clone())
+    }
+
+    /// The main menu (`Menu > MenuItem`: 24 high, 9,3 padding, radius 3, the hover fill, which stays on the open
+    /// header), with the open menu under its header and the layer that closes it on a press outside.
+    fn menu_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let open = self.open_menu.clone();
+        let headers = (0..crate::commands::MENU_HEADERS.len()).map(|i| {
+            let is_open = open.as_ref().is_some_and(|(o, _)| *o == i);
+            div()
+                .id(("pe-menu", i))
+                .relative()
+                .h(px(m::MENU_HEADER_HEIGHT))
+                .px(px(m::MENU_HEADER_PADDING_X))
+                .rounded(px(m::MENU_HEADER_RADIUS))
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .text_color(hsla(c::TEXT))
+                .hover(|s| s.bg(hsla(c::HOVER)))
+                .when(is_open, |d| d.bg(hsla(c::HOVER)))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
+                    cx.stop_propagation();
+                    v.toggle_menu(i, window, cx);
+                }))
+                .on_hover(cx.listener(move |v, hovered: &bool, window, cx| {
+                    if *hovered {
+                        v.hover_menu(i, window, cx);
+                    }
+                }))
+                .child(crate::menu_bar::header_text(i))
+                .when_some(open.as_ref().filter(|(o, _)| *o == i).map(|(_, menu)| menu.clone()), |d, menu| {
+                    // The menu's top left on the header's bottom left, as the reference opens it.
+                    d.child(div().absolute().top(px(m::MENU_HEADER_HEIGHT)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
+                })
+        });
+        let view = cx.entity().downgrade();
+        div()
+            .flex_none()
+            .h(px(m::MENU_HEIGHT))
+            .px(px(m::MENU_PADDING_X))
+            .flex()
+            .items_center()
+            .when(open.is_some(), move |d| {
+                // A menu's popup eats the press that closes it (`Popup` light dismiss).
+                d.child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
+                    let _ = view.update(cx, |v, cx| v.close_menu(cx));
+                }))
+            })
+            .children(headers)
     }
 
     /// `CreateTitleBar`: the icon and menu on the left, the document's name centred on the window when it fits
@@ -350,7 +442,7 @@ impl PhotoEditorWindow {
                         None => div().size(px(m::TITLE_ICON_SIZE)).into_any_element(),
                     }),
             )
-            .child(menu_bar())
+            .child(self.menu_bar(cx))
             .child(drag().flex_1());
         let title = div()
             .flex_shrink(1.0)
@@ -382,7 +474,7 @@ impl PhotoEditorWindow {
 
 /// The status bar: the zoom box, the document's size and the pointer's position on the left, the status text
 /// filling the rest (`RefreshStatus`). The tool's hint comes with the tools, and typing a zoom with the commands.
-fn status_bar(zoom: String, doc_info: String, cursor_info: String, line_height: f32) -> impl IntoElement {
+fn status_bar(zoom: String, doc_info: String, cursor_info: String, status: String, line_height: f32) -> impl IntoElement {
     div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(m::STATUS_HEIGHT)).bg(hsla(c::CHROME)).child(
         div()
             .mx(px(m::STATUS_MARGIN_X))
@@ -399,7 +491,8 @@ fn status_bar(zoom: String, doc_info: String, cursor_info: String, line_height: 
             // `_zoomBox`: a 54px borderless text box.
             .child(div().flex_none().w(px(54.0)).px(px(4.0)).whitespace_nowrap().overflow_hidden().text_color(hsla(c::TEXT)).child(zoom))
             .child(div().flex_none().mx(px(10.0)).whitespace_nowrap().child(doc_info))
-            .child(div().flex_none().mx(px(10.0)).min_w(px(110.0)).whitespace_nowrap().child(cursor_info)),
+            .child(div().flex_none().mx(px(10.0)).min_w(px(110.0)).whitespace_nowrap().child(cursor_info))
+            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(status)),
     )
 }
 
@@ -438,35 +531,6 @@ pub fn caption_button(id: &'static str, tip: &'static str, path: &str, area: Win
         .active(move |s| s.bg(hsla(pressed)))
         .tooltip(tooltip(tip))
         .child(glyphs)
-}
-
-/// The top level menus of `EditorCommands.MainMenu` (`Menu > MenuItem`: 24 high, 9,3 padding, radius 3, the hover
-/// fill). Their items come with the commands (#122, part 3).
-fn menu_bar() -> impl IntoElement {
-    let headers = [
-        s::EditorCommands_MenuFile,
-        s::EditorCommands_MenuEdit,
-        s::EditorCommands_MenuImage,
-        s::EditorCommands_MenuLayer,
-        s::EditorCommands_MenuType,
-        s::EditorCommands_MenuSelect,
-        s::EditorCommands_MenuFilter,
-        s::EditorCommands_MenuView,
-        s::EditorCommands_MenuWindow,
-    ];
-    div().flex_none().h(px(m::MENU_HEIGHT)).px(px(m::MENU_PADDING_X)).flex().items_center().children(headers.into_iter().enumerate().map(|(i, key)| {
-        div()
-            .id(("pe-menu", i))
-            .h(px(m::MENU_HEADER_HEIGHT))
-            .px(px(m::MENU_HEADER_PADDING_X))
-            .rounded(px(m::MENU_HEADER_RADIUS))
-            .flex()
-            .items_center()
-            .whitespace_nowrap()
-            .text_color(hsla(c::TEXT))
-            .hover(|s| s.bg(hsla(c::HOVER)))
-            .child(access_text(tr(key)).0)
-    }))
 }
 
 /// `AccessText`: the label without its access key marker (`_File` shows as File, `__` as one underscore), and the
@@ -764,11 +828,23 @@ impl PhotoEditorWindow {
         cx.notify();
     }
 
-    /// Space held pans with the left button (`SpaceHeld`).
-    fn on_key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if e.keystroke.key == "space" && !self.space_held {
-            self.space_held = true;
-            cx.notify();
+    /// `OnKeyDownTunnel`: Space held pans with the left button (`SpaceHeld`); a key gesture of the registry runs its
+    /// command. (Tab comes as the window's focus action: see `render`.)
+    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_menu.is_some() {
+            return;
+        }
+        if e.keystroke.key == "space" {
+            if !self.space_held {
+                self.space_held = true;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(id) = crate::menu_bar::command_for(&e.keystroke.key, &e.keystroke.modifiers, self) {
+            cx.stop_propagation();
+            self.execute(id, window, cx);
         }
     }
 
@@ -835,6 +911,12 @@ impl Render for PhotoEditorWindow {
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(c::TEXT))
             .on_key_down(cx.listener(Self::on_key_down))
+            // Tab is the window's focus action (`TogglePanels` in the reference, which takes it before focus moves).
+            .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, _, cx| {
+                if v.open_menu.is_none() {
+                    v.toggle_panels(cx);
+                }
+            }))
             // A pan holds the pointer until the button comes up, wherever it goes (`Pointer.Capture`).
             .on_mouse_move(cx.listener(Self::on_pan_move))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_pan_release))
@@ -845,7 +927,7 @@ impl Render for PhotoEditorWindow {
             .when(vis.title_bar, |d| d.child(self.title_bar(title_text, window, cx)))
             .when(vis.options, |d| d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).bg(hsla(c::CHROME))))
             .child(body)
-            .child(status_bar(zoom, info, cursor_info, line_height))
+            .child(status_bar(zoom, info, cursor_info, self.status_text.clone().unwrap_or_default(), line_height))
     }
 }
 

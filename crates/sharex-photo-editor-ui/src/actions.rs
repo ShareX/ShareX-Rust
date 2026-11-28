@@ -1,0 +1,375 @@
+//! What the commands do (`EditorCommand.Execute`, `CanExecute` and `IsChecked` of `EditorCommands.*.cs`) for the
+//! commands that need only the window: File's open, close and sharing, Edit's history and colors, the View menu and
+//! the Window menu's own toggles. The other commands come with the parts that port what they need (the core's
+//! Image, Layer and Select commands, saving and dialogs, panels, tools, filters); until then they show disabled.
+
+use crate::layout::ScreenMode;
+use crate::window::PhotoEditorWindow;
+use gpui::{Context, Window};
+use sharex_l10n::{photo_editor as s, tr};
+use sharex_photo_editor::items::ChannelView;
+
+/// The commands this part runs. A command not listed shows disabled until its part is ported.
+pub const PORTED: &[&str] = &[
+    "file.open",
+    "file.newFromClipboard",
+    "file.newFromRegion",
+    "file.newFromScreen",
+    "file.close",
+    "file.closeAll",
+    "file.upload",
+    "file.runTasks",
+    "file.pin",
+    "file.print",
+    "file.exit",
+    "edit.undo",
+    "edit.redo",
+    "edit.stepBackward",
+    "edit.stepForward",
+    "edit.purge.history",
+    "color.swap",
+    "color.reset",
+    "view.screenMode",
+    "view.zoomIn",
+    "view.zoomOut",
+    "view.fit",
+    "view.fill",
+    "view.100",
+    "view.200",
+    "view.resetRotation",
+    "view.channel.rgb",
+    "view.channel.red",
+    "view.channel.green",
+    "view.channel.blue",
+    "view.extras",
+    "view.show.selection",
+    "view.show.grid",
+    "view.show.guides",
+    "view.show.slices",
+    "view.show.notes",
+    "view.show.count",
+    "view.show.pixelGrid",
+    "view.rulers",
+    "view.snap",
+    "view.snap.guides",
+    "view.snap.grid",
+    "view.snap.document",
+    "view.lockGuides",
+    "view.clearGuides",
+    "window.tools",
+    "window.toolsTwoColumns",
+    "window.options",
+    "window.dock",
+    "window.workspace.save",
+    "window.nextDocument",
+    "window.previousDocument",
+];
+
+/// A View menu toggle of the settings (`Toggle`): what it reads and what it sets.
+type Get = fn(&crate::EditorSettings) -> bool;
+type Set = fn(&mut crate::EditorSettings, bool);
+
+fn toggle(id: &str) -> Option<(Get, Set)> {
+    Some(match id {
+        "view.extras" => (|s| s.show_selection_edges && s.show_guides, |s, v| {
+            s.show_selection_edges = v;
+            s.show_guides = v;
+            s.show_slices = v;
+            s.show_notes = v;
+            s.show_count = v;
+        }),
+        "view.show.selection" => (|s| s.show_selection_edges, |s, v| s.show_selection_edges = v),
+        "view.show.grid" => (|s| s.show_grid, |s, v| s.show_grid = v),
+        "view.show.guides" => (|s| s.show_guides, |s, v| s.show_guides = v),
+        "view.show.slices" => (|s| s.show_slices, |s, v| s.show_slices = v),
+        "view.show.notes" => (|s| s.show_notes, |s, v| s.show_notes = v),
+        "view.show.count" => (|s| s.show_count, |s, v| s.show_count = v),
+        "view.show.pixelGrid" => (|s| s.show_pixel_grid, |s, v| s.show_pixel_grid = v),
+        "view.rulers" => (|s| s.show_rulers, |s, v| s.show_rulers = v),
+        "view.snap" => (|s| s.snap, |s, v| s.snap = v),
+        "view.snap.guides" => (|s| s.snap_to_guides, |s, v| s.snap_to_guides = v),
+        "view.snap.grid" => (|s| s.snap_to_grid, |s, v| s.snap_to_grid = v),
+        "view.snap.document" => (|s| s.snap_to_document, |s, v| s.snap_to_document = v),
+        "view.lockGuides" => (|s| s.lock_guides, |s, v| s.lock_guides = v),
+        _ => return None,
+    })
+}
+
+fn channel(id: &str) -> Option<ChannelView> {
+    Some(match id {
+        "view.channel.rgb" => ChannelView::Composite,
+        "view.channel.red" => ChannelView::Red,
+        "view.channel.green" => ChannelView::Green,
+        "view.channel.blue" => ChannelView::Blue,
+        _ => return None,
+    })
+}
+
+impl PhotoEditorWindow {
+    /// `CanExecute`: whether the command runs now. A command whose part isn't ported yet never does.
+    pub(crate) fn can_execute(&self, id: &str) -> bool {
+        if !PORTED.contains(&id) {
+            return false;
+        }
+        let doc = self.active_doc();
+        let has_doc = doc.is_some();
+        match id {
+            "file.newFromRegion" => self.services.capture_region.is_some(),
+            "file.newFromScreen" => self.services.capture_fullscreen.is_some(),
+            "file.close" | "file.closeAll" => has_doc,
+            "file.upload" => has_doc && self.services.upload_image.is_some(),
+            "file.runTasks" => has_doc && self.services.run_image_task.is_some(),
+            "file.pin" => has_doc && self.services.pin_image.is_some(),
+            "file.print" => has_doc && self.services.print_image.is_some(),
+            "edit.undo" | "edit.stepBackward" => doc.is_some_and(|d| d.history().can_undo()),
+            "edit.redo" | "edit.stepForward" => doc.is_some_and(|d| d.history().can_redo()),
+            "edit.purge.history" => has_doc,
+            "view.clearGuides" => doc.is_some_and(|d| !d.guides.is_empty()),
+            "window.nextDocument" | "window.previousDocument" => self.docs.len() > 1,
+            _ if id.starts_with("view.") && toggle(id).is_none() && id != "view.screenMode" => has_doc,
+            _ => true,
+        }
+    }
+
+    /// `IsChecked`: `Some` for a command that shows a check mark.
+    pub(crate) fn is_checked(&self, id: &str) -> Option<bool> {
+        if let Some((get, _)) = toggle(id) {
+            return Some(get(&self.settings));
+        }
+        if let Some(c) = channel(id) {
+            return Some(self.active_doc().is_some_and(|d| d.channel_view == c));
+        }
+        // The commands C# registers with an `isChecked`, whose parts come later, still show their check column.
+        Some(match id {
+            "window.tools" => self.settings.toolbar_visible,
+            "window.toolsTwoColumns" => self.settings.toolbar_two_columns,
+            "window.options" => self.settings.options_visible,
+            "window.dock" => self.settings.right_dock_visible,
+            "select.quickMask" => self.active_doc().is_some_and(|d| d.quick_mask),
+            "layer.mask.edit" => self.active_doc().is_some_and(|d| d.editing_mask),
+            _ if id.starts_with("window.panel.") => false,
+            _ if id.starts_with("type.aa.") || id == "type.horizontal" || id == "type.vertical" => false,
+            _ => return None,
+        })
+    }
+
+    /// `Execute`: runs the command when it can run.
+    pub(crate) fn execute(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_execute(id) {
+            if !PORTED.contains(&id) {
+                log::warn!("Photo editor: the {id} command is not ported yet");
+            }
+            return;
+        }
+        if let Some((get, set)) = toggle(id) {
+            let on = get(&self.settings);
+            set(&mut self.settings, !on);
+            cx.notify();
+            return;
+        }
+        if let Some(c) = channel(id) {
+            if let Some(i) = self.active {
+                let entry = &mut self.docs[i];
+                entry.doc.channel_view = c;
+                let bounds = entry.doc.bounds();
+                entry.display.mark_dirty(None, bounds);
+            }
+            cx.notify();
+            return;
+        }
+        match id {
+            "file.open" => self.open_dialog(window, cx),
+            "file.newFromClipboard" => self.new_from_clipboard(window, cx),
+            "file.newFromRegion" | "file.newFromScreen" => self.new_from_capture(id == "file.newFromScreen", window, cx),
+            "file.close" => {
+                if let Some(i) = self.active {
+                    self.close_view(i, window, cx);
+                }
+            }
+            "file.closeAll" => {
+                while !self.docs.is_empty() {
+                    self.close_view(self.docs.len() - 1, window, cx);
+                }
+            }
+            "file.upload" => self.send_flat(|s| s.upload_image.clone().map(|f| Box::new(move |image, cx: &mut gpui::App| f(image, cx)) as _), cx),
+            "file.pin" => self.send_flat(|s| s.pin_image.clone().map(|f| Box::new(move |image, cx: &mut gpui::App| f(image, cx)) as _), cx),
+            "file.print" => self.send_flat(|s| s.print_image.clone().map(|f| Box::new(move |image, cx: &mut gpui::App| f(image, cx)) as _), cx),
+            "file.runTasks" => {
+                let path = self.active_doc().and_then(|d| d.file_path.clone());
+                self.send_flat(move |s| s.run_image_task.clone().map(|f| Box::new(move |image, cx: &mut gpui::App| f(image, path.clone(), cx)) as _), cx)
+            }
+            // `w.Close()`: as the caption's close button.
+            "file.exit" => self.close(window, cx),
+            "edit.undo" | "edit.stepBackward" => self.history_step(true, cx),
+            "edit.redo" | "edit.stepForward" => self.history_step(false, cx),
+            "edit.purge.history" => {
+                if let Some(i) = self.active {
+                    self.docs[i].doc.history_mut().purge();
+                }
+                cx.notify();
+            }
+            "color.swap" => {
+                std::mem::swap(&mut self.settings.foreground, &mut self.settings.background);
+                cx.notify();
+            }
+            "color.reset" => {
+                // `ResetColors`: black and white.
+                self.settings.foreground = "#000000".into();
+                self.settings.background = "#FFFFFF".into();
+                cx.notify();
+            }
+            "view.screenMode" => self.cycle_screen_mode(window, cx),
+            "view.zoomIn" | "view.zoomOut" => self.with_view(cx, |v| {
+                let center = (v.viewport.0 / 2.0, v.viewport.1 / 2.0);
+                v.zoom_step(id == "view.zoomIn", center)
+            }),
+            "view.fit" => self.with_view(cx, |v| v.fit_on_screen()),
+            "view.fill" => self.with_view(cx, |v| v.fill_screen()),
+            "view.100" => self.with_view(cx, |v| v.actual_pixels()),
+            "view.200" => self.with_view(cx, |v| {
+                let center = (v.viewport.0 / 2.0, v.viewport.1 / 2.0);
+                v.zoom_at(2.0, center)
+            }),
+            "view.resetRotation" => self.with_view(cx, |v| v.rotation = 0.0),
+            "view.clearGuides" => {
+                if let Some(i) = self.active {
+                    self.docs[i].doc.guides.clear();
+                    self.docs[i].doc.commit(tr(s::EditorCommands_ClearGuides));
+                }
+                cx.notify();
+            }
+            "window.tools" => {
+                self.settings.toolbar_visible = !self.settings.toolbar_visible;
+                cx.notify();
+            }
+            "window.toolsTwoColumns" => {
+                self.settings.toolbar_two_columns = !self.settings.toolbar_two_columns;
+                cx.notify();
+            }
+            "window.options" => {
+                self.settings.options_visible = !self.settings.options_visible;
+                cx.notify();
+            }
+            "window.dock" => {
+                self.settings.right_dock_visible = !self.settings.right_dock_visible;
+                cx.notify();
+            }
+            "window.workspace.save" => {
+                self.save_settings(window);
+                self.set_status(Some(tr(s::EditorCommands_WorkspaceSaved).to_string()), cx);
+            }
+            "window.nextDocument" | "window.previousDocument" => {
+                // `CycleDocument`.
+                let count = self.docs.len() as i64;
+                let index = self.active.unwrap_or(0) as i64;
+                let delta = if id == "window.nextDocument" { 1 } else { -1 };
+                self.activate((((index + delta) % count + count) % count) as usize, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Undo or redo, then `AfterHistoryChange`: the whole canvas is redrawn.
+    fn history_step(&mut self, back: bool, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        let entry = &mut self.docs[i];
+        if back {
+            entry.doc.undo();
+        } else {
+            entry.doc.redo();
+        }
+        let bounds = entry.doc.bounds();
+        entry.display.mark_dirty(None, bounds);
+        cx.notify();
+    }
+
+    fn with_view(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut crate::view::ViewState)) {
+        if let Some(i) = self.active {
+            f(&mut self.docs[i].view);
+        }
+        cx.notify();
+    }
+
+    /// `CycleScreenMode`: standard, maximized with the menu, full screen.
+    pub(crate) fn cycle_screen_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen_mode = self.screen_mode.next();
+        match self.screen_mode {
+            ScreenMode::Full => window.toggle_fullscreen(),
+            ScreenMode::FullWithMenu => {
+                if !window.is_maximized() {
+                    window.zoom_window();
+                }
+            }
+            ScreenMode::Standard => {
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+                if window.is_maximized() {
+                    window.zoom_window();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// `SendFlat`: the flattened document to one of the host's services.
+    fn send_flat(&mut self, service: impl FnOnce(&crate::PhotoEditorServices) -> Option<Box<dyn FnOnce(image::RgbaImage, &mut gpui::App)>>, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        let Some(f) = service(&self.services) else { return };
+        let image = self.docs[i].flattened();
+        cx.defer(move |cx| f(image, cx));
+    }
+
+    /// `NewFromClipboard`: the clipboard's image as a new document titled "Clipboard", or a message when it has none.
+    fn new_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let image = arboard::Clipboard::new().ok().and_then(|mut c| c.get_image().ok()).and_then(|i| image::RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()));
+        match image {
+            Some(image) => self.open_image(image, Some(tr(s::EditorCommands_Clipboard).to_string()), window, cx),
+            None => self.show_message(tr(s::EditorCommands_ClipboardHasNoImage).to_string(), window, cx),
+        }
+    }
+
+    /// `NewFromCaptureAsync`: a region or full screen capture through the host as a new document titled "Screenshot".
+    fn new_from_capture(&mut self, full_screen: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let request = if full_screen { self.services.capture_fullscreen.clone() } else { self.services.capture_region.clone() };
+        let Some(request) = request else { return };
+        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        cx.defer(move |cx| {
+            request(
+                Box::new(move |image, cx| {
+                    if let Some(image) = image {
+                        let _ = handle.update(cx, |v, window, cx| {
+                            v.open_image(image, Some(tr(s::EditorCommands_Screenshot).to_string()), window, cx);
+                            window.activate_window();
+                        });
+                    }
+                }),
+                cx,
+            )
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ported_commands_are_registered() {
+        for id in PORTED {
+            assert!(crate::commands::get(id).is_some(), "{id}");
+        }
+        assert!(toggle("view.rulers").is_some() && toggle("view.zoomIn").is_none());
+        assert_eq!(channel("view.channel.green"), Some(ChannelView::Green));
+    }
+
+    #[test]
+    fn extras_switch_the_overlays_together() {
+        let (get, set) = toggle("view.extras").unwrap();
+        let mut s = crate::EditorSettings::default();
+        assert!(get(&s));
+        set(&mut s, false);
+        assert!(!s.show_guides && !s.show_slices && !s.show_notes && !s.show_count && !s.show_selection_edges);
+        assert!(!get(&s));
+    }
+}
