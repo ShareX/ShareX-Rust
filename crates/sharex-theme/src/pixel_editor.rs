@@ -25,6 +25,19 @@ pub mod colors {
     pub const PIXEL_GRID: Rgba8 = Rgba8 { r: 0, g: 0, b: 0, a: 46 };
     /// A document tab that isn't the active one (`Color.FromRgb(0x2A, 0x2A, 0x2A)`).
     pub const TAB_INACTIVE: Rgba8 = Rgba8::rgb(0x2A2A2A);
+    /// The tile grid of a tilemap layer (`Color.FromRgb(0xFF, 0x9F, 0x1C)` at 0.85).
+    pub const TILE_GRID: Rgba8 = Rgba8 { r: 0xFF, g: 0x9F, b: 0x1C, a: 217 };
+    /// The frame round the real sprite among its repeats in tiled mode (`Color.FromArgb(160, 255, 255, 255)`).
+    pub const TILED_FRAME: Rgba8 = Rgba8 { r: 255, g: 255, b: 255, a: 160 };
+    /// A guide (`Ruler.GuideBrush`).
+    pub const GUIDE: Rgba8 = Rgba8::rgb(0x2ED4F0);
+    /// The rulers (`Ruler`): the background, the sprite's extent, the ticks and numbers, the pointer marker.
+    pub const RULER_BACKGROUND: Rgba8 = Rgba8::rgb(0x2B2B2B);
+    pub const RULER_SPRITE: Rgba8 = Rgba8::rgb(0x363636);
+    pub const RULER_TICK: Rgba8 = Rgba8::rgb(0x808080);
+    pub const RULER_MARKER: Rgba8 = Rgba8::rgb(0xFFFFFF);
+    /// A slice's name label text (`Brushes.White`).
+    pub const SLICE_LABEL_TEXT: Rgba8 = Rgba8::rgb(0xFFFFFF);
 }
 
 /// Sizes in DIPs.
@@ -72,4 +85,9 @@ pub mod metrics {
     pub const STATUS_INFO_MARGIN_X: f32 = 10.0;
     pub const CURSOR_INFO_MIN_WIDTH: f32 = 150.0;
     pub const STATUS_SPACING: f32 = 4.0;
+    /// The rulers' thickness (`Ruler.Thickness`) and their numbers' size.
+    pub const RULER_SIZE: f32 = 18.0;
+    pub const RULER_LABEL_SIZE: f32 = 9.0;
+    /// A slice's name label: 10px text, 3 in from the sides and 1 down, 2 above the slice.
+    pub const SLICE_LABEL_SIZE: f32 = 10.0;
 }
