@@ -369,11 +369,7 @@ fn run_cache_writer(
 
     for frame in receiver {
         let encoder = encoder.get_or_insert_with(|| CacheEncoder::new(frame.pixels.len()));
-        let recycled = encoder.encode(frame.pixels);
-        let encoded = encoder.encoded();
-        writer.write_all(&frame.timestamp_ns.to_le_bytes())?;
-        writer.write_all(&(encoded.len() as u64).to_le_bytes())?;
-        writer.write_all(encoded)?;
+        let recycled = encoder.encode(frame.pixels, frame.timestamp_ns, &mut writer)?;
         frame_count += 1;
 
         let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
@@ -387,51 +383,116 @@ fn run_cache_writer(
     Ok(CacheThreadOutput { file, frame_count })
 }
 
+/// Most strips a cached frame is split into; each is compressed on its own thread.
+const MAX_CACHE_STRIPS: usize = 4;
+/// Frames below two strips of this many pixels are compressed on the cache thread alone.
+const MIN_CACHE_STRIP_PIXELS: usize = 512 * 1024;
+
+/// Pixels `index` of `strips` covers in a frame of `pixel_count` pixels.
+fn cache_strip(index: usize, strips: usize, pixel_count: usize) -> std::ops::Range<usize> {
+    index * pixel_count / strips..(index + 1) * pixel_count / strips
+}
+
+/// Runs `job` on every item, on scoped threads when there is more than one.
+fn run_strips<T: Send>(jobs: Vec<T>, job: impl Fn(T) + Sync) {
+    if jobs.len() <= 1 {
+        jobs.into_iter().for_each(job);
+        return;
+    }
+    let job = &job;
+    thread::scope(|scope| {
+        let mut jobs = jobs.into_iter();
+        let first = jobs.next();
+        for item in jobs {
+            scope.spawn(move || job(item));
+        }
+        if let Some(item) = first {
+            job(item);
+        }
+    });
+}
+
 /// Frame cache encoder (#719). Each frame is XORed with the previous one, so unchanged pixels
 /// become zeros, packed to BGR (recordings are opaque; alpha is restored as 255 on read), and
-/// compressed with LZ4. C# uses Deflate (`CompressionLevel.Fastest`) here, but on 4K frames it
-/// runs at about 100 MB/s, far below the 1 GB/s a 30 fps 4K capture produces.
+/// compressed with LZ4 in up to [`MAX_CACHE_STRIPS`] strips at once. C# uses Deflate
+/// (`CompressionLevel.Fastest`) here, but on 4K frames it runs at about 100 MB/s on one core,
+/// far below the 1 GB/s a 30 fps 4K capture produces.
+///
+/// A record is the timestamp (`i64`), the body length (`u64`) and the body: the strip count
+/// (`u8`), each strip's compressed length (`u32`), then the strips' LZ4 blocks.
 struct CacheEncoder {
     /// The previous BGRA frame (zeros before the first frame).
     previous: Vec<u8>,
     packed: Vec<u8>,
-    encoded: Vec<u8>,
-    encoded_len: usize,
+    /// Each strip's LZ4 block, sized for the worst case, and its length.
+    encoded: Vec<(Vec<u8>, usize)>,
 }
 
 impl CacheEncoder {
     fn new(frame_bytes: usize) -> Self {
-        let packed_len = frame_bytes / 4 * 3;
+        let pixel_count = frame_bytes / 4;
+        let cores = thread::available_parallelism().map_or(1, |n| n.get());
+        let strips = (pixel_count / MIN_CACHE_STRIP_PIXELS).clamp(1, MAX_CACHE_STRIPS.min(cores));
+        let encoded = (0..strips)
+            .map(|i| {
+                let packed_len = cache_strip(i, strips, pixel_count).len() * 3;
+                (vec![0; lz4_flex::block::get_maximum_output_size(packed_len)], 0)
+            })
+            .collect();
         Self {
             previous: vec![0; frame_bytes],
-            packed: vec![0; packed_len],
-            encoded: vec![0; lz4_flex::block::get_maximum_output_size(packed_len)],
-            encoded_len: 0,
+            packed: vec![0; pixel_count * 3],
+            encoded,
         }
     }
 
-    /// Encodes `pixels` (tightly packed BGRA of the size given to [`CacheEncoder::new`]) and keeps
-    /// it as the next frame's reference. Returns the replaced reference buffer for reuse.
-    fn encode(&mut self, pixels: Vec<u8>) -> Vec<u8> {
+    /// Writes `pixels` (tightly packed BGRA of the size given to [`CacheEncoder::new`]) as one
+    /// record to `out` and keeps it as the next frame's reference. Returns the replaced reference
+    /// buffer for reuse.
+    fn encode<W: Write>(&mut self, pixels: Vec<u8>, timestamp_ns: i64, out: &mut W) -> Result<Vec<u8>> {
         debug_assert_eq!(pixels.len(), self.previous.len());
-        let (current, _) = pixels.as_chunks::<4>();
-        let (previous, _) = self.previous.as_chunks::<4>();
-        let (packed, _) = self.packed.as_chunks_mut::<3>();
-        for ((out, c), p) in packed.iter_mut().zip(current).zip(previous) {
-            *out = [c[0] ^ p[0], c[1] ^ p[1], c[2] ^ p[2]];
+        let strips = self.encoded.len();
+        let pixel_count = pixels.len() / 4;
+        let mut jobs = Vec::with_capacity(strips);
+        let (mut current, mut previous) = (&pixels[..], &self.previous[..]);
+        let mut packed = &mut self.packed[..];
+        for (index, encoded) in self.encoded.iter_mut().enumerate() {
+            let count = cache_strip(index, strips, pixel_count).len();
+            let (c, rest) = current.split_at(count * 4);
+            current = rest;
+            let (p, rest) = previous.split_at(count * 4);
+            previous = rest;
+            let (k, rest) = std::mem::take(&mut packed).split_at_mut(count * 3);
+            packed = rest;
+            jobs.push((c, p, k, encoded));
         }
-        // `encoded` is sized for the worst case, so compression cannot run out of room.
-        self.encoded_len = lz4_flex::block::compress_into(&self.packed, &mut self.encoded)
-            .expect("LZ4 output buffer is sized for the worst case");
-        std::mem::replace(&mut self.previous, pixels)
-    }
+        run_strips(jobs, |(current, previous, packed, (encoded, encoded_len))| {
+            let (current, _) = current.as_chunks::<4>();
+            let (previous, _) = previous.as_chunks::<4>();
+            let (delta, _) = packed.as_chunks_mut::<3>();
+            for ((d, c), p) in delta.iter_mut().zip(current).zip(previous) {
+                *d = [c[0] ^ p[0], c[1] ^ p[1], c[2] ^ p[2]];
+            }
+            // `encoded` is sized for the worst case, so compression cannot run out of room.
+            *encoded_len = lz4_flex::block::compress_into(packed, encoded)
+                .expect("LZ4 output buffer is sized for the worst case");
+        });
 
-    fn encoded(&self) -> &[u8] {
-        &self.encoded[..self.encoded_len]
+        let body_len = 1 + 4 * strips + self.encoded.iter().map(|(_, len)| len).sum::<usize>();
+        out.write_all(&timestamp_ns.to_le_bytes())?;
+        out.write_all(&(body_len as u64).to_le_bytes())?;
+        out.write_all(&[strips as u8])?;
+        for (_, len) in &self.encoded {
+            out.write_all(&(*len as u32).to_le_bytes())?;
+        }
+        for (encoded, len) in &self.encoded {
+            out.write_all(&encoded[..*len])?;
+        }
+        Ok(std::mem::replace(&mut self.previous, pixels))
     }
 }
 
-/// Reads frames written by [`CacheEncoder`], in order from the first frame.
+/// Reads records written by [`CacheEncoder`], in order from the first frame.
 struct CacheDecoder {
     /// The previous frame, packed BGR.
     previous: Vec<u8>,
@@ -451,35 +512,72 @@ impl CacheDecoder {
 
     /// Reads the next frame into `dst` (tightly packed BGRA, alpha 255) and returns its timestamp.
     fn read_frame<R: Read>(&mut self, reader: &mut R, dst: &mut [u8]) -> Result<i64> {
+        let pixel_count = self.packed.len() / 3;
+        if dst.len() != pixel_count * 4 {
+            bail!("GIF frame cache holds {pixel_count} pixels, expected {}.", dst.len() / 4);
+        }
         let mut header = [0u8; 16];
         reader.read_exact(&mut header)?;
         let timestamp_ns = i64::from_le_bytes(header[0..8].try_into().unwrap());
-        let compressed_len_u64 = u64::from_le_bytes(header[8..16].try_into().unwrap());
-        let max_compressed_len = lz4_flex::block::get_maximum_output_size(self.packed.len());
-        let compressed_len = usize::try_from(compressed_len_u64)
+        let body_len_u64 = u64::from_le_bytes(header[8..16].try_into().unwrap());
+        // Each strip's block is at most its worst-case LZ4 size, a little over its packed size.
+        let max_body_len = 1
+            + MAX_CACHE_STRIPS * (4 + 64)
+            + lz4_flex::block::get_maximum_output_size(self.packed.len());
+        let body_len = usize::try_from(body_len_u64)
             .ok()
-            .filter(|&len| len <= max_compressed_len)
+            .filter(|&len| len <= max_body_len)
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "Corrupted GIF frame cache: compressed length {compressed_len_u64} exceeds limit {max_compressed_len}."
+                    "Corrupted GIF frame cache: record length {body_len_u64} exceeds limit {max_body_len}."
                 )
             })?;
-        self.compressed.resize(compressed_len, 0);
+        self.compressed.resize(body_len, 0);
         reader.read_exact(&mut self.compressed)?;
-        let decoded = lz4_flex::block::decompress_into(&self.compressed, &mut self.packed)
-            .map_err(|e| anyhow::anyhow!("Corrupted GIF frame cache: {e}."))?;
-        if decoded != self.packed.len() {
-            bail!("Corrupted GIF frame cache: decoded {decoded} bytes, expected {}.", self.packed.len());
+
+        let strips = *self.compressed.first().context("Corrupted GIF frame cache: empty record.")? as usize;
+        if strips == 0 || strips > MAX_CACHE_STRIPS || strips > pixel_count {
+            bail!("Corrupted GIF frame cache: {strips} strips.");
         }
-        let (out, _) = dst.as_chunks_mut::<4>();
-        if out.len() * 3 != self.packed.len() {
-            bail!("GIF frame cache holds {} pixels, expected {}.", self.packed.len() / 3, out.len());
+        let (lengths, mut data) = self.compressed[1..]
+            .split_at_checked(4 * strips)
+            .context("Corrupted GIF frame cache: truncated record.")?;
+        let mut jobs = Vec::with_capacity(strips);
+        let (mut packed, mut previous, mut out) = (&mut self.packed[..], &mut self.previous[..], dst);
+        for (index, length) in lengths.as_chunks::<4>().0.iter().enumerate() {
+            let length = u32::from_le_bytes(*length) as usize;
+            let count = cache_strip(index, strips, pixel_count).len();
+            let (block, rest) = data
+                .split_at_checked(length)
+                .context("Corrupted GIF frame cache: truncated strip.")?;
+            data = rest;
+            let (k, rest) = std::mem::take(&mut packed).split_at_mut(count * 3);
+            packed = rest;
+            let (p, rest) = std::mem::take(&mut previous).split_at_mut(count * 3);
+            previous = rest;
+            let (o, rest) = std::mem::take(&mut out).split_at_mut(count * 4);
+            out = rest;
+            jobs.push((block, k, p, o));
         }
-        let (delta, _) = self.packed.as_chunks::<3>();
-        let (previous, _) = self.previous.as_chunks_mut::<3>();
-        for ((o, p), d) in out.iter_mut().zip(previous.iter_mut()).zip(delta) {
-            *p = [p[0] ^ d[0], p[1] ^ d[1], p[2] ^ d[2]];
-            *o = [p[0], p[1], p[2], 255];
+        if !data.is_empty() {
+            bail!("Corrupted GIF frame cache: {} bytes after the last strip.", data.len());
+        }
+        let failed = AtomicBool::new(false);
+        run_strips(jobs, |(block, packed, previous, out)| {
+            if !matches!(lz4_flex::block::decompress_into(block, packed), Ok(n) if n == packed.len()) {
+                failed.store(true, Ordering::Relaxed);
+                return;
+            }
+            let (delta, _) = packed.as_chunks::<3>();
+            let (previous, _) = previous.as_chunks_mut::<3>();
+            let (out, _) = out.as_chunks_mut::<4>();
+            for ((o, p), d) in out.iter_mut().zip(previous.iter_mut()).zip(delta) {
+                *p = [p[0] ^ d[0], p[1] ^ d[1], p[2] ^ d[2]];
+                *o = [p[0], p[1], p[2], 255];
+            }
+        });
+        if failed.into_inner() {
+            bail!("Corrupted GIF frame cache: a strip does not decode to its size.");
         }
         Ok(timestamp_ns)
     }
@@ -932,41 +1030,47 @@ mod tests {
 
     #[test]
     fn cache_codec_round_trips_changed_unchanged_and_noisy_frames() {
-        let (w, h) = (37usize, 11usize);
-        let mut state = 0x1234_5678_9ABC_DEF1u64;
-        let mut noise = move || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state as u8
-        };
-        let flat: Vec<u8> = (0..w * h).flat_map(|_| [10, 20, 30, 255]).collect();
-        let mut changed = flat.clone();
-        changed[4 * 100..4 * 103].copy_from_slice(&[1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255]);
-        let noisy: Vec<u8> = (0..w * h).flat_map(|_| [noise(), noise(), noise(), 255]).collect();
-        let frames = [flat.clone(), flat.clone(), changed, noisy.clone(), noisy, flat];
+        // A small frame is one strip; 1100 x 1000 splits into strips compressed on several threads.
+        for (w, h) in [(37usize, 11usize), (1100, 1000)] {
+            let mut state = 0x1234_5678_9ABC_DEF1u64;
+            let mut noise = move || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            };
+            let flat: Vec<u8> = (0..w * h).flat_map(|_| [10, 20, 30, 255]).collect();
+            let mut changed = flat.clone();
+            changed[4 * 100..4 * 103].copy_from_slice(&[1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255]);
+            let last = changed.len() - 4;
+            changed[last..].copy_from_slice(&[200, 201, 202, 255]);
+            let noisy: Vec<u8> = (0..w * h).flat_map(|_| [noise(), noise(), noise(), 255]).collect();
+            let frames = [flat.clone(), flat.clone(), changed, noisy.clone(), noisy, flat];
 
-        let mut encoder = CacheEncoder::new(w * h * 4);
-        let mut file = Vec::new();
-        for (i, frame) in frames.iter().enumerate() {
-            let recycled = encoder.encode(frame.clone());
-            assert_eq!(recycled.len(), w * h * 4, "the replaced reference is a whole frame buffer");
-            file.extend_from_slice(&(i as i64 * 7).to_le_bytes());
-            file.extend_from_slice(&(encoder.encoded().len() as u64).to_le_bytes());
-            file.extend_from_slice(encoder.encoded());
-            if i == 1 || i == 4 {
-                assert!(encoder.encoded().len() < 64, "an unchanged frame compresses to almost nothing");
+            let mut encoder = CacheEncoder::new(w * h * 4);
+            if w * h >= 2 * MIN_CACHE_STRIP_PIXELS && thread::available_parallelism().map_or(1, |n| n.get()) > 1 {
+                assert!(encoder.encoded.len() > 1, "a large frame is split into strips");
             }
-        }
+            let mut file = Vec::new();
+            for (i, frame) in frames.iter().enumerate() {
+                let before = file.len();
+                let recycled = encoder.encode(frame.clone(), i as i64 * 7, &mut file).unwrap();
+                assert_eq!(recycled.len(), w * h * 4, "the replaced reference is a whole frame buffer");
+                if i == 1 || i == 4 {
+                    // LZ4 spends a byte per 255 repeated bytes, so zeros shrink about 250 times.
+                    assert!(file.len() - before < w * h * 3 / 200 + 64, "an unchanged frame compresses to almost nothing");
+                }
+            }
 
-        let mut decoder = CacheDecoder::new(w * h * 4);
-        let mut reader = std::io::Cursor::new(file);
-        let mut dst = vec![0u8; w * h * 4];
-        for (i, frame) in frames.iter().enumerate() {
-            assert_eq!(decoder.read_frame(&mut reader, &mut dst).unwrap(), i as i64 * 7);
-            assert_eq!(&dst, frame, "frame {i}");
+            let mut decoder = CacheDecoder::new(w * h * 4);
+            let mut reader = std::io::Cursor::new(file);
+            let mut dst = vec![0u8; w * h * 4];
+            for (i, frame) in frames.iter().enumerate() {
+                assert_eq!(decoder.read_frame(&mut reader, &mut dst).unwrap(), i as i64 * 7);
+                assert!(&dst == frame, "{w} x {h} frame {i} round-trips");
+            }
+            assert!(decoder.read_frame(&mut reader, &mut dst).is_err(), "no frame past the end");
         }
-        assert!(decoder.read_frame(&mut reader, &mut dst).is_err(), "no frame past the end");
     }
 
     #[test]
@@ -1188,14 +1292,35 @@ mod tests {
         assert!(decoder.read_frame(&mut reader, &mut dst).is_err());
         assert!(decoder.compressed.is_empty());
 
-        // A frame that decodes to the wrong length is rejected too.
+        // Records whose strips decode to the wrong size, or whose lengths or strip count do not
+        // add up, are rejected too.
+        let record = |strips: u8, lengths: &[u32], data: &[u8]| {
+            let mut body = vec![strips];
+            for length in lengths {
+                body.extend_from_slice(&length.to_le_bytes());
+            }
+            body.extend_from_slice(data);
+            let mut bytes = 0i64.to_le_bytes().to_vec();
+            bytes.extend_from_slice(&(body.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(&body);
+            bytes
+        };
         let short = lz4_flex::block::compress(&[0u8; 10]);
-        let mut bad = Vec::new();
-        bad.extend_from_slice(&0i64.to_le_bytes());
-        bad.extend_from_slice(&(short.len() as u64).to_le_bytes());
-        bad.extend_from_slice(&short);
-        let mut reader = std::io::Cursor::new(bad);
-        assert!(CacheDecoder::new(64).read_frame(&mut reader, &mut dst).is_err());
+        let whole = lz4_flex::block::compress(&[0u8; 48]);
+        let bad_records = [
+            record(1, &[short.len() as u32], &short),
+            record(1, &[whole.len() as u32 + 1], &whole),
+            record(1, &[whole.len() as u32 - 1], &whole),
+            record(0, &[], &whole),
+            record(MAX_CACHE_STRIPS as u8 + 1, &[0; MAX_CACHE_STRIPS + 1], &[]),
+        ];
+        for bytes in bad_records {
+            let mut reader = std::io::Cursor::new(bytes);
+            assert!(CacheDecoder::new(64).read_frame(&mut reader, &mut dst).is_err());
+        }
+        let mut reader = std::io::Cursor::new(record(1, &[whole.len() as u32], &whole));
+        CacheDecoder::new(64).read_frame(&mut reader, &mut dst).unwrap();
+        assert_eq!(dst, [0, 0, 0, 255].repeat(16), "a well-formed record decodes");
     }
 
     #[test]
@@ -1343,11 +1468,7 @@ mod bench {
             // The capture thread's copy into a pooled buffer is not part of the cache cost.
             buffer.copy_from_slice(&sources[i % sources.len()]);
             let t = Instant::now();
-            buffer = encoder.encode(buffer);
-            let encoded = encoder.encoded();
-            file.extend_from_slice(&(i as i64).to_le_bytes());
-            file.extend_from_slice(&(encoded.len() as u64).to_le_bytes());
-            file.extend_from_slice(encoded);
+            buffer = encoder.encode(buffer, i as i64, file).unwrap();
             *secs += t.elapsed().as_secs_f64();
         }
     }
