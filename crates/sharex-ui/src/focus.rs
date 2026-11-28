@@ -471,7 +471,7 @@ where
 /// [`tab_stop`] for a control whose adorner outlines one part of it, Fluent's `IsTemplateFocusTarget` (a
 /// `ToggleSwitch`'s `SwitchAreaGrid`, under its header): `ring` gives that part's bounds from the control's. The
 /// whole control still comes into view when it takes the focus, as Avalonia brings the focused control into view.
-pub fn tab_stop_ring_on<E>(element: E, enabled: bool, p: &Palette, ring: fn(Bounds<Pixels>) -> Bounds<Pixels>) -> E
+pub(crate) fn tab_stop_ring_on<E>(element: E, enabled: bool, p: &Palette, ring: fn(Bounds<Pixels>) -> Bounds<Pixels>) -> E
 where
     E: StatefulInteractiveElement + Styled + ParentElement,
 {

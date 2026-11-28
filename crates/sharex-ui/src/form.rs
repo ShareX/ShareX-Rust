@@ -576,9 +576,11 @@ pub fn switch_pill(on: bool, enabled: bool, p: &Palette) -> gpui::Div {
 ///
 /// Only the header's text ([`crate::rounded_text::RoundedText::report_hit_bounds`]) and `SwitchAreaGrid`, the 52x22
 /// around the pill, take the pointer (#687): a click on either toggles the switch and focuses it, and the pointer on
-/// either gives the pill its pointer-over look. The rest of the control passes the pointer to what is under it, as
-/// the 6px under the header, the 5px rows above and below the switch area, and the column right of it do in the
-/// reference ([`switch_dead_zones`]). The focus adorner outlines the switch area, as Fluent's `IsTemplateFocusTarget`
+/// either gives the pill its pointer-over look. The rest of the control takes no click, focus, look or hand cursor,
+/// as the 6px under the header, the 5px rows above and below the switch area, and the column right of it take none
+/// in the reference ([`switch_dead_zones`]); the reference hands the pointer there to what is under the control, and
+/// this blocks it but the scroll wheel ([`SwitchDeadZones`]), which makes no difference under the History windows'
+/// switches. The focus adorner outlines the switch area, as Fluent's `IsTemplateFocusTarget`
 /// puts it there, and the screen reader's switch is the whole control, as Avalonia's peer is.
 pub fn toggle_switch(
     id: impl Into<ElementId>,
@@ -637,7 +639,7 @@ fn header_switch_area(control: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds::new(gpui::point(control.left(), top), gpui::size(px(SWITCH_AREA.0), px(SWITCH_AREA.1)))
 }
 
-/// The parts of `control` that pass the pointer through: all of it but the `hits` (each cut to the control), as
+/// The parts of `control` that don't take the pointer: all of it but the `hits` (each cut to the control), as
 /// rectangles in bands from the top down. GPUI hitboxes are rectangles, so the rest of a control that takes the
 /// pointer in a few parts of it is covered by these.
 pub(crate) fn switch_dead_zones(control: Bounds<Pixels>, hits: &[Bounds<Pixels>]) -> Vec<Bounds<Pixels>> {
@@ -803,7 +805,8 @@ struct SwitchClicks {
     /// The knob's release is not a click: set by the knob before the switch's click for that release comes.
     suppress: Cell<bool>,
     /// A key (or a touch tap) toggled the switch while its knob was pressed: the press is over, as the next frame
-    /// would see. A new press clears it. A screen reader's click comes as a mouse click.
+    /// would see. A new press clears it. A screen reader's click comes as a mouse click, but for a header
+    /// [`toggle_switch`], which handles it itself and sets this too.
     toggled: Cell<bool>,
 }
 

@@ -87,18 +87,25 @@ impl RoundedText {
     /// How far the shaped text's ink goes above and below its baseline (positive up, as the font's own bounds are).
     /// `None` if the text system knows no glyph's bounds.
     fn ink_extent(&self, line: &ShapedLine, window: &Window) -> Option<(f32, f32)> {
+        // GPUI's public bounds take a character, not a glyph: each glyph counts every character of its cluster (a
+        // Thai or Devanagari mark shaped with its base shares the base's index), at the glyph's vertical offset.
+        let mut starts: Vec<usize> = line.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| g.index)).collect();
+        starts.sort_unstable();
+        starts.dedup();
         let mut extent: Option<(f32, f32)> = None;
         for run in &line.runs {
             for glyph in &run.glyphs {
-                let Some(ch) = self.text.get(glyph.index..).and_then(|s| s.chars().next()) else { continue };
-                if ch.is_whitespace() {
-                    continue;
+                let end = starts.iter().copied().find(|&s| s > glyph.index).unwrap_or(self.text.len());
+                let Some(cluster) = self.text.get(glyph.index..end) else { continue };
+                // GPUI paints the glyph `position.y` below the baseline.
+                let dy = f32::from(glyph.position.y);
+                for ch in cluster.chars().filter(|c| !c.is_whitespace()) {
+                    // The character's box in font units turned to pixels, y up: `origin.y` is the ink's bottom.
+                    let Ok(b) = window.text_system().typographic_bounds(run.font_id, line.font_size, ch) else { continue };
+                    let (bottom, top) = (f32::from(b.origin.y), f32::from(b.origin.y + b.size.height));
+                    let (above, below) = extent.unwrap_or((f32::MIN, f32::MIN));
+                    extent = Some((above.max(top - dy), below.max(dy - bottom)));
                 }
-                // The glyph's box in font units turned to pixels, y up: `origin.y` is the ink's bottom.
-                let Ok(b) = window.text_system().typographic_bounds(run.font_id, line.font_size, ch) else { continue };
-                let (bottom, top) = (f32::from(b.origin.y), f32::from(b.origin.y + b.size.height));
-                let (above, below) = extent.unwrap_or((f32::MIN, f32::MIN));
-                extent = Some((above.max(top), below.max(-bottom)));
             }
         }
         extent
