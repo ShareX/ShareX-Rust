@@ -48,6 +48,9 @@ pub struct PixelEditorWindow {
 }
 
 /// Opens a Pixel editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen.
+/// Where Windows puts a minimized window (no other system puts a window there).
+const MINIMIZED_ORIGIN: f32 = -32000.0;
+
 /// What [`PixelEditorWindow::save_settings`] needs of the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Tracked {
@@ -57,8 +60,12 @@ pub(crate) struct Tracked {
 }
 
 impl Tracked {
-    /// `SaveNormalWindowPlacement` while the window is normal, and its state.
+    /// `SaveNormalWindowPlacement` while the window is normal, and its state. A minimized window changes nothing:
+    /// Windows moves it to (-32000, -32000) and keeps its size, and GPUI says nothing else about it.
     pub fn update(&mut self, bounds: (f32, f32, f32, f32), maximized: bool, full_screen: bool) {
+        if bounds.0 <= MINIMIZED_ORIGIN && bounds.1 <= MINIMIZED_ORIGIN {
+            return;
+        }
         self.maximized = maximized;
         self.full_screen = full_screen;
         if !maximized && !full_screen && bounds.2 > 0.0 && bounds.3 > 0.0 {
@@ -131,7 +138,9 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
         view.update(cx, |v, cx| {
             v.refresh_start_screen();
             v.track_placement(window);
-            cx.observe_window_bounds(window, |v, window, _| v.track_placement(window)).detach();
+            // Sampled after the change has settled, as `QueueWindowPlacementSave` posts its save: on X11 the bounds and
+            // the maximized state arrive separately.
+            cx.observe_window_bounds(window, |_, window, cx| cx.defer_in(window, |v, window, _| v.track_placement(window))).detach();
         });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
@@ -424,6 +433,11 @@ mod tests {
         let mut state = WindowState::default();
         t.save(true, &mut state);
         assert_eq!(state, WindowState { location: DrawingPoint::new(10, 20), size: DrawingSize::new(900, 700), is_maximized: true });
+        // Minimized (Windows' off-screen spot, the size kept) changes nothing, also when ShareX quits then.
+        t.update((-32000.0, -32000.0, 900.0, 700.0), false, false);
+        let mut minimized = WindowState::default();
+        t.save(true, &mut minimized);
+        assert_eq!(minimized, state);
         // Full screen keeps the flag as it was; restored, the window is normal again.
         t.update((0.0, 0.0, 2560.0, 1440.0), false, true);
         t.save(true, &mut state);
