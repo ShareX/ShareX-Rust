@@ -302,13 +302,16 @@ const HOTKEY_BUTTON_CHROME: f32 = 2.0 * 16.0 + 2.0 * 1.0;
 /// The column spacing in a row's hotkey cell and the status icon's width after it.
 const HOTKEY_STATUS: f32 = 4.0 + 32.0;
 
-/// How wide the hotkey column is, from the widths of the rows' hotkey texts (as drawn: "Press a hotkey" on the row
-/// being recorded) and of the "Hotkey" heading. The heading and every row's hotkey cell share an `Auto` column
-/// (`SharedSizeGroup="HotkeyGroupWidth"`) and the buttons another (`HotkeyButtonWidth`), so the column is as wide as
-/// the widest of them; a button has no minimum width. Avalonia rounds each desired width up to whole pixels.
-fn hotkey_column_width(texts: impl IntoIterator<Item = f32>, heading: f32) -> f32 {
+/// How wide the hotkey buttons and the hotkey column are, from the widths of the rows' hotkey texts (as drawn: "Press a
+/// hotkey" on the row being recorded) and of the "Hotkey" heading. The buttons share an `Auto` column
+/// (`SharedSizeGroup="HotkeyButtonWidth"`), so they're as wide as the widest one (a button has no minimum width). The
+/// heading and every row's hotkey cell share another (`HotkeyGroupWidth`); when the heading is the wider, a row's cell
+/// keeps its button and status icon at their own widths and the rest of the column stays empty after them. Avalonia
+/// rounds each desired width up to whole pixels.
+fn hotkey_column_width(texts: impl IntoIterator<Item = f32>, heading: f32) -> (f32, f32) {
     let button = texts.into_iter().map(|w| w.ceil() + HOTKEY_BUTTON_CHROME).fold(None, |m: Option<f32>, w| Some(m.map_or(w, |m| m.max(w))));
-    button.map_or(0.0, |b| b + HOTKEY_STATUS).max(heading.ceil())
+    let column = button.map_or(0.0, |b| b + HOTKEY_STATUS).max(heading.ceil());
+    (button.unwrap_or(0.0), column)
 }
 
 /// How wide `text` is in `family` at `size`, not rounded.
@@ -419,8 +422,8 @@ impl Render for HotkeySettingsWindow {
             .map(|(index, hk)| if self.capturing == Some(index) { tr(m::HotkeySettingsWindow_PressAHotkey).to_string() } else { hk.hotkey_info.display() })
             .collect();
         let heading = tr(m::HotkeySettingsWindow_Hotkey).to_uppercase();
-        let hotkey_column = hotkey_column_width(hotkey_texts.iter().map(|t| text_width(t, theme.font_family, 13.0, window)), text_width(&heading, theme.font_family, 12.0, window));
-        let hotkey_button = (hotkey_column - HOTKEY_STATUS).max(0.0);
+        let (hotkey_button, hotkey_column) = hotkey_column_width(hotkey_texts.iter().map(|t| text_width(t, theme.font_family, 13.0, window)), text_width(&heading, theme.font_family, 12.0, window));
+        let hotkey_trailing = (hotkey_column - hotkey_button - HOTKEY_STATUS).max(0.0);
         // The `ListBox` is one tab stop: the arrow keys move the selection, and the buttons in a row are reached with
         // the pointer, not with Tab (`TabNavigation="Once"`).
         let focus = sharex_ui::focus::list_focus("hotkey-rows", window, cx);
@@ -516,7 +519,6 @@ impl Render for HotkeySettingsWindow {
                         sharex_ui::a11y::name(button_frame(("hotkey", index), &p, false, false), hotkey_text.clone())
                             .tab_stop(false)
                             .w(px(hotkey_button))
-                            .flex_none()
                             .h(px(34.0))
                             .px(px(16.0))
                             .py(px(4.0))
@@ -532,6 +534,8 @@ impl Render for HotkeySettingsWindow {
                         div()
                             .id(("status", index))
                             .w(px(32.0))
+                            // The column's room beyond the button and the icon, when the heading is the wider.
+                            .mr(px(hotkey_trailing))
                             .h(px(34.0))
                             .flex()
                             .items_center()
@@ -563,7 +567,7 @@ impl Render for HotkeySettingsWindow {
                     .text_size(px(12.0))
                     .text_color(hsla(p.text_secondary))
                     .child(div().flex_1().child(tr(m::HotkeySettingsWindow_Task).to_uppercase()))
-                    .child(div().w(px(hotkey_column)).flex_none().child(heading)),
+                    .child(div().w(px(hotkey_column)).flex_none().whitespace_nowrap().child(heading)),
             )
             .child(rows.vertical_scroll_bar(&scroll, cx))
             .when(empty, |d| {
@@ -789,13 +793,13 @@ mod tests {
     #[test]
     fn the_hotkey_column_fits_the_widest_button_and_the_heading() {
         // Every hotkey "None" (29.6px of text): 30 + 32 padding + 2 border = 64, then 4 + 32 for the status icon.
-        assert_eq!(hotkey_column_width([29.6, 29.6], 48.2), 100.0);
+        assert_eq!(hotkey_column_width([29.6, 29.6], 48.2), (64.0, 100.0));
         // A long hotkey widens every row's column; the row being recorded counts with its "Press a hotkey" text.
-        assert_eq!(hotkey_column_width([29.6, 190.1, 88.0], 48.2), 191.0 + 34.0 + 36.0);
+        assert_eq!(hotkey_column_width([29.6, 190.1, 88.0], 48.2), (191.0 + 34.0, 191.0 + 34.0 + 36.0));
         // With no rows the heading alone sizes it.
-        assert_eq!(hotkey_column_width([], 48.2), 49.0);
-        // The heading wins when it's wider than every button.
-        assert_eq!(hotkey_column_width([1.0], 120.0), 120.0);
+        assert_eq!(hotkey_column_width([], 48.2), (0.0, 49.0));
+        // The heading wins when it's wider than every row's cell; the buttons keep their own width.
+        assert_eq!(hotkey_column_width([1.0], 120.0), (35.0, 120.0));
     }
 
     #[test]
