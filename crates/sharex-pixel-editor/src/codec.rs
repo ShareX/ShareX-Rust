@@ -56,13 +56,58 @@ pub fn decode(bytes: &[u8]) -> Result<PixelBuffer> {
 
 /// The most memory one decoded image may take: 4 GiB, far above any sprite (8192 x 8192 is 256 MiB) or tileset strip
 /// the C# app writes (513 tiles of 512 x 512 is about 2 GiB). Skia has no limit; the `image` crate's default of
-/// 512 MiB would turn a large tileset strip into "no pixels" and lose it on the next save. Within the limit the
-/// `image` crate allocates as any other part of the app does; beyond it opening fails with an error, never an abort.
+/// 512 MiB would turn a large tileset strip into "no pixels" and lose it on the next save. Beyond the limit opening
+/// fails with an error, and within it the buffers are reserved so that running out of memory is an error too, never
+/// an abort.
 pub const MAX_DECODE_BYTES: u64 = 4 << 30;
 
+/// A buffer of `len` zero bytes, or an error when the memory cannot be had.
+fn try_zeroed(len: usize) -> Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(len).ok().context("not enough memory to decode the image")?;
+    buffer.resize(len, 0);
+    Ok(buffer)
+}
+
+/// The decoder's samples as straight 8-bit ARGB, converted as the `image` crate's `to_rgba8` does (16-bit samples to
+/// `(v + 128) / 257`, floats clamped to 0..1 and rounded, grey to all three colours), into a buffer reserved so that
+/// running out of memory is an error.
+fn to_argb(raw: &[u8], color: image::ColorType, pixels: usize) -> Result<Vec<u32>> {
+    let channels = usize::from(color.channel_count());
+    let sample_bytes = usize::from(color.bytes_per_pixel()) / channels;
+    let sample = |at: usize| -> u32 {
+        match sample_bytes {
+            1 => u32::from(raw[at]),
+            2 => (u32::from(u16::from_ne_bytes([raw[at], raw[at + 1]])) + 128) / 257,
+            _ => {
+                let f = f32::from_ne_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]);
+                // `normalize_float`: NaN and anything from 1 up are white.
+                let clamped = if f.is_nan() || f >= 1.0 { 1.0 } else { f.max(0.0) };
+                (clamped * 255.0).round() as u32
+            }
+        }
+    };
+    let mut out: Vec<u32> = Vec::new();
+    out.try_reserve_exact(pixels).ok().context("not enough memory to decode the image")?;
+    let stride = channels * sample_bytes;
+    for i in 0..pixels {
+        let at = i * stride;
+        let s = |c: usize| sample(at + c * sample_bytes);
+        let (r, g, b, a) = match (color.has_color(), color.has_alpha()) {
+            (false, false) => (s(0), s(0), s(0), 255),
+            (false, true) => (s(0), s(0), s(0), s(1)),
+            (true, false) => (s(0), s(1), s(2), 255),
+            (true, true) => (s(0), s(1), s(2), s(3)),
+        };
+        out.push((a << 24) | (r << 16) | (g << 8) | b);
+    }
+    Ok(out)
+}
+
 /// [`decode`] with `SKBitmap.Decode`'s two ways of failing kept apart: an error when no codec can open the data (its
-/// format or header is unreadable; C# throws) or the image is larger than [`MAX_DECODE_BYTES`], and `None` when the
-/// header reads but the pixels do not (C# gets null). One decoder reads the header and then the pixels.
+/// format or header is unreadable; C# throws) or the image is larger than [`MAX_DECODE_BYTES`] or the memory, and
+/// `None` when the header reads but the pixels do not (C# gets null). One decoder reads the header and then the pixels
+/// into a buffer reserved beforehand.
 pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().context("reading the image")?;
     if reader.format().is_none() {
@@ -80,23 +125,25 @@ pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
         Err(e) => return Err(anyhow::Error::new(e).context("the image's header cannot be read")),
     };
     // `ImageReader::into_decoder` checks only the sides; the allocation limit is checked here, before anything is
-    // allocated: the decoder's buffer and the RGBA copy, whichever is larger.
+    // allocated: the decoder's buffer and the pixels, whichever is larger.
     let (w, h) = image::ImageDecoder::dimensions(&decoder);
-    let needed = image::ImageDecoder::total_bytes(&decoder).max(u64::from(w) * u64::from(h) * 4);
-    if needed > MAX_DECODE_BYTES {
+    let total = image::ImageDecoder::total_bytes(&decoder);
+    if total.max(u64::from(w) * u64::from(h) * 4) > MAX_DECODE_BYTES {
         anyhow::bail!("the image is too large to decode ({w} x {h})");
     }
-    let image = match image::DynamicImage::from_decoder(decoder) {
-        Ok(image) => image,
+    let color = image::ImageDecoder::color_type(&decoder);
+    let mut raw = try_zeroed(total as usize)?;
+    match image::ImageDecoder::read_image(decoder, &mut raw) {
+        Ok(()) => {}
         Err(image::ImageError::Limits(e)) => return Err(anyhow::Error::new(e).context("the image is too large to decode")),
         Err(_) => return Ok(None),
-    };
-    let image = image.to_rgba8();
-    let mut buffer = from_rgba(image.width(), image.height(), image.as_raw());
-    for p in buffer.pixels_mut() {
+    }
+    let mut pixels = to_argb(&raw, color, w as usize * h as usize)?;
+    drop(raw);
+    for p in &mut pixels {
         *p = skia_premultiply_round_trip(*p);
     }
-    Ok(Some(buffer))
+    Ok(Some(PixelBuffer::from_pixels(w as i32, h as i32, pixels)))
 }
 
 /// A PNG of the buffer (straight alpha, 8 bits per channel). C# writes it with Skia, so the bytes differ; the pixels
@@ -127,6 +174,23 @@ mod tests {
         let crc = crc32(&png[12..29]);
         png[29..33].copy_from_slice(&crc.to_be_bytes());
         png
+    }
+
+    #[test]
+    fn other_sample_formats_convert_as_the_image_crate_does() {
+        // 16-bit grey with alpha, and 8-bit RGB: the same pixels as `to_rgba8`, then the premultiplication round trip.
+        let la16 = image::ImageBuffer::<image::LumaA<u16>, _>::from_fn(7, 3, |x, y| image::LumaA([(x * 9001 + y * 300) as u16, (y * 30000 + x * 77) as u16]));
+        let rgb8 = image::ImageBuffer::<image::Rgb<u8>, _>::from_fn(5, 2, |x, y| image::Rgb([(x * 50) as u8, (y * 120) as u8, (x * y * 30) as u8]));
+        for image in [image::DynamicImage::ImageLumaA16(la16), image::DynamicImage::ImageRgb8(rgb8)] {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            let expected = image.to_rgba8();
+            let mut expected = from_rgba(expected.width(), expected.height(), expected.as_raw());
+            for p in expected.pixels_mut() {
+                *p = skia_premultiply_round_trip(*p);
+            }
+            assert_eq!(decode_bitmap(png.get_ref()).unwrap().unwrap(), expected);
+        }
     }
 
     #[test]
