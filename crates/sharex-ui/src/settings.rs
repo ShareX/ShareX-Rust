@@ -836,7 +836,7 @@ impl Render for SettingsView {
         let ring = crate::focus::keyboard_focused(&focus, window, cx);
         let current = visible.iter().position(|pg| pg.id == self.selected);
         let ids: Vec<&'static str> = visible.iter().map(|pg| pg.id).collect();
-        let pointer = crate::list_item::pointer("settings-nav", &ids, window, cx);
+        let pointer = crate::list_item::pointer("settings-nav", |k| ids.contains(&k), window, cx);
         let view = cx.entity().downgrade();
         let to = scroll.clone();
         let select = move |n: usize, _: &mut Window, cx: &mut App| {

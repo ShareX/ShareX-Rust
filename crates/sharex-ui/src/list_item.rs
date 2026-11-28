@@ -5,7 +5,8 @@
 //! pointer until it is released: while it is held no other item shows the pointer over it, and a `TreeViewItem` dragged
 //! off shows its rest look. GPUI's `hover()` drops after any key press until the pointer moves, `active()` stays on
 //! wherever the pointer goes, and `hover()` follows the pointer during a press, so both are tracked here instead, by
-//! each item's key (a filter can drop items or move them).
+//! each item's key (a filter can drop items or move them). The key must follow the item element's id: GPUI keeps an
+//! element's hover state under its id, so a key that moves while the id stays would light the wrong item.
 
 use gpui::{
     canvas, App, Context, DispatchPhase, Entity, HoverListenerMode, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
@@ -24,12 +25,12 @@ pub struct ListPointer {
 }
 
 impl ListPointer {
-    /// Forgets items that are no longer listed: one dropped from the list while the pointer was over it never hears
+    /// Forgets items that are no longer `listed`: one dropped from the list while the pointer was over it never hears
     /// the pointer leave. Returns whether anything changed.
-    pub fn retain(&mut self, listed: &[&str]) -> bool {
+    pub fn retain(&mut self, listed: impl Fn(&str) -> bool) -> bool {
         let mut changed = false;
         for key in [&mut self.over, &mut self.held] {
-            if key.as_ref().is_some_and(|k| !listed.contains(&k.as_ref())) {
+            if key.as_ref().is_some_and(|k| !listed(k.as_ref())) {
                 *key = None;
                 changed = true;
             }
@@ -38,9 +39,10 @@ impl ListPointer {
     }
 }
 
-/// The pointer state of the list `list`, whose items are `listed` this frame, kept across frames. A press ends when the
-/// window is deactivated, as the press's pointer capture does in Avalonia.
-pub fn pointer(list: &str, listed: &[&str], window: &mut Window, cx: &mut App) -> Entity<ListPointer> {
+/// The pointer state of the list `list`, kept across frames; `listed` says whether a key is in the list this frame (all
+/// of it, not only the rows drawn). A press ends when the window is deactivated, as the press's pointer capture does
+/// in Avalonia.
+pub fn pointer(list: &str, listed: impl Fn(&str) -> bool, window: &mut Window, cx: &mut App) -> Entity<ListPointer> {
     let state = window.use_keyed_state(SharedString::from(format!("{list}-pointer")), cx, |_, _| ListPointer::default());
     let inactive = !window.is_window_active();
     state.update(cx, |s, _| {
@@ -52,12 +54,17 @@ pub fn pointer(list: &str, listed: &[&str], window: &mut Window, cx: &mut App) -
     state
 }
 
+/// Whether the pointer is over the item `key` (`:pointerover`) and whether a left press on it is held (`:pressed`). A
+/// held press keeps the pointer: no other item is under it until the press ends.
+pub fn pointer_state(key: &str, p: &ListPointer) -> (bool, bool) {
+    let is = |k: &Option<SharedString>| k.as_ref().is_some_and(|k| k.as_ref() == key);
+    (is(&p.over) && (p.held.is_none() || is(&p.held)), is(&p.held))
+}
+
 /// The background of the item `key`.
 pub fn background(brushes: &ListItemBrushes, selected: bool, key: &str, p: &ListPointer) -> Rgba8 {
-    let is = |k: &Option<SharedString>| k.as_ref().is_some_and(|k| k.as_ref() == key);
-    // A held press keeps the pointer: no other item is under it until the press ends.
-    let pointer_over = is(&p.over) && (p.held.is_none() || is(&p.held));
-    brushes.background(ListItemState { selected, pointer_over, pressed: is(&p.held) })
+    let (pointer_over, pressed) = pointer_state(key, p);
+    brushes.background(ListItemState { selected, pointer_over, pressed })
 }
 
 /// `p` as drawn: no item is under a pointer that has left the window (`left_window`, or a `MouseExitEvent` since the
@@ -68,6 +75,11 @@ fn in_window(p: &ListPointer, left_window: bool) -> ListPointer {
         p.over = None;
     }
     p
+}
+
+/// `state` as drawn this frame. Windows sends no `MouseExitEvent`; X11, Wayland and macOS do ([`exit_tracker`]).
+fn drawn(state: &Entity<ListPointer>, window: &Window, cx: &App) -> ListPointer {
+    in_window(state.read(cx), crate::sys::pointer_left_window(window))
 }
 
 /// Gives `element`, the item `key` of the list whose pointer is tracked in `state`, its background, and tracks the
@@ -81,13 +93,39 @@ pub fn item<E: StatefulInteractiveElement + Styled>(
     window: &Window,
     cx: &App,
 ) -> E {
-    // Windows sends no `MouseExitEvent`; X11, Wayland and macOS do ([`exit_tracker`]).
-    let p = in_window(state.read(cx), crate::sys::pointer_left_window(window));
-    let bg = background(brushes, selected, &key, &p);
+    let bg = background(brushes, selected, &key, &drawn(state, window, cx));
+    track(element.bg(crate::hsla(bg)), key, state)
+}
+
+/// Gives `element`, the item `key` of the list whose pointer is tracked in `state`, the background `fill` while the
+/// pointer is over it, and tracks the pointer over it and a left press on it. For the lists whose ShareX style sets
+/// the `:pointerover` background itself (`Control.Background.Hover`), which also wins over Fluent's `:pressed` one.
+pub fn hover_fill<E: StatefulInteractiveElement + Styled>(
+    element: E,
+    key: SharedString,
+    fill: Option<Rgba8>,
+    state: &Entity<ListPointer>,
+    window: &Window,
+    cx: &App,
+) -> E {
+    let (over, _) = pointer_state(&key, &drawn(state, window, cx));
+    let element = match fill {
+        Some(fill) if over => element.bg(crate::hsla(fill)),
+        _ => element,
+    };
+    track(element, key, state)
+}
+
+/// Whether the pointer is over the item `key` this frame, for a list that draws the look on a part of the item.
+pub fn is_pointer_over(key: &str, state: &Entity<ListPointer>, window: &Window, cx: &App) -> bool {
+    pointer_state(key, &drawn(state, window, cx)).0
+}
+
+/// Tracks the pointer over `element`, the item `key`, and a left press on it, in `state`.
+pub fn track<E: StatefulInteractiveElement>(element: E, key: SharedString, state: &Entity<ListPointer>) -> E {
     let (hover, down, up, out) = (state.clone(), state.clone(), state.clone(), state.clone());
     let (k_hover, k_down) = (key.clone(), key);
     element
-        .bg(crate::hsla(bg))
         .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
         .on_hover(move |&over, _, cx| {
             hover.update(cx, |s, cx| {
@@ -108,8 +146,8 @@ pub fn item<E: StatefulInteractiveElement + Styled>(
         .on_mouse_up_out(MouseButton::Left, move |_, _, cx| out.update(cx, |s, cx| set_held(s, None, cx)))
 }
 
-/// An empty element that notes in `state` when the pointer leaves the window, until it moves or presses in it again. Put
-/// it in the list, once.
+/// An empty element that notes in `state` when the pointer leaves the window, until it moves or presses in it again, and
+/// ends a held press when the pointer moves without the button. Put it in the list, once.
 pub fn exit_tracker(state: &Entity<ListPointer>) -> impl IntoElement {
     let state = state.clone();
     canvas(
@@ -129,9 +167,14 @@ pub fn exit_tracker(state: &Entity<ListPointer>) -> impl IntoElement {
                     mark(true, &exit, cx);
                 }
             });
-            window.on_mouse_event(move |_: &MouseMoveEvent, phase, _, cx| {
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
                     mark(false, &moved, cx);
+                    // A press whose release GPUI never got (a file dragged out of the window ends in the system's drag
+                    // loop) is over once the pointer moves without the button.
+                    if e.pressed_button != Some(MouseButton::Left) {
+                        moved.update(cx, |s, cx| set_held(s, None, cx));
+                    }
                 }
             });
             window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
@@ -188,11 +231,11 @@ mod tests {
     fn an_item_dropped_from_the_list_is_forgotten() {
         // The pointer was over "c" when a search hid it; it comes back with the pointer elsewhere.
         let mut p = at(Some("c"), None);
-        assert!(!p.retain(&["a", "b", "c"]));
-        assert!(p.retain(&["a"]));
+        assert!(!p.retain(|k| ["a", "b", "c"].contains(&k)));
+        assert!(p.retain(|k| k == "a"));
         assert_eq!(p, at(None, None));
         let mut p = at(Some("a"), Some("b"));
-        assert!(p.retain(&["a"]));
+        assert!(p.retain(|k| k == "a"));
         assert_eq!(p, at(Some("a"), None));
     }
 }
