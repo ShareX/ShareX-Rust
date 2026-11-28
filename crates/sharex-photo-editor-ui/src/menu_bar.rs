@@ -11,7 +11,8 @@ use std::rc::Rc;
 /// The editor's menu look (`PhotoEditorTheme.axaml`'s `Menu`, `MenuItem` and presenter styles), measured on the C#
 /// app's File and View menus: a 1px #1E1E1E border, 4px padding and 4px scroller margins above and below, 24px rows
 /// with the text 10px in, 1px #474747 separators with 3px above and below, the check column 16px wide and 8px from the
-/// text, the input gestures 28px after the header in 11px and Fluent's 60% white, disabled text in Fluent's 40% white
+/// text, the input gestures 28px after the header in 11px and Fluent's 60% white, the chevron column 20px (Fluent's
+/// 12px margin and 8px path, the path scaled to 0.55 about its centre), disabled text in Fluent's 40% white
 /// (the template's brushes win over the theme's `:disabled` setter), the accent gradient under the pointer.
 pub fn menu_look(cx: &App) -> Rc<MenuLook> {
     use sharex_theme::photo_editor::colors as c;
@@ -41,8 +42,8 @@ pub fn menu_look(cx: &App) -> Rc<MenuLook> {
         gesture: over(0.6),
         gesture_size: 11.0,
         gesture_margin: 28.0,
-        chevron_column: 22.0,
-        chevron_inset: 3.0,
+        chevron_column: 20.0,
+        chevron_center: 4.0,
         chevron_size: 12.0,
         separator: c::DIVIDER,
         separator_margin_x: 0.0,

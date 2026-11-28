@@ -463,9 +463,10 @@ pub struct MenuLook {
     pub gesture: Rgba8,
     pub gesture_size: f32,
     pub gesture_margin: f32,
-    /// The column after the input gestures, when an item has a submenu, and the chevron's room from its right edge.
+    /// The column after the input gestures, when an item has a submenu; the chevron's centre from the column's right
+    /// edge (it may reach past the edge, as a path scaled about its centre does); the chevron's size.
     pub chevron_column: f32,
-    pub chevron_inset: f32,
+    pub chevron_center: f32,
     pub chevron_size: f32,
     pub separator: Rgba8,
     pub separator_margin_x: f32,
@@ -906,7 +907,9 @@ impl FlyoutMenu {
     /// This menu's size, measured with the theme's font (the look's, with one).
     pub fn size(&self, cx: &App) -> gpui::Size<Pixels> {
         match &self.look {
-            Some(look) => measure_look(&(self.source)(cx), look, cx),
+            // Once drawn, the size it was laid out at.
+            Some(_) if self.bounds.get().is_some() => self.bounds.get().map(|b| b.size).expect("checked"),
+            Some(look) => measure_look(&(self.source)(cx), look, None, cx),
             None => measure_menu(&(self.source)(cx), self.style(), self.trim_toggle, cx),
         }
     }
@@ -969,7 +972,7 @@ impl Render for FlyoutMenu {
         let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
         let any_icons = has_icons(&entries);
         let gesture_width = match &look {
-            Some(l) => look_gesture_width(&entries, l, cx),
+            Some(l) => look_gesture_width(&entries, l, Some(window), cx),
             None => gesture_column_width(&entries, full, cx),
         };
 
@@ -1327,7 +1330,16 @@ impl FlyoutMenu {
                     .when(hover, |d| d.group_hover(SharedString::from(format!("{}-item-{index}", self.id)), move |s| s.text_color(hsla(accent_fg))))
                     .children(item.gesture.clone()),
             )
-            .when(r.any_children, |d| d.child(div().flex_none().w(px(l.chevron_column)).pr(px(l.chevron_inset)).flex().justify_end().children(chevron)));
+            .when(r.any_children, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .relative()
+                        .w(px(l.chevron_column))
+                        .h_full()
+                        .children(chevron.map(|c| div().absolute().top_0().bottom_0().right(px(l.chevron_center - l.chevron_size / 2.0)).flex().items_center().child(c))),
+                )
+            });
         let entity = cx.entity();
         if item.enabled {
             let depth = self.depth;
@@ -1635,33 +1647,51 @@ fn text_width(text: &str, family: &'static str, size: f32, weight: FontWeight, c
     text.chars().map(|c| system.advance(id, px(size), c).map(|a| f32::from(a.width)).unwrap_or(0.0)).sum()
 }
 
+/// A line's width as the window shapes it (kerning included), which is how the reference measures a `TextBlock`; the
+/// advance sum of [`text_width`] comes out a few pixels wider on a menu of shortcuts.
+fn shaped_width(text: &str, family: &'static str, size: f32, window: &Window) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let run = gpui::TextRun { len: text.len(), font: gpui::font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    f32::from(window.text_system().layout_line(text, px(size), &[run], None).width)
+}
+
+/// How a look measures a line: shaped in a window, else by its advances (a submenu's size before it is drawn).
+fn look_text_width(text: &str, size: f32, look: &MenuLook, window: Option<&Window>, cx: &App) -> f32 {
+    match window {
+        Some(window) => shaped_width(text, look.font_family, size, window),
+        None => text_width(text, look.font_family, size, FontWeight::NORMAL, cx),
+    }
+}
+
 /// The widest input gesture of a menu in a look.
-fn look_gesture_width(entries: &[FlyoutEntry], look: &MenuLook, cx: &App) -> f32 {
+fn look_gesture_width(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window>, cx: &App) -> f32 {
     entries
         .iter()
         .filter_map(|e| match e {
             FlyoutEntry::Item(i) => i.gesture.as_ref(),
             FlyoutEntry::Separator => None,
         })
-        .map(|g| text_width(g, look.font_family, look.gesture_size, FontWeight::NORMAL, cx))
+        .map(|g| look_text_width(g, look.gesture_size, look, window, cx))
         .fold(0.0, f32::max)
 }
 
 /// The size a menu takes in a look: border, padding, the check column when an item has a check mark, the widest
 /// header, the gesture margin and column, and the chevron column when an item has a submenu.
-fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, cx: &App) -> gpui::Size<gpui::Pixels> {
+fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window>, cx: &App) -> gpui::Size<gpui::Pixels> {
     let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
     let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
     let header = entries
         .iter()
         .filter_map(|e| match e {
-            FlyoutEntry::Item(i) => Some(text_width(&i.label, look.font_family, look.text_size, FontWeight::NORMAL, cx)),
+            FlyoutEntry::Item(i) => Some(look_text_width(&i.label, look.text_size, look, window, cx)),
             FlyoutEntry::Separator => None,
         })
         .fold(0.0f32, f32::max);
     let check = if any_toggles { look.check_column + look.check_gap } else { 0.0 };
     let chevron = if any_children { look.chevron_column } else { 0.0 };
-    let width = 2.0 + 2.0 * look.item_padding_x + check + header + look.gesture_margin + look_gesture_width(entries, look, cx) + chevron;
+    let width = 2.0 + 2.0 * look.item_padding_x + check + header + look.gesture_margin + look_gesture_width(entries, look, window, cx) + chevron;
     let rows: f32 = entries.iter().map(|e| entry_height(e, Style { look: Some(LookSizes::of(look)), ..Style::default() }, &Theme::get(cx).density)).sum();
     gpui::size(px(width.ceil()), px(2.0 + 2.0 * look.padding_y + 8.0 + rows))
 }
