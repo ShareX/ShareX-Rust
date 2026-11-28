@@ -258,11 +258,11 @@ impl EditorSettings {
         self.export_scale = self.export_scale.clamp(1, 64);
         self.timeline_cell_size = self.timeline_cell_size.clamp(16, 48);
         self.text_size = self.text_size.clamp(4, 256);
-        // `!(x >= 0)` is true for NaN too.
-        if !(self.right_dock_width >= 0.0) {
+        // C#'s `!(x >= 0)` is true for NaN too.
+        if self.right_dock_width.is_nan() || self.right_dock_width < 0.0 {
             self.right_dock_width = 290.0;
         }
-        if !(self.timeline_height >= 0.0) {
+        if self.timeline_height.is_nan() || self.timeline_height < 0.0 {
             self.timeline_height = 196.0;
         }
         if self.export_format.is_empty() {
