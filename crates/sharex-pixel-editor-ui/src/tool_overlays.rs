@@ -185,7 +185,7 @@ pub(crate) fn paint(window: &mut Window, o: Point<Pixels>, items: &[Placed]) {
 pub(crate) fn paint_preview(window: &mut Window, o: Point<Pixels>, preview: &Preview, zoom: f64, pan: (f64, f64), canvas: (f64, f64)) {
     let dark = overlays::with_opacity(BLACK, 0.8);
     let light = overlays::with_opacity(WHITE, 0.9);
-    let edges: Vec<Edge> = preview
+    let edges: Vec<(Edge, f64)> = preview
         .at
         .iter()
         .flat_map(|&(hx, hy)| {
@@ -195,13 +195,13 @@ pub(crate) fn paint_preview(window: &mut Window, o: Point<Pixels>, preview: &Pre
                 (a.0, a.1, b.0, b.1)
             })
         })
-        .filter_map(|e| overlays::clip_edge(e, canvas).map(|(e, _)| e))
+        .filter_map(|e| overlays::clip_edge(e, canvas))
         .collect();
-    for &e in &edges {
+    for &(e, _) in &edges {
         overlays::paint_edge(window, o, e, dark, None);
     }
-    for &e in &edges {
-        overlays::paint_edge(window, o, e, light, Some((2.0, 2.0, 0.0)));
+    for &(e, skipped) in &edges {
+        overlays::paint_edge(window, o, e, light, Some((2.0, 2.0, skipped)));
     }
 }
 

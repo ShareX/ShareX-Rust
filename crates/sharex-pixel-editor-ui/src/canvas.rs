@@ -393,6 +393,16 @@ impl PixelEditorWindow {
         self.tool_move(at, m, cx);
     }
 
+    /// A move that arrives without the stroke's button held: GPUI lets go of the pointer on any release, so the
+    /// stroke's own release can be missed outside the window; the stroke ends where the pointer is now.
+    pub(crate) fn missed_release(&mut self, at: (f64, f64), pressed: Option<MouseButton>, m: gpui::Modifiers, cx: &mut Context<Self>) {
+        let button = if self.canvas.tool_right { MouseButton::Right } else { MouseButton::Left };
+        // During a pan the middle button is the one held; the pan's end cancels the stroke instead.
+        if self.canvas.tool_down && !self.is_panning() && pressed != Some(button) {
+            self.tool_release(button, at, m, cx);
+        }
+    }
+
     /// `OnPointerExited`.
     pub(crate) fn canvas_pointer_left(&mut self, cx: &mut Context<Self>) {
         if self.canvas.hovering {
@@ -406,6 +416,9 @@ impl PixelEditorWindow {
     /// `OnPointerReleased`: ends a pan, or the tool's stroke.
     fn canvas_release(&mut self, e: &MouseUpEvent, at: (f64, f64), cx: &mut Context<Self>) {
         if self.canvas.pan_last.take().is_some() {
+            // Any release ends the pan and lets go of the pointer, and C# cancels a stroke that loses the pointer
+            // (`OnPointerCaptureLost`).
+            self.abort_tool(cx);
             cx.notify();
             return;
         }
@@ -537,7 +550,10 @@ pub(crate) fn element(
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble {
                     let over = h.is_hovered(window);
-                    o.update(cx, |v, cx| v.canvas_move(at(e.position), over, e.modifiers, cx));
+                    o.update(cx, |v, cx| {
+                        v.missed_release(at(e.position), e.pressed_button, e.modifiers, cx);
+                        v.canvas_move(at(e.position), over, e.modifiers, cx);
+                    });
                 }
             });
             let o = owner.clone();

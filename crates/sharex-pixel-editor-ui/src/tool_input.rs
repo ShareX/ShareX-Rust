@@ -208,7 +208,7 @@ impl PixelEditorWindow {
             self.abort_tool(cx);
             return true;
         }
-        if self.editor.view().is_some() && self.tools.handle_shortcut(&mut self.editor, key, m) {
+        if self.tools.handle_shortcut(&mut self.editor, key, m) {
             self.after_tool(cx);
             return true;
         }

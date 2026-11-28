@@ -18,6 +18,7 @@ pub mod layout;
 mod overlays;
 pub mod picture;
 mod rulers;
+mod saving;
 pub mod settings_file;
 pub mod start;
 mod start_screen;
