@@ -362,6 +362,7 @@ fn transparent_window(handle: u64, task: &TaskSettings) -> Option<image::RgbaIma
         shadow_offset: c.capture_shadow_offset,
         cursor: c.show_cursor,
         auto_hide_taskbar: c.capture_auto_hide_taskbar,
+        hdr: c.hdr_screenshot_color_correction,
     };
     sharex_capture::capture_window_transparent(handle, &options).unwrap_or_else(|e| {
         log::warn!("transparent window capture failed: {e:#}");
@@ -606,6 +607,7 @@ fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
                         shadow_offset: c.capture_shadow_offset,
                         cursor: false,
                         auto_hide_taskbar: c.capture_auto_hide_taskbar,
+                        hdr: c.hdr_screenshot_color_correction,
                     };
                     cx.spawn(async move |cx| {
                         cx.background_executor().timer(Duration::from_millis(300)).await;

@@ -135,7 +135,7 @@ fn flush() {
 
 /// The rectangle captured over white, black and white again with the background right under `window`. `None` when
 /// the background could not be put under it (`SetWindowPos` failed), as ShareX then captures the window plainly.
-pub fn capture_over_backgrounds(window: u64, rect: PixelRect) -> Result<Option<[RgbaImage; 3]>> {
+pub fn capture_over_backgrounds(window: u64, rect: PixelRect, capture: &dyn Fn(PixelRect) -> Result<RgbaImage>) -> Result<Option<[RgbaImage; 3]>> {
     let background = Background::new(rect)?;
     background.fill([255, 255, 255])?;
     unsafe { ShowWindow(background.hwnd, SW_SHOWNOACTIVATE) };
@@ -144,13 +144,13 @@ pub fn capture_over_backgrounds(window: u64, rect: PixelRect) -> Result<Option<[
         return Ok(None);
     }
     flush();
-    let white = crate::capture_rect(rect)?;
+    let white = capture(rect)?;
     background.fill([0, 0, 0])?;
     flush();
-    let black = crate::capture_rect(rect)?;
+    let black = capture(rect)?;
     background.fill([255, 255, 255])?;
     flush();
-    let white2 = crate::capture_rect(rect)?;
+    let white2 = capture(rect)?;
     Ok(Some([white, black, white2]))
 }
 
