@@ -12,6 +12,7 @@ use sharex_photo_editor::{Color, Layer, PhotoDocument, Point, PointI, RectI, Sur
 struct BenchHost {
     document: Option<PhotoDocument>,
     view: Option<DocumentView>,
+    busy: Option<(ToolId, BusyResult)>,
 }
 
 impl EditorHost for BenchHost {
@@ -68,7 +69,9 @@ impl EditorHost for BenchHost {
     }
     fn start_timer(&mut self, _: ToolId, _: u32) {}
     fn stop_timer(&mut self, _: ToolId) {}
-    fn run_busy(&mut self, _: BusyJob) {}
+    fn run_busy(&mut self, job: BusyJob) {
+        self.busy = Some((job.tool, (job.work)(&mut |_| {})));
+    }
 }
 
 /// Times a tool's events on a fresh 1920 x 1080 document at 100%, best of `runs` after one warm-up.
@@ -84,10 +87,13 @@ fn tool(image: &Pixmap, name: &str, id: ToolId, runs: usize, run: &dyn Fn(&mut d
         doc.init_history("Open");
         let mut view = DocumentView::new(W, H);
         (view.viewport_width, view.viewport_height) = (W as f64, H as f64);
-        let mut host = BenchHost { document: Some(doc), view: Some(view) };
+        let mut host = BenchHost { document: Some(doc), view: Some(view), busy: None };
         let mut manager = ToolManager::new(&host);
         let start = Instant::now();
         run(manager.get_mut(id).unwrap(), &mut host);
+        if let Some((t, result)) = host.busy.take() {
+            manager.busy_finished(&mut host, t, result);
+        }
         if r > 0 {
             best = best.min(start.elapsed().as_secs_f64() * 1000.0);
         }
@@ -182,6 +188,32 @@ fn main() {
     tool(&image, "blur, 60 px, 40 points", ToolId::Blur, 3, &stroke(60.0));
     tool(&image, "dodge, 60 px, 40 points", ToolId::Dodge, 3, &stroke(60.0));
     tool(&image, "history brush, 60 px, 40 points", ToolId::HistoryBrush, 3, &stroke(60.0));
+    let alt = |x: f32, y: f32| ToolInput { modifiers: Modifiers { alt: true, ..Modifiers::default() }, ..at(x, y) };
+    tool(&image, "clone stamp, 60 px, 40 points", ToolId::CloneStamp, 3, &|t, h| {
+        t.pointer_down(h, &alt(100.0, 100.0));
+        stroke(60.0)(t, h);
+    });
+    tool(&image, "healing brush, 30 px, 40 points", ToolId::HealingBrush, 3, &|t, h| {
+        t.pointer_down(h, &alt(100.0, 100.0));
+        stroke(30.0)(t, h);
+    });
+    tool(&image, "spot healing, 25 px, 10 points", ToolId::SpotHealingBrush, 3, &|t, h| {
+        t.pointer_down(h, &at(900.0, 500.0));
+        for i in 1..=10 {
+            t.pointer_move(h, &at(900.0 + i as f32 * 4.0, 500.0));
+        }
+        t.pointer_up(h, &at(940.0, 500.0));
+    });
+    tool(&image, "patch, 200 x 150 dragged 300 px", ToolId::Patch, 3, &|t, h| {
+        h.document_mut().unwrap().set_selection(Some(sharex_photo_editor::imaging::mask_ops::from_rect(RectI::new(800, 400, 1000, 550), W, H)));
+        t.pointer_down(h, &at(900.0, 475.0));
+        t.pointer_move(h, &at(1200.0, 475.0));
+        t.pointer_up(h, &at(1200.0, 475.0));
+    });
+    tool(&image, "red eye click", ToolId::RedEye, 3, &|t, h| {
+        t.pointer_down(h, &at(1700.0, 300.0));
+        t.pointer_up(h, &at(1700.0, 300.0));
+    });
     tool(&image, "selection brush, 100 steps", ToolId::SelectionBrush, 3, &|t, h| {
         t.pointer_down(h, &at(400.0, 400.0));
         for i in 1..=100 {
