@@ -56,16 +56,25 @@ pub fn decode(bytes: &[u8]) -> Result<PixelBuffer> {
 
 /// [`decode`] with `SKBitmap.Decode`'s two ways of failing kept apart: an error when no codec can open the data (its
 /// format or header is unreadable; C# throws), `None` when the header reads but the pixels do not (C# gets null).
+///
+/// Skia sets no size limit, so neither does this: the `image` crate's default 512 MiB cap would turn a large tileset
+/// strip into "no pixels" and lose it on the next save. Running out of memory, or any limit still hit, is an error.
 pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
-    let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().context("reading the image")?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().context("reading the image")?;
     if reader.format().is_none() {
         anyhow::bail!("not an image");
     }
-    let header = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().context("reading the image")?;
+    reader.no_limits();
+    let mut header = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().context("reading the image")?;
+    header.no_limits();
     if header.into_dimensions().is_err() {
         anyhow::bail!("the image's header cannot be read");
     }
-    let Ok(image) = reader.decode() else { return Ok(None) };
+    let image = match reader.decode() {
+        Ok(image) => image,
+        Err(image::ImageError::Limits(e)) => return Err(anyhow::Error::new(e).context("the image is too large to decode")),
+        Err(_) => return Ok(None),
+    };
     let image = image.to_rgba8();
     let mut buffer = from_rgba(image.width(), image.height(), image.as_raw());
     for p in buffer.pixels_mut() {
