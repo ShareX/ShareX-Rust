@@ -661,7 +661,10 @@ mod tests {
     #[test]
     fn disable_update_check_stops_the_startup_check() {
         let mut config = sharex_core::settings::ApplicationConfig::default();
-        assert!(should_auto_check(&config));
+        // A machine whose registry sets the `DisableUpdateCheck` policy never allows the check.
+        if !sharex_core::sys::disable_update_check_policy() {
+            assert!(should_auto_check(&config));
+        }
         config.auto_check_update = false;
         assert!(!should_auto_check(&config));
         let disabled: sharex_core::settings::ApplicationConfig =
@@ -672,7 +675,10 @@ mod tests {
     #[test]
     fn disable_update_check_stops_check_request() {
         let config = sharex_core::settings::ApplicationConfig::default();
-        assert!(check_request(&config).is_some());
+        // A machine whose registry sets the `DisableUpdateCheck` policy never makes the request.
+        if !sharex_core::sys::disable_update_check_policy() {
+            assert!(check_request(&config).is_some());
+        }
         let disabled: sharex_core::settings::ApplicationConfig =
             serde_json::from_str(r#"{"DisableUpdateCheck":true}"#).unwrap();
         assert!(check_request(&disabled).is_none());
