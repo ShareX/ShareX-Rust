@@ -154,7 +154,6 @@ static class Part10
             using SKBitmap portrait = Surface(0, 20, 24).Bitmap;
             using SKBitmap resized = SmartFilterFactory.LibraryFunc(resize, new Dictionary<string, object?> { ["width"] = 100m, ["height"] = 100m, ["maintain_aspect_ratio"] = true })(portrait);
             sb.Append($"special resize/portrait: {resized.Width}x{resized.Height}\n");
-            w.Add("special/resize/portrait", 48, 48, Sampled(resized));
             Type outline = types.First(t => t.Name == "OutlineImageEffect");
             foreach (double size in new[] { 2.5, 3.5 })
             {
@@ -219,6 +218,11 @@ static class Part10
                      ("decimalSpaces", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "m: -12.5 " } }),
                      ("colorBad", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "c:XYZ" } }),
                      ("intBad", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "i:1.5" } }),
+                     ("unicodeDigits", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "d\U0001F4A51.5" } }),
+                     ("unicodeString", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "s\U0001F4A5abc" } }),
+                     ("decimalTrailingSign", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "m:1-" } }),
+                     ("decimalRoundsOver", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "m:79228162514264337593543950335.5" } }),
+                     ("decimalRoundsUnder", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "m:79228162514264337593543950335.4" } }),
                  })
         {
             SmartFilter? r = SmartFilterFactory.Restore("Name", "Key", false, recipe);

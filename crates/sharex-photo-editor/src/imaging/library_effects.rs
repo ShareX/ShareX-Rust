@@ -87,10 +87,30 @@ pub enum StoredValue {
 /// `DecodeValue`. `None` where C# throws (a number that does not parse, an enum without `|`), which makes `Restore`
 /// leave the filter out; an enum type C# cannot find reads as [`StoredValue::None`].
 pub fn decode_value(text: &str) -> Option<StoredValue> {
-    // `text[2..]`: everything after the tag and its separator (counted in characters, so a stray multi-byte
-    // character is not cut; C# then fails to parse it, as this does).
+    // C# tests `Length < 2` and takes `text[2..]`, both in UTF-16 units.
     let mut chars = text.char_indices();
-    let (Some((_, tag)), Some((i, second))) = (chars.next(), chars.next()) else { return Some(StoredValue::None) };
+    let Some((_, tag)) = chars.next() else { return Some(StoredValue::None) };
+    if text.encode_utf16().count() < 2 {
+        return Some(StoredValue::None);
+    }
+    if tag.len_utf16() == 2 {
+        // The tag is half of a surrogate pair, which no case matches.
+        return Some(StoredValue::None);
+    }
+    let (i, second) = chars.next()?;
+    if second.len_utf16() == 2 {
+        // The cut falls inside a surrogate pair: the body starts with a lone low surrogate, which no number, colour
+        // or enum parses, and which a string keeps (as U+FFFD here).
+        let rest = &text[i + second.len_utf8()..];
+        return match tag {
+            'd' | 'm' | 'i' | 'f' | 'c' => None,
+            'b' => Some(StoredValue::Bool(false)),
+            's' => Some(StoredValue::Text(format!("\u{FFFD}{rest}"))),
+            // The type name holds the surrogate, so C# finds no type; without a `|` it throws.
+            'e' => rest.contains('|').then_some(StoredValue::None),
+            _ => Some(StoredValue::None),
+        };
+    }
     let body = &text[i + second.len_utf8()..];
     Some(match tag {
         'd' => StoredValue::Double(parse_float(body)?),
@@ -112,14 +132,19 @@ pub fn decode_value(text: &str) -> Option<StoredValue> {
     })
 }
 
-/// `decimal.Parse` with the invariant culture (`NumberStyles.Number`): white space around, a leading sign, group
-/// separators in the whole part, one decimal point, no exponent, and at most `decimal.MaxValue`. Returns the value as
-/// invariant text without group separators.
+/// `decimal.Parse` with the invariant culture (`NumberStyles.Number`): white space around, a leading or a trailing
+/// sign, group separators in the whole part, one decimal point, no exponent, and at most `decimal.MaxValue` after
+/// rounding. Returns the value as invariant text without group separators.
 fn parse_decimal(text: &str) -> Option<String> {
     let t = text.trim_matches(|c: char| c == ' ' || ('\t'..='\r').contains(&c));
-    let (sign, digits) = match t.strip_prefix('-') {
-        Some(rest) => ("-", rest),
-        None => ("", t.strip_prefix('+').unwrap_or(t)),
+    let (sign, digits) = if let Some(rest) = t.strip_prefix('-') {
+        ("-", rest)
+    } else if let Some(rest) = t.strip_prefix('+') {
+        ("", rest)
+    } else if let Some(rest) = t.strip_suffix('-') {
+        ("-", rest)
+    } else {
+        ("", t.strip_suffix('+').unwrap_or(t))
     };
     let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
     // A group separator can't come first.
@@ -133,9 +158,11 @@ fn parse_decimal(text: &str) -> Option<String> {
     if whole.is_empty() && fraction.is_empty() {
         return None;
     }
-    // `decimal.MaxValue` is 79,228,162,514,264,337,593,543,950,335.
+    // `decimal.MaxValue` is 79,228,162,514,264,337,593,543,950,335; at 29 digits a fraction no longer fits and
+    // rounds the whole part, up from .5.
+    const MAX: &str = "79228162514264337593543950335";
     let significant = whole.trim_start_matches('0');
-    if significant.len() > 29 || (significant.len() == 29 && significant > "79228162514264337593543950335") {
+    if significant.len() > 29 || (significant.len() == 29 && (significant > MAX || (significant == MAX && fraction.starts_with(['5', '6', '7', '8', '9'])))) {
         return None;
     }
     let whole = if whole.is_empty() { "0" } else { &whole };

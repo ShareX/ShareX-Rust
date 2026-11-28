@@ -172,16 +172,16 @@ fn the_random_effects_are_the_known_ones() {
     assert_eq!(random, RANDOM_EFFECTS);
 }
 
-/// The runs that draw text in Windows' fonts (Segoe UI, Arial, Consolas): their baseline holds only where those
-/// are installed.
-const FONT_RUNS: [&str; 7] = [
-    "draw_text/defaults",
-    "text_watermark/defaults",
-    "ascii_art/defaults",
-    "ascii_art/alternate",
-    "macos_window/alternate",
-    "polaroid_frame/alternate",
-    "windows11_window/alternate",
+/// The runs that draw text, and the Windows font each draws it in: their baseline holds only where that font is
+/// installed.
+const FONT_RUNS: [(&str, &str); 7] = [
+    ("draw_text/defaults", "Arial"),
+    ("text_watermark/defaults", "Arial"),
+    ("ascii_art/defaults", "Consolas"),
+    ("ascii_art/alternate", "Consolas"),
+    ("macos_window/alternate", "Segoe UI"),
+    ("polaroid_frame/alternate", "Segoe Script"),
+    ("windows11_window/alternate", "Segoe UI"),
 ];
 
 /// Every effect run on the test image through a library recipe, as `Part10.Write` does; also the sizes.
@@ -251,15 +251,18 @@ fn effects_through_library_recipes_match_csharp() {
     let mut measured = String::from("# name max-level-difference differing-channels (see tests/library_filters.rs)\n");
     let writing = std::env::var("PE_WRITE_BASELINE").is_ok();
     let base = if writing { HashMap::new() } else { baseline() };
-    let fonts = ["Segoe UI", "Arial", "Consolas"].iter().all(|f| sharex_photo_editor::font::Font::family_exists(f));
-    if !fonts {
-        println!("Segoe UI, Arial or Consolas is not installed: skipping the runs that draw text ({FONT_RUNS:?})");
-    }
+    let missing_font = |run: &str| {
+        FONT_RUNS.iter().find(|(r, _)| *r == run).is_some_and(|(_, font)| !sharex_photo_editor::font::Font::family_exists(font))
+    };
     let (mut exact, mut total, mut worse) = (0, 0, Vec::new());
     for (name, g) in goldens.iter().filter(|(n, _)| n.starts_with("effect/")) {
         let run = name.trim_start_matches("effect/");
         let id = run.split('/').next().unwrap();
-        if RANDOM_EFFECTS.contains(&id) || (!fonts && FONT_RUNS.contains(&run)) {
+        if RANDOM_EFFECTS.contains(&id) {
+            continue;
+        }
+        if missing_font(run) {
+            println!("skipping {run}: its font is not installed");
             continue;
         }
         total += 1;
@@ -298,10 +301,12 @@ fn resize_and_integer_sliders_follow_csharp() {
     };
     // A portrait image resized to 100 x 100 keeping the aspect ratio: C# anchors on the largest dimension.
     let resize = LibraryType::by_id("resize_image").unwrap();
-    let resized = library_effects::apply(&recipe(resize.full_name, &[("width", "m:100"), ("height", "m:100"), ("maintain_aspect_ratio", "b:1")]), &pixmap(0, 20, 24));
+    let portrait = pixmap(0, 20, 24);
+    let resized = library_effects::apply(&recipe(resize.full_name, &[("width", "m:100"), ("height", "m:100"), ("maintain_aspect_ratio", "b:1")]), &portrait);
     assert_eq!(format!("{}x{}", resized.width(), resized.height()), size_of("resize/portrait"));
-    let d = diff(sampled(&resized).data(), &get("special/resize/portrait").rgba);
-    println!("resize/portrait: max {} in {} channels", d.max, d.channels);
+    // The pixels are the shared resizer's at that size (it differs from Skia's, #198).
+    let expected = library_effects::premultiply(&sharex_imaging::effects::resize_image(&library_effects::unpremultiply(&portrait), 100, 120));
+    assert_eq!(resized.data(), expected.data());
     // Outline's size is an integer slider: 2.5 rounds to 2 and 3.5 to 4, as `Math.Round` does.
     let outline = LibraryType::by_id("outline").unwrap();
     for size in ["2.5", "3.5"] {
@@ -379,6 +384,11 @@ fn library_recipes_match_csharp() {
         ("decimalSpaces", one("m: -12.5 ")),
         ("colorBad", one("c:XYZ")),
         ("intBad", one("i:1.5")),
+        ("unicodeDigits", one("d\u{1F4A5}1.5")),
+        ("unicodeString", one("s\u{1F4A5}abc")),
+        ("decimalTrailingSign", one("m:1-")),
+        ("decimalRoundsOver", one("m:79228162514264337593543950335.5")),
+        ("decimalRoundsUnder", one("m:79228162514264337593543950335.4")),
     ];
     let mut s = String::new();
     for (label, r) in &cases {

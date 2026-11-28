@@ -545,3 +545,8 @@ restore decimalHuge: -
 restore decimalSpaces: Name|Key|False
 restore colorBad: -
 restore intBad: -
+restore unicodeDigits: -
+restore unicodeString: Name|Key|False
+restore decimalTrailingSign: Name|Key|False
+restore decimalRoundsOver: -
+restore decimalRoundsUnder: Name|Key|False
