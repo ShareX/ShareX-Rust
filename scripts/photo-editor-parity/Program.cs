@@ -456,6 +456,7 @@ static class Cases
             sb.Append(Step(h, "style_paste_clear/pasted"));
             Commands.ClearStyle(h);
         });
+        Run("merge_down_adjustment", h => { Commands.NewAdjustmentLayer(h, AdjustmentKind.Invert, SKColors.Red, SKColors.Blue); Commands.NewLayer(h); Commands.MergeDown(h); });
         Run("delete_group_and_child", h =>
         {
             Select(h, "One", "Two");

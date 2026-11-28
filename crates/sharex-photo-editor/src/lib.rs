@@ -30,6 +30,7 @@ pub mod kinds;
 pub mod layer;
 pub mod layer_ops;
 pub mod resources;
+pub mod sample;
 pub mod skia;
 pub mod style;
 pub mod shape;

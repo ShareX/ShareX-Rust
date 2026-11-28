@@ -419,6 +419,9 @@ impl PhotoDocument {
             return CommandOutcome::Message(s::EditorCommands_CannotMergeDownNoLayerBelow);
         }
         let below = self.children_of(parent)[index - 1].clone();
+        if below.is_adjustment() {
+            return CommandOutcome::Message(s::EditorCommands_CannotMergeDownNotPixelLayer);
+        }
         let mut below_normal = below.clone();
         below_normal.blend_mode = LayerBlendMode::Normal;
         below_normal.opacity = 1.0;
@@ -603,6 +606,10 @@ impl PhotoDocument {
         if layer.is_group() || layer.is_adjustment() {
             return CommandOutcome::Nothing;
         }
+        // The Rasterize menu item is only on for text, shape, smart object, fill and frame layers.
+        if !include_style && layer.is_raster() {
+            return CommandOutcome::Nothing;
+        }
         let mut drawn = layer.clone();
         if !include_style {
             drawn.style = None;
@@ -628,11 +635,15 @@ impl PhotoDocument {
         self.active().and_then(|l| l.style.clone())
     }
 
-    /// Layer > Layer Style > Paste Layer Style: onto every selected layer (`layer.style.paste`).
-    pub fn paste_layer_style(&mut self, style: Option<&LayerStyle>) -> CommandOutcome {
+    /// Layer > Layer Style > Paste Layer Style: onto every selected layer (`layer.style.paste`, which needs a copied
+    /// style and an active layer).
+    pub fn paste_layer_style(&mut self, style: &LayerStyle) -> CommandOutcome {
+        if self.active().is_none() {
+            return CommandOutcome::Nothing;
+        }
         for id in self.selected_layers() {
             if let Some(layer) = self.find_layer_mut(id) {
-                layer.style = style.cloned();
+                layer.style = Some(style.clone());
             }
         }
         self.committed(s::EditorCommands_PasteLayerStyle)

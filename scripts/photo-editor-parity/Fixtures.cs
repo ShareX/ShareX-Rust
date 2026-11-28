@@ -177,7 +177,18 @@ static class Dump
             case GroupLayer g:
                 sb.Append($" expanded={B(g.Expanded)} artboard={(g.ArtboardBounds is SKRectI a ? $"{a.Left},{a.Top},{a.Right},{a.Bottom}" : "-")}");
                 break;
+            case FillLayer f:
+                sb.Append($" fill={f.FillKind} color={ShareX.PhotoEditor.Imaging.ColorMath.ToHex(f.Color, true)} gradient={f.Gradient.Name}/{f.Gradient.Type}/{f.Gradient.Stops.Count} pattern={f.Pattern?.Name ?? "-"} scale={Fixtures.F(f.PatternScale)}");
+                break;
+            case SmartObjectLayer so:
+                sb.Append($" source={so.Source.Width}x{so.Source.Height} px={Fixtures.Hash(Fixtures.Rgba(so.Source.Bitmap))} transform={string.Join(",", so.Transform.Values.Select(Fixtures.F))} filters={so.Filters.Count}");
+                break;
+            case AdjustmentLayer ad:
+                sb.Append($" adjustment={ad.Settings.Kind} values={ad.Settings.Values.Count} gradient={ad.Settings.Gradient?.Name ?? "-"}");
+                break;
         }
+        LayerStyle? st = l.Style;
+        sb.Append(st == null ? " style=-" : $" style={B(st.DropShadow)}{B(st.Stroke)}{B(st.OuterGlow)}{B(st.ColorOverlay)}{B(st.InnerShadow)}/{Fixtures.F(st.StrokeSize)}");
         return sb.ToString();
     }
 

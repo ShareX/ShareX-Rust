@@ -63,14 +63,21 @@ impl AdjustmentKind {
     }
 }
 
-/// A 3D color lookup table's data (`ColorLut`): RGB triples as little-endian 16-bit values, red fastest.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// A 3D color lookup table's data (`ColorLut`): RGB triples as little-endian 16-bit values, red fastest. The bytes are
+/// shared between copies, as the C# object is shared by history.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ColorLut {
     pub name: String,
     pub size: i32,
-    pub data: Vec<u8>,
+    pub data: std::sync::Arc<[u8]>,
     pub domain_min: [f32; 3],
     pub domain_max: [f32; 3],
+}
+
+impl Default for ColorLut {
+    fn default() -> Self {
+        Self { name: String::new(), size: 0, data: std::sync::Arc::from(Vec::new()), domain_min: [0.0; 3], domain_max: [1.0; 3] }
+    }
 }
 
 /// The Levels channels (`LevelsChannels`).

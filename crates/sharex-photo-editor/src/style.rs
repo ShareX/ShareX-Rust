@@ -155,14 +155,29 @@ fn radius(r: f32) -> usize {
 }
 
 /// `SKImageFilter.CreateDropShadowOnly(dx, dy, sigma, sigma, color)`: the blurred alpha in `color`, moved by
-/// (`dx`, `dy`) rounded to whole pixels, the same size as the source.
+/// (`dx`, `dy`) with bilinear sampling (a half-pixel move splits a pixel between two), the same size as the source.
 fn drop_shadow_only(source: &Pixmap, dx: f32, dy: f32, sigma: f32, color: Color) -> Pixmap {
     let mut blurred = source.clone();
     sharex_imaging::effects::skia::blur_pixmap(&mut blurred, sigma, sigma);
     let colored = tint(&blurred, color);
-    let mut out = new_pixmap(source.width() as i32, source.height() as i32);
-    let (ox, oy) = ((dx - 0.5).ceil() as i32, (dy - 0.5).ceil() as i32);
-    crate::surface::copy_into(&mut out, &colored, ox, oy);
+    let (w, h) = (source.width() as i32, source.height() as i32);
+    let mut out = new_pixmap(w, h);
+    let src = colored.data();
+    let at = |x: i32, y: i32, c: usize| if x < 0 || y < 0 || x >= w || y >= h { 0.0 } else { src[((y * w + x) * 4) as usize + c] as f32 };
+    let (ix, iy) = (dx.floor() as i32, dy.floor() as i32);
+    let (fx, fy) = (dx - ix as f32, dy - iy as f32);
+    let data = out.data_mut();
+    for y in 0..h {
+        for x in 0..w {
+            let (sx, sy) = (x - ix, y - iy);
+            let i = ((y * w + x) * 4) as usize;
+            for c in 0..4 {
+                let v = (1.0 - fy) * ((1.0 - fx) * at(sx, sy, c) + fx * at(sx - 1, sy, c))
+                    + fy * ((1.0 - fx) * at(sx, sy - 1, c) + fx * at(sx - 1, sy - 1, c));
+                data[i + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
     out
 }
 

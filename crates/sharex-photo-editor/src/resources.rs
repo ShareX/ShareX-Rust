@@ -248,33 +248,35 @@ fn sweep_fill(target: &mut Pixmap, rect: Rect, center: Point, angle: f32, colors
             }
             let c = gradient_at(colors, positions, t);
             let i = ((y * w + x) * 4) as usize;
-            color::store(&mut data[i..i + 4], color::pack_unpremul(c[0], c[1], c[2], c[3]));
+            let s = color::pack_unpremul(c[0], c[1], c[2], c[3]);
+            let d = color::load(&data[i..i + 4]);
+            let (sr, sg, sb, sa) = color::unpack(s);
+            color::store(&mut data[i..i + 4], crate::blend::composite_pixel(d, sr, sg, sb, sa, crate::LayerBlendMode::Normal, false));
         }
     }
 }
 
-/// The unpremultiplied color at `t` with clamped ends, as Skia interpolates gradient stops.
+/// The unpremultiplied color at `t` with clamped ends, as Skia interpolates gradient stops: `t` falls in the last
+/// interval starting at or before it, so at stops sharing a position the later one wins.
 fn gradient_at(colors: &[Color], positions: &[f32], t: f32) -> [f32; 4] {
     let f = |c: Color| [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0, c.a as f32 / 255.0];
-    if t <= positions[0] {
+    if t < positions[0] {
         return f(colors[0]);
     }
-    for i in 1..colors.len() {
-        if t <= positions[i] {
-            let range = positions[i] - positions[i - 1];
-            let k = if range <= 0.0 { 1.0 } else { (t - positions[i - 1]) / range };
-            let (a, b) = (f(colors[i - 1]), f(colors[i]));
-            return std::array::from_fn(|c| a[c] + (b[c] - a[c]) * k);
-        }
+    let i = positions.iter().rposition(|&p| p <= t).unwrap_or(0);
+    if i + 1 >= colors.len() {
+        return f(colors[colors.len() - 1]);
     }
-    f(colors[colors.len() - 1])
+    let k = (t - positions[i]) / (positions[i + 1] - positions[i]);
+    let (a, b) = (f(colors[i]), f(colors[i + 1]));
+    std::array::from_fn(|c| a[c] + (b[c] - a[c]) * k)
 }
 
-/// A pattern tile (`PatternDefinition`).
+/// A pattern tile (`PatternDefinition`); copies share the tile, as C#'s history does.
 #[derive(Clone, Debug)]
 pub struct PatternDefinition {
     pub name: String,
-    pub tile: Pixmap,
+    pub tile: std::sync::Arc<Pixmap>,
 }
 
 impl PatternDefinition {

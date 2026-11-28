@@ -66,12 +66,19 @@ fn produce() -> HashMap<String, Pixmap> {
             out.insert(format!("fill/{}/{}", t.id(), if reverse { "True" } else { "False" }), flat(vec![fill(f)]));
         }
     }
-    let tile = PatternDefinition { name: "Tile".into(), tile: pixmap(2, 6, 5) };
-    for (name, scale) in [("fill/pattern", 1.0), ("fill/pattern_scaled", 2.0)] {
+    let tile = PatternDefinition { name: "Tile".into(), tile: std::sync::Arc::new(pixmap(2, 6, 5)) };
+    for (name, scale) in [("fill/pattern", 1.0), ("fill/pattern_scaled", 2.0), ("fill/pattern_half", 0.5), ("fill/pattern_odd", 0.75)] {
         let f = FillContent { fill_kind: FillKind::Pattern, pattern: Some(tile.clone()), pattern_scale: scale, ..FillContent::default() };
         out.insert(name.into(), flat(vec![fill(f)]));
     }
     out.insert("fill/pattern_missing".into(), flat(vec![fill(FillContent { fill_kind: FillKind::Pattern, ..FillContent::default() })]));
+    let hard = GradientDefinition {
+        name: "Hard".into(),
+        gradient_type: GradientType::Angle,
+        stops: vec![GradientStop::new(0.0, Color::rgb(255, 0, 0)), GradientStop::new(0.0, Color::rgb(0, 0, 255)), GradientStop::new(1.0, Color::rgb(0, 255, 0))],
+        ..GradientDefinition::default()
+    };
+    out.insert("fill/Angle/hard_stop".into(), flat(vec![fill(FillContent { fill_kind: FillKind::Gradient, gradient: hard, ..FillContent::default() })]));
     for ellipse in [false, true] {
         let mut frame = FrameContent::new(Rect::new(4.0, 5.0, 27.0, 24.0), ellipse);
         frame.stroke_color = Color::rgb(200, 30, 30);
@@ -84,12 +91,21 @@ fn produce() -> HashMap<String, Pixmap> {
     empty.stroke_color = Color::BLACK;
     empty.stroke_width = 1.5;
     out.insert("frame/empty".into(), flat(vec![Layer::frame("Frame", empty)]));
+    let mut native = FrameContent::new(Rect::new(4.0, 5.0, 16.0, 14.0), false);
+    native.place_content(surface(1, 12, 9));
+    out.insert("frame/native".into(), flat(vec![Layer::frame("Frame", native)]));
     let mut smart = SmartObjectContent::new(surface(1, 16, 12));
     smart.transform = Matrix::translation(5.0, 7.0);
     out.insert("smart/translate".into(), flat(vec![Layer::smart_object("Smart", smart)]));
     let mut turned = SmartObjectContent::new(surface(1, 16, 12));
     turned.transform = Matrix::scale(1.5, 1.25).post_concat(&Matrix::rotation_degrees(20.0)).post_concat(&Matrix::translation(9.0, 2.0));
     out.insert("smart/rotate_scale".into(), flat(vec![Layer::smart_object("Smart", turned)]));
+    let mut fractional = SmartObjectContent::new(surface(1, 16, 12));
+    fractional.transform = Matrix::translation(5.25, 7.5);
+    out.insert("smart/fractional_move".into(), flat(vec![Layer::smart_object("Smart", fractional)]));
+    let mut perspective = SmartObjectContent::new(surface(1, 16, 12));
+    perspective.transform = Matrix::new([1.1, 0.2, 3.0, 0.05, 0.9, 4.0, 0.004, 0.002, 1.0]);
+    out.insert("smart/perspective".into(), flat(vec![Layer::smart_object("Smart", perspective)]));
 
     let styles: Vec<StyleCase> = vec![
         ("drop_shadow", Box::new(|s| s.drop_shadow = true)),
@@ -138,6 +154,16 @@ fn produce() -> HashMap<String, Pixmap> {
         ),
         ("inner_shadow", Box::new(|s| s.inner_shadow = true)),
         (
+            "shadow_half_pixel",
+            Box::new(|s| {
+                s.drop_shadow = true;
+                s.shadow_size = 0.0;
+                s.shadow_angle = 180.0;
+                s.shadow_distance = 2.5;
+                s.shadow_opacity = 1.0;
+            }),
+        ),
+        (
             "all",
             Box::new(|s| {
                 s.drop_shadow = true;
@@ -166,29 +192,26 @@ fn produce() -> HashMap<String, Pixmap> {
     out
 }
 
-/// Measured against C#, per family:
-/// - solid and pattern fills, rectangle frames, strokes, color overlays and styles without effects: the same pixels;
-/// - gradients: 1 level in about 750 of 4096 channels (Skia interpolates in its float pipeline);
-/// - an ellipse frame: 3 levels on its antialiased edge (tiny-skia supersamples, Skia computes coverage);
-/// - smart objects: 1 level in a few channels (the cubic resampler);
-/// - outer glow: 1 level; drop and inner shadows: up to 14 levels where the blurred edge falls, as Skia's blur for
-///   small sigmas is not the box blur `sharex-imaging` reproduces (#709).
+/// Measured against C#, per case:
+/// - solid and pattern fills (also at 50% and 75%), rectangle frames, strokes, color overlays, inner shadows and
+///   styles without effects: the same pixels;
+/// - gradients: 1 level in about 750 of 4096 channels (Skia interpolates in its float pipeline), 4 for hard stops;
+/// - an ellipse frame: 3 levels on its antialiased edge (tiny-skia supersamples, Skia computes coverage); a frame at
+///   its content's size: 1 level in 2 channels;
+/// - smart objects: 1 level in up to 40 channels (the cubic resampler); through perspective, 16 levels in 37
+///   channels on the antialiased edge (coverage from 16 samples a pixel);
+/// - outer glow and drop shadows: 1 level in up to 126 channels (the fractional shadow offset, sampled bilinearly).
 #[test]
 fn kinds_and_styles_match_csharp() {
-    compare_all("kinds.bin", &produce(), &|name| {
-        if name.starts_with("fill/") && !name.contains("pattern") && name != "fill/solid" {
-            Some((1, 800))
-        } else if name == "frame/ellipse" {
-            Some((3, 250))
-        } else if name.starts_with("smart/") {
-            Some((1, 10))
-        } else if name == "style/outer_glow" {
-            Some((1, 100))
-        } else if ["style/drop_shadow", "style/drop_shadow_angle", "style/inner_shadow", "style/all", "style/on_base"].contains(&name) {
-            Some((14, 620))
-        } else {
-            None
-        }
+    compare_all("kinds.bin", &produce(), &|name| match name {
+        "fill/Angle/hard_stop" => Some((1, 4)),
+        n if n.starts_with("fill/") && !n.contains("pattern") && n != "fill/solid" => Some((1, 800)),
+        "frame/ellipse" => Some((3, 250)),
+        "frame/native" => Some((1, 4)),
+        "smart/perspective" => Some((16, 40)),
+        n if n.starts_with("smart/") => Some((1, 40)),
+        "style/outer_glow" | "style/drop_shadow" | "style/drop_shadow_angle" | "style/shadow_half_pixel" | "style/all" | "style/on_base" => Some((1, 130)),
+        _ => None,
     });
 }
 

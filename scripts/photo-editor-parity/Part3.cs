@@ -47,6 +47,15 @@ static class Part3
             Add(w, "fill/pattern", new FillLayer("Fill") { FillKind = FillKind.Pattern, Pattern = new PatternDefinition("Tile", tile.Bitmap), PatternScale = 1 });
             Add(w, "fill/pattern_scaled", new FillLayer("Fill") { FillKind = FillKind.Pattern, Pattern = new PatternDefinition("Tile", tile.Bitmap), PatternScale = 2 });
             Add(w, "fill/pattern_missing", new FillLayer("Fill") { FillKind = FillKind.Pattern });
+            Add(w, "fill/pattern_half", new FillLayer("Fill") { FillKind = FillKind.Pattern, Pattern = new PatternDefinition("Tile", tile.Bitmap), PatternScale = 0.5f });
+            Add(w, "fill/pattern_odd", new FillLayer("Fill") { FillKind = FillKind.Pattern, Pattern = new PatternDefinition("Tile", tile.Bitmap), PatternScale = 0.75f });
+        }
+        {
+            GradientDefinition hard = new() { Name = "Hard", Type = GradientType.Angle };
+            hard.Stops.Add(new GradientStop(0, new SKColor(255, 0, 0)));
+            hard.Stops.Add(new GradientStop(0, new SKColor(0, 0, 255)));
+            hard.Stops.Add(new GradientStop(1, new SKColor(0, 255, 0)));
+            Add(w, "fill/Angle/hard_stop", new FillLayer("Fill") { FillKind = FillKind.Gradient, Gradient = hard });
         }
         foreach (bool ellipse in new[] { false, true })
         {
@@ -56,10 +65,17 @@ static class Part3
         }
         Add(w, "frame/empty", new FrameLayer("Frame", new SKRect(4, 5, 27, 24), false) { StrokeColor = SKColors.Black, StrokeWidth = 1.5f });
         {
+            FrameLayer native = new("Frame", new SKRect(4, 5, 16, 14), false);
+            native.PlaceContent(Surface(1, 12, 9));
+            Add(w, "frame/native", native);
+        }
+        {
             SmartObjectLayer smart = new("Smart", Surface(1, 16, 12)) { Transform = SKMatrix.CreateTranslation(5, 7) };
             Add(w, "smart/translate", smart);
             SmartObjectLayer turned = new("Smart", Surface(1, 16, 12)) { Transform = SKMatrix.CreateScale(1.5f, 1.25f).PostConcat(SKMatrix.CreateRotationDegrees(20)).PostConcat(SKMatrix.CreateTranslation(9, 2)) };
             Add(w, "smart/rotate_scale", turned);
+            Add(w, "smart/fractional_move", new SmartObjectLayer("Smart", Surface(1, 16, 12)) { Transform = SKMatrix.CreateTranslation(5.25f, 7.5f) });
+            Add(w, "smart/perspective", new SmartObjectLayer("Smart", Surface(1, 16, 12)) { Transform = new SKMatrix(1.1f, 0.2f, 3, 0.05f, 0.9f, 4, 0.004f, 0.002f, 1) });
         }
 
         var styles = new (string, Action<LayerStyle>)[]
@@ -72,6 +88,7 @@ static class Part3
             ("outer_glow", s => { s.OuterGlow = true; s.GlowSize = 4; }),
             ("color_overlay", s => { s.ColorOverlay = true; s.OverlayOpacity = 0.7f; }),
             ("inner_shadow", s => s.InnerShadow = true),
+            ("shadow_half_pixel", s => { s.DropShadow = true; s.ShadowSize = 0; s.ShadowAngle = 180; s.ShadowDistance = 2.5f; s.ShadowOpacity = 1; }),
             ("all", s => { s.DropShadow = true; s.Stroke = true; s.OuterGlow = true; s.GlowSize = 3; s.ColorOverlay = true; s.OverlayOpacity = 0.3f; s.InnerShadow = true; s.InnerShadowDistance = 2; }),
         };
         foreach (var (name, set) in styles)

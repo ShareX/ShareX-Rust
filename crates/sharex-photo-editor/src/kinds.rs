@@ -67,15 +67,8 @@ impl FillContent {
                 self.gradient.fill(target, area, start, end, offset);
             }
             (FillKind::Pattern, Some(pattern)) => {
-                let shader = Pattern::new(
-                    pattern.tile.as_ref(),
-                    SpreadMode::Repeat,
-                    FilterQuality::Nearest,
-                    1.0,
-                    Transform::from_scale(self.pattern_scale, self.pattern_scale),
-                );
-                let paint = Paint { shader, anti_alias: false, ..Paint::default() };
-                target.fill_rect(rect, &paint, offset, None);
+                let _ = rect;
+                pattern_fill(target, &pattern.tile, self.pattern_scale, document_width, document_height, offset);
             }
             (FillKind::Pattern, None) => {
                 let mut black = paint(Color::BLACK);
@@ -149,6 +142,12 @@ impl FrameContent {
             let mut clip = tiny_skia::Mask::new(target.width(), target.height()).expect("mask size");
             clip.fill_path(&path, tiny_skia::FillRule::Winding, true, offset);
             let (sx, sy) = (self.content_rect.width() / content.width() as f32, self.content_rect.height() / content.height() as f32);
+            if sx == 1.0 && sy == 1.0 {
+                // Unscaled: tiny-skia would sample with nearest neighbour, Skia keeps the cubic.
+                let m = Matrix::translation(self.content_rect.left + offset.tx, self.content_rect.top + offset.ty);
+                crate::sample::draw_image(target, content.pixmap(), &m, Some(&clip));
+                return self.render_outline(target, &path, offset);
+            }
             let place = Transform::from_row(sx, 0.0, 0.0, sy, self.content_rect.left, self.content_rect.top);
             let shader = Pattern::new(content.pixmap().as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, place);
             let paint = Paint { shader, anti_alias: false, ..Paint::default() };
@@ -156,9 +155,33 @@ impl FrameContent {
                 target.fill_rect(r, &paint, offset, Some(&clip));
             }
         }
+        self.render_outline(target, &path, offset);
+    }
+
+    fn render_outline(&self, target: &mut Pixmap, path: &tiny_skia::Path, offset: Transform) {
         if self.stroke_width > 0.0 && self.stroke_color.a > 0 {
             let stroke = Stroke { width: self.stroke_width, ..Stroke::default() };
-            target.stroke_path(&path, &paint(self.stroke_color), &stroke, offset, None);
+            target.stroke_path(path, &paint(self.stroke_color), &stroke, offset, None);
+        }
+    }
+}
+
+/// A repeating tile scaled by `scale`, nearest neighbour as Skia picks texels: each pixel center mapped into the tile,
+/// and on an exact texel boundary the lower texel (measured at 50% and 75%), then wrapped.
+fn pattern_fill(target: &mut Pixmap, tile: &Pixmap, scale: f32, document_width: i32, document_height: i32, offset: Transform) {
+    let (tw, th) = (tile.width() as i32, tile.height() as i32);
+    let (w, h) = (target.width() as i32, target.height() as i32);
+    let (ox, oy) = (offset.tx as i32, offset.ty as i32);
+    let wrap = |v: f32, n: i32| (v.ceil() as i32 - 1).rem_euclid(n);
+    let src = tile.data();
+    let data = target.data_mut();
+    for y in oy.max(0)..(document_height + oy).min(h) {
+        let ly = wrap(((y - oy) as f32 + 0.5) / scale, th);
+        for x in ox.max(0)..(document_width + ox).min(w) {
+            let lx = wrap(((x - ox) as f32 + 0.5) / scale, tw);
+            let s = ((ly * tw + lx) * 4) as usize;
+            let d = ((y * w + x) * 4) as usize;
+            data[d..d + 4].copy_from_slice(&src[s..s + 4]);
         }
     }
 }
@@ -229,62 +252,23 @@ impl SmartObjectContent {
     }
 
     /// Draws the source through the transform with antialiased edges (`RenderContent`), resampled with the Mitchell
-    /// cubic as C# does. Affine transforms only.
+    /// cubic as C# does: through tiny-skia for scaled, rotated and skewed transforms, through [`crate::sample`] for
+    /// moves (tiny-skia samples those with nearest neighbour) and perspective (tiny-skia has none).
     pub fn render(&self, target: &mut Pixmap, offset: Transform) {
-        let Some(t) = self.transform.to_transform() else { return };
-        let full = offset.pre_concat(t);
-        if is_whole_pixel_move(&full) {
-            mitchell_at(target, self.source.pixmap(), full.tx as i32, full.ty as i32);
+        let matrix = Matrix::translation(offset.tx, offset.ty).post_concat(&Matrix::IDENTITY);
+        let full_matrix = Matrix::concat(&matrix, &self.transform);
+        let v = &full_matrix.values;
+        let moves_only = v[0] == 1.0 && v[1] == 0.0 && v[3] == 0.0 && v[4] == 1.0;
+        let Some(t) = self.transform.to_transform().filter(|_| !moves_only) else {
+            crate::sample::draw_image(target, self.source.pixmap(), &full_matrix, None);
             return;
-        }
+        };
+        let full = offset.pre_concat(t);
         let (w, h) = (self.source.width() as f32, self.source.height() as f32);
         let shader = Pattern::new(self.source.pixmap().as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, Transform::identity());
         let paint = Paint { shader, anti_alias: true, ..Paint::default() };
         if let Some(r) = tiny_skia::Rect::from_xywh(0.0, 0.0, w, h) {
             target.fill_rect(r, &paint, full, None);
-        }
-    }
-}
-
-fn is_whole_pixel_move(t: &Transform) -> bool {
-    let integer = |v: f32| v == v.round();
-    t.sx == 1.0 && t.sy == 1.0 && t.kx == 0.0 && t.ky == 0.0 && integer(t.tx) && integer(t.ty)
-}
-
-/// The Mitchell cubic (B = C = 1/3) of an image moved by whole pixels: every pixel is 16/18 of itself and 1/18 of each
-/// neighbour along each axis, edges clamped. Skia resamples even then, where tiny-skia's bicubic switches to nearest
-/// neighbour for a pure move.
-fn mitchell_at(target: &mut Pixmap, source: &Pixmap, dx: i32, dy: i32) {
-    const W: [f32; 3] = [1.0 / 18.0, 16.0 / 18.0, 1.0 / 18.0];
-    let (sw, sh) = (source.width() as i32, source.height() as i32);
-    let (tw, th) = (target.width() as i32, target.height() as i32);
-    let src = source.data();
-    let at = |x: i32, y: i32, c: usize| src[((y.clamp(0, sh - 1) * sw + x.clamp(0, sw - 1)) * 4) as usize + c] as f32;
-    let dst = target.data_mut();
-    for y in 0..sh {
-        let ty = y + dy;
-        if ty < 0 || ty >= th {
-            continue;
-        }
-        for x in 0..sw {
-            let tx = x + dx;
-            if tx < 0 || tx >= tw {
-                continue;
-            }
-            let mut px = [0f32; 4];
-            for (j, wy) in W.iter().enumerate() {
-                for (i, wx) in W.iter().enumerate() {
-                    for (c, v) in px.iter_mut().enumerate() {
-                        *v += wy * wx * at(x + i as i32 - 1, y + j as i32 - 1, c);
-                    }
-                }
-            }
-            let a = px[3].round().clamp(0.0, 255.0);
-            let i = ((ty * tw + tx) * 4) as usize;
-            for c in 0..3 {
-                dst[i + c] = px[c].round().clamp(0.0, a) as u8;
-            }
-            dst[i + 3] = a as u8;
         }
     }
 }

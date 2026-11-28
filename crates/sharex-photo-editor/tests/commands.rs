@@ -371,9 +371,15 @@ fn produce() -> String {
     });
     run("style_paste_clear", &|h, extra| {
         h.select(&["One", "Two"]);
-        h.doc.paste_layer_style(Some(&LayerStyle { drop_shadow: true, ..LayerStyle::default() }));
+        h.doc.paste_layer_style(&LayerStyle { drop_shadow: true, ..LayerStyle::default() });
         *extra += &step(h, "style_paste_clear/pasted");
         h.doc.clear_layer_style();
+    });
+    run("merge_down_adjustment", &|h, _| {
+        h.doc.new_adjustment_layer(AdjustmentKind::Invert, Color::rgb(255, 0, 0), Color::rgb(0, 0, 255));
+        h.doc.new_layer();
+        let o = h.doc.merge_down();
+        h.run(o);
     });
     run("delete_group_and_child", &|h, extra| {
         h.select(&["One", "Two"]);
