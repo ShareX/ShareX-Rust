@@ -26,6 +26,8 @@ pub struct Display {
     tiles: Vec<Tile>,
     /// Images replaced since the last paint, for the window to drop from the GPU atlas.
     stale: Vec<Arc<RenderImage>>,
+    /// Counts the changes to what the display shows, for pictures made from it (the zoomed-in view).
+    revision: u64,
 }
 
 /// What `CopyToDisplay` overlays on the composite.
@@ -87,6 +89,7 @@ impl Display {
         }
         let composite = self.composite.as_mut()?;
         compositor::render(doc, composite, dirty);
+        self.revision += 1;
         if size_changed {
             self.tiles = tile_rects(bounds).into_iter().map(|rect| Tile { rect, image: tile_image(composite, rect, options) }).collect();
         } else {
@@ -102,6 +105,7 @@ impl Display {
     /// channel changed (`CopyToDisplay` over the whole document).
     pub fn refresh_overlays(&mut self, options: &DisplayOptions) {
         let Some(composite) = self.composite.as_ref() else { return };
+        self.revision += 1;
         for tile in &mut self.tiles {
             let image = tile_image(composite, tile.rect, options);
             self.stale.push(std::mem::replace(&mut tile.image, image));
@@ -110,6 +114,43 @@ impl Display {
 
     pub fn tiles(&self) -> &[Tile] {
         &self.tiles
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The display as Avalonia draws it from 200% (`BitmapInterpolationMode.None`): each device pixel of `rect`
+    /// (x, y, width, height in device pixels of the canvas) takes the document pixel under its centre, through
+    /// `screen_to_doc` (canvas device pixels to document coordinates). GPUI's images are always sampled linearly, so this
+    /// one is made at device size and drawn one to one.
+    pub fn nearest_image(&self, options: &DisplayOptions, screen_to_doc: impl Fn(f64, f64) -> (f64, f64), rect: (i32, i32, u32, u32)) -> Option<Arc<RenderImage>> {
+        let composite = self.composite.as_ref()?;
+        let (x0, y0, w, h) = rect;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let (cw, ch) = (composite.width() as i32, composite.height() as i32);
+        let stride = composite.width() as usize * 4;
+        let data = composite.data();
+        let plain = options.channel == ChannelView::Composite && options.quick_mask.is_none() && !options.quick_mask_empty && options.visible_channel.is_none();
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        for (row, line) in out.chunks_exact_mut(w as usize * 4).enumerate() {
+            let sy = (y0 + row as i32) as f64 + 0.5;
+            for (col, dst) in line.chunks_exact_mut(4).enumerate() {
+                let (dx, dy) = screen_to_doc((x0 + col as i32) as f64 + 0.5, sy);
+                let (x, y) = (dx.floor() as i32, dy.floor() as i32);
+                if x < 0 || y < 0 || x >= cw || y >= ch {
+                    continue;
+                }
+                let i = y as usize * stride + x as usize * 4;
+                let p = color::load(&data[i..i + 4]);
+                let p = if plain { p } else { display_pixel(p, x, y, options) };
+                dst.copy_from_slice(&straight_bgra(p));
+            }
+        }
+        let buffer = image::RgbaImage::from_raw(w, h, out)?;
+        Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
     }
 
     /// The images replaced since the last call, to drop from the GPU atlas.
@@ -172,6 +213,21 @@ pub fn display_pixel(p: u32, x: i32, y: i32, o: &DisplayOptions) -> u32 {
     p
 }
 
+/// A premultiplied `0xAARRGGBB` pixel as the straight BGRA bytes GPUI takes.
+fn straight_bgra(p: u32) -> [u8; 4] {
+    let a = (p >> 24) as u8;
+    let (r, g, b) = ((p >> 16) as u8, (p >> 8) as u8, p as u8);
+    let (r, g, b) = match a {
+        0 => (0, 0, 0),
+        255 => (r, g, b),
+        _ => {
+            let un = |c: u8| ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
+            (un(r), un(g), un(b))
+        }
+    };
+    [b, g, r, a]
+}
+
 /// One tile of the display as a GPU image: GPUI takes straight BGRA, so the premultiplied pixels are divided back.
 fn tile_image(composite: &Pixmap, rect: RectI, o: &DisplayOptions) -> Arc<RenderImage> {
     let (w, h) = (rect.width() as u32, rect.height() as u32);
@@ -184,17 +240,7 @@ fn tile_image(composite: &Pixmap, rect: RectI, o: &DisplayOptions) -> Arc<Render
         let start = y as usize * stride + rect.left as usize * 4;
         for (col, (src, dst)) in data[start..start + w as usize * 4].chunks_exact(4).zip(line.chunks_exact_mut(4)).enumerate() {
             let p = if plain { color::load(src) } else { display_pixel(color::load(src), rect.left + col as i32, y, o) };
-            let a = (p >> 24) as u8;
-            let (r, g, b) = ((p >> 16) as u8, (p >> 8) as u8, p as u8);
-            let (r, g, b) = match a {
-                0 => (0, 0, 0),
-                255 => (r, g, b),
-                _ => {
-                    let un = |c: u8| ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
-                    (un(r), un(g), un(b))
-                }
-            };
-            dst.copy_from_slice(&[b, g, r, a]);
+            dst.copy_from_slice(&straight_bgra(p));
         }
     }
     let buffer = image::RgbaImage::from_raw(w, h, out).expect("the tile buffer has the tile's size");
@@ -250,6 +296,25 @@ mod tests {
         let changed: Vec<usize> = (0..6).filter(|&i| before[i] != after[i]).collect();
         assert_eq!(changed, vec![0, 1]);
         assert_eq!(d.take_stale().len(), 2);
+    }
+
+    #[test]
+    fn nearest_picture_takes_the_pixel_under_each_centre() {
+        let mut doc = PhotoDocument::new(4, 4);
+        doc.init_history("Open");
+        let mut d = Display::default();
+        d.mark_dirty(None, doc.bounds());
+        let options = DisplayOptions::of(&doc, true);
+        d.update(&doc, &options);
+        let before = d.revision();
+        // 3x zoom, document at the canvas origin: device pixels 0..2 show document pixel 0.
+        let image = d.nearest_image(&options, |x, y| (x / 3.0, y / 3.0), (0, 0, 12, 12)).unwrap();
+        assert_eq!(image.size(0).width.0, 12);
+        d.mark_dirty(Some(RectI::new(0, 0, 1, 1)), doc.bounds());
+        d.update(&doc, &options);
+        assert_eq!(d.revision(), before + 1);
+        // Outside the document stays transparent; nothing to draw for an empty rectangle.
+        assert!(d.nearest_image(&options, |x, y| (x - 100.0, y), (0, 0, 0, 5)).is_none());
     }
 
     #[test]

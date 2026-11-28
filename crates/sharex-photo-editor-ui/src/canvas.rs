@@ -51,6 +51,9 @@ pub struct CanvasFrame {
     pub guides: Vec<Guide>,
     pub guide_color: Rgba8,
     pub pending_guide: Option<Guide>,
+    /// From 200%: the nearest-neighbour picture of the visible document and where it goes (x, y, width, height in
+    /// logical pixels from the canvas's top left), drawn instead of the tiles.
+    pub zoomed: Option<((f32, f32, f32, f32), Arc<RenderImage>)>,
 }
 
 fn rgba(c: Rgba8) -> Hsla {
@@ -126,10 +129,15 @@ fn paint_document(f: &CanvasFrame, bounds: Bounds<Pixels>, window: &mut Window) 
     // `DrawRectangle(shadow, docRect.Inflate(3 / zoom))`.
     window.paint_quad(fill(Bounds::new(point(doc.origin.x - px(3.0), doc.origin.y - px(3.0)), size(doc.size.width + px(6.0), doc.size.height + px(6.0))), rgba(SHADOW)));
     paint_checker(f.checker_size.max(2) as f32, doc, bounds, window);
-    for (rect, image) in &f.tiles {
-        let b = screen_rect(v, origin, (rect.left as f64, rect.top as f64, rect.width() as f64, rect.height() as f64));
-        if b.intersects(&bounds) {
-            let _ = window.paint_image(b, b, Corners::default(), image.clone(), 0, false);
+    if let Some(((x, y, w, h), image)) = &f.zoomed {
+        let b = Bounds::new(point(origin.x + px(*x), origin.y + px(*y)), size(px(*w), px(*h)));
+        let _ = window.paint_image(b, b, Corners::default(), image.clone(), 0, false);
+    } else {
+        for (rect, image) in &f.tiles {
+            let b = screen_rect(v, origin, (rect.left as f64, rect.top as f64, rect.width() as f64, rect.height() as f64));
+            if b.intersects(&bounds) {
+                let _ = window.paint_image(b, b, Corners::default(), image.clone(), 0, false);
+            }
         }
     }
     if f.show_pixel_grid && v.zoom >= 8.0 {

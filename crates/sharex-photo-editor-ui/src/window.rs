@@ -50,6 +50,17 @@ pub struct PhotoEditorWindow {
     /// The flattened task document, taken when it closed (`TaskResult`).
     task_result: Option<image::RgbaImage>,
     window_title: String,
+    /// The zoomed-in picture (from 200%), with what it was made from: the display's revision, the view and the canvas.
+    zoomed: Option<(ZoomedKey, (f32, f32, f32, f32), Arc<RenderImage>)>,
+}
+
+/// What the zoomed-in picture depends on.
+#[derive(Clone, PartialEq)]
+struct ZoomedKey {
+    doc: usize,
+    revision: u64,
+    view: crate::view::ViewState,
+    canvas: CanvasGeometry,
 }
 
 /// The `ToolTip` style of `PhotoEditorTheme.axaml`: light and compact.
@@ -121,6 +132,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             cursor_info: String::new(),
             task_result: None,
             window_title: title.to_string(),
+            zoomed: None,
         });
         // `ApplyVisibility` refreshes the start screen as it first shows.
         view.update(cx, |v, _| v.refresh_start_screen());
@@ -513,6 +525,42 @@ impl PhotoEditorWindow {
         for image in entry.display.take_stale() {
             let _ = window.drop_image(image);
         }
+        self.update_zoomed(window);
+    }
+
+    /// From 200% Avalonia draws the document's pixels as squares (`BitmapInterpolationMode.None`), which GPUI's
+    /// linear sampling can't, so the visible part is made on the CPU at device size whenever the view or the pixels
+    /// change.
+    fn update_zoomed(&mut self, window: &mut Window) {
+        let g = self.canvas.get();
+        let wanted = self.active.filter(|&i| self.docs[i].view.zoom >= 2.0 && g.width > 0.0 && g.height > 0.0);
+        let Some(i) = wanted else {
+            if let Some((_, _, image)) = self.zoomed.take() {
+                let _ = window.drop_image(image);
+            }
+            return;
+        };
+        let entry = &self.docs[i];
+        let key = ZoomedKey { doc: i, revision: entry.display.revision(), view: entry.view.clone(), canvas: g };
+        if self.zoomed.as_ref().is_some_and(|(k, _, _)| *k == key) {
+            return;
+        }
+        let scale = g.scale as f64;
+        // The document's box on the canvas, clipped to it, in device pixels.
+        let (l, t, w, h) = entry.view.doc_to_screen().transform_rect((0.0, 0.0, entry.view.doc_width, entry.view.doc_height));
+        let x0 = (l.max(0.0) * scale).floor() as i32;
+        let y0 = (t.max(0.0) * scale).floor() as i32;
+        let x1 = ((l + w).min(g.width as f64) * scale).ceil() as i32;
+        let y1 = ((t + h).min(g.height as f64) * scale).ceil() as i32;
+        let rect = (x0, y0, (x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32);
+        let inverse = entry.view.doc_to_screen().invert();
+        let options = crate::display::DisplayOptions::of(&entry.doc, true);
+        let image = inverse.and_then(|m| entry.display.nearest_image(&options, |x, y| m.transform((x / scale, y / scale)), rect));
+        if let Some((_, _, old)) = self.zoomed.take() {
+            let _ = window.drop_image(old);
+        }
+        let s = g.scale;
+        self.zoomed = image.map(|image| (key, (x0 as f32 / s, y0 as f32 / s, rect.2 as f32 / s, rect.3 as f32 / s), image));
     }
 
     /// The canvas with the rulers above and to its left (`canvasGrid`), and the corner between them.
@@ -530,6 +578,7 @@ impl PhotoEditorWindow {
             guides: e.doc.guides.clone(),
             guide_color: guide_color(&self.settings.guide_color),
             pending_guide: None,
+            zoomed: self.zoomed.as_ref().filter(|(k, _, _)| Some(k.doc) == self.active).map(|(_, r, image)| (*r, image.clone())),
         });
         let marker = accent_border(cx);
         let ruler = |horizontal: bool| {
