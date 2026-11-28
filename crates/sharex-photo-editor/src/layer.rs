@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::blend::LayerBlendMode;
 use crate::color::Color;
 use crate::geometry::{PointI, Rect, RectI, round_i};
+use crate::kinds::{AdjustmentContent, FillContent, FrameContent, SmartObjectContent};
 use crate::shape::ShapeContent;
+use crate::style::LayerStyle;
 use crate::surface::{Mask, Surface, copy_into, new_pixmap};
 use crate::text::TextContent;
 
@@ -115,6 +117,10 @@ pub enum LayerContent {
     Group(GroupContent),
     Shape(ShapeContent),
     Text(TextContent),
+    Fill(FillContent),
+    Frame(FrameContent),
+    SmartObject(SmartObjectContent),
+    Adjustment(AdjustmentContent),
 }
 
 /// A layer of any kind (`Layer`).
@@ -139,6 +145,7 @@ pub struct Layer {
     /// The layer mask in document coordinates: 255 reveals, 0 hides.
     pub mask: Option<Mask>,
     pub mask_enabled: bool,
+    pub style: Option<LayerStyle>,
     pub label_color: Option<Color>,
     pub content: LayerContent,
 }
@@ -161,6 +168,7 @@ impl Layer {
             link_id: 0,
             mask: None,
             mask_enabled: true,
+            style: None,
             label_color: None,
             content,
         }
@@ -189,6 +197,35 @@ impl Layer {
     /// A text layer (`new TextLayer(name)` with its properties set).
     pub fn text(name: impl Into<String>, text: TextContent) -> Self {
         Self::with_content(name, LayerContent::Text(text))
+    }
+
+    /// A fill layer (`new FillLayer(name)`).
+    pub fn fill(name: impl Into<String>, fill: FillContent) -> Self {
+        Self::with_content(name, LayerContent::Fill(fill))
+    }
+
+    /// A frame layer (`new FrameLayer(name, frame, ellipse)`).
+    pub fn frame(name: impl Into<String>, frame: FrameContent) -> Self {
+        Self::with_content(name, LayerContent::Frame(frame))
+    }
+
+    /// A smart object (`new SmartObjectLayer(name, source)`).
+    pub fn smart_object(name: impl Into<String>, smart: SmartObjectContent) -> Self {
+        Self::with_content(name, LayerContent::SmartObject(smart))
+    }
+
+    /// An adjustment layer (`new AdjustmentLayer(name, settings)`).
+    pub fn adjustment(name: impl Into<String>, settings: crate::adjustment::AdjustmentSettings) -> Self {
+        Self::with_content(name, LayerContent::Adjustment(AdjustmentContent { settings }))
+    }
+
+    pub fn is_adjustment(&self) -> bool {
+        matches!(self.content, LayerContent::Adjustment(_))
+    }
+
+    /// The style when it has any effect on.
+    pub fn active_style(&self) -> Option<&LayerStyle> {
+        self.style.as_ref().filter(|s| s.has_any())
     }
 
     pub fn id(&self) -> LayerId {
@@ -229,6 +266,10 @@ impl Layer {
             LayerContent::Group(_) => LayerKind::Group,
             LayerContent::Shape(_) => LayerKind::Shape,
             LayerContent::Text(_) => LayerKind::Text,
+            LayerContent::Fill(_) => LayerKind::Fill,
+            LayerContent::Frame(_) => LayerKind::Frame,
+            LayerContent::SmartObject(_) => LayerKind::SmartObject,
+            LayerContent::Adjustment(_) => LayerKind::Adjustment,
         }
     }
 
@@ -305,7 +346,9 @@ impl Layer {
                     *child = child.duplicate();
                 }
             }
-            LayerContent::Shape(_) | LayerContent::Text(_) => {}
+            LayerContent::Frame(f) => f.content = f.content.as_ref().map(Surface::deep_clone),
+            LayerContent::SmartObject(s) => s.source = s.source.deep_clone(),
+            LayerContent::Shape(_) | LayerContent::Text(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_) => {}
         }
     }
 
@@ -318,7 +361,7 @@ impl Layer {
                     return artboard.to_rect();
                 }
                 let mut bounds = Rect::EMPTY;
-                for child in g.children.iter().filter(|c| c.visible) {
+                for child in g.children.iter().filter(|c| c.visible && !c.is_adjustment()) {
                     let child_bounds = child.content_bounds();
                     bounds = if bounds.is_empty() { child_bounds } else { Rect::union(bounds, child_bounds) };
                 }
@@ -326,6 +369,9 @@ impl Layer {
             }
             LayerContent::Shape(s) => s.content_bounds(),
             LayerContent::Text(t) => t.content_bounds(),
+            LayerContent::Frame(f) => f.frame,
+            LayerContent::SmartObject(s) => s.content_bounds(),
+            LayerContent::Fill(_) | LayerContent::Adjustment(_) => Rect::EMPTY,
         }
     }
 
@@ -349,6 +395,9 @@ impl Layer {
             }
             LayerContent::Shape(s) => s.path.offset(crate::geometry::Point::new(dx, dy)),
             LayerContent::Text(t) => t.translate(dx, dy),
+            LayerContent::Frame(f) => f.translate(dx, dy),
+            LayerContent::SmartObject(s) => s.translate(dx, dy),
+            LayerContent::Fill(_) | LayerContent::Adjustment(_) => {}
         }
     }
 
@@ -364,7 +413,9 @@ impl Layer {
                     child.for_each_surface(f);
                 }
             }
-            LayerContent::Shape(_) | LayerContent::Text(_) => {}
+            LayerContent::Frame(FrameContent { content: Some(c), .. }) => f(c.addr(), c.byte_size()),
+            LayerContent::SmartObject(s) => f(s.source.addr(), s.source.byte_size()),
+            _ => {}
         }
     }
 

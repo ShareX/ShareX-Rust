@@ -6,6 +6,7 @@ mod common;
 
 use common::*;
 use sharex_photo_editor::{
+    AdjustmentKind, GradientDefinition, GradientStop, GradientType, LayerStyle,
     Color, CommandOutcome, DropPosition, LayerAlignment, LayerBlendMode, LayerId, Mask, MaskMode, PhotoDocument,
 };
 
@@ -33,6 +34,20 @@ impl Host {
 
     fn active_name(&self) -> String {
         self.doc.active().unwrap().name.clone()
+    }
+}
+
+fn radial_gradient() -> GradientDefinition {
+    GradientDefinition {
+        name: "Test".into(),
+        gradient_type: GradientType::Radial,
+        angle: 0.0,
+        stops: vec![
+            GradientStop::new(0.0, Color::rgb(255, 0, 0)),
+            GradientStop::new(0.4, Color::rgba(0, 200, 50, 128)),
+            GradientStop::new(1.0, Color::rgb(20, 40, 255)),
+        ],
+        ..GradientDefinition::default()
     }
 }
 
@@ -311,6 +326,60 @@ fn produce() -> String {
         *extra += &step(h, "hide_layers/hidden");
         h.select(&["Background", "Two"]);
         h.doc.toggle_hide_layers();
+    });
+    run("fill_layer", &|h, _| {
+        h.doc.set_selection_live(Some(mask(1)));
+        h.doc.new_fill_layer(PhotoDocument::solid_fill(Color::rgb(10, 200, 90)));
+    });
+    run("fill_layer_gradient", &|h, _| {
+        h.doc.new_fill_layer(PhotoDocument::gradient_fill(radial_gradient()));
+    });
+    run("adjustment_layer", &|h, _| {
+        h.doc.new_adjustment_layer(AdjustmentKind::Levels, Color::rgb(255, 0, 0), Color::rgb(0, 0, 255));
+    });
+    run("adjustment_layer_masked", &|h, _| {
+        h.doc.set_selection_live(Some(mask(0)));
+        h.doc.new_adjustment_layer(AdjustmentKind::GradientMap, Color::rgb(255, 0, 0), Color::rgb(0, 0, 255));
+    });
+    run("smart_object", &|h, _| {
+        h.select(&["One"]);
+        let o = h.doc.convert_to_smart_object();
+        h.run(o);
+    });
+    run("smart_object_masked", &|h, _| {
+        let o = h.doc.convert_to_smart_object();
+        h.run(o);
+    });
+    run("smart_object_empty", &|h, _| {
+        h.doc.new_layer();
+        let o = h.doc.convert_to_smart_object();
+        h.run(o);
+    });
+    run("rasterize_fill", &|h, _| {
+        h.doc.new_fill_layer(PhotoDocument::solid_fill(Color::rgba(200, 30, 30, 200)));
+        let layer = h.doc.active_mut().unwrap();
+        layer.fill_opacity = 0.6;
+        layer.style = Some(LayerStyle { stroke: true, ..LayerStyle::default() });
+        h.doc.rasterize(false);
+    });
+    run("rasterize_style", &|h, _| {
+        h.select(&["One"]);
+        let layer = h.doc.active_mut().unwrap();
+        layer.style = Some(LayerStyle { stroke: true, stroke_size: 2.0, ..LayerStyle::default() });
+        layer.fill_opacity = 0.5;
+        h.doc.rasterize(true);
+    });
+    run("style_paste_clear", &|h, extra| {
+        h.select(&["One", "Two"]);
+        h.doc.paste_layer_style(&LayerStyle { drop_shadow: true, ..LayerStyle::default() });
+        *extra += &step(h, "style_paste_clear/pasted");
+        h.doc.clear_layer_style();
+    });
+    run("merge_down_adjustment", &|h, _| {
+        h.doc.new_adjustment_layer(AdjustmentKind::Invert, Color::rgb(255, 0, 0), Color::rgb(0, 0, 255));
+        h.doc.new_layer();
+        let o = h.doc.merge_down();
+        h.run(o);
     });
     run("delete_group_and_child", &|h, extra| {
         h.select(&["One", "Two"]);
