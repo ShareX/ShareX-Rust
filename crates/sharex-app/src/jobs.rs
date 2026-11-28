@@ -339,12 +339,22 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
     .detach();
 }
 
+/// `TaskHelpers.GetScreenshot(taskSettings)`: the whole desktop, with the HDR colour correction when the task's
+/// capture settings ask for it (`HDRScreenshotColorCorrection`).
+pub(crate) fn capture_screen(task: &TaskSettings) -> anyhow::Result<Screenshot> {
+    let mut screenshot = sharex_capture::capture_all()?;
+    if task.capture().hdr_screenshot_color_correction {
+        screenshot.correct_hdr();
+    }
+    Ok(screenshot)
+}
+
 fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
     // `CaptureBase.Capture`: "Only apply effects to region capture" leaves the effects out of every other capture.
     if task.image().image_effect_only_region_capture && !matches!(kind, CaptureKind::Region | CaptureKind::LastRegion) {
         task.after_capture_job.set(sharex_core::AfterCaptureTasks::AddImageEffects, false);
     }
-    let mut screenshot = match sharex_capture::capture_all() {
+    let mut screenshot = match capture_screen(&task) {
         Ok(s) => s,
         Err(e) => {
             log::error!("capture failed: {e:#}");
@@ -689,6 +699,7 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
     if auto_hide_notification {
         crate::notification::close_active(cx);
     }
+    let hdr = task.capture().hdr_screenshot_color_correction;
     let rc = task.capture().region_capture_options;
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let all = monitors.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b));
@@ -717,7 +728,12 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
                 cx.background_executor().timer(NOTIFICATION_GONE).await;
             }
             let _ = cx.update(|cx| {
-                let screenshot = sharex_capture::capture_all();
+                let screenshot = sharex_capture::capture_all().map(|mut s| {
+                    if hdr {
+                        s.correct_hdr();
+                    }
+                    s
+                });
                 if auto_hide_notification {
                     crate::notification::release(cx);
                 }
@@ -789,7 +805,7 @@ pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
         pin: Some(std::rc::Rc::new(move |image, cx| crate::pin_to_screen::pin_image(image, &pin_task, cx))),
         capture_region: Some(std::rc::Rc::new(move |done, cx| capture_region_image(&region_task, done, cx))),
         capture_fullscreen: Some(std::rc::Rc::new(move |done, cx| {
-            let image = sharex_capture::capture_all().map_err(|e| log::error!("capture failed: {e:#}")).ok().map(|mut s| {
+            let image = capture_screen(&fullscreen_task).map_err(|e| log::error!("capture failed: {e:#}")).ok().map(|mut s| {
                 if fullscreen_task.capture().show_cursor {
                     draw_cursor(&mut s);
                 }
@@ -811,7 +827,7 @@ pub(crate) fn capture_region_image(task: &TaskSettings, done: Box<dyn FnOnce(Opt
 /// `RegionCaptureTasks.GetRegionImageWithRectangleAsync`: lets the user select a region and hands back its image with
 /// its top left corner in desktop pixels, or `None` when the capture was cancelled.
 pub fn select_region(task: &TaskSettings, done: Box<dyn FnOnce(Option<(image::RgbaImage, (i32, i32))>, &mut App)>, cx: &mut App) {
-    let screenshot = match sharex_capture::capture_all() {
+    let screenshot = match capture_screen(task) {
         Ok(s) => s,
         Err(e) => {
             log::error!("capture failed: {e:#}");
