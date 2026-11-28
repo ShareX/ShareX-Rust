@@ -64,7 +64,8 @@ pub fn card() -> Card {
                         window.refresh();
                     }))
                     .into_any_element()
-            })),
+            }))
+            .search_text([tr(m::ApplicationSettingsWindow_Settings), tr(m::ApplicationSettingsWindow_History)]),
             Row::buttons(vec![
                 (tr(m::ApplicationSettingsWindow_Export).into(), Rc::new(|_, cx| export(cx))),
                 (tr(m::ApplicationSettingsWindow_Import).into(), Rc::new(|_, cx| import(cx))),
