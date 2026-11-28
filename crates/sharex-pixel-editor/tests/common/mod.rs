@@ -123,6 +123,11 @@ impl GoldenFile {
         Self { name: name.to_owned(), expected, seen: Vec::new(), failures: Vec::new() }
     }
 
+    /// The names of the checks in the file, for golden files that carry their own inputs.
+    pub fn names(&self) -> Vec<String> {
+        self.expected.keys().cloned().collect()
+    }
+
     pub fn check(&mut self, name: &str, actual: Value) {
         self.seen.push(name.to_owned());
         match self.expected.get(name) {

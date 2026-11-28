@@ -35,6 +35,7 @@ Golden[] files =
     // After the projects: it exports some of them.
     ExportScenarios.ExportChecks(output),
     ImportScenarios.ImportChecks(output),
+    ToolScenarios.ToolChecks(output),
 ];
 foreach (Golden file in files)
 {

@@ -319,7 +319,7 @@ pub fn open(cx: &mut App) {
                     cx.notify();
                 }
             });
-            CustomUploaderSettings {
+            let mut view = CustomUploaderSettings {
                 selected: None,
                 section: 0,
                 search,
@@ -332,13 +332,23 @@ pub fn open(cx: &mut App) {
                 modal: None,
                 focus: sharex_ui::focus::initial_focus(window, cx),
                 _subs: vec![sub],
-            }
+            };
+            // `LoadUploaders`: the window opens on `Uploaders[CustomImageUploaderSelected]` (kept in range, as
+            // `NormalizeSelections` does).
+            let initial = initial_selection(uploaders(cx).len(), AppState::get(cx).uploaders.custom_image_uploader_selected);
+            view.select(initial, window, cx);
+            view
         })
     });
     match result {
         Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
         Err(e) => log::error!("{e:#}"),
     }
+}
+
+/// The uploader the window opens on: the image uploader's, within the list; none when the list is empty.
+pub(crate) fn initial_selection(count: usize, image_selected: i32) -> Option<usize> {
+    (count > 0).then(|| (image_selected.max(0) as usize).min(count - 1))
 }
 
 fn uploaders(cx: &App) -> &Vec<CustomUploaderItem> {
@@ -1689,6 +1699,15 @@ impl Render for CustomUploaderSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_opens_on_the_image_uploader() {
+        assert_eq!(initial_selection(3, 0), Some(0));
+        assert_eq!(initial_selection(3, 2), Some(2));
+        assert_eq!(initial_selection(3, 7), Some(2), "kept in range");
+        assert_eq!(initial_selection(3, -1), Some(0));
+        assert_eq!(initial_selection(0, 0), None);
+    }
 
     #[test]
     fn the_syntax_test_starts_with_the_example_response_before_any_test() {

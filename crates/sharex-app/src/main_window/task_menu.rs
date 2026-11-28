@@ -514,13 +514,13 @@ pub(super) fn route_key(key: &str, ctrl: bool, shift: bool, alt: bool, menu_open
 
 /// `TaskHelpers.ConfirmFileDelete` after its message box: whether to delete, and whether "Don't remind me again" turns
 /// `ShowFileDeleteConfirmation` off, which only Yes does.
-pub(super) fn file_delete_answer(result: DialogResult, dont_remind: bool) -> (bool, bool) {
+pub(crate) fn file_delete_answer(result: DialogResult, dont_remind: bool) -> (bool, bool) {
     let delete = result == DialogResult::Yes;
     (delete, delete && dont_remind)
 }
 
 /// The message box of `ConfirmFileDelete`.
-pub(super) fn file_delete_confirmation() -> MessageBox {
+pub(crate) fn file_delete_confirmation() -> MessageBox {
     MessageBox::new(
         tr(m::MainForm_tsmiDeleteSelectedFile_Click_Do_you_really_want_to_delete_this_file_),
         format!("ShareX - {}", tr(m::MainForm_tsmiDeleteSelectedFile_Click_File_delete_confirmation)),
