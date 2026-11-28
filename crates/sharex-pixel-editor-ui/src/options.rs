@@ -21,6 +21,8 @@ type Cx<'a> = Context<'a, PixelEditorWindow>;
 pub(crate) type OnInt = Rc<dyn Fn(&mut PixelEditorWindow, i32, &mut Window, &mut Cx)>;
 pub(crate) type OnBool = Rc<dyn Fn(&mut PixelEditorWindow, bool, &mut Window, &mut Cx)>;
 pub(crate) type OnClick = Rc<dyn Fn(&mut PixelEditorWindow, &mut Window, &mut Cx)>;
+/// A change of a setting of type `T`.
+type OnValue<T> = Rc<dyn Fn(&mut PixelEditorWindow, T, &mut Window, &mut Cx)>;
 
 /// One control of the options bar.
 pub(crate) enum Item {
@@ -64,7 +66,7 @@ pub(crate) fn describe(item: &Item) -> String {
 }
 
 /// A setting changed from the options bar: the canvas shows it (`_editor.Canvas.InvalidateVisual()`).
-fn setting<T: 'static>(apply: fn(&mut EditorSettings, T)) -> Rc<dyn Fn(&mut PixelEditorWindow, T, &mut Window, &mut Cx)> {
+fn setting<T: 'static>(apply: fn(&mut EditorSettings, T)) -> OnValue<T> {
     Rc::new(move |w, v, _, cx| {
         apply(&mut w.editor.settings, v);
         w.editor.invalidate_overlay();

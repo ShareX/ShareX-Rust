@@ -65,6 +65,8 @@ pub struct PixelEditorWindow {
     pub(crate) ruler_drag: Option<crate::rulers::GuideDrag>,
     /// The painting tool Alt switched away from, to go back to when it is let go (`_springReturn`).
     pub(crate) spring_return: Option<sharex_pixel_editor::tools::ToolId>,
+    /// The options bar's number boxes and open lists.
+    pub(crate) options_bar: crate::options_bar::OptionsBarState,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -213,6 +215,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             zoom_box: zoom_box.clone(),
             ruler_drag: None,
             spring_return: None,
+            options_bar: Default::default(),
         });
         view.update(cx, |v, cx| {
             v.track_placement(window);
@@ -358,8 +361,15 @@ impl PixelEditorWindow {
         cx.notify();
     }
 
-    /// Runs a menu, start screen or tool command (`Execute`). The commands come with part 5 of #125.
-    pub(crate) fn execute(&mut self, command: &str, _window: &mut Window, _cx: &mut Context<Self>) {
+    /// Runs a menu, start screen or tool command (`Execute`). So far the view toggles of the options bar; the rest
+    /// come with the commands (#125, part 5).
+    pub(crate) fn execute(&mut self, command: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        if crate::options_bar::run_view_toggle(&mut self.editor.settings, command) {
+            // `InvalidateOverlay`; the onion skin composites again.
+            self.editor.invalidate_canvas(None);
+            cx.notify();
+            return;
+        }
         log::warn!("Pixel editor: the {command} command is not ported yet");
     }
 
@@ -807,7 +817,7 @@ impl Render for PixelEditorWindow {
             .text_color(hsla(c::TEXT))
             .relative()
             .when(vis.title_bar, |d| d.child(self.title_bar(window, cx)))
-            .when(vis.options, |d| d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).bg(hsla(c::CHROME))))
+            .when(vis.options, |d| d.child(self.options_bar(window, cx)))
             .child(body)
             .child(status_bar)
             // Where the system can't disable the window under a message box, a layer takes its clicks.
