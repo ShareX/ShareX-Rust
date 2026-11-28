@@ -101,7 +101,7 @@ fn main() {
         };
         for target in &targets {
             if let Err(e) = copy_if_changed(&extracted, target) {
-                println!("cargo:warning={name} could not be copied to {}: {e}", target.display());
+                println!("cargo:warning={name} could not be copied: {e}");
             }
         }
     }
@@ -126,7 +126,8 @@ fn cache_dir() -> PathBuf {
             let home = home("HOME")?;
             Some(if cfg!(target_os = "macos") { home.join("Library/Caches") } else { home.join(".cache") })
         })
-        .unwrap_or_else(std::env::temp_dir);
+        // No per-user folder: this build's own folder, never the shared temp folder, where another user could put a library.
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("OUT_DIR").unwrap()));
     println!("cargo:rerun-if-env-changed=SHAREX_ONNXRUNTIME_CACHE");
     base.join("sharex-build").join("onnxruntime")
 }
