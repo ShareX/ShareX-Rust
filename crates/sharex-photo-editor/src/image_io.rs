@@ -51,7 +51,9 @@ pub fn formats() -> Vec<FileFormatInfo> {
 /// The file's extension with its dot, lower case, as `Path.GetExtension` finds it: from the file name's last dot,
 /// a leading one included (`.sxpe` is a project), and none for a name ending in a dot.
 fn extension(path: &Path) -> String {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // The text after the last separator, as written: `file_name` would drop a trailing `/` or `/.`.
+    let text = path.as_os_str().to_string_lossy();
+    let name = text.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
     match name.rfind('.') {
         Some(i) if i + 1 < name.len() => name[i..].to_lowercase(),
         _ => String::new(),
