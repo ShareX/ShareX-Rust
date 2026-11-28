@@ -26,6 +26,7 @@ if (args.Length > 1 && args[1] == "bench")
     if (args.Length > 2 && args[2] == "imaging") Part7Bench.Run();
     else if (args.Length > 2 && args[2] == "adjustments") Part8Bench.Run(Path.Combine(args[0], "lut"));
     else if (args.Length > 2 && args[2] == "filters") Part9Bench.Run();
+    else if (args.Length > 2 && args[2] == "brushes") Part11Bench.Run();
     else Bench.Run();
     return;
 }
@@ -53,6 +54,7 @@ Part7.Write(output);
 Part8.Write(output);
 Part9.Write(output);
 Part10.Write(output);
+Part11.Write(output);
 Console.WriteLine($"wrote {output}");
 
 static class Cases
