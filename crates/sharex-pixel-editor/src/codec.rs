@@ -303,7 +303,30 @@ fn to_argb(raw: &[u8], color: image::ColorType, pixels: usize) -> Result<Vec<u32
 /// the `image` crate counts its allocations (GIF and TIFF); the others allocate rows or planes within it. Another
 /// thread could in theory take the probed memory before the decoder does; the probe makes that unlikely, not
 /// impossible.
+///
+/// A PNG with alpha that ends early keeps the rows read before it, the rest transparent, as Skia's `IncompleteInput`
+/// does; other images cut short give `None` (`DIFFERENCES.md` D072).
 pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
+    decode_image(bytes, false)
+}
+
+/// How a decoded image's colours go through premultiplication on the way out of Skia.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Premultiply {
+    /// As `SKBitmap.Decode` gives them: premultiplied (by libwebp for WebP, by Skia for the rest) and back.
+    AsSkia,
+    /// Straight, as Skia decodes into an unpremultiplied bitmap (animation frames).
+    Straight,
+}
+
+/// [`decode_bitmap`], turned upright by its EXIF orientation when `orient` is set, as ShareX's `SkiaImageHelpers.Decode`
+/// does. Skia reads the orientation of JPEG and WebP files only (not a PNG's `eXIf`), so only those turn.
+pub(crate) fn decode_image(bytes: &[u8], orient: bool) -> Result<Option<PixelBuffer>> {
+    decode_with(bytes, orient, Premultiply::AsSkia)
+}
+
+/// [`decode_image`] with the premultiplication chosen.
+pub(crate) fn decode_with(bytes: &[u8], orient: bool, premultiply: Premultiply) -> Result<Option<PixelBuffer>> {
     let Some(format) = image::guess_format(bytes).ok() else {
         anyhow::bail!("not an image");
     };
@@ -324,6 +347,9 @@ pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
     // `ImageReader::into_decoder` checks only the sides; the allocation limit is checked here, before anything is
     // allocated: the decoder's buffer and the pixels, whichever is larger.
     let (w, h) = image::ImageDecoder::dimensions(&decoder);
+    if w == 0 || h == 0 {
+        return Ok(None);
+    }
     let total = image::ImageDecoder::total_bytes(&decoder);
     // From exactly 4 GiB up, as one decoder (animated WebP) works out `width * height * 4` in `u32`.
     if total.max(u64::from(w) * u64::from(h) * 4) >= MAX_DECODE_BYTES {
@@ -340,18 +366,181 @@ pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
         Err(e) => return Err(anyhow::Error::new(e).context("the image's header cannot be read")),
     }
     let color = image::ImageDecoder::color_type(&decoder);
+    let orientation = match format {
+        _ if !orient => image::metadata::Orientation::NoTransforms,
+        // The JPEG decoder reads its APP1 segment, which is at most 64 KiB.
+        image::ImageFormat::Jpeg => image::ImageDecoder::orientation(&mut decoder).unwrap_or(image::metadata::Orientation::NoTransforms),
+        // image-webp would allocate whatever size the EXIF chunk claims, so it is read here from the bytes.
+        image::ImageFormat::WebP => webp_orientation(bytes),
+        _ => image::metadata::Orientation::NoTransforms,
+    };
     let mut raw = reserve_for_decode(total, probe)?;
     match image::ImageDecoder::read_image(decoder, &mut raw) {
         Ok(()) => {}
         Err(image::ImageError::Limits(e)) => return Err(too_large(e)),
+        // Cut short: a PNG with alpha, not interlaced, keeps the rows read so far and the rest stays transparent, as
+        // Skia's `IncompleteInput`. The decoder stopped before turning 16-bit samples to native order, so that is done
+        // here. Other images cut short do not open (D072).
+        Err(image::ImageError::IoError(e))
+            if e.kind() == std::io::ErrorKind::UnexpectedEof && format == image::ImageFormat::Png && color.has_alpha() && !png_interlaced(bytes) =>
+        {
+            if usize::from(color.bytes_per_pixel()) / usize::from(color.channel_count()) == 2 {
+                for sample in raw.chunks_exact_mut(2) {
+                    let value = u16::from_be_bytes([sample[0], sample[1]]);
+                    sample.copy_from_slice(&value.to_ne_bytes());
+                }
+            }
+        }
         Err(_) => return Ok(None),
+    }
+    // The JPEG decoder hands back whatever it has when the data ends early; such a file does not open (D072).
+    if format == image::ImageFormat::Jpeg && !jpeg_complete(bytes) {
+        return Ok(None);
     }
     let mut pixels = to_argb(&raw, color, w as usize * h as usize)?;
     drop(raw);
-    for p in &mut pixels {
-        *p = skia_premultiply_round_trip(*p);
+    match premultiply {
+        Premultiply::Straight => {}
+        // Skia has libwebp premultiply WebP pixels as it decodes them, with libwebp's own arithmetic.
+        Premultiply::AsSkia if format == image::ImageFormat::WebP => pixels.iter_mut().for_each(|p| *p = libwebp_premultiply_round_trip(*p)),
+        Premultiply::AsSkia => pixels.iter_mut().for_each(|p| *p = skia_premultiply_round_trip(*p)),
     }
-    Ok(Some(PixelBuffer::from_pixels(w as i32, h as i32, pixels)))
+    Ok(Some(oriented(PixelBuffer::from_pixels(w as i32, h as i32, pixels), orientation)?))
+}
+
+/// Whether a JPEG reaches its end-of-image marker, walked from the start: each segment followed by its length, each
+/// scan's data skipped to the next marker that is not a restart (data stuffs a zero after every 0xFF). What comes
+/// after the end marker (a video, another picture) does not count.
+fn jpeg_complete(bytes: &[u8]) -> bool {
+    if bytes.get(..2) != Some(&[0xFF, 0xD8][..]) {
+        return false;
+    }
+    let mut at = 2;
+    loop {
+        // A marker, after any stray bytes (libjpeg skips them with a warning) and fill bytes.
+        let Some(offset) = bytes.get(at..).and_then(|rest| rest.iter().position(|&b| b == 0xFF)) else { return false };
+        at += offset;
+        while bytes.get(at) == Some(&0xFF) {
+            at += 1;
+        }
+        let Some(&marker) = bytes.get(at) else { return false };
+        at += 1;
+        match marker {
+            0xD9 => return true,
+            // Restarts and TEM have no length; FF 00 outside a scan is more stray bytes, as libjpeg reads it.
+            0xD0..=0xD7 | 0x01 | 0x00 => continue,
+            _ => {}
+        }
+        let Some(length) = bytes.get(at..at + 2).map(|l| usize::from(u16::from_be_bytes([l[0], l[1]]))) else { return false };
+        at += length;
+        if marker == 0xDA {
+            // The scan's data, up to the next marker that is not a restart.
+            loop {
+                let Some(offset) = bytes.get(at..).and_then(|rest| rest.iter().position(|&b| b == 0xFF)) else { return false };
+                at += offset;
+                match bytes.get(at + 1) {
+                    None => return false,
+                    Some(0x00) | Some(0xD0..=0xD7) => at += 2,
+                    Some(0xFF) => at += 1,
+                    Some(_) => break,
+                }
+            }
+        }
+    }
+}
+
+/// Whether a PNG is interlaced (Adam7): the IHDR's last byte.
+fn png_interlaced(bytes: &[u8]) -> bool {
+    bytes.len() > 28 && &bytes[12..16] == b"IHDR" && bytes[28] != 0
+}
+
+/// The EXIF orientation of a WebP file as Skia reads it: from the `EXIF` chunk, when the `VP8X` header says there is
+/// one. Read from the bytes, bounded by them; anything unreadable is upright.
+pub(crate) fn webp_orientation(file: &[u8]) -> image::metadata::Orientation {
+    use image::metadata::Orientation;
+    let chunk = |at: usize| -> Option<(&[u8], &[u8], usize)> {
+        let header = file.get(at..at.checked_add(8)?)?;
+        let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+        let body = file.get(at + 8..(at + 8).saturating_add(len).min(file.len()))?;
+        Some((&header[..4], body, (at + 8).saturating_add(len).saturating_add(len & 1)))
+    };
+    let exif = (|| -> Option<&[u8]> {
+        if file.get(..4)? != b"RIFF" || file.get(8..12)? != b"WEBP" {
+            return None;
+        }
+        let (kind, vp8x, mut at) = chunk(12)?;
+        if kind != b"VP8X" || vp8x.first()? & 0x08 == 0 {
+            return None;
+        }
+        while let Some((kind, body, next)) = chunk(at) {
+            if kind == b"EXIF" {
+                return Some(body);
+            }
+            at = next;
+        }
+        None
+    })();
+    exif.and_then(exif_orientation).and_then(Orientation::from_exif).unwrap_or(Orientation::NoTransforms)
+}
+
+/// The orientation tag (0x0112) of IFD0 in a WebP's EXIF data, which starts with its TIFF header (Skia does not read
+/// it after an `Exif\0\0` prefix).
+fn exif_orientation(tiff: &[u8]) -> Option<u8> {
+    let big = match tiff.get(..2)? {
+        b"MM" => true,
+        b"II" => false,
+        _ => return None,
+    };
+    let u16_at = |at: usize| tiff.get(at..at + 2).map(|b| if big { u16::from_be_bytes([b[0], b[1]]) } else { u16::from_le_bytes([b[0], b[1]]) });
+    let u32_at = |at: usize| tiff.get(at..at + 4).map(|b| if big { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) });
+    let ifd = u32_at(4)? as usize;
+    let count = usize::from(u16_at(ifd)?);
+    (0..count).find_map(|i| {
+        let entry = ifd.checked_add(2 + i * 12)?;
+        (u16_at(entry)? == 0x0112 && u16_at(entry + 2)? == 3).then(|| u16_at(entry + 8)).flatten().and_then(|v| u8::try_from(v).ok())
+    })
+}
+
+/// A straight colour premultiplied as libwebp does it for premultiplied output (`ApplyAlphaMultiply`:
+/// `(x * a * 32897) >> 23`), then unpremultiplied as Skia reads it back.
+pub(crate) fn libwebp_premultiply_round_trip(c: u32) -> u32 {
+    let a = c >> 24;
+    if a == 0 {
+        return 0;
+    }
+    if a == 255 {
+        return c;
+    }
+    let channel = |shift: u32| unpremultiply_channel((((c >> shift) & 0xFF) * a * 32897) >> 23, a);
+    (a << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
+/// The buffer turned by an EXIF orientation: the pixels moved, never resampled, as Skia's integer matrices draw them.
+pub(crate) fn oriented(buffer: PixelBuffer, orientation: image::metadata::Orientation) -> Result<PixelBuffer> {
+    use image::metadata::Orientation::*;
+    let (w, h) = (buffer.width(), buffer.height());
+    // Where the pixel at (x, y) goes, and the turned size.
+    type Place = fn(i32, i32, i32, i32) -> (i32, i32);
+    let (size, place): ((i32, i32), Place) = match orientation {
+        NoTransforms => return Ok(buffer),
+        FlipHorizontal => ((w, h), |x, y, w, _| (w - 1 - x, y)),
+        Rotate180 => ((w, h), |x, y, w, h| (w - 1 - x, h - 1 - y)),
+        FlipVertical => ((w, h), |x, y, _, h| (x, h - 1 - y)),
+        Rotate90FlipH => ((h, w), |x, y, _, _| (y, x)),
+        Rotate90 => ((h, w), |x, y, _, h| (h - 1 - y, x)),
+        Rotate270FlipH => ((h, w), |x, y, w, h| (h - 1 - y, w - 1 - x)),
+        Rotate270 => ((h, w), |x, y, w, _| (y, w - 1 - x)),
+    };
+    let mut out = Vec::new();
+    out.try_reserve_exact(buffer.pixels().len()).ok().context(NOT_ENOUGH_MEMORY)?;
+    out.resize(buffer.pixels().len(), 0u32);
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = place(x, y, w, h);
+            out[(dy * size.0 + dx) as usize] = buffer.pixels()[(y * w + x) as usize];
+        }
+    }
+    Ok(PixelBuffer::from_pixels(size.0, size.1, out))
 }
 
 /// A PNG of the buffer (straight alpha, 8 bits per channel). C# writes it with Skia, so the bytes differ; the pixels

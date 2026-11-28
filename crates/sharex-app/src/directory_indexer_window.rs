@@ -719,7 +719,7 @@ impl DirectoryIndexerWindow {
             // The popup is as wide as the box (82px on the reference). The reference's `ItemTemplate` sets
             // `FontWeight="Normal"`.
             let list =form::combo_list_weighted("indexer-output-list", names, selected, 80.0, list_keys, gpui::FontWeight::NORMAL, p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el
     }

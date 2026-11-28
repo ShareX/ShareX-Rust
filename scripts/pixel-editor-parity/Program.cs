@@ -34,6 +34,7 @@ Golden[] files =
     FileScenarios.PaletteFileChecks(output),
     // After the projects: it exports some of them.
     ExportScenarios.ExportChecks(output),
+    ImportScenarios.ImportChecks(output),
 ];
 foreach (Golden file in files)
 {

@@ -437,7 +437,7 @@ impl MonitorTestWindow {
         let mut el = div().relative().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if open {
             let list = combo_list_weighted((combo.id(), 1usize), items, selected, 180.0, nav.read(cx).list(), gpui::FontWeight::NORMAL, p,move |i, w, cx| select(i, w, cx));
-            el = el.child(div().absolute().top(px(44.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         // `ComboBox` keeps its content's width, on the left of its cell.
         div().flex().child(el).into_any_element()
