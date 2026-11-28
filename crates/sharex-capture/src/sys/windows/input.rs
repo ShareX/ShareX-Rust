@@ -4,9 +4,15 @@ use crate::input::{Key, ScrollCommand};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOUSEEVENTF_WHEEL,
-    MOUSEINPUT, VIRTUAL_KEY, VK_DOWN, VK_HOME, VK_NEXT,
+    MOUSEINPUT, VIRTUAL_KEY, VK_DOWN, VK_HOME, VK_NEXT, VK_NUMPAD0,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, SendMessageW, SetForegroundWindow, GA_ROOT, SB_LINEDOWN, SB_TOP, WM_VSCROLL};
+
+/// Whether `VK_NUMPAD0 + digit` is down for the message being handled (`GetKeyState`).
+pub fn number_pad_digit_down(digit: u8) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+    (unsafe { GetKeyState((VK_NUMPAD0 + digit as u16) as i32) } as u16 & 0x8000) != 0
+}
 
 fn send(inputs: &[INPUT]) -> bool {
     let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };

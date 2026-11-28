@@ -347,9 +347,14 @@ impl Hotkey {
         parts.join("+")
     }
 
-    /// The hotkey a GPUI keystroke is, if it names a key ShareX can save. Modifier-only keys give `None`.
+    /// The hotkey a GPUI keystroke is, if it names a key ShareX can save. Modifier-only keys give `None`. A digit is the
+    /// number pad's (`NumPad1`) when that key is down, else the number row's (`D1`).
     pub fn from_keystroke(key: &str, modifiers: HotkeyModifiers) -> Option<Hotkey> {
         let (name, shifted) = key_name(key)?;
+        let name = match row_digit(&name).and_then(sharex_capture::input::number_pad_digit_down) {
+            Some(true) => format!("NumPad{}", &name[1..]),
+            _ => name.to_string(),
+        };
         let mut modifiers = modifiers;
         if shifted {
             modifiers.shift = true;
@@ -363,8 +368,20 @@ pub fn normalize_hotkey(text: &str) -> String {
     Hotkey::parse(text).map_or_else(|| text.trim().to_string(), |h| h.format())
 }
 
+/// The digit of a number-row key name (`D1` gives 1).
+fn row_digit(name: &str) -> Option<u8> {
+    name.strip_prefix('D').filter(|d| d.len() == 1).and_then(|d| d.parse().ok())
+}
+
 /// `ToolbarHotkeyHelper.Matches` against a GPUI keystroke (its `key` and modifiers).
 pub fn hotkey_matches(hotkey: &str, key: &str, modifiers: HotkeyModifiers) -> bool {
+    let pad = key_name(key).and_then(|(name, _)| row_digit(&name)).and_then(sharex_capture::input::number_pad_digit_down);
+    hotkey_matches_with(hotkey, key, modifiers, pad)
+}
+
+/// [`hotkey_matches`] with whether a digit came from the number pad: `Some(true)` matches only `NumPad1`,
+/// `Some(false)` only `D1`, and `None` (the platform can't tell) both.
+fn hotkey_matches_with(hotkey: &str, key: &str, modifiers: HotkeyModifiers, pad: Option<bool>) -> bool {
     let Some(h) = Hotkey::parse(hotkey) else { return false };
     let Some((name, shifted)) = key_name(key) else { return false };
     let mut modifiers = modifiers;
@@ -374,12 +391,15 @@ pub fn hotkey_matches(hotkey: &str, key: &str, modifiers: HotkeyModifiers) -> bo
     if h.modifiers != modifiers {
         return false;
     }
-    if h.key.eq_ignore_ascii_case(name) {
-        return true;
+    // GPUI reports the number row and the number pad as the same digit; `pad` says which it was where it is known.
+    let Some(digit) = row_digit(name) else { return h.key.eq_ignore_ascii_case(name) };
+    let row = h.key.eq_ignore_ascii_case(name);
+    let numpad = h.key.eq_ignore_ascii_case(&format!("NumPad{digit}"));
+    match pad {
+        Some(true) => numpad,
+        Some(false) => row,
+        None => row || numpad,
     }
-    // GPUI reports the number row and the number pad as the same digit, so a digit matches both `D1` and `NumPad1`.
-    let digit = name.strip_prefix('D').filter(|d| d.len() == 1 && d.as_bytes()[0].is_ascii_digit());
-    digit.is_some_and(|d| h.key.eq_ignore_ascii_case(&format!("NumPad{d}")))
 }
 
 /// Avalonia `Key` names have aliases (`Return` is `Enter`); this gives the one ShareX writes, or `None` for a name that
@@ -596,9 +616,14 @@ mod tests {
         assert!(hotkey_matches("R", "r", NONE));
         assert!(!hotkey_matches("R", "r", HotkeyModifiers { control: true, ..NONE }));
         assert!(hotkey_matches("Ctrl+R", "r", HotkeyModifiers { control: true, ..NONE }));
-        assert!(hotkey_matches("NumPad1", "1", NONE));
+        // Where the platform can't tell, a digit matches both; where it can, only the key that was pressed.
+        assert!(hotkey_matches_with("NumPad1", "1", NONE, None));
+        assert!(hotkey_matches_with("D1", "1", NONE, None));
+        assert!(hotkey_matches_with("NumPad1", "1", NONE, Some(true)));
+        assert!(!hotkey_matches_with("D1", "1", NONE, Some(true)));
+        assert!(!hotkey_matches_with("NumPad1", "1", NONE, Some(false)));
+        assert!(hotkey_matches_with("D1", "1", NONE, Some(false)));
         assert!(hotkey_matches("NumPad1", "numpad1", NONE));
-        assert!(hotkey_matches("D1", "1", NONE));
         assert!(hotkey_matches("Tab", "tab", NONE));
         assert!(hotkey_matches("Shift+OemTilde", "~", NONE));
         assert!(hotkey_matches("OemTilde", "`", NONE));
@@ -614,7 +639,8 @@ mod tests {
         blur.hotkey = "B".into();
         let layout = ToolbarLayout::editor(&[blur]);
         assert_eq!(layout.item_for_key("b", NONE).and_then(|i| i.kind.tool()), Some(EditorTool::Blur));
-        assert_eq!(layout.item_for_key("8", NONE).and_then(|i| i.kind.tool()), Some(EditorTool::Blur));
+        // Its secondary hotkey, NumPad8 (the number-row 8 is another key where the platform can tell them apart).
+        assert_eq!(layout.item_for_key("numpad8", NONE).and_then(|i| i.kind.tool()), Some(EditorTool::Blur));
     }
 }
 
