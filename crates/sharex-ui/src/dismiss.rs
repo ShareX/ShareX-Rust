@@ -136,11 +136,15 @@ fn cover(kind: Kind, on_close: impl Fn(&mut Window, &mut App) + 'static) -> gpui
                     }
                 },
                 move |_, _, window, _| {
-                    // `ListenForNonClientClick`: a press on the window's own title bar or frame. Windows sends it to the
-                    // app at a point outside the client area, where no layer is; it goes on to the system (a move).
+                    // `ListenForNonClientClick`: a left press on the window's own title bar or frame (a right one opens
+                    // the system menu, which closes nothing). Windows sends it to the app at a point outside the client
+                    // area, where no layer is; it goes on to the system (a move).
                     let frame = frame.clone();
                     window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
-                        if phase == DispatchPhase::Capture && !PASSING.get() && outside_client(e.position, window.viewport_size()) {
+                        if phase == DispatchPhase::Capture
+                            && !PASSING.get()
+                            && closes_on_frame_press(e.button, e.position, window.viewport_size())
+                        {
                             frame(window, cx);
                             forget();
                         }
@@ -156,6 +160,12 @@ fn cover(kind: Kind, on_close: impl Fn(&mut Window, &mut App) + 'static) -> gpui
 pub fn outside_client(position: Point<Pixels>, viewport: Size<Pixels>) -> bool {
     let zero = gpui::px(0.0);
     position.x < zero || position.y < zero || position.x >= viewport.width || position.y >= viewport.height
+}
+
+/// Whether a press of `button` at `position` on a window of size `viewport` closes its popups as a press on the title
+/// bar or frame: a left one only (`RawPointerEventType.NonClientLeftButtonDown`).
+pub fn closes_on_frame_press(button: MouseButton, position: Point<Pixels>, viewport: Size<Pixels>) -> bool {
+    button == MouseButton::Left && outside_client(position, viewport)
 }
 
 /// Sends `press` again once the popup it closed is gone: the window is drawn without it first, so the press finds the
@@ -312,6 +322,11 @@ mod tests {
         assert!(outside_client(point(px(800.0), px(100.0)), viewport));
         assert!(!outside_client(point(px(0.0), px(0.0)), viewport));
         assert!(!outside_client(point(px(799.0), px(599.0)), viewport));
+        // Only a left press there closes popups; a right one opens the system menu.
+        let title_bar = point(px(300.0), px(-12.0));
+        assert!(closes_on_frame_press(MouseButton::Left, title_bar, viewport));
+        assert!(!closes_on_frame_press(MouseButton::Right, title_bar, viewport));
+        assert!(!closes_on_frame_press(MouseButton::Left, point(px(300.0), px(12.0)), viewport));
     }
 
     #[test]
