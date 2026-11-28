@@ -39,17 +39,17 @@ fn main() {
         let viewport = (1300.0, 700.0);
         // Centred, as `Center()` puts it.
         let pan = ((viewport.0 - size as f64 * zoom) / 2.0, (viewport.1 - size as f64 * zoom) / 2.0);
-        let place = Placement { zoom, pan, viewport, scale };
+        let place = Placement { zoom, pan, viewport, scale, repeat: (false, false) };
         let label = format!("{size}x{size} at {}% on a {}% display", zoom * 100.0, scale * 100.0);
         let mut shown = picture::visible(view.display(), place, checker).unwrap();
         time(&format!("{label}: one pixel"), 200, || {
             view.sprite.get_writable(layer, 0).set(size / 2, size / 2, 0xFFFF_0000);
             view.mark_dirty(Some(RectI::from_xywh(size / 2, size / 2, 1, 1)));
             if let Some(a) = view.update(&settings) {
-                let Updated::Changed(r) = picture::update(&mut shown, view.display(), place, checker, (a.left, a.top, a.right, a.bottom)) else {
+                let Updated::Changed(rects) = picture::update(&mut shown, view.display(), place, checker, (a.left, a.top, a.right, a.bottom)) else {
                     panic!("the placement didn't change")
                 };
-                for t in shown.tiles_touching(r) {
+                for t in rects.into_iter().flat_map(|r| shown.tiles_touching(r)).collect::<std::collections::BTreeSet<_>>() {
                     std::hint::black_box(shown.tile_pixels(t));
                 }
             }
