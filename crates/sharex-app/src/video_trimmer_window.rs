@@ -7,13 +7,13 @@
 //! Timeline keys: Left and Right move 0.1 s (Shift 1 s), Home and End go to the selection's ends, I and O set them,
 //! Space plays or pauses, comma and period step a frame.
 
+use crate::trimmer_timeline::{self, Cell, Drag, TimelineHost, TimelineModel, CELLS};
 use crate::video_thumbnailer_window::{heading, row_label, tool_panel};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    canvas, div, point, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, Corners, DispatchPhase, Edges, Entity,
-    ExternalPaths, FocusHandle, FontWeight, Hitbox, HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
+    canvas, div, point, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, Corners, Entity, ExternalPaths,
+    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, RenderImage, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use sharex_core::settings::TaskSettings;
 use sharex_icons::app as i;
@@ -30,16 +30,6 @@ use std::time::Duration;
 
 /// How often the window looks for a new frame or a change in the player.
 const POLL: Duration = Duration::from_millis(8);
-/// The filmstrip's cells (`NativeVideoThumbnails`: 12, each at most 160x90).
-const CELLS: usize = 12;
-
-// `VideoTrimmerTimeline`'s geometry.
-const INSET: f32 = 14.0;
-const TRACK_TOP: f32 = 12.0;
-const TRACK_HEIGHT: f32 = 48.0;
-const TRACK_BOTTOM: f32 = TRACK_TOP + TRACK_HEIGHT;
-const TIMELINE_HEIGHT: f32 = 72.0;
-
 /// `TaskHelpers.OpenVideoTrimmer(taskSettings, inputFilePath)`: a new window, loading `file` when given.
 pub fn show(file: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
     // Width 900, Height 720, MinWidth 760, MinHeight 620, CenterScreen.
@@ -82,40 +72,6 @@ pub(crate) fn clamp_start(value: f64, end: f64, duration: f64) -> f64 {
 pub(crate) fn clamp_end(value: f64, start: f64, duration: f64) -> f64 {
     let low = duration.min(start + minimum_selection(duration));
     if value.is_finite() { value.clamp(low, duration.max(low)) } else { duration }
-}
-
-/// What a press on the timeline moves (`_drag`): a handle when it is within 12 px of one on the track, else the
-/// playhead.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Drag {
-    Start,
-    End,
-    Playhead,
-}
-
-/// `OnPointerPressed`: `x` and `y` in the timeline, `left` and `right` the handles' x.
-pub(crate) fn hit(x: f32, y: f32, left: f32, right: f32) -> Drag {
-    let (ds, de) = ((x - left).abs(), (x - right).abs());
-    if (TRACK_TOP - 3.0..=TRACK_BOTTOM + 3.0).contains(&y) && ds.min(de) <= 12.0 {
-        if ds < de { Drag::Start } else { Drag::End }
-    } else {
-        Drag::Playhead
-    }
-}
-
-/// `TrackWidth`.
-fn track_width(width: f32) -> f32 {
-    (width - INSET * 2.0).max(1.0)
-}
-
-/// `X(value)`.
-fn x_of(value: f64, duration: f64, width: f32) -> f32 {
-    INSET + (value / duration.max(0.001)) as f32 * track_width(width)
-}
-
-/// `UpdatePosition`: the time at `x`.
-fn value_at(x: f32, duration: f64, width: f32) -> f64 {
-    (((x - INSET) / track_width(width)).clamp(0.0, 1.0) as f64) * duration
 }
 
 /// The words for an export that went wrong.
@@ -627,169 +583,6 @@ impl VideoTrimmerWindow {
         cx.notify();
     }
 
-    /// `UpdatePosition` while a handle or the playhead is dragged.
-    fn drag_to(&mut self, x: f32, width: f32, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_edit() {
-            return;
-        }
-        let value = value_at(x, self.duration, width);
-        match self.drag {
-            Some(Drag::Start) => self.set_start(value, window, cx),
-            Some(Drag::End) => self.set_end(value, window, cx),
-            Some(Drag::Playhead) => self.set_position(value, cx),
-            None => {}
-        }
-    }
-
-    /// `VideoTrimmerTimeline.Render`, and its pointer handling.
-    fn timeline(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        struct Paint {
-            has_video: bool,
-            duration: f64,
-            start: f64,
-            end: f64,
-            position: f64,
-            cells: Vec<Thumbnail>,
-            track: Rgba8,
-            accent: Rgba8,
-            halo: Rgba8,
-            grip: Rgba8,
-            view: WeakEntity<VideoTrimmerWindow>,
-            focus: FocusHandle,
-        }
-        let paint = Paint {
-            has_video: self.has_video(),
-            duration: self.duration,
-            start: self.start,
-            end: self.end,
-            position: self.position,
-            cells: self.thumbnails.clone(),
-            track: p.control_background,
-            accent: p.accent_start,
-            // `AccentPalette.GetHaloColor` and `GetTextColorOn`.
-            halo: if sharex_theme::accent::contrast_ratio(p.accent_start, Rgba8::BLACK) >= sharex_theme::accent::contrast_ratio(p.accent_start, Rgba8::WHITE) {
-                Rgba8::BLACK
-            } else {
-                Rgba8::WHITE
-            },
-            grip: p.accent_foreground,
-            view: cx.entity().downgrade(),
-            focus: self.timeline_focus.clone(),
-        };
-        let quad = |b: Bounds<Pixels>, r: f32, fill: Rgba8, border: f32, border_color: Rgba8| {
-            gpui::quad(b, Corners::all(px(r)), hsla(fill), Edges::all(px(border)), hsla(border_color), gpui::BorderStyle::Solid)
-        };
-        let surface = canvas(
-            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |bounds: Bounds<Pixels>, hitbox: Hitbox, window, _cx| {
-                let o = bounds.origin;
-                let width = f32::from(bounds.size.width);
-                let at = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(o.x + px(x), o.y + px(y)), size(px(w), px(h)));
-                let tw = track_width(width);
-                window.paint_quad(quad(at(INSET, TRACK_TOP, tw, TRACK_HEIGHT), 4.0, paint.track, 0.0, Rgba8::TRANSPARENT));
-                if !paint.has_video {
-                    return;
-                }
-                let x = |v: f64| x_of(v, paint.duration, width);
-                // The filmstrip: each frame fills its cell, cropped to the middle (`DrawImage` with a centred source).
-                let cell_w = tw / CELLS as f32;
-                for Thumbnail { position, image, size: (iw, ih) } in &paint.cells {
-                    let cell = at(x(*position), TRACK_TOP, cell_w, TRACK_HEIGHT);
-                    let scale = (cell_w / *iw as f32).max(TRACK_HEIGHT / *ih as f32);
-                    let (sw, sh) = (*iw as f32 * scale, *ih as f32 * scale);
-                    let image_bounds = at(x(*position) + (cell_w - sw) / 2.0, TRACK_TOP + (TRACK_HEIGHT - sh) / 2.0, sw, sh);
-                    let first = *position <= 0.0;
-                    let last = x(*position) + cell_w >= INSET + tw - 0.5;
-                    let r = px(4.0);
-                    let corners = Corners { top_left: if first { r } else { px(0.0) }, bottom_left: if first { r } else { px(0.0) }, top_right: if last { r } else { px(0.0) }, bottom_right: if last { r } else { px(0.0) } };
-                    let _ = window.paint_image(cell, image_bounds, corners, image.clone(), 0, false);
-                }
-                // The parts cut off, shaded.
-                let shade = Rgba8::argb(0xB4000000);
-                let (left, right) = (x(paint.start), x(paint.end));
-                if left > INSET {
-                    let b = at(INSET, TRACK_TOP, left - INSET, TRACK_HEIGHT);
-                    window.paint_quad(gpui::quad(b, Corners { top_left: px(4.0), bottom_left: px(4.0), ..Default::default() }, hsla(shade), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
-                }
-                let full = x(paint.duration);
-                if full > right {
-                    let b = at(right, TRACK_TOP, full - right, TRACK_HEIGHT);
-                    window.paint_quad(gpui::quad(b, Corners { top_right: px(4.0), bottom_right: px(4.0), ..Default::default() }, hsla(shade), Edges::default(), gpui::transparent_black(), gpui::BorderStyle::Solid));
-                }
-                // The frame: a 4px halo pen, then the 2px accent pen, both centred on the selection's outline.
-                let (fx, fy, fw, fh) = (left, TRACK_TOP - 1.0, right - left, TRACK_HEIGHT + 2.0);
-                window.paint_quad(quad(at(fx - 2.0, fy - 2.0, fw + 4.0, fh + 4.0), 6.0, Rgba8::TRANSPARENT, 4.0, paint.halo));
-                window.paint_quad(quad(at(fx - 1.0, fy - 1.0, fw + 2.0, fh + 2.0), 5.0, Rgba8::TRANSPARENT, 2.0, paint.accent));
-                // The handles, with their grip.
-                for hx in [left, right] {
-                    window.paint_quad(quad(at(hx - 5.5, TRACK_TOP - 3.5, 11.0, TRACK_HEIGHT + 7.0), 3.5, paint.accent, 1.0, paint.halo));
-                    window.paint_quad(quad(at(hx - 1.0, TRACK_TOP + 16.0, 2.0, TRACK_HEIGHT - 32.0), 0.0, paint.grip, 0.0, Rgba8::TRANSPARENT));
-                }
-                // The playhead: a white line on a black one, and a dot at its top.
-                let ph = x(paint.position);
-                window.paint_quad(quad(at(ph - 2.0, 4.0, 4.0, TRACK_BOTTOM + 4.0), 0.0, Rgba8::BLACK, 0.0, Rgba8::TRANSPARENT));
-                window.paint_quad(quad(at(ph - 1.0, 4.0, 2.0, TRACK_BOTTOM + 4.0), 0.0, Rgba8::WHITE, 0.0, Rgba8::TRANSPARENT));
-                window.paint_quad(quad(at(ph - 4.0, 1.0, 8.0, 8.0), 4.0, Rgba8::WHITE, 0.0, Rgba8::TRANSPARENT));
-
-                // `OnPointerPressed`, `OnPointerMoved`, `OnPointerReleased`: the drag goes on outside the control.
-                let (view, focus, hb) = (paint.view.clone(), paint.focus.clone(), hitbox.clone());
-                let (start, end) = (left, right);
-                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble || e.button != MouseButton::Left || !hb.is_hovered(window) {
-                        return;
-                    }
-                    let (lx, ly) = (f32::from(e.position.x - o.x), f32::from(e.position.y - o.y));
-                    let _ = view.update(cx, |this, cx| {
-                        if !this.can_edit() {
-                            return;
-                        }
-                        window.focus(&focus, cx);
-                        this.drag = Some(hit(lx, ly, start, end));
-                        this.drag_to(lx, width, window, cx);
-                    });
-                    cx.stop_propagation();
-                });
-                let view = paint.view.clone();
-                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble {
-                        return;
-                    }
-                    let lx = f32::from(e.position.x - o.x);
-                    let _ = view.update(cx, |this, cx| {
-                        if this.drag.is_none() {
-                            return;
-                        }
-                        if e.pressed_button == Some(MouseButton::Left) {
-                            this.drag_to(lx, width, window, cx);
-                        } else {
-                            this.drag = None;
-                            cx.notify();
-                        }
-                    });
-                });
-                let view = paint.view.clone();
-                window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
-                        let _ = view.update(cx, |this, cx| {
-                            if this.drag.take().is_some() {
-                                cx.notify();
-                            }
-                        });
-                    }
-                });
-            },
-        )
-        .size_full();
-        sharex_ui::a11y::name(div().id("vtr-timeline"), tr(t::VideoTrimmer_Timeline))
-            .track_focus(&self.timeline_focus)
-            .h(px(TIMELINE_HEIGHT))
-            .w_full()
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| this.timeline_key(e, w, cx)))
-            .child(surface)
-            .child(sharex_ui::focus::adorner_for(&self.timeline_focus, p))
-            .into_any_element()
-    }
-
     /// A 40-wide button with an icon (`Width="40"` and an `IconPresenter`).
     fn icon_button(id: &'static str, key: &'static str, tip: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
         sharex_ui::a11y::name(dialog::button_for(id, ButtonContent::TextBlock, enabled, p), tip)
@@ -834,6 +627,29 @@ impl VideoTrimmerWindow {
             })
             .map(|d| sharex_ui::focus::tab_stop(d, enabled, p))
             .into_any_element()
+    }
+}
+
+impl TimelineHost for VideoTrimmerWindow {
+    fn timeline_can_edit(&self) -> bool {
+        self.can_edit()
+    }
+
+    fn timeline_drag(&self) -> Option<Drag> {
+        self.drag
+    }
+
+    fn set_timeline_drag(&mut self, drag: Option<Drag>) {
+        self.drag = drag;
+    }
+
+    /// `UpdatePosition` while a handle or the playhead is dragged.
+    fn timeline_drag_to(&mut self, drag: Drag, seconds: f64, window: &mut Window, cx: &mut Context<Self>) {
+        match drag {
+            Drag::Start => self.set_start(seconds, window, cx),
+            Drag::End => self.set_end(seconds, window, cx),
+            Drag::Playhead => self.set_position(seconds, cx),
+        }
     }
 }
 
@@ -979,7 +795,22 @@ impl Render for VideoTrimmerWindow {
             .gap(px(8.0))
             .child(preview)
             .child(transport)
-            .child(self.timeline(&p, cx))
+            .child(trimmer_timeline::timeline(
+                "vtr-timeline",
+                tr(t::VideoTrimmer_Timeline),
+                TimelineModel {
+                    loaded: has_video,
+                    duration: self.duration,
+                    start: self.start,
+                    end: self.end,
+                    position: self.position,
+                    cells: self.thumbnails.iter().map(|t| Cell { image: t.image.clone(), size: t.size }).collect(),
+                },
+                &self.timeline_focus,
+                &p,
+                |this: &mut Self, e, w, cx| this.timeline_key(e, w, cx),
+                cx,
+            ))
             .child(progress)
             .child(selection)
             .child(if self.status.is_empty() { div().h(px(0.0)) } else { div().font_weight(FontWeight::NORMAL).child(self.status.clone()) });
@@ -1062,25 +893,5 @@ mod tests {
         assert_eq!(clamp_end(f64::INFINITY, 2.0, 10.0), 10.0);
         // A video shorter than a millisecond keeps all of it.
         assert_eq!(clamp_end(0.0, 0.0, 0.0005), 0.0005);
-    }
-
-    #[test]
-    fn presses_pick_the_nearest_handle_on_the_track() {
-        assert_eq!(hit(105.0, 30.0, 100.0, 300.0), Drag::Start);
-        assert_eq!(hit(290.0, 30.0, 100.0, 300.0), Drag::End);
-        assert_eq!(hit(200.0, 30.0, 100.0, 300.0), Drag::Playhead);
-        // Above the track, near a handle: the playhead.
-        assert_eq!(hit(100.0, 5.0, 100.0, 300.0), Drag::Playhead);
-        // Both handles at one place: the end, as C#'s `startDistance < endDistance` gives.
-        assert_eq!(hit(100.0, 30.0, 100.0, 100.0), Drag::End);
-    }
-
-    #[test]
-    fn the_track_maps_times_to_x() {
-        assert_eq!(x_of(0.0, 10.0, 228.0), 14.0);
-        assert_eq!(x_of(10.0, 10.0, 228.0), 214.0);
-        assert_eq!(value_at(114.0, 10.0, 228.0), 5.0);
-        assert_eq!(value_at(-50.0, 10.0, 228.0), 0.0);
-        assert_eq!(value_at(500.0, 10.0, 228.0), 10.0);
     }
 }
