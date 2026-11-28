@@ -63,6 +63,11 @@ impl EditorHost for BenchHost {
     fn patterns(&self) -> &[sharex_photo_editor::resources::PatternDefinition] {
         &[]
     }
+    fn brush_presets(&self) -> Vec<sharex_photo_editor::resources::BrushPreset> {
+        sharex_photo_editor::resources::BrushPreset::defaults()
+    }
+    fn start_timer(&mut self, _: ToolId, _: u32) {}
+    fn stop_timer(&mut self, _: ToolId) {}
     fn run_busy(&mut self, _: BusyJob) {}
 }
 
@@ -162,6 +167,21 @@ fn main() {
     });
     tool(&image, "paint bucket click", ToolId::PaintBucket, 3, &|t, h| t.pointer_down(h, &at(500.0, 300.0)));
     tool(&image, "magic eraser click", ToolId::MagicEraser, 3, &|t, h| t.pointer_down(h, &at(500.0, 300.0)));
+    let stroke = |size: f64| {
+        move |t: &mut dyn Tool, h: &mut dyn EditorHost| {
+            t.set_option(h, "brushsize", OptionValue::Number(size));
+            t.pointer_down(h, &at(200.0, 300.0));
+            for i in 1..=40 {
+                t.pointer_move(h, &at(200.0 + i as f32 * 35.0, 300.0 + (i as f32 * 0.3).sin() * 200.0));
+            }
+            t.pointer_up(h, &at(1600.0, 300.0));
+        }
+    };
+    tool(&image, "brush, 100 px, 40 points", ToolId::Brush, 3, &stroke(100.0));
+    tool(&image, "eraser, 60 px, 40 points", ToolId::Eraser, 3, &stroke(60.0));
+    tool(&image, "blur, 60 px, 40 points", ToolId::Blur, 3, &stroke(60.0));
+    tool(&image, "dodge, 60 px, 40 points", ToolId::Dodge, 3, &stroke(60.0));
+    tool(&image, "history brush, 60 px, 40 points", ToolId::HistoryBrush, 3, &stroke(60.0));
     tool(&image, "selection brush, 100 steps", ToolId::SelectionBrush, 3, &|t, h| {
         t.pointer_down(h, &at(400.0, 400.0));
         for i in 1..=100 {
