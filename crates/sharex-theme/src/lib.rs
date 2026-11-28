@@ -301,6 +301,55 @@ impl Palette {
     }
 }
 
+/// Fluent's `ToggleSwitch` brushes that ShareX's style leaves alone: those of an off switch, and of any disabled one
+/// (ShareX keeps an enabled on switch in the accent colours in every state). Each is Fluent's base colour
+/// ([`Palette::text_strong`], `SystemBaseHighColor`: white in the dark theme, black in the light one) at the alpha of
+/// its `SystemBase*Color`, so it shows what is under the switch through it. `ToggleSwitchFillOff` and
+/// `FillOffPointerOver` are transparent, and `ToggleSwitchContainerBackground` is transparent in every state.
+///
+/// Measured on the reference (#669) over the Borderless window's 36 (dark) and 253 (light) background, border / fill /
+/// knob: off 167 / 36 / 255 and 101 / 253 / 0, with the pointer over it 211 / 36 / 255 and 51 / 253 / 0, pressed
+/// 255 / 124 / 255 and 0 / 152 / 0; disabled off 152 / 253 / 152 and on (no border) 202 / 162 (light).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToggleSwitchBrushes {
+    /// `ToggleSwitchStrokeOff` (`SystemControlForegroundBaseMediumBrush`, the base colour at 0x99).
+    pub stroke_off: Rgba8,
+    /// `ToggleSwitchStrokeOffPointerOver` (`SystemControlHighlightBaseMediumHighBrush`, 0xCC).
+    pub stroke_off_pointer_over: Rgba8,
+    /// `ToggleSwitchStrokeOffPressed` (`SystemControlForegroundBaseHighBrush`).
+    pub stroke_off_pressed: Rgba8,
+    /// `ToggleSwitchFillOffPressed` (`SystemControlHighlightBaseMediumLowBrush`, 0x66).
+    pub fill_off_pressed: Rgba8,
+    /// `ToggleSwitchKnobFillOff`, `…PointerOver` and `…Pressed` (`SystemControlHighlightBaseHighBrush` and
+    /// `ForegroundBaseHighBrush`): the same base colour in all three.
+    pub knob_off: Rgba8,
+    /// `ToggleSwitchStrokeOffDisabled` and `KnobFillOffDisabled` (`SystemControlDisabledBaseMediumLowBrush`, 0x66);
+    /// `FillOffDisabled` is not set, so the track shows through.
+    pub off_disabled: Rgba8,
+    /// `ToggleSwitchFillOnDisabled` (`SystemControlDisabledBaseLowBrush`, 0x33); `StrokeOnDisabled` is drawn 0 thick
+    /// (`ToggleSwitchOnStrokeThickness`).
+    pub fill_on_disabled: Rgba8,
+    /// `ToggleSwitchKnobFillOnDisabled` (`SystemControlPageBackgroundBaseLowBrush`, 0x33), over the track's own 0x33.
+    pub knob_on_disabled: Rgba8,
+}
+
+impl Palette {
+    /// Fluent's `ToggleSwitch` brushes for this theme.
+    pub fn toggle_switch(&self) -> ToggleSwitchBrushes {
+        let base = |alpha: u8| Rgba8 { a: alpha, ..self.text_strong };
+        ToggleSwitchBrushes {
+            stroke_off: base(0x99),
+            stroke_off_pointer_over: base(0xCC),
+            stroke_off_pressed: base(0xFF),
+            fill_off_pressed: base(0x66),
+            knob_off: base(0xFF),
+            off_disabled: base(0x66),
+            fill_on_disabled: base(0x33),
+            knob_on_disabled: base(0x33),
+        }
+    }
+}
+
 /// Moves `from` toward `to` by `amount` (0..1) per channel, as `AccentPalette.Approach` does.
 pub fn approach(from: Rgba8, to: Rgba8, amount: f32) -> Rgba8 {
     let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round().clamp(0.0, 255.0) as u8;
@@ -349,4 +398,25 @@ mod tests {
         assert_eq!(Rgba8::argb(0x80102030).to_hex_argb(), "#80102030");
     }
 
+    /// The grey of `c` drawn over the grey `bg`.
+    fn over(c: Rgba8, bg: u8) -> u8 {
+        (bg as f32 + (c.r as f32 - bg as f32) * c.a as f32 / 255.0).round() as u8
+    }
+
+    #[test]
+    fn toggle_switch_brushes_match_the_reference_over_the_window_background() {
+        // Measured on the reference's Borderless window (#669): its background is 36 dark and 253 light. Avalonia's
+        // anti-aliasing puts the 1px border within 2 of these.
+        let dark = Palette::dark().toggle_switch();
+        assert_eq!([dark.stroke_off, dark.stroke_off_pointer_over, dark.stroke_off_pressed].map(|c| over(c, 36)), [167, 211, 255]);
+        assert_eq!((over(dark.fill_off_pressed, 36), over(dark.knob_off, 36)), (124, 255));
+        let light = Palette::light().toggle_switch();
+        assert_eq!([light.stroke_off, light.stroke_off_pointer_over, light.stroke_off_pressed].map(|c| over(c, 253)), [101, 51, 0]);
+        assert_eq!((over(light.fill_off_pressed, 253), over(light.knob_off, 253)), (152, 0));
+        // Disabled (the Directory indexer's "Limit paths to root folder", light): off border and knob 152; on, the
+        // track 202 and the knob 162 over it.
+        assert_eq!(over(light.off_disabled, 253), 152);
+        let track = over(light.fill_on_disabled, 253);
+        assert_eq!((track, over(light.knob_on_disabled, track)), (202, 162));
+    }
 }
