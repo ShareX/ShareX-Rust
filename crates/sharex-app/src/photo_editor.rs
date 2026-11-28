@@ -38,7 +38,7 @@ fn services(task: &TaskSettings, cx: &mut App) -> PhotoEditorServices {
 }
 
 /// `PlaceOnMainWindowScreen`: the main window's display while it is shown, else the one under the pointer.
-fn target_display(cx: &mut App) -> Option<gpui::DisplayId> {
+pub(crate) fn target_display(cx: &mut App) -> Option<gpui::DisplayId> {
     crate::main_window::visible_display(cx).or_else(|| {
         let cursor = sharex_capture::cursor_position()?;
         crate::actions_toolbar::placement(cursor, gpui::size(gpui::px(1.0), gpui::px(1.0)), cx).and_then(|(_, display)| display)

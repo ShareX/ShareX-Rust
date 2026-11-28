@@ -17,6 +17,7 @@ sharex-image-effects.workspace = true
 sharex-history.workspace = true
 sharex-history-ui.workspace = true
 sharex-photo-editor-ui.workspace = true
+sharex-pixel-editor-ui.workspace = true
 sharex-uploaders.workspace = true
 sharex-l10n.workspace = true
 sharex-media.workspace = true

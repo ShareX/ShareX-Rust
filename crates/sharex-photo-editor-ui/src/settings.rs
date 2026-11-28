@@ -52,8 +52,9 @@ impl Default for PanelGroupLayout {
     }
 }
 
-/// `System.Drawing.Point` as System.Text.Json writes it (`IsEmpty` is read-only, so it's ignored when read).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// `System.Drawing.Point` as System.Text.Json writes it (`IsEmpty` is read-only, so it's ignored when read, and it is
+/// written from the values, as C# computes it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct DrawingPoint {
     #[serde(skip_deserializing)]
@@ -72,8 +73,8 @@ impl DrawingPoint {
     }
 }
 
-/// `System.Drawing.Size` as System.Text.Json writes it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// `System.Drawing.Size` as System.Text.Json writes it (`IsEmpty` written from the values).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct DrawingSize {
     #[serde(skip_deserializing)]
@@ -89,6 +90,28 @@ impl DrawingSize {
 
     pub fn empty(&self) -> bool {
         self.width == 0 && self.height == 0
+    }
+}
+
+impl Serialize for DrawingPoint {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("Point", 3)?;
+        st.serialize_field("IsEmpty", &self.empty())?;
+        st.serialize_field("X", &self.x)?;
+        st.serialize_field("Y", &self.y)?;
+        st.end()
+    }
+}
+
+impl Serialize for DrawingSize {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("Size", 3)?;
+        st.serialize_field("IsEmpty", &self.empty())?;
+        st.serialize_field("Width", &self.width)?;
+        st.serialize_field("Height", &self.height)?;
+        st.end()
     }
 }
 
@@ -416,6 +439,16 @@ mod tests {
         assert_eq!(s.recent_files[0], "c:\\F10.PNG");
         assert_eq!(s.recent_files.len(), 15);
         assert_eq!(s.recent_files.iter().filter(|p| p.to_lowercase() == "c:\\f10.png").count(), 1);
+    }
+
+    #[test]
+    fn empty_points_and_sizes_say_so_as_csharp_writes_them() {
+        let written = serde_json::to_value(WindowState::default()).unwrap();
+        assert_eq!(written["Location"], serde_json::json!({"IsEmpty": true, "X": 0, "Y": 0}));
+        assert_eq!(written["Size"], serde_json::json!({"IsEmpty": true, "Width": 0, "Height": 0}));
+        let read: WindowState = serde_json::from_value(written).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap()["Size"]["IsEmpty"], true);
+        assert_eq!(serde_json::to_value(DrawingPoint::new(3, 0)).unwrap()["IsEmpty"], false);
     }
 
     #[test]

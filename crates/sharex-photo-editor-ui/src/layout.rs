@@ -67,11 +67,16 @@ pub struct Placement {
 /// window is centred on `target`. The 1500 by 920 default size without a remembered one.
 pub fn saved_placement(settings: &EditorSettings, screens: &[(f32, f32, f32, f32)], target: Option<usize>) -> Placement {
     use sharex_theme::photo_editor::metrics::{WINDOW_HEIGHT, WINDOW_WIDTH};
-    let mut p = Placement { width: WINDOW_WIDTH, height: WINDOW_HEIGHT, origin: None, maximized: false, screen: target };
-    if !settings.remember_window_state {
+    placement(settings.remember_window_state, &settings.window_state, (WINDOW_WIDTH, WINDOW_HEIGHT), screens, target)
+}
+
+/// [`saved_placement`] for any window that keeps a `WindowState` and a `RememberWindowState` (the Pixel editor's too),
+/// with its default size.
+pub fn placement(remember: bool, saved: &WindowState, default_size: (f32, f32), screens: &[(f32, f32, f32, f32)], target: Option<usize>) -> Placement {
+    let mut p = Placement { width: default_size.0, height: default_size.1, origin: None, maximized: false, screen: target };
+    if !remember {
         return p;
     }
-    let saved = &settings.window_state;
     if !saved.size.empty() {
         p.width = saved.size.width as f32;
         p.height = saved.size.height as f32;
@@ -102,10 +107,14 @@ pub enum WindowShown {
 /// `SaveWindowState`: a normal window remembers its size and position and that it isn't maximized; a maximized one
 /// only that it is. Nothing changes unless `RememberWindowState` is on.
 pub fn save_window_state(settings: &mut EditorSettings, shown: WindowShown) {
-    if !settings.remember_window_state {
+    save_state(settings.remember_window_state, &mut settings.window_state, shown);
+}
+
+/// [`save_window_state`] for any window's `WindowState`.
+pub fn save_state(remember: bool, ws: &mut WindowState, shown: WindowShown) {
+    if !remember {
         return;
     }
-    let ws: &mut WindowState = &mut settings.window_state;
     match shown {
         WindowShown::Normal(x, y, w, h) => {
             if w > 0.0 && h > 0.0 {
