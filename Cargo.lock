@@ -7947,6 +7947,10 @@ name = "sharex-photo-editor"
 version = "0.1.0"
 
 [[package]]
+name = "sharex-pixel-editor"
+version = "0.1.0"
+
+[[package]]
 name = "sharex-record"
 version = "0.1.0"
 dependencies = [
