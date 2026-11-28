@@ -470,6 +470,8 @@ pub struct TransparentOptions {
     pub cursor: bool,
     /// `AutoHideTaskbar`: the taskbar is hidden while it overlaps the capture.
     pub auto_hide_taskbar: bool,
+    /// `HDRScreenshotColorCorrection`: each capture is corrected on HDR displays ([`correct_hdr`]).
+    pub hdr: bool,
 }
 
 /// The taskbar hidden while it overlaps a capture, shown again when dropped (`AutoHideTaskbar`, Windows; elsewhere
@@ -549,11 +551,19 @@ fn capture_window_transparent_core(handle: u64, window_image: Option<(&RgbaImage
         let screens: Vec<PixelRect> = monitors()?.iter().map(|m| m.bounds).collect();
         let rect = transparent::capture_rect(window.bounds, shadow, options.shadow_offset, &screens);
         let taskbar = options.auto_hide_taskbar.then(|| TaskbarHidden::over(rect));
-        let captured = sys::windows::transparent::capture_over_backgrounds(handle, rect)?;
+        // `CaptureRectangleNative`, with the HDR correction when asked for.
+        let capture = |r: PixelRect| -> Result<RgbaImage> {
+            let mut image = capture_rect(r)?;
+            if options.hdr {
+                correct_hdr(&mut image, (r.x, r.y));
+            }
+            Ok(image)
+        };
+        let captured = sys::windows::transparent::capture_over_backgrounds(handle, rect, &capture)?;
         drop(taskbar);
         let (mut image, transparent) = match captured {
             None if window_image.is_some() => return Ok(None),
-            None => (capture_rect(window.bounds)?, false),
+            None => (capture(window.bounds)?, false),
             Some([white, black, white2]) if white == white2 => match transparent::create_transparent_image(&white, &black) {
                 Some(image) => (image, true),
                 None if window_image.is_some() => return Ok(None),
