@@ -59,15 +59,14 @@ pub fn create_adjustment(name: &str, settings: &AdjustmentSettings, index: usize
 }
 
 /// `SmartFilterFactory.Restore`: a stored smart filter, or `None` when its filter no longer exists (or the recipe
-/// is missing), which a project then leaves out. A filter's values start from its defaults.
+/// is missing), which a project then leaves out.
 pub fn restore(name: &str, key: &str, enabled: bool, recipe: Option<&SmartFilterRecipe>) -> Option<SmartFilter> {
     let recipe = recipe?;
     let mut restored = match recipe.kind.as_str() {
+        // The recipe stays as stored; [`apply`] starts its values from the filter's defaults.
         FILTER_KIND => {
-            let definition = filters::find(&recipe.id)?;
-            let mut recipe = recipe.clone();
-            recipe.values = Some(merged_values(definition, recipe.values.as_ref()));
-            SmartFilter { name: name.into(), key: key.into(), enabled: true, recipe: Some(recipe) }
+            filters::find(&recipe.id)?;
+            SmartFilter { name: name.into(), key: key.into(), enabled: true, recipe: Some(recipe.clone()) }
         }
         ADJUSTMENT_KIND if recipe.adjustment.is_some() => SmartFilter { name: name.into(), key: key.into(), enabled: true, recipe: Some(recipe.clone()) },
         // The Image Editor's effects: checked against their library in the next part.

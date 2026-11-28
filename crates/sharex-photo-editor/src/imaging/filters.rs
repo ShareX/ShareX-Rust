@@ -90,13 +90,14 @@ impl FilterDefinition {
 }
 
 /// `float.ToString()` on .NET (Core 3.0 and later): the shortest digits that read back the same, in fixed notation
-/// unless the exponent is below -5 or at least 15, then as `1.5E+15`.
+/// unless the decimal exponent is 9 or more or -5 or less, then as `1.5E+15` (the general format at float's
+/// precision of 9 digits).
 pub fn dotnet_float(v: f32) -> String {
     if v.is_nan() {
         return "NaN".into();
     }
     if v.is_infinite() {
-        return if v > 0.0 { "\u{221E}".into() } else { "-\u{221E}".into() };
+        return if v > 0.0 { "Infinity".into() } else { "-Infinity".into() };
     }
     if v == 0.0 {
         return if v.is_sign_negative() { "-0".into() } else { "0".into() };
@@ -104,7 +105,7 @@ pub fn dotnet_float(v: f32) -> String {
     let sci = format!("{v:e}");
     let (mantissa, exponent) = sci.split_once('e').unwrap();
     let exponent: i32 = exponent.parse().unwrap();
-    if !(-5..15).contains(&exponent) {
+    if !(-4..9).contains(&exponent) {
         let sign = if exponent < 0 { '-' } else { '+' };
         return format!("{mantissa}E{sign}{:02}", exponent.abs());
     }
