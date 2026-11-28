@@ -20,6 +20,7 @@ for behavior and appearance until the port replaces them.
 | `sharex-ui` | GPUI building blocks styled like the Avalonia controls: theme global, icons, buttons, dropdowns, menus, tooltips. | yes |
 | `sharex-editor` | The Image Editor view and window, and the annotation toolbar shared with Region Capture. | yes |
 | `sharex-region` | Region Capture. | yes |
+| `sharex-pixel-editor` | The Pixel editor's core (`ShareX.PixelEditor/Core`, PE-04): the sprite document with layers, cels, frames, tags and slices, the palette, history, drawing, and the project, palette, image, sprite sheet and animation files. Plain data and functions, no window. | no |
 | `parity` (`benchmarking/parity`) | Visual parity checks: compares two screenshots and reports where they differ, and finds layout shifts (not shipped). | no |
 
 Everything below the UI crates is plain Rust with unit tests and no GPU or windowing dependency.
