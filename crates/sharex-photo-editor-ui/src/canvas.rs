@@ -55,6 +55,58 @@ pub struct CanvasFrame {
     /// From 200%: the nearest-neighbour picture of the visible document and where it goes (x, y, width, height in
     /// logical pixels from the canvas's top left), drawn instead of the tiles.
     pub zoomed: Option<((f32, f32, f32, f32), Arc<RenderImage>)>,
+    /// The selection's edges to draw (`DrawSelection`), in document pixel corners, when Show Selection Edges is on, a
+    /// selection is made and Quick Mask is off.
+    pub selection: Option<SelectionEdges>,
+}
+
+/// The marching ants: the traced outline, and the dash phase (`AntsPhase`), which stays still past
+/// [`MAX_ANIMATED_SEGMENTS`].
+#[derive(Clone)]
+pub struct SelectionEdges {
+    pub segments: Arc<Vec<(sharex_photo_editor::geometry::Point, sharex_photo_editor::geometry::Point)>>,
+    pub phase: u8,
+}
+
+/// `MaxAnimatedSegments`: a selection with more edges than this is drawn without dashes and doesn't animate.
+pub const MAX_ANIMATED_SEGMENTS: usize = 5000;
+
+/// `DrawSelection`: each edge as its own figure, a 1px black line under a 1px white one dashed 4 on 4 off from the
+/// edge's start, shifted by the phase; past [`MAX_ANIMATED_SEGMENTS`] the white line is half a pixel and solid
+/// (drawn at half strength here).
+fn paint_selection(f: &CanvasFrame, edges: &SelectionEdges, clip: Bounds<Pixels>, window: &mut Window) {
+    let m = f.view.doc_to_screen();
+    let (ox, oy) = (f32::from(clip.origin.x), f32::from(clip.origin.y));
+    let (right, bottom) = (ox + f32::from(clip.size.width), oy + f32::from(clip.size.height));
+    let black = Rgba8::rgb(0x000000);
+    let animated = edges.segments.len() <= MAX_ANIMATED_SEGMENTS;
+    let white = if animated { Rgba8::rgb(0xFFFFFF) } else { Rgba8 { a: 128, ..Rgba8::rgb(0xFFFFFF) } };
+    for (a, b) in edges.segments.iter() {
+        let (ax, ay) = m.transform((a.x as f64, a.y as f64));
+        let (bx, by) = m.transform((b.x as f64, b.y as f64));
+        let (ax, ay, bx, by) = (ox + ax as f32, oy + ay as f32, ox + bx as f32, oy + by as f32);
+        let vertical = ax == bx;
+        let (center, start, end) = if vertical { (ax, ay.min(by), ay.max(by)) } else { (ay, ax.min(bx), ax.max(bx)) };
+        let (low, high) = if vertical { (oy, bottom) } else { (ox, right) };
+        let (across_low, across_high) = if vertical { (ox, right) } else { (oy, bottom) };
+        if end < low || start > high || center < across_low - 1.0 || center > across_high + 1.0 {
+            continue;
+        }
+        line(window, vertical, center, start, end - start, black);
+        if !animated {
+            line(window, vertical, center, start, end - start, white);
+            continue;
+        }
+        let length = end - start;
+        let mut on = -(edges.phase as f32);
+        while on < length {
+            let (from, to) = (on.max(0.0), (on + 4.0).min(length));
+            if to > from {
+                line(window, vertical, center, start + from, to - from, white);
+            }
+            on += 8.0;
+        }
+    }
 }
 
 fn rgba(c: Rgba8) -> Hsla {
@@ -127,6 +179,9 @@ fn paint_document(f: &CanvasFrame, bounds: Bounds<Pixels>, window: &mut Window) 
     }
     if let Some(g) = &f.pending_guide {
         paint_guide(f, g, true, bounds, window);
+    }
+    if let Some(edges) = &f.selection {
+        paint_selection(f, edges, bounds, window);
     }
 }
 

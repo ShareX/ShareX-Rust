@@ -38,6 +38,10 @@ pub struct PhotoEditorWindow {
     menu_headers: Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     /// The recent files that exist, read when a menu opens (`RecentFiles` checks them as its submenu opens).
     pub(crate) menu_recent: Vec<std::path::PathBuf>,
+    /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
+    outline: Option<(sharex_photo_editor::surface::Mask, canvas::SelectionEdges)>,
+    /// The marching ants' dash phase (`AntsPhase`), stepped every 150ms while they show.
+    ants_phase: u8,
     /// A status message (`SetStatus`); the tool's hint comes with the tools.
     status_text: Option<String>,
     /// Set for a window opened by an after capture task (`TaskDocument`): closing it hands the image back.
@@ -145,7 +149,19 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             open_menu: None,
             menu_headers: Default::default(),
             menu_recent: Vec::new(),
+            outline: None,
+            ants_phase: 0,
             status_text: None,
+        });
+        // `_antsTimer`: every 150ms the ants move on while a selection's edges show.
+        view.update(cx, |_, cx| {
+            cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+                if this.update(cx, |v, cx| v.step_ants(cx)).is_err() {
+                    break;
+                }
+            })
+            .detach();
         });
         // `ApplyVisibility` refreshes the start screen as it first shows.
         view.update(cx, |v, _| v.refresh_start_screen());
@@ -343,6 +359,35 @@ impl PhotoEditorWindow {
         if self.open_menu.take().is_some() {
             cx.notify();
         }
+    }
+
+    /// The selection's edges for the canvas when they show (`ShowSelectionEdges`, a selection, not Quick Mask), traced
+    /// again only when the selection changed.
+    fn selection_edges(&mut self) -> Option<canvas::SelectionEdges> {
+        let doc = self.active_doc()?;
+        if !self.settings.show_selection_edges || doc.quick_mask {
+            return None;
+        }
+        let mask = doc.selection()?.clone();
+        if !self.outline.as_ref().is_some_and(|(m, _)| m.ptr_eq(&mask)) {
+            let segments = sharex_photo_editor::imaging::mask_ops::trace_outline(mask.as_data(), 400_000);
+            self.outline = Some((mask, canvas::SelectionEdges { segments: Arc::new(segments), phase: 0 }));
+        }
+        let (_, edges) = self.outline.as_ref()?;
+        Some(canvas::SelectionEdges { segments: edges.segments.clone(), phase: self.ants_phase })
+    }
+
+    /// The ants timer's tick.
+    fn step_ants(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.active_doc() else { return };
+        if doc.selection().is_none() || !self.settings.show_selection_edges || doc.quick_mask {
+            return;
+        }
+        if self.outline.as_ref().is_some_and(|(_, e)| e.segments.len() > canvas::MAX_ANIMATED_SEGMENTS) {
+            return;
+        }
+        self.ants_phase = (self.ants_phase + 1) % 8;
+        cx.notify();
     }
 
     /// `RefreshStartScreen`: reads the recent files again.
@@ -727,6 +772,7 @@ impl PhotoEditorWindow {
 
     /// The canvas with the rulers above and to its left (`canvasGrid`), and the corner between them.
     fn canvas_area(&mut self, rulers: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let selection = self.selection_edges();
         let entry = self.active.map(|i| &self.docs[i]);
         let frame = entry.map(|e| CanvasFrame {
             view: e.view.clone(),
@@ -741,6 +787,7 @@ impl PhotoEditorWindow {
             guide_color: guide_color(&self.settings.guide_color),
             pending_guide: None,
             zoomed: self.zoomed.as_ref().filter(|(k, _, _)| k.doc == e.id).map(|(_, r, image)| (*r, image.clone())),
+            selection,
         });
         let marker = accent_border(cx);
         let ruler = |horizontal: bool| {

@@ -82,6 +82,10 @@ pub const PORTED: &[&str] = &[
     "select.reselect",
     "select.inverse",
     "select.allLayers",
+    "select.quickMask",
+    "select.load",
+    "select.save",
+    "paths.fromSelection",
 ];
 
 /// `layer.adjust.<Kind>`: New Adjustment Layer, a command per kind of its menu (`AdjustmentLayerGroups`).
@@ -176,6 +180,8 @@ pub fn can_execute(id: &str, doc: Option<&PhotoDocument>) -> bool {
         "layer.fromBackground" => active.is_some_and(|l| l.is_raster() && l.is_background),
         "layer.toBackground" => active.is_some_and(|l| l.is_raster() && !l.is_background),
         "select.reselect" => can_reselect(doc),
+        "select.load" => !doc.channels.is_empty(),
+        "select.save" | "paths.fromSelection" => has_selection,
         _ => true,
     }
 }
@@ -186,8 +192,9 @@ pub fn is_checked(id: &str, doc: Option<&PhotoDocument>) -> Option<bool> {
         "layer.mask.edit" => Some(doc.is_some_and(|d| d.editing_mask)),
         "layer.clip" => Some(doc.and_then(|d| d.active()).is_some_and(|l| l.is_clipped)),
         "layer.lock" => Some(doc.and_then(|d| d.active()).is_some_and(|l| l.lock_all)),
-        // Disable is checked while the mask is off.
-        "layer.mask.toggle" => Some(doc.and_then(|d| d.active()).is_some_and(|l| l.mask.is_some() && !l.mask_enabled)),
+        // Disable is checked while the mask is off (`MaskEnabled == false`, which a deleted mask leaves as it was).
+        "layer.mask.toggle" => Some(doc.and_then(|d| d.active()).is_some_and(|l| !l.mask_enabled)),
+        "select.quickMask" => Some(doc.is_some_and(|d| d.quick_mask)),
         _ => None,
     }
 }
@@ -350,6 +357,44 @@ impl PhotoEditorWindow {
                     doc.set_selection(Some(mask));
                     commit(doc, s::EditorCommands_Inverse)
                 }
+                "select.quickMask" => {
+                    // `ToggleQuickMask`: leaving it takes the painted mask as the selection.
+                    doc.quick_mask = !doc.quick_mask;
+                    if !doc.quick_mask {
+                        let selection = doc.selection().cloned();
+                        doc.set_selection(selection);
+                    }
+                    doc.invalidate(None);
+                    commit(doc, if doc.quick_mask { s::EditorCommands_EnterQuickMask } else { s::EditorCommands_ExitQuickMask })
+                }
+                "select.load" => {
+                    // `LoadChannelSelection`: the active channel, else the last one.
+                    let channel = doc.active_channel.and_then(|i| doc.channels.get(i)).or(doc.channels.last()).map(|c| c.mask.deep_clone());
+                    match channel {
+                        Some(mask) => {
+                            doc.set_selection(Some(mask));
+                            commit(doc, s::EditorCommands_LoadSelection)
+                        }
+                        None => CommandOutcome::Message(s::EditorCommands_NoSavedSelections),
+                    }
+                }
+                "select.save" => match doc.selection().map(Mask::deep_clone) {
+                    // `SaveSelectionToChannel`: "Alpha {n}".
+                    Some(mask) => {
+                        let name = format1(tr(s::EditorCommands_AlphaNumber), &(doc.channels.len() + 1).to_string());
+                        doc.channels.push(sharex_photo_editor::items::AlphaChannel { name, mask, visible: false });
+                        commit(doc, s::EditorCommands_SaveSelection)
+                    }
+                    None => CommandOutcome::Message(s::EditorCommands_MakeSelectionFirst),
+                },
+                "paths.fromSelection" => {
+                    // `SelectionToPath`: the selection's outline as the work path, made the active path.
+                    let Some(mask) = doc.selection() else { return };
+                    let path = mask_ops::to_path(mask.as_data(), 1.5);
+                    doc.work_path = Some(path);
+                    doc.active_path = Some(sharex_photo_editor::document::ActivePath::Work);
+                    commit(doc, s::EditorCommands_MakeWorkPath)
+                }
                 "select.allLayers" => {
                     // Not a history step: the Layers panel shows the selection.
                     let ids: Vec<LayerId> = doc.all_layers().into_iter().filter(|l| !l.is_background).map(|l| l.id()).collect();
@@ -470,16 +515,24 @@ impl PhotoEditorWindow {
     /// `EditDocumentAsync`: a whole-document edit on a copy, swapped in only when it did something, the view fitted to
     /// the result. `edit` returns false when it found nothing to do. (The reference runs documents of 3 million layer
     /// pixels or more on a background thread behind its busy overlay, which comes with the dialogs, #122.)
-    fn edit_document(&mut self, _action: &str, history: &str, edit: impl FnOnce(&mut PhotoDocument) -> bool, _window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_document(&mut self, action: &str, history: &str, edit: impl FnOnce(&mut PhotoDocument) -> bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.active_entry() else { return };
         let doc = &mut entry.doc;
         let before = doc.capture_state();
         let mut work = PhotoDocument::with_options(doc.width(), doc.height(), doc.resolution, false, None);
         work.restore_state(&before);
-        if !edit(&mut work) {
-            return;
-        }
-        let after = work.capture_state();
+        // The reference catches what the edit throws (out of memory, a size too big for a bitmap) and says so, the
+        // document untouched; the edit runs on the copy, so nothing is half done.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || edit(&mut work).then(|| work.capture_state())));
+        let after = match result {
+            Ok(Some(after)) => after,
+            Ok(None) => return,
+            Err(panic) => {
+                let reason = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                let message = tr(s::EditorCommands_CouldNotActionReason).replacen("{0}", action, 1).replacen("{1}", &reason, 1);
+                return self.show_message(message, window, cx);
+            }
+        };
         let selected: Vec<LayerId> = doc.selected_layer_ids.iter().copied().collect();
         doc.restore_state(&after);
         for id in selected {
@@ -555,6 +608,17 @@ mod tests {
         let outcome = doc.toggle_hide_layers();
         redraw_after(&mut doc, outcome);
         assert!(doc.take_changes().pixels.is_some());
+    }
+
+    #[test]
+    fn saving_and_loading_a_selection_round_trips() {
+        let mut doc = PhotoDocument::new(4, 3);
+        assert!(!can_execute("select.load", Some(&doc)));
+        doc.set_selection(Some(mask_ops::from_rect(RectI::from_xywh(1, 1, 2, 1), 4, 3)));
+        assert!(can_execute("select.save", Some(&doc)));
+        let mask = doc.selection().map(Mask::deep_clone).expect("selected");
+        doc.channels.push(sharex_photo_editor::items::AlphaChannel { name: "Alpha 1".into(), mask, visible: false });
+        assert!(can_execute("select.load", Some(&doc)));
     }
 
     #[test]

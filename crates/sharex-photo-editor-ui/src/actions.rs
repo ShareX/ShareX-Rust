@@ -151,7 +151,6 @@ impl PhotoEditorWindow {
             "window.toolsTwoColumns" => self.settings.toolbar_two_columns,
             "window.options" => self.settings.options_visible,
             "window.dock" => self.settings.right_dock_visible,
-            "select.quickMask" => self.active_doc().is_some_and(|d| d.quick_mask),
             _ if id.starts_with("window.panel.") => false,
             _ if id.starts_with("type.aa.") || id == "type.horizontal" || id == "type.vertical" => false,
             _ => return None,
