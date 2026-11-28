@@ -545,3 +545,102 @@ pub mod photo_editor {
     pub const CHEVRON_RIGHT: &str = "photo-editor/chevron-right";
     pub const CLOSE: &str = "photo-editor/close";
 }
+
+/// `PixelEditorIcons`: the Pixel editor's icon keys (`pixel-editor/...`).
+pub mod pixel_editor {
+    // Tools, 20 px.
+    pub const MOVE: &str = "pixel-editor/move";
+    pub const RECT_SELECT: &str = "pixel-editor/rect-select";
+    pub const ELLIPSE_SELECT: &str = "pixel-editor/ellipse-select";
+    pub const LASSO: &str = "pixel-editor/lasso";
+    pub const POLYGON_LASSO: &str = "pixel-editor/polygon-lasso";
+    pub const MAGIC_WAND: &str = "pixel-editor/magic-wand";
+    pub const PENCIL: &str = "pixel-editor/pencil";
+    pub const SPRAY: &str = "pixel-editor/spray";
+    pub const ERASER: &str = "pixel-editor/eraser";
+    pub const SHADE: &str = "pixel-editor/shade";
+    pub const COLOR_REPLACE: &str = "pixel-editor/color-replace";
+    pub const BUCKET: &str = "pixel-editor/bucket";
+    pub const GRADIENT: &str = "pixel-editor/gradient";
+    pub const EYEDROPPER: &str = "pixel-editor/eyedropper";
+    pub const LINE: &str = "pixel-editor/line";
+    pub const CURVE: &str = "pixel-editor/curve";
+    pub const RECTANGLE: &str = "pixel-editor/rectangle";
+    pub const ELLIPSE: &str = "pixel-editor/ellipse";
+    pub const CONTOUR: &str = "pixel-editor/contour";
+    pub const TEXT: &str = "pixel-editor/text";
+    pub const SLICE: &str = "pixel-editor/slice";
+    pub const HAND: &str = "pixel-editor/hand";
+    pub const ZOOM: &str = "pixel-editor/zoom";
+
+    // Interface, 16 px.
+    pub const EYE: &str = "pixel-editor/eye";
+    pub const EYE_OFF: &str = "pixel-editor/eye-off";
+    pub const TRASH: &str = "pixel-editor/trash";
+    pub const NEW_LAYER: &str = "pixel-editor/new-layer";
+    pub const NEW_GROUP: &str = "pixel-editor/new-group";
+    pub const FOLDER: &str = "pixel-editor/folder";
+    pub const DUPLICATE: &str = "pixel-editor/duplicate";
+    pub const MERGE_DOWN: &str = "pixel-editor/merge-down";
+    pub const ARROW_UP: &str = "pixel-editor/arrow-up";
+    pub const ARROW_DOWN: &str = "pixel-editor/arrow-down";
+    pub const CLIPBOARD: &str = "pixel-editor/clipboard";
+    pub const FLIP_HORIZONTAL: &str = "pixel-editor/flip-horizontal";
+    pub const FLIP_VERTICAL: &str = "pixel-editor/flip-vertical";
+    pub const ROTATE_RIGHT: &str = "pixel-editor/rotate-right";
+    pub const FRAME_FIRST: &str = "pixel-editor/frame-first";
+    pub const FRAME_LAST: &str = "pixel-editor/frame-last";
+    pub const FRAME_PREVIOUS: &str = "pixel-editor/frame-previous";
+    pub const FRAME_NEXT: &str = "pixel-editor/frame-next";
+    pub const PLAY: &str = "pixel-editor/play";
+    pub const PAUSE: &str = "pixel-editor/pause";
+    pub const NEW_FRAME: &str = "pixel-editor/new-frame";
+    pub const NEW_EMPTY_FRAME: &str = "pixel-editor/new-empty-frame";
+    pub const TAG: &str = "pixel-editor/tag";
+    pub const ONION_SKIN: &str = "pixel-editor/onion-skin";
+    pub const LOOP: &str = "pixel-editor/loop";
+    pub const PLAY_TAG: &str = "pixel-editor/play-tag";
+    pub const GRID: &str = "pixel-editor/grid";
+    pub const PIXEL_GRID: &str = "pixel-editor/pixel-grid";
+    pub const SNAP_TO_GRID: &str = "pixel-editor/snap-to-grid";
+    pub const SYMMETRY_HORIZONTAL: &str = "pixel-editor/symmetry-horizontal";
+    pub const SYMMETRY_VERTICAL: &str = "pixel-editor/symmetry-vertical";
+    pub const TILED: &str = "pixel-editor/tiled";
+    pub const TIP_ROUND: &str = "pixel-editor/tip-round";
+    pub const TIP_SQUARE: &str = "pixel-editor/tip-square";
+    pub const SHAPE_OUTLINE: &str = "pixel-editor/shape-outline";
+    pub const SHAPE_FILLED: &str = "pixel-editor/shape-filled";
+    pub const SELECT_NEW: &str = "pixel-editor/select-new";
+    pub const SELECT_ADD: &str = "pixel-editor/select-add";
+    pub const SELECT_SUBTRACT: &str = "pixel-editor/select-subtract";
+    pub const SELECT_INTERSECT: &str = "pixel-editor/select-intersect";
+    pub const GRADIENT_LINEAR: &str = "pixel-editor/gradient-linear";
+    pub const GRADIENT_RADIAL: &str = "pixel-editor/gradient-radial";
+    pub const IMPORT_SHEET: &str = "pixel-editor/import-sheet";
+    pub const ZOOM_IN: &str = "pixel-editor/zoom-in";
+    pub const ZOOM_OUT: &str = "pixel-editor/zoom-out";
+
+    // Badges and small buttons, 12 px.
+    pub const LOCK: &str = "pixel-editor/lock";
+    pub const LOCK_OPEN: &str = "pixel-editor/lock-open";
+    pub const REFERENCE: &str = "pixel-editor/reference";
+    pub const LINK: &str = "pixel-editor/link";
+    pub const PLUS: &str = "pixel-editor/plus";
+    pub const MINUS: &str = "pixel-editor/minus";
+    pub const PANEL_MENU: &str = "pixel-editor/panel-menu";
+    pub const RAMP: &str = "pixel-editor/ramp";
+    pub const SWAP_COLORS: &str = "pixel-editor/swap-colors";
+    pub const TOOLBAR_EXPAND: &str = "pixel-editor/toolbar-expand";
+    pub const TOOLBAR_COLLAPSE: &str = "pixel-editor/toolbar-collapse";
+
+    // Chevrons and close crosses, 10 px.
+    pub const CHEVRON_DOWN: &str = "pixel-editor/chevron-down";
+    pub const CHEVRON_RIGHT: &str = "pixel-editor/chevron-right";
+    pub const CLOSE: &str = "pixel-editor/close";
+
+    // Interface, 16 px.
+    pub const THUMBNAILS: &str = "pixel-editor/thumbnails";
+
+    // Tools, 20 px.
+    pub const TILE_STAMP: &str = "pixel-editor/tile-stamp";
+}
