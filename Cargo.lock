@@ -8014,6 +8014,11 @@ dependencies = [
 [[package]]
 name = "sharex-pixel-editor-ui"
 version = "0.1.0"
+dependencies = [
+ "image",
+ "sharex-l10n",
+ "sharex-pixel-editor",
+]
 
 [[package]]
 name = "sharex-record"

@@ -4,4 +4,8 @@
 //! draws the `sharex-pixel-editor` core (PE-04) and drives its tools and editor state (`tools`, `editor`, `view`,
 //! `settings`). `sharex-app` opens it from the Tools menu and the Pixel editor hotkey and supplies the ShareX services.
 //!
-//! Empty for now: the parts land one pull request at a time.
+//! The parts land one pull request at a time; so far there are the window-free parts of the shell: which areas show
+//! ([`layout`]) and what the start screen offers ([`start`]).
+
+pub mod layout;
+pub mod start;

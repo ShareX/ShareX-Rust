@@ -13,7 +13,6 @@ use sharex_core::settings::{TaskSettings, TaskSettingsCapture};
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, Key};
 use sharex_ui::combo::{self, ComboKeys};
-use sharex_ui::controls::disabled_foreground;
 use sharex_ui::form::{combo_box, combo_list, compact_button};
 use sharex_ui::settings::{Card, Page, Row};
 use sharex_ui::{hsla, Theme};
@@ -375,7 +374,8 @@ fn capture_number_row(
     Row::Custom(Rc::new(move |window, cx| {
         let is_enabled = enabled(enablement(t, cx));
         let p = Theme::get(cx).palette.clone();
-        let fg = if is_enabled { p.text } else { disabled_foreground(&p) };
+        // The label keeps its colour while the row is disabled: an Avalonia `TextBlock` has no disabled look.
+        let fg = p.text;
         let spec = spec_fn(cx).enabled(is_enabled);
         let get_c = get.clone();
         let set_c = set.clone();
@@ -416,7 +416,8 @@ fn device_combo_row(
         let p = theme.palette.clone();
         let d = theme.density.clone();
         let label = tr(kind.label_key());
-        let label_fg = if is_enabled { p.text } else { disabled_foreground(&p) };
+        // The label keeps its colour while the row is disabled: an Avalonia `TextBlock` has no disabled look.
+        let label_fg = p.text;
         let saved_id = kind.saved_id(&t.shown(cx).capture()).to_string();
 
         let (choices, is_open) = ui.update(cx, |u, _| {

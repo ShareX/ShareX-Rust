@@ -16,7 +16,7 @@ use crate::raster;
 use crate::selection::SelectionMask;
 
 /// How a painted colour is combined with the pixel under it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Ink {
     /// Composites the colour over the pixel.
     #[default]
@@ -36,7 +36,7 @@ pub enum Ink {
     ReplaceColor,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BrushPattern {
     #[default]
     Solid,
@@ -49,7 +49,7 @@ pub enum BrushPattern {
     Dots,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SymmetryMode {
     #[default]
     None,
@@ -58,7 +58,7 @@ pub enum SymmetryMode {
     Both,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DitherMode {
     #[default]
     None,
