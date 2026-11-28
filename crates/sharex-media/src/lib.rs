@@ -41,6 +41,14 @@ pub enum Status {
     Failed(String),
 }
 
+/// `count` frames spread evenly over the video, the `i`th at `duration * i / count` seconds, each scaled down to fit
+/// `max` (`NativeVideoThumbnails`: the Video trimmer's filmstrip). Decodes on the calling thread with a reader of its
+/// own, so call it off the UI thread; it stops early when `cancel` is set. Fewer frames come back when the video ends
+/// before a time.
+pub fn thumbnails(path: &Path, duration: f64, count: usize, max: (u32, u32), cancel: &std::sync::atomic::AtomicBool) -> Result<Vec<Frame>> {
+    sys::thumbnails(path, duration, count, max, cancel)
+}
+
 /// A video being played.
 pub struct Player {
     inner: sys::Player,
