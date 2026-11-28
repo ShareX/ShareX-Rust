@@ -436,7 +436,7 @@ impl SettingsView {
         if let Some((state, _)) = self.text_areas.get(key) {
             return state.clone();
         }
-        let state = cx.new(|cx| crate::scroll_bar::text_area(crate::text_area::centred(TextareaState::new(window, cx)).soft_wrap(true).default_value(value)));
+        let state = cx.new(|cx| crate::text_area::centred(TextareaState::new(window, cx).soft_wrap(true), cx).default_value(value));
         let on_change = self.on_change.clone();
         let sub = cx.subscribe(&state, move |_, state, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {

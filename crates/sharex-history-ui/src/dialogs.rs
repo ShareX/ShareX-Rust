@@ -67,7 +67,8 @@ impl HistoryView {
     }
 
     pub(crate) fn show_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(tr(s::HistoryWindow_CalculatingStatistics))));
+        // `TextWrapping="NoWrap"`, as the tags box: long lines scroll sideways.
+        let state = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(tr(s::HistoryWindow_CalculatingStatistics))));
         let items = self.items.clone();
         let task = cx.background_executor().spawn(async move { sharex_history::stats::output_stats(&items) });
         let handle = self.window_handle;
@@ -160,7 +161,7 @@ impl HistoryView {
         });
         let fields: Vec<_> = fields.collect();
         let tags_text = item.tags.iter().map(|(k, v)| format!("{k}={}", v.as_deref().unwrap_or_default())).collect::<Vec<_>>().join("\n");
-        let tags = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(tags_text)));
+        let tags = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(tags_text)));
         let date = item.date_time.map(|d| sharex_core::locale::date_time(&d.with_timezone(&Local).naive_local())).unwrap_or_default();
         self.show_modal(Modal::Edit { id: item.id, date, fields, tags }, cx);
     }
