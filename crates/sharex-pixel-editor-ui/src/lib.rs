@@ -11,6 +11,7 @@
 //! window-free parts: which areas show ([`layout`]) and what the start screen offers ([`start`]).
 
 pub mod layout;
+pub mod picture;
 pub mod settings_file;
 pub mod start;
 mod start_screen;
