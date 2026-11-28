@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 /// How long the controls stay after the last pointer move while the video plays.
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How often the window looks for a new frame or a change in the player. It redraws only when something changed.
+const POLL: Duration = Duration::from_millis(8);
+
 /// `TaskHelpers.OpenVideoPlayer(filePath)`: a new window, playing `file` when given.
 pub fn show(file: Option<PathBuf>, cx: &mut App) {
     // Width 960, Height 600, MinWidth 540, MinHeight 320, CenterScreen.
@@ -87,6 +90,10 @@ pub struct VideoPlayerWindow {
     last_interaction: Instant,
     last_pointer: Option<gpui::Point<Pixels>>,
     over_controls: bool,
+    /// The Open dialog is up: the controls stay (`_dialogOpen`).
+    dialog_open: bool,
+    /// The player's version and whether the controls were shown, as last drawn.
+    drawn: (u64, bool),
     focus: FocusHandle,
 }
 
@@ -94,6 +101,22 @@ impl VideoPlayerWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // Redraws when the player has something new, or when the controls are due to hide.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let alive = this.update_in(cx, |this, window, cx| {
+                    let version = this.player.as_ref().map_or(0, Player::version);
+                    if (version, this.controls_visible(window)) != this.drawn {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
             player: None,
             path: None,
@@ -110,6 +133,8 @@ impl VideoPlayerWindow {
             last_interaction: Instant::now(),
             last_pointer: None,
             over_controls: false,
+            dialog_open: false,
+            drawn: (0, false),
             focus,
         }
     }
@@ -134,7 +159,7 @@ impl VideoPlayerWindow {
         window.set_window_title(&format!("{name} - {}", tr(t::VideoPlayer_Title)));
         self.path = Some(path.clone());
         if !path.is_file() {
-            return self.fail(tr(t::VideoTrimmer_InvalidVideo).to_owned(), cx);
+            return self.fail(tr(t::VideoTrimmer_InvalidVideo).to_owned(), window, cx);
         }
         match Player::open(&path) {
             Ok(player) => {
@@ -144,15 +169,17 @@ impl VideoPlayerWindow {
                 self.loading = true;
                 self.status = tr(t::VideoPlayer_Loading).to_owned();
             }
-            Err(e) => self.fail(e.to_string(), cx),
+            Err(e) => self.fail(e.to_string(), window, cx),
         }
         self.show_controls();
         cx.notify();
     }
 
     /// `HandlePlaybackFailure`.
-    fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+    fn fail(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_frame(window);
         self.player = None;
+        self.seeking = None;
         self.info = None;
         self.loading = false;
         self.position = 0.0;
@@ -180,7 +207,8 @@ impl VideoPlayerWindow {
                     player.play();
                 }
             }
-            Status::Failed(message) => return self.fail(message, cx),
+            Status::Invalid => return self.fail(tr(t::VideoTrimmer_InvalidVideo).to_owned(), window, cx),
+            Status::Failed(message) => return self.fail(message, window, cx),
         }
         if let Some(frame) = player.take_frame() {
             if let Some(image) = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
@@ -193,10 +221,13 @@ impl VideoPlayerWindow {
                 self.frame_size = (frame.width, frame.height);
             }
         }
+        let (position, playing) = (player.position(), player.is_playing());
         if self.seeking.is_none() {
-            self.position = player.position();
+            self.position = position;
+        } else if !window.is_window_active() {
+            // The window lost the pointer mid-drag (`PointerCaptureLost`).
+            self.end_seek();
         }
-        let playing = player.is_playing();
         if playing != self.playing {
             self.playing = playing;
             self.show_controls();
@@ -208,7 +239,18 @@ impl VideoPlayerWindow {
     }
 
     fn controls_visible(&self, window: &Window) -> bool {
-        window.is_window_active() && (!self.playing || self.seeking.is_some() || self.over_controls || self.last_interaction.elapsed() < CONTROLS_TIMEOUT)
+        self.dialog_open
+            || window.is_window_active() && (!self.playing || self.seeking.is_some() || self.over_controls || self.last_interaction.elapsed() < CONTROLS_TIMEOUT)
+    }
+
+    /// `EndSeek`: playback goes on if it was playing when the bar was taken.
+    fn end_seek(&mut self) {
+        if let Some(resume) = self.seeking.take()
+            && resume
+            && let Some(p) = &self.player
+        {
+            p.play();
+        }
     }
 
     /// `TogglePlay`.
@@ -260,12 +302,24 @@ impl VideoPlayerWindow {
 
     /// `BrowseAsync`.
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog_open {
+            return;
+        }
+        self.dialog_open = true;
         let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::VideoTrimmer_Open).into()) });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else { return };
-            if let Some(path) = paths.into_iter().next() {
-                let _ = this.update_in(cx, |this, window, cx| this.load(path, window, cx));
-            }
+            let path = match receiver.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.dialog_open = false;
+                this.show_controls();
+                if let Some(path) = path {
+                    this.load(path, window, cx);
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -370,7 +424,16 @@ impl VideoPlayerWindow {
                 }
                 this.show_controls();
                 cx.notify();
-            }));
+            }))
+            .on_commit({
+                let view = cx.entity().downgrade();
+                move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.end_seek();
+                        cx.notify();
+                    });
+                }
+            });
         div()
             .id("vp-controls")
             .w_full()
@@ -386,19 +449,6 @@ impl VideoPlayerWindow {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    // `EndSeek`.
-                    if let Some(resume) = this.seeking.take()
-                        && resume
-                        && let Some(p) = &this.player
-                    {
-                        p.play();
-                    }
-                    cx.notify();
-                }),
-            )
             .child(div().px(px(5.0)).when(!has_video, |d| d.opacity(0.35)).child(seek))
             .child(row)
             .into_any_element()
@@ -420,10 +470,7 @@ fn busy_bar(p: &sharex_theme::Palette) -> impl IntoElement {
 impl Render for VideoPlayerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.poll(window, cx);
-        // Frames and the position are pulled every frame while a video is open, and the controls' timer runs.
-        if self.player.is_some() || self.controls_visible(window) {
-            window.request_animation_frame();
-        }
+        self.drawn = (self.player.as_ref().map_or(0, Player::version), self.controls_visible(window));
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let has_video = self.has_video();

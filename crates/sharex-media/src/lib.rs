@@ -36,6 +36,8 @@ pub enum Status {
     #[default]
     Loading,
     Ready(MediaInfo),
+    /// The file has no picture or no length: not a video that can be played.
+    Invalid,
     Failed(String),
 }
 
@@ -103,5 +105,10 @@ impl Player {
     /// The newest frame since the last call, if a new one was decoded.
     pub fn take_frame(&self) -> Option<Frame> {
         self.inner.take_frame()
+    }
+
+    /// Goes up whenever the status, the position, playing or the frame changes, so a window redraws only then.
+    pub fn version(&self) -> u64 {
+        self.inner.version()
     }
 }

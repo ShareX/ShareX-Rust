@@ -20,6 +20,7 @@ use sharex_theme::Rgba8;
 use std::rc::Rc;
 
 type OnChange = Rc<dyn Fn(f32, &mut Window, &mut App)>;
+type OnCommit = Rc<dyn Fn(&mut Window, &mut App)>;
 
 const THUMB: f32 = 20.0;
 const TRACK: f32 = 4.0;
@@ -48,11 +49,12 @@ pub struct Slider {
     /// The name screen readers read out (the label beside it).
     name: Option<gpui::SharedString>,
     on_change: Option<OnChange>,
+    on_commit: Option<OnCommit>,
 }
 
 impl Slider {
     pub fn new(id: impl Into<ElementId>, value: f32, min: f32, max: f32) -> Self {
-        Self { id: id.into(), value, min, max, step: 1.0, small_change: 1.0, large_change: 10.0, width: 120.0, height: 32.0, track: None, track_height: TRACK, fill: false, name: None, on_change: None }
+        Self { id: id.into(), value, min, max, step: 1.0, small_change: 1.0, large_change: 10.0, width: 120.0, height: 32.0, track: None, track_height: TRACK, fill: false, name: None, on_change: None, on_commit: None }
     }
 
     /// The values snap to multiples of `step` (`TickFrequency` with `IsSnapToTickEnabled`); 0 does not snap.
@@ -103,6 +105,13 @@ impl Slider {
 
     pub fn on_change(mut self, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(f));
+        self
+    }
+
+    /// Called when a change is finished: the thumb let go (wherever the pointer is), or after a key or a screen
+    /// reader moved it (`PointerReleased` with `handledEventsToo`, and `PointerCaptureLost`).
+    pub fn on_commit(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_commit = Some(Rc::new(f));
         self
     }
 
@@ -215,11 +224,16 @@ impl RenderOnce for Slider {
         let (fill, width) = (self.fill, self.width);
         let key_change = on_change.clone();
         let step_change = on_change.clone();
+        let on_commit = self.on_commit.clone();
+        let (key_commit, step_commit) = (on_commit.clone(), on_commit.clone());
         let a11y = crate::a11y::RangeA11y::new(self.name.clone().unwrap_or_default(), value as f64, min as f64, max as f64, small as f64);
         let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |up, window, cx| {
             let key = if up { "right" } else { "left" };
             if let (Some(v), Some(f)) = (key_value(key, false, value, Range { min, max, step, small, large }), &step_change) {
                 f(v, window, cx);
+                if let Some(c) = &step_commit {
+                    c(window, cx);
+                }
             }
         });
         let canvas = canvas(
@@ -263,20 +277,29 @@ impl RenderOnce for Slider {
                     }
                 });
                 let st = state.clone();
+                let move_commit = on_commit.clone();
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble && st.read(cx).dragging {
                         if e.pressed_button == Some(MouseButton::Left) {
                             set(f32::from(e.position.x), window, cx);
                         } else {
+                            // The button came up where this did not see it (outside the window).
                             st.update(cx, |s, _| s.dragging = false);
+                            if let Some(c) = &move_commit {
+                                c(window, cx);
+                            }
                         }
                         window.refresh();
                     }
                 });
                 let st = state.clone();
+                let up_commit = on_commit.clone();
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && st.read(cx).dragging {
                         st.update(cx, |s, _| s.dragging = false);
+                        if let Some(c) = &up_commit {
+                            c(window, cx);
+                        }
                         window.refresh();
                     }
                 });
@@ -293,6 +316,9 @@ impl RenderOnce for Slider {
                 cx.stop_propagation();
                 if let (Some(v), Some(f)) = (key_value(key, false, value, Range { min, max, step, small, large }), &key_change) {
                     f(v, window, cx);
+                    if let Some(c) = &key_commit {
+                        c(window, cx);
+                    }
                 }
             })
             .map(|d| if fill { d.flex_1().min_w_0() } else { d.w(px(width)) })

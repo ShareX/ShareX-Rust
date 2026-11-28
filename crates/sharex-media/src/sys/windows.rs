@@ -8,15 +8,16 @@ use anyhow::{anyhow, Context, Result};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use windows::core::{implement, Interface, BSTR};
-use windows::Win32::Foundation::RECT;
+use std::time::{Duration, Instant};
+use windows::core::{implement, Interface, BSTR, HRESULT};
+use windows::Win32::Foundation::{HANDLE, RECT};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmap, IWICImagingFactory, WICBitmapCacheOnDemand, WICBitmapLockRead, WICRect,
 };
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Threading::SetEvent;
 
 pub const SUPPORTED: bool = true;
 
@@ -37,6 +38,8 @@ struct Shared {
     ended: bool,
     position: f64,
     frame: Option<Frame>,
+    /// Goes up whenever anything above changes.
+    version: u64,
 }
 
 pub struct Player {
@@ -44,19 +47,46 @@ pub struct Player {
     shared: Arc<Mutex<Shared>>,
 }
 
+/// How long a seek or a frame step may take before the next one is let through anyway.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+
 #[implement(IMFMediaEngineNotify)]
 struct Notify {
-    events: Mutex<Sender<u32>>,
+    /// The event and its second parameter (an HRESULT for the error events).
+    events: Mutex<Sender<(u32, u32)>>,
 }
 
 impl IMFMediaEngineNotify_Impl for Notify_Impl {
     /// Media Foundation holds its own lock here: the engine is never called back from this, only told about it.
-    fn EventNotify(&self, event: u32, _param1: usize, _param2: u32) -> windows_core::Result<()> {
+    fn EventNotify(&self, event: u32, param1: usize, param2: u32) -> windows_core::Result<()> {
+        // NOTIFYSTABLESTATE is the one event that wants an answer at once: its first parameter is an event to set.
+        if MF_MEDIA_ENGINE_EVENT(event as i32) == MF_MEDIA_ENGINE_EVENT_NOTIFYSTABLESTATE {
+            if param1 != 0 {
+                // SAFETY: the engine hands an event handle it owns, valid for this call.
+                let _ = unsafe { SetEvent(HANDLE(param1 as *mut core::ffi::c_void)) };
+            }
+            return Ok(());
+        }
         if let Ok(tx) = self.events.lock() {
-            let _ = tx.send(event);
+            let _ = tx.send((event, param2));
         }
         Ok(())
     }
+}
+
+/// The error an error event carries, or `fallback` when it carries none.
+fn event_error(code: u32, fallback: &str) -> anyhow::Error {
+    let hr = HRESULT(code as i32);
+    if hr.is_err() { anyhow!("{}", windows_core::Error::from_hresult(hr).message()) } else { anyhow!("{fallback}") }
+}
+
+/// The time of the newest frame, if one came since the last call. `OnVideoStreamTick` answers S_FALSE when none did,
+/// which the wrapper turns into a time of 0, so the call is made raw.
+fn new_frame_time(engine: &IMFMediaEngine) -> Option<i64> {
+    let mut pts = 0i64;
+    // SAFETY: a call through the interface's own vtable with a valid out pointer.
+    let hr = unsafe { (Interface::vtable(engine).OnVideoStreamTick)(Interface::as_raw(engine), &mut pts) };
+    (hr.0 == 0 && pts >= 0).then_some(pts)
 }
 
 impl Player {
@@ -72,8 +102,11 @@ impl Player {
                 if let Err(e) = run(&url, rx, &state) {
                     log::warn!("video playback failed: {e:#}");
                     if let Ok(mut s) = state.lock() {
-                        s.status = Status::Failed(e.to_string());
+                        if !matches!(s.status, Status::Invalid) {
+                            s.status = Status::Failed(e.to_string());
+                        }
                         s.playing = false;
+                        s.version += 1;
                     }
                 }
             })
@@ -131,6 +164,10 @@ impl Player {
 
     pub fn take_frame(&self) -> Option<Frame> {
         self.shared.lock().ok()?.frame.take()
+    }
+
+    pub fn version(&self) -> u64 {
+        self.read(|s| s.version)
     }
 }
 
@@ -197,7 +234,7 @@ impl Target {
             bgra.extend_from_slice(line);
         }
         // The engine leaves alpha at 0 in BGRX output; video is opaque.
-        for px in bgra.chunks_exact_mut(4) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
         Ok(Frame { width: self.width, height: self.height, bgra, position })
@@ -206,7 +243,7 @@ impl Target {
 
 fn run(url: &str, commands: Receiver<Command>, shared: &Arc<Mutex<Shared>>) -> Result<()> {
     let _session = Session::start()?;
-    let (events_tx, events) = channel::<u32>();
+    let (events_tx, events) = channel::<(u32, u32)>();
     let notify: IMFMediaEngineNotify = Notify { events: Mutex::new(events_tx) }.into();
     let engine: IMFMediaEngine = unsafe {
         let factory: IMFMediaEngineClassFactory = CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER).context("the media engine factory")?;
@@ -227,29 +264,44 @@ fn run(url: &str, commands: Receiver<Command>, shared: &Arc<Mutex<Shared>>) -> R
     let mut pending_seek: Option<f64> = None;
     let mut pending_steps: i32 = 0;
     let mut play_when_ready = false;
-    let mut busy = false;
+    let mut busy: Option<Instant> = None;
     let mut loaded = false;
     let mut duration = 0.0;
     let set = |f: &dyn Fn(&mut Shared)| {
         if let Ok(mut s) = shared.lock() {
             f(&mut s);
+            s.version += 1;
         }
+    };
+    // Not a video ShareX can play: no picture, or no length (`VideoTrimmer_InvalidVideo`).
+    let invalid = || {
+        set(&|s| s.status = Status::Invalid);
+        anyhow!("not a playable video")
     };
 
     let result = (|| -> Result<()> {
         loop {
             // The engine's events.
-            while let Ok(event) = events.try_recv() {
+            while let Ok((event, code)) = events.try_recv() {
                 let event = MF_MEDIA_ENGINE_EVENT(event as i32);
                 if event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA {
-                    duration = unsafe { engine.GetDuration() };
+                    if !unsafe { engine.HasVideo() }.as_bool() {
+                        return Err(invalid());
+                    }
                     let (mut w, mut h) = (0u32, 0u32);
                     unsafe { engine.GetNativeVideoSize(Some(&mut w), Some(&mut h)) }.ok();
                     if w > 0 && h > 0 {
                         target = Some(Target::new(&wic, w, h)?);
                     }
+                } else if event == MF_MEDIA_ENGINE_EVENT_CANPLAY && !loaded {
+                    duration = unsafe { engine.GetDuration() };
+                    if !unsafe { engine.HasVideo() }.as_bool() || !duration.is_finite() || duration <= 0.0 {
+                        return Err(invalid());
+                    }
+                    let (mut w, mut h) = (0u32, 0u32);
+                    unsafe { engine.GetNativeVideoSize(Some(&mut w), Some(&mut h)) }.ok();
                     loaded = true;
-                    let info = MediaInfo { duration: if duration.is_finite() { duration } else { 0.0 }, width: w, height: h };
+                    let info = MediaInfo { duration, width: w, height: h };
                     set(&|s| s.status = Status::Ready(info));
                 } else if event == MF_MEDIA_ENGINE_EVENT_FORMATCHANGE {
                     let (mut w, mut h) = (0u32, 0u32);
@@ -258,18 +310,23 @@ fn run(url: &str, commands: Receiver<Command>, shared: &Arc<Mutex<Shared>>) -> R
                         target = Some(Target::new(&wic, w, h)?);
                     }
                 } else if event == MF_MEDIA_ENGINE_EVENT_SEEKED || event == MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED {
-                    busy = false;
+                    busy = None;
                     // A paused engine draws the frame it moved to.
                     last_pts = None;
                 } else if event == MF_MEDIA_ENGINE_EVENT_ENDED {
-                    play_when_ready = false;
-                    set(&|s| {
-                        s.ended = true;
-                        s.playing = false;
-                    });
-                } else if event == MF_MEDIA_ENGINE_EVENT_ERROR {
-                    let code = unsafe { engine.GetError() }.map(|e| unsafe { e.GetErrorCode() }).unwrap_or(0);
-                    return Err(anyhow!("the media engine reported error {code}"));
+                    // An end queued before a seek can arrive after it: only a real end stops playback.
+                    if unsafe { engine.IsEnded() }.as_bool() && busy.is_none() && pending_seek.is_none() {
+                        play_when_ready = false;
+                        set(&|s| {
+                            s.ended = true;
+                            s.playing = false;
+                        });
+                    }
+                } else if event == MF_MEDIA_ENGINE_EVENT_ERROR
+                    || event == MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR
+                    || event == MF_MEDIA_ENGINE_EVENT_RESOURCELOST
+                {
+                    return Err(event_error(code, "the media engine could not play the video"));
                 }
             }
 
@@ -304,16 +361,21 @@ fn run(url: &str, commands: Receiver<Command>, shared: &Arc<Mutex<Shared>>) -> R
                     Ok(Command::Muted(m)) => unsafe { engine.SetMuted(m) }.ok().unwrap_or(()),
                 }
             }
-            if loaded && !busy {
+            if busy.is_some_and(|since| since.elapsed() > BUSY_TIMEOUT) {
+                log::debug!("the media engine did not finish a seek or a frame step; going on");
+                busy = None;
+            }
+            if loaded && busy.is_none() {
                 if let Some(t) = pending_seek.take() {
-                    let t = if duration > 0.0 { t.clamp(0.0, duration) } else { t.max(0.0) };
-                    busy = true;
+                    // Seeking exactly to the end has no frame to show; stop just before it.
+                    let t = if t.is_finite() { t.clamp(0.0, (duration - 0.000001).max(0.0)) } else { 0.0 };
+                    busy = Some(Instant::now());
                     // Normal seeks decode to the time asked for; approximate ones stop at a key frame.
                     unsafe { engine_ex.SetCurrentTimeEx(t, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL) }.context("seeking")?;
                 } else if pending_steps != 0 {
                     let forward = pending_steps > 0;
                     pending_steps += if forward { -1 } else { 1 };
-                    busy = true;
+                    busy = Some(Instant::now());
                     unsafe { engine_ex.FrameStep(forward) }.context("stepping a frame")?;
                 } else if play_when_ready && unsafe { engine.IsPaused() }.as_bool() {
                     if unsafe { engine.IsEnded() }.as_bool() {
@@ -325,8 +387,7 @@ fn run(url: &str, commands: Receiver<Command>, shared: &Arc<Mutex<Shared>>) -> R
 
             // The newest frame.
             if let Some(t) = &target
-                && let Ok(pts) = unsafe { engine.OnVideoStreamTick() }
-                && pts >= 0
+                && let Some(pts) = new_frame_time(&engine)
                 && last_pts != Some(pts)
             {
                 last_pts = Some(pts);
@@ -336,15 +397,22 @@ fn run(url: &str, commands: Receiver<Command>, shared: &Arc<Mutex<Shared>>) -> R
                     Err(e) => log::debug!("copying a video frame failed: {e:#}"),
                 }
             }
+            let mut playing = false;
             if loaded {
                 let position = unsafe { engine.GetCurrentTime() };
-                let playing = !unsafe { engine.IsPaused() }.as_bool();
-                set(&|s| {
-                    s.position = if position.is_finite() { position } else { 0.0 };
+                let position = if position.is_finite() { position.clamp(0.0, duration) } else { 0.0 };
+                playing = !unsafe { engine.IsPaused() }.as_bool() && !unsafe { engine.IsEnded() }.as_bool();
+                if let Ok(mut s) = shared.lock()
+                    && (s.position != position || s.playing != playing)
+                {
+                    s.position = position;
                     s.playing = playing;
-                });
+                    s.version += 1;
+                }
             }
-            std::thread::sleep(Duration::from_millis(5));
+            // Frames come often while playing or moving; a paused engine only needs to hear its commands.
+            let active = playing || busy.is_some() || pending_seek.is_some() || pending_steps != 0 || play_when_ready || !loaded;
+            std::thread::sleep(Duration::from_millis(if active { 5 } else { 20 }));
         }
     })();
     unsafe {

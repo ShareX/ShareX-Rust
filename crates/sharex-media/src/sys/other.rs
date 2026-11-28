@@ -40,4 +40,8 @@ impl Player {
     pub fn take_frame(&self) -> Option<Frame> {
         None
     }
+
+    pub fn version(&self) -> u64 {
+        0
+    }
 }
