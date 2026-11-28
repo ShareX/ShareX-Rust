@@ -263,9 +263,11 @@ impl PixelEditorWindow {
                     .child(div().whitespace_nowrap().child(label.clone()))
                     // The box is 22 high (`MinHeight = 22`); the input keeps to it.
                     .child(controls::field(("px-option-number", i)).w(px(width)).h(px(22.0)).flex().items_center().px(px(5.0)).overflow_hidden()
-                        .on_scroll(cx.listener(|v, e: &gpui::ScrollEvent, window, cx| {
+                        // The box under the pointer spins only while it has the keyboard, as Avalonia's spinner does;
+                        // otherwise the wheel goes on.
+                        .on_scroll(cx.listener(move |v, e: &gpui::ScrollEvent, window, cx| {
                             let (_, dy) = sharex_ui::wheel::notches(e.delta, e.modifiers.shift);
-                            if dy != 0.0 && v.spin_number_box(dy > 0.0, window, cx) {
+                            if dy != 0.0 && v.spin_number_box(dy > 0.0, Some(i), window, cx) {
                                 cx.stop_propagation();
                             }
                         }))
@@ -354,8 +356,9 @@ impl PixelEditorWindow {
                     }))
                     .child(text)
             });
-            // Under the box, from its left edge (an `anchored` in a flex row would start where the row puts it).
-            div().absolute().top(px(22.0)).left_0().child(deferred(
+            // Under the box, from its outer left edge (`Placement.Bottom`): an absolute child sits inside the box's 1px
+            // border, so -1 and 21 (an `anchored` in a flex row would start where the row puts it).
+            div().absolute().top(px(21.0)).left(px(-1.0)).child(deferred(
                 anchored().snap_to_window_with_margin(px(4.0)).child(
                     div()
                         .id(("px-combo-list", i))
@@ -397,10 +400,16 @@ impl PixelEditorWindow {
             || self.options_bar.inputs.iter().flatten().any(|n| n.state.read(cx).focus_handle(cx).is_focused(window))
     }
 
-    /// `NumericUpDown`'s spin (Up, Down or the wheel over the focused box): the value steps by 1 within the range; a
-    /// box without a number goes to the minimum going up and the maximum going down. Returns whether a box took it.
-    pub(crate) fn spin_number_box(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(n) = self.options_bar.inputs.iter().flatten().find(|n| n.state.read(cx).focus_handle(cx).is_focused(window)) else { return false };
+    /// `NumericUpDown`'s spin (Up or Down in the focused box, or the wheel over box `only` while it has the keyboard):
+    /// the value steps by 1 within the range; a box without a number goes to the minimum going up and the maximum going
+    /// down. Returns whether a box took it.
+    pub(crate) fn spin_number_box(&mut self, up: bool, only: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let focused = |n: &NumberInput| n.state.read(cx).focus_handle(cx).is_focused(window);
+        let found = match only {
+            Some(i) => self.options_bar.inputs.get(i).and_then(|n| n.as_ref()).filter(|n| focused(n)),
+            None => self.options_bar.inputs.iter().flatten().find(|n| focused(n)),
+        };
+        let Some(n) = found else { return false };
         let (state, min, max, set) = (n.state.clone(), n.min, n.max, n.set.clone());
         let next = match state.read(cx).value().trim().parse::<f64>() {
             Ok(v) => (v.trunc() as i64 + if up { 1 } else { -1 }).clamp(min as i64, max as i64) as i32,
