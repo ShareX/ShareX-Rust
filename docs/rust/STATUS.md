@@ -20,6 +20,7 @@ touched. States: `not started`, `in progress`, `working`, `checked` (compared ag
 | Pixel editor core (`sharex-pixel-editor`, PE-04) | CubityFirst | in progress: the document, palette, compositor, selection, history, frame operations, rasterizers, painter, image effects, whole-sprite operations, tilemaps and the pixel font ported, exact against the C# core (`scripts/pixel-editor-parity`) apart from the smooth resize, which is within a measured tolerance (#702) | the files (`.sxpixel`, palettes, sprite sheets, GIF and APNG); then the window (PE-05) | 2026-11-28 |
 | Tools, task pipeline (`sharex-tools`, tool windows) | Fuzz | Pin to screen (TL-08) working on Windows, options window included; Hash checker (TL-21) checked on Windows; hotkey captures no longer hide the main window (#255) | Linux and macOS runs; the next `like-for-like` tool | 2026-11-24 |
 | Image Editor | Jaex | checked on Windows at 100%; all 230 image effects of the C# editor ported and checked against it with `scripts/effect-parity/check.sh`; favorites menu and panel transitions; screen readers see the emoji and font pickers' items (#477, compared with UI Automation on Windows); Image effects window (TL-19, #104): presets model, the 51 preset effects (compared with the C# app), the window, packager and Add image effects after capture (TP-10), compared with the C# window on Windows; Task settings' Effects page (TS-07) compared on Windows; Screen color picker (TL-02, also behind the color pickers' screen button) Color picker window (TL-01) and Image beautifier with Beautify image after capture (TL-09, TP-10) compared on Windows; Mouse highlighter (TL-05) and its Task settings page (TS-13) Image comparer (TL-15) Borderless window (TL-07), QR code (TL-20) and Analyze image (TL-23), also as after capture tasks (TP-13), and Image watermark (TL-16) compared on Windows; OCR (TL-24): the PaddleOCR engine on ONNX Runtime (`sharex-ocr`, same regions and text as the C# engine) and the OCR window, hotkey, task menu entry, after capture task (TP-13), history text and Task settings page (TS-09), compared on Windows; Background remover (TL-18): the model runner on ONNX Runtime with DirectML (same results as the C# service) and its window, compared on Windows | run Remove Background by hand against the C# window; compare the effect panels with ShareX on screen; Linux and macOS | 2026-11-28 |
+| Capture modes (Scrolling capture, Auto capture, HDR) | Jaex | Scrolling capture (#708) checked on Windows: stitching, input, window and options compared with the C# app | input on X11 and macOS; Auto capture; Capture > Window menu modes | 2026-11-28 |
 | Screen tools: Ruler (TL-03) | Michael | working on Windows, compared with the C# app at 100% | run on Linux (X11, Wayland) and macOS; mixed DPI | 2026-11-23 |
 | Screen recording (`sharex-record`, Task settings page, FFmpeg options, setup/recording UI) | Michael | working: native Windows/Linux/macOS + FFmpeg CLI two-pass backends, adaptive GIF writer, `FFmpegOptionsWindow`, Task settings Screen recorder page, setup bar, live control bar & job pipeline (#44, #588–#593); live Hyprland Wayland smoke test passed | visual parity comparison on Windows, Linux and macOS | 2026-11-28 |
 | CI | Michael | `rust.yml` is the gate; the C# workflows run by hand only | branch protection on `rust` | 2026-11-20 |
@@ -34,9 +35,9 @@ you change FEATURES.md.
 
 | Platform | Verified | Built | Done | Partial | Not checked | Not started | Rows |
 |---|---|---|---|---|---|---|---|
-| Windows | 75% | 95% | 175 | 24 | 37 | 12 | 248 |
-| Linux | 2% | 93% | 0 | 11 | 219 | 16 | 246 |
-| macOS | 2% | 93% | 0 | 8 | 220 | 18 | 246 |
+| Windows | 76% | 96% | 176 | 24 | 37 | 11 | 248 |
+| Linux | 2% | 94% | 0 | 12 | 219 | 15 | 246 |
+| macOS | 2% | 93% | 0 | 9 | 220 | 17 | 246 |
 
 Counted on 2026-11-28. Linux has had the layer-shell overlays, toast, screen recording and S3 upload checked by hand on Hyprland, but
 FEATURES.md rows only move to Done once compared with the reference there, so those rows still read Not checked.

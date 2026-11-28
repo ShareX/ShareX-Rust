@@ -45,6 +45,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::RectangleTransparent => transparent_region(task, cx),
         HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, false, cx),
         HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, false, cx),
+        HotkeyType::ScrollingCapture => crate::scrolling_capture_window::start_stop(task, cx),
         HotkeyType::ScreenRecorder => crate::screen_recording::start_stop_recording(
             sharex_core::enums::ScreenRecordOutput::FFmpeg,
             sharex_core::enums::ScreenRecordStartMethod::Region,
@@ -235,7 +236,7 @@ impl JobWait {
 /// awaiting it. Only the jobs C# awaits hold it: the Text upload, URL upload and Shorten URL dialogs until they close,
 /// and Pin to screen (from screen) until the region is picked or the capture cancelled. Every other job starts its
 /// capture, tool or window without being awaited, so `done` is dropped before this returns. (C# also awaits Scrolling
-/// capture and OCR, which are not ported yet.)
+/// capture, whose `StartStopAsync` returns once the window is posted, and OCR, which is not ported yet.)
 pub fn execute_job_awaited(job: HotkeyType, done: JobDone, cx: &mut App) {
     let mut task = AppState::get(cx).default_task_settings();
     task.job = job;

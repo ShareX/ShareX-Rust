@@ -1,0 +1,475 @@
+//! Scrolling capture (`ScrollingCaptureManager`): captures a window region, scrolls it and stitches each new frame
+//! under the result until the region stops changing.
+//!
+//! The loop runs on the calling thread and blocks for the delays, so callers run it on a background thread. The
+//! screen and the scrolling come through [`ScrollTarget`], which keeps the loop and the stitching testable without a
+//! screen.
+
+use crate::PixelRect;
+use image::RgbaImage;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// How the window is scrolled (`ScrollMethod`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollMethod {
+    #[default]
+    MouseWheel,
+    DownArrow,
+    PageDown,
+    ScrollMessage,
+}
+
+/// How a capture ended (`ScrollingCaptureStatus`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollingStatus {
+    #[default]
+    Failed,
+    PartiallySuccessful,
+    Successful,
+}
+
+/// `ScrollingCaptureOptions` that the loop reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrollingOptions {
+    pub start_delay: Duration,
+    pub auto_scroll_top: bool,
+    pub scroll_delay: Duration,
+    pub scroll_method: ScrollMethod,
+    pub scroll_amount: u32,
+    pub auto_ignore_bottom_edge: bool,
+}
+
+impl Default for ScrollingOptions {
+    fn default() -> Self {
+        Self {
+            start_delay: Duration::from_millis(300),
+            auto_scroll_top: false,
+            scroll_delay: Duration::from_millis(300),
+            scroll_method: ScrollMethod::MouseWheel,
+            scroll_amount: 2,
+            auto_ignore_bottom_edge: true,
+        }
+    }
+}
+
+/// What the loop captures and scrolls.
+pub trait ScrollTarget {
+    /// Brings the window to the front (`WindowInfo.Activate`).
+    fn activate(&mut self);
+    /// Scrolls to the top: the Home key and `SB_TOP` (`AutoScrollTop`).
+    fn scroll_to_top(&mut self);
+    /// Scrolls down once with `method`, `amount` times where the method repeats.
+    fn scroll(&mut self, method: ScrollMethod, amount: u32);
+    /// Captures the region, without the cursor.
+    fn capture(&mut self) -> Option<RgbaImage>;
+}
+
+/// The stitching state of one capture (`CombineImages` and the best match it remembers).
+#[derive(Debug, Default)]
+pub struct Stitcher {
+    pub auto_ignore_bottom_edge: bool,
+    pub status: ScrollingStatus,
+    best_match_count: usize,
+    best_match_index: usize,
+    best_ignore_bottom_offset: usize,
+}
+
+fn row<'a>(image: &'a RgbaImage, y: usize, x: usize, len: usize) -> &'a [u8] {
+    let stride = image.width() as usize * 4;
+    let start = y * stride + x * 4;
+    &image.as_raw()[start..start + len]
+}
+
+impl Stitcher {
+    pub fn new(auto_ignore_bottom_edge: bool) -> Self {
+        Self { auto_ignore_bottom_edge, ..Default::default() }
+    }
+
+    /// `CombineImages`: the result with `current` stitched under it, or `None` when the frame cannot be stitched
+    /// (no match, or a frame of another width or taller than the result), which ends the capture.
+    pub fn combine(&mut self, result: Option<&RgbaImage>, current: &RgbaImage) -> Option<RgbaImage> {
+        let Some(result) = result else {
+            self.status = ScrollingStatus::Successful;
+            return Some(current.clone());
+        };
+        // A display that changes size mid-capture gives a frame that cannot be stitched on.
+        if current.width() != result.width() || current.height() > result.height() || current.height() == 0 {
+            self.status = ScrollingStatus::Failed;
+            return None;
+        }
+        let width = current.width() as usize;
+        let current_height = current.height() as usize;
+        let result_height = result.height() as usize;
+
+        let mut match_count = 0usize;
+        let mut match_index = 0usize;
+        let match_limit = current_height / 2;
+
+        let ignore_side_offset = 50.max(width / 20).min(width / 3);
+        let compare_width = width - ignore_side_offset * 2;
+        let compare_length = compare_width * 4;
+        let result_row = |y: usize| row(result, y, ignore_side_offset, compare_length);
+        let current_row = |y: usize| row(current, y, ignore_side_offset, compare_length);
+
+        let ignore_bottom_offset_max = current_height / 3;
+        let mut ignore_bottom_offset = 50.max(current_height / 10);
+
+        if self.auto_ignore_bottom_edge {
+            for i in 0..=ignore_bottom_offset_max {
+                if result_row(result_height - 1 - i) != current_row(current_height - 1 - i) {
+                    ignore_bottom_offset += i;
+                    break;
+                }
+            }
+            ignore_bottom_offset = ignore_bottom_offset.max(self.best_ignore_bottom_offset);
+        }
+        ignore_bottom_offset = ignore_bottom_offset.min(ignore_bottom_offset_max);
+
+        // The last result row compared, `rect.Bottom - ignoreBottomOffset - 1` with the rectangle ending at the
+        // result's bottom.
+        let rect_bottom = result_height as isize - ignore_bottom_offset as isize - 1;
+
+        let mut current_y = current_height as isize - 1;
+        while current_y >= 0 && match_count < match_limit {
+            let mut current_match_count = 0usize;
+            let mut y = 0isize;
+            while current_y - y >= 0 && rect_bottom - y >= 0 && current_match_count < match_limit {
+                if result_row((rect_bottom - y) as usize) == current_row((current_y - y) as usize) {
+                    current_match_count += 1;
+                } else {
+                    break;
+                }
+                y += 1;
+            }
+            if current_match_count > match_count {
+                match_count = current_match_count;
+                match_index = current_y as usize;
+            }
+            current_y -= 1;
+        }
+
+        let mut best_guess = false;
+        if match_count == 0 && self.best_match_count > 0 {
+            match_count = self.best_match_count;
+            match_index = self.best_match_index;
+            ignore_bottom_offset = self.best_ignore_bottom_offset;
+            best_guess = true;
+        }
+
+        if match_count > 0 {
+            let match_height = current_height - match_index - 1;
+            if match_height > 0 {
+                if match_count > self.best_match_count {
+                    self.best_match_count = match_count;
+                    self.best_match_index = match_index;
+                    self.best_ignore_bottom_offset = ignore_bottom_offset;
+                }
+                let kept = result_height - ignore_bottom_offset;
+                let stride = width * 4;
+                let mut data = Vec::with_capacity((kept + match_height) * stride);
+                data.extend_from_slice(&result.as_raw()[..kept * stride]);
+                data.extend_from_slice(&current.as_raw()[(match_index + 1) * stride..(match_index + 1 + match_height) * stride]);
+                let out = RgbaImage::from_raw(width as u32, (kept + match_height) as u32, data)?;
+                if best_guess {
+                    self.status = ScrollingStatus::PartiallySuccessful;
+                } else if self.status != ScrollingStatus::PartiallySuccessful {
+                    self.status = ScrollingStatus::Successful;
+                }
+                return Some(out);
+            }
+        }
+
+        self.status = ScrollingStatus::Failed;
+        None
+    }
+}
+
+/// `SkiaImageHelpers.CompareImages`: same size and the same pixels.
+pub fn images_equal(a: &RgbaImage, b: &RgbaImage) -> bool {
+    a.dimensions() == b.dimensions() && a.as_raw() == b.as_raw()
+}
+
+/// `ScrollingCaptureManager.StartCapture`: activates the window, waits, optionally scrolls to the top, then captures,
+/// scrolls and stitches until two frames in a row are the same, a frame cannot be stitched or `stop` is set.
+/// `on_frame` hears the result so far after each frame. Returns how it ended and the result.
+pub fn run(
+    target: &mut dyn ScrollTarget,
+    options: &ScrollingOptions,
+    stop: &AtomicBool,
+    mut on_frame: impl FnMut(&RgbaImage),
+) -> (ScrollingStatus, Option<RgbaImage>) {
+    let mut stitcher = Stitcher::new(options.auto_ignore_bottom_edge);
+    let mut result: Option<RgbaImage> = None;
+    let mut previous: Option<RgbaImage> = None;
+
+    target.activate();
+    sleep_unless_stopped(options.start_delay, stop);
+
+    if options.auto_scroll_top && !stop.load(Ordering::Relaxed) {
+        target.scroll_to_top();
+        sleep_unless_stopped(options.scroll_delay, stop);
+    }
+
+    while !stop.load(Ordering::Relaxed) {
+        let last = target.capture();
+
+        if let (Some(last), Some(previous)) = (&last, &previous) {
+            if images_equal(last, previous) {
+                break;
+            }
+        }
+
+        target.scroll(options.scroll_method, options.scroll_amount);
+
+        let timer = Instant::now();
+
+        if let Some(last) = &last {
+            match stitcher.combine(result.as_ref(), last) {
+                Some(new_result) => {
+                    on_frame(&new_result);
+                    result = Some(new_result);
+                }
+                None => break,
+            }
+        }
+
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+
+        if last.is_some() {
+            previous = last;
+        }
+
+        if let Some(delay) = options.scroll_delay.checked_sub(timer.elapsed()) {
+            sleep_unless_stopped(delay, stop);
+        }
+    }
+
+    (stitcher.status, result)
+}
+
+/// Sleeps for `duration`, waking early once `stop` is set (C# finishes its `Task.Delay` first; stopping sooner only
+/// makes Stop answer faster).
+fn sleep_unless_stopped(duration: Duration, stop: &AtomicBool) {
+    let end = Instant::now() + duration;
+    while !stop.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if now >= end {
+            break;
+        }
+        std::thread::sleep((end - now).min(Duration::from_millis(20)));
+    }
+}
+
+/// The screen region and window a scrolling capture works on.
+#[derive(Clone, Copy, Debug)]
+pub struct ScreenTarget {
+    pub rect: PixelRect,
+    /// The window's native handle (`WindowInfo.handle`).
+    pub window: u64,
+}
+
+impl ScrollTarget for ScreenTarget {
+    fn activate(&mut self) {
+        crate::input::activate_window(self.window);
+    }
+
+    fn scroll_to_top(&mut self) {
+        crate::input::send_key_press(crate::input::Key::Home);
+        crate::input::send_scroll_message(self.window, crate::input::ScrollCommand::Top);
+    }
+
+    fn scroll(&mut self, method: ScrollMethod, amount: u32) {
+        use crate::input::{send_key_press, send_mouse_wheel, send_scroll_message, Key, ScrollCommand};
+        match method {
+            ScrollMethod::MouseWheel => {
+                send_mouse_wheel(-120 * amount as i32);
+            }
+            ScrollMethod::DownArrow => {
+                for _ in 0..amount {
+                    send_key_press(Key::Down);
+                }
+            }
+            ScrollMethod::PageDown => {
+                send_key_press(Key::PageDown);
+            }
+            ScrollMethod::ScrollMessage => {
+                for _ in 0..amount {
+                    send_scroll_message(self.window, ScrollCommand::LineDown);
+                }
+            }
+        }
+    }
+
+    fn capture(&mut self) -> Option<RgbaImage> {
+        match crate::capture_rect(self.rect) {
+            Ok(image) => Some(image),
+            Err(e) => {
+                eprintln!("scrolling capture: {e:#}");
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    /// A page of distinct rows: row `y` has a colour from `y` with a pattern across it, so every row differs.
+    fn page(width: u32, height: u32) -> RgbaImage {
+        RgbaImage::from_fn(width, height, |x, y| {
+            let v = y.wrapping_mul(2654435761).wrapping_add(x / 7);
+            Rgba([(v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8, 255])
+        })
+    }
+
+    /// A viewport of `height` rows of `page` from `top`, with a fixed footer of `footer` rows at the bottom.
+    fn view(page: &RgbaImage, top: u32, height: u32, footer: u32) -> RgbaImage {
+        let mut out = image::imageops::crop_imm(page, 0, top, page.width(), height).to_image();
+        for y in height - footer..height {
+            for x in 0..page.width() {
+                out.put_pixel(x, y, Rgba([10, 20, 30, 255]));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn first_frame_is_the_result() {
+        let mut s = Stitcher::new(true);
+        let p = page(200, 300);
+        assert_eq!(s.combine(None, &p).unwrap(), p);
+        assert_eq!(s.status, ScrollingStatus::Successful);
+    }
+
+    #[test]
+    fn stitches_scrolled_frames_into_the_page() {
+        let full = page(300, 1000);
+        let mut s = Stitcher::new(false);
+        let mut result = s.combine(None, &view(&full, 0, 400, 0)).unwrap();
+        result = s.combine(Some(&result), &view(&full, 150, 400, 0)).unwrap();
+        result = s.combine(Some(&result), &view(&full, 300, 400, 0)).unwrap();
+        assert_eq!(s.status, ScrollingStatus::Successful);
+        // The bottom edge (50 rows, a tenth of 400 at least 50) of each frame is cut and filled from the next one.
+        let expected = image::imageops::crop_imm(&full, 0, 0, 300, result.height()).to_image();
+        assert_eq!(result.height(), 700);
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn auto_ignore_bottom_edge_drops_a_fixed_footer() {
+        let full = page(300, 1000);
+        let mut s = Stitcher::new(true);
+        let mut result = s.combine(None, &view(&full, 0, 400, 30)).unwrap();
+        result = s.combine(Some(&result), &view(&full, 120, 400, 30)).unwrap();
+        result = s.combine(Some(&result), &view(&full, 240, 400, 30)).unwrap();
+        assert_eq!(s.status, ScrollingStatus::Successful);
+        // Every footer but the last is cut away, so the page is continuous above the last frame's footer.
+        let body = result.height() - 30;
+        let expected = image::imageops::crop_imm(&full, 0, 0, 300, body).to_image();
+        assert_eq!(image::imageops::crop_imm(&result, 0, 0, 300, body).to_image(), expected);
+        assert_eq!(body, 610);
+    }
+
+    #[test]
+    fn frame_with_no_match_after_a_match_is_a_best_guess() {
+        let full = page(300, 2000);
+        let mut s = Stitcher::new(false);
+        let mut result = s.combine(None, &view(&full, 0, 400, 0)).unwrap();
+        result = s.combine(Some(&result), &view(&full, 100, 400, 0)).unwrap();
+        // A frame from far away has no overlap; the last good match is used.
+        let far = view(&full, 1500, 400, 0);
+        let guess = s.combine(Some(&result), &far).unwrap();
+        assert_eq!(s.status, ScrollingStatus::PartiallySuccessful);
+        assert!(guess.height() > result.height());
+    }
+
+    #[test]
+    fn no_match_without_a_previous_match_fails() {
+        let full = page(300, 2000);
+        let mut s = Stitcher::new(false);
+        let result = s.combine(None, &view(&full, 0, 400, 0)).unwrap();
+        assert!(s.combine(Some(&result), &view(&full, 1500, 400, 0)).is_none());
+        assert_eq!(s.status, ScrollingStatus::Failed);
+    }
+
+    #[test]
+    fn frame_of_another_width_fails() {
+        let mut s = Stitcher::new(true);
+        let result = s.combine(None, &page(300, 400)).unwrap();
+        assert!(s.combine(Some(&result), &page(301, 400)).is_none());
+        assert!(s.combine(Some(&result), &page(300, 401)).is_none());
+        assert_eq!(s.status, ScrollingStatus::Failed);
+    }
+
+    #[test]
+    fn narrow_and_short_frames_do_not_panic() {
+        for (w, h) in [(1, 1), (2, 3), (3, 2), (10, 10), (60, 4)] {
+            let mut s = Stitcher::new(true);
+            let a = page(w, h);
+            let r = s.combine(None, &a).unwrap();
+            let _ = s.combine(Some(&r), &a);
+        }
+    }
+
+    struct FakeTarget {
+        page: RgbaImage,
+        top: u32,
+        height: u32,
+        step: u32,
+        log: Vec<String>,
+    }
+
+    impl ScrollTarget for FakeTarget {
+        fn activate(&mut self) {
+            self.log.push("activate".into());
+        }
+        fn scroll_to_top(&mut self) {
+            self.log.push("top".into());
+            self.top = 0;
+        }
+        fn scroll(&mut self, method: ScrollMethod, amount: u32) {
+            self.log.push(format!("{method:?} {amount}"));
+            self.top = (self.top + self.step).min(self.page.height() - self.height);
+        }
+        fn capture(&mut self) -> Option<RgbaImage> {
+            Some(image::imageops::crop_imm(&self.page, 0, self.top, self.page.width(), self.height).to_image())
+        }
+    }
+
+    #[test]
+    fn run_scrolls_to_the_end_of_the_page() {
+        let full = page(300, 1000);
+        let mut target = FakeTarget { page: full.clone(), top: 200, height: 400, step: 170, log: Vec::new() };
+        let options = ScrollingOptions {
+            start_delay: Duration::ZERO,
+            scroll_delay: Duration::ZERO,
+            auto_scroll_top: true,
+            auto_ignore_bottom_edge: false,
+            ..Default::default()
+        };
+        let stop = AtomicBool::new(false);
+        let mut frames = 0;
+        let (status, result) = run(&mut target, &options, &stop, |_| frames += 1);
+        assert_eq!(status, ScrollingStatus::Successful);
+        assert_eq!(result.unwrap(), full);
+        assert_eq!(target.log[0], "activate");
+        assert_eq!(target.log[1], "top");
+        assert_eq!(target.log[2], "MouseWheel 2");
+        assert!(frames >= 4);
+    }
+
+    #[test]
+    fn run_stops_when_asked() {
+        let full = page(300, 1000);
+        let mut target = FakeTarget { page: full, top: 0, height: 400, step: 100, log: Vec::new() };
+        let options = ScrollingOptions { start_delay: Duration::ZERO, scroll_delay: Duration::ZERO, ..Default::default() };
+        let stop = AtomicBool::new(false);
+        let (_, result) = run(&mut target, &options, &stop, |_| stop.store(true, Ordering::Relaxed));
+        assert_eq!(result.unwrap().height(), 400);
+    }
+}

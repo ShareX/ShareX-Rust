@@ -71,6 +71,7 @@ pub mod response_window;
 pub mod ruler;
 pub mod screen_color_picker;
 pub mod screen_recording;
+pub mod scrolling_capture_window;
 pub mod start_screen;
 pub mod settings_transfer;
 pub(crate) mod startup;

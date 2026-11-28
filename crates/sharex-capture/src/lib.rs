@@ -7,6 +7,8 @@
 use anyhow::{Context, Result};
 use image::RgbaImage;
 
+pub mod input;
+pub mod scrolling;
 mod sys;
 
 /// A rectangle in capture pixels.
@@ -75,6 +77,8 @@ pub struct WindowInfo {
     pub pid: u32,
     /// Bounds in capture pixels (desktop coordinates), without invisible resize borders.
     pub bounds: PixelRect,
+    /// The native handle: the `HWND` on Windows, the X11 window or `CGWindowID` elsewhere; 0 when unknown.
+    pub handle: u64,
 }
 
 /// A frozen image of every monitor.
@@ -208,6 +212,7 @@ fn xcap_windows() -> Vec<WindowInfo> {
                 title: w.title().unwrap_or_default(),
                 app_name: w.app_name().unwrap_or_default(),
                 pid: w.pid().unwrap_or(0),
+                handle: w.id().map(u64::from).unwrap_or(0),
                 bounds: PixelRect {
                     x: (x as f32 * k).round() as i32,
                     y: (y as f32 * k).round() as i32,
@@ -244,6 +249,31 @@ pub fn capture_all() -> Result<Screenshot> {
         image::imageops::replace(&mut image, &shot, (info.bounds.x - bounds.x) as i64, (info.bounds.y - bounds.y) as i64);
     }
     Ok(Screenshot { image, origin: (bounds.x, bounds.y), monitors: infos, windows })
+}
+
+/// Captures one desktop rectangle, without the cursor (`Screenshot.CaptureRectangle`). Parts outside every monitor
+/// stay transparent.
+///
+/// Windows captures only the monitors the rectangle crosses, each with xcap's region capture (GDI `BitBlt`, like
+/// ShareX). Elsewhere xcap's region coordinates are logical, so the rectangle is cropped out of a full capture.
+pub fn capture_rect(rect: PixelRect) -> Result<RgbaImage> {
+    anyhow::ensure!(rect.width > 0 && rect.height > 0, "empty capture rectangle");
+    if cfg!(target_os = "windows") {
+        let list = xcap::Monitor::all().context("listing monitors")?;
+        let infos = monitors()?;
+        let mut image = RgbaImage::new(rect.width, rect.height);
+        for (m, info) in list.iter().zip(infos.iter()) {
+            let Some(part) = info.bounds.intersect(&rect) else { continue };
+            let shot = m
+                .capture_region((part.x - info.bounds.x) as u32, (part.y - info.bounds.y) as u32, part.width, part.height)
+                .with_context(|| format!("capturing a region of {}", info.name))?;
+            image::imageops::replace(&mut image, &shot, (part.x - rect.x) as i64, (part.y - rect.y) as i64);
+        }
+        Ok(image)
+    } else {
+        let screenshot = capture_all()?;
+        screenshot.crop(rect).context("the rectangle is outside every monitor")
+    }
 }
 
 #[cfg(test)]
@@ -307,7 +337,7 @@ pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
     {
         let w = xcap::Window::all().ok()?.into_iter().find(|w| w.is_focused().unwrap_or(false))?;
         let bounds = PixelRect { x: w.x().ok()?, y: w.y().ok()?, width: w.width().ok()?, height: w.height().ok()? };
-        Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds }, bounds))
+        Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds, handle: w.id().map(u64::from).unwrap_or(0) }, bounds))
     }
 }
 
