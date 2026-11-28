@@ -176,14 +176,15 @@ impl Sprite {
         self.version += 1;
     }
 
-    /// Stands for the identity of the C# `Slices` list object: it changes whenever the C# code gives the sprite a new
-    /// list of new slice objects (restoring a history state, adopting a loaded file, clearing them), so a tool holding
-    /// on to a slice can tell that its slice no longer belongs to the sprite (`Slices.Contains(slice)`).
+    /// Stands for the identity of the C# slice objects: it changes whenever the C# code gives the sprite a new list of
+    /// new slice objects (restoring a history state, adopting a loaded file, clearing them) or removes one, so
+    /// something holding on to a slice by its index can tell that it may no longer be that slice
+    /// (`Slices.Contains(slice)`). Call [`Sprite::renew_slice_list`] after removing a slice.
     pub fn slice_list_id(&self) -> u64 {
         self.slice_list
     }
 
-    pub(crate) fn renew_slice_list(&mut self) {
+    pub fn renew_slice_list(&mut self) {
         self.slice_list = new_slice_list_id();
     }
 
@@ -583,13 +584,6 @@ impl Sprite {
 
     pub fn image_mut(&mut self, id: CelImageId) -> Option<&mut CelImage> {
         self.images.get_mut(&id)
-    }
-
-    /// The pixels of an image to paint on, copied first when the history still shares them. Unlike
-    /// [`Sprite::get_writable`] it doesn't count as a change ([`Sprite::version`]): a stroke takes its buffer once,
-    /// then keeps painting on it (the C# painter holds the buffer object).
-    pub fn image_buffer_mut(&mut self, id: CelImageId) -> Option<&mut PixelBuffer> {
-        self.images.get_mut(&id).map(|image| Arc::make_mut(&mut image.buffer))
     }
 
     /// `CelImage.Share` on an image of this sprite: a new image with the same pixels and tiles.

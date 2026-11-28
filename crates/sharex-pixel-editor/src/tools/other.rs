@@ -242,6 +242,8 @@ impl Tool for SliceTool {
         // `Slices.Remove` of a slice no longer in the list removes nothing; the step is recorded all the same.
         if let Some(index) = self.current(sprite) {
             sprite.slices.remove(index);
+            // A Slice properties request for a later slice no longer points at its slice.
+            sprite.renew_slice_list();
         }
         *self.selected.get_mut() = None;
         editor.commit(tr(text::History_DeleteSlice));

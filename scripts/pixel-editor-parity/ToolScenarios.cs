@@ -153,7 +153,7 @@ public static class ToolScenarios
         yield return ("pencil_locked_layer", "blocks", S().LayerFlags("Layer 1", true, true).Stroke((3.5, 3.5)));
         yield return ("pencil_hidden_layer", "blocks", S().LayerFlags("Layer 1", false, false).Stroke((3.5, 3.5)));
         yield return ("pencil_custom_tip", "blank", S().CustomTip((0, 0), (2, 0), (1, 1), (-1, 2)).Stroke((5.5, 5.5), (9.5, 6.5)));
-        yield return ("pencil_second_frame_cancel", "blocks", S().Frame(1).Down(3.5, 3.5).Drag(8.5, 9.5).Cancel().Snap().Stroke((10.5, 10.5)));
+        yield return ("pencil_second_frame_cancel", "blocks", S().Frame(1).Down(3.5, 3.5).Drag(8.5, 9.5).Snap().Cancel().Snap().Stroke((10.5, 10.5)));
         yield return ("pencil_nothing_changed", "blocks", S().Fg(0xFF204080).Stroke((0.5, 0.5)));
 
         // Eraser, spray, shade, colour replace

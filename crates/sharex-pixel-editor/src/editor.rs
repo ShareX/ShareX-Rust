@@ -68,23 +68,31 @@ pub enum EditorRequest {
     SliceProperties { slice: usize, list: u64 },
 }
 
-/// An edit of one cel in progress: the painter and the cel image it paints on. Like the C# painter, which holds its
-/// target buffer, the stroke keeps painting that image of that document whatever happens to the frame or layer it
-/// began on (a timeline drag can move the frame while a curve waits for its bend).
+/// An edit of one cel in progress: the painter and the buffer it paints on. Like the C# painter, which holds its
+/// target buffer object, the stroke keeps painting that buffer of that cel image, whatever happens to the frame or
+/// layer it began on (a timeline drag can move the frame while a curve waits for its bend).
 pub struct Stroke {
     pub painter: Painter,
     view: u64,
     image: CelImageId,
+    /// The buffer being painted (its address). A copy made because the history saved the buffer in the meantime is
+    /// the same C# object, so the stroke follows it; a buffer put in its place (a tilemap layer redrawn from its
+    /// tiles when a step is recorded) is not, and the C# painter goes on drawing on the old one, which nothing shows.
+    buffer: usize,
 }
 
 impl Stroke {
-    /// Runs a painter call on the cel image's pixels. Does nothing when the document was closed or the image is gone
-    /// (dropped by the history), where the C# painter would be drawing on a buffer nothing shows.
+    /// Runs a painter call on the buffer. Does nothing when the document was closed, the image is gone (dropped by the
+    /// history) or its buffer was replaced: the C# painter would be drawing on a buffer nothing shows.
     pub fn paint<R>(&mut self, editor: &mut Editor, f: impl FnOnce(&mut Painter, &mut PixelBuffer) -> R) -> Option<R> {
         let view = editor.views.iter_mut().find(|v| v.id() == self.view)?;
-        let original = self.painter.original();
-        let (w, h) = (original.width(), original.height());
-        let target = view.sprite.image_buffer_mut(self.image).filter(|t| t.width() == w && t.height() == h)?;
+        let image = view.sprite.image_mut(self.image)?;
+        if Arc::as_ptr(&image.buffer) as usize != self.buffer {
+            return None;
+        }
+        // Copies the pixels only when the history shares them, which doesn't count as a change of the sprite.
+        let target = Arc::make_mut(&mut image.buffer);
+        self.buffer = target as *const PixelBuffer as usize;
         Some(f(&mut self.painter, target))
     }
 }
@@ -364,7 +372,7 @@ impl Editor {
             Some(buffer) => buffer.clone(),
             None => Arc::new(PixelBuffer::new(sprite.width(), sprite.height())),
         };
-        sprite.get_writable(layer, frame);
+        let buffer = sprite.get_writable(layer, frame) as *const PixelBuffer as usize;
         let image = sprite.get_cel(layer, frame).expect("get_writable makes the cel").image;
         let mut painter = Painter::new(original);
         painter.color = color;
@@ -376,7 +384,7 @@ impl Editor {
         painter.tiled_y = tiled.vertical();
         painter.palette = Some(sprite.palette.clone());
         painter.snap_palette = lock.then(|| sprite.palette.iter().copied().filter(|c| c >> 24 != 0).collect());
-        Some(Stroke { painter, view: view_id, image })
+        Some(Stroke { painter, view: view_id, image, buffer })
     }
 
     /// Records a history state after a change and refreshes the interface.
@@ -723,21 +731,43 @@ mod tests {
         tools.active_mut().drag(&mut e, p(6.5, 0.5));
         tools.active_mut().up(&mut e, p(6.5, 0.5));
         // The timeline drags frame 0 behind frame 1 while the curve waits for its bend, and records it.
-        let version = e.sprite().unwrap().version();
         e.sprite_mut().unwrap().move_frames(0, 0, 2);
         e.commit("Move Frames");
+        let version = e.sprite().unwrap().version();
         tools.active_mut().hover(&mut e, p(3.5, 5.5));
         let sprite = e.sprite().unwrap();
         // The frame now in slot 0 is untouched; the curve's cel (now frame 1) shows the bent curve.
         assert!(sprite.get_buffer(layer, 0).unwrap().pixels().iter().all(|&c| c == 0xFF44_5566));
         assert_eq!(sprite.get_buffer(layer, 1).unwrap().get(3, 5), argb::BLACK);
         // Painting doesn't count as a change of the sprite: onion skins aren't rebuilt for every move.
-        assert!(sprite.version() <= version + 2);
+        assert_eq!(sprite.version(), version);
         // The recorded move kept the straight curve: the history's copy wasn't painted on.
         e.sprite_mut().unwrap().revert();
         let sprite = e.sprite().unwrap();
         assert_eq!(sprite.get_buffer(layer, 1).unwrap().get(3, 0), argb::BLACK);
         assert_eq!(sprite.get_buffer(layer, 1).unwrap().get(3, 5), 0);
+    }
+
+    #[test]
+    fn a_waiting_curve_stops_painting_a_tilemap_cel_redrawn_from_its_tiles() {
+        use crate::tools::{Modifiers, ToolId, ToolManager, ToolPointer};
+        let mut e = Editor::new(EditorSettings::default());
+        let mut tools = ToolManager::new();
+        let mut sprite = Sprite::create(8, 8, "t", "Layer 1", 0);
+        let layer = sprite.active_layer().unwrap();
+        sprite.pixel_layer_mut(layer).unwrap().tileset = Some(crate::layers::Tileset::new(4, 4));
+        tools.open_sprite(&mut e, sprite, None);
+        tools.select(&mut e, ToolId::Curve);
+        let p = |x: f64, y: f64| ToolPointer::at(x, y, false, Modifiers::NONE);
+        tools.active_mut().down(&mut e, p(0.5, 0.5));
+        tools.active_mut().drag(&mut e, p(6.5, 0.5));
+        tools.active_mut().up(&mut e, p(6.5, 0.5));
+        // Recording a step redraws the tilemap cel from its tiles into a new buffer, as `Tilemaps.Sync` does in C#.
+        e.commit("Move Frames");
+        let before = (**e.sprite().unwrap().get_buffer(layer, 0).unwrap()).clone();
+        assert_eq!(before.get(3, 0), argb::BLACK);
+        tools.active_mut().hover(&mut e, p(3.5, 5.5));
+        assert_eq!(**e.sprite().unwrap().get_buffer(layer, 0).unwrap(), before);
     }
 
     #[test]
