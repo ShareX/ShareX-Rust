@@ -193,6 +193,18 @@ mod tests {
     }
 
     #[test]
+    fn arrow_keys_move_between_listed_pages() {
+        // "magnifier" lists Capture, Region capture and a parent below them; Down on Region capture goes to the next
+        // listed page, not to a hidden sibling (D080).
+        let levels = [0, 1, 1, 0];
+        let listed = listed(&levels, &[false, true, false, true]);
+        let rows = rows(&levels, &listed, |_| true);
+        assert_eq!(rows, [0, 1, 3]);
+        assert_eq!(crate::focus::list_step("down", false, rows.len(), Some(1)), Some(2));
+        assert_eq!(tree_key("right", &levels, 1, |_| true), TreeKey::Down);
+    }
+
+    #[test]
     fn left_right_and_enter_do_what_the_tree_view_item_does() {
         let expanded = |p: usize| p != IMAGE;
         // An expanded parent: Left collapses it, Right moves to its first child, Enter collapses it.
