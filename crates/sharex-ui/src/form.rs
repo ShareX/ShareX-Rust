@@ -749,8 +749,26 @@ pub(crate) fn knob_gesture(on: bool, press: (f32, f32), path: &[f32], released_o
 /// A press on the knob in progress, kept across frames.
 struct KnobState {
     press: Option<(KnobPress, MouseDownEvent)>,
+    /// A press ended without a change before its release, until the next left press.
+    cancelled: bool,
     /// Ends the press when the window stops being active.
     _activation: gpui::Subscription,
+}
+
+impl KnobState {
+    /// Ends the press with no change; whether there was one.
+    fn cancel(&mut self) -> bool {
+        let pressed = self.press.take().is_some();
+        self.cancelled |= pressed;
+        pressed
+    }
+}
+
+/// Whether a left release leaves out the switch's own click (GPUI still clicks the switch the press was on): after a
+/// drag, whose release isn't a click, and after a press that ended without a change, as `Button` clicks only while
+/// `IsPressed`, which losing the pointer capture clears.
+fn release_suppresses_click(released: Option<KnobRelease>, cancelled: bool) -> bool {
+    cancelled || matches!(released, Some(KnobRelease::Set(_)))
 }
 
 /// The knob of a switch, laid over its 40x20 track. A left press on it starts a [`KnobPress`]; the pointer is
@@ -807,8 +825,9 @@ impl Element for SwitchKnob {
         // Keyed under the switch's own id, which every switch builder gives the element around the pill.
         let state = window.use_keyed_state("switch-knob", cx, |window, cx| KnobState {
             press: None,
+            cancelled: false,
             _activation: cx.observe_window_activation(window, |s: &mut KnobState, window, cx| {
-                if !window.is_window_active() && s.press.take().is_some() {
+                if !window.is_window_active() && s.cancel() {
                     cx.notify();
                 }
             }),
@@ -817,7 +836,7 @@ impl Element for SwitchKnob {
         // A press made on another state (a key toggled the switch meanwhile), or on a switch now disabled, is over.
         let left = state.update(cx, |s, _| {
             if s.press.as_ref().is_some_and(|(press, _)| press.on != on || !enabled) {
-                s.press = None;
+                s.cancel();
             }
             s.press.as_ref().map_or(knob_rest(on), |(press, _)| press.left())
         });
@@ -837,7 +856,16 @@ impl Element for SwitchKnob {
         window.on_mouse_event({
             let state = frame.state.clone();
             move |e: &MouseDownEvent, phase, window, cx| {
-                if !phase.bubble() || e.button != MouseButton::Left || !hitbox.is_hovered(window) {
+                if e.button != MouseButton::Left {
+                    return;
+                }
+                if phase == DispatchPhase::Capture {
+                    if state.read(cx).cancelled {
+                        state.update(cx, |s, _| s.cancelled = false);
+                    }
+                    return;
+                }
+                if !hitbox.is_hovered(window) {
                     return;
                 }
                 let at = e.position - origin;
@@ -858,7 +886,7 @@ impl Element for SwitchKnob {
                     let Some((press, _)) = &mut s.press else { return };
                     match press.pointer_moved(f32::from(e.position.x), e.pressed_button == Some(MouseButton::Left)) {
                         None => {
-                            s.press = None;
+                            s.cancel();
                             cx.notify();
                         }
                         Some(true) => cx.notify(),
@@ -873,16 +901,16 @@ impl Element for SwitchKnob {
                 if phase != DispatchPhase::Capture || e.button != MouseButton::Left {
                     return;
                 }
-                let press = state.update(cx, |s, cx| {
+                let (press, cancelled) = state.update(cx, |s, cx| {
                     let press = s.press.take();
                     if press.is_some() {
                         cx.notify();
                     }
-                    press
+                    (press, std::mem::take(&mut s.cancelled))
                 });
                 let released = press.as_ref().map(|(press, _)| press.released());
-                // The switch's own click comes after this, in the bubble phase; a drag's release isn't one.
-                suppress.set(matches!(released, Some(KnobRelease::Set(_))));
+                // The switch's own click comes after this, in the bubble phase.
+                suppress.set(release_suppresses_click(released, cancelled));
                 if let (Some(KnobRelease::Set(state)), Some((_, down))) = (released, press)
                     && state != on
                 {
@@ -1227,6 +1255,17 @@ mod tests {
         assert_eq!(press.pointer_moved(530.0, false), None);
         // The knob then draws at rest again (no press), and nothing changed.
         assert_eq!(knob_rest(false), 0.0);
+    }
+
+    #[test]
+    fn a_release_clicks_the_switch_only_after_a_press_that_stayed_a_click() {
+        assert!(!release_suppresses_click(Some(KnobRelease::Click), false));
+        assert!(!release_suppresses_click(None, false), "a press on the track, or no press on this switch");
+        assert!(release_suppresses_click(Some(KnobRelease::Set(true)), false));
+        assert!(release_suppresses_click(Some(KnobRelease::Set(false)), false), "a drag back to where it started");
+        // A drag that ended when the window stopped being active, or a key toggled the switch meanwhile: the release
+        // over the switch afterwards isn't a click either.
+        assert!(release_suppresses_click(None, true));
     }
 
     #[test]
