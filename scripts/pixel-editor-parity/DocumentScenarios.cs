@@ -319,7 +319,9 @@ public static class DocumentScenarios
             foreach (bool diagonal in new[] { false, true })
                 grow.Add(Mask(a.Grow(amount, diagonal)));
         g.Add("grow", grow);
-        g.Add("border", new JsonArray(Mask(a.Border(1)), Mask(a.Border(2)), Mask(rect.Border(20))));
+        SelectionMask? unchanged = rect.Border(20);
+        g.Add("border", new JsonArray(Mask(a.Border(1)), Mask(a.Border(2)), Mask(unchanged)));
+        g.Add("border_unchanged_is_same", new JsonArray(ReferenceEquals(unchanged, rect)));
         g.Add("resized", new JsonArray(Mask(a.Resized(30, 10, 4, -2)), Mask(a.Resized(8, 8, -5, -3)), Mask(a.Resized(5, 5, 50, 50))));
         g.Add("outline", new JsonArray([.. new[] { a, rect, edge }.Select(m => (JsonNode)new JsonArray([.. m.Outline().Select(s => (JsonNode)new JsonArray(s.X0, s.Y0, s.X1, s.Y1))]))]));
         g.Add("get", new JsonArray([.. new[] { (-1, 0), (0, -1), (9, 6), (19, 13), (20, 0), (0, 14) }.Select(p => (JsonNode)a[p.Item1, p.Item2])]));
@@ -406,6 +408,23 @@ public static class DocumentScenarios
                 ["redo_name"] = h.RedoName,
                 ["modified"] = h.IsModified,
             },
+            ["tags"] = new JsonArray([.. sprite.Tags.Select(t => (JsonNode)new JsonObject
+            {
+                ["name"] = t.Name,
+                ["from"] = t.From,
+                ["to"] = t.To,
+                ["color"] = Hex(t.Color),
+                ["direction"] = t.Direction.ToString(),
+                ["repeat"] = t.Repeat
+            })]),
+            ["slices"] = new JsonArray([.. sprite.Slices.Select(s => (JsonNode)new JsonObject
+            {
+                ["name"] = s.Name,
+                ["bounds"] = Rect(s.Bounds),
+                ["color"] = Hex(s.Color),
+                ["center"] = Rect(s.Center),
+                ["pivot"] = s.Pivot is SKPointI p ? new JsonArray(p.X, p.Y) : null
+            })]),
             ["dirty"] = sprite.IsDirty,
             ["display_name"] = sprite.DisplayName,
         };
@@ -559,6 +578,8 @@ public static class DocumentScenarios
         shortLayer.Parent = root;
         root.Children.Add(shortLayer);
         linked.Adopt(root, [new FrameInfo { Duration = 80 }, new FrameInfo(), new FrameInfo { Duration = 250 }, new FrameInfo { Duration = 1 }], [new Tag { Name = "Run", From = 1, To = 2 }]);
+        linked.Slices.Add(new Slice { Name = "Head", Bounds = new SKRectI(1, 0, 5, 3), Color = 0xFF123456, Center = SKRectI.Create(1, 1, 2, 1), Pivot = new SKPointI(2, 2) });
+        linked.Slices.Add(new Slice { Name = "Feet", Bounds = new SKRectI(0, 3, 6, 5) });
         linked.History.Initialize("Open");
         g.Add("linked", Dump(linked));
         Paint(linked, walk, 3, rng, 6);

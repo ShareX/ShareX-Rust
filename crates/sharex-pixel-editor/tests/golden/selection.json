@@ -359,6 +359,12 @@
       ]
     },
     {
+      "name": "border_unchanged_is_same",
+      "value": [
+        true
+      ]
+    },
+    {
       "name": "resized",
       "value": [
         {

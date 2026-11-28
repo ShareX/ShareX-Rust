@@ -71,6 +71,8 @@
           "redo_name": null,
           "modified": false
         },
+        "tags": [],
+        "slices": [],
         "dirty": false,
         "display_name": "Untitled 1"
       }
@@ -281,6 +283,8 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Untitled 1"
       }
@@ -503,6 +507,8 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Untitled 1"
       }
@@ -721,6 +727,8 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Untitled 1"
       }
@@ -944,6 +952,8 @@
           "redo_name": "Properties",
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Untitled 1"
       }
@@ -1167,6 +1177,8 @@
           "redo_name": "Paste",
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Untitled 1"
       }
@@ -1394,6 +1406,8 @@
           "redo_name": "Clear",
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Untitled 1"
       }
@@ -1482,6 +1496,8 @@
           "redo_name": "New Layers",
           "modified": false
         },
+        "tags": [],
+        "slices": [],
         "dirty": false,
         "display_name": "Untitled 1"
       }
@@ -1703,6 +1719,8 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Untitled 1"
       }
@@ -1924,6 +1942,8 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Untitled 1"
       }
@@ -2145,6 +2165,8 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Untitled 1"
       }
@@ -2295,6 +2317,8 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Untitled 1"
       }
@@ -2395,6 +2419,8 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Untitled 1"
       }
@@ -2495,6 +2521,8 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Untitled 1"
       }
@@ -2566,6 +2594,8 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Capped"
       }
@@ -2636,6 +2666,8 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Capped"
       }
@@ -2732,6 +2764,8 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [],
+        "slices": [],
         "dirty": true,
         "display_name": "Budget"
       }
@@ -2854,6 +2888,50 @@
           "redo_name": null,
           "modified": false
         },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
         "dirty": false,
         "display_name": "walk.sxpixel"
       }
@@ -2977,6 +3055,50 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
         "dirty": true,
         "display_name": "walk.sxpixel"
       }
@@ -3100,6 +3222,50 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
         "dirty": true,
         "display_name": "walk.sxpixel"
       }
@@ -3223,6 +3389,50 @@
           "redo_name": "Pencil",
           "modified": false
         },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
         "dirty": false,
         "display_name": "walk.sxpixel"
       }
@@ -3387,6 +3597,50 @@
           "redo_name": "Pencil",
           "modified": false
         },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
         "dirty": false,
         "display_name": "walk.sxpixel"
       }
@@ -3588,6 +3842,50 @@
           "redo_name": null,
           "modified": false
         },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
         "dirty": false,
         "display_name": "Linked"
       }
@@ -3762,6 +4060,50 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
         "dirty": true,
         "display_name": "walk.sxpixel"
       }
@@ -3926,6 +4268,50 @@
           "redo_name": null,
           "modified": true
         },
+        "tags": [
+          {
+            "name": "Run",
+            "from": 1,
+            "to": 2,
+            "color": "FF4A90D9",
+            "direction": "Forward",
+            "repeat": 0
+          }
+        ],
+        "slices": [
+          {
+            "name": "Head",
+            "bounds": [
+              1,
+              0,
+              5,
+              3
+            ],
+            "color": "FF123456",
+            "center": [
+              1,
+              1,
+              3,
+              2
+            ],
+            "pivot": [
+              2,
+              2
+            ]
+          },
+          {
+            "name": "Feet",
+            "bounds": [
+              0,
+              3,
+              6,
+              5
+            ],
+            "color": "FF3FB950",
+            "center": null,
+            "pivot": null
+          }
+        ],
         "dirty": true,
         "display_name": "walk.sxpixel"
       }
@@ -3993,6 +4379,8 @@
           "redo_name": null,
           "modified": false
         },
+        "tags": [],
+        "slices": [],
         "dirty": false,
         "display_name": "Pasted"
       }

@@ -46,6 +46,14 @@ impl SpriteState {
     }
 }
 
+/// A layer taken out of a sprite by [`Sprite::remove_layer`], holding the images its cels use. Put it back with
+/// [`Sprite::reattach_layer`]; its image ids only mean something in the sprite it came from.
+#[derive(Clone, Debug)]
+pub struct DetachedLayer {
+    pub layer: Layer,
+    images: BTreeMap<CelImageId, CelImage>,
+}
+
 /// A pixel art document.
 #[derive(Debug)]
 pub struct Sprite {
@@ -335,9 +343,10 @@ impl Sprite {
         self.touch();
     }
 
-    /// Takes a layer out of the sprite and gives it back. When the active layer is the layer or inside it, the top row
-    /// becomes active.
-    pub fn remove_layer(&mut self, id: LayerId) -> Option<Layer> {
+    /// Takes a layer out of the sprite and gives it back with the images its cels use, so it keeps its pixels while it is
+    /// out (history states recorded meanwhile drop images no cel in the sprite uses). When the active layer is the layer
+    /// or inside it, the top row becomes active.
+    pub fn remove_layer(&mut self, id: LayerId) -> Option<DetachedLayer> {
         let was_active_inside = self.active_layer.is_some_and(|a| a == id || self.is_descendant_of(a, id));
         let removed = self.parent_of(id).and_then(|parent| {
             let group = self.group_mut(parent)?;
@@ -348,7 +357,26 @@ impl Sprite {
             self.active_layer = self.root.rows(true).first().map(|l| l.id);
         }
         self.touch();
-        removed
+        removed.map(|layer| {
+            let mut images = BTreeMap::new();
+            let mut ids = Vec::new();
+            layer.cel_images(&mut ids);
+            for image in ids {
+                if let Some(found) = self.images.get(&image) {
+                    images.entry(image).or_insert_with(|| found.clone());
+                }
+            }
+            DetachedLayer { layer, images }
+        })
+    }
+
+    /// Puts a layer taken out of this sprite back into a group at an index (clamped). Its images go back into the table
+    /// unless the table still has them, shared with cels that stayed. Panics where [`Sprite::insert_layer`] does.
+    pub fn reattach_layer(&mut self, detached: DetachedLayer, parent: LayerId, index: i32) {
+        for (id, image) in detached.images {
+            self.images.entry(id).or_insert(image);
+        }
+        self.insert_layer(detached.layer, parent, index);
     }
 
     /// Gives a copied layer tree fresh ids so it can live next to the original.
@@ -361,17 +389,13 @@ impl Sprite {
         }
     }
 
-    /// `Layer.Clone` with a fresh map: a copy of a layer tree whose cels have their own images, sharing the pixels.
-    /// Cels linked inside the copy stay linked to each other, not to the original. The ids are the original's.
-    pub fn clone_layer(&mut self, layer: &Layer) -> Layer {
-        let mut copy = layer.clone();
+    /// `Layer.Clone` with a fresh map: turns a copy of a layer tree (`layer.clone()` of a layer of this sprite) into one
+    /// whose cels have their own images, sharing the pixels. Cels linked inside the copy stay linked to each other, not
+    /// to the original. The ids are the original's; give it new ones with [`Sprite::assign_new_ids`].
+    pub fn clone_layer(&mut self, mut copy: Layer) -> Layer {
         let mut map: HashMap<CelImageId, CelImageId> = HashMap::new();
         let mut cels: Vec<CelImageId> = Vec::new();
-        copy.visit_mut(&mut |l| {
-            if let Some(p) = l.as_pixel_mut() {
-                cels.extend(p.cels.iter().flatten().map(|c| c.image));
-            }
-        });
+        copy.cel_images(&mut cels);
         for image in cels {
             if let std::collections::hash_map::Entry::Vacant(slot) = map.entry(image)
                 && let Some(shared) = self.images.get(&image).map(CelImage::share)
@@ -639,5 +663,26 @@ impl Sprite {
 pub(crate) fn visit_drawing_order_mut(group: &mut GroupLayer, f: &mut impl FnMut(&mut Layer)) {
     for child in &mut group.children {
         child.visit_mut(f);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compositor;
+
+    #[test]
+    fn a_detached_layer_keeps_its_pixels_across_history() {
+        let mut sprite = Sprite::create(4, 3, "Detach", "Layer 1", 0xFF12_3456);
+        let id = sprite.active_layer().unwrap();
+        let before = compositor::flatten(&sprite, 0, false, None);
+        let detached = sprite.remove_layer(id).unwrap();
+        sprite.init_history("New");
+        sprite.reattach_layer(detached, LayerId::ROOT, 0);
+        assert_eq!(compositor::flatten(&sprite, 0, false, None), before);
+        sprite.get_writable(id, 0).set(0, 0, 0xFF00_0000);
+        sprite.push_history("Pencil");
+        sprite.undo();
+        assert!(sprite.find_layer(id).is_none(), "the layer was out when the history started");
     }
 }

@@ -12,8 +12,8 @@ use serde_json::{Map, Value, json};
 use sharex_pixel_editor::compositor;
 use sharex_pixel_editor::palettes::{self, RemapDither, SortBy};
 use sharex_pixel_editor::{
-    BlendMode, Cel, CelImage, CelImageId, FrameInfo, GroupLayer, Layer, LayerId, LayerKind, PixelBuffer, RectI, SelectionMask, SelectionMode,
-    Sprite, Tag, argb,
+    BlendMode, Cel, CelImage, CelImageId, FrameInfo, GroupLayer, Layer, LayerId, LayerKind, PixelBuffer, PointI, RectI, SelectionMask, SelectionMode,
+    Slice, Sprite, Tag, argb,
 };
 
 // ------------------------------------------------------------------ colours
@@ -401,7 +401,10 @@ fn selections_match_csharp() {
         }
     }
     g.check("grow", Value::Array(grow));
-    g.check("border", json!([mask(a.border(1).as_ref()), mask(a.border(2).as_ref()), mask(rect_mask.border(20).as_ref())]));
+    let (a_arc, rect_arc) = (Arc::new(a.clone()), Arc::new(rect_mask.clone()));
+    let unchanged = rect_arc.border(20).unwrap();
+    g.check("border", json!([mask(a_arc.border(1).as_deref()), mask(a_arc.border(2).as_deref()), mask(Some(&unchanged))]));
+    g.check("border_unchanged_is_same", json!([Arc::ptr_eq(&unchanged, &rect_arc)]));
     g.check(
         "resized",
         json!([mask(a.resized(30, 10, 4, -2).as_ref()), mask(a.resized(8, 8, -5, -3).as_ref()), mask(a.resized(5, 5, 50, 50).as_ref())]),
@@ -483,6 +486,13 @@ fn dump(sprite: &Sprite) -> Value {
             "redo_name": h.redo_name(),
             "modified": h.is_modified(),
         },
+        "tags": Value::Array(sprite.tags.iter().map(|t| json!({
+            "name": t.name, "from": t.from, "to": t.to, "color": hex(t.color), "direction": t.direction.name(), "repeat": t.repeat,
+        })).collect()),
+        "slices": Value::Array(sprite.slices.iter().map(|s| json!({
+            "name": s.name, "bounds": rect(s.bounds), "color": hex(s.color), "center": opt_rect(s.center),
+            "pivot": s.pivot.map_or(Value::Null, |p| json!([p.x, p.y])),
+        })).collect()),
         "dirty": sprite.is_dirty(),
         "display_name": sprite.display_name(),
     })
@@ -660,6 +670,14 @@ fn sprite_and_history_match_csharp() {
         Vec::new(),
     );
     let walk = linked.root().children[0].id;
+    linked.slices.push(Slice {
+        name: "Head".to_owned(),
+        bounds: RectI::new(1, 0, 5, 3),
+        color: 0xFF12_3456,
+        center: Some(RectI::from_xywh(1, 1, 2, 1)),
+        pivot: Some(PointI::new(2, 2)),
+    });
+    linked.slices.push(Slice { name: "Feet".to_owned(), bounds: RectI::new(0, 3, 6, 5), ..Slice::default() });
     linked.init_history("Open");
     g.check("linked", dump(&linked));
     paint(&mut linked, walk, 3, &mut rng, 6);
@@ -671,7 +689,7 @@ fn sprite_and_history_match_csharp() {
     g.check("linked_undo", dump(&linked));
 
     let original = linked.find_layer(walk).unwrap().clone();
-    let mut copy = linked.clone_layer(&original);
+    let mut copy = linked.clone_layer(original);
     linked.assign_new_ids(&mut copy);
     copy.name = "Walk copy".to_owned();
     let copy_id = copy.id;

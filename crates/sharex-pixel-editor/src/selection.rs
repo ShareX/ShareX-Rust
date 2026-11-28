@@ -1,7 +1,7 @@
 //! A hard-edged selection the size of the sprite (`Core/SelectionMask.cs`). Masks never change; every operation gives
 //! a new one, and an operation whose result selects nothing gives `None`.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::geometry::RectI;
 
@@ -37,7 +37,7 @@ impl Eq for SelectionMask {}
 impl SelectionMask {
     /// A mask over `width * height` flags, row by row. Panics when the length does not match.
     pub fn new(width: i32, height: i32, data: Vec<bool>) -> Self {
-        assert_eq!(data.len(), width.max(0) as usize * height.max(0) as usize, "mask size does not match");
+        assert!(width >= 0 && height >= 0 && data.len() == width as usize * height as usize, "mask size does not match");
         let bounds = compute_bounds(width, height, &data);
         Self { width, height, data, bounds, outline: OnceLock::new() }
     }
@@ -160,11 +160,12 @@ impl SelectionMask {
         non_empty(SelectionMask::new(w, h, data))
     }
 
-    /// Keeps only a band of the given width along the inside of the selection edge.
-    pub fn border(&self, width: i32) -> Option<SelectionMask> {
+    /// Keeps only a band of the given width along the inside of the selection edge. When nothing is left inside the
+    /// band, this same mask comes back (the same `Arc`, as C# returns `this`), which the window takes as "no change".
+    pub fn border(self: &Arc<Self>, width: i32) -> Option<Arc<SelectionMask>> {
         match self.grow(-width, false) {
             None => Some(self.clone()),
-            Some(inner) => Self::combine(Some(self), &inner, SelectionMode::Subtract),
+            Some(inner) => Self::combine(Some(self), &inner, SelectionMode::Subtract).map(Arc::new),
         }
     }
 
@@ -241,4 +242,17 @@ fn compute_bounds(width: i32, height: i32, data: &[bool]) -> RectI {
         }
     }
     if max_x < 0 { RectI::EMPTY } else { RectI::new(min_x, min_y, max_x + 1, max_y + 1) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn border_with_nothing_inside_is_the_same_mask() {
+        let thin = Arc::new(SelectionMask::from_rect(10, 10, RectI::new(2, 2, 8, 3)));
+        assert!(Arc::ptr_eq(&thin.border(1).unwrap(), &thin));
+        let thick = Arc::new(SelectionMask::from_rect(10, 10, RectI::new(2, 2, 8, 8)));
+        assert!(!Arc::ptr_eq(&thick.border(1).unwrap(), &thick));
+    }
 }

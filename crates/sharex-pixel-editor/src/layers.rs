@@ -246,6 +246,17 @@ impl Layer {
         out.push(self);
     }
 
+    /// The image of every cel in this layer and below it, in drawing order, repeats included.
+    pub(crate) fn cel_images(&self, out: &mut Vec<CelImageId>) {
+        let mut layers = Vec::new();
+        self.visit(&mut layers);
+        for layer in layers {
+            if let Some(pixels) = layer.as_pixel() {
+                out.extend(pixels.cels.iter().flatten().map(|c| c.image));
+            }
+        }
+    }
+
     pub(crate) fn visit_mut(&mut self, f: &mut impl FnMut(&mut Layer)) {
         if let LayerKind::Group(group) = &mut self.kind {
             for child in &mut group.children {
