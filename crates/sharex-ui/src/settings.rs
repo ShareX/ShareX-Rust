@@ -798,7 +798,9 @@ impl Render for SettingsView {
             // `TreeViewItem`: children are indented 16px; parents show an expanded chevron.
             let indent = 37.0 + 16.0 * page.level as f32;
             let is_parent = page.level == 0 && visible.get(n + 1).is_some_and(|next| next.level > 0);
-            let fg = if selected { p.accent_foreground } else { p.text };
+            // The chevron is filled with `TreeViewItemForeground` (`SystemControlForegroundBaseHighBrush`), which ShareX
+            // leaves alone: the base colour in every state, not the item's text colour (measured, #697).
+            let chevron = p.text_strong;
             // A `TreeItem` named after the page, selected while it shows (`SettingsNavigation`'s `TreeView`, whose items
             // report no level or expanded state).
             let tree_item = div()
@@ -827,10 +829,12 @@ impl Render for SettingsView {
                         };
                         crate::list_item::item(d, &brushes, selected, n, &held, cx)
                     })
-                    .when(is_parent, |d| d.child(div().absolute().left(px(if selected { 9.0 } else { 10.0 })).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, fg))))
+                    .when(is_parent, |d| d.child(div().absolute().left(px(if selected { 9.0 } else { 10.0 })).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, chevron))))
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
-                    .when(ring && selected, |d| d.child(crate::combo::focus_ring(&p)))
+                    // Over the item's bounds, as Avalonia's adorner: the selected item's 1px outline would put an
+                    // absolute child 1px inside them.
+                    .when(ring && selected, |d| d.child(div().absolute().top(px(-1.0)).bottom(px(-1.0)).left(px(-1.0)).right(px(-1.0)).child(crate::combo::focus_ring(&p))))
                     .map(|d| {
                         let view = cx.entity().downgrade();
                         crate::focus::select_on_press(d, &focus, n, current, move |_, cx| {
