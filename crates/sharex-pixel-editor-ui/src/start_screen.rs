@@ -113,7 +113,9 @@ fn action_button(id: &'static str, text: &'static str, primary: bool, command: &
         .justify_center()
         .text_center()
         .text_size(px(13.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        // The theme's `TextBlock` style keeps the primary button's text regular; `Button.secondary TextBlock` makes
+        // the secondary one semi-bold.
+        .font_weight(if primary { FontWeight::NORMAL } else { FontWeight::SEMIBOLD })
         .on_click(cx.listener(move |v, _, window, cx| v.execute(command, window, cx)));
     if primary {
         let (start, fg) = (p.accent_start, p.accent_foreground);
