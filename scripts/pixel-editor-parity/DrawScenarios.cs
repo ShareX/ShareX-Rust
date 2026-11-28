@@ -210,6 +210,7 @@ public static class DrawScenarios
             p.Gradient(0f, 0f, 12f, 10f, 0xFFFFFFFF, 0x00000000, false, DitherMode.None, half);
             g.Add("gradient_restores_ink", new JsonArray(p.Ink.ToString(), Hex(p.Color)));
         }));
+        gradients.Add(Paint(original, p => { p.Clip = SelectionMask.FromRect(12, 10, new SKRectI(2, 2, 9, 8)); p.SnapPalette = [.. Palettes.Presets[6].Colors]; }, p => p.Gradient(0f, 0f, 12f, 0f, 0xFF000000, 0xFFFFFFFF, false, DitherMode.None)));
         g.Add("gradients", gradients);
 
         g.Add("restore", new JsonArray(
@@ -280,9 +281,10 @@ public static class DrawScenarios
         g.Add("resize", resized);
         // Smooth resizing runs in Skia's raster pipeline; the Rust tests allow a stated tolerance here.
         JsonArray smooth = [];
-        foreach ((int w, int h) in new[] { (20, 16), (5, 4), (17, 9), (10, 8), (31, 3), (3, 31) })
+        foreach ((int w, int h) in new[] { (20, 16), (5, 4), (17, 9), (10, 8), (31, 3), (3, 31), (20, 8), (10, 3) })
             smooth.Add(Buffer(Effects.Resize(source, w, h, ResizeMethod.Smooth)));
         g.Add("resize_smooth", smooth);
+        g.Add("resize_smooth_empty", new JsonArray(Buffer(Effects.Resize(source, 0, 5, ResizeMethod.Smooth)), Buffer(Effects.Resize(source, 4, -2, ResizeMethod.Smooth))));
 
         JsonArray transformed = [];
         PixelBuffer sprite = rng.Buffer(5, 4);
@@ -307,6 +309,10 @@ public static class DrawScenarios
             Effects.DrawTransformed(smoothTarget, sprite, spriteMask, x, y, w, h, angle, fx, fy, null, big, bigMask);
             transformed.Add(Buffer(smoothTarget));
         }
+        (PixelBuffer plainBig, bool[]? plainMask) = Effects.UpscaleForRotation(sprite, null);
+        PixelBuffer plainTarget = new Rng(79).Buffer(12, 10);
+        Effects.DrawTransformed(plainTarget, sprite, null, 1.5, 0.5, 8.0, 7.0, 21.0, false, true, null, plainBig, plainMask);
+        transformed.Add(Buffer(plainTarget));
         g.Add("draw_transformed", transformed);
         (PixelBuffer up, bool[]? upMask) = Effects.UpscaleForRotation(sprite, spriteMask);
         (PixelBuffer upNoMask, bool[]? none) = Effects.UpscaleForRotation(sprite, null);

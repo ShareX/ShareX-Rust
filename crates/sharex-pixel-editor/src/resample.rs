@@ -62,7 +62,7 @@ pub fn mitchell(source: &PixelBuffer, width: i32, height: i32) -> PixelBuffer {
                     out[k] += row[k] * wyj;
                 }
             }
-            // Skia clamps a cubic's overshoot: alpha into 0..255, colours into 0..alpha; then stores 8-bit premultiplied.
+            // The cubic's overshoot is clamped into 0..255 per channel, straight, as measured against C#.
             // Fully transparent results carry no colour (`PixelBuffer.FromBitmap`).
             let a = out[3].clamp(0.0, 255.0).round();
             let ch = |v: f32| v.clamp(0.0, 255.0).round() as u32;

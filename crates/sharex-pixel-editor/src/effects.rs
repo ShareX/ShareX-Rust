@@ -189,6 +189,8 @@ pub fn resize(source: &PixelBuffer, width: i32, height: i32, method: ResizeMetho
         return source.clone();
     }
     match method {
+        // SkiaSharp's `Resize` gives null for an empty size, and C# falls back to nearest neighbour.
+        ResizeMethod::Smooth if width <= 0 || height <= 0 => source.scale_nearest(width, height),
         ResizeMethod::Smooth => crate::resample::mitchell(source, width, height),
         ResizeMethod::PixelArtScale => {
             let mut current = source.clone();

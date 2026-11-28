@@ -288,6 +288,14 @@ fn painter_matches_csharp() {
             restored = json!([if p.ink == Ink::Erase { "Erase" } else { "other" }, hex(p.color)]);
         },
     ));
+    gradients.push(paint(
+        &original,
+        |p| {
+            p.clip = Some(Arc::new(SelectionMask::from_rect(12, 10, RectI::new(2, 2, 9, 8))));
+            p.snap_palette = Some(palettes::presets()[6].colors.clone());
+        },
+        |p, t| p.gradient(t, 0.0, 0.0, 12.0, 0.0, 0xFF00_0000, 0xFFFF_FFFF, false, DitherMode::None, None),
+    ));
     g.check("gradient_restores_ink", restored);
     g.check("gradients", Value::Array(gradients));
 
@@ -428,13 +436,17 @@ fn effects_match_csharp() {
     // more and not show.
     let expected = g.take("resize_smooth");
     let (mut worst_alpha, mut worst_color) = (0, 0);
-    for (i, (w, h)) in [(20, 16), (5, 4), (17, 9), (10, 8), (31, 3), (3, 31)].into_iter().enumerate() {
+    for (i, (w, h)) in [(20, 16), (5, 4), (17, 9), (10, 8), (31, 3), (3, 31), (20, 8), (10, 3)].into_iter().enumerate() {
         let (a, c) = smooth_difference(&expected[i], &effects::resize(&source, w, h, ResizeMethod::Smooth));
         println!("smooth resize to {w}x{h}: alpha within {a}, premultiplied colour within {c}");
         worst_alpha = worst_alpha.max(a);
         worst_color = worst_color.max(c);
     }
     assert!(worst_alpha == 0 && worst_color <= 2, "smooth resize differs from C#: alpha {worst_alpha}, colour {worst_color}");
+    g.check(
+        "resize_smooth_empty",
+        json!([buffer(&effects::resize(&source, 0, 5, ResizeMethod::Smooth)), buffer(&effects::resize(&source, 4, -2, ResizeMethod::Smooth))]),
+    );
 
     let sprite = rng.buffer(5, 4, false);
     let sprite_mask: Vec<bool> = (0..20).map(|i| i % 4 != 1).collect();
@@ -456,6 +468,10 @@ fn effects_match_csharp() {
         effects::draw_transformed(&mut smooth_target, &sprite, Some(&sprite_mask), x, y, w, h, angle, fx, fy, None, Some((&big, big_mask.as_deref())));
         transformed.push(buffer(&smooth_target));
     }
+    let (plain_big, plain_mask) = effects::upscale_for_rotation(&sprite, None);
+    let mut plain_target = Rng::new(79).buffer(12, 10, false);
+    effects::draw_transformed(&mut plain_target, &sprite, None, 1.5, 0.5, 8.0, 7.0, 21.0, false, true, None, Some((&plain_big, plain_mask.as_deref())));
+    transformed.push(buffer(&plain_target));
     g.check("draw_transformed", Value::Array(transformed));
     let (up, up_mask) = effects::upscale_for_rotation(&sprite, Some(&sprite_mask));
     let (up_no_mask, none) = effects::upscale_for_rotation(&sprite, None);
