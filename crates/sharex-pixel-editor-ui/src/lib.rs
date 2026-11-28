@@ -8,4 +8,5 @@
 //! ([`layout`]) and what the start screen offers ([`start`]).
 
 pub mod layout;
+pub mod settings_file;
 pub mod start;
