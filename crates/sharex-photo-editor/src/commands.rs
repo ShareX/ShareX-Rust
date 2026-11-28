@@ -2,8 +2,8 @@
 //! window: each one edits the document, records a history state as the C# `Commit` does, and says what happened so
 //! the window can refresh or show the message.
 //!
-//! Layer styles, fill and adjustment layers, smart objects and rasterizing come with those layer kinds (PE-01 part
-//! 2); loading a layer's transparency as a selection comes with the selection operations (PE-03).
+//! The Layer Style dialog and the fill layer's color, gradient and pattern pickers are the window's (PE-02), which
+//! passes their result in; loading a layer's transparency as a selection comes with the selection operations (PE-03).
 
 use sharex_l10n::{Key, photo_editor as s, tr};
 
@@ -12,7 +12,12 @@ use crate::color::{self, Color};
 use crate::compositor;
 use crate::document::{PhotoDocument, format1};
 use crate::geometry::{PointI, Rect, RectI};
-use crate::layer::{Layer, LayerId};
+use crate::adjustment::{AdjustmentKind, AdjustmentSettings};
+use crate::geometry::Matrix;
+use crate::kinds::{FillContent, FillKind, SmartObjectContent};
+use crate::layer::{Layer, LayerContent, LayerId};
+use crate::resources::{FOREGROUND_TO_BACKGROUND, GradientDefinition, PatternDefinition};
+use crate::style::LayerStyle;
 use crate::layer_ops;
 use crate::surface::{Mask, Surface, crop};
 
@@ -519,6 +524,134 @@ impl PhotoDocument {
         self.selected_layer_ids.insert(next);
         self.editing_mask = false;
         self.notify_structure_changed();
+    }
+
+    /// Layer > New Fill Layer, after the window's picker gave the color, gradient or pattern (`NewFillLayerAsync`):
+    /// the selection, if any, becomes the layer's mask.
+    pub fn new_fill_layer(&mut self, fill: FillContent) -> CommandOutcome {
+        let name = match fill.fill_kind {
+            FillKind::Gradient => s::EditorCommands_GradientFill,
+            FillKind::Pattern => s::EditorCommands_PatternFill,
+            FillKind::SolidColor => s::EditorCommands_ColorFill,
+        };
+        let mut layer = Layer::fill(tr(name), fill);
+        layer.mask = self.selection().map(Mask::deep_clone);
+        self.add_layer(layer, None);
+        self.committed(s::EditorCommands_NewFillLayer)
+    }
+
+    /// A solid color fill layer's content.
+    pub fn solid_fill(color: Color) -> FillContent {
+        FillContent { fill_kind: FillKind::SolidColor, color, ..FillContent::default() }
+    }
+
+    /// A gradient fill layer's content.
+    pub fn gradient_fill(gradient: GradientDefinition) -> FillContent {
+        FillContent { fill_kind: FillKind::Gradient, gradient, ..FillContent::default() }
+    }
+
+    /// A pattern fill layer's content.
+    pub fn pattern_fill(pattern: PatternDefinition) -> FillContent {
+        FillContent { fill_kind: FillKind::Pattern, pattern: Some(pattern), ..FillContent::default() }
+    }
+
+    /// Layer > New Adjustment Layer (`NewAdjustmentLayer`): named after the adjustment with " 1", masked by the
+    /// selection or revealing everything; a Gradient Map starts with the foreground to background gradient. The
+    /// history entry is "New {name} Layer".
+    pub fn new_adjustment_layer(&mut self, kind: AdjustmentKind, foreground: Color, background: Color) -> String {
+        let mut settings = AdjustmentSettings::new(kind);
+        if kind == AdjustmentKind::GradientMap {
+            settings.gradient = Some(GradientDefinition::two_color(foreground, background, FOREGROUND_TO_BACKGROUND));
+        }
+        let mut layer = Layer::adjustment(format!("{} 1", kind.name()), settings);
+        layer.mask = Some(self.selection().map_or_else(|| Mask::new(self.width, self.height, 255), Mask::deep_clone));
+        self.add_layer(layer, None);
+        let name = format1(tr(s::EditorCommands_NewAdjustmentLayerHistory), kind.name());
+        self.commit(name.clone());
+        name
+    }
+
+    /// Layer > Smart Objects > Convert to Smart Object (`ConvertToSmartObject`): the layer's pixels without its mask,
+    /// cropped to their bounds; the mask, opacity, blend mode, visibility and clipping carry over.
+    pub fn convert_to_smart_object(&mut self) -> CommandOutcome {
+        let Some(layer) = self.active() else { return CommandOutcome::Nothing };
+        if matches!(layer.content, LayerContent::SmartObject(_)) {
+            return CommandOutcome::Nothing;
+        }
+        let rendered = compositor::render_layer(self, layer, false);
+        let bounds = crate::surface::opaque_bounds(&rendered);
+        if bounds.is_empty() {
+            return CommandOutcome::Message(s::EditorCommands_CannotConvertEmptyToSmartObject);
+        }
+        let mut content = SmartObjectContent::new(Surface::from_pixmap(crop(&rendered, bounds)));
+        content.transform = Matrix::translation(bounds.left as f32, bounds.top as f32);
+        let mut smart = Layer::smart_object(layer.name.clone(), content);
+        smart.opacity = layer.opacity;
+        smart.blend_mode = if layer.blend_mode == LayerBlendMode::PassThrough { LayerBlendMode::Normal } else { layer.blend_mode };
+        smart.mask = layer.mask.clone();
+        smart.visible = layer.visible;
+        smart.is_clipped = layer.is_clipped;
+        let id = layer.id();
+        self.replace_layer(id, smart);
+        self.committed(s::EditorCommands_ConvertToSmartObject)
+    }
+
+    /// Layer > Rasterize, or Rasterize Layer Style with `include_style` (`Rasterize`): the layer's pixels without its
+    /// mask as a pixel layer in its place; without the style, the style and fill opacity stay on the new layer.
+    pub fn rasterize(&mut self, include_style: bool) -> CommandOutcome {
+        let Some(layer) = self.active() else { return CommandOutcome::Nothing };
+        if layer.is_group() || layer.is_adjustment() {
+            return CommandOutcome::Nothing;
+        }
+        let mut drawn = layer.clone();
+        if !include_style {
+            drawn.style = None;
+        }
+        drawn.fill_opacity = if include_style { layer.fill_opacity } else { 1.0 };
+        let rendered = compositor::render_layer(self, &drawn, false);
+        let mut raster = Layer::raster(layer.name.clone(), Surface::from_pixmap(rendered), PointI::default());
+        raster.opacity = layer.opacity;
+        raster.fill_opacity = if include_style { 1.0 } else { layer.fill_opacity };
+        raster.blend_mode = layer.blend_mode;
+        raster.mask = layer.mask.clone();
+        raster.mask_enabled = layer.mask_enabled;
+        raster.is_clipped = layer.is_clipped;
+        raster.visible = layer.visible;
+        raster.style = if include_style { None } else { layer.style.clone() };
+        let id = layer.id();
+        self.replace_layer(id, raster);
+        self.committed(if include_style { s::EditorCommands_RasterizeLayerStyle } else { s::EditorCommands_RasterizeLayer })
+    }
+
+    /// Layer > Layer Style > Copy Layer Style: the style for the window to keep (`layer.style.copy`).
+    pub fn copy_layer_style(&self) -> Option<LayerStyle> {
+        self.active().and_then(|l| l.style.clone())
+    }
+
+    /// Layer > Layer Style > Paste Layer Style: onto every selected layer (`layer.style.paste`).
+    pub fn paste_layer_style(&mut self, style: Option<&LayerStyle>) -> CommandOutcome {
+        for id in self.selected_layers() {
+            if let Some(layer) = self.find_layer_mut(id) {
+                layer.style = style.cloned();
+            }
+        }
+        self.committed(s::EditorCommands_PasteLayerStyle)
+    }
+
+    /// Layer > Layer Style > Clear Layer Style (`layer.style.clear`).
+    pub fn clear_layer_style(&mut self) -> CommandOutcome {
+        let Some(layer) = self.active_mut() else { return CommandOutcome::Nothing };
+        layer.style = None;
+        self.committed(s::EditorCommands_ClearLayerStyle)
+    }
+
+    /// Records a style the Layer Style dialog applied, dropping a style with no effect on (`LayerStyle` after OK).
+    pub fn commit_layer_style(&mut self) -> CommandOutcome {
+        let Some(layer) = self.active_mut() else { return CommandOutcome::Nothing };
+        if layer.style.as_ref().is_some_and(|s| !s.has_any()) {
+            layer.style = None;
+        }
+        self.committed(s::EditorCommands_LayerStyle)
     }
 
     /// Layer > Layer Mask > Disable or Enable (`layer.mask.toggle`).

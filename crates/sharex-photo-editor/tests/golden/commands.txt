@@ -436,6 +436,79 @@ doc 16x16 res=72 active="Two" editingMask=0 selected=[Background,Two] selection=
   Raster "Background" vis=0 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
   Raster "One" vis=0 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
   Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## fill_layer
+history: [Open, New Fill Layer] index=1
+doc 16x16 res=72 active="Color Fill" editingMask=0 selected=[Color Fill] selection=6fe5a4686ab81165
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Fill "Color Fill" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=6fe5a4686ab81165 maskOn=1
+## fill_layer_gradient
+history: [Open, New Fill Layer] index=1
+doc 16x16 res=72 active="Gradient Fill" editingMask=0 selected=[Gradient Fill] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Fill "Gradient Fill" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1
+## adjustment_layer
+history: [Open, New Levels Layer] index=1
+doc 16x16 res=72 active="Levels 1" editingMask=0 selected=[Levels 1] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Adjustment "Levels 1" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=2590af3457808025 maskOn=1
+## adjustment_layer_masked
+history: [Open, New Gradient Map Layer] index=1
+doc 16x16 res=72 active="Gradient Map 1" editingMask=0 selected=[Gradient Map 1] selection=41c2645038748e05
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Adjustment "Gradient Map 1" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1
+## smart_object
+history: [Open, Convert to Smart Object] index=1
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  SmartObject "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## smart_object_masked
+history: [Open, Convert to Smart Object] index=1
+doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  SmartObject "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1
+## smart_object_empty
+message: Could not convert to a smart object because the layer is empty.
+history: [Open, New Layer] index=1
+doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[Layer 4] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=51d88627df287325
+## rasterize_fill
+history: [Open, New Fill Layer, Rasterize Layer] index=2
+doc 16x16 res=72 active="Color Fill" editingMask=0 selected=[Color Fill] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+  Raster "Color Fill" vis=1 op=1 fill=0.6 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=24a5a86d7f1db125
+## rasterize_style
+history: [Open, Rasterize Layer Style] index=1
+doc 16x16 res=72 active="One" editingMask=0 selected=[One] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=272f3ae7b4d51d3b
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## style_paste_clear/pasted
+history: [Open, Paste Layer Style] index=1
+doc 16x16 res=72 active="Two" editingMask=0 selected=[One,Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
+## style_paste_clear
+history: [Open, Paste Layer Style, Clear Layer Style] index=2
+doc 16x16 res=72 active="Two" editingMask=0 selected=[One,Two] selection=-
+  Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
+  Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
+  Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
 ## delete_group_and_child/ids
 selected ids left: 0
 ## delete_group_and_child

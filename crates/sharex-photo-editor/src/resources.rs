@@ -1,0 +1,288 @@
+//! Gradients and patterns (`Core/Resources.cs`). The pattern presets (`PatternDefinition.CreateDefaults`) and brush
+//! presets are made by the window and tools (PE-02, PE-03).
+
+use sharex_l10n::photo_editor as s;
+use tiny_skia::{GradientStop as SkStop, LinearGradient, Paint, Pixmap, RadialGradient, Shader, SpreadMode, Transform};
+
+use crate::color::{self, Color};
+use crate::geometry::{Matrix, Point, Rect};
+
+/// How a gradient spreads (`GradientType`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GradientType {
+    #[default]
+    Linear,
+    Radial,
+    Angle,
+    Reflected,
+    Diamond,
+}
+
+impl GradientType {
+    pub fn id(self) -> &'static str {
+        match self {
+            GradientType::Linear => "Linear",
+            GradientType::Radial => "Radial",
+            GradientType::Angle => "Angle",
+            GradientType::Reflected => "Reflected",
+            GradientType::Diamond => "Diamond",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<GradientType> {
+        [GradientType::Linear, GradientType::Radial, GradientType::Angle, GradientType::Reflected, GradientType::Diamond].into_iter().find(|t| t.id() == id)
+    }
+}
+
+/// A color at a position along a gradient (`GradientStop`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradientStop {
+    pub position: f32,
+    pub color: Color,
+}
+
+impl GradientStop {
+    pub const fn new(position: f32, color: Color) -> Self {
+        Self { position, color }
+    }
+}
+
+/// A gradient (`GradientDefinition`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GradientDefinition {
+    pub name: String,
+    pub stops: Vec<GradientStop>,
+    pub gradient_type: GradientType,
+    pub angle: f32,
+    pub reverse: bool,
+    pub dither: bool,
+}
+
+/// The built-in preset that follows the foreground and background colors; its English name identifies it in files.
+pub const FOREGROUND_TO_BACKGROUND: &str = "Foreground to Background";
+pub const FOREGROUND_TO_TRANSPARENT: &str = "Foreground to Transparent";
+
+impl Default for GradientDefinition {
+    fn default() -> Self {
+        Self {
+            name: sharex_l10n::tr(s::GradientEditorDialog_Custom).to_string(),
+            stops: Vec::new(),
+            gradient_type: GradientType::Linear,
+            angle: 90.0,
+            reverse: false,
+            dither: true,
+        }
+    }
+}
+
+impl GradientDefinition {
+    /// Two stops from `start` to `end` (`CreateDefault`).
+    pub fn two_color(start: Color, end: Color, name: &str) -> Self {
+        Self { name: name.into(), stops: vec![GradientStop::new(0.0, start), GradientStop::new(1.0, end)], ..Self::default() }
+    }
+
+    /// The name to show: the built-in presets are translated (`DisplayName`).
+    pub fn display_name(&self) -> &str {
+        let key = match self.name.as_str() {
+            FOREGROUND_TO_BACKGROUND => s::Resources_ForegroundToBackground,
+            FOREGROUND_TO_TRANSPARENT => s::Resources_ForegroundToTransparent,
+            "Black, White" => s::Resources_BlackWhite,
+            "Spectrum" => s::Resources_Spectrum,
+            "Sunset" => s::Resources_Sunset,
+            "Ocean" => s::Resources_Ocean,
+            "Copper" => s::Resources_Copper,
+            "Chrome" => s::Resources_Chrome,
+            "Transparent Stripes" => s::Resources_TransparentStripes,
+            _ => return &self.name,
+        };
+        sharex_l10n::tr(key)
+    }
+
+    /// The presets that follow the current colors (`IsDynamic`).
+    pub fn is_dynamic(&self) -> bool {
+        self.name == FOREGROUND_TO_BACKGROUND || self.name == FOREGROUND_TO_TRANSPARENT
+    }
+
+    /// This gradient, with the foreground presets' stops refreshed from the current colors (`ResolveColors`).
+    pub fn resolve_colors(&self, foreground: Color, background: Color) -> GradientDefinition {
+        if !self.is_dynamic() {
+            return self.clone();
+        }
+        let end = if self.name == FOREGROUND_TO_BACKGROUND { background } else { foreground.with_alpha(0) };
+        GradientDefinition { stops: vec![GradientStop::new(0.0, foreground), GradientStop::new(1.0, end)], ..self.clone() }
+    }
+
+    /// The gradient presets (`CreatePresets`).
+    pub fn presets(foreground: Color, background: Color) -> Vec<GradientDefinition> {
+        let g = |name: &str, stops: &[(f32, Color)]| GradientDefinition {
+            name: name.into(),
+            stops: stops.iter().map(|&(p, c)| GradientStop::new(p, c)).collect(),
+            ..GradientDefinition::default()
+        };
+        let (red, yellow, lime, cyan, blue, magenta) =
+            (Color::rgb(255, 0, 0), Color::rgb(255, 255, 0), Color::rgb(0, 255, 0), Color::rgb(0, 255, 255), Color::rgb(0, 0, 255), Color::rgb(255, 0, 255));
+        vec![
+            Self::two_color(foreground, background, FOREGROUND_TO_BACKGROUND),
+            Self::two_color(foreground, foreground.with_alpha(0), FOREGROUND_TO_TRANSPARENT),
+            Self::two_color(Color::BLACK, Color::WHITE, "Black, White"),
+            g("Spectrum", &[(0.0, red), (0.17, yellow), (0.33, lime), (0.5, cyan), (0.67, blue), (0.83, magenta), (1.0, red)]),
+            g("Sunset", &[(0.0, Color::rgb(0x2B, 0x1B, 0x4F)), (0.5, Color::rgb(0xE2, 0x4A, 0x6A)), (1.0, Color::rgb(0xFF, 0xC8, 0x57))]),
+            g("Ocean", &[(0.0, Color::rgb(0x02, 0x1B, 0x3A)), (0.6, Color::rgb(0x1E, 0x88, 0xE5)), (1.0, Color::rgb(0xB3, 0xE5, 0xFC))]),
+            g("Copper", &[(0.0, Color::rgb(0x3B, 0x1E, 0x0A)), (0.5, Color::rgb(0xC8, 0x77, 0x3A)), (1.0, Color::rgb(0xFF, 0xE0, 0xB2))]),
+            g("Chrome", &[(0.0, Color::rgb(0x30, 0x30, 0x30)), (0.45, Color::WHITE), (0.5, Color::rgb(0x60, 0x60, 0x60)), (1.0, Color::rgb(0xE0, 0xE0, 0xE0))]),
+            g(
+                "Transparent Stripes",
+                &[(0.0, Color::BLACK), (0.2, Color::TRANSPARENT), (0.4, Color::BLACK), (0.6, Color::TRANSPARENT), (0.8, Color::BLACK), (1.0, Color::TRANSPARENT)],
+            ),
+        ]
+    }
+
+    fn sorted_stops(&self) -> Vec<GradientStop> {
+        // `OrderBy` is a stable sort.
+        let mut stops = self.stops.clone();
+        stops.sort_by(|a, b| a.position.partial_cmp(&b.position).unwrap_or(std::cmp::Ordering::Equal));
+        stops
+    }
+
+    /// The color at `t` in 0..1 (`Sample`).
+    pub fn sample(&self, t: f32) -> Color {
+        let t = if self.reverse { 1.0 - t } else { t }.clamp(0.0, 1.0);
+        let stops = self.sorted_stops();
+        let Some(first) = stops.first() else { return Color::TRANSPARENT };
+        if t <= first.position {
+            return first.color;
+        }
+        for pair in stops.windows(2) {
+            if t <= pair[1].position {
+                let range = pair[1].position - pair[0].position;
+                let local = if range <= 0.0 { 0.0 } else { (t - pair[0].position) / range };
+                return Color::lerp(pair[0].color, pair[1].color, local);
+            }
+        }
+        stops[stops.len() - 1].color
+    }
+
+    /// 256 premultiplied `0xAARRGGBB` pixels along the gradient (`BuildLut`).
+    pub fn build_lut(&self) -> Vec<u32> {
+        (0..256).map(|i| color::from_color(self.sample(i as f32 / 255.0))).collect()
+    }
+
+    /// The linear endpoints spanning an area at the gradient's angle (`CreateShader(SKRect)`).
+    pub fn endpoints(&self, area: Rect) -> (Point, Point) {
+        let radians = self.angle * std::f32::consts::PI / 180.0;
+        let center = Point::new(area.mid_x(), area.mid_y());
+        let half = (radians.cos().abs() * area.width() + radians.sin().abs() * area.height()) / 2.0;
+        let direction = Point::new(radians.cos(), -radians.sin());
+        (center - Point::new(direction.x * half, direction.y * half), center + Point::new(direction.x * half, direction.y * half))
+    }
+
+    /// The stops with Reverse applied: colors and positions as Skia gets them.
+    fn shader_stops(&self) -> (Vec<Color>, Vec<f32>) {
+        let stops = self.sorted_stops();
+        let mut colors: Vec<Color> = stops.iter().map(|s| s.color).collect();
+        let mut positions: Vec<f32> = stops.iter().map(|s| s.position).collect();
+        if self.reverse {
+            colors.reverse();
+            positions = positions.iter().rev().map(|p| 1.0 - p).collect();
+        }
+        (colors, positions)
+    }
+
+    /// Fills `rect` of `target` (in the target's coordinates moved by `offset`) with the gradient between `start` and
+    /// `end` (`CreateShader(start, end)`): linear, radial around `start`, angle (sweep) around `start`, reflected
+    /// about `start`; Diamond is drawn linear here, as C#'s shader does.
+    pub fn fill(&self, target: &mut Pixmap, rect: Rect, start: Point, end: Point, offset: Transform) {
+        let (colors, positions) = self.shader_stops();
+        if colors.is_empty() {
+            return;
+        }
+        let length = Point::distance(start, end);
+        let sk_stops = |colors: &[Color], positions: &[f32]| -> Vec<SkStop> {
+            colors.iter().zip(positions).map(|(c, &p)| SkStop::new(p, tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a))).collect()
+        };
+        let p = |q: Point| tiny_skia::Point::from_xy(q.x, q.y);
+        let shader = match self.gradient_type {
+            GradientType::Radial => RadialGradient::new(p(start), p(start), length.max(0.5), sk_stops(&colors, &positions), SpreadMode::Pad, Transform::identity()),
+            GradientType::Angle => {
+                let angle = (end.y - start.y).atan2(end.x - start.x) * 180.0 / std::f32::consts::PI;
+                sweep_fill(target, rect, start, angle, &colors, &positions, offset);
+                return;
+            }
+            GradientType::Reflected => {
+                let mirrored = start - (end - start);
+                let c: Vec<Color> = colors.iter().rev().chain(colors.iter().skip(1)).copied().collect();
+                let ps: Vec<f32> = positions.iter().rev().map(|x| (1.0 - x) / 2.0).chain(positions.iter().skip(1).map(|x| 0.5 + x / 2.0)).collect();
+                LinearGradient::new(p(mirrored), p(end), sk_stops(&c, &ps), SpreadMode::Pad, Transform::identity())
+            }
+            _ => LinearGradient::new(p(start), p(end), sk_stops(&colors, &positions), SpreadMode::Pad, Transform::identity()),
+        };
+        let shader = shader.unwrap_or_else(|| {
+            let c = colors[colors.len() - 1];
+            Shader::SolidColor(tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a))
+        });
+        let paint = Paint { shader, anti_alias: false, ..Paint::default() };
+        if let Some(r) = tiny_skia::Rect::from_ltrb(rect.left, rect.top, rect.right, rect.bottom) {
+            target.fill_rect(r, &paint, offset, None);
+        }
+    }
+}
+
+/// Skia's sweep gradient from 0 to 360 degrees, rotated by `angle` around `center` (tiny-skia has none): each pixel's
+/// angle around the center, from the rotated x axis clockwise, picks the color, interpolated unpremultiplied as
+/// Skia's gradients are, then premultiplied.
+fn sweep_fill(target: &mut Pixmap, rect: Rect, center: Point, angle: f32, colors: &[Color], positions: &[f32], offset: Transform) {
+    let inverse = Matrix::rotation_degrees(-angle);
+    let (w, h) = (target.width() as i32, target.height() as i32);
+    let (ox, oy) = (offset.tx, offset.ty);
+    let x0 = ((rect.left + ox).floor() as i32).max(0);
+    let x1 = ((rect.right + ox).ceil() as i32).min(w);
+    let y0 = ((rect.top + oy).floor() as i32).max(0);
+    let y1 = ((rect.bottom + oy).ceil() as i32).min(h);
+    let data = target.data_mut();
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let local = inverse.map_point(Point::new(x as f32 + 0.5 - ox - center.x, y as f32 + 0.5 - oy - center.y));
+            let mut t = local.y.atan2(local.x) / (2.0 * std::f32::consts::PI);
+            if t < 0.0 {
+                t += 1.0;
+            }
+            let c = gradient_at(colors, positions, t);
+            let i = ((y * w + x) * 4) as usize;
+            color::store(&mut data[i..i + 4], color::pack_unpremul(c[0], c[1], c[2], c[3]));
+        }
+    }
+}
+
+/// The unpremultiplied color at `t` with clamped ends, as Skia interpolates gradient stops.
+fn gradient_at(colors: &[Color], positions: &[f32], t: f32) -> [f32; 4] {
+    let f = |c: Color| [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0, c.a as f32 / 255.0];
+    if t <= positions[0] {
+        return f(colors[0]);
+    }
+    for i in 1..colors.len() {
+        if t <= positions[i] {
+            let range = positions[i] - positions[i - 1];
+            let k = if range <= 0.0 { 1.0 } else { (t - positions[i - 1]) / range };
+            let (a, b) = (f(colors[i - 1]), f(colors[i]));
+            return std::array::from_fn(|c| a[c] + (b[c] - a[c]) * k);
+        }
+    }
+    f(colors[colors.len() - 1])
+}
+
+/// A pattern tile (`PatternDefinition`).
+#[derive(Clone, Debug)]
+pub struct PatternDefinition {
+    pub name: String,
+    pub tile: Pixmap,
+}
+
+impl PatternDefinition {
+    /// The tile pixel for a document position, wrapping around the tile (`Sample`).
+    pub fn sample(&self, x: i32, y: i32) -> u32 {
+        let (w, h) = (self.tile.width() as i32, self.tile.height() as i32);
+        let (tx, ty) = (((x % w) + w) % w, ((y % h) + h) % h);
+        let i = ((ty * w + tx) * 4) as usize;
+        color::load(&self.tile.data()[i..i + 4])
+    }
+}

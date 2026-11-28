@@ -10,6 +10,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using ShareX.PhotoEditor.Core;
+using ShareX.PhotoEditor.Imaging;
 using ShareX.PhotoEditor.Localization;
 using SkiaSharp;
 using static Fixtures;
@@ -34,6 +35,8 @@ File.WriteAllText(Path.Combine(output, "vector.txt"), Part2.VectorCases().Replac
 using (PixelWriter w = new(Path.Combine(output, "shapes.bin"))) Part2.ShapeCases(w);
 File.WriteAllText(Path.Combine(output, "text.txt"), Part2.TextLayoutCases().ReplaceLineEndings("\n"));
 using (PixelWriter w = new(Path.Combine(output, "text.bin"))) Part2.TextRenderCases(w);
+using (PixelWriter w = new(Path.Combine(output, "kinds.bin"))) Part3.RenderCases(w);
+File.WriteAllText(Path.Combine(output, "adjustments.txt"), Part3.AdjustmentCases().ReplaceLineEndings("\n"));
 File.WriteAllText(Path.Combine(output, "paths.txt"), Part2.PathHistoryCases().ReplaceLineEndings("\n"));
 Console.WriteLine($"wrote {output}");
 
@@ -437,6 +440,22 @@ static class Cases
         Run("clipping", h => { Commands.ToggleClipping(h); sb.Append(Step(h, "clipping/on")); Commands.ToggleClipping(h); });
         Run("lock_all", h => { Commands.ToggleLockAll(h); sb.Append(Step(h, "lock_all/on")); Commands.ToggleLockAll(h); });
         Run("hide_layers", h => { Select(h, "One", "Two"); Commands.HideLayers(h); sb.Append(Step(h, "hide_layers/hidden")); Select(h, "Background", "Two"); Commands.HideLayers(h); });
+        Run("fill_layer", h => { h.Document.SetSelectionLive(Mask(1)); FillLayer f = Commands.FillOf(FillKind.SolidColor); f.Color = new SKColor(10, 200, 90); Commands.NewFillLayer(h, f); });
+        Run("fill_layer_gradient", h => { FillLayer f = Commands.FillOf(FillKind.Gradient); f.Gradient = Part3.Gradient(GradientType.Radial, false, 0); Commands.NewFillLayer(h, f); });
+        Run("adjustment_layer", h => Commands.NewAdjustmentLayer(h, AdjustmentKind.Levels, SKColors.Red, SKColors.Blue));
+        Run("adjustment_layer_masked", h => { h.Document.SetSelectionLive(Mask(0)); Commands.NewAdjustmentLayer(h, AdjustmentKind.GradientMap, SKColors.Red, SKColors.Blue); });
+        Run("smart_object", h => { Select(h, "One"); Commands.ConvertToSmartObject(h); });
+        Run("smart_object_masked", h => Commands.ConvertToSmartObject(h));
+        Run("smart_object_empty", h => { Commands.NewLayer(h); Commands.ConvertToSmartObject(h); });
+        Run("rasterize_fill", h => { FillLayer f = Commands.FillOf(FillKind.SolidColor); f.Color = new SKColor(200, 30, 30, 200); Commands.NewFillLayer(h, f); h.Document.ActiveLayer!.FillOpacity = 0.6f; h.Document.ActiveLayer!.Style = new LayerStyle { Stroke = true }; Commands.Rasterize(h, false); });
+        Run("rasterize_style", h => { Select(h, "One"); h.Document.ActiveLayer!.Style = new LayerStyle { Stroke = true, StrokeSize = 2 }; h.Document.ActiveLayer!.FillOpacity = 0.5f; Commands.Rasterize(h, true); });
+        Run("style_paste_clear", h =>
+        {
+            Select(h, "One", "Two");
+            Commands.PasteStyle(h, new LayerStyle { DropShadow = true });
+            sb.Append(Step(h, "style_paste_clear/pasted"));
+            Commands.ClearStyle(h);
+        });
         Run("delete_group_and_child", h =>
         {
             Select(h, "One", "Two");
