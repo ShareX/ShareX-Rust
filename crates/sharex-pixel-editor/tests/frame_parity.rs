@@ -71,7 +71,7 @@ fn frames_match_csharp() {
     g.check("insert_empty", frame_dump(&s));
     s.insert_frame(0, None, false);
     g.check("insert_empty_first", frame_dump(&s));
-    s.insert_frame(99, Some(3), false);
+    s.insert_frame(99, Some(2), false);
     g.check("insert_copy_end", frame_dump(&s));
     s.insert_frame(-4, Some(4), true);
     g.check("insert_linked_first", frame_dump(&s));
@@ -94,8 +94,12 @@ fn frames_match_csharp() {
     let mut all = frame_sprite(&mut rng);
     all.remove_frames(0, 5);
     g.check("remove_all", frame_dump(&all));
+    let body = layer(&all, "Body");
+    paint3(&mut all, body, 0, &mut rng);
+    let before = all.version();
     all.remove_frames(0, 0);
     g.check("remove_last_one", frame_dump(&all));
+    g.check("remove_last_one_touched", json!([all.version() - before]));
     let mut tagged = frame_sprite(&mut rng);
     tagged.remove_frames(2, 2);
     g.check("remove_tag_edges", frame_dump(&tagged));
@@ -126,8 +130,8 @@ fn frames_match_csharp() {
     g.check("copy_frames_end", frame_dump(&c));
     sprite_ops::copy_frames(&mut c, 4, 5, -3);
     g.check("copy_frames_start", frame_dump(&c));
-    let hat = layer(&c, "Hat");
-    paint3(&mut c, hat, 0, &mut rng);
+    let body = layer(&c, "Body");
+    paint3(&mut c, body, 0, &mut rng);
     g.check("copy_frames_painted", frame_dump(&c));
 
     let mut mc = frame_sprite(&mut rng);
@@ -177,6 +181,7 @@ fn frames_match_csharp() {
     p.tags.clear();
     p.tags.push(Tag { name: "Over".to_owned(), from: 4, to: 9, repeat: 3, ..Tag::default() });
     p.tags.push(Tag { name: "Back".to_owned(), from: 1, to: 2, direction: TagDirection::Reverse, ..Tag::default() });
+    p.tags.push(Tag { name: "Same bounds".to_owned(), from: 1, to: 2, direction: TagDirection::PingPong, repeat: 2, ..Tag::default() });
     p.tags.push(Tag { name: "Inside".to_owned(), from: 1, to: 1, repeat: 2, ..Tag::default() });
     p.tags.push(Tag { name: "Broken".to_owned(), from: 3, to: 2, ..Tag::default() });
     g.check("animation_sequence_odd_tags", ints(sprite_ops::animation_sequence(&p)));

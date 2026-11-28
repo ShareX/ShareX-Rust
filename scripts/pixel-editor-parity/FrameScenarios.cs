@@ -75,7 +75,7 @@ public static class FrameScenarios
         g.Add("insert_empty", Dump(s));
         s.InsertFrame(0);
         g.Add("insert_empty_first", Dump(s));
-        s.InsertFrame(99, 3);
+        s.InsertFrame(99, 2);
         g.Add("insert_copy_end", Dump(s));
         s.InsertFrame(-4, 4, true);
         g.Add("insert_linked_first", Dump(s));
@@ -97,8 +97,11 @@ public static class FrameScenarios
         Sprite all = FrameSprite(rng);
         all.RemoveFrames(0, 5);
         g.Add("remove_all", Dump(all));
+        Paint(all, Layer(all, "Body"), 0, rng);
+        int before = all.Version;
         all.RemoveFrames(0, 0);
         g.Add("remove_last_one", Dump(all));
+        g.Add("remove_last_one_touched", new JsonArray(all.Version - before));
         Sprite tagged = FrameSprite(rng);
         tagged.RemoveFrames(2, 2);
         g.Add("remove_tag_edges", Dump(tagged));
@@ -131,7 +134,7 @@ public static class FrameScenarios
         g.Add("copy_frames_end", Dump(c));
         SpriteOps.CopyFrames(c, 4, 5, -3);
         g.Add("copy_frames_start", Dump(c));
-        Paint(c, Layer(c, "Hat"), 0, rng);
+        Paint(c, Layer(c, "Body"), 0, rng);
         g.Add("copy_frames_painted", Dump(c));
 
         // Move and copy cels between frames and layers; cels past the end are dropped.
@@ -183,6 +186,7 @@ public static class FrameScenarios
         p.Tags.Clear();
         p.Tags.Add(new Tag { Name = "Over", From = 4, To = 9, Repeat = 3 });
         p.Tags.Add(new Tag { Name = "Back", From = 1, To = 2, Direction = TagDirection.Reverse });
+        p.Tags.Add(new Tag { Name = "Same bounds", From = 1, To = 2, Direction = TagDirection.PingPong, Repeat = 2 });
         p.Tags.Add(new Tag { Name = "Inside", From = 1, To = 1, Repeat = 2 });
         p.Tags.Add(new Tag { Name = "Broken", From = 3, To = 2 });
         g.Add("animation_sequence_odd_tags", Ints(SpriteOps.AnimationSequence(p)));
