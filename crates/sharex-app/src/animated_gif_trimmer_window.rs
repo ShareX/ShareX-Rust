@@ -798,6 +798,7 @@ impl GifTrimmerWindow {
         .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// A `NumericUpDown` of the output size: the text box and its up and down buttons.
     fn size_field(&self, id: &'static str, state: &Entity<InputState>, name: &'static str, height: bool, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let step = |up: bool| {
