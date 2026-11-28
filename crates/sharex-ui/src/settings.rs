@@ -227,6 +227,35 @@ impl Row {
             _ => None,
         }
     }
+
+    /// The row's text that the settings search reads (`SettingsSearch.GetDisplayedSearchText`: the `Text`, `Content`,
+    /// `Header` and `Watermark` of every control, a `TextBox`'s text left out, and the titles of a combo box's items).
+    /// So a label, a check box's text, a hint, a button's text and a combo box's options; with `cx`, also the value a
+    /// number box shows (`NumericUpDown.Text`) and a menu button's value (its `TextBlock`), which change with the
+    /// settings. A tooltip isn't read (`ToolTip.Tip` is none of those properties), nor is a hidden row's visibility:
+    /// only an availability container hides text from the search, and the pages leave those rows out instead.
+    fn search_texts(&self, cx: Option<&App>, out: &mut Vec<String>) {
+        out.extend(self.label().map(str::to_string));
+        match self {
+            Row::Combo { options, .. } => out.extend(options.iter().map(|o| o.to_string())),
+            Row::Number { min, max, single, get, suffix, .. } => {
+                if let Some(cx) = cx {
+                    let number = NumberBox::new(get(cx), *min, *max);
+                    out.push(if *single { number.single() } else { number }.text());
+                }
+                out.extend(suffix.as_ref().map(|s| s.to_string()));
+            }
+            Row::Buttons { buttons, .. } | Row::TextButtons { buttons, .. } => out.extend(buttons.iter().map(|(l, _)| l.to_string())),
+            Row::Menu { text, .. } => out.extend(cx.map(|cx| text(cx).to_string())),
+            Row::Visible { row, .. } => {
+                // The label was added above.
+                let mut inner = Vec::new();
+                row.search_texts(cx, &mut inner);
+                out.extend(inner.into_iter().skip(usize::from(row.label().is_some())));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A card with an optional title.
@@ -281,6 +310,52 @@ impl Card {
         self.search_terms = terms;
         self
     }
+
+    /// Whether the card is a search panel (`SettingsSearch.IsPanel`: every `section-card` and `override-card`). Rows
+    /// on the page itself ([`Card::bare`], a `TextBlock.hint` above the cards) aren't: the search neither reads nor
+    /// hides them.
+    fn is_panel(&self) -> bool {
+        !self.bare
+    }
+
+    /// The card's text that the settings search reads: its title, its rows' text ([`Row::search_texts`]) and the text
+    /// of its custom rows. Without `cx`, only the text that doesn't follow the settings' values.
+    fn search_texts(&self, cx: Option<&App>) -> Vec<String> {
+        let mut out: Vec<String> = self.title.iter().map(|t| t.to_string()).collect();
+        for row in &self.rows {
+            row.search_texts(cx, &mut out);
+        }
+        out.extend(self.search_terms.iter().map(|t| t.to_string()));
+        out
+    }
+}
+
+/// Which cards of a page titled `title` a search for `terms` shows, from each card's panel flag and search text
+/// (`SettingsSearch.Apply`): a panel shows when every term is in the page title or the panel's text (`Matches(pageTitle
+/// + " " + panelSearchText, query)`), with the matcher the page list uses ([`settings_nav::matches_terms`]). So a query
+/// that matches the title shows every card, an empty query shows them all, and rows that aren't a panel always show.
+/// A card that isn't available (`isAvailable`) isn't on the page at all: the pages leave it out.
+fn shown_cards(title: &str, cards: &[(bool, Vec<String>)], terms: &[String]) -> Vec<bool> {
+    cards.iter().map(|(panel, texts)| !panel || settings_nav::matches_terms(terms, std::iter::once(title).chain(texts.iter().map(String::as_str)))).collect()
+}
+
+/// Whether a page whose title is `title`, with its panels' search texts `panels`, matches every term: the text the
+/// page list searches is the title and the text of every available panel (`UpdateSearchText(string.Join(' ',
+/// pageSearchText))`).
+fn page_matches(title: &str, panels: &[Vec<String>], terms: &[String]) -> bool {
+    settings_nav::matches_terms(terms, std::iter::once(title).chain(panels.iter().flatten().map(String::as_str)))
+}
+
+/// What the card filter last decided for the selected page, which stands until the query, the page or what the page
+/// offers changes, as the C# window filters only when the query or the selected page changes, or a page asks for it
+/// because what it offers changed (`RefreshSettingsSearch` after the image format changes). A change of a value the
+/// search reads (a number, a menu's value) doesn't hide the card being edited.
+struct CardFilter {
+    query: String,
+    page: &'static str,
+    /// The page's cards' text that doesn't follow the settings' values ([`Card::search_texts`] without `cx`).
+    offered: Vec<(bool, Vec<String>)>,
+    shown: Vec<bool>,
 }
 
 pub struct Page {
@@ -293,16 +368,14 @@ pub struct Page {
 }
 
 impl Page {
-    /// Whether every term of a query ([`settings_nav::terms`]) is in the page's text: its title, its cards' titles,
-    /// its rows' labels and the text of its custom rows (`SettingsSearch` collects the page's displayed text).
-    fn matches(&self, terms: &[String]) -> bool {
-        let mut texts: Vec<&str> = vec![&self.title];
-        for c in &self.cards {
-            texts.extend(c.title.as_deref());
-            texts.extend(c.rows.iter().filter_map(|r| r.label()));
-            texts.extend(c.search_terms.iter().map(|t| t.as_ref()));
+    /// Whether every term of a query ([`settings_nav::terms`]) is in the page's text: its title and the search text of
+    /// each of its panels ([`page_matches`]).
+    fn matches(&self, terms: &[String], cx: &App) -> bool {
+        if terms.is_empty() {
+            return true;
         }
-        settings_nav::matches_terms(terms, texts.iter().copied())
+        let panels: Vec<Vec<String>> = self.cards.iter().filter(|c| c.is_panel()).map(|c| c.search_texts(Some(cx))).collect();
+        page_matches(&self.title, &panels, terms)
     }
 }
 
@@ -358,6 +431,8 @@ pub struct SettingsView {
     /// What closing the window runs first (set with [`SettingsView::on_close`]): the caption's close button and
     /// Escape both go through it.
     closing: Option<Closing>,
+    /// Which of the selected page's cards the search shows ([`SettingsView::cards_shown`]).
+    card_filter: Option<CardFilter>,
 }
 
 type Closing = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
@@ -374,6 +449,15 @@ impl SettingsView {
     /// `OnWindowKeyDown`: Escape closes the open combo box list or menu, then the window, whatever has the focus.
     /// An open color picker doesn't take it: the C# window closes with its color popup open.
     fn key_down(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // No control has the focus (Enter collapsed the parent of the page the list was on, or a card the search hid
+        // took the focus with it): an arrow key goes to the first tab stop, the search box, as Avalonia's keyboard
+        // navigation does from no focused element (`TabNavigation.GetNextTab(owner, goDownOnly: true)`, focused with
+        // `NavigationMethod.Directional`, so with the adorner).
+        if self.focus.is_focused(window) && no_focus_arrow(&e.keystroke.key) {
+            crate::focus::advance(false, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         let popup_open = self.open_combo.is_some() || self.open_menu.is_some();
         // An editor over the page (a clipboard format) is a row's own view, which handles Escape itself.
         match crate::escape::route(&e.keystroke.key, crate::escape::blocked(window, cx), popup_open, false) {
@@ -433,22 +517,40 @@ impl SettingsView {
             nav_handle: None,
             reveal: None,
             closing: None,
+            card_filter: None,
         }
     }
 
     /// The pages, their levels, and which pages the query lists ([`settings_nav::listed`]): a page that matches every
     /// term, or that a search picked while the query is the same ([`SettingsView::search_pick`]), or that has a listed
     /// child.
-    fn listed(&self, pages: &[Page], query: &str) -> (Vec<u8>, Vec<bool>) {
+    fn listed(&self, pages: &[Page], query: &str, cx: &App) -> (Vec<u8>, Vec<bool>) {
         let terms = settings_nav::terms(query);
         let trimmed = query.trim();
         let levels: Vec<u8> = pages.iter().map(|p| p.level).collect();
         let matches: Vec<bool> = pages
             .iter()
-            .map(|pg| terms.is_empty() || pg.matches(&terms) || self.search_pick.as_ref().is_some_and(|(q, id)| q == trimmed && *id == pg.id))
+            .map(|pg| pg.matches(&terms, cx) || self.search_pick.as_ref().is_some_and(|(q, id)| q == trimmed && *id == pg.id))
             .collect();
         let listed = settings_nav::listed(&levels, &matches);
         (levels, listed)
+    }
+
+    /// Which of `page`'s cards the search for `query` shows ([`shown_cards`]), filtered again only when the query, the
+    /// page or what the page offers changed since the last time ([`CardFilter`]).
+    fn cards_shown(&mut self, page: &Page, query: &str, cx: &App) -> Vec<bool> {
+        let offered: Vec<(bool, Vec<String>)> = page.cards.iter().map(|c| (c.is_panel(), c.search_texts(None))).collect();
+        if let Some(f) = &self.card_filter
+            && f.query == query
+            && f.page == page.id
+            && f.offered == offered
+        {
+            return f.shown.clone();
+        }
+        let texts: Vec<(bool, Vec<String>)> = page.cards.iter().map(|c| (c.is_panel(), c.search_texts(Some(cx)))).collect();
+        let shown = shown_cards(&page.title, &texts, &settings_nav::terms(query));
+        self.card_filter = Some(CardFilter { query: query.to_string(), page: page.id, offered, shown: shown.clone() });
+        shown
     }
 
     /// Filters the list for the query (`SettingsNavigationItem.ApplyFilter`): a parent with a listed child is
@@ -459,7 +561,7 @@ impl SettingsView {
             return;
         }
         let pages = (self.pages)(cx);
-        let (levels, listed) = self.listed(&pages, &query);
+        let (levels, listed) = self.listed(&pages, &query, cx);
         for p in settings_nav::expanded_by_search(&levels, &listed) {
             self.collapsed.remove(pages[p].id);
         }
@@ -502,7 +604,7 @@ impl SettingsView {
         let query = search.trim().to_string();
         let listed = {
             let pages = (self.pages)(cx);
-            let (_, listed) = self.listed(&pages, &search);
+            let (_, listed) = self.listed(&pages, &search, cx);
             pages.iter().position(|p| p.id == target).is_some_and(|i| listed[i])
         };
         self.search_pick = (!query.is_empty() && listed).then_some((query, target));
@@ -1019,6 +1121,12 @@ fn button(
     crate::flyout::thickness_padding(compact_button(id, label, enabled, p, on_click).h(px(d.settings_control_min_height)), d.settings_button_padding)
 }
 
+/// Whether `key` is one Avalonia's `KeyboardNavigationHandler` moves the focus with from no focused element: the four
+/// arrow keys, whatever the modifiers. Tab and Shift+Tab get there through the window's tab navigation.
+fn no_focus_arrow(key: &str) -> bool {
+    matches!(key, "up" | "down" | "left" | "right")
+}
+
 /// Typing in the box at `key` stored `stored`: the box shows it, in its own form, so it isn't a change to show.
 fn typed(synced: &mut HashMap<String, String>, key: &str, stored: String) {
     synced.insert(key.to_string(), stored);
@@ -1052,7 +1160,7 @@ impl Render for SettingsView {
         let search = self.search.read(cx).value().to_string();
         let query = search.trim().to_string();
         let mut pages = (self.pages)(cx);
-        let (mut levels, mut listed) = self.listed(&pages, &search);
+        let (mut levels, mut listed) = self.listed(&pages, &search, cx);
         // The selected page isn't listed: the first listed page without children is picked, else the first listed. With
         // nothing listed, nothing is selected and no page shows (`SelectedItem` is null).
         if let Some(i) = settings_nav::pick(&levels, &listed, pages.iter().position(|pg| pg.id == self.selected)) {
@@ -1069,7 +1177,7 @@ impl Render for SettingsView {
                 if let Some(on_select) = self.on_select.clone() {
                     on_select(id, cx);
                     pages = (self.pages)(cx);
-                    (levels, listed) = self.listed(&pages, &search);
+                    (levels, listed) = self.listed(&pages, &search, cx);
                 }
             }
         } else if !listed.iter().any(|l| *l) {
@@ -1121,7 +1229,8 @@ impl Render for SettingsView {
                     return;
                 }
                 let Some(row) = current else { return };
-                let key = e.keystroke.key.as_str();
+                // The numeric keypad's operators by their own names, as Avalonia tells `Key.Add` from `Key.OemPlus`.
+                let key = crate::sys::keypad_operator(&e.keystroke.key).unwrap_or(e.keystroke.key.as_str());
                 let action = settings_nav::tree_key(key, &levels, rows[row], |p| !collapsed.contains(page_ids[p]));
                 let _ = view.update(cx, |v, cx| match action {
                     TreeKey::Collapse(p) => v.set_expanded(page_ids[p], false, window, cx),
@@ -1302,7 +1411,24 @@ impl Render for SettingsView {
                             .child(page.title.clone()),
                     ),
             );
+            // The cards the search leaves (`panel.IsVisible`). A hidden card that held the focus takes it away with it
+            // (Avalonia's `Focus(null)` when a focused control is hidden; here the root's focus-lost fallback), and
+            // closes its open popup.
+            let shown = self.cards_shown(page, &search, cx);
             for (ci, card) in page.cards.iter().enumerate() {
+                if !shown[ci] {
+                    let prefix = format!("{}-{ci}-", page.id);
+                    if self.open_color.as_ref().is_some_and(|(k, _, _)| k.starts_with(&prefix)) {
+                        self.close_color_picker(cx);
+                    }
+                    if self.open_combo.as_ref().is_some_and(|k| k.starts_with(&prefix)) {
+                        self.open_combo = None;
+                    }
+                    if self.open_menu.as_ref().is_some_and(|(k, _)| k.starts_with(&prefix)) {
+                        self.open_menu = None;
+                    }
+                    continue;
+                }
                 let mut body = div().flex().flex_col().gap(px(card.spacing));
                 if let Some(t) = &card.title {
                     let size = d.settings_section_title_font_size;
@@ -1557,6 +1683,92 @@ mod tests {
         // At 175% each 1px margin is 2 device pixels, so a last child's gap to the next parent is 6, not 5.25 rounded.
         let (child_bottom, parent_top) = (tree_item_margins(1, Some(0), 1.75).1, tree_item_margins(0, None, 1.75).0);
         assert_eq!(((child_bottom + parent_top) * 1.75).round(), 6.0);
+    }
+
+    #[test]
+    fn with_no_focus_only_the_arrow_keys_move_to_the_search_box() {
+        for key in ["up", "down", "left", "right"] {
+            assert!(no_focus_arrow(key), "{key}");
+        }
+        // Tab goes through the tab navigation; the rest do nothing there.
+        for key in ["tab", "enter", "space", "home", "end", "pageup", "pagedown", "escape", "a", "add"] {
+            assert!(!no_focus_arrow(key), "{key}");
+        }
+    }
+
+    /// Region capture in Task settings, cut down: three cards and a page hint above them.
+    fn region_capture() -> (&'static str, Vec<Card>) {
+        let cards = vec![
+            Card::bare(vec![Row::hint("Settings for the region capture tool")]),
+            Card::new("Mouse actions", vec![Row::combo("Right click:", vec!["Cancel capture".into(), "Remove shape".into()], |_| 0, |_, _| {})]),
+            Card::new("Information and magnifier", vec![Row::check("Show magnifier", |_| true, |_, _| {}), Row::number("Magnifier pixel count", 1.0, 35.0, |_| 15.0, |_, _| {})]),
+            Card::new("Advanced", vec![Row::button("Reset", |_, _| {}), Row::text("Custom info text", |_| "secret value".into(), |_, _| {}).visible_when(|_| false)]),
+        ];
+        ("Region capture", cards)
+    }
+
+    fn texts(cards: &[Card]) -> Vec<(bool, Vec<String>)> {
+        cards.iter().map(|c| (c.is_panel(), c.search_texts(None))).collect()
+    }
+
+    fn shown(query: &str) -> Vec<bool> {
+        let (title, cards) = region_capture();
+        shown_cards(title, &texts(&cards), &settings_nav::terms(query))
+    }
+
+    #[test]
+    fn a_search_shows_the_cards_whose_text_with_the_page_title_has_every_term() {
+        // The bare hint isn't a panel: it always shows.
+        assert_eq!(shown("region magnifier"), [true, false, true, false]);
+        assert_eq!(shown("magnifier"), [true, false, true, false]);
+        // Two terms in one card, in any order, either case.
+        assert_eq!(shown("PIXEL show"), [true, false, true, false]);
+        // A combo box's options and a button's text are searched.
+        assert_eq!(shown("remove shape"), [true, true, false, false]);
+        assert_eq!(shown("reset"), [true, false, false, true]);
+        // A hidden row's label still is, but a text box's text isn't.
+        assert_eq!(shown("custom info"), [true, false, false, true]);
+        assert_eq!(shown("secret"), [true, false, false, false]);
+        // The page title alone: every card. An empty query: every card.
+        assert_eq!(shown("capture"), [true; 4]);
+        assert_eq!(shown("  "), [true; 4]);
+        // The terms are in two different cards: the page matches, but no card does.
+        assert_eq!(shown("magnifier reset"), [true, false, false, false]);
+        // Nothing matches.
+        assert_eq!(shown("clipboard"), [true, false, false, false]);
+    }
+
+    #[test]
+    fn the_page_list_and_the_cards_agree_on_every_query() {
+        let (title, cards) = region_capture();
+        let texts = texts(&cards);
+        let panels: Vec<Vec<String>> = texts.iter().filter(|(panel, _)| *panel).map(|(_, t)| t.clone()).collect();
+        for query in ["region magnifier", "magnifier", "PIXEL show", "remove shape", "reset", "capture", "", "magnifier reset", "clipboard", "settings for", "ion cap", "35"] {
+            let terms = settings_nav::terms(query);
+            let listed = page_matches(title, &panels, &terms);
+            let shown = shown_cards(title, &texts, &terms);
+            // A card the search shows lists its page, and a page the title alone matches shows every card.
+            let panel_shown = shown.iter().zip(&texts).any(|(s, (panel, _))| *s && *panel);
+            assert!(!panel_shown || listed, "{query:?} shows a card of a page it doesn't list");
+            if settings_nav::matches_terms(&terms, std::iter::once(title)) {
+                assert!(shown.iter().all(|s| *s), "{query:?} matches the title but hides a card");
+            }
+            // A query of one term lists the page exactly when it shows one of its panels.
+            if terms.len() == 1 {
+                assert_eq!(listed, panel_shown, "{query:?}");
+            }
+        }
+        // The page hint isn't searched: "settings for" lists nothing.
+        assert!(!page_matches(title, &panels, &settings_nav::terms("settings for")));
+    }
+
+    #[test]
+    fn the_text_that_follows_the_values_is_read_only_with_the_settings() {
+        let (_, cards) = region_capture();
+        // Without the settings the number box's value isn't read: "35" (its maximum) and "15" (its value) aren't there.
+        assert!(!cards[2].search_texts(None).iter().any(|t| t.contains("15") || t.contains("35")));
+        assert_eq!(cards[2].search_texts(None), ["Information and magnifier", "Show magnifier", "Magnifier pixel count"]);
+        assert_eq!(cards[3].search_texts(None), ["Advanced", "Reset", "Custom info text"]);
     }
 
     #[test]
