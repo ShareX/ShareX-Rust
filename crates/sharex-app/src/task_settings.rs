@@ -2180,9 +2180,9 @@ mod tests {
     }
 
     #[test]
-    fn every_code_menu_text_box_has_its_entries() {
-        // `TaskSettingsPageBuilder`'s `CodeMenuText` boxes. The Screen color picker's three are custom rows, which
-        // pass `code_menu::PIXEL_INFO` to `path_text_row`.
+    fn region_capture_and_advanced_text_boxes_have_their_code_menus_and_text_area() {
+        // `TaskSettingsPageBuilder`'s `CodeMenuText` rows on Region capture and Advanced. The Screen color picker's
+        // three are custom rows, which pass `code_menu::PIXEL_INFO` to `path_text_row`.
         let pages = Pages { t: Target::Default };
         let region = code_menus(&pages.region_page());
         assert_eq!(region, [(tr(m::TaskSettingsWindow_UseCustomInfoText).to_string(), code_menu::PIXEL_INFO.to_vec())]);
