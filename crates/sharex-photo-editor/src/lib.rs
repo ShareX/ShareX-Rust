@@ -34,6 +34,7 @@ pub mod resources;
 pub mod sample;
 pub mod skia;
 pub mod style;
+pub mod transforms;
 pub mod shape;
 pub mod surface;
 pub mod text;
@@ -51,6 +52,7 @@ pub use layer::{GroupContent, Layer, LayerContent, LayerId, LayerKind, RasterCon
 pub use resample::{ResampleMethod, Sampling};
 pub use resources::{GradientDefinition, GradientStop, GradientType, PatternDefinition};
 pub use style::LayerStyle;
+pub use transforms::CanvasAnchor;
 pub use shape::{ShapeContent, StrokeCap, StrokeJoin, StrokePosition};
 pub use surface::{Mask, Surface};
 pub use text::{TextAlignment, TextAntiAlias, TextContent};

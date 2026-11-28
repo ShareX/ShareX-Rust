@@ -186,6 +186,11 @@ impl Mask {
     }
 
     /// The values for writing, copied first when they are shared.
+    /// The mask's data, read only.
+    pub fn as_data(&self) -> &MaskData {
+        &self.0
+    }
+
     pub fn make_mut(&mut self) -> &mut MaskData {
         Arc::make_mut(&mut self.0)
     }

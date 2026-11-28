@@ -123,6 +123,25 @@ pub fn draw_mask(target: &mut MaskData, source: &MaskData, matrix: &Matrix, samp
     draw(&mut Dst { w, h, ch: 1, data: target.data_mut() }, src, matrix, sampling, anti_alias);
 }
 
+/// Clears the pixels of a mask an aliased path fill of the `width` x `height` rectangle mapped by `matrix` covers
+/// (`SKPath.AddRect`, `Transform`, then `DrawPath` with `SKBlendMode.Clear`).
+pub fn clear_footprint(target: &mut MaskData, matrix: &Matrix, width: i32, height: i32) {
+    let (tw, th) = (target.width(), target.height());
+    if !matrix.values.iter().all(|v| v.is_finite()) {
+        return;
+    }
+    let poly = device_polygon(matrix, width, height, tw, th);
+    let Some(cov) = (if poly.len() < 3 { None } else { edge_fill(&poly, tw, th) }) else { return };
+    let data = target.data_mut();
+    for y in cov.y0..cov.y0 + cov.h {
+        for x in cov.x0..cov.x0 + cov.w {
+            if cov.get(x, y) != 0 {
+                data[(y * tw + x) as usize] = 0;
+            }
+        }
+    }
+}
+
 /// The premultiplied pixel `canvas.Clear(color)` stores: the colour premultiplied in floats, then rounded.
 pub fn clear_pixel(c: crate::color::Color) -> [u8; 4] {
     let a = c.a as f32 * (1.0 / 255.0);
