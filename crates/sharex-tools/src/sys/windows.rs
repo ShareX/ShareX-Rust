@@ -92,3 +92,12 @@ pub fn open_exclusive(path: &std::path::Path) -> std::io::Result<std::fs::File> 
     use std::os::windows::fs::OpenOptionsExt;
     std::fs::File::options().read(true).write(true).share_mode(0).open(path)
 }
+
+/// A command for a console program (FFmpeg) that opens no console window (`CreateNoWindow = true`).
+pub fn background_command(program: &std::path::Path) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}

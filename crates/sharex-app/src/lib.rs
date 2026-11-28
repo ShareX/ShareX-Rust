@@ -90,6 +90,7 @@ pub mod upload_dialogs;
 pub mod update_check;
 pub mod upload_info;
 pub mod upload_jobs;
+pub mod video_thumbnailer_window;
 pub mod watch_folders;
 pub mod tray;
 pub(crate) mod tray_menu;
