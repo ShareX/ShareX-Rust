@@ -151,9 +151,198 @@ impl Rect {
         self.bottom += dy;
     }
 
+    pub fn contains(&self, p: Point) -> bool {
+        p.x >= self.left && p.x < self.right && p.y >= self.top && p.y < self.bottom
+    }
+
+    /// `SKRectI.Ceiling`: each edge rounded up.
+    pub fn ceiling(&self) -> RectI {
+        RectI::new(self.left.ceil() as i32, self.top.ceil() as i32, self.right.ceil() as i32, self.bottom.ceil() as i32)
+    }
+
     /// `SKRectI.Round`: each edge rounded half to even, as `MathF.Round` does.
     pub fn round(&self) -> RectI {
         RectI::new(round_i(self.left), round_i(self.top), round_i(self.right), round_i(self.bottom))
+    }
+}
+
+/// A float point (`SKPoint`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Point {
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    /// `SKPoint.Distance`.
+    pub fn distance(a: Point, b: Point) -> f32 {
+        let (dx, dy) = (a.x - b.x, a.y - b.y);
+        (dx * dx + dy * dy).sqrt()
+    }
+
+    /// `SKPoint.Length`.
+    pub fn length(self) -> f32 {
+        (self.x * self.x + self.y * self.y).sqrt()
+    }
+}
+
+impl std::ops::Add for Point {
+    type Output = Point;
+    fn add(self, o: Point) -> Point {
+        Point::new(self.x + o.x, self.y + o.y)
+    }
+}
+
+impl std::ops::Sub for Point {
+    type Output = Point;
+    fn sub(self, o: Point) -> Point {
+        Point::new(self.x - o.x, self.y - o.y)
+    }
+}
+
+/// A float size (`SKSize`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Size {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Size {
+    pub const fn new(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+}
+
+/// A 3 x 3 transform (`SKMatrix`), its values in SkiaSharp's order: scale x, skew x, translate x, skew y, scale y,
+/// translate y and the three perspective values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Matrix {
+    pub values: [f32; 9],
+}
+
+impl Default for Matrix {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Matrix {
+    pub const IDENTITY: Matrix = Matrix { values: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] };
+
+    pub const fn new(values: [f32; 9]) -> Self {
+        Self { values }
+    }
+
+    pub fn translation(dx: f32, dy: f32) -> Self {
+        Self::new([1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0])
+    }
+
+    pub fn scale(sx: f32, sy: f32) -> Self {
+        Self::new([sx, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 1.0])
+    }
+
+    /// `SKMatrix.CreateRotationDegrees`: SkiaSharp computes the sine and cosine in doubles of the float radians.
+    pub fn rotation_degrees(degrees: f32) -> Self {
+        if degrees == 0.0 {
+            return Self::IDENTITY;
+        }
+        let radians = degrees * (std::f64::consts::PI / 180.0) as f32;
+        let (sin, cos) = ((radians as f64).sin() as f32, (radians as f64).cos() as f32);
+        Self::new([cos, -sin, 0.0, sin, cos, 0.0, 0.0, 0.0, 1.0])
+    }
+
+    pub fn is_identity(&self) -> bool {
+        *self == Self::IDENTITY
+    }
+
+    fn has_perspective(&self) -> bool {
+        let v = &self.values;
+        v[6] != 0.0 || v[7] != 0.0 || v[8] != 1.0
+    }
+
+    /// `a * b`: `b` first, then `a` (`SKMatrix.Concat`), with the precision of each of Skia's `setConcat` branches:
+    /// floats for scale and translate only and for perspective, two products in doubles for other affine matrices.
+    pub fn concat(a: &Matrix, b: &Matrix) -> Matrix {
+        if a.is_identity() {
+            return *b;
+        }
+        if b.is_identity() {
+            return *a;
+        }
+        let (a, b) = (&a.values, &b.values);
+        let scale_translate = |m: &[f32; 9]| m[1] == 0.0 && m[3] == 0.0 && m[6] == 0.0 && m[7] == 0.0 && m[8] == 1.0;
+        if scale_translate(a) && scale_translate(b) {
+            return Matrix::new([a[0] * b[0], 0.0, a[0] * b[2] + a[2], 0.0, a[4] * b[4], a[4] * b[5] + a[5], 0.0, 0.0, 1.0]);
+        }
+        let perspective = |m: &[f32; 9]| m[6] != 0.0 || m[7] != 0.0 || m[8] != 1.0;
+        if perspective(a) || perspective(b) {
+            let mut out = [0f32; 9];
+            for row in 0..3 {
+                for col in 0..3 {
+                    out[row * 3 + col] = a[row * 3] * b[col] + a[row * 3 + 1] * b[3 + col] + a[row * 3 + 2] * b[6 + col];
+                }
+            }
+            return Matrix::new(out);
+        }
+        let muladdmul = |w: f32, x: f32, y: f32, z: f32| (w as f64 * x as f64 + y as f64 * z as f64) as f32;
+        Matrix::new([
+            muladdmul(a[0], b[0], a[1], b[3]),
+            muladdmul(a[0], b[1], a[1], b[4]),
+            muladdmul(a[0], b[2], a[1], b[5]) + a[2],
+            muladdmul(a[3], b[0], a[4], b[3]),
+            muladdmul(a[3], b[1], a[4], b[4]),
+            muladdmul(a[3], b[2], a[4], b[5]) + a[5],
+            0.0,
+            0.0,
+            1.0,
+        ])
+    }
+
+    /// This transform followed by `other` (`PostConcat`).
+    pub fn post_concat(&self, other: &Matrix) -> Matrix {
+        Matrix::concat(other, self)
+    }
+
+    /// `MapPoint`.
+    pub fn map_point(&self, p: Point) -> Point {
+        let v = &self.values;
+        let x = v[0] * p.x + v[1] * p.y + v[2];
+        let y = v[3] * p.x + v[4] * p.y + v[5];
+        if !self.has_perspective() {
+            return Point::new(x, y);
+        }
+        let w = v[6] * p.x + v[7] * p.y + v[8];
+        let w = if w != 0.0 { 1.0 / w } else { w };
+        Point::new(x * w, y * w)
+    }
+
+    /// `MapRect`: the bounds of the mapped corners.
+    pub fn map_rect(&self, r: Rect) -> Rect {
+        let pts = [Point::new(r.left, r.top), Point::new(r.right, r.top), Point::new(r.right, r.bottom), Point::new(r.left, r.bottom)]
+            .map(|p| self.map_point(p));
+        let (mut out, mut first) = (Rect::EMPTY, true);
+        for p in pts {
+            if first {
+                out = Rect::new(p.x, p.y, p.x, p.y);
+                first = false;
+            } else {
+                out = Rect::new(out.left.min(p.x), out.top.min(p.y), out.right.max(p.x), out.bottom.max(p.y));
+            }
+        }
+        out
+    }
+
+    /// The affine part as tiny-skia's transform; `None` with perspective.
+    pub fn to_transform(&self) -> Option<tiny_skia::Transform> {
+        if self.has_perspective() {
+            return None;
+        }
+        let v = &self.values;
+        Some(tiny_skia::Transform::from_row(v[0], v[3], v[1], v[4], v[2], v[5]))
     }
 }
 

@@ -157,8 +157,10 @@ pub fn disabled_input_cover() -> gpui::Div {
     div().absolute().inset_0().block_mouse_except_scroll()
 }
 
-/// A `ComboBox` (height 40, padding 12,7 with the chevron in a 38px column) showing `text`, or the placeholder in
-/// the secondary color.
+/// A `ComboBox` (height 40, padding 12,7 with the chevron in a 38px column) showing `text`, or the placeholder as
+/// Fluent's template draws its `PlaceholderTextBlock`: `ComboBoxPlaceHolderForeground` (`BaseHigh`, the strong text
+/// color) at `TextControlPlaceholderOpacity` (0.5). On the dark control background that reads 150, where the text is
+/// 216.
 pub fn combo(id: impl Into<ElementId>, text: Option<SharedString>, placeholder: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
     div()
@@ -175,7 +177,7 @@ pub fn combo(id: impl Into<ElementId>, text: Option<SharedString>, placeholder: 
         .font_weight(FontWeight::NORMAL)
         .child(match text {
             Some(t) => div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(p.text)).child(t),
-            None => div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(p.text_secondary)).child(placeholder),
+            None => div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(p.text_strong)).opacity(0.5).child(placeholder),
         })
         .child(div().w(px(38.0)).flex().justify_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, p.text)))
 }

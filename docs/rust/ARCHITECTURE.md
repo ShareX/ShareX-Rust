@@ -20,7 +20,7 @@ for behavior and appearance until the port replaces them.
 | `sharex-ui` | GPUI building blocks styled like the Avalonia controls: theme global, icons, buttons, dropdowns, menus, tooltips. | yes |
 | `sharex-editor` | The Image Editor view and window, and the annotation toolbar shared with Region Capture. | yes |
 | `sharex-region` | Region Capture. | yes |
-| `sharex-photo-editor` | The Photo editor's core (`ShareX.PhotoEditor/Core`, PE-01): the document, layers, blend modes, the compositor, history and the Layer menu's document commands; vector paths, the text and shape layers, the project file and image import and export to come. Plain data and functions, no window; `scripts/photo-editor-parity` checks it against the C# core. | no |
+| `sharex-photo-editor` | The Photo editor's core (`ShareX.PhotoEditor/Core`, PE-01): the document, layers (raster, group, shape, text), vector paths, blend modes, the compositor, history and the Layer menu's document commands; the other layer kinds, the project file and image import and export to come. Plain data and functions, no window; `scripts/photo-editor-parity` checks it against the C# core. | no |
 | `sharex-pixel-editor` | The Pixel editor's core (`ShareX.PixelEditor/Core`, PE-04): the sprite document with layers, cels, frames, tags and slices, the palette, history, drawing, and the project, palette, image, sprite sheet and animation files. Plain data and functions, no window. | no |
 | `parity` (`benchmarking/parity`) | Visual parity checks: compares two screenshots and reports where they differ, and finds layout shifts (not shipped). | no |
 

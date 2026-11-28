@@ -16,6 +16,7 @@ use crate::history::{DocumentState, History};
 use crate::items::{AlphaChannel, ChannelView, ColorSamplerPoint, CountGroup, CountItem, Guide, NoteItem, SliceItem};
 use crate::layer::{Layer, LayerContent, LayerId};
 use crate::surface::{Mask, Surface};
+use crate::vector::{NamedPath, VectorPath};
 
 static UNTITLED: AtomicU64 = AtomicU64::new(0);
 
@@ -38,6 +39,14 @@ pub struct Changes {
     /// The layer structure, the selection or other non-pixel state changed (`StructureChanged`).
     pub structure: bool,
     pub pixels: Option<Invalidation>,
+}
+
+/// The path the pen tools edit (`ActivePath`): a saved path or the work path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivePath {
+    /// An index into [`PhotoDocument::paths`].
+    Saved(usize),
+    Work,
 }
 
 /// A layered image document (`PhotoDocument`).
@@ -66,6 +75,9 @@ pub struct PhotoDocument {
     pub active_count_group: i32,
     pub samplers: Vec<ColorSamplerPoint>,
     pub slices: Vec<SliceItem>,
+    pub paths: Vec<NamedPath>,
+    pub work_path: Option<VectorPath>,
+    pub active_path: Option<ActivePath>,
     pub file_path: Option<PathBuf>,
     pub title: String,
     pub is_dirty: bool,
@@ -106,6 +118,9 @@ impl PhotoDocument {
             active_count_group: 0,
             samplers: Vec::new(),
             slices: Vec::new(),
+            paths: Vec::new(),
+            work_path: None,
+            active_path: None,
             file_path: None,
             title,
             is_dirty: false,
@@ -450,6 +465,8 @@ impl PhotoDocument {
             count_groups: self.count_groups.clone(),
             samplers: self.samplers.clone(),
             slices: self.slices.clone(),
+            paths: self.paths.clone(),
+            work_path: self.work_path.clone(),
             composite: Default::default(),
         }
     }
@@ -457,6 +474,8 @@ impl PhotoDocument {
     /// Restores a captured state (`RestoreState`). The active layer falls back to the top layer, and only the
     /// active layer stays selected.
     pub fn restore_state(&mut self, state: &DocumentState) {
+        let active_path_name = self.active_path_name();
+        let active_was_work = self.active_path == Some(ActivePath::Work) && self.work_path.is_some();
         self.width = state.width;
         self.height = state.height;
         self.resolution = state.resolution;
@@ -475,8 +494,31 @@ impl PhotoDocument {
         self.count_groups = state.count_groups.clone();
         self.samplers = state.samplers.clone();
         self.slices = state.slices.clone();
+        self.paths = state.paths.clone();
+        self.work_path = state.work_path.clone();
+        self.active_path = if active_was_work && self.work_path.is_some() {
+            Some(ActivePath::Work)
+        } else {
+            self.paths.iter().position(|p| Some(&p.name) == active_path_name.as_ref()).map(ActivePath::Saved)
+        };
         self.notify_structure_changed();
         self.invalidate(None);
+    }
+
+    /// The active path's name: a saved path's, or "Work Path".
+    pub fn active_path_name(&self) -> Option<String> {
+        match self.active_path? {
+            ActivePath::Saved(i) => self.paths.get(i).map(|p| p.name.clone()),
+            ActivePath::Work => Some(sharex_l10n::tr(s::PathNames_WorkPath).to_string()),
+        }
+    }
+
+    /// The active path itself.
+    pub fn active_vector_path(&self) -> Option<&VectorPath> {
+        match self.active_path? {
+            ActivePath::Saved(i) => self.paths.get(i).map(|p| &p.path),
+            ActivePath::Work => self.work_path.as_ref(),
+        }
     }
 
     /// The surfaces the live document holds, for the history's memory estimate (`LiveSurfaces`).

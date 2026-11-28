@@ -11,6 +11,8 @@
 //!   the list open or closed as it was.
 //! - The mouse wheel over a focused, closed combo selects the next item (down) or the previous one, stopping at the
 //!   ends; over an open one it does nothing (`ComboBox.OnPointerWheelChanged`).
+//! - A press of any button outside the open list closes it and goes no further, the combo's own one too, which leaves
+//!   it closed (the drop-down `Popup`'s light dismiss, [`crate::dismiss::Kind::Popup`]).
 //!
 //! Screen readers see the closed part as a `ComboBox`, expanded while the list is open, whose value is the selected
 //! item, or the highlighted one while the list is open (`crate::a11y::combo_box`).
@@ -314,6 +316,11 @@ pub fn attach(
 /// highlight ([`ComboState::list`]) after this, which updates it when the list opens.
 pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, keys: ComboKeys, p: &Palette, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
     let count = keys.items.len();
+    // Under the list (drawn deferred at priority 3 by the call site), over the rest of the window.
+    let dismiss = keys.open.then(|| {
+        let set_open = keys.set_open.clone();
+        crate::dismiss::window_layer("combo-dismiss", crate::dismiss::Kind::Popup, 2, window.viewport_size(), move |w, cx| set_open(false, w, cx))
+    });
     let focused = state.update(cx, |s, _| {
         if let Some(i) = s.nav.sync(keys.open, keys.selected, count) {
             s.scroll.scroll_to_item(i);
@@ -327,7 +334,7 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
     });
     // A `ComboBox` node; the drop-down list is drawn deferred, outside it, so the highlight is its value while open.
     let value = crate::a11y::combo_value(&keys.items, keys.selected, state.read(cx).nav.highlight, keys.open);
-    let trigger = crate::a11y::combo_box(trigger, value, keys.open);
+    let trigger = crate::a11y::combo_box(trigger, value, keys.open).children(dismiss);
     if !keys.enabled {
         return trigger;
     }

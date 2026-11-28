@@ -835,7 +835,7 @@ impl StatsView {
                             let list_keys = nav.read(cx).list();
                             d.child(div().relative().child(trigger).when(self.span_open, |d| {
                                 let list = sharex_ui::form::combo_list("span-list", names, index, 140.0, list_keys, &p, move |i, w, cx| select(i, w, cx));
-                                d.child(gpui::deferred(gpui::anchored().child(div().pt(px(34.0)).child(list))).with_priority(2))
+                                d.child(gpui::deferred(div().absolute().top_0().left_0().child(gpui::anchored().child(div().pt(px(34.0)).child(list)))).with_priority(2))
                             }))
                         }),
                 )
@@ -1153,17 +1153,19 @@ impl Render for StatsView {
             .bg(hsla(p.background_main))
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .child(page)
-            .vertical_scroll_bar(&scroll, cx)
-            .when_some(tooltip, |d, (pos, view)| d.child(gpui::deferred(gpui::anchored().position(pos + point(px(12.0), px(18.0))).child(view)).with_priority(4)))
+            // Before the body: deferred layers of the same priority stack in the order they are laid out, so the open
+            // list or menu in the body stays above the layer that closes it.
             .when(self.span_open, |d| {
                 let e = cx.entity().downgrade();
-                d.child(sharex_ui::flyout::dismiss_layer(move |_, cx| {
+                d.child(sharex_ui::dismiss::window_layer("stats-span-dismiss", sharex_ui::dismiss::Kind::Popup, 2, window.viewport_size(), move |_, cx| {
                     let _ = e.update(cx, |v, cx| {
                         v.span_open = false;
                         cx.notify();
                     });
                 }))
             })
+            .child(page)
+            .vertical_scroll_bar(&scroll, cx)
+            .when_some(tooltip, |d, (pos, view)| d.child(gpui::deferred(gpui::anchored().position(pos + point(px(12.0), px(18.0))).child(view)).with_priority(4)))
     }
 }
