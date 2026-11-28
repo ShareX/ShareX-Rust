@@ -10,10 +10,12 @@ mod crop;
 mod paint;
 mod retouch;
 mod stamp;
+mod transform;
 mod fill;
 mod frame;
 mod lasso;
 mod manager;
+mod move_tool;
 mod navigation;
 mod ruler;
 mod sampling;
@@ -45,6 +47,8 @@ pub use auto_selection::{MagicWandTool, ObjectSelectionTool, QuickSelectionTool,
 pub use lasso::{LassoTool, MagneticLassoTool, PolygonalLassoTool};
 pub use selection::{MarqueeStyle, MarqueeTool, SELECTION_MODES, SelectionBase, SingleLineMarqueeTool, selection_mode_tip};
 pub use manager::{ToolGroup, ToolManager, default_layout, shortcut};
+pub use move_tool::MoveTool;
+pub use transform::{TransformMode, TransformTool};
 pub use navigation::{HandTool, RotateViewTool, ZoomTool};
 pub use ruler::RulerTool;
 pub use sampling::{ColorSamplerTool, EyedropperTool};
@@ -290,6 +294,15 @@ pub enum EditorCommand {
     RotateCanvasOrLayer { degrees: f32, canvas: bool },
     /// File > Place into Frame... (the Frame tool's Place Image... button): pick an image for the active frame.
     PlaceIntoFrame,
+    /// Layer > Align (the Move tool's align buttons, `EditorCommands.AlignLayers`), which the window commits.
+    AlignLayers(crate::commands::LayerAlignment),
+}
+
+/// What a tool asks the manager to do once its event is handled. C#'s tools call `Host.Tools` themselves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolRequest {
+    /// `Host.Tools.Select(tool)`: Free Transform going back to the tool it came from.
+    Select(ToolId),
 }
 
 /// The result of a [`BusyJob`].
@@ -610,6 +623,16 @@ pub trait Tool: Any {
     }
     /// Whether an interaction is under way that Enter or Escape finishes.
     fn has_pending_operation(&self, _host: &dyn EditorHost) -> bool {
+        false
+    }
+    /// A request for the manager, taken after each event the manager hands this tool.
+    fn take_request(&mut self) -> Option<ToolRequest> {
+        None
+    }
+    /// Whether a press goes to Free Transform instead (the Move tool's transform controls). The manager asks before
+    /// [`Self::pointer_down`], starts the transform and hands it the press; when the transform can't start the press
+    /// comes here as usual.
+    fn transform_handle_at(&self, _host: &dyn EditorHost, _input: &ToolInput) -> bool {
         false
     }
     fn activate(&mut self, _host: &mut dyn EditorHost) {}

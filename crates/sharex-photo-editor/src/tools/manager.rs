@@ -3,13 +3,14 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use super::{EditorHost, Key, Modifiers, Tool, ToolId};
+use super::{EditorHost, Key, Modifiers, Tool, ToolId, ToolRequest, TransformMode, TransformTool};
+use crate::geometry::{Matrix, Rect};
 use super::{
     AdjustmentBrushKind, ArtHistoryBrushTool, BackgroundEraserTool, BlurKind, BrushKindBrush, ColorReplacementTool, DodgeBurnTool, EraserTool,
     CloneStampKind, ContentAwareMoveTool, HealingBrushTool, HistoryBrushKind, MixerKind, PatchTool, PatternStampKind, RedEyeTool, SpotHealingTool, Painting, PencilTool, SharpenKind, SmudgeTool, SpongeTool,
     ColorSamplerTool, CountTool, EyedropperTool, GradientTool, HandTool, MagicEraserTool, PaintBucketTool, LassoTool, MagicWandTool, MagneticLassoTool, MarqueeTool, NoteTool, ObjectSelectionTool,
     PolygonalLassoTool, QuickSelectionTool, RotateViewTool, SelectionBrushTool, SingleLineMarqueeTool, ZoomTool, ArtboardTool, CropTool,
-    FrameTool, PerspectiveCropTool, RulerTool, SliceSelectTool, SliceTool,
+    FrameTool, MoveTool, PerspectiveCropTool, RulerTool, SliceSelectTool, SliceTool,
 };
 
 /// A toolbar slot: one or more tools sharing a flyout (`ToolGroup`).
@@ -129,6 +130,8 @@ fn create_all(host: &dyn EditorHost) -> Vec<Box<dyn Tool>> {
         Box::new(FrameTool::default()),
         Box::new(RulerTool::default()),
         Box::new(ArtboardTool::default()),
+        Box::new(MoveTool::default()),
+        Box::new(TransformTool::default()),
         Box::new(EyedropperTool::default()),
         Box::new(GradientTool::default()),
         Box::new(PaintBucketTool::default()),
@@ -231,7 +234,11 @@ impl ToolManager {
         if id == self.active || !self.tools.contains_key(&id) {
             return false;
         }
+        let old = self.active;
         self.active_mut().deactivate(host);
+        // A tool can select another while it deactivates (Free Transform commits and goes back to its tool): as in
+        // C#, that select runs first, inside this one.
+        self.run_requests(host, old);
         self.previous = Some(self.active);
         self.active = id;
         if let Some(g) = self.find_group(id) {
@@ -239,6 +246,60 @@ impl ToolManager {
         }
         self.active_mut().activate(host);
         true
+    }
+
+    /// Carries out what a tool asked for while handling an event ([`Tool::take_request`]).
+    fn run_requests(&mut self, host: &mut dyn EditorHost, tool: ToolId) {
+        while let Some(request) = self.tools.get_mut(&tool).and_then(|t| t.take_request()) {
+            match request {
+                ToolRequest::Select(id) => {
+                    self.select(host, id);
+                }
+            }
+        }
+    }
+
+    /// Runs `f` on a tool, then whatever the tool asked for. The window sends events through the manager's methods,
+    /// which use this; a test harness that drives one tool directly uses it too.
+    pub fn with_tool<R>(&mut self, host: &mut dyn EditorHost, tool: ToolId, f: impl FnOnce(&mut dyn Tool, &mut dyn EditorHost) -> R) -> Option<R> {
+        let t = self.tools.get_mut(&tool)?;
+        let result = f(t.as_mut(), host);
+        self.run_requests(host, tool);
+        Some(result)
+    }
+
+    /// Starts Free Transform on the active layer or selection (`TransformTool.Begin`: Edit > Free Transform and the
+    /// Edit > Transform commands): makes it active, remembering the tool to go back to. False when nothing can be
+    /// transformed (the tool has said why).
+    pub fn begin_transform(&mut self, host: &mut dyn EditorHost, mode: TransformMode, history_name: Option<String>) -> bool {
+        let active = self.active;
+        let Some(transform) = self.get_as_mut::<TransformTool>() else { return false };
+        let began = transform.begin(host, mode, history_name);
+        self.run_requests(host, ToolId::FreeTransform);
+        if !began {
+            return false;
+        }
+        let transform = self.get_as_mut::<TransformTool>().unwrap();
+        if active != ToolId::FreeTransform {
+            transform.return_to = Some(active);
+        }
+        self.select(host, ToolId::FreeTransform);
+        host.refresh_options();
+        host.invalidate_overlay();
+        true
+    }
+
+    /// `TransformTool.ApplyImmediate`: a matrix over the layer's (or selection's) bounds applied at once and recorded
+    /// as `history_name` (rotate 90, flip and the other Edit > Transform commands).
+    pub fn apply_transform(&mut self, host: &mut dyn EditorHost, matrix_for_bounds: &dyn Fn(Rect) -> Matrix, history_name: &str) {
+        if !self.begin_transform(host, TransformMode::Free, Some(history_name.to_string())) {
+            return;
+        }
+        self.with_tool(host, ToolId::FreeTransform, |t, h| {
+            let transform = t.as_any_mut().downcast_mut::<TransformTool>().unwrap();
+            transform.set_quad_from(matrix_for_bounds);
+            transform.commit(h);
+        });
     }
 
     /// Applies a customised toolbar (`ApplyLayout`): each saved group's tool names, and the tools hidden through
@@ -316,46 +377,63 @@ impl ToolManager {
         true
     }
 
-    /// Hands a press to the active tool. The window sends every canvas event through these, so tools that hand the
-    /// pointer to another tool (Move to Free Transform, in a later part) can do it here.
+    /// Hands a press to the active tool, or to Free Transform when it lands on the Move tool's transform controls.
     pub fn pointer_down(&mut self, host: &mut dyn EditorHost, input: &super::ToolInput) {
-        self.active_mut().pointer_down(host, input);
+        self.pointer_down_to(host, self.active, input);
+    }
+
+    /// [`Self::pointer_down`] for a given tool (C#'s test harness sends events to a tool that is not the active one).
+    pub fn pointer_down_to(&mut self, host: &mut dyn EditorHost, tool: ToolId, input: &super::ToolInput) {
+        let hand_off = self.tools.get(&tool).is_some_and(|t| t.transform_handle_at(host, input));
+        if hand_off && self.begin_transform(host, TransformMode::Free, None) {
+            self.with_tool(host, ToolId::FreeTransform, |t, h| t.pointer_down(h, input));
+            return;
+        }
+        self.with_tool(host, tool, |t, h| t.pointer_down(h, input));
     }
 
     pub fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &super::ToolInput) {
-        self.active_mut().pointer_move(host, input);
+        self.with_tool(host, self.active, |t, h| t.pointer_move(h, input));
     }
 
     pub fn pointer_up(&mut self, host: &mut dyn EditorHost, input: &super::ToolInput) {
-        self.active_mut().pointer_up(host, input);
+        self.with_tool(host, self.active, |t, h| t.pointer_up(h, input));
     }
 
     pub fn key_down(&mut self, host: &mut dyn EditorHost, key: Key, modifiers: Modifiers) -> bool {
-        self.active_mut().key_down(host, key, modifiers)
+        self.with_tool(host, self.active, |t, h| t.key_down(h, key, modifiers)).unwrap_or(false)
     }
 
     pub fn key_up(&mut self, host: &mut dyn EditorHost, key: Key, modifiers: Modifiers) -> bool {
-        self.active_mut().key_up(host, key, modifiers)
+        self.with_tool(host, self.active, |t, h| t.key_up(h, key, modifiers)).unwrap_or(false)
+    }
+
+    /// A change in the active tool's options bar.
+    pub fn set_option(&mut self, host: &mut dyn EditorHost, id: &str, value: super::OptionValue) {
+        self.with_tool(host, self.active, |t, h| t.set_option(h, id, value));
+    }
+
+    /// The active tool's Commit (Enter, the Commit button, the window's commit before another command).
+    pub fn commit(&mut self, host: &mut dyn EditorHost) {
+        self.with_tool(host, self.active, |t, h| t.commit(h));
+    }
+
+    pub fn cancel(&mut self, host: &mut dyn EditorHost) {
+        self.with_tool(host, self.active, |t, h| t.cancel(h));
     }
 
     /// A tick of the timer a tool started with [`EditorHost::start_timer`].
     pub fn timer_tick(&mut self, host: &mut dyn EditorHost, tool: ToolId) {
-        if let Some(t) = self.tools.get_mut(&tool) {
-            t.timer_tick(host);
-        }
+        self.with_tool(host, tool, |t, h| t.timer_tick(h));
     }
 
     /// Hands a finished [`super::BusyJob`]'s result back to the tool that started it.
     pub fn busy_finished(&mut self, host: &mut dyn EditorHost, tool: ToolId, result: super::BusyResult) {
-        if let Some(t) = self.tools.get_mut(&tool) {
-            t.busy_finished(host, result);
-        }
+        self.with_tool(host, tool, |t, h| t.busy_finished(h, result));
     }
 
     /// Hands the answer to a [`super::TextPrompt`] back to the tool that asked.
     pub fn answer_prompt(&mut self, host: &mut dyn EditorHost, tool: ToolId, answer: Option<String>) {
-        if let Some(t) = self.tools.get_mut(&tool) {
-            t.prompt_answered(host, answer);
-        }
+        self.with_tool(host, tool, |t, h| t.prompt_answered(h, answer));
     }
 }

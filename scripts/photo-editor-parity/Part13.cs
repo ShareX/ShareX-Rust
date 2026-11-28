@@ -77,6 +77,8 @@ static class Part13
     }
 
     /// <summary>The options bar's controls, flattened in order, the way tests/tools.rs flattens its options.</summary>
+    public static List<(Control Control, string Text)> FlattenOptions(Panel root) => Flatten(root);
+
     static List<(Control Control, string Text)> Flatten(Panel root)
     {
         List<(Control, string)> list = [];
@@ -212,6 +214,18 @@ static class Part13
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; layer 1 10 8 5 4; tool Frame; options; down 104 80 - 1 1; move 156 112 - 1 1; up 156 112 - 1 1; dumpdoc; option ellipse 1 click; options; down 176 92 - 1 1; move 216 152 S 1 1; up 216 152 S 1 1; dumpdoc; down 166 92 - 1 1; move 168 94 - 1 1; up 168 94 - 1 1; dumpdoc; select 1; down 100 76 - 1 1; move 196 162 C 1 1; up 196 162 C 1 1; dumpdoc; down 126 92 - 1 1; up 126 92 - 1 1; dumpdoc; option clearcontent 4 click; dumpdoc; option clearcontent 4 click; option rectangle 0 click; options",
         // Artboard.
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Artboard; options; down 104 80 - 1 1; move 156 112 - 1 1; up 156 112 - 1 1; dumpdoc; down 126 76 - 1 1; move 142 84 - 1 1; up 142 84 - 1 1; dumpdoc; down 106 82 - 1 1; up 107 83 - 1 1; dumpdoc; option add 3 click; dumpdoc; option size 1 i:6; options; down 116 92 - 1 1; up 116 92 - 1 1; dumpdoc",
+        // Move and Free Transform.
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Move; options; dumptool; down 136 112 - 1 1; move 150 122 - 1 1; move 152 123 S 1 1; up 152 123 S 1 1; dumpdoc; key Right -; key Down S; key A -; dumpdoc; options",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; guide v 10; guide h 6; tool Move; down 136.8 140 - 1 1; move 161.6 140 - 1 1; up 161.6 140 - 1 1; dumpdoc; down 200 96 - 1 1; move 200 40 - 1 1; up 200 40 - 1 1; dumpdoc; settings lockguides 1; down 160 140 - 1 1; move 168 140 - 1 1; up 168 140 - 1 1; dumpdoc; settings lockguides 0; settings showguides 0; down 168 140 - 1 1; move 172 144 - 1 1; up 172 144 - 1 1; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; selrect 4 4 12 10; tool Move; down 128 100 - 1 1; dumpdoc; move 160 148 - 1 1; dumpdoc; up 160 148 - 1 1; dumpdoc; selrect 2 2 8 8; down 112 88 A 1 1; move 140 100 A 1 1; up 140 100 A 1 1; dumpdoc; key Left -; key Up S; dumpdoc; down 116 92 - 1 1; up 116 92 - 1 1; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; layer 1 8 6 20 14; select 0; tool Move; settings autoselect 1; down 196 136 - 1 1; move 180 128 - 1 1; up 180 128 - 1 1; dumpdoc; settings autoselect 0; select 0; down 168 124 C 1 1; up 168 124 C 1 1; dumpdoc; down 168 124 A 1 1; move 172 132 A 1 1; up 172 132 A 1 1; dumpdoc; down 168 124 A 1 1; up 168 124 A 1 1; dumpdoc; group 1; settings groups 1; select 0; down 168 124 C 1 1; move 164 124 C 1 1; up 164 124 C 1 1; dumpdoc; selectlayers 0 2; down 104 80 - 1 1; move 112 84 - 1 1; up 112 84 - 1 1; dumpdoc; key Right S; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Move; option autoselect 0 b:1; option autoselectgroups 1 i:1; options; option controls 2 b:0; options; dumptool; option autoselect 0 b:0; option controls 2 b:1; lockposition; options; down 136 112 - 1 1; up 136 112 - 1 1; key Right -; down 96 72 - 1 1; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; layer 1 8 6 20 14; tool Move; down 176 128 - 1 1; dumptool; tool FreeTransform; move 168 120 - 1 1; up 168 120 - 1 1; dumptool; options; move 168 120 - 1 1; down 192 152 - 1 1; move 200 160 S 1 1; up 200 160 S 1 1; dumptool; key Right S; dumptool; key Enter -; dumptool; dumpdoc; tool Move; down 208 152 - 1 1; tool FreeTransform; move 216 160 A 1 1; up 216 160 A 1 1; key Escape -; dumptool; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; layer 1 8 6 20 14; transform Free; tool FreeTransform; dumptool; down 192 128 - 1 1; move 200 128 C 1 1; up 200 128 C 1 1; dumptool; down 208 128 - 1 1; move 216 120 C 1 1; up 216 120 C 1 1; dumptool; down 208 152 - 1 1; move 220 160 CAS 1 1; up 220 160 CAS 1 1; dumptool; down 192 140 - 1 1; move 196 146 S 1 1; up 196 146 S 1 1; dumptool; down 256 192 - 1 1; move 240 208 S 1 1; up 240 208 S 1 1; dumptool; down 256 192 - 1 1; move 248 204 - 1 1; up 248 204 - 1 1; dumptool; options; option x 1 n:20; dumptool; option angle 13 n:10; dumptool; option interpolation 17 i:0; option commit 20 click; dumptool; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; layer 1 8 6 20 14; transform Rotate; tool FreeTransform; down 208 128 - 1 1; move 216 152 - 1 1; up 216 152 - 1 1; dumptool; option cancel 19 click; dumptool; transform Skew; tool FreeTransform; down 208 140 - 1 1; move 208 156 - 1 1; up 208 156 - 1 1; dumptool; down 192 152 - 1 1; move 196 164 S 1 1; up 196 164 S 1 1; dumptool; option h 10 n:50; option w 7 n:150; dumptool; key Enter -; transform Perspective; tool FreeTransform; down 176 128 - 1 1; move 180 120 - 1 1; up 180 120 - 1 1; dumptool; transform Distort; down 176 152 - 1 1; move 164 160 - 1 1; up 164 160 - 1 1; key Enter -; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; selrect 4 4 12 10; transform Scale; tool FreeTransform; dumpdoc; dumptool; down 144 112 - 1 1; move 152 120 A 1 1; up 152 120 A 1 1; dumptool; key Escape -; dumpdoc; dumptool; transform Free; tool FreeTransform; down 128 100 - 1 1; move 140 112 - 1 1; up 140 112 - 1 1; option commit 20 click; dumpdoc; flip; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool FreeTransform; lockposition; transform Free; dumptool; unlockposition; lockpixels; selrect 4 4 12 10; transform Free; dumptool; unlock; selrect 15 0 18 5; transform Free; dumptool; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Move; key Right -; transform Free; tool FreeTransform; undo; key Right -; dumptool; dumpdoc; transform Free; down 116 92 - 1 1; move 124 96 - 1 1; up 124 96 - 1 1; activate Brush; dumptool; dumpdoc; transform Free; tool FreeTransform; key Down -; undo; down 116 92 - 1 1; dumptool; transform Free; undo; move 120 96 - 1 1; down 120 96 - 1 1; move 128 104 - 1 1; dumptool",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; layer 1 6 6 20 16; tool Artboard; down 56 32 - 1 1; move 136 112 S 1 1; up 136 112 S 1 1; dumpdoc; select 0; layer 2 4 4 26 2; down 186 132 - 1 1; move 226 172 - 1 1; up 226 172 - 1 1; dumpdoc",
     ];
 
@@ -228,7 +242,7 @@ static class Part13
 
     /// <summary>The options bar's controls need Avalonia's platform services (cursors, geometry): set it up without
     /// starting an application.</summary>
-    static void SetupAvalonia()
+    internal static void SetupAvalonia()
     {
         if (Application.Current == null) AppBuilder.Configure<Application>().UsePlatformDetect().SetupWithoutStarting();
     }
@@ -431,6 +445,45 @@ static class Part13
                         extra = "options " + string.Join(" / ", Flatten(builder.Root).Select(f => f.Text));
                         break;
                     }
+                case "transform":
+                    extra = "began=" + (((TransformTool)manager.Get(ToolId.FreeTransform)).Begin(Enum.Parse<TransformMode>(a[1])) ? 1 : 0);
+                    break;
+                case "flip": ((TransformTool)manager.Get(ToolId.FreeTransform)).ApplyImmediate(b => SKMatrix.CreateScale(-1, 1, b.MidX, b.MidY), "Flip Horizontal"); break;
+                case "activate": manager.Select(Enum.Parse<ToolId>(a[1])); break;
+                case "undo": host.Document!.History.Undo(); break;
+                case "settings":
+                    {
+                        bool on = a[2] == "1";
+                        switch (a[1])
+                        {
+                            case "autoselect": host.Settings.MoveAutoSelect = on; break;
+                            case "groups": host.Settings.MoveAutoSelectGroups = on; break;
+                            case "controls": host.Settings.MoveShowTransformControls = on; break;
+                            case "lockguides": host.Settings.LockGuides = on; break;
+                            case "showguides": host.Settings.ShowGuides = on; break;
+                        }
+                        continue;
+                    }
+                case "lockposition": host.Document!.ActiveLayer!.LockPosition = true; continue;
+                case "unlockposition": host.Document!.ActiveLayer!.LockPosition = false; continue;
+                case "selectlayers":
+                    {
+                        // The layers selected in the Layers panel, by their place in AllLayers; the last is active.
+                        PhotoDocument doc = host.Document!;
+                        doc.SelectedLayerIds.Clear();
+                        foreach (string place in a.Skip(1)) doc.SelectedLayerIds.Add(doc.AllLayers.ElementAt(int.Parse(place)).Id);
+                        doc.ActiveLayer = doc.AllLayers.ElementAt(int.Parse(a[^1]));
+                        continue;
+                    }
+                case "group":
+                    {
+                        // A new group on top holding the layer at that place in AllLayers.
+                        PhotoDocument doc = host.Document!;
+                        GroupLayer group = new("Group 1");
+                        doc.Root.Add(group);
+                        group.Add(doc.AllLayers.ElementAt(int.Parse(a[1])));
+                        continue;
+                    }
                 case "guide": host.Document!.Guides.Add(new Guide(a[1] == "h", float.Parse(a[2], CultureInfo.InvariantCulture))); continue;
                 case "layer":
                     {
@@ -457,6 +510,8 @@ static class Part13
                             PerspectiveCropTool p => "quad " + (F(p, "_quad") is SKPoint[] q ? string.Join(" ", q.Select(c => Bits(c.X, c.Y))) : "-") + $" pending={(p.HasPendingOperation ? 1 : 0)}",
                             RulerTool r => $"ruler {(F(r, "_a") is SKPoint pa ? Bits(pa.X, pa.Y) : "-")} {(F(r, "_b") is SKPoint pb ? Bits(pb.X, pb.Y) : "-")} {Bits(r.Angle)} {Bits(r.Length)}",
                             SliceSelectTool s => $"selected={(s.Selected is SliceItem item ? host.Document!.Slices.IndexOf(item) : -1)}",
+                            TransformTool ft => $"transform active={(ft.IsActive ? 1 : 0)} quad={string.Join(" ", ((SKPoint[])F(ft, "_quad")!).Select(c => Bits(c.X, c.Y)))} source={Bits(((SKRect)F(ft, "_source")!).Left, ((SKRect)F(ft, "_source")!).Top, ((SKRect)F(ft, "_source")!).Right, ((SKRect)F(ft, "_source")!).Bottom)} mode={ft.ForcedMode} interpolation={ft.Interpolation} tool={manager.Active.Id} previous={manager.Previous?.Id.ToString() ?? "-"}",
+                            MoveTool => $"move tool={manager.Active.Id} previous={manager.Previous?.Id.ToString() ?? "-"}",
                             _ => throw new InvalidOperationException(raw)
                         };
                         break;
@@ -590,6 +645,7 @@ static class Part13Bench
                 host.Document = d;
                 host.View = new DocumentView(d) { Viewport = new Size(w, h) };
                 ToolManager tools = new(host);
+                host.Tools = tools;
                 ToolInput At(float x, float y, KeyModifiers m) => new() { Doc = new SKPoint(x, y), Screen = new Point(x, y), LeftButton = true, IsPressed = true, Modifiers = m };
                 Stopwatch sw = Stopwatch.StartNew();
                 run(tools.Get(id), At);
@@ -669,6 +725,39 @@ static class Part13Bench
         Tool("frame from the layer", ToolId.Frame, (t, at) =>
         {
             t.PointerDown(at(100, 100, KeyModifiers.Control)); t.PointerMove(at(1800, 1000, KeyModifiers.Control)); t.PointerUp(at(1800, 1000, KeyModifiers.Control));
+        });
+        Tool("move layer, 100 steps", ToolId.Move, (t, at) =>
+        {
+            t.PointerDown(at(900, 500, 0));
+            for (int i = 1; i <= 100; i++) t.PointerMove(at(900 + i * 3, 500 + i, 0));
+            t.PointerUp(at(1200, 600, 0));
+        });
+        Tool("move selection 400 x 300, 100 steps", ToolId.Move, (t, at) =>
+        {
+            PhotoDocument d = t.Host().Document!;
+            d.SetSelection(MaskOps.FromRect(new SKRectI(700, 400, 1100, 700), d.Width, d.Height));
+            t.PointerDown(at(900, 500, 0));
+            for (int i = 1; i <= 100; i++) t.PointerMove(at(900 + i * 3, 500 + i, 0));
+            t.PointerUp(at(1200, 600, 0));
+        });
+        Tool("free transform scale, 10 moves, commit", ToolId.FreeTransform, (t, at) =>
+        {
+            TransformTool ft = (TransformTool)t;
+            ft.Begin(TransformMode.Free);
+            ft.PointerDown(at(1920, 1080, 0));
+            for (int i = 1; i <= 10; i++) ft.PointerMove(at(1920 - i * 20, 1080 - i * 12, 0));
+            ft.PointerUp(at(1720, 960, 0));
+            ft.Commit();
+        });
+        Tool("free transform rotate 10 degrees, commit", ToolId.FreeTransform, (t, at) =>
+        {
+            TransformTool ft = (TransformTool)t;
+            ft.Begin(TransformMode.Free);
+            Part13.SetupAvalonia();
+            OptionsBuilder builder = new(t.Host());
+            ft.BuildOptions(builder);
+            ((NumericUpDown)Part13.FlattenOptions(builder.Root)[13].Control).Value = 10;
+            ft.Commit();
         });
         Tool("artboard around the layer", ToolId.Artboard, (t, at) =>
         {
