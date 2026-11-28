@@ -20,6 +20,9 @@ pub enum TextAlignment {
 }
 
 impl TextAlignment {
+    /// Every member, in the C# enum's order (its numbers).
+    pub const ALL: [TextAlignment; 4] = [TextAlignment::Left, TextAlignment::Center, TextAlignment::Right, TextAlignment::Justify];
+
     pub fn id(self) -> &'static str {
         match self {
             TextAlignment::Left => "Left",
@@ -46,6 +49,9 @@ pub enum TextAntiAlias {
 }
 
 impl TextAntiAlias {
+    /// Every member, in the C# enum's order (its numbers).
+    pub const ALL: [TextAntiAlias; 5] = [TextAntiAlias::None, TextAntiAlias::Sharp, TextAntiAlias::Crisp, TextAntiAlias::Strong, TextAntiAlias::Smooth];
+
     pub fn id(self) -> &'static str {
         match self {
             TextAntiAlias::None => "None",

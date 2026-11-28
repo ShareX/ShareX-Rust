@@ -16,3 +16,6 @@ image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
+# Saving GIF and BMP as the C# app does: ShareX's own adaptive GIF quantizer and BMP writer, which the Image converter
+# already ports (`image_converter::save`).
+sharex-tools.workspace = true

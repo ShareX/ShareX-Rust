@@ -7969,9 +7969,14 @@ dependencies = [
  "serde_json",
  "sharex-imaging",
  "sharex-l10n",
+ "sharex-tools",
  "tiny-skia",
  "zip",
 ]
+
+[[package]]
+name = "sharex-photo-editor-ui"
+version = "0.1.0"
 
 [[package]]
 name = "sharex-pixel-editor"

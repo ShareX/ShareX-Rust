@@ -410,7 +410,8 @@ impl CustomUploaderSettings {
         let headers = rows(&item.headers, window, cx);
         let arguments = rows(&item.arguments, window, cx);
         let data_text = item.data.clone();
-        let data = cx.new(|cx| sharex_ui::scroll_bar::text_area(sharex_ui::text_area::centred(TextareaState::new(window, cx)).default_value(data_text)));
+        // `TextWrapping="NoWrap"`: a long line runs off to the right and the box scrolls sideways.
+        let data = cx.new(|cx| sharex_ui::text_area::centred(TextareaState::new(window, cx).soft_wrap(false), cx).default_value(data_text));
         subs.push(cx.subscribe(&data, |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 this.apply(cx);
@@ -1132,14 +1133,13 @@ impl CustomUploaderSettings {
         let select = by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx));
         let keys = ComboKeys::new(open, items.clone(), Some(selected), set_open, select).enabled(enabled);
         let (trigger, list_keys) = combo::attach(id, trigger, keys, &p, window, cx);
-        div().relative().child(trigger).when(open, |d| d.child(self.combo_popup(which, items, selected, width, list_keys, cx)))
+        div().relative().child(trigger).when(open, |d| combo::with_drop_down(d, self.combo_popup(which, items, selected, width, list_keys, cx), 2))
     }
 
     fn combo_popup(&self, which: Combo, items: Vec<SharedString>, selected: usize, width: f32, keys: combo::ListKeys, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         // The C# combos here list plain strings (GET, POST, ...), so their items are SemiBold `TextBlock`s.
-        let list = combo_list("combo-list", items, selected, width, keys, &p,by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx)));
-        gpui::deferred(div().absolute().top_0().left_0().child(gpui::anchored().child(div().pt(px(32.0)).child(list)))).with_priority(2)
+        combo_list("combo-list", items, selected, width, keys, &p, by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx)))
     }
 
     fn section(&mut self, item: &CustomUploaderItem, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

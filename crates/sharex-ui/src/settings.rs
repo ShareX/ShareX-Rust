@@ -11,7 +11,8 @@ use crate::scroll_bar::ScrollBarExt;
 use crate::code_menu::CodeEntry;
 use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box, settings_text_box_for, text_box_frame_for};
 use crate::{hsla, icon, Theme};
-use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui::component::Sizable as _;
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -35,6 +36,8 @@ pub enum Row {
     Combo { label: Option<SharedString>, options: Vec<SharedString>, get: Get<usize>, set: Set<usize>, enabled: Option<Get<bool>>, min_width: f32 },
     /// `code_menu`: the box's variables menu ([`Row::code_menu`]).
     Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool, code_menu: Option<Vec<CodeEntry>> },
+    /// A multi-line text box ([`Row::text_area`]).
+    TextArea { label: Option<SharedString>, get: Get<String>, set: Set<String>, min_height: f32 },
     Number { label: SharedString, min: f64, max: f64, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString> },
     Buttons(Vec<(SharedString, Action)>),
     /// A text box with buttons after it (`Grid ColumnDefinitions="*,Auto,Auto"`), like a path with Browse and Open.
@@ -74,6 +77,14 @@ impl Row {
 
     pub fn text(label: impl Into<SharedString>, get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static) -> Self {
         Row::Text { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), password: false, code_menu: None }
+    }
+
+    /// A multi-line `TextBox.form-control` (`AcceptsReturn`, `TextWrapping = Wrap`, `MinHeight = min_height`): Enter
+    /// adds a line, long lines wrap, and with ShareX's `TextBox` style (`VerticalContentAlignment = Center`) the lines
+    /// sit in the middle of the box, which grows with them past `min_height` while the page scrolls
+    /// ([`crate::text_area::VerticalContent::Center`]).
+    pub fn text_area(label: impl Into<SharedString>, min_height: f32, get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static) -> Self {
+        Row::TextArea { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), min_height }
     }
 
     pub fn number(label: impl Into<SharedString>, min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Self {
@@ -154,7 +165,7 @@ impl Row {
     pub(crate) fn control_name(&self) -> SharedString {
         match self {
             Row::Check { label, .. } | Row::Number { label, .. } => label.clone(),
-            Row::Combo { label, .. } | Row::Text { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.clone().unwrap_or_default(),
+            Row::Combo { label, .. } | Row::Text { label, .. } | Row::TextArea { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.clone().unwrap_or_default(),
             Row::Visible { row, .. } => row.control_name(),
             _ => SharedString::default(),
         }
@@ -163,7 +174,7 @@ impl Row {
     fn label(&self) -> Option<&str> {
         match self {
             Row::Check { label, .. } | Row::Number { label, .. } | Row::LabeledCustom { label, .. } => Some(label),
-            Row::Combo { label, .. } | Row::Text { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.as_deref(),
+            Row::Combo { label, .. } | Row::Text { label, .. } | Row::TextArea { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.as_deref(),
             Row::Hint(t) => Some(t),
             Row::Visible { row, .. } => row.label(),
             _ => None,
@@ -257,6 +268,8 @@ pub struct SettingsView {
     /// without room there, above it (Avalonia's `Popup` placement).
     color_buttons: Rc<std::cell::RefCell<HashMap<String, gpui::Bounds<gpui::Pixels>>>>,
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
+    /// The states of the `Row::TextArea` boxes, by row key.
+    text_areas: HashMap<String, (Entity<TextareaState>, Subscription)>,
     /// The stored value each `Row::TextButtons` box last showed, by row key.
     synced: HashMap<String, String>,
     focus: FocusHandle,
@@ -331,6 +344,7 @@ impl SettingsView {
             open_color: None,
             color_buttons: Rc::default(),
             inputs: HashMap::new(),
+            text_areas: HashMap::new(),
             synced: HashMap::new(),
             focus: crate::focus::initial_focus(window, cx),
             page_scroll: gpui::ScrollHandle::new(),
@@ -416,6 +430,26 @@ impl SettingsView {
         state
     }
 
+    /// The state of a [`Row::TextArea`] box, made on its first render: wrapping, and as tall as its lines so the box
+    /// can centre them and grow with them ([`crate::text_area::centred`]).
+    fn text_area(&mut self, key: &str, value: String, set: Set<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
+        if let Some((state, _)) = self.text_areas.get(key) {
+            return state.clone();
+        }
+        let state = cx.new(|cx| crate::text_area::centred(TextareaState::new(window, cx).soft_wrap(true), cx).default_value(value));
+        let on_change = self.on_change.clone();
+        let sub = cx.subscribe(&state, move |_, state, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                let v = state.read(cx).value().to_string();
+                set(v, cx);
+                on_change(cx);
+                cx.notify();
+            }
+        });
+        self.text_areas.insert(key.to_string(), (state.clone(), sub));
+        state
+    }
+
     fn row(&mut self, key: String, row: &Row, label_width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
         let d = Theme::get(cx).density.clone();
@@ -496,7 +530,7 @@ impl SettingsView {
                     let list = combo_list(SharedString::from(format!("{key}-list")), options.clone(), selected, *min_width, nav.read(cx).list(), &p, move |i, w, cx| {
                         select(i, w, cx)
                     });
-                    wrapper = wrapper.child(div().absolute().top(px(control_h + 2.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(2)));
+                    wrapper = crate::combo::with_drop_down(wrapper, list, 2);
                 }
                 labeled(label, wrapper.into_any_element())
             }
@@ -509,6 +543,27 @@ impl SettingsView {
                     None => input,
                 };
                 let control = settings_text_box_for(&state.focus_handle(cx), true, &p, &d).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
+                labeled(label, div().flex_1().flex().child(control).into_any_element())
+            }
+            Row::TextArea { label, get, set, min_height } => {
+                let value = get(cx);
+                let state = self.text_area(&key, value, set.clone(), window, cx);
+                let size = gpui::component::Size::XSmall;
+                // `TextBox` text: Inter 14, at its own line height (ascent and descent), as Avalonia lays the lines.
+                let text_area = crate::text_menu::textarea(
+                    Textarea::new(&state).appearance(false).aria_label(row.control_name()).with_size(size).text_size(px(14.0)).line_height(px(14.0 * crate::fonts::INTER_LINE_HEIGHT)),
+                    &state,
+                );
+                // The box's padding (`ControlPadding`) less the editor padding GPUI Kit keeps at the text's left and right.
+                let px_frame = (d.settings_control_padding.left - f32::from(size.input_px())).max(0.0);
+                let control = crate::text_area::text_area_box(&state, crate::text_area::VerticalContent::Center, size, true, &p, text_area, cx)
+                    .min_w(px(300.0))
+                    .flex_1()
+                    .min_h(px(*min_height))
+                    .px(px(px_frame))
+                    .py(px(d.settings_control_padding.top))
+                    .child(crate::focus::reveal(&state.focus_handle(cx)))
+                    .into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
             Row::Number { label, min, max, get, set, suffix } => {
@@ -795,8 +850,9 @@ impl Render for SettingsView {
             let selected = page.id == self.selected;
             let id = page.id;
             let focus = focus.clone();
-            // `TreeViewItem`: children are indented 16px; parents show an expanded chevron.
-            let indent = 37.0 + 16.0 * page.level as f32;
+            // `TreeViewItem`: `PART_Header` is indented 16px a level (`TreeViewItemIndent`), and its content starts after
+            // the chevron's column, 12 + 12 + 12 wide; parents show an expanded chevron.
+            let indent = TREE_CHEVRON_COLUMN + 16.0 * page.level as f32;
             let is_parent = page.level == 0 && visible.get(n + 1).is_some_and(|next| next.level > 0);
             // The chevron is filled with `TreeViewItemForeground` (`SystemControlForegroundBaseHighBrush`), which ShareX
             // leaves alone: the base colour in every state, not the item's text colour (measured, #697).
@@ -812,7 +868,10 @@ impl Render for SettingsView {
             nav = nav.child(
                 crate::focus::list_item(tree_item)
                     .min_h(px(d.settings_nav_item_min_height))
-                    .my(px(1.0))
+                    .map(|d| {
+                        let (top, bottom) = tree_item_margins(usize::from(page.level), visible.get(n + 1).map(|next| usize::from(next.level)), window.scale_factor());
+                        d.mt(px(top)).mb(px(bottom))
+                    })
                     .rounded(px(4.0))
                     .flex()
                     .items_center()
@@ -824,7 +883,7 @@ impl Render for SettingsView {
                     // shows when the fill is close to the background). A child rather than a border, so the focus ring
                     // drawn after it covers it, as Avalonia's adorner covers the item: GPUI paints a border over children.
                     .when(selected, |d| d.child(div().absolute().inset_0().rounded(px(4.0)).border_1().border_color(hsla(p.accent_border))))
-                    .when(is_parent, |d| d.child(div().absolute().left(px(10.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, chevron))))
+                    .when(is_parent, |d| d.child(tree_chevron(chevron)))
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
                     .when(ring && selected, |d| d.child(crate::combo::focus_ring(&p)))
@@ -848,11 +907,12 @@ impl Render for SettingsView {
             .flex_col()
             .gap(px(d.settings_nav_spacing))
             // The search icon sits 8px in, over the text box whose text starts 30px in (`SearchPadding` 30,8,8,8). Its
-            // height follows the padding's top and bottom: 40 at the default spacing.
+            // height follows the padding's top and bottom, but ShareX's `TextBox` style keeps it at least 40 tall
+            // (`MinHeight`), whatever the spacing.
             .child(
                 text_box_frame_for(&self.search.focus_handle(cx), true, &p)
                     .relative()
-                    .h(px(24.0 + d.settings_search_padding.top + d.settings_search_padding.bottom))
+                    .h(px((24.0 + d.settings_search_padding.top + d.settings_search_padding.bottom).max(40.0)))
                     .pl(px(21.0))
                     .font_weight(FontWeight::NORMAL)
                     .child(div().absolute().left(px(7.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::SEARCH, 16.0, p.text)))
@@ -916,6 +976,7 @@ impl Render for SettingsView {
         // Inputs of other pages are dropped so they rebuild from the settings when shown again.
         let prefix = format!("{}-", self.selected);
         self.inputs.retain(|k, _| k.starts_with(&prefix));
+        self.text_areas.retain(|k, _| k.starts_with(&prefix));
         self.synced.retain(|k, _| k.starts_with(&prefix));
 
         let entity = cx.entity();
@@ -1007,9 +1068,114 @@ pub fn follow_window_width(handle: gpui::WindowHandle<SettingsView>, old: &share
     });
 }
 
+/// Fluent's `TreeViewItemExpandedChevronPathData` (`M0,1 L10,10 20,1 19,0 10,8 1,0 Z`): a down chevron. The list has
+/// no collapsed items (#761), whose toggle swaps in `TreeViewItemCollapsedChevronPathData`.
+const TREE_CHEVRON_EXPANDED: [(f32, f32); 6] = [(0.0, 1.0), (10.0, 10.0), (20.0, 1.0), (19.0, 0.0), (10.0, 8.0), (1.0, 0.0)];
+/// `TreeViewItemExpandCollapseChevronSize`: the toggle's width and height.
+const TREE_CHEVRON_SIZE: f32 = 12.0;
+/// `TreeViewItemExpandCollapseChevronMargin` (12,0,12,0) around the toggle.
+const TREE_CHEVRON_MARGIN: f32 = 12.0;
+/// Where a level-0 item's content starts: the chevron's column, as wide on an item without children.
+const TREE_CHEVRON_COLUMN: f32 = TREE_CHEVRON_MARGIN + TREE_CHEVRON_SIZE + TREE_CHEVRON_MARGIN;
+
+/// `v` rounded to whole device pixels at `scale` device pixels a pixel, as Avalonia's layout rounding does
+/// (`Math.Round`: halves to even).
+fn layout_round(v: f32, scale: f32) -> f32 {
+    (v * scale).round_ties_even() / scale
+}
+
+/// The top and bottom margins of an item at `level` followed by one at `next` (`None` at the end), at `scale` device
+/// pixels a pixel. Each `TreeViewItem` has `Margin` 0,1 around its header and its children, so a parent's bottom margin
+/// comes after its last child: 1px from a parent to its first child, 2 between siblings, 3 from a last child to the next
+/// parent. Avalonia rounds each item's margin to device pixels on its own, so the margins a row ends add up rounded.
+fn tree_item_margins(level: usize, next: Option<usize>, scale: f32) -> (f32, f32) {
+    let next = next.unwrap_or(0);
+    let unit = layout_round(1.0, scale);
+    let ends = if next > level { 0 } else { 1 + level - next };
+    (unit, ends as f32 * unit)
+}
+
+/// The expanded chevron's outline in the toggle whose top left corner is `origin`, at `device` device pixels a pixel:
+/// the `Path` has `Stretch="Uniform"` and is centred, so the path's 20 x 10 bounds are scaled to 12 x 6 in the 12px
+/// square, centred as Avalonia arranges it: the path's 6px height rounded up to device pixels (a desired size), then
+/// its offset rounded.
+fn tree_chevron_points(origin: (f32, f32), device: f32) -> [(f32, f32); 6] {
+    let scale = TREE_CHEVRON_SIZE / 20.0;
+    let height = (10.0 * scale * device).ceil() / device;
+    let top = origin.1 + layout_round((TREE_CHEVRON_SIZE - height) / 2.0, device);
+    TREE_CHEVRON_EXPANDED.map(|(x, y)| (origin.0 + x * scale, top + y * scale))
+}
+
+/// How far below the item's top the toggle is, in an item `height` tall at `scale` device pixels a pixel: centred, and
+/// rounded to device pixels as Avalonia's layout rounding does (`Math.Round`, halves to even).
+fn tree_chevron_top(height: f32, scale: f32) -> f32 {
+    layout_round((height - TREE_CHEVRON_SIZE) / 2.0, scale)
+}
+
+/// A tree item's expanded chevron (`PART_ExpandCollapseChevron`), filled in `color`: the toggle is 12px from the item's
+/// left edge and centred on its height.
+fn tree_chevron(color: Rgba8) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let x = f32::from(bounds.origin.x);
+            let scale = window.scale_factor();
+            let y = f32::from(bounds.origin.y) + tree_chevron_top(f32::from(bounds.size.height), scale);
+            let pts = tree_chevron_points((x, y), scale).map(|(x, y)| gpui::point(px(x), px(y)));
+            let mut path = gpui::PathBuilder::fill();
+            path.add_polygon(&pts, true);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, hsla(color));
+            }
+        },
+    )
+    .absolute()
+    .left(px(TREE_CHEVRON_MARGIN))
+    .top_0()
+    .bottom_0()
+    .w(px(TREE_CHEVRON_SIZE))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tree_chevron_fills_the_12px_toggle_as_fluents_uniform_path_does() {
+        let pts = tree_chevron_points((12.0, 10.0), 1.0);
+        let bounds = pts.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)));
+        // 20 x 10 scaled to 12 x 6, centred vertically in the square at (12, 10); the tip at the middle of the bottom.
+        assert_eq!(bounds, (12.0, 13.0, 24.0, 19.0));
+        assert_eq!(pts[1], (18.0, 19.0));
+        // At 150% the 3px offset is 4.5 device pixels, which Avalonia arranges at 4.
+        assert_eq!(tree_chevron_points((0.0, 0.0), 1.5)[3].1, 4.0 / 1.5);
+        // At 225% the path is 13.5 device pixels tall, laid out as 14, so it sits (27 - 14) / 2 = 6.5, rounded to 6, down.
+        assert_eq!(tree_chevron_points((0.0, 0.0), 2.25)[3].1, 6.0 / 2.25);
+        // The toggle is centred on the item and rounded as Avalonia rounds: halves go to even.
+        assert_eq!(tree_chevron_top(32.0, 1.0), 10.0);
+        assert_eq!(tree_chevron_top(29.0, 1.0), 8.0);
+        assert_eq!(tree_chevron_top(31.0, 1.0), 10.0);
+        assert_eq!(tree_chevron_top(30.0, 1.5), 14.0 / 1.5);
+        // A level-0 item's content starts after the 12 + 12 + 12 chevron column.
+        assert_eq!(TREE_CHEVRON_COLUMN, 36.0);
+    }
+
+    #[test]
+    fn a_parents_margin_comes_after_its_children() {
+        // General, Notifications, Image, Effects, Thumbnail, Capture (Task settings).
+        let levels = [0, 1, 0, 1, 1, 0];
+        let margins = |n: usize| tree_item_margins(levels[n], levels.get(n + 1).copied(), 1.0);
+        let gaps: Vec<f32> = (0..levels.len() - 1).map(|n| margins(n).1 + margins(n + 1).0).collect();
+        assert_eq!(gaps, [1.0, 3.0, 1.0, 2.0, 3.0]);
+        // A flat list (Application settings): 2px between items, 1 at either end.
+        assert_eq!(tree_item_margins(0, Some(0), 1.0), (1.0, 1.0));
+        assert_eq!(tree_item_margins(0, None, 1.0), (1.0, 1.0));
+        // The last child closes its parent too.
+        assert_eq!(tree_item_margins(1, None, 1.0), (1.0, 2.0));
+        // At 175% each 1px margin is 2 device pixels, so a last child's gap to the next parent is 6, not 5.25 rounded.
+        let (child_bottom, parent_top) = (tree_item_margins(1, Some(0), 1.75).1, tree_item_margins(0, None, 1.75).0);
+        assert_eq!(((child_bottom + parent_top) * 1.75).round(), 6.0);
+    }
 
     #[test]
     fn a_settings_control_is_named_after_its_label() {

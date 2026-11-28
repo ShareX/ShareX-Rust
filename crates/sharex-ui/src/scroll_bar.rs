@@ -519,6 +519,12 @@ pub fn both<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
     ScrollBar::new(handle, true, true)
 }
 
+/// The horizontal bar alone, for a viewer that never scrolls up and down (a centred text box, which grows instead).
+#[track_caller]
+pub(crate) fn horizontal<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
+    ScrollBar::new(handle, false, true)
+}
+
 /// See [`vertical`].
 pub struct ScrollBar {
     id: ElementId,
@@ -1161,7 +1167,7 @@ mod tests {
         // padding; the viewer is its whole height. They must be equal (no scroll bar when it fits, the last pixel
         // reachable when it doesn't).
         for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0] {
-            for (padding, row) in [(4.0, 34.0), (2.0, 39.0)] {
+            for (padding, row) in [(6.0, 34.0), (2.0, 39.0)] {
                 let (b, p) = (super::device_stroke(1.0, scale), super::device_px(padding, scale));
                 let rows = 3.0 * super::device_px(row, scale);
                 let anchor = b + super::device_px(super::anchor_inset(padding, 1.0, scale), scale);

@@ -20,6 +20,9 @@ pub enum FillKind {
 }
 
 impl FillKind {
+    /// Every member, in the C# enum's order (its numbers).
+    pub const ALL: [FillKind; 3] = [FillKind::SolidColor, FillKind::Gradient, FillKind::Pattern];
+
     pub fn id(self) -> &'static str {
         match self {
             FillKind::SolidColor => "SolidColor",
