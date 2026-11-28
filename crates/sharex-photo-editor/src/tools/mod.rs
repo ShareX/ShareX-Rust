@@ -4,6 +4,8 @@
 
 mod annotation;
 mod auto_selection;
+mod brush;
+mod paint;
 mod fill;
 mod lasso;
 mod manager;
@@ -17,6 +19,15 @@ use std::any::Any;
 use tiny_skia::Pixmap;
 
 pub use annotation::{CountTool, NoteTool};
+pub use brush::{
+    AdjustmentBrushKind, AdjustmentBrushTool, BrushBase, BrushKind, BrushKindBrush, BrushTool, ColorReplacementKind, ColorReplacementTool, MixerBrushTool, MixerKind,
+    PaintSurface, PaintTarget, Painting, PencilKind, PencilTool, picker_size_text,
+};
+pub use paint::{
+    ArtHistoryBrushKind, ArtHistoryBrushTool, ArtStyle, BackgroundEraserKind, BackgroundEraserTool, BlurKind, BlurTool, DodgeBurnKind, DodgeBurnTool,
+    EraserKind, EraserMode, EraserSampling, EraserTool, HistoryBrushKind, HistoryBrushTool, SharpenKind, SharpenTool, SmudgeKind, SmudgeTool, SpongeKind,
+    SpongeTool, history_sampler,
+};
 pub use fill::{GradientTool, MagicEraserTool, PaintBucketTool};
 pub use auto_selection::{MagicWandTool, ObjectSelectionTool, QuickSelectionTool, SelectionBrushTool};
 pub use lasso::{LassoTool, MagneticLassoTool, PolygonalLassoTool};
@@ -313,6 +324,11 @@ pub trait EditorHost {
     fn pattern(&self) -> Option<PatternDefinition>;
     fn set_pattern(&mut self, pattern: Option<PatternDefinition>);
     fn patterns(&self) -> &[PatternDefinition];
+    /// The brush presets the picker offers (`BrushPresets`).
+    fn brush_presets(&self) -> Vec<BrushPreset>;
+    /// Starts calling [`ToolManager::timer_tick`] for `tool` every `interval_ms` (the airbrush).
+    fn start_timer(&mut self, tool: ToolId, interval_ms: u32);
+    fn stop_timer(&mut self, tool: ToolId);
     fn run_busy(&mut self, job: BusyJob);
 }
 
@@ -567,6 +583,8 @@ pub trait Tool: Any {
     fn set_option(&mut self, _host: &mut dyn EditorHost, _id: &str, _value: OptionValue) {}
     /// The answer to a [`TextPrompt`] this tool asked (`None`: cancelled).
     fn prompt_answered(&mut self, _host: &mut dyn EditorHost, _answer: Option<String>) {}
+    /// A tick of the timer this tool started.
+    fn timer_tick(&mut self, _host: &mut dyn EditorHost) {}
     /// The result of a [`BusyJob`] this tool started.
     fn busy_finished(&mut self, _host: &mut dyn EditorHost, _result: BusyResult) {}
     fn as_any(&self) -> &dyn Any;
