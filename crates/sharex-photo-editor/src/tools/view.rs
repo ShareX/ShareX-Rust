@@ -65,10 +65,21 @@ impl ViewMatrix {
         self.m[0][2] != 0.0 || self.m[1][2] != 0.0 || self.m[2][2] != 1.0
     }
 
-    /// `Matrix.Transform` (the view's matrices are affine).
+    /// `Matrix.Transform`. An inverse's M33 is rarely exactly 1, and Avalonia then counts the matrix as perspective
+    /// and maps the point in single precision through .NET's `Vector3.Transform`, whose multiply-adds are fused.
     pub fn transform(&self, p: ScreenPoint) -> ScreenPoint {
-        debug_assert!(!self.contains_perspective());
         let m = &self.m;
+        if self.contains_perspective() {
+            let (x, y) = (p.x as f32, p.y as f32);
+            let component = |c: usize| {
+                let a = m[0][c] as f32 * x;
+                let a = (m[1][c] as f32).mul_add(y, a);
+                let a = (m[2][c] as f32).mul_add(1.0, a);
+                a + 0.0
+            };
+            let num = 1.0f32 / component(2);
+            return ScreenPoint::new((component(0) * num) as f64, (component(1) * num) as f64);
+        }
         ScreenPoint::new(p.x * m[0][0] + p.y * m[1][0] + m[2][0], p.x * m[0][1] + p.y * m[1][1] + m[2][1])
     }
 

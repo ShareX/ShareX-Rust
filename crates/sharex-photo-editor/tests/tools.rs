@@ -1,0 +1,513 @@
+//! The tool framework and the first tools against C# (`scripts/photo-editor-parity/Part13.cs`): every scripted
+//! scenario in `tools_cases.txt` runs here as it ran there, through a host like C#'s `TestHost`, and the state after
+//! each step, the options bar included, is compared with `tools.txt`.
+
+mod common;
+
+use std::any::Any;
+use std::fmt::Write;
+
+use common::*;
+use sharex_photo_editor::color::Color;
+use sharex_photo_editor::tiny_skia::Pixmap;
+use sharex_photo_editor::tools::*;
+use sharex_photo_editor::{PhotoDocument, Point, compositor};
+
+fn d(v: f64) -> String {
+    format!("d{:016x}", v.to_bits())
+}
+
+fn q(s: Option<&str>) -> String {
+    match s {
+        None => "-".into(),
+        Some(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")),
+    }
+}
+
+fn hex(c: Color) -> String {
+    format!("{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a)
+}
+
+/// `(decimal)value` then back to double: .NET keeps 15 significant digits.
+fn through_decimal(v: f64) -> f64 {
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    format!("{v:.14e}").parse().unwrap()
+}
+
+/// C#'s `TestHost`.
+struct TestHost {
+    document: Option<PhotoDocument>,
+    view: Option<DocumentView>,
+    foreground: Color,
+    background: Color,
+    canvas: i32,
+    overlay: i32,
+    panels: i32,
+    options: i32,
+    messages: i32,
+    status: Option<String>,
+    last_message: Option<String>,
+    prompt: Option<TextPrompt>,
+}
+
+impl TestHost {
+    fn new() -> Self {
+        Self {
+            document: None,
+            view: None,
+            foreground: Color::BLACK,
+            background: Color::WHITE,
+            canvas: 0,
+            overlay: 0,
+            panels: 0,
+            options: 0,
+            messages: 0,
+            status: None,
+            last_message: None,
+            prompt: None,
+        }
+    }
+}
+
+impl EditorHost for TestHost {
+    fn document(&self) -> Option<&PhotoDocument> {
+        self.document.as_ref()
+    }
+    fn document_mut(&mut self) -> Option<&mut PhotoDocument> {
+        self.document.as_mut()
+    }
+    fn view(&self) -> Option<&DocumentView> {
+        self.view.as_ref()
+    }
+    fn view_mut(&mut self) -> Option<&mut DocumentView> {
+        self.view.as_mut()
+    }
+    fn composite(&self) -> Option<&Pixmap> {
+        // C#'s view has no composite outside a window either.
+        None
+    }
+    fn foreground(&self) -> Color {
+        self.foreground
+    }
+    fn set_foreground(&mut self, color: Color) {
+        self.foreground = color;
+    }
+    fn background(&self) -> Color {
+        self.background
+    }
+    fn set_background(&mut self, color: Color) {
+        self.background = color;
+    }
+    fn invalidate_canvas(&mut self, _area: Option<sharex_photo_editor::RectI>) {
+        self.canvas += 1;
+    }
+    fn invalidate_overlay(&mut self) {
+        self.overlay += 1;
+    }
+    fn refresh_panels(&mut self) {
+        self.panels += 1;
+    }
+    fn refresh_options(&mut self) {
+        self.options += 1;
+    }
+    fn set_status(&mut self, text: Option<String>) {
+        self.status = text;
+    }
+    fn sample_image(&self, _all_layers: bool) -> Pixmap {
+        compositor::flatten(self.document.as_ref().unwrap())
+    }
+    fn show_message(&mut self, text: String) {
+        self.messages += 1;
+        self.last_message = Some(text);
+    }
+    fn prompt_text(&mut self, prompt: TextPrompt) {
+        self.prompt = Some(prompt);
+    }
+    fn user_name(&self) -> String {
+        "Tester".into()
+    }
+}
+
+/// The options bar flattened as `Part13.Flatten` flattens the C# controls: each control with the option it came from.
+fn flatten(options: &[ToolOption]) -> Vec<(&'static str, String)> {
+    let tip = |t: &Option<String>| format!("tip={}", q(t.as_deref()));
+    let mut out = Vec::new();
+    for o in options {
+        match o {
+            ToolOption::Label { text, tooltip } => out.push(("", format!("text {} {}", q(Some(text)), tip(tooltip)))),
+            ToolOption::Separator => out.push(("", "separator".into())),
+            ToolOption::Number { id, label, min, max, value, format, suffix, increment, width, tooltip } => {
+                if !label.is_empty() {
+                    out.push((*id, format!("text {} {}", q(Some(label)), tip(tooltip))));
+                }
+                let v = through_decimal(value.clamp(*min, *max));
+                out.push((*id, format!("number {} {} {} {format} {} {} {}", d(*min), d(*max), d(v), d(*increment), d(*width), tip(tooltip))));
+                if let Some(s) = suffix {
+                    out.push((*id, format!("suffix {} tip=-", q(Some(s)))));
+                }
+                if max - min <= 5000.0 {
+                    out.push((*id, "icon photo-editor/chevron-down tip=- active=0".into()));
+                }
+            }
+            ToolOption::Combo { id, label, items, selected, width, tooltip } => {
+                if let Some(l) = label {
+                    out.push((*id, format!("text {} tip=-", q(Some(l)))));
+                }
+                out.push((*id, format!("combo {} {selected} [{}] {}", d(*width), items.join("|"), tip(tooltip))));
+            }
+            ToolOption::Check { id, text, value, tooltip } => out.push((*id, format!("check {} {} {}", q(Some(text)), *value as i32, tip(tooltip)))),
+            ToolOption::Button { id, text, tooltip } => out.push((*id, format!("button {} {}", q(Some(text)), tip(tooltip)))),
+            ToolOption::IconButton { id, icon, tooltip, active } => out.push((*id, format!("icon {icon} tip={} active={}", q(Some(tooltip)), *active as i32))),
+            ToolOption::Text { id, label, value, width } => {
+                if let Some(l) = label {
+                    out.push((*id, format!("text {} tip=-", q(Some(l)))));
+                }
+                out.push((*id, format!("textbox {} {}", q(Some(value)), d(*width))));
+            }
+            ToolOption::ColorButton { id, tooltip, value, none, .. } => {
+                out.push((*id, format!("color {} tip={}", if *none { "none".into() } else { hex(*value) }, q(Some(tooltip)))))
+            }
+            other => panic!("not flattened yet: {other:?}"),
+        }
+    }
+    out
+}
+
+/// The value an option shows now, to skip a change the C# control would not report.
+fn current(options: &[ToolOption], id: &str) -> Option<OptionValue> {
+    options.iter().find_map(|o| match o {
+        ToolOption::Number { id: i, value, min, max, .. } if *i == id => Some(OptionValue::Number(through_decimal(value.clamp(*min, *max)))),
+        ToolOption::Combo { id: i, selected, .. } if *i == id => Some(OptionValue::Index(*selected)),
+        ToolOption::Check { id: i, value, .. } if *i == id => Some(OptionValue::Bool(*value)),
+        ToolOption::Text { id: i, value, .. } if *i == id => Some(OptionValue::Text(value.clone())),
+        _ => None,
+    })
+}
+
+fn mods(m: &str) -> Modifiers {
+    Modifiers { shift: m.contains('S'), control: m.contains('C'), alt: m.contains('A'), meta: false }
+}
+
+fn key(name: &str) -> Key {
+    match name {
+        "Escape" => Key::Escape,
+        "Enter" => Key::Enter,
+        l if l.len() == 1 => Key::Letter(l.chars().next().unwrap()),
+        other => panic!("key {other}"),
+    }
+}
+
+fn num(s: &str) -> f64 {
+    s.parse().unwrap()
+}
+
+fn run_tools(n: usize, script: &str, out: &mut String) {
+    let mut host = TestHost::new();
+    let mut manager = ToolManager::new(&host);
+    let mut tool: Option<ToolId> = None;
+    let mut step = 0;
+    for raw in script.split(';') {
+        let raw = raw.trim();
+        let a: Vec<&str> = raw.split(' ').collect();
+        let mut extra: Option<String> = None;
+        match a[0] {
+            "doc" => {
+                let (w, h) = (a[1].parse().unwrap(), a[2].parse().unwrap());
+                let mut doc = PhotoDocument::with_options(w, h, 72.0, false, None);
+                doc.title = "Test".into();
+                let root = doc.root().id();
+                let layer = raster_at("Base", 0, w, h, 0, 0);
+                let id = layer.id();
+                doc.add_to_group(root, layer, None);
+                doc.active_layer = Some(id);
+                doc.init_history("Open");
+                host.view = Some(DocumentView::new(w, h));
+                host.document = Some(doc);
+                continue;
+            }
+            "viewport" => {
+                let v = host.view.as_mut().unwrap();
+                (v.viewport_width, v.viewport_height, v.render_scaling) = (num(a[1]), num(a[2]), num(a[3]));
+                continue;
+            }
+            "tool" => {
+                tool = Some(ToolId::parse(a[1]).unwrap());
+                continue;
+            }
+            "view" => {
+                let v = host.view.as_mut().unwrap();
+                (v.zoom, v.rotation) = (num(a[1]), num(a[2]));
+                v.pan = ScreenPoint::new(num(a[3]), num(a[4]));
+            }
+            "fit" => host.view.as_mut().unwrap().fit_on_screen(),
+            "initial" => host.view.as_mut().unwrap().fit_initial(),
+            "fill" => host.view.as_mut().unwrap().fill_screen(),
+            "actual" => host.view.as_mut().unwrap().actual_pixels(),
+            "zoomstep" => host.view.as_mut().unwrap().zoom_step(a[1] == "1", ScreenPoint::new(num(a[2]), num(a[3]))),
+            "zoomat" => host.view.as_mut().unwrap().zoom_at(num(a[1]), ScreenPoint::new(num(a[2]), num(a[3]))),
+            "dumpview" => {
+                let view = host.view.as_ref().unwrap();
+                let mut v = String::new();
+                for (x, y) in [(0.0, 0.0), (12.5, 7.25), (view.document_width as f32, view.document_height as f32), (-3.0, 100.0)] {
+                    let s = view.doc_to_screen(Point::new(x, y));
+                    let back = view.screen_to_doc(s);
+                    write!(v, " {},{}>{},{}", d(s.x), d(s.y), bits(back.x), bits(back.y)).unwrap();
+                }
+                let p = view.screen_to_doc(ScreenPoint::new(100.5, 33.25));
+                extra = Some(format!("points{v} screen {},{}", bits(p.x), bits(p.y)));
+            }
+            "down" | "move" | "up" => {
+                let screen = ScreenPoint::new(num(a[1]), num(a[2]));
+                let input = ToolInput {
+                    doc: host.view.as_ref().unwrap().screen_to_doc(screen),
+                    screen,
+                    modifiers: mods(a[3]),
+                    click_count: a[4].parse().unwrap(),
+                    left_button: a[5] == "1",
+                    is_pressed: a[0] != "up" && a[5] == "1",
+                    ..ToolInput::default()
+                };
+                let t = manager.get_mut(tool.unwrap()).unwrap();
+                match a[0] {
+                    "down" => t.pointer_down(&mut host, &input),
+                    "move" => t.pointer_move(&mut host, &input),
+                    _ => t.pointer_up(&mut host, &input),
+                }
+            }
+            "key" => {
+                let used = manager.get_mut(tool.unwrap()).unwrap().key_down(&mut host, key(a[1]), mods(a[2]));
+                extra = Some(format!("used={}", used as i32));
+            }
+            "option" => {
+                let t = manager.get_mut(tool.unwrap()).unwrap();
+                let options = t.options(&host);
+                let flat = flatten(&options);
+                let index: usize = a[2].parse().unwrap();
+                assert_eq!(flat[index].0, a[1], "{raw}: control {index} is {}", flat[index].1);
+                let value = match a[3] {
+                    "click" => OptionValue::Click,
+                    v => match &v[..2] {
+                        "n:" => OptionValue::Number(num(&v[2..])),
+                        "b:" => OptionValue::Bool(&v[2..] == "1"),
+                        "i:" => OptionValue::Index(v[2..].parse().unwrap()),
+                        "t:" => OptionValue::Text(v[2..].to_string()),
+                        other => panic!("value {other}"),
+                    },
+                };
+                // A box set to the value it shows reports no change.
+                if value == OptionValue::Click || current(&options, a[1]) != Some(value.clone()) {
+                    t.set_option(&mut host, a[1], value);
+                }
+            }
+            "options" => {
+                let options = manager.get(tool.unwrap()).unwrap().options(&host);
+                extra = Some(format!("options {}", flatten(&options).into_iter().map(|(_, t)| t).collect::<Vec<_>>().join(" / ")));
+            }
+            "answer" => {
+                host.prompt = None;
+                manager.answer_prompt(&mut host, tool.unwrap(), Some(raw[7..].to_string()));
+            }
+            "cancel" => {
+                host.prompt = None;
+                manager.answer_prompt(&mut host, tool.unwrap(), None);
+            }
+            other => panic!("step {other}"),
+        }
+        let view = host.view.as_ref().unwrap();
+        let doc = host.document.as_ref().unwrap();
+        let cursor = tool.map_or("-".to_string(), |t| format!("{:?}", manager.get(t).unwrap().cursor()));
+        write!(out, "tools {n}.{step} {raw}: cursor={cursor} view={},{},{},{}", d(view.zoom), d(view.rotation), d(view.pan.x), d(view.pan.y)).unwrap();
+        step += 1;
+        write!(out, " fg={} bg={} status={} msg={}:{}", hex(host.foreground), hex(host.background), q(host.status.as_deref()), host.messages, q(host.last_message.as_deref())).unwrap();
+        write!(out, " counts={},{},{},{}", host.canvas, host.overlay, host.panels, host.options).unwrap();
+        let samplers: Vec<String> = doc.samplers.iter().map(|s| bits_all(&[s.position.x, s.position.y])).collect();
+        write!(out, " samplers=[{}]", samplers.join(";")).unwrap();
+        let marks: Vec<String> = doc.counts.iter().map(|c| format!("{},{}", bits_all(&[c.position.x, c.position.y]), c.group)).collect();
+        write!(out, " marks=[{}] active={}", marks.join(";"), doc.active_count_group).unwrap();
+        let groups: Vec<String> = doc.count_groups.iter().map(|g| format!("{},{},{},{}", q(Some(&g.name)), hex(g.color), bits(g.marker_size), bits(g.label_size))).collect();
+        write!(out, " groups=[{}]", groups.join(";")).unwrap();
+        let notes: Vec<String> = doc
+            .notes
+            .iter()
+            .map(|o| format!("{},{},{},{}", bits_all(&[o.position.x, o.position.y]), q(Some(&o.author)), q(Some(&o.text)), hex(o.color)))
+            .collect();
+        write!(out, " notes=[{}]", notes.join(";")).unwrap();
+        let history = doc.history();
+        write!(out, " history={}:{}:{}", history.entries().len(), history.index(), q(history.current().map(|e| e.name.as_str()))).unwrap();
+        let prompt = host.prompt.as_ref().map_or("-".to_string(), |p| format!("{},{},{},{}", q(Some(&p.title)), q(Some(&p.label)), q(Some(&p.initial)), p.multiline as i32));
+        write!(out, " prompt={prompt}").unwrap();
+        if let Some(e) = extra {
+            write!(out, " {e}").unwrap();
+        }
+        out.push('\n');
+    }
+}
+
+/// A stand-in for a tool not ported yet, with C#'s name, for the manager's cases.
+struct StubTool {
+    id: ToolId,
+    name: &'static str,
+}
+
+impl Tool for StubTool {
+    fn id(&self) -> ToolId {
+        self.id
+    }
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// C#'s tool names, from the `tool` lines.
+fn csharp_names(golden: &str) -> Vec<(ToolId, String)> {
+    golden
+        .lines()
+        .filter_map(|l| l.strip_prefix("tool "))
+        .map(|l| {
+            let (id, rest) = l.split_once(' ').unwrap();
+            let name = rest.strip_prefix("name=\"").unwrap().split('"').next().unwrap().to_string();
+            (ToolId::parse(id).unwrap(), name)
+        })
+        .collect()
+}
+
+fn run_manager(n: usize, script: &str, names: &[(ToolId, String)], out: &mut String) {
+    let mut host = TestHost::new();
+    host.document = Some(PhotoDocument::with_options(32, 24, 72.0, false, None));
+    host.view = Some(DocumentView::new(32, 24));
+    let tools: Vec<Box<dyn Tool>> =
+        names.iter().map(|(id, name)| Box::new(StubTool { id: *id, name: Box::leak(name.clone().into_boxed_str()) }) as Box<dyn Tool>).collect();
+    let mut manager = ToolManager::with_tools(tools);
+    let mut step = 0;
+    for raw in script.split(';') {
+        let raw = raw.trim();
+        let a: Vec<&str> = raw.split(' ').collect();
+        match a[0] {
+            "select" => {
+                manager.select(&mut host, ToolId::parse(a[1]).unwrap());
+            }
+            "shortcut" => {
+                let used = manager.handle_shortcut(&mut host, key(a[1]), mods(a[2]));
+                writeln!(out, "manager {n}.{step} {raw}: used={}", used as i32).unwrap();
+                step += 1;
+            }
+            "layout" => {
+                let (groups, hidden) = raw[7..].split_once('|').unwrap();
+                let toolbar: Vec<Vec<String>> =
+                    if groups.trim().is_empty() { Vec::new() } else { groups.trim().split('/').map(|g| g.split(',').map(String::from).collect()).collect() };
+                let hidden: Vec<String> = if hidden.trim().is_empty() { Vec::new() } else { hidden.trim().split(',').map(String::from).collect() };
+                manager.apply_layout(&toolbar, &hidden);
+            }
+            "dump" => {
+                let groups: Vec<String> = manager
+                    .groups()
+                    .iter()
+                    .map(|g| format!("[{}:{:?}:{}]", q(Some(&g.name)), g.current, g.tools.iter().map(|t| format!("{t:?}")).collect::<Vec<_>>().join(",")))
+                    .collect();
+                let previous = manager.previous().map_or("-".to_string(), |p| format!("{p:?}"));
+                writeln!(out, "manager {n}.{step} dump: active={:?} previous={previous} groups={}", manager.active_id(), groups.join(" ")).unwrap();
+                step += 1;
+            }
+            other => panic!("step {other}"),
+        }
+    }
+}
+
+#[test]
+fn tools_match_csharp() {
+    let golden = read_text("tools.txt");
+    let names = csharp_names(&golden);
+    assert_eq!(names.len(), ToolId::ALL.len(), "every tool");
+    let mut out = String::new();
+
+    // Names, hints, cursors and shortcuts: the ported tools in full, the shortcuts of every tool.
+    let host = TestHost::new();
+    let manager = ToolManager::new(&host);
+    for (id, name) in &names {
+        let line = golden.lines().find(|l| l.starts_with(&format!("tool {id:?} "))).unwrap();
+        let key = shortcut(*id).map_or("-".to_string(), |c| c.to_string());
+        match manager.get(*id) {
+            Some(t) => {
+                writeln!(out, "tool {id:?} name={} hint={} cursor={:?} shortcut={key}", q(Some(t.name())), q(Some(t.hint())), t.cursor()).unwrap();
+            }
+            None => {
+                assert!(line.starts_with(&format!("tool {id:?} name={}", q(Some(name)))));
+                assert!(line.ends_with(&format!(" shortcut={key}")), "{line}");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+
+    for (x0, y0, x1, y1) in [(10f32, 10f32, 30f32, 25f32), (30.0, 25.0, 10.0, 10.0), (5.5, 5.0, 5.5, 9.0), (0.0, 0.0, -7.0, 3.0), (1.0, 2.0, 1.0, 2.0)] {
+        for (square, center) in [(false, false), (true, false), (false, true), (true, true)] {
+            let r = drag_rect(Point::new(x0, y0), Point::new(x1, y1), square, center);
+            writeln!(out, "dragrect {} {}{}: {}", bits_all(&[x0, y0, x1, y1]), square as i32, center as i32, bits_all(&[r.left, r.top, r.right, r.bottom])).unwrap();
+        }
+        let c = constrain_45(Point::new(x0, y0), Point::new(x1, y1));
+        writeln!(out, "constrain {}: {}", bits_all(&[x0, y0, x1, y1]), bits_all(&[c.x, c.y])).unwrap();
+    }
+
+    for line in read_text("tools_cases.txt").lines() {
+        let (head, script) = line.split_once('|').unwrap();
+        let (kind, n) = head.split_once(' ').unwrap();
+        let n: usize = n.parse().unwrap();
+        if kind == "tools" {
+            run_tools(n, script, &mut out);
+        } else {
+            run_manager(n, script, &names, &mut out);
+        }
+    }
+
+    let (actual, expected): (Vec<&str>, Vec<&str>) = (out.lines().collect(), golden.lines().collect());
+    for (a, e) in actual.iter().zip(&expected) {
+        assert_eq!(a, e);
+    }
+    assert_eq!(actual.len(), expected.len());
+}
+
+/// What the tools draw over the canvas.
+#[test]
+fn overlays() {
+    let mut host = TestHost::new();
+    host.document = Some(PhotoDocument::with_options(32, 24, 72.0, false, None));
+    let mut view = DocumentView::new(32, 24);
+    view.zoom = 4.0;
+    host.view = Some(view);
+    let mut manager = ToolManager::new(&host);
+
+    // The Zoom tool's rectangle, with scrubby zoom off: four light lines.
+    let zoom = manager.get_as_mut::<ZoomTool>().unwrap();
+    zoom.scrubby_zoom = false;
+    let press = ToolInput { screen: ScreenPoint::new(300.0, 200.0), left_button: true, ..ToolInput::default() };
+    zoom.pointer_down(&mut host, &press);
+    zoom.pointer_move(&mut host, &ToolInput { screen: ScreenPoint::new(420.0, 290.0), ..press });
+    let view = host.view.clone().unwrap();
+    let mut overlay = Overlay::new(&view);
+    manager.get(ToolId::Zoom).unwrap().draw_overlay(&host, &mut overlay);
+    assert_eq!(overlay.items.len(), 4);
+    assert!(overlay.items.iter().all(|i| matches!(i, OverlayItem::Line { pen: OverlayPen::Light, .. })));
+    let OverlayItem::Line { from, .. } = &overlay.items[0] else { unreachable!() };
+    assert!((from.x - 300.0).abs() < 1e-3 && (from.y - 200.0).abs() < 1e-3, "{from:?}");
+
+    // The Eyedropper's ring while dragging: a grey band and two 41-point half rings.
+    let eyedropper = manager.get_mut(ToolId::Eyedropper).unwrap();
+    let doc_point = view.screen_to_doc(ScreenPoint::new(400.0, 300.0));
+    eyedropper.pointer_down(&mut host, &ToolInput { doc: doc_point, screen: ScreenPoint::new(400.0, 300.0), left_button: true, ..ToolInput::default() });
+    let mut overlay = Overlay::new(&view);
+    manager.get(ToolId::Eyedropper).unwrap().draw_overlay(&host, &mut overlay);
+    assert_eq!(overlay.items.len(), 3);
+    assert!(matches!(overlay.items[0], OverlayItem::Ring { radius: 46.0, width: 22.0, .. }));
+    let OverlayItem::Polyline { points, width, color } = &overlay.items[2] else { panic!() };
+    // The bottom half is the colour being replaced, read after the pick, as C# reads it.
+    let f = host.foreground;
+    assert_eq!((points.len(), *width, *color), (41, 18.0, Color::rgb(f.r, f.g, f.b)));
+}

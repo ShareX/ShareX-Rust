@@ -399,7 +399,7 @@ pub enum ToolOption {
     Combo { id: &'static str, label: Option<String>, items: Vec<String>, selected: usize, width: f64, tooltip: Option<String> },
     Check { id: &'static str, text: String, value: bool, tooltip: Option<String> },
     Button { id: &'static str, text: String, tooltip: Option<String> },
-    /// `IconButton`: `icon` is the `PhotoEditorIcons` member name.
+    /// `IconButton`: `icon` is the icon key (`sharex_icons::photo_editor`, as in `PhotoEditorIcons`).
     IconButton { id: &'static str, icon: &'static str, tooltip: String, active: bool },
     Text { id: &'static str, label: Option<String>, value: String, width: f64 },
     /// `ColorButton`: `none` when the colour is switched off (with `allow_none`).
