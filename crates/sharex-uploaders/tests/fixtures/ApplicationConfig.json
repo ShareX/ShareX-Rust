@@ -451,6 +451,10 @@
         "AutoStartRegion": true,
         "AutoStartAnalyze": true,
         "AutoCopyResult": false
+      },
+      "BackgroundRemoverOptions": {
+        "SelectedModelFileName": "",
+        "SelectedDevice": "Auto"
       }
     },
     "UseDefaultAdvancedSettings": true,
