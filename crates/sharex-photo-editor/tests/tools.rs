@@ -891,7 +891,8 @@ fn in_scenario_with(name: &str, step: &str) -> bool {
 fn layer_tolerance(name: &str) -> (u8, usize) {
     if in_gradient_scenario(name) {
         (1, 400)
-    } else if in_scenario_with(name, "tool Crop;") {
+    } else if in_scenario_with(name, "tool Crop; down 236 120") {
+        // The case that drags the box round in the rotation band.
         (8, 128)
     } else {
         (0, 0)
@@ -1198,4 +1199,29 @@ fn the_crop_overlay_shades_outside_the_box() {
     assert_eq!(lines(OverlayPen::White), 4);
     assert_eq!(lines(OverlayPen::Solid { color: Color::rgba(255, 255, 255, 150), width: 0.75 }), 4);
     assert_eq!(overlay.items.iter().filter(|i| matches!(i, OverlayItem::Handle { size: 7.0, filled: false, .. })).count(), 8);
+}
+
+/// A slice list replaced without an undo (Slices from Guides here) drops Slice Select's slice, so Delete can't
+/// remove another one.
+#[test]
+fn slice_select_lets_go_of_a_replaced_slice() {
+    let mut host = one_layer_host();
+    let mut manager = ToolManager::new(&host);
+    let at = |x: f32, y: f32| ToolInput { doc: Point::new(x, y), left_button: true, ..ToolInput::default() };
+    let slice = manager.get_mut(ToolId::Slice).unwrap();
+    for (a, b) in [((2.0, 2.0), (10.0, 10.0)), ((12.0, 2.0), (20.0, 10.0))] {
+        slice.pointer_down(&mut host, &at(a.0, a.1));
+        slice.pointer_move(&mut host, &at(b.0, b.1));
+        slice.pointer_up(&mut host, &at(b.0, b.1));
+    }
+    let select = manager.get_mut(ToolId::SliceSelect).unwrap();
+    select.pointer_down(&mut host, &at(15.0, 5.0));
+    select.pointer_up(&mut host, &at(15.0, 5.0));
+    let selected = |m: &ToolManager, h: &TestHost| m.get_as::<SliceSelectTool>().unwrap().selected(h.document.as_ref().unwrap());
+    assert_eq!(selected(&manager, &host), Some(1));
+    host.document.as_mut().unwrap().guides.push(Guide { horizontal: false, position: 16.0 });
+    manager.get_mut(ToolId::Slice).unwrap().set_option(&mut host, "fromguides", OptionValue::Click);
+    assert_eq!(selected(&manager, &host), None);
+    assert!(!manager.get_mut(ToolId::SliceSelect).unwrap().key_down(&mut host, Key::Delete, Modifiers::default()));
+    assert_eq!(host.document.as_ref().unwrap().slices.len(), 2);
 }

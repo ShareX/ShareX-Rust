@@ -672,10 +672,15 @@ pub(crate) fn fit_view(host: &mut dyn EditorHost) {
 }
 
 /// `SKPath.AddPoly(points, true).Contains(x, y)`: whether a point is inside a closed polygon, by the non-zero rule.
+/// A point on the outline is inside, as Skia counts it.
 pub(crate) fn polygon_contains(points: &[Point], p: Point) -> bool {
     let mut winding = 0;
     for (i, &a) in points.iter().enumerate() {
         let b = points[(i + 1) % points.len()];
+        let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        if cross == 0.0 && p.x >= a.x.min(b.x) && p.x <= a.x.max(b.x) && p.y >= a.y.min(b.y) && p.y <= a.y.max(b.y) {
+            return true;
+        }
         if (a.y <= p.y) != (b.y <= p.y) {
             let x = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y);
             if x > p.x {
@@ -799,7 +804,16 @@ pub(crate) fn format_args(template: &str, args: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::dotnet_fixed;
+    use super::{dotnet_fixed, polygon_contains};
+    use crate::geometry::Point;
+
+    #[test]
+    fn polygons_contain_their_outline() {
+        let square = [Point::new(0.0, 0.0), Point::new(10.0, 0.0), Point::new(10.0, 10.0), Point::new(0.0, 10.0)];
+        for (x, y, inside) in [(5.0, 5.0, true), (0.0, 5.0, true), (10.0, 5.0, true), (5.0, 10.0, true), (10.0, 10.0, true), (10.5, 5.0, false), (5.0, -0.5, false)] {
+            assert_eq!(polygon_contains(&square, Point::new(x, y)), inside, "{x}, {y}");
+        }
+    }
 
     #[test]
     fn floats_format_as_dotnet_custom_formats() {

@@ -172,9 +172,9 @@ enum SlicePrompt {
 /// double-click, divides it, deletes it with Delete.
 #[derive(Default)]
 pub struct SliceSelectTool {
-    /// The slice's index and the document's state generation when it was picked: C# holds the slice object, which an
-    /// undo takes out of the document.
-    selected: Option<(usize, u64)>,
+    /// The slice's index, the document's state generation when it was picked and the slice as this tool last left
+    /// it. C# holds the slice object, which an undo, Slices from Guides or a resize takes out of the document.
+    selected: Option<(usize, u64, SliceItem)>,
     handle: i32,
     drag_start: Point,
     start_bounds: RectI,
@@ -184,8 +184,8 @@ pub struct SliceSelectTool {
 impl SliceSelectTool {
     /// The selected slice's index, while it is still the document's.
     pub fn selected(&self, doc: &PhotoDocument) -> Option<usize> {
-        let (i, generation) = self.selected?;
-        (generation == doc.state_generation() && i < doc.slices.len()).then_some(i)
+        let (i, generation, slice) = self.selected.as_ref()?;
+        (*generation == doc.state_generation() && doc.slices.get(*i) == Some(slice)).then_some(*i)
     }
 
     fn selected_in(&self, host: &dyn EditorHost) -> Option<usize> {
@@ -193,7 +193,16 @@ impl SliceSelectTool {
     }
 
     fn select(&mut self, doc: &PhotoDocument, index: Option<usize>) {
-        self.selected = index.map(|i| (i, doc.state_generation()));
+        self.selected = index.map(|i| (i, doc.state_generation(), doc.slices[i].clone()));
+    }
+
+    /// Changes the selected slice and keeps the tool's copy of it.
+    fn edit_selected(&mut self, host: &mut dyn EditorHost, i: usize, edit: impl FnOnce(&mut SliceItem)) {
+        let doc = host.document_mut().unwrap();
+        edit(&mut doc.slices[i]);
+        if let Some(selected) = &mut self.selected {
+            selected.2 = doc.slices[i].clone();
+        }
     }
 
     /// Divide...: rows by columns of equal slices in place of the selected one.
@@ -325,7 +334,7 @@ impl Tool for SliceSelectTool {
             }
             _ => {}
         }
-        host.document_mut().unwrap().slices[i].bounds = standardized(b);
+        self.edit_selected(host, i, |s| s.bounds = standardized(b));
         host.invalidate_overlay();
     }
 
@@ -378,8 +387,8 @@ impl Tool for SliceSelectTool {
     fn set_option(&mut self, host: &mut dyn EditorHost, id: &str, value: OptionValue) {
         let Some(i) = self.selected_in(host) else { return };
         match (id, value) {
-            ("name", OptionValue::Text(v)) => host.document_mut().unwrap().slices[i].name = v,
-            ("url", OptionValue::Text(v)) => host.document_mut().unwrap().slices[i].url = v,
+            ("name", OptionValue::Text(v)) => self.edit_selected(host, i, |s| s.name = v),
+            ("url", OptionValue::Text(v)) => self.edit_selected(host, i, |s| s.url = v),
             ("divide", _) => {
                 self.prompt = Some(SlicePrompt::Divide);
                 host.prompt_text(TextPrompt {
@@ -399,7 +408,7 @@ impl Tool for SliceSelectTool {
         match prompt {
             SlicePrompt::Rename => {
                 let Some(i) = self.selected_in(host) else { return };
-                host.document_mut().unwrap().slices[i].name = text;
+                self.edit_selected(host, i, |s| s.name = text);
                 push_history(host, tr(s::SliceTools_EditSliceOptions));
             }
             SlicePrompt::Divide => self.divide(host, &text),
