@@ -9,7 +9,7 @@ use crate::combo::{self, ComboKeys};
 use crate::escape::Escape;
 use crate::scroll_bar::ScrollBarExt;
 use crate::code_menu::CodeEntry;
-use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box, settings_text_box_for, text_box_frame_for};
+use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box_for, text_box_frame_for};
 use crate::{hsla, icon, Theme};
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -34,12 +34,14 @@ pub enum Row {
     Check { label: SharedString, get: Get<bool>, set: Set<bool>, enabled: Option<Get<bool>> },
     /// `min_width` is `ComboBox.form-control`'s 250 unless the combo box sets its own `MinWidth`.
     Combo { label: Option<SharedString>, options: Vec<SharedString>, get: Get<usize>, set: Set<usize>, enabled: Option<Get<bool>>, min_width: f32 },
-    /// `code_menu`: the box's variables menu ([`Row::code_menu`]).
-    Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool, code_menu: Option<Vec<CodeEntry>> },
+    /// `code_menu`: the box's variables menu ([`Row::code_menu`]). Without a label the box takes the card's width
+    /// (a `TextBox` straight in the card's `StackPanel`).
+    Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool, code_menu: Option<Vec<CodeEntry>>, enabled: Option<Get<bool>> },
     /// A multi-line text box ([`Row::text_area`]).
-    TextArea { label: Option<SharedString>, get: Get<String>, set: Set<String>, min_height: f32 },
-    Number { label: SharedString, min: f64, max: f64, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString> },
-    Buttons(Vec<(SharedString, Action)>),
+    TextArea { label: Option<SharedString>, get: Get<String>, set: Set<String>, min_height: f32, enabled: Option<Get<bool>> },
+    Number { label: SharedString, min: f64, max: f64, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString>, enabled: Option<Get<bool>> },
+    /// `Button.compact`s in a row ([`Row::button`], [`Row::buttons`]).
+    Buttons { buttons: Vec<(SharedString, Action)>, enabled: Option<Get<bool>> },
     /// A text box with buttons after it (`Grid ColumnDefinitions="*,Auto,Auto"`), like a path with Browse and Open.
     /// The box follows the value when a button changes it.
     TextButtons { get: Get<String>, set: Set<String>, buttons: Vec<(SharedString, Action)> },
@@ -76,7 +78,13 @@ impl Row {
     }
 
     pub fn text(label: impl Into<SharedString>, get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static) -> Self {
-        Row::Text { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), password: false, code_menu: None }
+        Row::Text { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), password: false, code_menu: None, enabled: None }
+    }
+
+    /// A text box without a label, across the card (a `TextBox` straight in the card's `StackPanel`, such as Region
+    /// capture's custom info text under its check box).
+    pub fn bare_text(get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static) -> Self {
+        Row::Text { label: None, get: Rc::new(get), set: Rc::new(set), password: false, code_menu: None, enabled: None }
     }
 
     /// A multi-line `TextBox.form-control` (`AcceptsReturn`, `TextWrapping = Wrap`, `MinHeight = min_height`): Enter
@@ -84,15 +92,20 @@ impl Row {
     /// sit in the middle of the box, which grows with them past `min_height` while the page scrolls
     /// ([`crate::text_area::VerticalContent::Center`]).
     pub fn text_area(label: impl Into<SharedString>, min_height: f32, get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static) -> Self {
-        Row::TextArea { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), min_height }
+        Row::TextArea { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), min_height, enabled: None }
     }
 
     pub fn number(label: impl Into<SharedString>, min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Self {
-        Row::Number { label: label.into(), min, max, get: Rc::new(get), set: Rc::new(set), suffix: None }
+        Row::Number { label: label.into(), min, max, get: Rc::new(get), set: Rc::new(set), suffix: None, enabled: None }
     }
 
     pub fn button(label: impl Into<SharedString>, action: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Row::Buttons(vec![(label.into(), Rc::new(action))])
+        Row::Buttons { buttons: vec![(label.into(), Rc::new(action))], enabled: None }
+    }
+
+    /// Several buttons in a row.
+    pub fn buttons(buttons: Vec<(SharedString, Action)>) -> Self {
+        Row::Buttons { buttons, enabled: None }
     }
 
     pub fn text_buttons(get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static, buttons: Vec<(SharedString, Action)>) -> Self {
@@ -134,19 +147,32 @@ impl Row {
         }
     }
 
-    /// Enables the row only while `enabled` is true (`IsEnabled` bindings).
+    /// Enables the row only while `enabled` is true (`IsEnabled` bindings, and `EnabledCard`, which disables a card's
+    /// controls while a hotkey inherits its section). It replaces any condition the row had, so give the whole one.
+    /// A disabled row keeps its label's colour: an Avalonia `TextBlock` has no disabled look. Rows built on render
+    /// ([`Row::Custom`], [`Row::LabeledCustom`], [`Row::Color`], [`Row::TextButtons`], [`Row::Hint`]) are left as they are.
     pub fn enabled_when(self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
+        self.with_enabled(Rc::new(enabled))
+    }
+
+    fn with_enabled(self, enabled: Get<bool>) -> Self {
+        let e = Some(enabled.clone());
         match self {
-            Row::Check { label, get, set, .. } => Row::Check { label, get, set, enabled: Some(Rc::new(enabled)) },
-            Row::Combo { label, options, get, set, min_width, .. } => Row::Combo { label, options, get, set, enabled: Some(Rc::new(enabled)), min_width },
-            Row::Menu { label, icon, text, menu, min_width, .. } => Row::Menu { label, icon, text, menu, min_width, enabled: Some(Rc::new(enabled)) },
+            Row::Check { label, get, set, .. } => Row::Check { label, get, set, enabled: e },
+            Row::Combo { label, options, get, set, min_width, .. } => Row::Combo { label, options, get, set, enabled: e, min_width },
+            Row::Menu { label, icon, text, menu, min_width, .. } => Row::Menu { label, icon, text, menu, min_width, enabled: e },
+            Row::Text { label, get, set, password, code_menu, .. } => Row::Text { label, get, set, password, code_menu, enabled: e },
+            Row::TextArea { label, get, set, min_height, .. } => Row::TextArea { label, get, set, min_height, enabled: e },
+            Row::Number { label, min, max, get, set, suffix, .. } => Row::Number { label, min, max, get, set, suffix, enabled: e },
+            Row::Buttons { buttons, .. } => Row::Buttons { buttons, enabled: e },
+            Row::Visible { visible, row } => Row::Visible { visible, row: Box::new(row.with_enabled(enabled)) },
             r => r,
         }
     }
 
     pub fn password(self) -> Self {
         match self {
-            Row::Text { label, get, set, code_menu, .. } => Row::Text { label, get, set, password: true, code_menu },
+            Row::Text { label, get, set, code_menu, enabled, .. } => Row::Text { label, get, set, password: true, code_menu, enabled },
             r => r,
         }
     }
@@ -155,7 +181,7 @@ impl Row {
     /// variables, which open when the box gets the focus or is clicked.
     pub fn code_menu(self, entries: Vec<CodeEntry>) -> Self {
         match self {
-            Row::Text { label, get, set, password, .. } => Row::Text { label, get, set, password, code_menu: Some(entries) },
+            Row::Text { label, get, set, password, enabled, .. } => Row::Text { label, get, set, password, code_menu: Some(entries), enabled },
             r => r,
         }
     }
@@ -194,15 +220,23 @@ pub struct Card {
     pub spacing: f32,
     /// Text of custom rows that the settings search finds (`SettingsSearch` indexes every text in the card).
     pub search_terms: Vec<SharedString>,
+    /// A hotkey's "Override ... settings" card (`Border.override-card`) rather than a `section-card`.
+    pub override_card: bool,
 }
 
 impl Card {
     pub fn new(title: impl Into<SharedString>, rows: Vec<Row>) -> Self {
-        Self { title: Some(title.into()), rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new() }
+        Self { title: Some(title.into()), rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new(), override_card: false }
     }
 
     pub fn untitled(rows: Vec<Row>) -> Self {
-        Self { title: None, rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new() }
+        Self { title: None, rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new(), override_card: false }
+    }
+
+    /// The card of a hotkey's "Override ... settings" check box (`OverrideCard`, `Border.override-card`): outlined in
+    /// `Accent.Border`, with a fixed 12,8 padding that doesn't follow the settings spacing, 8 above the next card.
+    pub fn override_card(rows: Vec<Row>) -> Self {
+        Self { override_card: true, ..Self::untitled(rows) }
     }
 
     /// Rows laid out on the page itself, 8px above the next card, with no card around them.
@@ -410,17 +444,20 @@ impl SettingsView {
         self.open_color = Some((key, picker, sub));
     }
 
-    /// A text input bound to a row, created once and kept while the page shows.
-    fn input(&mut self, key: &str, value: String, set: Set<String>, password: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    /// A text input bound to a row, created once and kept while the page shows. `stored` reads the row's value as the
+    /// box shows it, so what typing stored counts as shown ([`stored_changed`]).
+    fn input(&mut self, key: &str, value: String, set: Set<String>, stored: Get<String>, password: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         if let Some((state, _)) = self.inputs.get(key) {
             return state.clone();
         }
         let state = cx.new(|cx| InputState::new(window, cx).default_value(value).masked(password));
         let on_change = self.on_change.clone();
-        let sub = cx.subscribe(&state, move |_, state, e: &InputEvent, cx| {
+        let k = key.to_string();
+        let sub = cx.subscribe(&state, move |view, state, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 let v = state.read(cx).value().to_string();
                 set(v, cx);
+                typed(&mut view.synced, &k, stored(cx));
                 on_change(cx);
                 // Rows built from the value (a preview of a typed path) show it as it is typed.
                 cx.notify();
@@ -430,18 +467,29 @@ impl SettingsView {
         state
     }
 
+    /// Whether the box at `key` should show its stored value because it changed since the box last showed it (its
+    /// section was turned on, so it shows the hotkey's own value, or another row or window wrote it). While the box is
+    /// being edited (focused in the active window) the change waits, so it is applied once the box loses the focus or
+    /// its window is deactivated. What typing stores counts as shown ([`typed`]), so a box whose text is stored in
+    /// another form (an extension list, a number) isn't rewritten under the caret.
+    fn stored_changed(&mut self, key: &str, value: &str, editing: bool) -> bool {
+        stored_changed(&mut self.synced, key, value, editing)
+    }
+
     /// The state of a [`Row::TextArea`] box, made on its first render: wrapping, and as tall as its lines so the box
     /// can centre them and grow with them ([`crate::text_area::centred`]).
-    fn text_area(&mut self, key: &str, value: String, set: Set<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
+    fn text_area(&mut self, key: &str, value: String, set: Set<String>, stored: Get<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
         if let Some((state, _)) = self.text_areas.get(key) {
             return state.clone();
         }
         let state = cx.new(|cx| crate::text_area::centred(TextareaState::new(window, cx).soft_wrap(true), cx).default_value(value));
         let on_change = self.on_change.clone();
-        let sub = cx.subscribe(&state, move |_, state, e: &InputEvent, cx| {
+        let k = key.to_string();
+        let sub = cx.subscribe(&state, move |view, state, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 let v = state.read(cx).value().to_string();
                 set(v, cx);
+                typed(&mut view.synced, &k, stored(cx));
                 on_change(cx);
                 cx.notify();
             }
@@ -534,29 +582,47 @@ impl SettingsView {
                 }
                 labeled(label, wrapper.into_any_element())
             }
-            Row::Text { label, get, set, password, code_menu } => {
+            Row::Text { label, get, set, password, code_menu, enabled } => {
                 let value = get(cx);
-                let state = self.input(&key, value, set.clone(), *password, window, cx);
-                let input = crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()), &state);
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
+                let state = self.input(&key, value.clone(), set.clone(), get.clone(), *password, window, cx);
+                if self.stored_changed(&key, &value, window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
+                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                }
+                // A disabled box takes no input and no pointer, so neither its menu nor its variables open, and Tab
+                // passes it by.
+                crate::focus::skip_input(&state, !enabled, cx);
+                let input = crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).disabled(!enabled), &state);
                 let input = match code_menu {
                     Some(entries) => input.code_menu(entries.clone()),
                     None => input,
                 };
-                let control = settings_text_box_for(&state.focus_handle(cx), true, &p, &d).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
+                let control = settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
-            Row::TextArea { label, get, set, min_height } => {
+            Row::TextArea { label, get, set, min_height, enabled } => {
                 let value = get(cx);
-                let state = self.text_area(&key, value, set.clone(), window, cx);
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
+                let state = self.text_area(&key, value.clone(), set.clone(), get.clone(), window, cx);
+                if self.stored_changed(&key, &value, window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
+                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                }
+                crate::focus::skip_input(&state, !enabled, cx);
                 let size = gpui::component::Size::XSmall;
                 // `TextBox` text: Inter 14, at its own line height (ascent and descent), as Avalonia lays the lines.
                 let text_area = crate::text_menu::textarea(
-                    Textarea::new(&state).appearance(false).aria_label(row.control_name()).with_size(size).text_size(px(14.0)).line_height(px(14.0 * crate::fonts::INTER_LINE_HEIGHT)),
+                    Textarea::new(&state)
+                        .appearance(false)
+                        .aria_label(row.control_name())
+                        .with_size(size)
+                        .text_size(px(14.0))
+                        .line_height(px(14.0 * crate::fonts::INTER_LINE_HEIGHT))
+                        .disabled(!enabled),
                     &state,
                 );
                 // The box's padding (`ControlPadding`) less the editor padding GPUI Kit keeps at the text's left and right.
                 let px_frame = (d.settings_control_padding.left - f32::from(size.input_px())).max(0.0);
-                let control = crate::text_area::text_area_box(&state, crate::text_area::VerticalContent::Center, size, true, &p, text_area, cx)
+                let control = crate::text_area::text_area_box(&state, crate::text_area::VerticalContent::Center, size, enabled, &p, text_area, cx)
                     .min_w(px(300.0))
                     .flex_1()
                     .min_h(px(*min_height))
@@ -566,8 +632,9 @@ impl SettingsView {
                     .into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
-            Row::Number { label, min, max, get, set, suffix } => {
+            Row::Number { label, min, max, get, set, suffix, enabled } => {
                 let value = get(cx);
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let (min, max) = (*min, *max);
                 let set_text: Set<String> = {
                     let set = set.clone();
@@ -577,7 +644,15 @@ impl SettingsView {
                         }
                     })
                 };
-                let state = self.input(&key, format_number(value), set_text, false, window, cx);
+                let stored: Get<String> = {
+                    let get = get.clone();
+                    Rc::new(move |cx: &App| format_number(get(cx)))
+                };
+                let state = self.input(&key, format_number(value), set_text, stored, false, window, cx);
+                if self.stored_changed(&key, &format_number(value), window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != format_number(value) {
+                    state.update(cx, |s, cx| s.set_value(format_number(value), window, cx));
+                }
+                crate::focus::skip_input(&state, !enabled, cx);
                 let step = |delta: f64| {
                     let set = set.clone();
                     let get = get.clone();
@@ -591,50 +666,44 @@ impl SettingsView {
                     }
                 };
                 // A `Spinner` with RangeValue for screen readers, as Avalonia's `NumericUpDown`, named after its label;
-                // Increment and Decrement step it as the spinner's buttons do.
+                // Increment and Decrement step it as the spinner's buttons do, while it is enabled.
                 let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = {
                     let (up, down) = (Rc::new(step(1.0)), Rc::new(step(-1.0)));
                     Rc::new(move |increment, window, cx| {
+                        if !enabled {
+                            return;
+                        }
                         let click = gpui::ClickEvent::default();
                         if increment { up(&click, window, cx) } else { down(&click, window, cx) }
                     })
                 };
                 let spin = crate::a11y::RangeA11y::new(row.control_name(), value, min, max, 1.0);
+                let input = div()
+                    .child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center().disabled(!enabled), &state))
+                    .child(reveal_input(&state, cx));
                 // `NumericUpDown.form-control`: width 130, height `NumberBoxHeight` (40), a spinner on the right.
                 let control = spin
                     .apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step)
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(
-                        settings_text_box(true, &p, &d)
-                            .w(px(130.0))
-                            .h(px(d.settings_number_box_height))
-                            .pr(px(0.0))
-                            .child(div().flex_1().child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center(), &state)))
-                            .child(reveal_input(&state, cx))
-                            // `ButtonSpinner` on the right: two 34px buttons side by side, separated by the border color.
-                            .child(
-                                crate::text_menu::keeps_press(div().h_full().flex())
-                                    .child(div().id(SharedString::from(format!("{key}-up"))).w(px(34.0)).h_full().border_l_1().border_color(hsla(p.border)).flex().items_center().justify_center().hover(|s| s.bg(hsla(p.control_background_hover))).child(icon(sharex_icons::app::CHEVRON_UP, 16.0, p.text)).on_click(step(1.0)))
-                                    .child(div().id(SharedString::from(format!("{key}-down"))).w(px(34.0)).h_full().border_l_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)).flex().items_center().justify_center().hover(|s| s.bg(hsla(p.control_background_hover))).child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, p.text)).on_click(step(-1.0))),
-                            ),
-                    )
+                    .child(crate::form::number_box(&key, enabled, 130.0, input, step(1.0), step(-1.0), &p, &d))
                     .children(suffix.clone().map(|s| hint(s, &p)))
                     .into_any_element();
                 labeled(&Some(label.clone()), control)
             }
-            Row::Buttons(buttons) => {
+            Row::Buttons { buttons, enabled } => {
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let mut row = div().flex().gap(px(8.0));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
-                    row = row.child(settings_button(SharedString::from(format!("{key}-{i}")), label.clone(), &p, &d, move |w, cx| action(w, cx)));
+                    row = row.child(button(SharedString::from(format!("{key}-{i}")), label.clone(), enabled, &p, &d, move |w, cx| action(w, cx)));
                 }
                 row.into_any_element()
             }
             Row::TextButtons { get, set, buttons } => {
                 let value = get(cx);
-                let state = self.input(&key, value.clone(), set.clone(), false, window, cx);
+                let state = self.input(&key, value.clone(), set.clone(), get.clone(), false, window, cx);
                 // A button (Browse) changed the value: show it. Only a change of the stored value counts, so text
                 // being composed in the box (IME) is left alone. The value is already stored, and `set_value` sends
                 // no change event.
@@ -788,7 +857,34 @@ pub fn settings_button(
     d: &sharex_theme::Density,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    crate::flyout::thickness_padding(compact_button(id, label, true, p, on_click).h(px(d.settings_control_min_height)), d.settings_button_padding)
+    button(id, label, true, p, d, on_click)
+}
+
+/// [`settings_button`], enabled or not.
+fn button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    p: &sharex_theme::Palette,
+    d: &sharex_theme::Density,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    crate::flyout::thickness_padding(compact_button(id, label, enabled, p, on_click).h(px(d.settings_control_min_height)), d.settings_button_padding)
+}
+
+/// Typing in the box at `key` stored `stored`: the box shows it, in its own form, so it isn't a change to show.
+fn typed(synced: &mut HashMap<String, String>, key: &str, stored: String) {
+    synced.insert(key.to_string(), stored);
+}
+
+/// [`SettingsView::stored_changed`], over the values each box last showed.
+fn stored_changed(synced: &mut HashMap<String, String>, key: &str, value: &str, editing: bool) -> bool {
+    let shown = synced.entry(key.to_string()).or_insert_with(|| value.to_string());
+    if *shown == value || editing {
+        return false;
+    }
+    *shown = value.to_string();
+    true
 }
 
 fn format_number(v: f64) -> String {
@@ -968,6 +1064,8 @@ impl Render for SettingsView {
                 }
                 content = content.child(if card.bare {
                     div().mb(px(8.0)).child(body)
+                } else if card.override_card {
+                    div().mb(px(8.0)).px(px(12.0)).py(px(8.0)).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.accent_border)).rounded(px(6.0)).child(body)
                 } else {
                     crate::flyout::thickness_padding(div().mb(px(d.settings_card_margin.bottom)), d.settings_card_padding).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).child(body)
                 });
@@ -1139,6 +1237,20 @@ fn tree_chevron(color: Rgba8) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_value_that_changed_while_its_box_was_edited_is_shown_once_the_box_is_left() {
+        let mut synced = HashMap::new();
+        assert!(!stored_changed(&mut synced, "k", "a", false), "the first render shows the value it made the box with");
+        assert!(!stored_changed(&mut synced, "k", "b", true), "no change while the box is being edited");
+        assert!(stored_changed(&mut synced, "k", "b", false), "the change waits until the box is left");
+        assert!(!stored_changed(&mut synced, "k", "b", false));
+        assert!(stored_changed(&mut synced, "k", "c", false), "a box that isn't being edited shows a change at once");
+        // Typing `jpg,` in an extension list stores `jpg`: leaving the box doesn't rewrite it.
+        stored_changed(&mut synced, "ext", "jpg, png", false);
+        typed(&mut synced, "ext", "jpg".into());
+        assert!(!stored_changed(&mut synced, "ext", "jpg", false));
+    }
 
     #[test]
     fn the_tree_chevron_fills_the_12px_toggle_as_fluents_uniform_path_does() {

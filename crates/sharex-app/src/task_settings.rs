@@ -23,7 +23,7 @@ use sharex_theme::Rgba8;
 use sharex_ui::controls::{button_frame, color_swatch, disabled_foreground};
 use sharex_ui::code_menu;
 use sharex_ui::flyout::{FlyoutEntry, Toggle};
-use sharex_ui::form::{compact_button, frame_input, settings_text_box, settings_text_box_for, text_box_frame_for};
+use sharex_ui::form::{compact_button, frame_input, settings_text_box_for, text_box_frame_for};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::settings::{Card, Page, Row};
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
@@ -96,11 +96,56 @@ fn s(key: Key) -> SharedString {
     tr(key).into()
 }
 
+/// When a row of a hotkey's (or the default) task settings is enabled: `EnabledCard`, while its section is the target's
+/// own (`UseDefault...` off, or the default task settings), and with `check`, `BindEnabled` on a check box of the
+/// shown settings (`(path, invert)`: enabled while it is ticked, or unticked with `invert`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Gate {
+    section: &'static str,
+    check: Option<(&'static str, bool)>,
+}
+
+impl Gate {
+    /// The section's part, from the target's own settings (`raw`), as [`Target::overrides`].
+    fn section_open(self, is_default: bool, raw: &TaskSettings) -> bool {
+        is_default || !raw.get_path(self.section).as_bool().unwrap_or(true)
+    }
+
+    /// The check box's part, from the settings the page shows.
+    fn check_open(self, shown: &TaskSettings) -> bool {
+        self.check.is_none_or(|(path, invert)| shown.get_path(path).as_bool().unwrap_or(false) != invert)
+    }
+
+    #[cfg(test)]
+    fn allows(self, is_default: bool, raw: &TaskSettings, shown: &TaskSettings) -> bool {
+        self.section_open(is_default, raw) && self.check_open(shown)
+    }
+}
+
 struct Pages {
     t: Target,
 }
 
 impl Pages {
+    /// `EnabledCard`: whether the section under `use_default_flag` is this target's own (always, for the defaults).
+    fn own(&self, use_default_flag: &'static str) -> impl Fn(&App) -> bool + 'static {
+        self.gate(Gate { section: use_default_flag, check: None })
+    }
+
+    /// `EnabledCard` with `BindEnabled(control, check)`: the section is this target's own and the check box at `path`
+    /// is ticked (unticked with `invert`).
+    fn own_and(&self, use_default_flag: &'static str, path: &'static str, invert: bool) -> impl Fn(&App) -> bool + 'static {
+        self.gate(Gate { section: use_default_flag, check: Some((path, invert)) })
+    }
+
+    fn gate(&self, gate: Gate) -> impl Fn(&App) -> bool + 'static {
+        let t = self.t;
+        move |cx| {
+            let raw = t.raw(cx);
+            gate.section_open(t == Target::Default, &raw) && gate.check.is_none_or(|_| gate.check_open(&t.shown(cx)))
+        }
+    }
+
     fn check(&self, label: Key, path: &'static str, section: Option<&'static str>) -> Row {
         let t = self.t;
         let row = Row::check(tr(label), move |cx| t.get(path, cx).as_bool().unwrap_or(false), move |v, cx| t.set(path, Value::Bool(v), cx));
@@ -138,6 +183,12 @@ impl Pages {
         Row::text(tr(label), move |cx| t.get(path, cx).as_str().unwrap_or_default().to_string(), move |v, cx| t.set(path, Value::String(v), cx))
     }
 
+    /// A text box without a label, across the card ([`Row::bare_text`]).
+    fn bare_text(&self, path: &'static str) -> Row {
+        let t = self.t;
+        Row::bare_text(move |cx| t.get(path, cx).as_str().unwrap_or_default().to_string(), move |v, cx| t.set(path, Value::String(v), cx))
+    }
+
     /// A combo box over an enum stored by name.
     fn combo(&self, label: Key, path: &'static str, type_name: &'static str, names: &'static [&'static str], section: Option<&'static str>) -> Row {
         let t = self.t;
@@ -162,7 +213,7 @@ impl Pages {
         let t = self.t;
         let ui = ui.cloned();
         (t != Target::Default).then(|| {
-            Card::untitled(vec![Row::check(
+            Card::override_card(vec![Row::check(
                 tr(label),
                 move |cx| t.overrides(use_default_flag, cx),
                 move |v, cx| {
@@ -309,13 +360,8 @@ impl Pages {
                     Row::check(tr(m::TaskSettingsWindow_OverrideScreenshotsFolder), move |cx| t.raw(cx).override_screenshots_folder, move |v, cx| {
                         t.update(cx, |task, _| task.override_screenshots_folder = v)
                     }),
-                    Row::Text {
-                        label: None,
-                        get: Rc::new(move |cx| t.raw(cx).screenshots_folder),
-                        set: Rc::new(move |v, cx| t.update(cx, |task, _| task.screenshots_folder = v)),
-                        password: false,
-                        code_menu: None,
-                    },
+                    Row::bare_text(move |cx| t.raw(cx).screenshots_folder, move |v, cx| t.update(cx, |task, _| task.screenshots_folder = v))
+                        .enabled_when(move |cx| t.raw(cx).override_screenshots_folder),
                 ],
             ));
         }
@@ -323,7 +369,9 @@ impl Pages {
     }
 
     fn notifications_page(&self, ui: &Entity<TaskSettingsUiState>, buttons: &Entity<notification_buttons::NotificationButtonsState>) -> Page {
-        let g = Some("UseDefaultGeneralSettings");
+        const SECTION: &str = "UseDefaultGeneralSettings";
+        let g = Some(SECTION);
+        let toast = || self.own_and(SECTION, "GeneralSettings.ShowToastNotificationAfterTaskCompleted", false);
         let mut cards: Vec<Card> = Vec::new();
         cards.push(Card::new(
             s(m::TaskSettingsWindow_Sounds),
@@ -337,25 +385,27 @@ impl Pages {
             s(m::TaskSettingsWindow_ToastNotification),
             vec![
                 self.check(m::TaskSettingsWindow_ShowToastNotificationAfterTaskIsCompleted, "GeneralSettings.ShowToastNotificationAfterTaskCompleted", g),
-                self.number(m::TaskSettingsWindow_DurationSeconds, "GeneralSettings.ToastWindowDuration", 0.0, 60.0),
-                self.number(m::TaskSettingsWindow_FadeDurationSeconds, "GeneralSettings.ToastWindowFadeDuration", 0.0, 10.0),
+                self.number(m::TaskSettingsWindow_DurationSeconds, "GeneralSettings.ToastWindowDuration", 0.0, 60.0).enabled_when(toast()),
+                self.number(m::TaskSettingsWindow_FadeDurationSeconds, "GeneralSettings.ToastWindowFadeDuration", 0.0, 10.0).enabled_when(toast()),
                 self.combo(
                     m::TaskSettingsWindow_Placement,
                     "GeneralSettings.ToastWindowPlacement",
                     "ImageContentAlignment",
                     &["TopLeft", "TopCenter", "TopRight", "MiddleLeft", "MiddleCenter", "MiddleRight", "BottomLeft", "BottomCenter", "BottomRight"],
                     g,
-                ),
-                self.combo(m::TaskSettingsWindow_Monitor, "GeneralSettings.ToastWindowMonitor", "ToastWindowMonitor", &["ActiveMonitor", "PrimaryMonitor", "SpecificMonitor"], g),
-                self.size_number(m::TaskSettingsWindow_Width, "GeneralSettings.ToastWindowSize", true, 100.0, 2000.0),
-                self.size_number(m::TaskSettingsWindow_Height, "GeneralSettings.ToastWindowSize", false, 50.0, 2000.0),
-                self.combo(m::TaskSettingsWindow_LeftClickAction, "GeneralSettings.ToastWindowLeftClickAction", "ToastClickAction", TOAST_ACTIONS, g),
-                self.combo(m::TaskSettingsWindow_RightClickAction, "GeneralSettings.ToastWindowRightClickAction", "ToastClickAction", TOAST_ACTIONS, g),
-                self.combo(m::TaskSettingsWindow_MiddleClickAction, "GeneralSettings.ToastWindowMiddleClickAction", "ToastClickAction", TOAST_ACTIONS, g),
-                self.number(m::TaskSettingsWindow_NotificationButtonSize, "GeneralSettings.ToastWindowButtonSize", 16.0, 128.0),
-                self.notification_buttons_row(buttons, g),
-                self.check(m::TaskSettingsWindow_AutomaticallyHideOnScreenCapture, "GeneralSettings.ToastWindowAutoHide", g),
-                self.check(m::TaskSettingsWindow_DisableToastNotificationsOnFullscreen, "GeneralSettings.DisableNotificationsOnFullscreen", g),
+                )
+                .enabled_when(toast()),
+                self.combo(m::TaskSettingsWindow_Monitor, "GeneralSettings.ToastWindowMonitor", "ToastWindowMonitor", &["ActiveMonitor", "PrimaryMonitor", "SpecificMonitor"], g)
+                    .enabled_when(toast()),
+                self.size_number(m::TaskSettingsWindow_Width, "GeneralSettings.ToastWindowSize", true, 100.0, 2000.0).enabled_when(toast()),
+                self.size_number(m::TaskSettingsWindow_Height, "GeneralSettings.ToastWindowSize", false, 50.0, 2000.0).enabled_when(toast()),
+                self.combo(m::TaskSettingsWindow_LeftClickAction, "GeneralSettings.ToastWindowLeftClickAction", "ToastClickAction", TOAST_ACTIONS, g).enabled_when(toast()),
+                self.combo(m::TaskSettingsWindow_RightClickAction, "GeneralSettings.ToastWindowRightClickAction", "ToastClickAction", TOAST_ACTIONS, g).enabled_when(toast()),
+                self.combo(m::TaskSettingsWindow_MiddleClickAction, "GeneralSettings.ToastWindowMiddleClickAction", "ToastClickAction", TOAST_ACTIONS, g).enabled_when(toast()),
+                self.number(m::TaskSettingsWindow_NotificationButtonSize, "GeneralSettings.ToastWindowButtonSize", 16.0, 128.0).enabled_when(toast()),
+                self.notification_buttons_row(buttons, toast()),
+                self.check(m::TaskSettingsWindow_AutomaticallyHideOnScreenCapture, "GeneralSettings.ToastWindowAutoHide", g).enabled_when(toast()),
+                self.check(m::TaskSettingsWindow_DisableToastNotificationsOnFullscreen, "GeneralSettings.DisableNotificationsOnFullscreen", g).enabled_when(toast()),
             ],
         ));
         // `Custom sounds`: each "Use custom ... sound" check box over its file box and browse button, which it enables.
@@ -606,9 +656,9 @@ impl Pages {
             cards: vec![Card::new(
                 s(m::TaskSettingsWindow_Thumbnail),
                 vec![
-                    self.number(m::TaskSettingsWindow_Width, "ImageSettings.ThumbnailWidth", 0.0, 10000.0),
-                    self.number(m::TaskSettingsWindow_Height, "ImageSettings.ThumbnailHeight", 0.0, 10000.0),
-                    self.text(m::TaskSettingsWindow_ThumbnailName, "ImageSettings.ThumbnailName"),
+                    self.number(m::TaskSettingsWindow_Width, "ImageSettings.ThumbnailWidth", 0.0, 10000.0).enabled_when(self.own("UseDefaultImageSettings")),
+                    self.number(m::TaskSettingsWindow_Height, "ImageSettings.ThumbnailHeight", 0.0, 10000.0).enabled_when(self.own("UseDefaultImageSettings")),
+                    self.text(m::TaskSettingsWindow_ThumbnailName, "ImageSettings.ThumbnailName").enabled_when(self.own("UseDefaultImageSettings")),
                     Row::Custom(Rc::new(move |_, cx| {
                         let name = t.get("ImageSettings.ThumbnailName", cx).as_str().unwrap_or_default().to_string();
                         let p = sharex_ui::form::palette(cx);
@@ -658,7 +708,8 @@ impl Pages {
         let region_grid = Row::Custom(Rc::new(move |window, cx| {
             let enabled = t.overrides("UseDefaultCaptureSettings", cx);
             let p = Theme::get(cx).palette.clone();
-            let fg = if enabled { p.text } else { disabled_foreground(&p) };
+            // `AddGridLabel`'s `TextBlock`s keep their colour in the disabled card.
+            let fg = p.text;
             let mut axis_box = |key: &'static str, axis: RegionAxis, min: f64, max: f64| {
                 let name = tr(match axis {
                     RegionAxis::X => m::TaskSettingsWindow_X,
@@ -791,7 +842,8 @@ impl Pages {
     }
 
     fn region_page(&self) -> Page {
-        let g = Some("UseDefaultCaptureSettings");
+        const SECTION: &str = "UseDefaultCaptureSettings";
+        let g = Some(SECTION);
         const ACTIONS: &[&str] = &["None", "CancelCapture", "RemoveShapeCancelCapture", "RemoveShape", "SwapToolType", "CaptureFullscreen", "CaptureActiveMonitor", "CaptureLastRegion", "CaptureSelection"];
         let r = |name: &str| -> &'static str { Box::leak(format!("CaptureSettings.RegionCaptureOptions.{name}").into_boxed_str()) };
         Page {
@@ -803,17 +855,21 @@ impl Pages {
                 Card::new(
                     s(m::TaskSettingsWindow_Selection),
                     vec![
-                        self.check(m::TaskSettingsWindow_QuickCapture, r("QuickCapture"), g),
+                        // Multi region mode keeps regions open for editing, so it always overrides quick capture
+                        // (`BindEnabled(quickCapture, multiRegion, invert: true)`).
+                        self.check(m::TaskSettingsWindow_QuickCapture, r("QuickCapture"), g).enabled_when(self.own_and(SECTION, r("MultiRegionMode"), true)),
                         self.check(m::TaskSettingsWindow_MultiRegionMode, r("MultiRegionMode"), g),
                         self.check(m::TaskSettingsWindow_DetectWindowRegions, r("DetectWindows"), g),
-                        self.check(m::TaskSettingsWindow_AlsoDetectControlsInsideWindows, r("DetectControls"), g),
+                        self.check(m::TaskSettingsWindow_AlsoDetectControlsInsideWindows, r("DetectControls"), g).enabled_when(self.own_and(SECTION, r("DetectWindows"), false)),
                         self.check(m::TaskSettingsWindow_RestrictCaptureAndCursorToTheActiveMonitor, r("ActiveMonitorMode"), g),
-                        self.number(m::TaskSettingsWindow_BackgroundDimStrengthPercent, r("BackgroundDimStrength"), 0.0, 100.0),
+                        self.number(m::TaskSettingsWindow_BackgroundDimStrengthPercent, r("BackgroundDimStrength"), 0.0, 100.0).enabled_when(self.own(SECTION)),
                         self.check(m::TaskSettingsWindow_DimHoveredWindowsAndControls, r("DimAllExceptSelection"), g),
                         self.check(m::TaskSettingsWindow_CompactRegionCaptureToolbar, r("CompactToolbar"), g),
                         self.check(m::TaskSettingsWindow_UseCustomToolbarButtonSize, r("UseCustomToolbarButtonSize"), g),
-                        self.number(m::TaskSettingsWindow_ToolbarButtonSizePixels, r("ToolbarButtonSize"), 16.0, 96.0),
-                        Row::button(s(m::TaskSettingsWindow_CustomizeToolbarWithEllipsis), { let t = self.t; move |_, cx| open_region_toolbar_editor(t, cx) }),
+                        self.number(m::TaskSettingsWindow_ToolbarButtonSizePixels, r("ToolbarButtonSize"), 16.0, 96.0)
+                            .enabled_when(self.own_and(SECTION, r("UseCustomToolbarButtonSize"), false)),
+                        Row::button(s(m::TaskSettingsWindow_CustomizeToolbarWithEllipsis), { let t = self.t; move |_, cx| open_region_toolbar_editor(t, cx) })
+                            .enabled_when(self.own(SECTION)),
                     ],
                 ),
                 Card::new(
@@ -831,11 +887,13 @@ impl Pages {
                     vec![
                         self.check(m::TaskSettingsWindow_ShowPositionAndSizeInfo, r("ShowInfo"), g),
                         self.check(m::TaskSettingsWindow_UseCustomInfoText, r("UseCustomInfoText"), g),
-                        self.text(m::TaskSettingsWindow_UseCustomInfoText, r("CustomInfoText")).code_menu(code_menu::PIXEL_INFO.to_vec()),
+                        // `Check(..., customInfo), customInfoText`: the box under its check box, across the card,
+                        // enabled while it is ticked (`BindEnabled(customInfoText, customInfo)`).
+                        self.bare_text(r("CustomInfoText")).code_menu(code_menu::PIXEL_INFO.to_vec()).enabled_when(self.own_and(SECTION, r("UseCustomInfoText"), false)),
                         self.check(m::TaskSettingsWindow_ShowMagnifierNearCursor, r("ShowMagnifier"), g),
-                        self.check(m::TaskSettingsWindow_UseSquareMagnifier, r("UseSquareMagnifier"), g),
-                        self.number(m::TaskSettingsWindow_MagnifierSize, r("MagnifierSize"), 50.0, 500.0),
-                        self.number(m::TaskSettingsWindow_MagnifierPixelCount, r("MagnifierPixelCount"), 3.0, 35.0),
+                        self.check(m::TaskSettingsWindow_UseSquareMagnifier, r("UseSquareMagnifier"), g).enabled_when(self.own_and(SECTION, r("ShowMagnifier"), false)),
+                        self.number(m::TaskSettingsWindow_MagnifierSize, r("MagnifierSize"), 50.0, 500.0).enabled_when(self.own_and(SECTION, r("ShowMagnifier"), false)),
+                        self.number(m::TaskSettingsWindow_MagnifierPixelCount, r("MagnifierPixelCount"), 3.0, 35.0).enabled_when(self.own_and(SECTION, r("ShowMagnifier"), false)),
                         self.check(m::TaskSettingsWindow_ShowCenterCrosshair, r("ShowCenterCrosshair"), g),
                         self.check(m::TaskSettingsWindow_ShowScreenWideCrosshair, r("ShowScreenCrosshair"), g),
                         self.check(m::TaskSettingsWindow_ShowFPS, r("ShowFPS"), g),
@@ -868,15 +926,20 @@ impl Pages {
             s(m::TaskSettingsWindow_NamePatterns),
             vec![
                 // `NamePatternText`: each with the variables it can use (`AttachPatternMenu`).
-                self.text(m::TaskSettingsWindow_CaptureOrClipboardUpload, "UploadSettings.NameFormatPattern").code_menu(code_menu::filename(&["%n", "%t", "%pn"])),
+                self.text(m::TaskSettingsWindow_CaptureOrClipboardUpload, "UploadSettings.NameFormatPattern")
+                    .code_menu(code_menu::filename(&["%n", "%t", "%pn"]))
+                    .enabled_when(self.own("UseDefaultUploadSettings")),
                 preview(false),
-                self.text(m::TaskSettingsWindow_WindowCapture, "UploadSettings.NameFormatPatternActiveWindow").code_menu(code_menu::filename(&["%n"])),
+                self.text(m::TaskSettingsWindow_WindowCapture, "UploadSettings.NameFormatPatternActiveWindow")
+                    .code_menu(code_menu::filename(&["%n"]))
+                    .enabled_when(self.own("UseDefaultUploadSettings")),
                 preview(true),
                 self.check(m::TaskSettingsWindow_UseNamePatternForFileUploads, "UploadSettings.FileUploadUseNamePattern", g),
                 self.check(m::TaskSettingsWindow_ReplaceURLProblematicCharactersWithUnderscores, "UploadSettings.FileUploadReplaceProblematicCharacters", g),
                 Row::number(tr(m::TaskSettingsWindow_AutoIncrementNumber), 0.0, i32::MAX as f64, |cx| AppState::get(cx).config.name_parser_auto_increment_number as f64, |v, cx| {
                     AppState::get_mut(cx).config.name_parser_auto_increment_number = v as i64
-                }),
+                })
+                .enabled_when(self.own("UseDefaultUploadSettings")),
             ],
         ));
         let (tz_ids, tz_labels) = time_zone_options();
@@ -906,8 +969,10 @@ impl Pages {
             s(m::TaskSettingsWindow_URLReplacement),
             vec![
                 self.check(m::TaskSettingsWindow_ReplaceResultURLUsingARegularExpression, "UploadSettings.URLRegexReplace", g),
-                self.text(m::TaskSettingsWindow_Pattern, "UploadSettings.URLRegexReplacePattern"),
-                self.text(m::TaskSettingsWindow_Replacement, "UploadSettings.URLRegexReplaceReplacement"),
+                self.text(m::TaskSettingsWindow_Pattern, "UploadSettings.URLRegexReplacePattern")
+                    .enabled_when(self.own_and("UseDefaultUploadSettings", "UploadSettings.URLRegexReplace", false)),
+                self.text(m::TaskSettingsWindow_Replacement, "UploadSettings.URLRegexReplaceReplacement")
+                    .enabled_when(self.own_and("UseDefaultUploadSettings", "UploadSettings.URLRegexReplace", false)),
             ],
         ));
         Page { id: "upload-file-naming", level: 0, icon: i::FILE_EDIT, title: s(m::TaskSettingsWindow_FileNaming), cards }
@@ -1027,7 +1092,8 @@ impl Pages {
             let enabled = t.overrides("UseDefaultUploadSettings", cx);
             let p = Theme::get(cx).palette.clone();
             let input_state = ensure_extensions_input(&editor_ext, window, cx);
-            let label_fg = if enabled { p.text } else { disabled_foreground(&p) };
+            // The label keeps its colour while the box is disabled: an Avalonia `TextBlock` has no disabled look.
+            let label_fg = p.text;
             sharex_ui::focus::skip_input(&input_state, !enabled, cx);
             let control = settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), enabled, &p, &Theme::get(cx).density)
                 .min_w(px(300.0))
@@ -1118,56 +1184,46 @@ impl Pages {
         }
     }
 
+    /// `BuildAdvancedPage`: a titled card for each `[Category]` of `TaskSettingsAdvanced`'s properties, in the order of
+    /// their first property, each property titled by `GetAdvancedSettingTitle`, under "Override advanced settings"
+    /// (`EnabledCard(_advancedOverride, ...)`).
     fn advanced_page(&self) -> Page {
-        let g = Some("UseDefaultAdvancedSettings");
-        let mut cards: Vec<Card> = self.override_card(m::TaskSettingsWindow_OverrideAdvancedSettings, "UseDefaultAdvancedSettings", None).into_iter().collect();
-        let bool_row = |name: &'static str| {
-            let t = self.t;
-            let path: &'static str = Box::leak(format!("AdvancedSettings.{name}").into_boxed_str());
-            Row::check(name, move |cx| t.get(path, cx).as_bool().unwrap_or(false), move |v, cx| t.set(path, Value::Bool(v), cx)).enabled_when(move |cx| t.overrides(g.unwrap(), cx))
-        };
-        let text_row = |name: &'static str| {
-            let t = self.t;
-            let path: &'static str = Box::leak(format!("AdvancedSettings.{name}").into_boxed_str());
-            Row::text(name, move |cx| t.get(path, cx).as_str().unwrap_or_default().to_string(), move |v, cx| t.set(path, Value::String(v), cx))
-        };
-        // `TextCustom` is multi-line (`AcceptsReturn`, `TextWrapping = Wrap`, `MinHeight = 80` in `AdvancedEditor`).
-        let text_area_row = |name: &'static str| {
-            let t = self.t;
-            let path: &'static str = Box::leak(format!("AdvancedSettings.{name}").into_boxed_str());
-            Row::text_area(name, 80.0, move |cx| t.get(path, cx).as_str().unwrap_or_default().to_string(), move |v, cx| t.set(path, Value::String(v), cx))
-        };
-        let number_row = |name: &'static str, min: f64, max: f64| {
-            let t = self.t;
-            let path: &'static str = Box::leak(format!("AdvancedSettings.{name}").into_boxed_str());
-            Row::number(name, min, max, move |cx| t.get(path, cx).as_f64().unwrap_or(0.0), move |v, cx| t.set(path, Value::from(v as i64), cx))
-        };
-        cards.push(
-            Card::untitled(vec![
-                bool_row("ProcessImagesDuringFileUpload"),
-                bool_row("ProcessImagesDuringClipboardUpload"),
-                bool_row("ProcessImagesDuringExtensionUpload"),
-                bool_row("UseAfterCaptureTasksDuringFileUpload"),
-                bool_row("TextTaskSaveAsFile"),
-                bool_row("AutoClearClipboard"),
-                bool_row("RegionCaptureDisableAnnotation"),
-                bool_row("EarlyCopyURL"),
-                text_row("TextFileExtension"),
-                text_row("TextFormat"),
-                text_area_row("TextCustom"),
-                bool_row("TextCustomEncodeInput"),
-                bool_row("ResultForceHTTPS"),
-                text_row("ClipboardContentFormat").code_menu(code_menu::upload_info()),
-                text_row("BalloonTipContentFormat").code_menu(code_menu::upload_info()),
-                text_row("OpenURLFormat").code_menu(code_menu::upload_info()),
-                number_row("AutoShortenURLLength", 0.0, 1000.0),
-                bool_row("AutoCloseAfterUploadForm"),
-                number_row("NamePatternMaxLength", 10.0, 1000.0),
-                number_row("NamePatternMaxTitleLength", 10.0, 1000.0),
-            ])
-            .label_width(240.0),
-        );
+        const SECTION: &str = "UseDefaultAdvancedSettings";
+        let mut cards: Vec<Card> = self.override_card(m::TaskSettingsWindow_OverrideAdvancedSettings, SECTION, None).into_iter().collect();
+        for (category, settings) in advanced_categories() {
+            let rows = settings.into_iter().map(|setting| self.advanced_row(setting).enabled_when(self.own(SECTION))).collect();
+            cards.push(Card::new(s(advanced_category_title(category)), rows));
+        }
         Page { id: "advanced", level: 0, icon: i::SLIDERS, title: s(m::TaskSettingsWindow_Advanced), cards }
+    }
+
+    /// `AdvancedEditor` for one property: a check box titled by the property for a `bool`, otherwise
+    /// `Row(title + ":", editor)`.
+    fn advanced_row(&self, setting: &'static AdvancedSetting) -> Row {
+        let t = self.t;
+        let path = setting.path;
+        let label = format!("{}:", tr(setting.title));
+        let get_text = move |cx: &App| t.get(path, cx).as_str().unwrap_or_default().to_string();
+        let set_text = move |v: String, cx: &mut App| t.set(path, Value::String(v), cx);
+        match setting.kind {
+            AdvancedKind::Check => Row::check(tr(setting.title), move |cx| t.get(path, cx).as_bool().unwrap_or(false), move |v, cx| t.set(path, Value::Bool(v), cx)),
+            // `Number(..., int.MinValue, int.MaxValue)`.
+            AdvancedKind::Number => Row::number(label, i32::MIN as f64, i32::MAX as f64, move |cx| t.get(path, cx).as_f64().unwrap_or(0.0), move |v, cx| {
+                t.set(path, Value::from(v as i64), cx)
+            }),
+            AdvancedKind::Text => Row::text(label, get_text, set_text),
+            // `AcceptsReturn`, `TextWrapping = Wrap`, `MinHeight = 80`.
+            AdvancedKind::CustomText => Row::text_area(label, 80.0, get_text, set_text),
+            AdvancedKind::UploadFormat => Row::text(label, get_text, set_text).code_menu(code_menu::upload_info()),
+            AdvancedKind::Extensions => Row::text(
+                label,
+                move |cx| {
+                    let list: Vec<String> = t.get(path, cx).as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    join_extensions(&list)
+                },
+                move |v, cx| t.set(path, Value::Array(split_extensions(&v).into_iter().map(Value::String).collect()), cx),
+            ),
+        }
     }
 
     fn upload_routes_card(&self, cx: &App) -> Card {
@@ -1454,7 +1510,7 @@ impl Pages {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(div().w(px(210.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(tr(m::TaskSettingsWindow_CanvasFillColor)))
+                .child(div().w(px(210.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text)).child(tr(m::TaskSettingsWindow_CanvasFillColor)))
                 .child(wrapper)
                 .into_any_element()
         }));
@@ -1479,7 +1535,8 @@ impl Pages {
                     self.check(m::TaskSettingsWindow_AutoExpandCanvas, "ToolsSettings.ImageEditorOptions.AutoExpandCanvas", g),
                     canvas_fill_color,
                     self.check(m::TaskSettingsWindow_ShowNotifications, "ToolsSettings.ImageEditorOptions.ShowNotifications", g),
-                    Row::button(s(m::TaskSettingsWindow_CustomizeToolbarWithEllipsis), move |_, cx| open_editor_toolbar_editor(t, cx)),
+                    Row::button(s(m::TaskSettingsWindow_CustomizeToolbarWithEllipsis), move |_, cx| open_editor_toolbar_editor(t, cx))
+                        .enabled_when(self.own("UseDefaultToolsSettings")),
                 ],
             )],
         }
@@ -1499,7 +1556,8 @@ impl Pages {
         Row::Custom(Rc::new(move |window, cx| {
             let is_enabled = enabled(cx);
             let p = Theme::get(cx).palette.clone();
-            let fg = if is_enabled { p.text } else { disabled_foreground(&p) };
+            // The label keeps its colour while the box is disabled: an Avalonia `TextBlock` has no disabled look.
+            let fg = p.text;
             let get: GetNumber = Rc::new(move |cx| t.get(path, cx).as_f64().unwrap_or(0.0));
             let set: SetNumber = Rc::new(move |v, cx| {
                 let value = if !spec.is_float || v.fract() == 0.0 {
@@ -1534,7 +1592,8 @@ impl Pages {
         Row::Custom(Rc::new(move |window, cx| {
             let is_enabled = enabled(cx);
             let p = Theme::get(cx).palette.clone();
-            let fg = if is_enabled { p.text } else { disabled_foreground(&p) };
+            // The label keeps its colour while the box is disabled: an Avalonia `TextBlock` has no disabled look.
+            let fg = p.text;
             let current = t.get(path, cx).as_str().unwrap_or_default().to_string();
             let input_state = ensure_ui_input(
                 &ui,
@@ -1822,7 +1881,6 @@ fn number_control(
             cx.refresh_windows();
         }
     };
-    let icon_fg = if enabled { p.text } else { disabled_foreground(&p) };
     let on_step: StepNumber = {
         let (up, down) = (Rc::new(step_btn(spec.step)), Rc::new(step_btn(-spec.step)));
         Rc::new(move |increment, window, cx| {
@@ -1835,46 +1893,99 @@ fn number_control(
     };
     let spin = sharex_ui::a11y::RangeA11y::new(name, current, spec.min, spec.max, spec.step);
     sharex_ui::focus::skip_input(&state, !enabled, cx);
+    let input = sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&state), name).text_center().disabled(!enabled), &state);
     spin.apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step)
-        .child(
-            settings_text_box(enabled, &p, &Theme::get(cx).density)
-                .w(px(spec.width))
-                .h(px(Theme::get(cx).density.settings_number_box_height))
-                .pr(px(0.0))
-                .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&state), name).text_center().disabled(!enabled), &state)))
-                .child(
-                    sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("{key}-up")))
-                                .w(px(34.0))
-                                .h_full()
-                                .border_l_1()
-                                .border_color(hsla(p.border))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon(i::CHEVRON_UP, 16.0, icon_fg))
-                                .when(enabled, |d| d.hover(|s| s.bg(hsla(p.control_background_hover))).on_click(step_btn(spec.step))),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("{key}-down")))
-                                .w(px(34.0))
-                                .h_full()
-                                .border_l_1()
-                                .border_color(hsla(p.border))
-                                .rounded_tr(px(4.0))
-                                .rounded_br(px(4.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon(i::CHEVRON_DOWN, 16.0, icon_fg))
-                                .when(enabled, |d| d.hover(|s| s.bg(hsla(p.control_background_hover))).on_click(step_btn(-spec.step))),
-                        ),
-                ),
-        )
+        .child(sharex_ui::form::number_box(key, enabled, spec.width, input, step_btn(spec.step), step_btn(-spec.step), &p, &Theme::get(cx).density))
         .into_any_element()
+}
+
+/// The editor `AdvancedEditor` gives a `TaskSettingsAdvanced` property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AdvancedKind {
+    /// `bool`: a check box.
+    Check,
+    /// `int`: a number box.
+    Number,
+    /// `string`: a text box.
+    Text,
+    /// `TextCustom`: a multi-line text box.
+    CustomText,
+    /// `ClipboardContentFormat`, `BalloonTipContentFormat`, `OpenURLFormat`: `UploadInfoText`, a text box with the upload
+    /// variables menu.
+    UploadFormat,
+    /// `List<string>`: the entries in a text box, separated by commas.
+    Extensions,
+}
+
+/// A `TaskSettingsAdvanced` property: its settings path, `[Category]`, title (`GetAdvancedSettingTitle`) and editor.
+struct AdvancedSetting {
+    path: &'static str,
+    category: &'static str,
+    title: Key,
+    kind: AdvancedKind,
+}
+
+/// `TaskSettingsAdvanced`'s public read-write properties in declaration order, as `GetProperties` lists them. None is
+/// `[Browsable(false)]`.
+const ADVANCED_SETTINGS: &[AdvancedSetting] = &[
+    AdvancedSetting { path: "AdvancedSettings.ProcessImagesDuringFileUpload", category: "General", title: m::TaskSettingsWindow_ProcessImagesDuringFileUpload, kind: AdvancedKind::Check },
+    AdvancedSetting { path: "AdvancedSettings.ProcessImagesDuringClipboardUpload", category: "General", title: m::TaskSettingsWindow_ProcessImagesDuringClipboardUpload, kind: AdvancedKind::Check },
+    AdvancedSetting { path: "AdvancedSettings.ProcessImagesDuringExtensionUpload", category: "General", title: m::TaskSettingsWindow_ProcessImagesDuringExtensionUpload, kind: AdvancedKind::Check },
+    AdvancedSetting { path: "AdvancedSettings.UseAfterCaptureTasksDuringFileUpload", category: "General", title: m::TaskSettingsWindow_UseAfterCaptureTasksDuringFileUpload, kind: AdvancedKind::Check },
+    AdvancedSetting { path: "AdvancedSettings.TextTaskSaveAsFile", category: "General", title: m::TaskSettingsWindow_TextTaskSaveAsFile, kind: AdvancedKind::Check },
+    AdvancedSetting { path: "AdvancedSettings.AutoClearClipboard", category: "General", title: m::TaskSettingsWindow_AutoClearClipboard, kind: AdvancedKind::Check },
+    AdvancedSetting { path: "AdvancedSettings.RegionCaptureDisableAnnotation", category: "Capture", title: m::TaskSettingsWindow_RegionCaptureDisableAnnotation, kind: AdvancedKind::Check },
+    AdvancedSetting { path: "AdvancedSettings.ImageExtensions", category: "Upload", title: m::TaskSettingsWindow_ImageExtensions, kind: AdvancedKind::Extensions },
+    AdvancedSetting { path: "AdvancedSettings.TextExtensions", category: "Upload", title: m::TaskSettingsWindow_TextExtensions, kind: AdvancedKind::Extensions },
+    AdvancedSetting { path: "AdvancedSettings.EarlyCopyURL", category: "Upload", title: m::TaskSettingsWindow_EarlyCopyURL, kind: AdvancedKind::Check },
+    AdvancedSetting { path: "AdvancedSettings.TextFileExtension", category: "Upload text", title: m::TaskSettingsWindow_TextFileExtension, kind: AdvancedKind::Text },
+    AdvancedSetting { path: "AdvancedSettings.TextFormat", category: "Upload text", title: m::TaskSettingsWindow_TextFormat, kind: AdvancedKind::Text },
+    AdvancedSetting { path: "AdvancedSettings.TextCustom", category: "Upload text", title: m::TaskSettingsWindow_TextCustom, kind: AdvancedKind::CustomText },
+    AdvancedSetting { path: "AdvancedSettings.TextCustomEncodeInput", category: "Upload text", title: m::TaskSettingsWindow_TextCustomEncodeInput, kind: AdvancedKind::Check },
+    AdvancedSetting { path: "AdvancedSettings.ResultForceHTTPS", category: "After upload", title: m::TaskSettingsWindow_ResultForceHTTPS, kind: AdvancedKind::Check },
+    AdvancedSetting { path: "AdvancedSettings.ClipboardContentFormat", category: "After upload", title: m::TaskSettingsWindow_ClipboardContentFormat, kind: AdvancedKind::UploadFormat },
+    AdvancedSetting { path: "AdvancedSettings.BalloonTipContentFormat", category: "After upload", title: m::TaskSettingsWindow_BalloonTipContentFormat, kind: AdvancedKind::UploadFormat },
+    AdvancedSetting { path: "AdvancedSettings.OpenURLFormat", category: "After upload", title: m::TaskSettingsWindow_OpenURLFormat, kind: AdvancedKind::UploadFormat },
+    AdvancedSetting { path: "AdvancedSettings.AutoShortenURLLength", category: "After upload", title: m::TaskSettingsWindow_AutoShortenURLLength, kind: AdvancedKind::Number },
+    AdvancedSetting { path: "AdvancedSettings.AutoCloseAfterUploadForm", category: "After upload", title: m::TaskSettingsWindow_AutoCloseAfterUploadForm, kind: AdvancedKind::Check },
+    AdvancedSetting { path: "AdvancedSettings.NamePatternMaxLength", category: "Name pattern", title: m::TaskSettingsWindow_NamePatternMaxLength, kind: AdvancedKind::Number },
+    AdvancedSetting { path: "AdvancedSettings.NamePatternMaxTitleLength", category: "Name pattern", title: m::TaskSettingsWindow_NamePatternMaxTitleLength, kind: AdvancedKind::Number },
+];
+
+/// The properties grouped by `[Category]` (missing is "General"), each group where its first property is, as
+/// LINQ's `GroupBy` keeps them.
+fn advanced_categories() -> Vec<(&'static str, Vec<&'static AdvancedSetting>)> {
+    let mut groups: Vec<(&'static str, Vec<&'static AdvancedSetting>)> = Vec::new();
+    for setting in ADVANCED_SETTINGS {
+        match groups.iter_mut().find(|(category, _)| *category == setting.category) {
+            Some((_, settings)) => settings.push(setting),
+            None => groups.push((setting.category, vec![setting])),
+        }
+    }
+    groups
+}
+
+/// `GetAdvancedCategoryTitle`.
+fn advanced_category_title(category: &str) -> Key {
+    match category {
+        "Capture" => m::TaskSettingsWindow_Capture,
+        "Upload" => m::TaskSettingsWindow_Upload,
+        "Upload text" => m::TaskSettingsWindow_UploadText,
+        "After upload" => m::TaskSettingsWindow_AfterUpload,
+        "Name pattern" => m::TaskSettingsWindow_NamePattern,
+        _ => m::TaskSettingsWindow_General,
+    }
+}
+
+/// A `List<string>` property in its box: `string.Join(", ", list)`.
+fn join_extensions(list: &[String]) -> String {
+    list.join(", ")
+}
+
+/// The box's text back into the list, as it is typed: `Split(',', RemoveEmptyEntries | TrimEntries)`, so spaces
+/// round an entry go and an entry left empty (",,", a trailing comma, spaces only) is dropped.
+fn split_extensions(text: &str) -> Vec<String> {
+    text.split(',').map(str::trim).filter(|entry| !entry.is_empty()).map(str::to_string).collect()
 }
 
 const TOAST_ACTIONS: &[&str] = &[
@@ -2184,16 +2295,18 @@ mod tests {
         // `TaskSettingsPageBuilder`'s `CodeMenuText` rows on Region capture and Advanced. The Screen color picker's
         // three are custom rows, which pass `code_menu::PIXEL_INFO` to `path_text_row`.
         let pages = Pages { t: Target::Default };
+        // The custom info text box has no label (#722).
         let region = code_menus(&pages.region_page());
-        assert_eq!(region, [(tr(m::TaskSettingsWindow_UseCustomInfoText).to_string(), code_menu::PIXEL_INFO.to_vec())]);
+        assert_eq!(region, [(String::new(), code_menu::PIXEL_INFO.to_vec())]);
         let advanced = code_menus(&pages.advanced_page());
         let upload = code_menu::upload_info();
+        let titled = |key: Key| format!("{}:", tr(key));
         assert_eq!(
             advanced,
             [
-                ("ClipboardContentFormat".to_string(), upload.clone()),
-                ("BalloonTipContentFormat".to_string(), upload.clone()),
-                ("OpenURLFormat".to_string(), upload),
+                (titled(m::TaskSettingsWindow_ClipboardContentFormat), upload.clone()),
+                (titled(m::TaskSettingsWindow_BalloonTipContentFormat), upload.clone()),
+                (titled(m::TaskSettingsWindow_OpenURLFormat), upload),
             ]
         );
         // `TextCustom` has no variables menu: it is multi-line instead (#690).
@@ -2207,7 +2320,186 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(text_areas, [("TextCustom".to_string(), 80.0)]);
+        assert_eq!(text_areas, [(titled(m::TaskSettingsWindow_TextCustom), 80.0)]);
+    }
+
+    /// Each card's title and its rows' labels.
+    fn cards(page: &Page) -> Vec<(String, Vec<String>)> {
+        page.cards
+            .iter()
+            .map(|card| {
+                let labels = card
+                    .rows
+                    .iter()
+                    .map(|row| match row {
+                        Row::Check { label, .. } | Row::Number { label, .. } => label.to_string(),
+                        Row::Text { label, .. } | Row::TextArea { label, .. } => label.as_ref().map(|l| l.to_string()).unwrap_or_default(),
+                        _ => "?".to_string(),
+                    })
+                    .collect();
+                (card.title.as_ref().map(|t| t.to_string()).unwrap_or_default(), labels)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn advanced_page_has_a_card_per_category_with_the_csharp_titles() {
+        // `BuildAdvancedPage` over `TaskSettingsAdvanced`, read from `legacy/ShareX/TaskSettings.cs` and
+        // `GetAdvancedSettingTitle`'s strings in the English catalog: the cards by `[Category]` in the order of their
+        // first property, check boxes titled by the property, every other editor in `Row(title + ":", editor)`.
+        let expected: Vec<(&str, Vec<&str>)> = vec![
+            (
+                "General",
+                vec![
+                    "Process images during file upload",
+                    "Process images during clipboard upload",
+                    "Process images during extension upload",
+                    "Use after capture tasks during file upload",
+                    "Save text tasks as files",
+                    "Automatically clear clipboard",
+                ],
+            ),
+            ("Capture", vec!["Disable region capture annotations"]),
+            ("Upload", vec!["Image extensions:", "Text extensions:", "Copy URL before upload"]),
+            ("Upload text", vec!["Text file extension:", "Text format:", "Custom text:", "HTML encode custom text input"]),
+            (
+                "After upload",
+                vec![
+                    "Force HTTPS for result URLs",
+                    "Clipboard content format:",
+                    "Notification content format:",
+                    "Open URL format:",
+                    "Automatic URL shortening length:",
+                    "Automatically close after-upload window",
+                ],
+            ),
+            ("Name pattern", vec!["Maximum name pattern length:", "Maximum name pattern title length:"]),
+        ];
+        let expected: Vec<(String, Vec<String>)> = expected.into_iter().map(|(t, rows)| (t.to_string(), rows.into_iter().map(str::to_string).collect())).collect();
+        assert_eq!(cards(&Pages { t: Target::Default }.advanced_page()), expected);
+        // A hotkey's page starts with its override check box, untitled.
+        let hotkey = cards(&Pages { t: Target::Hotkey(0) }.advanced_page());
+        assert_eq!(hotkey[0], (String::new(), vec![tr(m::TaskSettingsWindow_OverrideAdvancedSettings).to_string()]));
+        assert_eq!(hotkey[1..], expected[..]);
+    }
+
+    #[test]
+    fn advanced_settings_cover_every_property_with_its_editor() {
+        // Every path is a property of `TaskSettingsAdvanced` that the settings read back with the right type.
+        let task = TaskSettings::default();
+        let mut task = task;
+        task.ensure_section("AdvancedSettings", &TaskSettings::default());
+        for setting in ADVANCED_SETTINGS {
+            let value = task.get_path(setting.path);
+            let fits = match setting.kind {
+                AdvancedKind::Check => value.is_boolean(),
+                AdvancedKind::Number => value.is_i64(),
+                AdvancedKind::Text | AdvancedKind::CustomText | AdvancedKind::UploadFormat => value.is_string(),
+                AdvancedKind::Extensions => value.is_array(),
+            };
+            assert!(fits, "{} is {value:?}", setting.path);
+        }
+        assert_eq!(ADVANCED_SETTINGS.len(), 22);
+        // `int.MinValue` to `int.MaxValue`, as `AdvancedEditor`'s `Number`.
+        let numbers: Vec<_> = Pages { t: Target::Default }
+            .advanced_page()
+            .cards
+            .iter()
+            .flat_map(|card| &card.rows)
+            .filter_map(|row| match row {
+                Row::Number { min, max, .. } => Some((*min, *max)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(numbers, [(i32::MIN as f64, i32::MAX as f64); 3]);
+    }
+
+    #[test]
+    fn extension_lists_join_with_commas_and_split_like_csharp() {
+        // `string.Join(", ", list)` and `Split(',', RemoveEmptyEntries | TrimEntries)`.
+        assert_eq!(join_extensions(&["jpg".to_string(), "png".to_string()]), "jpg, png");
+        assert_eq!(join_extensions(&[]), "");
+        assert_eq!(split_extensions("jpg, jpeg,png"), ["jpg", "jpeg", "png"]);
+        assert_eq!(split_extensions(" jpg ,, png , "), ["jpg", "png"]);
+        assert_eq!(split_extensions(",  ,"), Vec::<String>::new());
+        assert_eq!(split_extensions(""), Vec::<String>::new());
+        // Entries keep their case, inner spaces and dots: only the commas split.
+        assert_eq!(split_extensions("Tar Gz, .md"), ["Tar Gz", ".md"]);
+    }
+
+    #[test]
+    fn a_gate_follows_the_section_override_and_its_check_box() {
+        let defaults = TaskSettings::default();
+        let mut inherit = TaskSettings::default();
+        inherit.set_path("UseDefaultCaptureSettings", Value::Bool(true));
+        let mut own = TaskSettings::default();
+        own.set_path("UseDefaultCaptureSettings", Value::Bool(false));
+        let section = Gate { section: "UseDefaultCaptureSettings", check: None };
+        // The default task settings are always their own; a hotkey's only while it overrides the section.
+        assert!(section.allows(true, &defaults, &defaults));
+        assert!(!section.allows(false, &inherit, &defaults));
+        assert!(section.allows(false, &own, &own));
+
+        let info = "CaptureSettings.RegionCaptureOptions.UseCustomInfoText";
+        let custom_info = Gate { section: "UseDefaultCaptureSettings", check: Some((info, false)) };
+        let mut ticked = own.clone();
+        ticked.ensure_section("CaptureSettings", &defaults);
+        ticked.set_path(info, Value::Bool(true));
+        let mut unticked = ticked.clone();
+        unticked.set_path(info, Value::Bool(false));
+        assert!(custom_info.allows(false, &ticked, &ticked));
+        assert!(!custom_info.allows(false, &unticked, &unticked));
+        // Ticked but inherited: the card is disabled.
+        let mut inherited_ticked = ticked.clone();
+        inherited_ticked.set_path("UseDefaultCaptureSettings", Value::Bool(true));
+        assert!(!custom_info.allows(false, &inherited_ticked, &ticked));
+
+        // `BindEnabled(quickCapture, multiRegion, invert: true)`.
+        let multi = "CaptureSettings.RegionCaptureOptions.MultiRegionMode";
+        let quick = Gate { section: "UseDefaultCaptureSettings", check: Some((multi, true)) };
+        let mut multi_on = ticked.clone();
+        multi_on.set_path(multi, Value::Bool(true));
+        assert!(quick.allows(true, &ticked, &ticked));
+        assert!(!quick.allows(true, &multi_on, &multi_on));
+    }
+
+    /// Whether a row has an enabled condition (`Row::enabled_when`), and its label.
+    fn gated_rows(page: &Page) -> Vec<(String, bool)> {
+        page.cards
+            .iter()
+            .flat_map(|card| &card.rows)
+            .filter_map(|row| {
+                let row = match row {
+                    Row::Visible { row, .. } => row,
+                    row => row,
+                };
+                match row {
+                    Row::Check { label, enabled, .. } | Row::Number { label, enabled, .. } => Some((label.to_string(), enabled.is_some())),
+                    Row::Text { label, enabled, .. } | Row::TextArea { label, enabled, .. } | Row::Combo { label, enabled, .. } | Row::Menu { label, enabled, .. } => {
+                        Some((label.as_ref().map(|l| l.to_string()).unwrap_or_default(), enabled.is_some()))
+                    }
+                    Row::Buttons { buttons, enabled } => Some((buttons.iter().map(|(l, _)| l.to_string()).collect::<Vec<_>>().join(", "), enabled.is_some())),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_control_in_an_enabled_card_follows_its_section() {
+        // `EnabledCard` disables a card's every control while a hotkey inherits the section, text and number boxes
+        // and buttons included (#722). The pages built from `Row`s, for a hotkey: every row but the override check
+        // box has an enabled condition. (Custom rows take theirs on render.)
+        let pages = Pages { t: Target::Hotkey(0) };
+        for page in [pages.region_page(), pages.thumbnail_page(), pages.file_naming_page(), pages.advanced_page(), pages.image_effects_page(), pages.ocr_page(), pages.clipboard_page()] {
+            let overrides = [tr(m::TaskSettingsWindow_OverrideAdvancedSettings).to_string()];
+            for (label, gated) in gated_rows(&page) {
+                assert!(gated || overrides.contains(&label), "{}: {label}", page.id);
+            }
+        }
+        // The box under "Use custom info text" and the custom text of Advanced are among them.
+        let region = gated_rows(&pages.region_page());
+        assert!(region.contains(&(String::new(), true)));
     }
 
     #[test]

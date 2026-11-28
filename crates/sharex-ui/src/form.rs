@@ -712,6 +712,79 @@ pub fn settings_text_box_for(focus: &FocusHandle, enabled: bool, p: &Palette, d:
     settings_text_box(enabled, p, d).child(focused_text_box(focus, enabled, p))
 }
 
+/// How the spinner of a `NumericUpDown.form-control` (its `ButtonSpinner`'s two `RepeatButton`s) is painted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NumberSpinnerLook {
+    /// The buttons' fill over the box's, `None` when they show the box's own.
+    pub fill: Option<Rgba8>,
+    /// The chevrons.
+    pub glyph: Rgba8,
+    /// Whether the box keeps its border round the text part, with the 1px line between the text and the up button.
+    pub text_border: bool,
+}
+
+/// The spinner of a `NumericUpDown.form-control`, enabled or not. Enabled, the buttons show the box's fill with
+/// [`Palette::text`] chevrons. Disabled, Fluent's `RepeatButtonBackgroundDisabled` (`SystemBaseLowColor`, #33 of
+/// [`Palette::text_strong`]) lies over the box's disabled fill, with `RepeatButtonForegroundDisabled`
+/// ([`Palette::text_disabled`]) chevrons, and the text part loses its border. Measured on the reference's Region
+/// capture with a hotkey's capture settings inherited (#722), dark: the text part is 56 to its edges, the buttons
+/// 96 with 156 chevrons inside a 31 border on the top, right and bottom and between them, against 46 with 31 borders
+/// everywhere and 216 chevrons when enabled. The value keeps `ShareX.Brush.Text` either way (ShareX's
+/// `NumericUpDown /template/ TextBox` sets it).
+pub fn number_spinner_look(enabled: bool, p: &Palette) -> NumberSpinnerLook {
+    if enabled {
+        NumberSpinnerLook { fill: None, glyph: p.text, text_border: true }
+    } else {
+        NumberSpinnerLook { fill: Some(Rgba8 { a: 0x33, ..p.text_strong }), glyph: p.text_disabled, text_border: false }
+    }
+}
+
+/// A `NumericUpDown.form-control` in a settings window: [`settings_text_box`] `width` wide and
+/// `ShareX.Density.Settings.NumberBoxHeight` high, `input` centred in it and the spinner on the right, two 34px buttons
+/// side by side ([`number_spinner_look`]). A disabled box takes no press on its buttons and shows no pointer-over.
+#[allow(clippy::too_many_arguments)]
+pub fn number_box(
+    id: &str,
+    enabled: bool,
+    width: f32,
+    input: impl IntoElement,
+    up: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    down: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    p: &Palette,
+    d: &sharex_theme::Density,
+) -> gpui::Div {
+    let look = number_spinner_look(enabled, p);
+    let hover = hsla(p.control_background_hover);
+    let frame = settings_text_box(enabled, p, d).w(px(width)).h(px(d.settings_number_box_height)).pr(px(0.0));
+    // Without its border the box keeps the text where the border left it.
+    let frame = if look.text_border { frame } else { frame.border_0().pl(px(d.settings_control_padding.left + TEXT_BOX_BORDER)) };
+    let button = |suffix: &str, glyph: &'static str| {
+        div()
+            .id(SharedString::from(format!("{id}-{suffix}")))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when_some(look.fill, |b, fill| b.bg(hsla(fill)))
+            .child(icon(glyph, 16.0, look.glyph))
+    };
+    let (up_button, down_button) = if look.text_border {
+        (
+            button("up", sharex_icons::app::CHEVRON_UP).w(px(34.0)).border_l_1().border_color(hsla(p.border)),
+            button("down", sharex_icons::app::CHEVRON_DOWN).w(px(34.0)).border_l_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
+        )
+    } else {
+        // The frame has no border here: the buttons draw the spinner's own on the top, right and bottom.
+        (
+            button("up", sharex_icons::app::CHEVRON_UP).w(px(34.0 - TEXT_BOX_BORDER)).border_t_1().border_b_1().border_color(hsla(p.border)),
+            button("down", sharex_icons::app::CHEVRON_DOWN).w(px(34.0 + TEXT_BOX_BORDER)).border_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
+        )
+    };
+    let up_button = up_button.when(enabled, |b| b.hover(move |s| s.bg(hover)).on_click(up));
+    let down_button = down_button.when(enabled, |b| b.hover(move |s| s.bg(hover)).on_click(down));
+    frame.child(div().flex_1().child(input)).child(crate::text_menu::keeps_press(div().h_full().flex()).child(up_button).child(down_button))
+}
+
 /// A section title in a settings card (`TextBlock.section-title`: 15px SemiBold, margin 0,4,0,3).
 pub fn section_title(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
     div().mt(px(4.0)).mb(px(3.0)).text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(text.into())
@@ -1591,6 +1664,23 @@ mod tests {
         let light = Palette::light();
         assert_eq!(check_box_text(false, true, &light), StateText { rest: Rgba8::rgb(0x4E4E4E), hover: Rgba8::BLACK });
         assert_eq!(check_box_text(true, true, &light), StateText { rest: Rgba8::BLACK, hover: Rgba8::BLACK });
+    }
+
+    #[test]
+    fn a_disabled_number_box_fills_its_spinner_with_fluents_disabled_brushes() {
+        // Measured on the reference's Region capture, dark (#722): enabled, the buttons show the box's 46 with 216
+        // chevrons; disabled, 96 over the box's 56, with 156 chevrons (anti-aliased) and no border round the text.
+        let over = |c: Rgba8, bg: u8| (bg as f32 + (c.r as f32 - bg as f32) * c.a as f32 / 255.0).round() as u8;
+        let p = Palette::dark();
+        assert_eq!(number_spinner_look(true, &p), NumberSpinnerLook { fill: None, glyph: p.text, text_border: true });
+        let off = number_spinner_look(false, &p);
+        assert!(!off.text_border);
+        let fill = off.fill.expect("a disabled spinner is filled");
+        assert_eq!(over(fill, p.control_background_disabled.r), 96);
+        assert!(over(off.glyph, 96).abs_diff(156) <= 4);
+        // Light: the same brushes over black.
+        let light = number_spinner_look(false, &Palette::light());
+        assert_eq!((light.fill.map(|f| (f.r, f.a)), light.glyph), (Some((0, 0x33)), Palette::light().text_disabled));
     }
 
     #[test]
