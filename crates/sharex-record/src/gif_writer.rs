@@ -2,9 +2,10 @@
 //!
 //! During capture, [`GifWriter::try_write_bgra`] copies raw BGRA rows into a bounded
 //! queue drained by a background caching thread so zero quantization runs on the capture
-//! loop. After capture stops, [`GifWriter::finish`] reads the cache twice, as the C# writer
-//! does: once to build one adaptive palette for the whole recording ([`quantizer`]), then to
-//! map each frame to it, skip frames whose indices did not change (their time goes to the
+//! loop; that thread stores each frame as an LZ4-compressed delta from the previous one
+//! (`CacheEncoder`). After capture stops, [`GifWriter::finish`] reads the cache twice, as the
+//! C# writer does: once to build one adaptive palette for the whole recording ([`quantizer`]),
+//! then to map each frame to it, skip frames whose indices did not change (their time goes to the
 //! previous frame), and write only the changed rectangle, with unchanged pixels transparent
 //! and the canvas kept between frames. Delays are cumulative centiseconds (>= 10 ms), and
 //! progress is reported `0..=100` (20% analysis, 80% encoding) with abort support.
@@ -246,25 +247,27 @@ impl GifWriter {
 
         let encode_result = (|| -> Result<()> {
             let (width, height) = (self.width as usize, self.height as usize);
-            let mut compressed = Vec::new();
 
             // Analyze the lossless cache once to build a stable palette for the whole recording.
             file.seek(SeekFrom::Start(0))?;
             let mut reader = BufReader::with_capacity(256 * 1024, &mut file);
             let mut quantizer = AdaptiveGifQuantizer::new();
+            let mut decoder = CacheDecoder::new(self.frame_bytes);
             for index in 0..frame_count {
                 if aborted() {
                     bail!("GIF encoding aborted.");
                 }
-                read_cached_frame(&mut reader, &mut compressed, &mut bgra)?;
-                quantizer.add_frame(&bgra, width, height);
+                decoder.read_frame(&mut reader, &mut bgra)?;
+                quantizer.add_frame(&bgra, width, height)?;
                 report((((index + 1) as u128 * 20) / frame_count as u128) as u8);
             }
             drop(reader);
+            drop(decoder);
             let mut mapper = quantizer.build();
 
             file.seek(SeekFrom::Start(0))?;
             let mut reader = BufReader::with_capacity(256 * 1024, &mut file);
+            let mut decoder = CacheDecoder::new(self.frame_bytes);
             let out_file = File::create(&self.output_path)
                 .with_context(|| format!("creating GIF output {}", self.output_path.display()))?;
             let mut encoder = gif::Encoder::new(
@@ -284,8 +287,8 @@ impl GifWriter {
                 if aborted() {
                     bail!("GIF encoding aborted.");
                 }
-                let timestamp_ns = read_cached_frame(&mut reader, &mut compressed, &mut bgra)?;
-                mapper.quantize(&bgra, width, height, &mut image);
+                let timestamp_ns = decoder.read_frame(&mut reader, &mut bgra)?;
+                mapper.quantize(&bgra, width, height, &mut image)?;
                 // Shared palette indices identify all changed pixels, including restored background.
                 // Skip duplicate frames and encode the rectangle containing the changes.
                 let bounds = match &previous {
@@ -309,7 +312,7 @@ impl GifWriter {
             // Free the mapper (and its nearest-color table) and frame buffers before final flush.
             drop(mapper);
             drop(reader);
-            drop(compressed);
+            drop(decoder);
             drop(bgra);
             drop(image);
             drop(previous);
@@ -361,20 +364,21 @@ fn run_cache_writer(
     pool_limit: usize,
 ) -> Result<CacheThreadOutput> {
     let mut writer = BufWriter::with_capacity(512 * 1024, file);
-    let mut encoded = Vec::new();
+    let mut encoder: Option<CacheEncoder> = None;
     let mut frame_count: u64 = 0;
 
     for frame in receiver {
-        encoded.clear();
-        rle_encode_pixels(&frame.pixels, &mut encoded);
+        let encoder = encoder.get_or_insert_with(|| CacheEncoder::new(frame.pixels.len()));
+        let recycled = encoder.encode(frame.pixels);
+        let encoded = encoder.encoded();
         writer.write_all(&frame.timestamp_ns.to_le_bytes())?;
         writer.write_all(&(encoded.len() as u64).to_le_bytes())?;
-        writer.write_all(&encoded)?;
+        writer.write_all(encoded)?;
         frame_count += 1;
 
         let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() < pool_limit {
-            guard.push(frame.pixels);
+            guard.push(recycled);
         }
     }
 
@@ -383,94 +387,102 @@ fn run_cache_writer(
     Ok(CacheThreadOutput { file, frame_count })
 }
 
-fn read_cached_frame<R: Read>(reader: &mut R, scratch: &mut Vec<u8>, dst: &mut [u8]) -> Result<i64> {
-    let mut header = [0u8; 16];
-    reader.read_exact(&mut header)?;
-    let timestamp_ns = i64::from_le_bytes(header[0..8].try_into().unwrap());
-    let compressed_len_u64 = u64::from_le_bytes(header[8..16].try_into().unwrap());
-    // Every RLE control byte produces at least one 4-byte pixel, so worst-case size is 5 bytes/pixel.
-    let max_compressed_len = dst.len().saturating_add(dst.len() / 4).saturating_add(1);
-    let compressed_len = usize::try_from(compressed_len_u64)
-        .ok()
-        .filter(|&len| len <= max_compressed_len)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Corrupted RLE frame cache: compressed length {compressed_len_u64} exceeds limit {max_compressed_len}."
-            )
-        })?;
-    scratch.resize(compressed_len, 0);
-    reader.read_exact(&mut scratch[..compressed_len])?;
-    rle_decode_pixels(&scratch[..compressed_len], dst)?;
-    Ok(timestamp_ns)
+/// Frame cache encoder (#719). Each frame is XORed with the previous one, so unchanged pixels
+/// become zeros, packed to BGR (recordings are opaque; alpha is restored as 255 on read), and
+/// compressed with LZ4. C# uses Deflate (`CompressionLevel.Fastest`) here, but on 4K frames it
+/// runs at about 100 MB/s, far below the 1 GB/s a 30 fps 4K capture produces.
+struct CacheEncoder {
+    /// The previous BGRA frame (zeros before the first frame).
+    previous: Vec<u8>,
+    packed: Vec<u8>,
+    encoded: Vec<u8>,
+    encoded_len: usize,
 }
 
-/// Fast lossless 32-bit pixel PackBits-style RLE:
-/// - Control byte `0x80..=0xFF`: repeat next 4-byte pixel `(b & 0x7F) + 1` times.
-/// - Control byte `0x00..=0x7F`: copy next `(b + 1)` literal 4-byte pixels.
-fn rle_encode_pixels(src: &[u8], out: &mut Vec<u8>) {
-    debug_assert_eq!(src.len() % 4, 0);
-    let (pixels, _) = src.as_chunks::<4>();
-    let count = pixels.len();
-    let mut i = 0;
-    while i < count {
-        let p = &pixels[i];
-        let mut run = 1;
-        while i + run < count && run < 128 && &pixels[i + run] == p {
-            run += 1;
+impl CacheEncoder {
+    fn new(frame_bytes: usize) -> Self {
+        let packed_len = frame_bytes / 4 * 3;
+        Self {
+            previous: vec![0; frame_bytes],
+            packed: vec![0; packed_len],
+            encoded: vec![0; lz4_flex::block::get_maximum_output_size(packed_len)],
+            encoded_len: 0,
         }
-        if run >= 2 {
-            out.push(0x80 | ((run - 1) as u8));
-            out.extend_from_slice(p);
-            i += run;
-        } else {
-            let start = i;
-            let mut lit = 1;
-            i += 1;
-            while i < count && lit < 128 {
-                if i + 1 < count && pixels[i] == pixels[i + 1] {
-                    break;
-                }
-                i += 1;
-                lit += 1;
-            }
-            out.push((lit - 1) as u8);
-            out.extend_from_slice(&src[start * 4..(start + lit) * 4]);
+    }
+
+    /// Encodes `pixels` (tightly packed BGRA of the size given to [`CacheEncoder::new`]) and keeps
+    /// it as the next frame's reference. Returns the replaced reference buffer for reuse.
+    fn encode(&mut self, pixels: Vec<u8>) -> Vec<u8> {
+        debug_assert_eq!(pixels.len(), self.previous.len());
+        let (current, _) = pixels.as_chunks::<4>();
+        let (previous, _) = self.previous.as_chunks::<4>();
+        let (packed, _) = self.packed.as_chunks_mut::<3>();
+        for ((out, c), p) in packed.iter_mut().zip(current).zip(previous) {
+            *out = [c[0] ^ p[0], c[1] ^ p[1], c[2] ^ p[2]];
         }
+        // `encoded` is sized for the worst case, so compression cannot run out of room.
+        self.encoded_len = lz4_flex::block::compress_into(&self.packed, &mut self.encoded)
+            .expect("LZ4 output buffer is sized for the worst case");
+        std::mem::replace(&mut self.previous, pixels)
+    }
+
+    fn encoded(&self) -> &[u8] {
+        &self.encoded[..self.encoded_len]
     }
 }
 
-fn rle_decode_pixels(src: &[u8], dst: &mut [u8]) -> Result<()> {
-    let mut si = 0;
-    let mut di = 0;
-    while si < src.len() {
-        let ctrl = src[si];
-        si += 1;
-        let n = ((ctrl & 0x7F) as usize) + 1;
-        if ctrl & 0x80 != 0 {
-            let bytes = n * 4;
-            if src.len() - si < 4 || dst.len() - di < bytes {
-                bail!("Corrupted RLE frame cache (run overflow).");
-            }
-            let pixel = &src[si..si + 4];
-            si += 4;
-            for _ in 0..n {
-                dst[di..di + 4].copy_from_slice(pixel);
-                di += 4;
-            }
-        } else {
-            let bytes = n * 4;
-            if src.len() - si < bytes || dst.len() - di < bytes {
-                bail!("Corrupted RLE frame cache (literal overflow).");
-            }
-            dst[di..di + bytes].copy_from_slice(&src[si..si + bytes]);
-            si += bytes;
-            di += bytes;
+/// Reads frames written by [`CacheEncoder`], in order from the first frame.
+struct CacheDecoder {
+    /// The previous frame, packed BGR.
+    previous: Vec<u8>,
+    packed: Vec<u8>,
+    compressed: Vec<u8>,
+}
+
+impl CacheDecoder {
+    fn new(frame_bytes: usize) -> Self {
+        let packed_len = frame_bytes / 4 * 3;
+        Self {
+            previous: vec![0; packed_len],
+            packed: vec![0; packed_len],
+            compressed: Vec::new(),
         }
     }
-    if di != dst.len() {
-        bail!("Corrupted RLE frame cache: decoded {di} bytes, expected {}.", dst.len());
+
+    /// Reads the next frame into `dst` (tightly packed BGRA, alpha 255) and returns its timestamp.
+    fn read_frame<R: Read>(&mut self, reader: &mut R, dst: &mut [u8]) -> Result<i64> {
+        let mut header = [0u8; 16];
+        reader.read_exact(&mut header)?;
+        let timestamp_ns = i64::from_le_bytes(header[0..8].try_into().unwrap());
+        let compressed_len_u64 = u64::from_le_bytes(header[8..16].try_into().unwrap());
+        let max_compressed_len = lz4_flex::block::get_maximum_output_size(self.packed.len());
+        let compressed_len = usize::try_from(compressed_len_u64)
+            .ok()
+            .filter(|&len| len <= max_compressed_len)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Corrupted GIF frame cache: compressed length {compressed_len_u64} exceeds limit {max_compressed_len}."
+                )
+            })?;
+        self.compressed.resize(compressed_len, 0);
+        reader.read_exact(&mut self.compressed)?;
+        let decoded = lz4_flex::block::decompress_into(&self.compressed, &mut self.packed)
+            .map_err(|e| anyhow::anyhow!("Corrupted GIF frame cache: {e}."))?;
+        if decoded != self.packed.len() {
+            bail!("Corrupted GIF frame cache: decoded {decoded} bytes, expected {}.", self.packed.len());
+        }
+        let (out, _) = dst.as_chunks_mut::<4>();
+        if out.len() * 3 != self.packed.len() {
+            bail!("GIF frame cache holds {} pixels, expected {}.", self.packed.len() / 3, out.len());
+        }
+        let (delta, _) = self.packed.as_chunks::<3>();
+        let (previous, _) = self.previous.as_chunks_mut::<3>();
+        for ((o, p), d) in out.iter_mut().zip(previous.iter_mut()).zip(delta) {
+            *p = [p[0] ^ d[0], p[1] ^ d[1], p[2] ^ d[2]];
+            *o = [p[0], p[1], p[2], 255];
+        }
+        Ok(timestamp_ns)
     }
-    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -859,6 +871,52 @@ mod tests {
     }
 
     #[test]
+    fn abort_during_encoding_stops_between_frames_and_removes_partial_output() {
+        let dir = std::env::temp_dir().join(format!("sharex-gif-abort-mid-{}", uuid::Uuid::new_v4()));
+        let output = dir.join("aborted.gif");
+        let writer = GifWriter::new(&output, 16, 16).unwrap();
+        let frames = 40u8;
+        for i in 0..frames {
+            // Every frame differs, so each one is encoded.
+            let frame = solid_bgra(16, 16, 64, i * 5, 255 - i * 5, 128, 255);
+            while !writer.try_write_bgra(&frame, 64, i as i64 * 50_000_000).unwrap() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+
+        // The flag is raised from the progress callback once the encoding pass (20%..100%) is
+        // under way and the output file exists, as the recording manager does from another thread.
+        let cancel = AtomicBool::new(false);
+        let checks_after_cancel = std::sync::atomic::AtomicUsize::new(0);
+        let mut last_progress = 0;
+        let res = writer.finish(
+            frames as i64 * 50_000_000,
+            |pct| {
+                last_progress = pct;
+                if pct >= 40 {
+                    assert!(output.exists(), "the encoding pass has started writing the GIF");
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+            || {
+                let cancelled = cancel.load(Ordering::SeqCst);
+                if cancelled {
+                    checks_after_cancel.fetch_add(1, Ordering::SeqCst);
+                }
+                cancelled
+            },
+        );
+        let err = res.expect_err("a cancelled encode returns an error");
+        assert!(err.to_string().contains("aborted"), "{err:#}");
+        assert!((40..100).contains(&last_progress), "stopped part way, at {last_progress}%");
+        assert_eq!(checks_after_cancel.load(Ordering::SeqCst), 1, "stops at the next frame");
+        assert!(!output.exists(), "a cancelled encode removes its partial GIF");
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert!(entries.is_empty(), "a cancelled encode deletes its frame cache: {entries:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn drop_without_finish_deletes_cache() {
         let dir = std::env::temp_dir().join(format!("sharex-gif-drop-{}", uuid::Uuid::new_v4()));
         let output = dir.join("dropped.gif");
@@ -873,24 +931,42 @@ mod tests {
     }
 
     #[test]
-    fn rle_round_trips_mixed_runs_and_literals() {
-        let mut src = Vec::new();
-        // 5 identical pixels, 3 distinct pixels, 130 identical pixels (> 128 max run), 1 literal.
-        for _ in 0..5 {
-            src.extend_from_slice(&[1, 2, 3, 4]);
-        }
-        src.extend_from_slice(&[10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]);
-        for _ in 0..130 {
-            src.extend_from_slice(&[7, 7, 7, 255]);
-        }
-        src.extend_from_slice(&[9, 8, 7, 6]);
+    fn cache_codec_round_trips_changed_unchanged_and_noisy_frames() {
+        let (w, h) = (37usize, 11usize);
+        let mut state = 0x1234_5678_9ABC_DEF1u64;
+        let mut noise = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        };
+        let flat: Vec<u8> = (0..w * h).flat_map(|_| [10, 20, 30, 255]).collect();
+        let mut changed = flat.clone();
+        changed[4 * 100..4 * 103].copy_from_slice(&[1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255]);
+        let noisy: Vec<u8> = (0..w * h).flat_map(|_| [noise(), noise(), noise(), 255]).collect();
+        let frames = [flat.clone(), flat.clone(), changed, noisy.clone(), noisy, flat];
 
-        let mut encoded = Vec::new();
-        rle_encode_pixels(&src, &mut encoded);
-        assert!(encoded.len() < src.len());
-        let mut decoded = vec![0u8; src.len()];
-        rle_decode_pixels(&encoded, &mut decoded).unwrap();
-        assert_eq!(decoded, src);
+        let mut encoder = CacheEncoder::new(w * h * 4);
+        let mut file = Vec::new();
+        for (i, frame) in frames.iter().enumerate() {
+            let recycled = encoder.encode(frame.clone());
+            assert_eq!(recycled.len(), w * h * 4, "the replaced reference is a whole frame buffer");
+            file.extend_from_slice(&(i as i64 * 7).to_le_bytes());
+            file.extend_from_slice(&(encoder.encoded().len() as u64).to_le_bytes());
+            file.extend_from_slice(encoder.encoded());
+            if i == 1 || i == 4 {
+                assert!(encoder.encoded().len() < 64, "an unchanged frame compresses to almost nothing");
+            }
+        }
+
+        let mut decoder = CacheDecoder::new(w * h * 4);
+        let mut reader = std::io::Cursor::new(file);
+        let mut dst = vec![0u8; w * h * 4];
+        for (i, frame) in frames.iter().enumerate() {
+            assert_eq!(decoder.read_frame(&mut reader, &mut dst).unwrap(), i as i64 * 7);
+            assert_eq!(&dst, frame, "frame {i}");
+        }
+        assert!(decoder.read_frame(&mut reader, &mut dst).is_err(), "no frame past the end");
     }
 
     #[test]
@@ -1102,15 +1178,24 @@ mod tests {
     }
 
     #[test]
-    fn corrupted_rle_length_returns_error_without_allocating() {
+    fn corrupted_cache_length_or_data_returns_error_without_allocating() {
         let mut bad = Vec::new();
         bad.extend_from_slice(&0i64.to_le_bytes());
         bad.extend_from_slice(&u64::MAX.to_le_bytes());
         let mut reader = std::io::Cursor::new(bad);
-        let mut scratch = Vec::new();
+        let mut decoder = CacheDecoder::new(64);
         let mut dst = vec![0u8; 64];
-        assert!(read_cached_frame(&mut reader, &mut scratch, &mut dst).is_err());
-        assert!(scratch.is_empty());
+        assert!(decoder.read_frame(&mut reader, &mut dst).is_err());
+        assert!(decoder.compressed.is_empty());
+
+        // A frame that decodes to the wrong length is rejected too.
+        let short = lz4_flex::block::compress(&[0u8; 10]);
+        let mut bad = Vec::new();
+        bad.extend_from_slice(&0i64.to_le_bytes());
+        bad.extend_from_slice(&(short.len() as u64).to_le_bytes());
+        bad.extend_from_slice(&short);
+        let mut reader = std::io::Cursor::new(bad);
+        assert!(CacheDecoder::new(64).read_frame(&mut reader, &mut dst).is_err());
     }
 
     #[test]
@@ -1210,6 +1295,140 @@ mod bench {
             bytes / frames as u64
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Deterministic 4K test frames for the frame cache bench (#719): `noise` is fresh random
+    /// color every frame, `grain` a gradient with fresh +-8 grain every frame, and `video` a still
+    /// desktop with a 1920x1080 region of fresh grain every frame (a video playing in a window).
+    fn cache_workload(kind: &str, width: usize, height: usize, index: u64) -> Vec<u8> {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ (index.wrapping_add(1)).wrapping_mul(0xD1B5_4A32_D192_ED03);
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let grain = |base: usize, r: u64| (base as i32 + (r & 15) as i32 - 8).clamp(0, 255) as u8;
+        let mut px = match kind {
+            "video" => desktop(width as u32, height as u32),
+            _ => vec![0u8; width * height * 4],
+        };
+        let (x0, y0, x1, y1) = match kind {
+            "video" => (width / 4, height / 4, width / 4 + width / 2, height / 4 + height / 2),
+            _ => (0, 0, width, height),
+        };
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let o = (y * width + x) * 4;
+                let r = next();
+                let (b, g, red) = if kind == "noise" {
+                    (r as u8, (r >> 8) as u8, (r >> 16) as u8)
+                } else {
+                    (
+                        grain(x * 255 / width, r),
+                        grain(y * 255 / height, r >> 8),
+                        grain((x + y) * 255 / (width + height), r >> 16),
+                    )
+                };
+                px[o..o + 4].copy_from_slice(&[b, g, red, 255]);
+            }
+        }
+        px
+    }
+
+    fn bench_cache_write(sources: &[Vec<u8>], frames: usize, file: &mut Vec<u8>, secs: &mut f64) {
+        let mut encoder = CacheEncoder::new(sources[0].len());
+        let mut buffer = vec![0u8; sources[0].len()];
+        for i in 0..frames {
+            // The capture thread's copy into a pooled buffer is not part of the cache cost.
+            buffer.copy_from_slice(&sources[i % sources.len()]);
+            let t = Instant::now();
+            buffer = encoder.encode(buffer);
+            let encoded = encoder.encoded();
+            file.extend_from_slice(&(i as i64).to_le_bytes());
+            file.extend_from_slice(&(encoded.len() as u64).to_le_bytes());
+            file.extend_from_slice(encoded);
+            *secs += t.elapsed().as_secs_f64();
+        }
+    }
+
+    fn bench_cache_read(sources: &[Vec<u8>], frames: usize, file: &[u8], frame_bytes: usize, secs: &mut f64) {
+        let mut reader = std::io::Cursor::new(file);
+        let mut decoder = CacheDecoder::new(frame_bytes);
+        let mut dst = vec![0u8; frame_bytes];
+        for i in 0..frames {
+            let t = Instant::now();
+            decoder.read_frame(&mut reader, &mut dst).unwrap();
+            *secs += t.elapsed().as_secs_f64();
+            assert!(dst == sources[i % sources.len()]);
+        }
+    }
+
+    /// Frame cache codec throughput and size on 4K frames, per workload: CPU MB/s of raw BGRA
+    /// for writing (compressing) and reading (decompressing), and bytes per frame on disk.
+    /// `cargo test --release -p sharex-record gif_cache_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn gif_cache_bench_4k() {
+        let (width, height) = (3840usize, 2160usize);
+        let frame_bytes = width * height * 4;
+        let frames = 24usize;
+        for kind in ["noise", "grain", "video"] {
+            let sources: Vec<Vec<u8>> = (0..4).map(|i| cache_workload(kind, width, height, i)).collect();
+            let mut file = Vec::new();
+            let mut write_s = 0.0;
+            bench_cache_write(&sources, frames, &mut file, &mut write_s);
+            let mut read_s = 0.0;
+            bench_cache_read(&sources, frames, &file, frame_bytes, &mut read_s);
+            let raw_mb = (frame_bytes * frames) as f64 / 1e6;
+            println!(
+                "GIF cache 4K {kind:5}: write {:6.0} MB/s, read {:6.0} MB/s, {:5.1} MB/frame ({:3.0}% of raw), {:6.0} MB/s to disk at 30 fps",
+                raw_mb / write_s,
+                raw_mb / read_s,
+                file.len() as f64 / frames as f64 / 1e6,
+                100.0 * file.len() as f64 / (frame_bytes * frames) as f64,
+                file.len() as f64 / frames as f64 / 1e6 * 30.0,
+            );
+        }
+    }
+
+    /// Sustained 4K capture through `GifWriter` paced at 30 fps, counting frames the bounded queue
+    /// dropped. Writes about 150 frames of cache to `SHAREX_GIF_BENCH_DIR` (or the temp directory).
+    /// `cargo test --release -p sharex-record gif_cache_sustained -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn gif_cache_sustained_4k_30fps() {
+        let (width, height) = (3840usize, 2160usize);
+        let frames = 150usize;
+        let interval = std::time::Duration::from_nanos(1_000_000_000 / 30);
+        for kind in ["noise", "grain", "video"] {
+            let sources: Vec<Vec<u8>> = (0..4).map(|i| cache_workload(kind, width, height, i)).collect();
+            let dir = std::env::var_os("SHAREX_GIF_BENCH_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir)
+                .join(format!("sharex-gif-sustained-{}", uuid::Uuid::new_v4().simple()));
+            let output = dir.join("sustained.gif");
+            let writer = GifWriter::new(&output, width as u32, height as u32).unwrap();
+            let start = Instant::now();
+            let mut dropped = 0usize;
+            for i in 0..frames {
+                let due = start + interval * i as u32;
+                if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                    std::thread::sleep(wait);
+                }
+                if !writer.try_write_bgra(&sources[i % sources.len()], width * 4, (i as i64) * 33_333_333).unwrap() {
+                    dropped += 1;
+                }
+            }
+            let fed = start.elapsed().as_secs_f64();
+            drop(writer);
+            let drain = start.elapsed().as_secs_f64() - fed;
+            println!(
+                "GIF cache 4K {kind:5} at 30 fps: {dropped}/{frames} frames dropped ({:.0}%), fed in {fed:.2} s, cache drained {drain:.2} s later",
+                100.0 * dropped as f64 / frames as f64
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
