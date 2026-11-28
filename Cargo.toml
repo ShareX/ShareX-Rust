@@ -41,8 +41,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 tiny-skia = "0.11"
 # QR code and barcode encoding and decoding (ZXing port), without its image stack.
 rxing = { version = "0.9.4", default-features = false, features = ["encoders", "decoders", "full_barcode_format_support", "multi_barcode_readers", "encoding_rs"] }
-# OCR: ONNX Runtime, statically linked from its prebuilt release (downloaded and hash-checked by `ort-sys` at build time).
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-24"] }
+# OCR and the Background remover: ONNX Runtime, Microsoft's shared library loaded on first use (`load-dynamic`), which
+# `sharex-onnx`'s build script puts next to the executables. Not pyke's static build: it needs AVX before `main` (#679).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24"] }
 resvg = "0.45"
 xcap = "0.9"
 

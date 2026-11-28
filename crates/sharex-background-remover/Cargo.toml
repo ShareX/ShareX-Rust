@@ -13,7 +13,8 @@ sharex-onnx.workspace = true
 log.workspace = true
 
 # The GPU device: DirectML, as the C# app's `Microsoft.ML.OnnxRuntime.DirectML`, on the adapter with the most
-# dedicated video memory (DXGI). `copy-dylibs` puts `DirectML.dll` next to the executables, where it ships.
+# dedicated video memory (DXGI). `sharex-onnx`'s build puts the DirectML build of ONNX Runtime and `DirectML.dll` next to
+# the executables, where they ship.
 [target.'cfg(windows)'.dependencies]
-ort = { workspace = true, features = ["directml", "copy-dylibs"] }
+ort = { workspace = true, features = ["directml"] }
 windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }

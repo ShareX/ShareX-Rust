@@ -1,11 +1,19 @@
 //! ONNX Runtime allows one environment per process, and `ort` refuses a second one even after the first is dropped, so
 //! every model runner (`sharex-ocr`, `sharex-background-remover`) builds its sessions on this one. Sessions keep it
 //! alive.
+//!
+//! ONNX Runtime is Microsoft's shared library, loaded here the first time a model runs, as the C# app's
+//! `Microsoft.ML.OnnxRuntime` loads it on first use. Nothing of it runs before then, so ShareX starts on any CPU and
+//! without the library; OCR and the Background remover then report why they can't run. The build puts the library
+//! next to the executables (see `build.rs`).
 
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use anyhow::anyhow;
+
 /// The process's ONNX Runtime environment, built on first use. Built under a lock, so two first callers cannot race;
-/// a failed build is tried again next time.
+/// a failed load or build is tried again next time.
 pub fn environment() -> anyhow::Result<&'static ort::environment::Environment> {
     static ENVIRONMENT: OnceLock<ort::environment::Environment> = OnceLock::new();
     static INIT: Mutex<()> = Mutex::new(());
@@ -16,8 +24,28 @@ pub fn environment() -> anyhow::Result<&'static ort::environment::Environment> {
     if let Some(environment) = ENVIRONMENT.get() {
         return Ok(environment);
     }
-    let environment = ort::init().with_name("ShareX").build()?;
+    let path = library_path();
+    if !path.is_file() {
+        return Err(anyhow!("ONNX Runtime is missing: {} was not found.", path.display()));
+    }
+    let builder = ort::init_from(&path).map_err(|e| anyhow!("ONNX Runtime could not be loaded: {e}"))?;
+    let environment = builder.with_name("ShareX").build()?;
     Ok(ENVIRONMENT.get_or_init(|| environment))
+}
+
+/// `ORT_DYLIB_PATH` when it is set (as `ort` reads it), else the library next to the executable. Never a bare name for
+/// the system to find: Windows has an older `onnxruntime.dll` of its own in System32.
+fn library_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("ORT_DYLIB_PATH").filter(|p| !p.is_empty()) {
+        return PathBuf::from(path);
+    }
+    let exe = std::env::current_exe().ok();
+    exe.as_deref().and_then(Path::parent).unwrap_or(Path::new(".")).join(library_file_name())
+}
+
+/// `onnxruntime.dll`, `libonnxruntime.so` or `libonnxruntime.dylib`.
+fn library_file_name() -> String {
+    format!("{}onnxruntime{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX)
 }
 
 #[cfg(test)]
@@ -27,5 +55,15 @@ mod tests {
         let first = super::environment().unwrap() as *const _;
         let second = std::thread::spawn(|| super::environment().unwrap() as *const _ as usize).join().unwrap();
         assert_eq!(first as usize, second);
+    }
+
+    #[test]
+    fn the_library_is_next_to_the_executable() {
+        // The build copies it there, for the test binaries too.
+        let name = super::library_file_name();
+        assert!(["onnxruntime.dll", "libonnxruntime.so", "libonnxruntime.dylib"].contains(&name.as_str()), "{name}");
+        if std::env::var_os("ORT_DYLIB_PATH").is_none() {
+            assert!(super::library_path().is_file(), "{} is missing", super::library_path().display());
+        }
     }
 }
