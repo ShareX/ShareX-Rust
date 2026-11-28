@@ -202,7 +202,7 @@ impl Pages {
             s(m::TaskSettingsWindow_Actions),
             vec![
                 list_row,
-                buttons_row,
+                buttons_row.search_text([m::TaskSettingsWindow_AddWithEllipsis, m::TaskSettingsWindow_EditWithEllipsis, m::TaskSettingsWindow_Duplicate, m::TaskSettingsWindow_Remove].map(tr)),
                 Row::Custom(Rc::new(|_, cx| {
                     let p = Theme::get(cx).palette.clone();
                     sharex_ui::form::hint(tr(m::TaskSettingsWindow_YouCanEnableOrDisableActionsFromAfterCaptureTasksPerformActions), &p)
@@ -211,7 +211,8 @@ impl Pages {
                         .mb(px(4.0))
                         .font_weight(FontWeight::NORMAL)
                         .into_any_element()
-                })),
+                }))
+                .search_text([tr(m::TaskSettingsWindow_YouCanEnableOrDisableActionsFromAfterCaptureTasksPerformActions)]),
             ],
         ));
         Page { id: "actions", level: 0, icon: i::ZAP, title: s(m::TaskSettingsWindow_Actions), cards }
