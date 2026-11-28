@@ -1,0 +1,229 @@
+//! The settings page list as a tree (`SettingsNavigation`'s `TreeView` of `SettingsNavigationItem`s), without a
+//! window: which pages the search shows, which parents it expands, which rows are listed, which page it picks, and
+//! what Left, Right and Enter do. Pages are a flat list with a nesting level, parents before their children.
+//!
+//! What the C# app does (Avalonia 12.1.6 `TreeView`/`TreeViewItem`, checked on screen in Task settings):
+//! - Every parent starts expanded (`_isExpanded = true`), per window: nothing is remembered between openings.
+//! - The search (`SettingsNavigationItem.ApplyFilter`) splits the query on spaces; a page matches when every term is in
+//!   its text, ignoring case. A page is listed when it matches or one of its children is listed, and a parent with a
+//!   child listed is expanded, every time the filter runs: on each change of the query and of the selected page. An
+//!   empty query lists every page and leaves the parents as they are, so one expanded by a search stays expanded.
+//! - A collapsed parent hides its children; the selection stays where it is, even on a hidden child.
+//! - When the selected page isn't listed, the first listed page without children is picked, else the first listed.
+
+/// Whether page `i` has children: the page after it is nested deeper (`Children.Count > 0`, whether listed or not).
+pub(crate) fn has_children(levels: &[u8], i: usize) -> bool {
+    levels.get(i + 1).is_some_and(|next| *next > levels[i])
+}
+
+/// The page `i` is nested in: the nearest page before it that is less deep.
+pub(crate) fn parent(levels: &[u8], i: usize) -> Option<usize> {
+    (0..i).rev().find(|&p| levels[p] < levels[i])
+}
+
+/// The query's terms (`Split(' ', RemoveEmptyEntries | TrimEntries)`), lower-cased for matching.
+pub(crate) fn terms(query: &str) -> Vec<String> {
+    query.split(' ').map(str::trim).filter(|t| !t.is_empty()).map(str::to_lowercase).collect()
+}
+
+/// Whether a page whose searchable texts are `texts` matches every term (`terms.All(term => SearchText.Contains(term,
+/// CurrentCultureIgnoreCase))`). The C# text is the texts joined with spaces, and a term has no space, so a term found
+/// in the joined text is found in one of the texts.
+pub(crate) fn matches_terms<'a>(terms: &[String], texts: impl Iterator<Item = &'a str> + Clone) -> bool {
+    terms.iter().all(|t| texts.clone().any(|s| s.to_lowercase().contains(t.as_str())))
+}
+
+/// Which pages the search lists, from whether each matches itself: a page that matches, or has a listed child.
+pub(crate) fn listed(levels: &[u8], matches: &[bool]) -> Vec<bool> {
+    let mut listed = matches.to_vec();
+    // From the end, so a child is settled before its parent.
+    for i in (0..levels.len()).rev() {
+        if let Some(p) = parent(levels, i)
+            && listed[i]
+        {
+            listed[p] = true;
+        }
+    }
+    listed
+}
+
+/// The parents a search for a non-empty query expands: those with a listed child.
+pub(crate) fn expanded_by_search(levels: &[u8], listed: &[bool]) -> Vec<usize> {
+    (0..levels.len()).filter(|&i| has_children(levels, i) && (i + 1..levels.len()).take_while(|&c| levels[c] > levels[i]).any(|c| listed[c] && parent(levels, c) == Some(i))).collect()
+}
+
+/// The rows of the list: listed pages whose parents are all expanded, in order.
+pub(crate) fn rows(levels: &[u8], listed: &[bool], expanded: impl Fn(usize) -> bool) -> Vec<usize> {
+    (0..levels.len())
+        .filter(|&i| {
+            let mut at = i;
+            while let Some(p) = parent(levels, at) {
+                if !expanded(p) {
+                    return false;
+                }
+                at = p;
+            }
+            listed[i]
+        })
+        .collect()
+}
+
+/// The page to pick when the selected page `selected` isn't listed (`SettingsNavigation.ApplyFilter`): the first
+/// listed page without children, else the first listed. `None` while the selected page is listed, or nothing is.
+pub(crate) fn pick(levels: &[u8], listed: &[bool], selected: Option<usize>) -> Option<usize> {
+    if selected.is_some_and(|s| listed[s]) {
+        return None;
+    }
+    (0..levels.len()).find(|&i| listed[i] && !has_children(levels, i)).or_else(|| (0..levels.len()).find(|&i| listed[i]))
+}
+
+/// What a key does on the focused page of the tree (`TreeViewItem.OnKeyDown`, bubbling to its parents and then to
+/// the `TreeView`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TreeKey {
+    /// Collapse page `i`.
+    Collapse(usize),
+    /// Expand page `i`.
+    Expand(usize),
+    /// Move the focus to page `i`, which selects it (`Focus(NavigationMethod.Directional)`).
+    Focus(usize),
+    /// Move as Down does.
+    Down,
+    /// Nothing.
+    None,
+}
+
+/// What `key` ("left", "right" or "enter") does on focused page `focused`, with `expanded` telling which parents are
+/// expanded:
+/// - Left collapses an expanded parent; on a child it moves to its parent (the parent's `FocusAwareCollapseItem`
+///   focuses it when it isn't focused); on a collapsed parent or a page without children at the top it does nothing.
+/// - Right expands a collapsed parent; otherwise it moves as Down does (no item takes it, so the `TreeView` moves in
+///   the `Right` direction, which is `Down`'s), which on an expanded parent is its first child.
+/// - Enter collapses or expands a parent; on a child it collapses the parent (`Return` bubbles to it), and on a page
+///   without children at the top it does nothing.
+pub(crate) fn tree_key(key: &str, levels: &[u8], focused: usize, expanded: impl Fn(usize) -> bool) -> TreeKey {
+    let parent_of = parent(levels, focused);
+    match key {
+        "left" if has_children(levels, focused) && expanded(focused) => TreeKey::Collapse(focused),
+        "left" => parent_of.map_or(TreeKey::None, TreeKey::Focus),
+        "right" if has_children(levels, focused) && !expanded(focused) => TreeKey::Expand(focused),
+        "right" => TreeKey::Down,
+        "enter" if has_children(levels, focused) => {
+            if expanded(focused) {
+                TreeKey::Collapse(focused)
+            } else {
+                TreeKey::Expand(focused)
+            }
+        }
+        "enter" => parent_of.map_or(TreeKey::None, TreeKey::Collapse),
+        _ => TreeKey::None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Task settings for a hotkey: Task, General (Notifications), Image (Effects, Thumbnail), Capture (Region capture),
+    // Actions.
+    const LEVELS: [u8; 9] = [0, 0, 1, 0, 1, 1, 0, 1, 0];
+    const TASK: usize = 0;
+    const GENERAL: usize = 1;
+    const NOTIFICATIONS: usize = 2;
+    const IMAGE: usize = 3;
+    const EFFECTS: usize = 4;
+    const THUMBNAIL: usize = 5;
+    const CAPTURE: usize = 6;
+    const REGION: usize = 7;
+    const ACTIONS: usize = 8;
+
+    fn only(pages: &[usize]) -> Vec<bool> {
+        (0..LEVELS.len()).map(|i| pages.contains(&i)).collect()
+    }
+
+    #[test]
+    fn the_tree_follows_the_levels() {
+        assert!(has_children(&LEVELS, GENERAL) && has_children(&LEVELS, IMAGE));
+        assert!(!has_children(&LEVELS, TASK) && !has_children(&LEVELS, ACTIONS) && !has_children(&LEVELS, THUMBNAIL));
+        assert_eq!(parent(&LEVELS, THUMBNAIL), Some(IMAGE));
+        assert_eq!(parent(&LEVELS, CAPTURE), None);
+    }
+
+    #[test]
+    fn a_query_is_split_on_spaces_and_every_term_must_match() {
+        assert_eq!(terms("  Region   Capture "), ["region", "capture"]);
+        assert!(terms(" ").is_empty());
+        let texts = ["Region capture", "Show magnifier"];
+        assert!(matches_terms(&terms("magnifier region"), texts.iter().copied()));
+        assert!(matches_terms(&terms("region magnifier"), texts.iter().copied()));
+        assert!(!matches_terms(&terms("region clipboard"), texts.iter().copied()));
+        // Tabs aren't separators: "a\tb" is one term.
+        assert!(!matches_terms(&terms("region\tcapture"), texts.iter().copied()));
+        // An empty query matches everything.
+        assert!(matches_terms(&terms(""), std::iter::empty()));
+    }
+
+    #[test]
+    fn a_child_that_matches_lists_and_expands_its_parent_and_the_selection_moves_to_a_listed_leaf() {
+        // "magnifier" matches Region capture only.
+        let listed = listed(&LEVELS, &only(&[REGION]));
+        assert_eq!(listed, only(&[CAPTURE, REGION]));
+        assert_eq!(expanded_by_search(&LEVELS, &listed), [CAPTURE]);
+        // Notifications isn't listed: the first listed page without children is picked, not its parent.
+        assert_eq!(pick(&LEVELS, &listed, Some(NOTIFICATIONS)), Some(REGION));
+        assert_eq!(pick(&LEVELS, &listed, Some(REGION)), None);
+        // A parent that matches only itself is listed without its children, and isn't expanded by the search.
+        let listed = super::listed(&LEVELS, &only(&[IMAGE]));
+        assert_eq!(listed, only(&[IMAGE]));
+        assert!(expanded_by_search(&LEVELS, &listed).is_empty());
+        // With no page without children listed, the first listed page.
+        assert_eq!(pick(&LEVELS, &listed, Some(TASK)), Some(IMAGE));
+        // Nothing listed: nothing to pick.
+        assert_eq!(pick(&LEVELS, &only(&[]), Some(TASK)), None);
+    }
+
+    #[test]
+    fn a_collapsed_parent_hides_its_children_but_a_search_lists_only_what_matches() {
+        let all = vec![true; LEVELS.len()];
+        let collapsed = [IMAGE];
+        assert_eq!(rows(&LEVELS, &all, |p| !collapsed.contains(&p)), [TASK, GENERAL, NOTIFICATIONS, IMAGE, CAPTURE, REGION, ACTIONS]);
+        // A search listing Effects lists it under its expanded parent.
+        let listed = listed(&LEVELS, &only(&[EFFECTS]));
+        assert_eq!(rows(&LEVELS, &listed, |_| true), [IMAGE, EFFECTS]);
+    }
+
+    #[test]
+    fn arrow_keys_move_between_listed_pages() {
+        // "magnifier" lists Capture, Region capture and a parent below them; Down on Region capture goes to the next
+        // listed page, not to a hidden sibling (D081).
+        let levels = [0, 1, 1, 0];
+        let listed = listed(&levels, &[false, true, false, true]);
+        let rows = rows(&levels, &listed, |_| true);
+        assert_eq!(rows, [0, 1, 3]);
+        assert_eq!(crate::focus::list_step("down", false, rows.len(), Some(1)), Some(2));
+        assert_eq!(tree_key("right", &levels, 1, |_| true), TreeKey::Down);
+    }
+
+    #[test]
+    fn left_right_and_enter_do_what_the_tree_view_item_does() {
+        let expanded = |p: usize| p != IMAGE;
+        // An expanded parent: Left collapses it, Right moves to its first child, Enter collapses it.
+        assert_eq!(tree_key("left", &LEVELS, CAPTURE, expanded), TreeKey::Collapse(CAPTURE));
+        assert_eq!(tree_key("right", &LEVELS, CAPTURE, expanded), TreeKey::Down);
+        assert_eq!(tree_key("enter", &LEVELS, CAPTURE, expanded), TreeKey::Collapse(CAPTURE));
+        // A collapsed parent: Left does nothing, Right and Enter expand it.
+        assert_eq!(tree_key("left", &LEVELS, IMAGE, expanded), TreeKey::None);
+        assert_eq!(tree_key("right", &LEVELS, IMAGE, expanded), TreeKey::Expand(IMAGE));
+        assert_eq!(tree_key("enter", &LEVELS, IMAGE, expanded), TreeKey::Expand(IMAGE));
+        // A child: Left goes to its parent, Right moves down, Enter collapses its parent.
+        assert_eq!(tree_key("left", &LEVELS, REGION, expanded), TreeKey::Focus(CAPTURE));
+        assert_eq!(tree_key("right", &LEVELS, NOTIFICATIONS, expanded), TreeKey::Down);
+        assert_eq!(tree_key("enter", &LEVELS, NOTIFICATIONS, expanded), TreeKey::Collapse(GENERAL));
+        // A page without children at the top (and every page of Application settings): Right moves down, Left and Enter
+        // do nothing.
+        assert_eq!(tree_key("left", &LEVELS, TASK, expanded), TreeKey::None);
+        assert_eq!(tree_key("right", &LEVELS, ACTIONS, expanded), TreeKey::Down);
+        assert_eq!(tree_key("enter", &LEVELS, ACTIONS, expanded), TreeKey::None);
+        assert_eq!(tree_key("up", &LEVELS, ACTIONS, expanded), TreeKey::None);
+    }
+}
