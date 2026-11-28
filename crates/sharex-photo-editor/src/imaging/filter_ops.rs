@@ -534,8 +534,8 @@ pub fn emboss(source: &Pixmap, angle: f32, height: f32, amount: f32) -> Pixmap {
     result.pixmap()
 }
 
-/// `Filters.Mosaic`: `size` x `size` blocks of their average colour. A size below 1 counts as 1 (C# would loop
-/// forever).
+/// `Filters.Mosaic`: `size` x `size` blocks of their average colour. A size below 1, which the dialog cannot give,
+/// counts as 1 where C# would loop forever.
 pub fn mosaic(source: &Pixmap, size: i32) -> Pixmap {
     let size = size.max(1);
     let src = Px::of(source);
@@ -562,7 +562,8 @@ pub fn mosaic(source: &Pixmap, size: i32) -> Pixmap {
     result.pixmap()
 }
 
-/// `Filters.Crystallize`: Voronoi cells around jittered grid points, each of its average colour.
+/// `Filters.Crystallize`: Voronoi cells around jittered grid points, each of its average colour. A size below 1, which
+/// the dialog cannot give, counts as 1 where C# throws dividing by zero.
 pub fn crystallize(source: &Pixmap, size: i32, seed: i32) -> Pixmap {
     let src = Px::of(source);
     let (width, height) = (src.width, src.height);
@@ -765,7 +766,8 @@ pub fn diffuse(source: &Pixmap, radius: i32, seed: i32) -> Pixmap {
     result.pixmap()
 }
 
-/// `Filters.OilPaint`: the average of the most common luminance band within `radius`, of `levels` bands.
+/// `Filters.OilPaint`: the average of the most common luminance band within `radius`, of `levels` bands. Fewer than
+/// one band, which the dialog cannot give, counts as one where C# throws.
 pub fn oil_paint(source: &Pixmap, radius: i32, levels: i32) -> Pixmap {
     let src = Px::of(source);
     let (width, height) = (src.width, src.height);

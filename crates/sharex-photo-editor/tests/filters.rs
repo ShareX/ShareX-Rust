@@ -111,9 +111,11 @@ fn produced() -> HashMap<String, Pixmap> {
 fn tolerance(name: &str) -> Option<(u8, usize)> {
     // `SKImageFilter.CreateBlur` with clamped edges: `sharex-imaging`'s port of Skia's blur rounds some channels a
     // level higher (#709). Unsharp Mask, Smart Sharpen and High Pass add the blur's difference back, so up to 2.
-    let blurred = ["Gaussian Blur", "Blur More", "Unsharp Mask", "Smart Sharpen", "Sharpen Edges", "High Pass"];
-    if blurred.iter().any(|b| name.contains(b)) {
-        return Some((2, 200));
+    if name.contains("Gaussian Blur") || name.contains("Blur More") {
+        return Some((1, 200));
+    }
+    if ["Unsharp Mask", "Smart Sharpen", "High Pass"].iter().any(|b| name.contains(b)) {
+        return Some((2, 30));
     }
     // The dots are filled by tiny-skia, where C# uses Skia: their edges differ (#765), and the paint colour can round
     // a level apart inside them.
@@ -233,3 +235,18 @@ fn a_restored_filter_runs_with_its_defaults_filled_in() {
     assert_eq!(smart_filters::apply(&restored, &source).data(), expected.data());
 }
 
+
+#[test]
+fn the_filtered_source_is_kept_until_the_filters_or_the_source_change() {
+    let mut smart = SmartObjectContent::new(surface(0, 14, 12));
+    smart.filters.push(made()[0].clone());
+    let first = smart.filtered_source();
+    assert!(first.ptr_eq(&smart.filtered_source()), "a second render reuses the filtered source");
+    smart.filters[0].enabled = false;
+    let unfiltered = smart.filtered_source();
+    assert!(!unfiltered.ptr_eq(&first));
+    assert_eq!(unfiltered.pixmap().data(), smart.source.pixmap().data());
+    smart.filters[0].enabled = true;
+    smart.source = surface(1, 14, 12);
+    assert_ne!(smart.filtered_source().pixmap().data(), first.pixmap().data(), "a new source is filtered again");
+}

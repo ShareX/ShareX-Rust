@@ -301,9 +301,16 @@ pub struct SmartObjectContent {
 }
 
 /// The source with the filters applied, kept until the source or the filters change (C# `_filtered` and
-/// `_filterKey`). A copy of the content starts without it.
+/// `_filterKey`): the filters it was made with, and a weak reference to the source, which also keeps the source's
+/// address from being reused. A copy of the content starts without it.
 #[derive(Default)]
-struct FilteredSource(std::sync::Mutex<Option<(String, Surface)>>);
+struct FilteredSource(std::sync::Mutex<Option<CachedFilter>>);
+
+struct CachedFilter {
+    filters: Vec<SmartFilter>,
+    source: std::sync::Weak<Pixmap>,
+    result: Surface,
+}
 
 impl Clone for FilteredSource {
     fn clone(&self) -> Self {
@@ -328,17 +335,18 @@ impl SmartObjectContent {
         if self.filters.is_empty() {
             return self.source.clone();
         }
-        // The filters' whole state and the source's identity, where C# keys on the filter keys and the source.
-        let key = format!("{:?}|{}", self.filters, self.source.addr());
+        // The filters' whole state and the source's identity, where C# keys on the filter keys and the source. A
+        // lookup table's data compares by pointer first, so the comparison stays cheap.
         let mut cache = self.filtered.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((cached_key, surface)) = cache.as_ref()
-            && *cached_key == key
+        if let Some(cached) = cache.as_ref()
+            && self.source.is(&cached.source)
+            && cached.filters == self.filters
         {
-            return surface.clone();
+            return cached.result.clone();
         }
-        let surface = Surface::from_pixmap(crate::imaging::smart_filters::apply_all(&self.filters, self.source.pixmap()));
-        *cache = Some((key, surface.clone()));
-        surface
+        let result = Surface::from_pixmap(crate::imaging::smart_filters::apply_all(&self.filters, self.source.pixmap()));
+        *cache = Some(CachedFilter { filters: self.filters.clone(), source: self.source.downgrade(), result: result.clone() });
+        result
     }
 
     /// The source's corners through the transform (`GetCorners`).
