@@ -75,7 +75,7 @@ impl DotnetRandom {
     }
 
     /// `Next()`: 0 to `int.MaxValue - 1`.
-    pub fn next(&mut self) -> i32 {
+    pub fn next_int(&mut self) -> i32 {
         self.internal_sample()
     }
 

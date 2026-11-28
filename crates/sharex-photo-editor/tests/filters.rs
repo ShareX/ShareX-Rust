@@ -155,7 +155,7 @@ fn filter_values_match_csharp() {
     for seed in [0, 1, -5, 7, 12345, i32::MIN, i32::MAX, 7919 * 3 + 2] {
         let (mut a, mut b, mut c, mut d) = (DotnetRandom::new(seed), DotnetRandom::new(seed), DotnetRandom::new(seed), DotnetRandom::new(seed));
         let list = |f: &mut dyn FnMut() -> String| (0..8).map(|_| f()).collect::<Vec<_>>().join(",");
-        let next = list(&mut || a.next().to_string());
+        let next = list(&mut || a.next_int().to_string());
         let below = list(&mut || b.next_below(100).to_string());
         let range = list(&mut || c.next_range(-2, 3).to_string());
         let single = list(&mut || bits(d.next_single()));
