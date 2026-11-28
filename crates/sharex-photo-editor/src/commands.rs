@@ -555,10 +555,11 @@ impl PhotoDocument {
 
     /// Layer > Hide Layers: each selected layer's visibility flips (`layer.hide`).
     pub fn toggle_hide_layers(&mut self) -> CommandOutcome {
-        let layers = self.selected_layers();
-        if layers.is_empty() {
+        // The C# menu item needs an active layer (`HasLayer`).
+        if self.active().is_none() {
             return CommandOutcome::Nothing;
         }
+        let layers = self.selected_layers();
         for id in layers {
             if let Some(layer) = self.find_layer_mut(id) {
                 layer.visible = !layer.visible;

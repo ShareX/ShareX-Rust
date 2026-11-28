@@ -242,7 +242,9 @@ impl PhotoDocument {
     pub fn is_effectively_visible(&self, id: LayerId) -> bool {
         let mut current = Some(id);
         while let Some(id) = current {
-            match self.find_layer(id) {
+            // The walk goes up to the root, whose visibility counts too.
+            let layer = if id == self.root.id() { Some(&self.root) } else { self.find_layer(id) };
+            match layer {
                 Some(layer) if !layer.visible => return false,
                 Some(_) => {}
                 None => return true,
@@ -500,5 +502,29 @@ impl PhotoDocument {
             Some(LayerContent::Raster(r)) => Some(r),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_root_hides_every_layer() {
+        let mut doc = PhotoDocument::new(4, 4);
+        let id = doc.root().children()[0].id();
+        assert!(doc.is_effectively_visible(id));
+        doc.root_mut().visible = false;
+        assert!(!doc.is_effectively_visible(id));
+    }
+
+    #[test]
+    fn hide_layers_needs_an_active_layer() {
+        let mut doc = PhotoDocument::new(4, 4);
+        let id = doc.root().children()[0].id();
+        doc.active_layer = None;
+        doc.selected_layer_ids.insert(id);
+        assert_eq!(doc.toggle_hide_layers(), crate::CommandOutcome::Nothing);
+        assert!(doc.root().children()[0].visible);
     }
 }
