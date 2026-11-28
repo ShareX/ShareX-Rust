@@ -21,11 +21,13 @@ use sharex_ui::hsla;
 use crate::picture::{self, Checker, Picture, Placement, Updated};
 use crate::window::PixelEditorWindow;
 
-/// The canvas's size the last time it was laid out (logical pixels): the view fits and zooms against it.
+/// The canvas's size the last time it was painted (logical pixels), which the view fits and zooms against, and how
+/// many times it has been painted.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Geometry {
     pub width: f32,
     pub height: f32,
+    pub painted: u64,
 }
 
 /// The sprite's picture and its tiles as GPUI images, kept between frames and brought up to date as the view or the
@@ -105,6 +107,8 @@ pub(crate) struct CanvasState {
     hovering: bool,
     /// The status bar's pointer readout (`_cursorInfo`), set as the pointer moves (`UpdateCursorStatus`).
     pub cursor_info: String,
+    /// The last fit of a sprite just opened: the view, the paint count and the canvas size it used.
+    fit: Option<(u64, u64, (f64, f64))>,
 }
 
 /// Lines of a grid (`DrawGrid`): the x of each vertical line and the y of each horizontal one (canvas coordinates, on
@@ -179,6 +183,18 @@ impl PixelEditorWindow {
         view.viewport = viewport;
         if view.needs_fit {
             view.fit();
+            self.canvas.fit = Some((view.id(), geometry.painted, viewport));
+        } else if let Some((id, painted, fitted)) = self.canvas.fit
+            && geometry.painted > painted
+        {
+            // C# arranges the canvas before it fits (`ArrangeOverride`). Here the size is the last frame's, which can
+            // be stale for the frame that fits: a window opening maximized paints its first frame at its normal size.
+            // When the frame that showed the fit was painted at another size, the fit is redone once, before anything
+            // could have moved the view.
+            self.canvas.fit = None;
+            if id == view.id() && fitted != viewport {
+                view.fit();
+            }
         }
         let changed = view.update(settings);
         let place = Placement { zoom: view.zoom(), pan: view.pan(), viewport, scale: scale as f64 };
@@ -349,8 +365,10 @@ pub(crate) fn element(owner: Entity<PixelEditorWindow>, frame: Option<Frame>, ge
             for image in stale {
                 let _ = window.drop_image(image);
             }
-            let now = Geometry { width: f32::from(bounds.size.width), height: f32::from(bounds.size.height) };
-            if geometry.replace(now) != now {
+            let was = geometry.get();
+            let now = Geometry { width: f32::from(bounds.size.width), height: f32::from(bounds.size.height), painted: was.painted + 1 };
+            geometry.set(now);
+            if (was.width, was.height) != (now.width, now.height) {
                 // The view fits and zooms against this size; it takes it on the next render.
                 window.on_next_frame(|window, _| window.refresh());
             }
