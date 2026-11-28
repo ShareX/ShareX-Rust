@@ -6,7 +6,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{GoldenFile, Rng, buffer, dump, ints, opt_rect};
+use common::{GoldenFile, Rng, buffer, ints, ops_dump, opt_rect};
 use serde_json::{Map, Value, json};
 use sharex_pixel_editor::effects::{self, ResizeMethod};
 use sharex_pixel_editor::sprite_ops::{self, CelScope};
@@ -78,29 +78,6 @@ fn find(sprite: &Sprite, name: &str) -> LayerId {
 
 fn cels(sprite: &Sprite, scope: CelScope) -> Value {
     Value::Array(sprite_ops::cels(sprite, scope).iter().map(|(l, f)| Value::String(format!("{}:{f}", l.0))).collect())
-}
-
-/// The twin of `OpsScenarios.Dump`.
-fn ops_dump(sprite: &Sprite) -> Value {
-    let mut value = dump(sprite);
-    value["total_duration"] = json!(sprite.total_duration());
-    value["tag_at"] = Value::Array((-1..sprite.frame_count() + 1).map(|f| sprite.tag_at(f).map_or(Value::Null, |t| json!(t.name))).collect());
-    let mut tilesets = Vec::new();
-    for id in sprite.pixel_layer_ids() {
-        let layer = sprite.pixel_layer(id).unwrap();
-        let Some(set) = &layer.tileset else { continue };
-        let images: Vec<Option<&CelImage>> = layer.cels.iter().map(|c| c.and_then(|c| sprite.image(c.image))).collect();
-        tilesets.push(json!({
-            "layer": id.0,
-            "tile_width": set.tile_width,
-            "tile_height": set.tile_height,
-            "tiles": Value::Array(set.tiles.iter().map(|t| buffer(t)).collect()),
-            "maps": Value::Array(images.iter().map(|i| i.and_then(|i| i.map.as_ref()).map_or(Value::Null, |m| ints(m.iter().copied()))).collect()),
-            "rendered": Value::Array(images.iter().map(|i| i.map_or(Value::Null, |i| json!(i.rendered.as_ref().is_some_and(|r| Arc::ptr_eq(r, &i.buffer))))).collect()),
-        }));
-    }
-    value["tilesets"] = Value::Array(tilesets);
-    value
 }
 
 fn paint(sprite: &mut Sprite, layer: LayerId, frame: i32, rng: &mut Rng, count: i32) {
