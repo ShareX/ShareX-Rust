@@ -132,9 +132,17 @@ pub fn write_to<W: Write + Seek>(doc: &PhotoDocument, writer: W) -> Result<(), P
     if let Some(work) = &doc.work_path {
         d.push(("WorkPath".into(), path_json(work)));
     }
+    let document = Json::Obj(d);
+    // `System.Text.Json` refuses to write these, so C# fails to save such a document.
+    if document.has_non_finite() {
+        return Err(invalid("The document holds a number that is not finite (NaN or infinity)."));
+    }
+    if document.depth() > json::MAX_DEPTH {
+        return Err(invalid("The document's layers are nested too deeply to save."));
+    }
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(6));
     w.zip.start_file("document.json", options).map_err(zip_error)?;
-    w.zip.write_all(Json::Obj(d).to_indented().as_bytes())?;
+    w.zip.write_all(document.to_indented().as_bytes())?;
     w.zip.finish().map_err(zip_error)?;
     Ok(())
 }
@@ -342,7 +350,8 @@ impl<'a> LayerDto<'a> {
         m.push(("BoxSize", size(t.map_or(Size::new(0.0, 0.0), |t| t.box_size))));
         m.push(("Tracking", Json::float(t.map_or(0.0, |t| t.tracking))));
         m.push(("Leading", Json::float(t.map_or(0.0, |t| t.leading))));
-        m.push(("AntiAlias", Json::str(t.map_or(TextAntiAlias::default(), |t| t.anti_alias).id())));
+        // `LayerDto.AntiAlias` defaults to the enum's first member, `None`.
+        m.push(("AntiAlias", Json::str(t.map_or(TextAntiAlias::None, |t| t.anti_alias).id())));
         opt(&mut m, "Transform", t.map(|t| t.transform).or(self.transform).map(matrix));
         let sh = self.shape;
         opt(&mut m, "Path", sh.map(|s| path_json(&s.path)));
@@ -560,7 +569,7 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<PhotoDocument, ProjectErro
     let resolution = num(&dto, "Resolution", 0.0)?;
     let mut doc = PhotoDocument::with_options(width, height, resolution, false, None);
     let root = doc.root().id();
-    for layer in list(&dto, "Layers")? {
+    for layer in objects(&dto, "Layers")? {
         let layer = r.layer(layer)?;
         doc.add_to_group(root, layer, None);
     }
@@ -571,15 +580,15 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<PhotoDocument, ProjectErro
         let mask = r.mask(&name)?;
         doc.set_selection_live(Some(mask));
     }
-    for c in list(&dto, "Channels")? {
+    for c in objects(&dto, "Channels")? {
         let name = text_value(c, "Name")?.unwrap_or_default();
         let file = text_value(c, "File")?.unwrap_or_default();
         doc.channels.push(AlphaChannel { name, mask: r.mask(&file)?, visible: false });
     }
-    for g in list(&dto, "Guides")? {
+    for g in objects(&dto, "Guides")? {
         doc.guides.push(Guide { horizontal: boolean(g, "Horizontal", false)?, position: num(g, "Position", 0.0)? });
     }
-    for n in list(&dto, "Notes")? {
+    for n in objects(&dto, "Notes")? {
         let d = NoteItem::default();
         doc.notes.push(NoteItem {
             position: point_value(n, "Position")?.unwrap_or_default(),
@@ -588,10 +597,10 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<PhotoDocument, ProjectErro
             color: color_value(n, "Color")?.unwrap_or(d.color),
         });
     }
-    for c in list(&dto, "Counts")? {
+    for c in objects(&dto, "Counts")? {
         doc.counts.push(CountItem { position: point_value(c, "Position")?.unwrap_or_default(), group: r.int(c, "Group", 0)? });
     }
-    let groups = list(&dto, "CountGroups")?;
+    let groups = objects(&dto, "CountGroups")?;
     if !groups.is_empty() {
         doc.count_groups.clear();
         for g in groups {
@@ -605,10 +614,10 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<PhotoDocument, ProjectErro
             });
         }
     }
-    for p in list(&dto, "Samplers")? {
+    for p in objects(&dto, "Samplers")? {
         doc.samplers.push(ColorSamplerPoint { position: point_value(p, "Position")?.unwrap_or_default() });
     }
-    for sl in list(&dto, "Slices")? {
+    for sl in objects(&dto, "Slices")? {
         let d = SliceItem::default();
         doc.slices.push(SliceItem {
             bounds: rect_i_value(sl, "Bounds")?.unwrap_or(RectI::EMPTY),
@@ -617,7 +626,7 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<PhotoDocument, ProjectErro
             url: text_value(sl, "Url")?.unwrap_or(d.url),
         });
     }
-    for p in list(&dto, "Paths")? {
+    for p in objects(&dto, "Paths")? {
         let path = p.value("Path").map(path_value).transpose()?.unwrap_or_default();
         doc.paths.push(NamedPath { name: text_value(p, "Name")?.unwrap_or_default(), path });
     }
@@ -657,7 +666,11 @@ impl<R: Read + Seek> Reader<R> {
             return Err(invalid("A layer is not an object."));
         }
         let name = text_value(d, "Name")?.unwrap_or_default();
-        let kind = enum_value(d, "Kind", &LayerKind::ALL[..], LayerKind::id)?.unwrap_or(LayerKind::Raster);
+        // `Kind` as a number C# has no member for still reads there, and its switch makes a pixel layer.
+        let kind = match d.get("Kind") {
+            Some(Json::Num(n)) if n.parse::<i32>().is_ok() => n.parse::<usize>().ok().and_then(|i| LayerKind::ALL.get(i).copied()).unwrap_or(LayerKind::Raster),
+            _ => enum_value(d, "Kind", &LayerKind::ALL[..], LayerKind::id)?.unwrap_or(LayerKind::Raster),
+        };
         let mut layer = match kind {
             LayerKind::Text => {
                 let font_size = num(d, "FontSize", 0.0)?;
@@ -680,7 +693,7 @@ impl<R: Read + Seek> Reader<R> {
                     box_size: size_value(d, "BoxSize")?.unwrap_or(Size::new(0.0, 0.0)),
                     tracking: num(d, "Tracking", 0.0)?,
                     leading: if leading > 0.0 { leading } else { 1.2 },
-                    anti_alias: enum_value(d, "AntiAlias", &TextAntiAlias::ALL[..], TextAntiAlias::id)?.unwrap_or_default(),
+                    anti_alias: enum_value(d, "AntiAlias", &TextAntiAlias::ALL[..], TextAntiAlias::id)?.unwrap_or(TextAntiAlias::None),
                     transform: matrix_value(d, "Transform")?.unwrap_or(Matrix::IDENTITY),
 
                 };
@@ -699,7 +712,7 @@ impl<R: Read + Seek> Reader<R> {
             LayerKind::Group => {
                 let mut group = Layer::group(name);
                 let mut children = Vec::new();
-                for child in list(d, "Children")? {
+                for child in objects(d, "Children")? {
                     children.push(self.layer(child)?);
                 }
                 if let LayerContent::Group(g) = &mut group.content {
@@ -731,7 +744,7 @@ impl<R: Read + Seek> Reader<R> {
                 let file = text_value(d, "Source")?.ok_or_else(|| invalid("Smart object source is missing."))?;
                 let mut smart = SmartObjectContent::new(Surface::from_pixmap(self.png(&file)?));
                 smart.transform = matrix_value(d, "Transform")?.unwrap_or(Matrix::IDENTITY);
-                for f in list(d, "SmartFilters")? {
+                for f in objects(d, "SmartFilters")? {
                     // C# restores each recipe through its filter registry (`SmartFilterFactory.Restore`, the imaging
                     // port, #123) and drops recipes it does not know; here every stored recipe is kept.
                     let recipe = f.value("Recipe").map(recipe_value).transpose()?.unwrap_or_default();
@@ -782,6 +795,20 @@ impl<R: Read + Seek> Reader<R> {
     }
 }
 
+/// Fails unless the value is an object, as `System.Text.Json` does for a class.
+fn object(v: &Json, what: &str) -> Result<(), ProjectError> {
+    v.as_object().map(|_| ()).ok_or_else(|| invalid(format!("{what} is not an object")))
+}
+
+/// The objects of an array member, empty when missing.
+fn objects<'a>(o: &'a Json, key: &str) -> Result<&'a [Json], ProjectError> {
+    let items = list(o, key)?;
+    for item in items {
+        object(item, key)?;
+    }
+    Ok(items)
+}
+
 /// An array member, empty when missing.
 fn list<'a>(o: &'a Json, key: &str) -> Result<&'a [Json], ProjectError> {
     match o.value(key) {
@@ -814,8 +841,9 @@ fn text_value(o: &Json, key: &str) -> Result<Option<String>, ProjectError> {
 
 /// An enum by name, as `JsonStringEnumConverter` reads it (names in any case, or the member's number).
 fn enum_value<T: Copy>(o: &Json, key: &str, all: &[T], id: fn(T) -> &'static str) -> Result<Option<T>, ProjectError> {
-    match o.value(key) {
+    match o.get(key) {
         None => Ok(None),
+        Some(Json::Null) => Err(invalid(format!("{key} is null"))),
         Some(Json::Str(s)) => all.iter().copied().find(|&v| id(v).eq_ignore_ascii_case(s)).map(Some).ok_or_else(|| invalid(format!("{key} has an unknown value"))),
         Some(v) => v.as_i32().and_then(|i| all.get(i as usize).copied()).map(Some).ok_or_else(|| invalid(format!("{key} has an unknown value"))),
     }
@@ -875,9 +903,11 @@ fn matrix_value(o: &Json, key: &str) -> Result<Option<Matrix>, ProjectError> {
 
 /// `PathDto.ToPath`: anchors with fewer than seven numbers are skipped.
 fn path_value(p: &Json) -> Result<VectorPath, ProjectError> {
+    object(p, "A path")?;
     let fill_type = enum_value(p, "FillType", &FillType::ALL[..], FillType::id)?.unwrap_or(FillType::Winding);
     let mut sub_paths = Vec::new();
     for sp in list(p, "SubPaths")? {
+        object(sp, "A sub-path")?;
         let mut anchors = Vec::new();
         for a in list(sp, "Anchors")? {
             let v = float_list(a).ok_or_else(|| invalid("An anchor is not a list of numbers"))?;
@@ -891,6 +921,7 @@ fn path_value(p: &Json) -> Result<VectorPath, ProjectError> {
 }
 
 fn style_value(o: &Json) -> Result<LayerStyle, ProjectError> {
+    object(o, "Style")?;
     let d = LayerStyle::default();
     let c = |key: &str, dflt: Color| color_value(o, key).map(|v| v.unwrap_or(dflt));
     Ok(LayerStyle {
@@ -922,9 +953,12 @@ fn style_value(o: &Json) -> Result<LayerStyle, ProjectError> {
 
 /// A `GradientDefinition`; its members default as the C# class does (`DisplayName` and `IsDynamic` are computed).
 fn gradient_value(o: &Json) -> Result<GradientDefinition, ProjectError> {
+    object(o, "Gradient")?;
     let mut stops = Vec::new();
     for st in list(o, "Stops")? {
-        stops.push(GradientStop { position: num(st, "Position", 0.0)?, color: color_value(st, "Color")?.unwrap_or(Color::BLACK) });
+        object(st, "A gradient stop")?;
+        // The record's constructor gets `default(SKColor)`, transparent black, for a missing colour.
+        stops.push(GradientStop { position: num(st, "Position", 0.0)?, color: color_value(st, "Color")?.unwrap_or(Color::rgba(0, 0, 0, 0)) });
     }
     Ok(GradientDefinition {
         name: text_value(o, "Name")?.unwrap_or_else(|| sharex_l10n::tr(s::GradientEditorDialog_Custom).to_string()),
@@ -944,6 +978,7 @@ fn values_value(v: &Json, key: &str) -> Result<Vec<(String, f32)>, ProjectError>
 
 /// `AdjustmentSettings`: built for its kind (`new AdjustmentSettings(kind)`), then the stored members over it.
 fn adjustment_value(o: &Json) -> Result<AdjustmentSettings, ProjectError> {
+    object(o, "Adjustment")?;
     let kind = enum_value(o, "Kind", AdjustmentKind::ALL, AdjustmentKind::id)?.unwrap_or(AdjustmentKind::BrightnessContrast);
     let mut a = AdjustmentSettings::new(kind);
     if let Some(v) = o.value("Values") {
@@ -975,6 +1010,7 @@ fn adjustment_value(o: &Json) -> Result<AdjustmentSettings, ProjectError> {
     a.lut = match o.value("Lut") {
         None => None,
         Some(l) => {
+            object(l, "Lut")?;
             let d = ColorLut::default();
             let data = match text_value(l, "Data")? {
                 Some(b64) => json::base64_decode(&b64).ok_or_else(|| invalid("Lut.Data is not base64"))?.into(),
@@ -1021,6 +1057,7 @@ fn adjustment_value(o: &Json) -> Result<AdjustmentSettings, ProjectError> {
 }
 
 fn recipe_value(o: &Json) -> Result<SmartFilterRecipe, ProjectError> {
+    object(o, "Recipe")?;
     let d = SmartFilterRecipe::default();
     Ok(SmartFilterRecipe {
         kind: text_value(o, "Kind")?.unwrap_or_default(),
@@ -1056,6 +1093,48 @@ mod tests {
         assert_eq!(parse_color("abc"), Color::rgb(0xAA, 0xBB, 0xCC));
         assert_eq!(parse_color("#12345"), Color::BLACK);
         assert_eq!(parse_color("zzzzzz"), Color::BLACK);
+    }
+
+    fn archive(json: &str) -> std::io::Cursor<Vec<u8>> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            zip.start_file("document.json", SimpleFileOptions::default()).unwrap();
+            zip.write_all(json.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        buf.set_position(0);
+        buf
+    }
+
+    #[test]
+    fn what_system_text_json_refuses_does_not_open() {
+        let layer = |extra: &str| format!("{{\"Version\": 1, \"Width\": 4, \"Height\": 4, \"Layers\": [{{\"Kind\": \"Shape\", \"Name\": \"S\"{extra}}}]}}");
+        assert!(read_from(archive(&layer(""))).is_ok());
+        for bad in [", \"Style\": 5", ", \"BlendMode\": null", ", \"Path\": []", ", \"Opacity\": \"1\"", ", \"LinkId\": 1.5"] {
+            assert!(matches!(read_from(archive(&layer(bad))), Err(ProjectError::Invalid(_))), "{bad}");
+        }
+        // A kind C# has no member for reads there and becomes a pixel layer, which then needs its pixels.
+        let unknown = "{\"Version\": 1, \"Width\": 4, \"Height\": 4, \"Layers\": [{\"Kind\": 99, \"Name\": \"X\"}]}";
+        assert!(matches!(read_from(archive(unknown)), Err(ProjectError::Invalid(m)) if m.contains("pixels")));
+    }
+
+    #[test]
+    fn what_system_text_json_cannot_write_does_not_save() {
+        let mut doc = PhotoDocument::with_options(4, 4, f32::NAN, false, None);
+        assert!(matches!(write_to(&doc, std::io::Cursor::new(Vec::new())), Err(ProjectError::Invalid(_))));
+        doc.resolution = 72.0;
+        let mut layer = Layer::raster("Deep", Surface::new(1, 1), PointI::new(0, 0));
+        for _ in 0..40 {
+            let mut group = Layer::group("G");
+            if let LayerContent::Group(g) = &mut group.content {
+                g.children.push(layer);
+            }
+            layer = group;
+        }
+        let root = doc.root().id();
+        doc.add_to_group(root, layer, None);
+        assert!(matches!(write_to(&doc, std::io::Cursor::new(Vec::new())), Err(ProjectError::Invalid(m)) if m.contains("nested")));
     }
 
     #[test]

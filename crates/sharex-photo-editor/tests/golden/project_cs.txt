@@ -23,12 +23,12 @@ fill=Winding subs=2
   closed=1 [2,3 2,3 2,3 0] [20,4 16,1 24,8 1] [18,22 18,22 18,22 0] [5,19 9,23 5,19 0]
   closed=0 [26,26 26,26 26,26 0] [30,12 31,20 29,6 1]
 - "Text" label=- text="Héllo "wörld"\nline two" font=Arial 1001101 size=18.5 color=FA0A5AE6 align=Center vertical=0 pos=3,2 box=14,9 tracking=0.25 leading=1.5 aa=Crisp transform=0.9659258,-0.25881904,0,0.25881904,0.9659258,0,0,0,1
-- "Smart" label=- [Gaussian Blur|blur-1|1|filter|Blur|Gaussian Blur|radius=3.5|7|FF0000FF|01020304|-] [Brightness/Contrast|bc-2|0|adjustment||-|0|000000FF|FFFFFFFF|kind=BrightnessContrast values=brightness=12;contrast=-7.5 curves=null/null/null/null color=808080FF gradient=- lut=- samples= excluded=]
+- "Smart" label=- [Gaussian Blur|blur-1|1|filter|Blur|Gaussian Blur|radius=3.5|7|FF0000FF|01020304|-|mode=fast;note=a "quoted" value] [Brightness/Contrast|bc-2|0|adjustment||-|0|000000FF|FFFFFFFF|kind=BrightnessContrast values=brightness=12;contrast=-7.5 curves=null/null/null/null color=808080FF gradient=- lut=- samples= excluded=|-]
 - "Frame" label=- frame=2,3,12,9 ellipse=1 content=6x4:f42a2f34689509a5 rect=1,2,13,11 stroke=008080FF,1.5
-- "Gradient fill" label=- tile=- dither=1
+- "Gradient fill" label=- tile=- dither=0
 - "Pattern fill" label=- tile=5x4:4a8fb9aa0e4f9d25 dither=1
 - "Curves" label=- kind=Curves values= curves=0,0 255,255/0,10 128,140.5 255,240/0,0 255,255/null color=808080FF gradient=- lut=- samples= excluded=
-- "Gradient map" label=- kind=GradientMap values= curves=null/null/null/null color=050607FF gradient=Test/Linear/0/0/0:FF0000FF;0.4:00C83280;1:1428FFFF lut=Tiny,2,be27d2fbcbf80745,0 0.1 0,1 1 0.9 samples=010203FF excluded=09080706
+- "Gradient map" label=- kind=GradientMap values= curves=null/null/null/null color=050607FF gradient=Test/Linear/0/0/0:FF0000FF;0.4:00C83280;1:1428FFFF/1 lut=Tiny,2,be27d2fbcbf80745,0 0.1 0,1 1 0.9 samples=010203FF excluded=09080706
 - "Art" label=- artboardBackground=F0F0C8FF
 - "Inner" label=-
 - "Closed" label=- artboardBackground=FFFFFFFF
@@ -49,6 +49,6 @@ fill=Winding subs=2
   closed=1 [2,3 2,3 2,3 0] [20,4 16,1 24,8 1] [18,22 18,22 18,22 0] [5,19 9,23 5,19 0]
   closed=0 [26,26 26,26 26,26 0] [30,12 31,20 29,6 1]
 work path
-fill=Winding subs=2
+fill=EvenOdd subs=2
   closed=1 [2,3 2,3 2,3 0] [20,4 16,1 24,8 1] [18,22 18,22 18,22 0] [5,19 9,23 5,19 0]
   closed=0 [26,26 26,26 26,26 0] [30,12 31,20 29,6 1]

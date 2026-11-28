@@ -21,10 +21,29 @@ impl Json {
         Json::Num(v.to_string())
     }
 
-    /// A float in the shortest form that reads back to the same `f32`. `System.Text.Json` refuses NaN and
-    /// infinities, so they are written as 0.
+    /// A float in the shortest form that reads back to the same `f32`; NaN and infinities keep a marker that
+    /// `has_non_finite` finds, as `System.Text.Json` refuses to write them.
     pub(crate) fn float(v: f32) -> Json {
-        Json::Num(if v.is_finite() { format!("{v}") } else { "0".into() })
+        Json::Num(if v.is_finite() { format!("{v}") } else { "NaN".into() })
+    }
+
+    /// Whether a number in the value is NaN or infinite.
+    pub(crate) fn has_non_finite(&self) -> bool {
+        match self {
+            Json::Num(text) => text == "NaN",
+            Json::Arr(items) => items.iter().any(Json::has_non_finite),
+            Json::Obj(members) => members.iter().any(|(_, v)| v.has_non_finite()),
+            _ => false,
+        }
+    }
+
+    /// How deeply arrays and objects nest (an empty document is 0).
+    pub(crate) fn depth(&self) -> usize {
+        match self {
+            Json::Arr(items) => 1 + items.iter().map(Json::depth).max().unwrap_or(0),
+            Json::Obj(members) => 1 + members.iter().map(|(_, v)| v.depth()).max().unwrap_or(0),
+            _ => 0,
+        }
     }
 
     pub(crate) fn str(v: impl Into<String>) -> Json {
@@ -179,10 +198,10 @@ struct Parser<'a> {
     depth: usize,
 }
 
-impl Parser<'_> {
-    /// `System.Text.Json`'s default maximum nesting.
-    const MAX_DEPTH: usize = 64;
+/// `System.Text.Json`'s default maximum nesting, for reading and writing.
+pub(crate) const MAX_DEPTH: usize = 64;
 
+impl Parser<'_> {
     fn ws(&mut self) {
         while self.i < self.s.len() && matches!(self.s[self.i], b' ' | b'\t' | b'\n' | b'\r') {
             self.i += 1;
@@ -222,7 +241,7 @@ impl Parser<'_> {
 
     fn nested(&mut self, f: impl FnOnce(&mut Self) -> Result<Json, String>) -> Result<Json, String> {
         self.depth += 1;
-        if self.depth > Self::MAX_DEPTH {
+        if self.depth > MAX_DEPTH {
             return Err("the document is nested too deeply".into());
         }
         let v = f(self);

@@ -153,6 +153,7 @@ pub fn build() -> PhotoDocument {
             seed: 7,
             foreground: Color::rgb(255, 0, 0),
             background: Color::rgba(1, 2, 3, 4),
+            library: Some(vec![("mode".into(), "fast".into()), ("note".into(), "a \"quoted\" value".into())]),
             ..SmartFilterRecipe::default()
         }),
     });
@@ -170,7 +171,9 @@ pub fn build() -> PhotoDocument {
     frame.content = Some(surface(0, 6, 4));
     frame.stroke_color = Color::rgb(0, 128, 128);
     frame.stroke_width = 1.5;
-    let gradient_fill = FillContent { fill_kind: FillKind::Gradient, gradient: test_gradient(GradientType::Radial, true, 30.0), ..FillContent::default() };
+    let mut plain = test_gradient(GradientType::Radial, true, 30.0);
+    plain.dither = false;
+    let gradient_fill = FillContent { fill_kind: FillKind::Gradient, gradient: plain, ..FillContent::default() };
     let pattern_fill = FillContent {
         fill_kind: FillKind::Pattern,
         pattern: Some(PatternDefinition { name: "Dots".into(), tile: Arc::new(pixmap(0, 5, 4)) }),
@@ -241,7 +244,9 @@ pub fn build() -> PhotoDocument {
     doc.samplers.push(ColorSamplerPoint { position: Point::new(17.0, 12.0) });
     doc.slices.push(SliceItem { bounds: RectI::new(1, 1, 8, 6), name: "S".into(), user_slice: false, url: "https://example.com".into() });
     doc.paths.push(NamedPath { name: "Path 1".into(), path: sample_path() });
-    doc.work_path = Some(sample_path());
+    let mut work = sample_path();
+    work.fill_type = FillType::EvenOdd;
+    doc.work_path = Some(work);
     doc.active_layer = Some(smart_id);
     doc
 }
@@ -265,7 +270,7 @@ fn adjustment(a: &AdjustmentSettings) -> String {
         values(Some(&a.values)),
         curves,
         c(a.color),
-        a.gradient.as_ref().map_or("-".into(), dump_gradient),
+        a.gradient.as_ref().map_or("-".into(), |g| format!("{}/{}", dump_gradient(g), b(g.dither))),
         lut,
         a.sample_colors.iter().map(|&x| c(x)).collect::<Vec<_>>().join(" "),
         a.excluded_colors.iter().map(|&x| c(x)).collect::<Vec<_>>().join(" ")
@@ -349,7 +354,7 @@ pub fn dump(doc: &PhotoDocument) -> String {
                     let rc = filter.recipe.as_ref();
                     write!(
                         s,
-                        " [{}|{}|{}|{}|{}|{}|{}|{}|{}|{}]",
+                        " [{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}]",
                         filter.name,
                         filter.key,
                         b(filter.enabled),
@@ -359,7 +364,8 @@ pub fn dump(doc: &PhotoDocument) -> String {
                         rc.map_or(String::new(), |r| r.seed.to_string()),
                         rc.map_or("-".into(), |r| c(r.foreground)),
                         rc.map_or("-".into(), |r| c(r.background)),
-                        rc.and_then(|r| r.adjustment.as_ref()).map_or("-".into(), adjustment)
+                        rc.and_then(|r| r.adjustment.as_ref()).map_or("-".into(), adjustment),
+                        rc.and_then(|r| r.library.as_ref()).map_or("-".into(), |l| l.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(";"))
                     )
                     .unwrap();
                 }

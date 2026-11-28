@@ -45,7 +45,7 @@ static class Part5
             AntiAlias = TextAntiAlias.Crisp, Transform = SKMatrix.CreateRotationDegrees(15)
         });
         SmartObjectLayer smart = new("Smart", Surface(1, 8, 8)) { Transform = new SKMatrix(1.2f, 0.1f, 3, -0.2f, 0.9f, 2, 0, 0, 1) };
-        SmartFilterRecipe blur = new() { Kind = "filter", Id = "Blur|Gaussian Blur", Values = new() { ["radius"] = 3.5f }, Seed = 7, Foreground = SKColors.Red, Background = new SKColor(1, 2, 3, 4) };
+        SmartFilterRecipe blur = new() { Kind = "filter", Id = "Blur|Gaussian Blur", Values = new() { ["radius"] = 3.5f }, Seed = 7, Foreground = SKColors.Red, Background = new SKColor(1, 2, 3, 4), Library = new() { ["mode"] = "fast", ["note"] = "a \"quoted\" value" } };
         AdjustmentSettings bc = new(AdjustmentKind.BrightnessContrast);
         bc.Values["brightness"] = 12; bc.Values["contrast"] = -7.5f;
         SmartFilterRecipe adjust = new() { Kind = "adjustment", Adjustment = bc };
@@ -53,7 +53,9 @@ static class Part5
         smart.Filters.Add(SmartFilterFactory.Restore("Brightness/Contrast", "bc-2", false, adjust)!);
         doc.Root.Add(smart);
         doc.Root.Add(new FrameLayer("Frame", new SKRect(2, 3, 12, 9), true) { ContentRect = new SKRect(1, 2, 13, 11), Content = Surface(0, 6, 4), StrokeColor = SKColors.Teal, StrokeWidth = 1.5f });
-        doc.Root.Add(new FillLayer("Gradient fill") { FillKind = FillKind.Gradient, Gradient = Part3.Gradient(GradientType.Radial, true, 30) });
+        GradientDefinition plain = Part3.Gradient(GradientType.Radial, true, 30);
+        plain.Dither = false;
+        doc.Root.Add(new FillLayer("Gradient fill") { FillKind = FillKind.Gradient, Gradient = plain });
         doc.Root.Add(new FillLayer("Pattern fill") { FillKind = FillKind.Pattern, Pattern = new PatternDefinition("Dots", Surface(0, 5, 4).Bitmap), PatternScale = 1.75f, Opacity = 0.5f });
         AdjustmentSettings curves = new(AdjustmentKind.Curves);
         curves.Curves[1] = [new SKPoint(0, 10), new SKPoint(128, 140.5f), new SKPoint(255, 240)];
@@ -81,7 +83,9 @@ static class Part5
         doc.Samplers.Add(new ColorSamplerPoint { Position = new SKPoint(17, 12) });
         doc.Slices.Add(new SliceItem { Bounds = new SKRectI(1, 1, 8, 6), Name = "S", UserSlice = false, Url = "https://example.com" });
         doc.Paths.Add(new NamedPath("Path 1", Part2.SamplePath()));
-        doc.WorkPath = Part2.SamplePath();
+        VectorPath work = Part2.SamplePath();
+        work.FillType = SKPathFillType.EvenOdd;
+        doc.WorkPath = work;
         doc.ActiveLayer = smart;
         return doc;
     }
@@ -121,7 +125,7 @@ static class Part5
                     foreach (SmartFilter filter in so.Filters)
                     {
                         SmartFilterRecipe? r = filter.Recipe;
-                        sb.Append($" [{filter.Name}|{filter.Key}|{Dump.B(filter.Enabled)}|{r?.Kind}|{r?.Id}|{Values(r?.Values)}|{r?.Seed}|{(r != null ? C(r.Foreground) : "-")}|{(r != null ? C(r.Background) : "-")}|{(r?.Adjustment != null ? Adjustment(r.Adjustment) : "-")}]");
+                        sb.Append($" [{filter.Name}|{filter.Key}|{Dump.B(filter.Enabled)}|{r?.Kind}|{r?.Id}|{Values(r?.Values)}|{r?.Seed}|{(r != null ? C(r.Foreground) : "-")}|{(r != null ? C(r.Background) : "-")}|{(r?.Adjustment != null ? Adjustment(r.Adjustment) : "-")}|{(r?.Library != null ? string.Join(";", r.Library.Select(p => $"{p.Key}={p.Value}")) : "-")}]");
                     }
                     break;
                 case FrameLayer fr:
@@ -149,7 +153,7 @@ static class Part5
     {
         string curves = string.Join("/", a.Curves.Select(c => c == null ? "null" : string.Join(" ", c.Select(P))));
         string lut = a.Lut == null ? "-" : $"{a.Lut.Name},{a.Lut.Size},{Hash(a.Lut.Data)},{string.Join(" ", a.Lut.DomainMin.Select(F))},{string.Join(" ", a.Lut.DomainMax.Select(F))}";
-        return $"kind={a.Kind} values={Values(a.Values)} curves={curves} color={C(a.Color)} gradient={(a.Gradient != null ? Dump.Gradient(a.Gradient) : "-")} lut={lut} samples={string.Join(" ", a.SampleColors.Select(C))} excluded={string.Join(" ", a.ExcludedColors.Select(C))}";
+        return $"kind={a.Kind} values={Values(a.Values)} curves={curves} color={C(a.Color)} gradient={(a.Gradient != null ? Dump.Gradient(a.Gradient) + "/" + Dump.B(a.Gradient.Dither) : "-")} lut={lut} samples={string.Join(" ", a.SampleColors.Select(C))} excluded={string.Join(" ", a.ExcludedColors.Select(C))}";
     }
 
     public static void Write(string output)
