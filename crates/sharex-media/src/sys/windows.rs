@@ -420,3 +420,115 @@ fn run(url: &str, commands: Receiver<Command>, shared: &Arc<Mutex<Shared>>) -> R
     }
     result
 }
+
+/// `NativeVideoThumbnails.CreateAsync`: a Source Reader of its own, so the filmstrip never moves the player. Each
+/// frame is the first one at or after its time, scaled by the reader's video processor to fit `max`.
+pub fn thumbnails(path: &Path, duration: f64, count: usize, max: (u32, u32), cancel: &std::sync::atomic::AtomicBool) -> Result<Vec<Frame>> {
+    use std::sync::atomic::Ordering;
+    use windows::core::HSTRING;
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::Win32::System::Variant::VT_I8;
+
+    let _session = Session::start()?;
+    let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+    let reader = unsafe {
+        let mut attributes: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut attributes, 1)?;
+        let attributes = attributes.ok_or_else(|| anyhow!("MFCreateAttributes gave nothing"))?;
+        attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+        MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attributes).context("opening the video")?
+    };
+    unsafe {
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+        reader.SetStreamSelection(stream, true)?;
+    }
+    let native = unsafe { reader.GetNativeMediaType(stream, 0) }.context("the video's format")?;
+    let size = unsafe { native.GetUINT64(&MF_MT_FRAME_SIZE) }?;
+    let (width, height) = ((size >> 32) as u32, size as u32);
+    anyhow::ensure!(width > 0 && height > 0, "the video has no size");
+    let scale = (max.0 as f64 / width as f64).min(max.1 as f64 / height as f64);
+    let tw = (((width as f64 * scale) as u32) & !1).max(2);
+    let th = (((height as f64 * scale) as u32) & !1).max(2);
+    unsafe {
+        let output = MFCreateMediaType()?;
+        output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        output.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+        output.SetUINT64(&MF_MT_FRAME_SIZE, ((tw as u64) << 32) | th as u64)?;
+        output.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
+        reader.SetCurrentMediaType(stream, None, &output).context("asking for RGB frames")?;
+    }
+    let mut frames = Vec::with_capacity(count);
+    for i in 0..count {
+        anyhow::ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
+        let target = duration * i as f64 / count as f64;
+        let ticks = (target * 10_000_000.0) as i64;
+        let mut position = PROPVARIANT::default();
+        // SAFETY: a zeroed PROPVARIANT made a VT_I8, which is what `SetCurrentPosition` reads.
+        unsafe {
+            let inner = &mut *position.Anonymous.Anonymous;
+            inner.vt = VT_I8;
+            inner.Anonymous.hVal = ticks;
+            reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position).context("seeking")?;
+        }
+        loop {
+            anyhow::ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
+            let (mut flags, mut timestamp) = (0u32, 0i64);
+            let mut sample: Option<IMFSample> = None;
+            unsafe { reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut timestamp), Some(&mut sample)) }.context("reading a frame")?;
+            if let Some(sample) = sample
+                && timestamp >= ticks
+            {
+                let current = unsafe { reader.GetCurrentMediaType(stream) }?;
+                frames.push(copy_sample(&sample, &current, target)?);
+                break;
+            }
+            anyhow::ensure!(flags & MF_SOURCE_READERF_ERROR.0 as u32 == 0, "the video could not be read");
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                break;
+            }
+        }
+    }
+    Ok(frames)
+}
+
+/// `CopyBitmap`: an RGB32 sample's pixels, top row first.
+fn copy_sample(sample: &IMFSample, media_type: &IMFMediaType, position: f64) -> Result<Frame> {
+    let size = unsafe { media_type.GetUINT64(&MF_MT_FRAME_SIZE) }?;
+    let (width, height) = ((size >> 32) as u32, size as u32);
+    anyhow::ensure!((1..=4096).contains(&width) && (1..=4096).contains(&height), "bad frame size {width}x{height}");
+    let buffer = unsafe { sample.ConvertToContiguousBuffer() }?;
+    let row = width as usize * 4;
+    let mut bgra = Vec::with_capacity(row * height as usize);
+    let copy = |scan: *const u8, stride: isize, bgra: &mut Vec<u8>| {
+        for y in 0..height as isize {
+            // SAFETY: the buffer is locked and holds `height` rows `stride` apart, each at least `row` bytes (checked).
+            bgra.extend_from_slice(unsafe { std::slice::from_raw_parts(scan.offset(y * stride), row) });
+        }
+    };
+    if let Ok(buffer2d) = buffer.cast::<IMF2DBuffer>() {
+        let (mut scan, mut stride) = (std::ptr::null_mut(), 0i32);
+        unsafe { buffer2d.Lock2D(&mut scan, &mut stride) }?;
+        let ok = !scan.is_null() && stride.unsigned_abs() as usize >= row;
+        if ok {
+            copy(scan, stride as isize, &mut bgra);
+        }
+        unsafe { buffer2d.Unlock2D() }?;
+        anyhow::ensure!(ok, "frame buffer too small");
+    } else {
+        let stride = unsafe { media_type.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.map(|s| s as i32).unwrap_or(row as i32);
+        let (mut data, mut length) = (std::ptr::null_mut(), 0u32);
+        unsafe { buffer.Lock(&mut data, None, Some(&mut length)) }?;
+        let ok = !data.is_null() && stride.unsigned_abs() as usize >= row && stride.unsigned_abs() as usize * height as usize <= length as usize;
+        if ok {
+            // A negative stride means bottom-up rows: the first row shown is the last in memory.
+            let first = if stride < 0 { unsafe { data.add(stride.unsigned_abs() as usize * (height as usize - 1)) } } else { data };
+            copy(first, stride as isize, &mut bgra);
+        }
+        unsafe { buffer.Unlock() }?;
+        anyhow::ensure!(ok, "frame buffer too small");
+    }
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+    Ok(Frame { width, height, bgra, position })
+}

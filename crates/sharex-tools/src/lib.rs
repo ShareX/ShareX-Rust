@@ -28,5 +28,6 @@ pub mod ruler;
 pub mod screen_color_picker;
 pub mod video_converter;
 pub mod video_thumbnailer;
+pub mod video_trimmer;
 
 mod sys;

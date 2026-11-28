@@ -149,6 +149,8 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::VideoThumbnailer => crate::video_thumbnailer_window::show(task, cx),
         // `OpenVideoConverter(filePath)`.
         HotkeyType::VideoConverter => crate::video_converter_window::show(file_path.clone(), task, cx),
+        // `OpenVideoTrimmer(safeTaskSettings, filePath)`.
+        HotkeyType::VideoTrimmer => crate::video_trimmer_window::show(file_path.clone(), task, cx),
         HotkeyType::ImageWatermark => crate::image_watermark_window::show(cx),
         // `OpenImageEffects(filePath)`, or the file dialog first.
         HotkeyType::ImageEffects => crate::image_effects_window::show_tool(file_path.clone(), Some(task.clone()), cx),
@@ -339,12 +341,70 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
     .detach();
 }
 
+/// `TaskHelpers.GetScreenshot(taskSettings)`: the whole desktop, with the HDR colour correction when the task's
+/// capture settings ask for it (`HDRScreenshotColorCorrection`).
+pub(crate) fn capture_screen(task: &TaskSettings) -> anyhow::Result<Screenshot> {
+    let mut screenshot = sharex_capture::capture_all()?;
+    if task.capture().hdr_screenshot_color_correction {
+        screenshot.correct_hdr();
+    }
+    Ok(screenshot)
+}
+
+/// `CaptureActiveWindowTransparent` and `CaptureWindowTransparent`: the window with transparent corners (and its shadow)
+/// when the task's Capture transparent is on and it isn't capturing the client area only; `None` otherwise, or when it
+/// could not be done, for the plain capture.
+fn transparent_window(handle: u64, task: &TaskSettings) -> Option<image::RgbaImage> {
+    let c = task.capture();
+    if !c.capture_transparent || c.capture_client_area {
+        return None;
+    }
+    let options = sharex_capture::TransparentOptions {
+        shadow: c.capture_shadow,
+        shadow_offset: c.capture_shadow_offset,
+        cursor: c.show_cursor,
+        auto_hide_taskbar: c.capture_auto_hide_taskbar,
+    };
+    sharex_capture::capture_window_transparent(handle, &options).unwrap_or_else(|e| {
+        log::warn!("transparent window capture failed: {e:#}");
+        None
+    })
+}
+
+/// `Screenshot.CaptureWindow`: the window's rectangle out of the screenshot, or, when Auto hide taskbar is on and the
+/// taskbar overlaps it, captured again with the taskbar hidden (with the cursor and the HDR correction as the task
+/// says).
+fn window_image(rect: PixelRect, task: &TaskSettings, screenshot: &Screenshot) -> Option<image::RgbaImage> {
+    let c = task.capture();
+    // `RemoveOutsideScreenArea`: only the part on the screen, as the crop below.
+    let screen = PixelRect { x: screenshot.origin.0, y: screenshot.origin.1, width: screenshot.image.width(), height: screenshot.image.height() };
+    if c.capture_auto_hide_taskbar
+        && let Some(rect) = rect.intersect(&screen)
+    {
+        let taskbar = sharex_capture::TaskbarHidden::over(rect);
+        if taskbar.hidden() {
+            let mut image = sharex_capture::capture_rect(rect).map_err(|e| log::warn!("window capture failed: {e:#}")).ok()?;
+            drop(taskbar);
+            if c.hdr_screenshot_color_correction {
+                sharex_capture::correct_hdr(&mut image, (rect.x, rect.y));
+            }
+            if c.show_cursor
+                && let Some((cursor, (x, y))) = sharex_capture::cursor_image(None)
+            {
+                image::imageops::overlay(&mut image, &cursor, (x - rect.x) as i64, (y - rect.y) as i64);
+            }
+            return Some(image);
+        }
+    }
+    screenshot.crop(rect)
+}
+
 fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
     // `CaptureBase.Capture`: "Only apply effects to region capture" leaves the effects out of every other capture.
     if task.image().image_effect_only_region_capture && !matches!(kind, CaptureKind::Region | CaptureKind::LastRegion) {
         task.after_capture_job.set(sharex_core::AfterCaptureTasks::AddImageEffects, false);
     }
-    let mut screenshot = match sharex_capture::capture_all() {
+    let mut screenshot = match capture_screen(&task) {
         Ok(s) => s,
         Err(e) => {
             log::error!("capture failed: {e:#}");
@@ -379,7 +439,7 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
         CaptureKind::Window(handle) => {
             let Some((window, client)) = sharex_capture::window_by_handle(handle) else { return };
             let rect = if task.capture().capture_client_area { client } else { window.bounds };
-            let image = screenshot.crop(rect);
+            let image = transparent_window(handle, &task).or_else(|| window_image(rect, &task, &screenshot));
             let meta = TaskMetadata { window_title: Some(window.title), process_name: Some(window.app_name), ..Default::default() };
             finish(image, meta, task, cx);
         }
@@ -390,7 +450,7 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
         CaptureKind::ActiveWindow => {
             let Some((window, client)) = sharex_capture::active_window() else { return };
             let rect = if task.capture().capture_client_area { client } else { window.bounds };
-            let image = screenshot.crop(rect);
+            let image = transparent_window(window.handle, &task).or_else(|| window_image(rect, &task, &screenshot));
             let meta = TaskMetadata { window_title: Some(window.title), process_name: Some(window.app_name), ..Default::default() };
             finish(image, meta, task, cx);
         }
@@ -689,6 +749,7 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
     if auto_hide_notification {
         crate::notification::close_active(cx);
     }
+    let hdr = task.capture().hdr_screenshot_color_correction;
     let rc = task.capture().region_capture_options;
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let all = monitors.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b));
@@ -717,7 +778,12 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
                 cx.background_executor().timer(NOTIFICATION_GONE).await;
             }
             let _ = cx.update(|cx| {
-                let screenshot = sharex_capture::capture_all();
+                let screenshot = sharex_capture::capture_all().map(|mut s| {
+                    if hdr {
+                        s.correct_hdr();
+                    }
+                    s
+                });
                 if auto_hide_notification {
                     crate::notification::release(cx);
                 }
@@ -797,7 +863,7 @@ pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
 /// A full screen screenshot for the editors (`GetScreenshot(taskSettings).CaptureFullscreen()`), with the cursor when
 /// the task shows it.
 pub(crate) fn capture_fullscreen_image(task: &TaskSettings, done: Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>, cx: &mut App) {
-    let image = sharex_capture::capture_all().map_err(|e| log::error!("capture failed: {e:#}")).ok().map(|mut s| {
+    let image = capture_screen(task).map_err(|e| log::error!("capture failed: {e:#}")).ok().map(|mut s| {
         if task.capture().show_cursor {
             draw_cursor(&mut s);
         }
@@ -815,7 +881,7 @@ pub(crate) fn capture_region_image(task: &TaskSettings, done: Box<dyn FnOnce(Opt
 /// `RegionCaptureTasks.GetRegionImageWithRectangleAsync`: lets the user select a region and hands back its image with
 /// its top left corner in desktop pixels, or `None` when the capture was cancelled.
 pub fn select_region(task: &TaskSettings, done: Box<dyn FnOnce(Option<(image::RgbaImage, (i32, i32))>, &mut App)>, cx: &mut App) {
-    let screenshot = match sharex_capture::capture_all() {
+    let screenshot = match capture_screen(task) {
         Ok(s) => s,
         Err(e) => {
             log::error!("capture failed: {e:#}");

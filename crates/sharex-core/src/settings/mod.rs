@@ -23,6 +23,25 @@ pub const SHAREX_VERSION: &str = "22.4.0";
 /// Loads `path`, falling back to `path.temp`, `<backup>/<name>` and the latest weekly backup; the default
 /// when none can be read.
 pub fn load<T: DeserializeOwned + Default>(path: &Path, backup_folder: Option<&Path>) -> T {
+    load_candidates(path, backup_folder, &mut |text| Ok(serde_json::from_str(text)?))
+}
+
+/// [`load`], reading each candidate as a JSON value first and building the settings with `parse`, which may change
+/// the value before it is deserialized (for example to read values a legacy file stores encrypted). A candidate
+/// whose `parse` fails is skipped like one that is not valid JSON.
+pub fn load_with<T: Default>(
+    path: &Path,
+    backup_folder: Option<&Path>,
+    mut parse: impl FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> T {
+    load_candidates(path, backup_folder, &mut |text| parse(serde_json::from_str(text)?))
+}
+
+fn load_candidates<T: Default>(
+    path: &Path,
+    backup_folder: Option<&Path>,
+    parse: &mut dyn FnMut(&str) -> anyhow::Result<T>,
+) -> T {
     let mut candidates = vec![path.to_path_buf(), with_suffix(path, ".temp")];
     if let (Some(folder), Some(name)) = (backup_folder, path.file_name()) {
         candidates.push(folder.join(name));
@@ -41,7 +60,7 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path, backup_folder: Option<&P
         }
     }
     for candidate in candidates {
-        match read(&candidate) {
+        match read(&candidate, parse) {
             Ok(Some(v)) => {
                 log::info!("settings loaded: {}", candidate.display());
                 return v;
@@ -54,7 +73,7 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path, backup_folder: Option<&P
     T::default()
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<Option<T>> {
+fn read<T>(path: &Path, parse: &mut dyn FnMut(&str) -> anyhow::Result<T>) -> anyhow::Result<Option<T>> {
     if !path.exists() {
         return Ok(None);
     }
@@ -63,7 +82,7 @@ fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<Option<T>> {
     if text.trim().is_empty() {
         anyhow::bail!("file is empty");
     }
-    Ok(Some(serde_json::from_str(text)?))
+    Ok(Some(parse(text)?))
 }
 
 /// Saves `value` to `path` through `path.temp`, moving the previous file to `backup_folder` and making a

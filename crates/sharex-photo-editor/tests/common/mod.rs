@@ -7,7 +7,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use sharex_photo_editor::tiny_skia::Pixmap;
-use sharex_photo_editor::{Layer, LayerContent, Mask, PhotoDocument, PointI, Surface, color};
+use sharex_photo_editor::{Color, Layer, LayerContent, Mask, PhotoDocument, PointI, Surface, color};
 
 pub mod project_doc;
 
@@ -379,3 +379,105 @@ pub fn compare_section(actual: &str, expected: &str, tolerance: f64) -> Result<f
     }
     Ok(max)
 }
+
+// Text and mask helpers for the imaging tests (PE-03).
+
+pub fn bits(v: f32) -> String {
+    format!("f{:08x}", v.to_bits())
+}
+
+pub fn bits_all(v: &[f32]) -> String {
+    v.iter().map(|&v| bits(v)).collect::<Vec<_>>().join(" ")
+}
+
+pub fn c(c: Color) -> String {
+    format!("{},{},{},{}", c.r, c.g, c.b, c.a)
+}
+
+/// ULPs between two floats given as bits; NaNs with the same bits are equal.
+pub fn ulps(a: u32, b: u32) -> u64 {
+    let key = |v: u32| if v & 0x8000_0000 != 0 { -((v & 0x7FFF_FFFF) as i64) } else { v as i64 };
+    (key(a) - key(b)).unsigned_abs()
+}
+
+/// How far a float in a text golden may be from C#'s: within `ulps` ULPs, or within `abs` of it (for values near
+/// zero, where a last-bit difference upstream is a huge number of ULPs).
+#[derive(Clone, Copy)]
+pub struct Tol {
+    pub ulps: u64,
+    pub abs: f32,
+}
+
+pub const EXACT: Tol = Tol { ulps: 0, abs: 0.0 };
+
+/// Compares two text dumps token by token: integers exactly, floats within `allowed(line)` for a line of the golden.
+/// Prints the largest ULP and absolute differences per line kind (the first word).
+pub fn compare_text(name: &str, produced: &str, allowed: &dyn Fn(&str) -> Tol) {
+    let golden = read_text(name);
+    let (g, p): (Vec<&str>, Vec<&str>) = (golden.lines().collect(), produced.lines().collect());
+    assert_eq!(g.len(), p.len(), "{name}: number of lines");
+    let mut worst: HashMap<String, (u64, f32)> = HashMap::new();
+    let mut failures = Vec::new();
+    for (i, (gl, pl)) in g.iter().zip(&p).enumerate() {
+        let kind = gl.split([' ', ':']).next().unwrap_or("").to_string();
+        let (gt, pt): (Vec<&str>, Vec<&str>) = (gl.split(' ').collect(), pl.split(' ').collect());
+        let tol = allowed(gl);
+        let mut ok = gt.len() == pt.len();
+        let (mut line_ulps, mut line_abs) = (0u64, 0f32);
+        if ok {
+            for (a, b) in gt.iter().zip(&pt) {
+                let float = |t: &str| t.len() == 9 && t.starts_with('f') && u32::from_str_radix(&t[1..], 16).is_ok();
+                if float(a) && float(b) {
+                    let (x, y) = (u32::from_str_radix(&a[1..], 16).unwrap(), u32::from_str_radix(&b[1..], 16).unwrap());
+                    let d = ulps(x, y);
+                    let abs = (f32::from_bits(x) - f32::from_bits(y)).abs();
+                    let abs = if d == 0 { 0.0 } else if abs.is_nan() { f32::INFINITY } else { abs };
+                    line_ulps = line_ulps.max(d);
+                    line_abs = line_abs.max(abs);
+                    if d > tol.ulps && abs > tol.abs {
+                        ok = false;
+                    }
+                } else if a != b {
+                    ok = false;
+                }
+            }
+        }
+        let entry = worst.entry(kind).or_default();
+        *entry = (entry.0.max(line_ulps), entry.1.max(line_abs));
+        if !ok {
+            failures.push(format!("line {}: {line_ulps} ULPs, {line_abs:e} apart
+  C#:   {gl}
+  Rust: {pl}", i + 1));
+        }
+    }
+    let mut kinds: Vec<_> = worst.iter().collect();
+    kinds.sort_by(|a, b| a.0.cmp(b.0));
+    println!("{name}: largest (ULP, absolute) difference by case: {kinds:?}");
+    assert!(failures.is_empty(), "{name}: {} lines differ
+{}", failures.len(), failures.iter().take(20).cloned().collect::<Vec<_>>().join("
+"));
+}
+
+/// `Part7.Blobs`.
+pub fn blobs() -> Mask {
+    let (w, h) = (30, 24);
+    let mut data = vec![0u8; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let disc = (x - 10) * (x - 10) + (y - 9) * (y - 9) < 49;
+            let boxed = x > 18 && x < 26 && y > 4 && y < 20 && !((21..=22).contains(&x) && (10..=12).contains(&y));
+            let v = if disc || boxed {
+                255
+            } else if (x + y) % 7 == 0 && y > 15 {
+                130
+            } else if x == 3 && y > 18 {
+                127
+            } else {
+                0
+            };
+            data[(y * w + x) as usize] = v;
+        }
+    }
+    Mask::from_data(w, h, data)
+}
+

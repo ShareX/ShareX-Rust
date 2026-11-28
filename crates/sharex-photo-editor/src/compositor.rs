@@ -1,5 +1,5 @@
 //! Flattens a layer tree into pixels (`Core/Compositor.cs`): blend modes, opacity and fill opacity, masks, clipping
-//! masks, groups (isolated and pass-through) and artboards.
+//! masks, groups (isolated and pass-through), artboards and adjustment layers.
 //!
 //! The C# compositor draws with Skia where Skia has the blend mode and with the CPU maths of [`crate::blend`]
 //! otherwise; this one makes the same draws with [`crate::skia`], Skia's formulas for them. The parity tests measure
@@ -7,7 +7,9 @@
 
 use tiny_skia::{Pixmap, Rect as SkRect, Transform};
 
+use crate::adjustment::AdjustmentSettings;
 use crate::blend::{self, LayerBlendMode};
+use crate::imaging::adjustments;
 use crate::color::{self, round_byte};
 use crate::skia::{self, SkBlend};
 use crate::document::PhotoDocument;
@@ -92,8 +94,9 @@ fn render_children(children: &[&Layer], accumulator: &mut Pixmap, context: &Rend
             continue;
         }
 
-        if layer.is_adjustment() {
-            // Applying the adjustment comes with the imaging port (PE-03); layers clipped to it render normally.
+        if let LayerContent::Adjustment(adjustment) = &layer.content {
+            apply_adjustment(layer, &adjustment.settings, accumulator, context);
+            // Layers clipped to an adjustment layer render normally.
             render_clipped_to_adjustment(&clipped, accumulator, context);
             i = j;
             continue;
@@ -151,8 +154,9 @@ fn render_clipped_run(clipped: &[&Layer], base_content: &mut Pixmap, context: &R
     let clip_alpha = base_content.clone();
     let full = RectI::new(0, 0, base_content.width() as i32, base_content.height() as i32);
     for layer in clipped.iter().filter(|l| l.visible) {
-        if layer.is_adjustment() {
-            // An adjustment clipped to a layer applies to the base content (PE-03).
+        if let LayerContent::Adjustment(adjustment) = &layer.content {
+            // An adjustment clipped to a layer applies to the base content.
+            apply_adjustment(layer, &adjustment.settings, base_content, context);
             continue;
         }
         let mut content = render_layer_content(layer, context, true);
@@ -181,6 +185,27 @@ fn render_pass_through(layer: &Layer, group: &GroupContent, accumulator: &mut Pi
     let mut result = accumulator.clone();
     render_children(&children, &mut result, context);
     lerp_into(accumulator, &result, |x, y| layer.opacity * mask_weight(mask, context, x, y));
+}
+
+/// An adjustment layer applied to what is below it (`ApplyAdjustment`), weighted by its opacity, fill opacity and
+/// mask. In Normal mode the adjustment is applied in place; in any other mode the adjusted copy is blended back with
+/// the layer's blend mode, keeping the alpha below.
+fn apply_adjustment(layer: &Layer, settings: &AdjustmentSettings, target: &mut Pixmap, context: &RenderContext) {
+    let opacity = layer.opacity * layer.fill_opacity;
+    let mask = layer.mask.as_ref().filter(|_| layer.mask_enabled);
+    let weight = |x: i32, y: i32| opacity * mask_weight(mask, context, x, y);
+    let weight: Option<adjustments::Weight> = if opacity >= 1.0 && mask.is_none() { None } else { Some(&weight) };
+    let full = RectI::new(0, 0, target.width() as i32, target.height() as i32);
+    if layer.blend_mode == LayerBlendMode::Normal {
+        adjustments::apply(settings, target, full, weight);
+        return;
+    }
+    let mut adjusted = target.clone();
+    adjustments::apply(settings, &mut adjusted, full, None);
+    if let Some(weight) = weight {
+        scale_alpha(&mut adjusted, weight);
+    }
+    blend::blend_bitmaps(target, &adjusted, layer.blend_mode, 1.0, full, true);
 }
 
 fn mask_weight(mask: Option<&Mask>, context: &RenderContext, x: i32, y: i32) -> f32 {

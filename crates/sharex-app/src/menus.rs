@@ -415,7 +415,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 ToolEntry { action: Rc::new(job(HotkeyType::VideoConverter)), ..t!(MainMenuBuilder_VideoConverter, i::VIDEO_CONVERTER) },
                 ToolEntry { action: Rc::new(|cx| crate::video_player_window::show(None, cx)), ..t!(MainMenuBuilder_VideoPlayer, i::CIRCLE_PLAY) },
                 ToolEntry { action: Rc::new(job(HotkeyType::VideoThumbnailer)), ..t!(MainMenuBuilder_VideoThumbnailer, i::CLAPPERBOARD) },
-                t!(MainMenuBuilder_VideoTrimmer, i::SCISSORS),
+                ToolEntry { action: Rc::new(job(HotkeyType::VideoTrimmer)), ..t!(MainMenuBuilder_VideoTrimmer, i::SCISSORS) },
             ],
         ),
         ToolCategory::new(

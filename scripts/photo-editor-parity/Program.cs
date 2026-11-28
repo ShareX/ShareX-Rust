@@ -23,7 +23,9 @@ Strings.Culture = CultureInfo.InvariantCulture;
 
 if (args.Length > 1 && args[1] == "bench")
 {
-    Bench.Run();
+    if (args.Length > 2 && args[2] == "imaging") Part7Bench.Run();
+    else if (args.Length > 2 && args[2] == "adjustments") Part8Bench.Run(Path.Combine(args[0], "lut"));
+    else Bench.Run();
     return;
 }
 
@@ -46,6 +48,8 @@ using (PixelWriter w = new(Path.Combine(output, "transforms.bin")))
 }
 Part5.Write(output);
 Part6.Write(output);
+Part7.Write(output);
+Part8.Write(output);
 Console.WriteLine($"wrote {output}");
 
 static class Cases

@@ -51,11 +51,17 @@ impl Color {
     pub fn parse_hex(text: &str) -> Option<Color> {
         let hex = text.trim().trim_start_matches('#');
         let hex: String = if hex.chars().count() == 3 { hex.chars().flat_map(|c| [c, c]).collect() } else { hex.to_string() };
-        if (hex.len() != 6 && hex.len() != 8) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        let len = hex.chars().count();
+        if len != 6 && len != 8 {
             return None;
         }
-        let value = u32::from_str_radix(&hex, 16).ok()?;
-        Some(if hex.len() == 6 {
+        // `NumberStyles.HexNumber` allows white space around the digits (left after the `#` is stripped).
+        let digits = hex.trim_matches(|c: char| c == ' ' || ('\t'..='\r').contains(&c));
+        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let value = u32::from_str_radix(digits, 16).ok()?;
+        Some(if len == 6 {
             Color::rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
         } else {
             Color::rgba((value >> 24) as u8, (value >> 16) as u8, (value >> 8) as u8, value as u8)
@@ -179,6 +185,8 @@ mod tests {
         assert_eq!(Color::parse_hex("#FFD740FF"), Some(Color::rgb(0xFF, 0xD7, 0x40)));
         assert_eq!(Color::parse_hex("abc"), Some(Color::rgb(0xAA, 0xBB, 0xCC)));
         assert_eq!(Color::parse_hex("#12345"), None);
+        assert_eq!(Color::parse_hex("# FFFFF"), Some(Color::rgb(0x0F, 0xFF, 0xFF)));
+        assert_eq!(Color::parse_hex("#      "), None);
         assert_eq!(Color::rgba(1, 2, 3, 4).to_hex(true), "01020304");
     }
 }
