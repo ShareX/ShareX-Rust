@@ -365,14 +365,15 @@ impl Pages {
                         t.update(cx, |task, _| task.override_screenshots_folder = v)
                     }),
                     // `InputWithButton(folderText, browseFolder)`: the box (`TextBox.form-control`, no variables menu)
-                    // stretches, and "Browse..." (`Button.compact`) sits 6 to its right; both are enabled with the
-                    // override (`BindEnabled`).
+                    // stretches across and to the row's 40px height, and "Browse..." (`Button.compact`) sits 6 to its
+                    // right, centred; both are enabled with the override (`BindEnabled`).
                     Row::text_buttons(
                         move |cx| t.raw(cx).screenshots_folder,
                         move |v, cx| t.update(cx, |task, _| task.screenshots_folder = v),
                         vec![(s(m::TaskSettingsWindow_BrowseWithEllipsis), Rc::new(move |_: &mut Window, cx: &mut App| browse_screenshots_folder(t, cx)) as Rc<dyn Fn(&mut Window, &mut App)>)],
                     )
                     .column_spacing(6.0)
+                    .box_height(40.0)
                     .enabled_when(move |cx| screenshots_folder_enabled(&t.raw(cx))),
                 ],
             ));
@@ -2394,11 +2395,11 @@ mod tests {
         let page = Pages { t: Target::Hotkey(0) }.task_page();
         let card = page.cards.iter().find(|c| c.title.as_deref() == Some(tr(m::TaskSettingsWindow_ScreenshotsFolder))).expect("the Screenshots folder card");
         match &card.rows[1] {
-            Row::TextButtons { buttons, spacing, enabled, .. } => {
+            Row::TextButtons { buttons, spacing, height, enabled, .. } => {
                 let labels: Vec<&str> = buttons.iter().map(|(l, _)| l.as_ref()).collect();
                 assert_eq!(labels, ["Browse..."]);
                 // `ColumnSpacing = 6`, and enabled by a condition rather than always.
-                assert_eq!(*spacing, 6.0);
+                assert_eq!((*spacing, *height), (6.0, Some(40.0)));
                 assert!(enabled.is_some());
             }
             _ => panic!("the folder row is a text box with buttons"),
