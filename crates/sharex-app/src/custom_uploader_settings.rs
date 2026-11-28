@@ -908,6 +908,7 @@ impl CustomUploaderSettings {
         let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let active = sharex_ui::focus::keyboard_item(filtered.iter().position(|(i, _, _)| self.selected == Some(*i)), filtered.len());
         let rows: Vec<usize> = filtered.iter().map(|(i, _, _)| *i).collect();
+        let pointer = sharex_ui::list_item::pointer("uploader-list", |k| k.parse().is_ok_and(|i: usize| rows.contains(&i)), window, cx);
         let scroll = sharex_ui::focus::keyed_scroll("uploader-list", window, cx);
         let view = cx.entity().downgrade();
         let to = scroll.clone();
@@ -916,12 +917,11 @@ impl CustomUploaderSettings {
             let _ = view.update(cx, |this, cx| this.select(Some(rows[n]), window, cx));
         };
         let list = sharex_ui::a11y::list_box(div().id("uploader-list"), filtered.len()).track_scroll(&scroll);
-        let mut list = sharex_ui::focus::list_keys(list, &focus, filtered.len(), active, sharex_ui::focus::ListKind::Vertical, select).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.0));
+        let mut list = sharex_ui::focus::list_keys(list, &focus, filtered.len(), active, sharex_ui::focus::ListKind::Vertical, select).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.0)).child(sharex_ui::list_item::exit_tracker(&pointer));
         for (n, (index, title, host)) in filtered.iter().enumerate() {
             let index = *index;
             let selected = self.selected == Some(index);
             let focus = focus.clone();
-            let hover = hsla(p.control_background_hover);
             let fg = if selected { p.accent_foreground } else { p.text };
             list = list.child(
                 sharex_ui::a11y::OptionA11y::new(title.clone(), n, selected, focus.is_focused(window) && active == Some(n))
@@ -934,7 +934,8 @@ impl CustomUploaderSettings {
                     .items_center()
                     .gap(px(8.0))
                     .when(selected, |d| d.bg(accent_gradient(&p)))
-                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    // `Control.Background.Hover` under the pointer, which the press holds (#697).
+                    .map(|d| sharex_ui::list_item::hover_fill(d, index.to_string().into(), (!selected).then_some(p.control_background_hover), &pointer, window, cx))
                     .child(div().size(px(29.0)).flex_none().rounded(px(4.0)).bg(hsla(p.background_panel)).flex().items_center().justify_center().child(icon(i::BRACES, 15.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(
                         div()
@@ -1549,12 +1550,12 @@ impl Render for CustomUploaderSettings {
                     });
                 };
                 let tabs = sharex_ui::a11y::list_box(div().id("uploader-sections"), SECTIONS.len());
-                let mut tabs = sharex_ui::focus::list_keys(tabs, &focus, SECTIONS.len(), active, sharex_ui::focus::ListKind::Horizontal, select).flex().gap(px(3.0));
+                let pointer = sharex_ui::list_item::pointer("uploader-sections", |k| k.parse().is_ok_and(|n: usize| n < SECTIONS.len()), window, cx);
+                let mut tabs = sharex_ui::focus::list_keys(tabs, &focus, SECTIONS.len(), active, sharex_ui::focus::ListKind::Horizontal, select).flex().gap(px(3.0)).child(sharex_ui::list_item::exit_tracker(&pointer));
                 for (n, (_, icon_key)) in SECTIONS.iter().enumerate() {
                     let selected = self.section == n;
                     let focus = focus.clone();
                     let fg = if selected { p.accent_foreground } else { p.text };
-                    let hover = hsla(p.control_background_hover);
                     tabs = tabs.child(
                         sharex_ui::a11y::OptionA11y::new(section_title(n), n, selected, focus.is_focused(window) && selected)
                             .apply(div().id(("tab", n))).map(sharex_ui::focus::list_item)
@@ -1567,7 +1568,7 @@ impl Render for CustomUploaderSettings {
                             .gap(px(6.0))
                             .text_color(hsla(fg))
                             .when(selected, |d| d.bg(accent_gradient(&p)))
-                            .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                            .map(|d| sharex_ui::list_item::hover_fill(d, n.to_string().into(), (!selected).then_some(p.control_background_hover), &pointer, window, cx))
                             .child(icon(icon_key, 15.0, sharex_ui::controls::list_item_icon_color(selected, &p)))
                             .child(section_title(n))
                             .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(&p)))

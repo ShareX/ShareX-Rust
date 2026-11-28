@@ -781,6 +781,7 @@ impl Render for SettingsView {
         let ring = crate::focus::keyboard_focused(&focus, window, cx);
         let current = visible.iter().position(|pg| pg.id == self.selected);
         let ids: Vec<&'static str> = visible.iter().map(|pg| pg.id).collect();
+        let pointer = crate::list_item::pointer("settings-nav", |k| ids.contains(&k), window, cx);
         let view = cx.entity().downgrade();
         let to = scroll.clone();
         let select = move |n: usize, _: &mut Window, cx: &mut App| {
@@ -789,7 +790,7 @@ impl Render for SettingsView {
         };
         let nav = div().id("settings-nav").role(gpui::Role::Tree).track_scroll(&scroll);
         let mut nav = crate::focus::list_keys(nav, &focus, visible.len(), current, crate::focus::ListKind::Tree, select).flex_1().overflow_y_scroll().flex().flex_col();
-        let hover = hsla(p.control_background_hover);
+        let brushes = p.tree_view_item();
         for (n, page) in visible.iter().enumerate() {
             let selected = page.id == self.selected;
             let id = page.id;
@@ -797,7 +798,9 @@ impl Render for SettingsView {
             // `TreeViewItem`: children are indented 16px; parents show an expanded chevron.
             let indent = 37.0 + 16.0 * page.level as f32;
             let is_parent = page.level == 0 && visible.get(n + 1).is_some_and(|next| next.level > 0);
-            let fg = if selected { p.accent_foreground } else { p.text };
+            // The chevron is filled with `TreeViewItemForeground` (`SystemControlForegroundBaseHighBrush`), which ShareX
+            // leaves alone: the base colour in every state, not the item's text colour (measured, #697).
+            let chevron = p.text_strong;
             // A `TreeItem` named after the page, selected while it shows (`SettingsNavigation`'s `TreeView`, whose items
             // report no level or expanded state).
             let tree_item = div()
@@ -814,18 +817,14 @@ impl Render for SettingsView {
                     .flex()
                     .items_center()
                     .relative()
-                    // `TreeViewItemBackgroundSelected`: the solid accent fill, not the gradient, outlined inside in
-                    // `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`, which shows when the fill is close to the
-                    // background). The 1px border replaces 1px of padding, so nothing moves.
-                    .map(|d| {
-                        if selected {
-                            let inner = sharex_theme::Thickness::ltrb(item.left - 1.0, item.top - 1.0, item.right - 1.0, item.bottom - 1.0);
-                            crate::flyout::thickness_padding(d, inner).border_1().border_color(hsla(p.accent_border)).bg(hsla(p.accent_start))
-                        } else {
-                            crate::flyout::thickness_padding(d, item).hover(move |s| s.bg(hover))
-                        }
-                    })
-                    .when(is_parent, |d| d.child(div().absolute().left(px(if selected { 9.0 } else { 10.0 })).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, fg))))
+                    // `TreeViewItemBackground*` at rest, with the pointer over it and pressed; selected, the solid accent
+                    // fill, not the gradient.
+                    .map(|d| crate::list_item::item(crate::flyout::thickness_padding(d, item), &brushes, selected, id.into(), &pointer, window, cx))
+                    // Selected, the fill is outlined inside in `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`, which
+                    // shows when the fill is close to the background). A child rather than a border, so the focus ring
+                    // drawn after it covers it, as Avalonia's adorner covers the item: GPUI paints a border over children.
+                    .when(selected, |d| d.child(div().absolute().inset_0().rounded(px(4.0)).border_1().border_color(hsla(p.accent_border))))
+                    .when(is_parent, |d| d.child(div().absolute().left(px(10.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, chevron))))
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
                     .when(ring && selected, |d| d.child(crate::combo::focus_ring(&p)))
@@ -866,7 +865,7 @@ impl Render for SettingsView {
                             .children(crate::fields::watermark(&self.search, sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings), 9.0, cx)),
                     ),
             )
-            .child(nav.vertical_scroll_bar(&scroll, cx));
+            .child(nav.child(crate::list_item::exit_tracker(&pointer)).vertical_scroll_bar(&scroll, cx));
 
         // The page: `PageMargin` (28,24,28,32); the title (`PageTitleFontSize` 24px SemiBold accent, `PageTitleIconSize`
         // 22px icon, spacing 9) then `PageTitleMargin` (14px).

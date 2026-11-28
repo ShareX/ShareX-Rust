@@ -1,0 +1,12 @@
+GIMP Palette
+Name: Test
+Columns: 4
+#
+  0   0   0	Black
+255 128  64	Orange
+# a comment
+ 12  34
+-5 300 7 junk
++1 2 3
+
+10	20	30

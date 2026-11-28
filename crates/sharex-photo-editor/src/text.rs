@@ -311,22 +311,21 @@ impl TextContent {
 
     /// Draws the text in document coordinates moved by (`dx`, `dy`) whole pixels (`RenderContent`). C# draws it into
     /// a cached bitmap the size of the rounded-up content bounds first, so anything outside those bounds is cut off.
-    /// Affine transforms only: a perspective transform is drawn untransformed (the editor's tools only rotate, scale
-    /// and skew text).
+    /// A perspective transform (from Perspective Crop) maps the glyph outlines' points, curves split into short lines
+    /// first, as Skia subdivides curves it draws through perspective.
     pub fn render(&self, target: &mut Pixmap, dx: i32, dy: i32) {
         let mut bounds = self.content_bounds().ceiling();
         if bounds.width() <= 0 || bounds.height() <= 0 {
             bounds = RectI::from_xywh(self.position.x as i32, self.position.y as i32, 1, 1);
         }
         let mut cache = new_pixmap(bounds.width(), bounds.height());
-        let around = self.transform_around_block().to_transform().unwrap_or_default();
-        let transform = Transform::from_translate(-bounds.left as f32, -bounds.top as f32).pre_concat(around);
-        self.draw_text(&mut cache, transform);
+        let transform = Matrix::concat(&Matrix::translation(-bounds.left as f32, -bounds.top as f32), &self.transform_around_block());
+        self.draw_text(&mut cache, &transform);
         // The cached bitmap is drawn with Source Over onto transparent content, which is a copy.
         copy_into(target, &cache, bounds.left + dx, bounds.top + dy);
     }
 
-    fn draw_text(&self, target: &mut Pixmap, transform: Transform) {
+    fn draw_text(&self, target: &mut Pixmap, transform: &Matrix) {
         let font = self.font();
         let mut fill = paint(self.color);
         fill.anti_alias = self.anti_alias != TextAntiAlias::None;
@@ -335,9 +334,9 @@ impl TextContent {
             let mut pb = PathBuilder::new();
             self.append_run(&mut pb, &font, &run.text, run.origin);
             if let Some(path) = pb.finish() {
-                target.fill_path(&path, &fill, tiny_skia::FillRule::Winding, transform, None);
+                fill_through(target, &path, &fill, transform);
                 if let Some(stroke) = &bold {
-                    target.stroke_path(&path, &fill, stroke, transform, None);
+                    stroke_through(target, &path, &fill, stroke, transform);
                 }
             }
             if !self.vertical && (self.underline || self.strikethrough) && run.width > 0.0 {
@@ -350,7 +349,7 @@ impl TextContent {
                     pb.move_to(run.origin.x, y);
                     pb.line_to(run.origin.x + run.width, y);
                     if let Some(path) = pb.finish() {
-                        target.stroke_path(&path, &line_paint, &line, transform, None);
+                        stroke_through(target, &path, &line_paint, &line, transform);
                     }
                 };
                 if self.underline {
@@ -367,4 +366,92 @@ impl TextContent {
     pub fn translate(&mut self, dx: f32, dy: f32) {
         self.position = Point::new(self.position.x + dx, self.position.y + dy);
     }
+}
+
+/// Fills a path drawn through a matrix: tiny-skia's transform for an affine matrix; with perspective, the path's points
+/// mapped (`map_perspective`).
+fn fill_through(target: &mut Pixmap, path: &Path, paint: &tiny_skia::Paint, matrix: &Matrix) {
+    match matrix.to_transform() {
+        Some(t) => target.fill_path(path, paint, tiny_skia::FillRule::Winding, t, None),
+        None => {
+            if let Some(mapped) = map_perspective(path, matrix) {
+                target.fill_path(&mapped, paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
+            }
+        }
+    }
+}
+
+/// Strokes a path drawn through a matrix; with perspective the stroke's outline is built first and then mapped, as
+/// Skia strokes before it transforms.
+fn stroke_through(target: &mut Pixmap, path: &Path, paint: &tiny_skia::Paint, stroke: &Stroke, matrix: &Matrix) {
+    match matrix.to_transform() {
+        Some(t) => target.stroke_path(path, paint, stroke, t, None),
+        None => {
+            if let Some(outline) = path.stroke(stroke, 1.0) {
+                fill_through(target, &outline, paint, matrix);
+            }
+        }
+    }
+}
+
+/// A path's points through a perspective matrix: each contour flattened (curves split into short lines), clipped in
+/// front of the horizon as `SkPath::transform` clips, then mapped.
+fn map_perspective(path: &Path, matrix: &Matrix) -> Option<Path> {
+    const PIECES: usize = 8;
+    let mut contours: Vec<Vec<Point>> = Vec::new();
+    let mut last = tiny_skia::Point::zero();
+    for segment in path.segments() {
+        match segment {
+            tiny_skia::PathSegment::MoveTo(p) => {
+                contours.push(vec![Point::new(p.x, p.y)]);
+                last = p;
+            }
+            tiny_skia::PathSegment::LineTo(p) => {
+                if let Some(c) = contours.last_mut() {
+                    c.push(Point::new(p.x, p.y));
+                }
+                last = p;
+            }
+            tiny_skia::PathSegment::QuadTo(c1, p) => {
+                if let Some(c) = contours.last_mut() {
+                    for i in 1..=PIECES {
+                        let t = i as f32 / PIECES as f32;
+                        let u = 1.0 - t;
+                        c.push(Point::new(
+                            u * u * last.x + 2.0 * u * t * c1.x + t * t * p.x,
+                            u * u * last.y + 2.0 * u * t * c1.y + t * t * p.y,
+                        ));
+                    }
+                }
+                last = p;
+            }
+            tiny_skia::PathSegment::CubicTo(c1, c2, p) => {
+                if let Some(c) = contours.last_mut() {
+                    for i in 1..=PIECES {
+                        let t = i as f32 / PIECES as f32;
+                        let u = 1.0 - t;
+                        let (a, b, cc, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                        c.push(Point::new(
+                            a * last.x + b * c1.x + cc * c2.x + d * p.x,
+                            a * last.y + b * c1.y + cc * c2.y + d * p.y,
+                        ));
+                    }
+                }
+                last = p;
+            }
+            tiny_skia::PathSegment::Close => {}
+        }
+    }
+    let mut pb = PathBuilder::new();
+    for contour in contours {
+        let visible = matrix.perspective_clip(&contour);
+        let mut points = visible.into_iter().map(|p| matrix.map_point(p));
+        let Some(first) = points.next() else { continue };
+        pb.move_to(first.x, first.y);
+        for p in points {
+            pb.line_to(p.x, p.y);
+        }
+        pb.close();
+    }
+    pb.finish()
 }

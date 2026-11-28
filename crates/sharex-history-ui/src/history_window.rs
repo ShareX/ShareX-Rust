@@ -140,6 +140,9 @@ pub struct HistoryView {
     drag: Option<Drag>,
     /// A press on a row or card that may become a drag of the selected files out of the window (HI-04).
     pub(crate) file_drag: sharex_ui::file_drag::Gesture,
+    /// The row under the pointer and the row a left press is held on, by row as the row elements' ids are (#697); set at
+    /// each render.
+    pointer: Option<gpui::Entity<sharex_ui::list_item::ListPointer>>,
     filter_task: Option<Task<()>>,
     suppress_filter: bool,
     title: String,
@@ -383,6 +386,7 @@ impl HistoryView {
             scale_factor: 1.0,
             drag: None,
             file_drag: Default::default(),
+            pointer: None,
             filter_task: None,
             suppress_filter: false,
             title: String::new(),
@@ -1257,7 +1261,6 @@ impl HistoryView {
         let p = Theme::get(cx).palette.clone();
         let ring = sharex_ui::focus::keyboard_focused(&self.list_focus, window, cx);
         let cells = self.columns.arrange(width);
-        let hover = hsla(p.control_background_hover);
         range
             .filter_map(|row| {
                 let item = &self.items[*self.filtered.get(row)?];
@@ -1296,7 +1299,11 @@ impl HistoryView {
                         .h(px(ROW_HEIGHT))
                         .px(px(10.0))
                         .when(selected, |d| d.bg(accent_gradient(&p)))
-                        .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                        // `Control.Background.Hover` under the pointer, which a held press keeps (#697).
+                        .map(|d| match &self.pointer {
+                            Some(pointer) => sharex_ui::list_item::hover_fill(d, row.to_string().into(), (!selected).then_some(p.control_background_hover), pointer, window, cx),
+                            None => d,
+                        })
                         .child(line)
                         .when(ring && self.cursor == Some(row), |d| d.child(sharex_ui::combo::focus_ring(&p)))
                         .on_mouse_down(
@@ -1369,6 +1376,7 @@ impl HistoryView {
                     .min_h_0()
                     .font_weight(FontWeight::NORMAL)
                     .child(list)
+                    .children(self.pointer.as_ref().map(sharex_ui::list_item::exit_tracker))
                     .child(sharex_ui::scroll_bar::vertical(&self.scroll))
                     .when(!self.loaded, |d| d.child(empty_state(i::LOADING, 44.0, p.accent_icon, tr(s::HistoryWindows_Loading), &p)))
                     .when(self.loaded && count == 0, |d| d.child(empty_state(i::HISTORY, 44.0, p.text_secondary, empty_text, &p))),
@@ -1712,6 +1720,8 @@ impl Render for HistoryView {
         for img in self.stale_images.drain(..) {
             let _ = window.drop_image(img);
         }
+        let rows = self.filtered.len();
+        self.pointer = Some(sharex_ui::list_item::pointer("history-list", |k| k.parse().is_ok_and(|r: usize| r < rows), window, cx));
         // The suggestions close when the search box loses the keyboard (`AutoCompleteBox.OnLostFocus`).
         if self.popup == Some(Popup::Search) && !self.search.read(cx).focus_handle(cx).is_focused(window) {
             self.popup = None;

@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-
-[dev-dependencies]
+anyhow.workspace = true
+image.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+# The `.sxpixel` project file. The same version `sharex-core` uses for settings backups.
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
+# Animated PNG export: the frames' zlib data. Already in the build through `zip`, `png` and `tiff`.
+flate2 = "1"

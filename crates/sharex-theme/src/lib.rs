@@ -350,6 +350,68 @@ impl Palette {
     }
 }
 
+/// The backgrounds of a list item in each pointer state, unselected and selected. The unselected ones are Fluent's base
+/// colour at an alpha, so they show what is under the item through them; the selected ones are the accent fills
+/// `ThemeManager.AddFluentAccentResources` puts in place of Fluent's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListItemBrushes {
+    /// At rest and not selected: nothing is drawn.
+    pub rest: Rgba8,
+    pub pointer_over: Rgba8,
+    pub pressed: Rgba8,
+    pub selected: Rgba8,
+    pub selected_pointer_over: Rgba8,
+    pub selected_pressed: Rgba8,
+}
+
+/// A list item's state, as Avalonia's `:selected`, `:pointerover` and `:pressed` pseudo-classes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ListItemState {
+    pub selected: bool,
+    pub pointer_over: bool,
+    pub pressed: bool,
+}
+
+impl ListItemBrushes {
+    /// The background of an item in `state`. A press shows only while the pointer is over the item, as `TreeViewItem`'s
+    /// pressed setters are on `:pressed /template/ Border#PART_LayoutRoot:pointerover` (a press dragged off the item,
+    /// which holds the pointer, shows its rest look), and then wins, as they come after the `:pointerover` ones.
+    pub fn background(&self, state: ListItemState) -> Rgba8 {
+        let pressed = state.pressed && state.pointer_over;
+        match (state.selected, pressed, state.pointer_over) {
+            (false, false, false) => self.rest,
+            (false, false, true) => self.pointer_over,
+            (false, true, _) => self.pressed,
+            (true, false, false) => self.selected,
+            (true, false, true) => self.selected_pointer_over,
+            (true, true, _) => self.selected_pressed,
+        }
+    }
+}
+
+impl Palette {
+    /// Fluent's `TreeViewItem` backgrounds (`TreeViewItemBackground*`), as on Application and Task settings' page list.
+    /// The pointer over an item and a press on it both use `SystemControlHighlightListLowRevealBackgroundBrush` and
+    /// `…ListMediumRevealBackgroundBrush`, which are both `SystemListMediumColor` (the base colour at 0x33); ShareX
+    /// sets the selected ones to the accent fill, `SystemAccentColorLight1` and `SystemAccentColorDark1`.
+    ///
+    /// Measured on the reference with a real pointer (#697), over the sidebar's 34 (dark) and 253 (light): pointer
+    /// over 78 and 202, selected (9,170,255), selected with the pointer over it (34,178,255), pressed (8,153,230) in
+    /// both themes. A press on an unselected page selects it at once, so it shows the selected pressed fill; dragged
+    /// off the page while held, it shows the selected fill.
+    pub fn tree_view_item(&self) -> ListItemBrushes {
+        let list_medium = Rgba8 { a: 0x33, ..self.text_strong };
+        ListItemBrushes {
+            rest: Rgba8::TRANSPARENT,
+            pointer_over: list_medium,
+            pressed: list_medium,
+            selected: self.accent_start,
+            selected_pointer_over: self.accent_light1,
+            selected_pressed: self.accent_dark1,
+        }
+    }
+}
+
 /// Moves `from` toward `to` by `amount` (0..1) per channel, as `AccentPalette.Approach` does.
 pub fn approach(from: Rgba8, to: Rgba8, amount: f32) -> Rgba8 {
     let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round().clamp(0.0, 255.0) as u8;
@@ -418,5 +480,23 @@ mod tests {
         assert_eq!(over(light.off_disabled, 253), 152);
         let track = over(light.fill_on_disabled, 253);
         assert_eq!((track, over(light.knob_on_disabled, track)), (202, 162));
+    }
+
+    #[test]
+    fn tree_view_item_backgrounds_match_the_reference_settings_page_list() {
+        // Measured on Application settings' page list with a real pointer (#697), over the sidebar (34 dark, 253 light).
+        let state = |selected, pointer_over, pressed| ListItemState { selected, pointer_over, pressed };
+        for (p, sidebar, over_item) in [(Palette::dark(), 34, 78), (Palette::light(), 253, 202)] {
+            let b = p.tree_view_item();
+            assert_eq!(over(b.background(state(false, false, false)), sidebar), sidebar);
+            assert_eq!(over(b.background(state(false, true, false)), sidebar), over_item);
+            assert_eq!(over(b.background(state(false, true, true)), sidebar), over_item);
+            assert_eq!(b.background(state(true, false, false)), Rgba8::rgb(0x09AAFF));
+            assert_eq!(b.background(state(true, true, false)), Rgba8::rgb(0x22B2FF));
+            assert_eq!(b.background(state(true, true, true)), Rgba8::rgb(0x0899E6));
+            // A press dragged off the item (held) shows the item at rest.
+            assert_eq!(b.background(state(true, false, true)), b.selected);
+            assert_eq!(b.background(state(false, false, true)), b.rest);
+        }
     }
 }

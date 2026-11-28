@@ -9,8 +9,16 @@ fixed inputs and writes what it produces to `crates/sharex-pixel-editor/tests/go
   is its twin: change both together.
 - `DocumentScenarios.cs` covers the document: colours, buffers, the compositor and blend modes, palettes, selections,
   the sprite and its history. Its twin is `tests/document_parity.rs`.
-- Every value compares exactly: pixels as `AARRGGBB` hex, floats as the hex of their bits, palette indices and
-  history state as they are.
+- `FileScenarios.cs` covers palette files and `.sxpixel` projects; its twin is `tests/file_parity.rs`. The projects
+  and palette files it writes are kept in `tests/golden/projects` and `tests/golden/palettes`. `check.sh` also saves
+  each project again with the Rust crate (`examples/resave_projects.rs`) and has the C# core open those
+  (`PixelEditorRef verify-projects`), so files go both ways.
+- `ExportScenarios.cs` covers exporting: rendered frames, sprite sheet plans and their JSON, sequence names, and the
+  GIF, APNG, JPEG and WebP files in `tests/golden/export`. It exports some of the golden projects, so it runs after
+  `FileScenarios.cs`. Its twin is `tests/export_parity.rs`.
+- Values compare exactly: pixels as `AARRGGBB` hex (large images as their size and an FNV-1a hash), floats as the hex
+  of their bits, palette indices and history state as they are, and GIFs byte for byte. The exceptions are measured and
+  stated in the tests: the smooth resize, APNG's zlib data (compared once inflated) and JPEG (a different encoder).
 
 ## Running it
 

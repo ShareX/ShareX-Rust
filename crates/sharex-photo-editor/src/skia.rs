@@ -88,7 +88,7 @@ fn is_lowp(mode: SkBlend) -> bool {
 
 /// `SkBlitRow`'s Source Over for premultiplied 32-bit pixels: `s + (d * (256 - sa)) >> 8` at full alpha
 /// (`SkPMSrcOver`), `SkBlendARGB32` with a paint alpha.
-fn sprite_src_over(s: [u8; 4], d: [u8; 4], _: SkBlend, alpha: u8) -> [u8; 4] {
+pub(crate) fn sprite_src_over(s: [u8; 4], d: [u8; 4], _: SkBlend, alpha: u8) -> [u8; 4] {
     let sa = s[3] as u32;
     let mut out = [0u8; 4];
     if alpha == 255 {
@@ -109,13 +109,13 @@ fn sprite_src_over(s: [u8; 4], d: [u8; 4], _: SkBlend, alpha: u8) -> [u8; 4] {
 
 /// The 8-bit pipeline's division by 255 on x86: `(v + 255) >> 8`.
 #[inline]
-fn div255(v: u32) -> u32 {
+pub(crate) fn div255(v: u32) -> u32 {
     (v + 255) >> 8
 }
 
 /// The exact, rounding division by 255 the Porter-Duff modes and Screen use.
 #[inline]
-fn div255_accurate(v: u32) -> u32 {
+pub(crate) fn div255_accurate(v: u32) -> u32 {
     (v + 127) / 255
 }
 

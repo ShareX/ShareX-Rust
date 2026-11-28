@@ -1411,8 +1411,125 @@ pub struct TaskSettingsTools {
     pub ai_options: AIOptions,
     #[serde(deserialize_with = "null_as_default")]
     pub background_remover_options: BackgroundRemoverOptions,
+    #[serde(deserialize_with = "null_as_default")]
+    pub video_thumbnail_options: VideoThumbnailOptions,
+    #[serde(deserialize_with = "null_as_default")]
+    pub video_converter_options: VideoConverterOptions,
     #[serde(flatten)]
     pub other: Other,
+}
+
+named_enum! {
+    /// The Video converter's encoders (`ConverterVideoCodecs`), named as ShareX saves them.
+    #[allow(non_camel_case_types)]
+    pub enum ConverterVideoCodecs { x264, x265, h264_nvenc, hevc_nvenc, h264_amf, hevc_amf, h264_qsv, hevc_qsv, vp8, vp9, av1, xvid, gif, webp, apng }
+}
+
+/// The Video converter's options (`ShareX.Tools.VideoConverterOptions`), in the tools settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct VideoConverterOptions {
+    #[serde(deserialize_with = "null_as_default")]
+    pub input_file_path: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub output_folder_path: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub output_file_name: String,
+    pub video_codec: ConverterVideoCodecs,
+    pub video_quality: i32,
+    pub video_quality_use_bitrate: bool,
+    pub video_quality_bitrate: i32,
+    pub use_custom_arguments: bool,
+    #[serde(deserialize_with = "null_as_default")]
+    pub custom_arguments: String,
+    pub auto_open_folder: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for VideoConverterOptions {
+    fn default() -> Self {
+        Self {
+            input_file_path: String::new(),
+            output_folder_path: String::new(),
+            output_file_name: String::new(),
+            video_codec: ConverterVideoCodecs::x264,
+            video_quality: 23,
+            video_quality_use_bitrate: false,
+            video_quality_bitrate: 3000,
+            use_custom_arguments: false,
+            custom_arguments: String::new(),
+            auto_open_folder: true,
+            other: Other::new(),
+        }
+    }
+}
+
+named_enum! {
+    /// Where the Video thumbnailer saves (`ThumbnailLocationType`).
+    pub enum ThumbnailLocationType { DefaultFolder, ParentFolder, CustomFolder }
+}
+
+/// The Video thumbnailer's options (`ShareX.Tools.VideoThumbnailOptions`), in the tools settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct VideoThumbnailOptions {
+    pub output_location: ThumbnailLocationType,
+    #[serde(deserialize_with = "null_as_default")]
+    pub custom_output_directory: String,
+    pub image_format: crate::enums::ImageFormat,
+    pub thumbnail_count: i32,
+    #[serde(deserialize_with = "null_as_default")]
+    pub filename_suffix: String,
+    pub random_frame: bool,
+    pub upload_thumbnails: bool,
+    pub keep_screenshots: bool,
+    pub open_directory: bool,
+    /// 0 keeps the original size.
+    pub max_thumbnail_width: i32,
+    pub combine_screenshots: bool,
+    pub padding: i32,
+    pub spacing: i32,
+    pub column_count: i32,
+    pub add_video_info: bool,
+    pub add_timestamp: bool,
+    pub draw_shadow: bool,
+    pub draw_border: bool,
+    /// Set from the task's screenshots folder each time the tool opens (`OpenVideoThumbnailer`).
+    #[serde(deserialize_with = "null_as_default")]
+    pub default_output_directory: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub last_video_path: String,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for VideoThumbnailOptions {
+    fn default() -> Self {
+        Self {
+            output_location: ThumbnailLocationType::DefaultFolder,
+            custom_output_directory: String::new(),
+            image_format: crate::enums::ImageFormat::PNG,
+            thumbnail_count: 9,
+            filename_suffix: "_Thumbnail".to_owned(),
+            random_frame: false,
+            upload_thumbnails: true,
+            keep_screenshots: false,
+            open_directory: false,
+            max_thumbnail_width: 512,
+            combine_screenshots: true,
+            padding: 10,
+            spacing: 10,
+            column_count: 3,
+            add_video_info: true,
+            add_timestamp: true,
+            draw_shadow: true,
+            draw_border: true,
+            default_output_directory: String::new(),
+            last_video_path: String::new(),
+            other: Other::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -410,9 +410,9 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
             vec![
                 ToolEntry { action: Rc::new(crate::animated_gif_maker_window::show), ..t!(MainMenuBuilder_AnimatedGifMaker, i::ANIMATED_GIF_MAKER) },
                 t!(MainMenuBuilder_AnimatedGifTrimmer, i::SCISSORS_FRAME),
-                t!(MainMenuBuilder_VideoConverter, i::VIDEO_CONVERTER),
-                t!(MainMenuBuilder_VideoPlayer, i::CIRCLE_PLAY),
-                t!(MainMenuBuilder_VideoThumbnailer, i::CLAPPERBOARD),
+                ToolEntry { action: Rc::new(job(HotkeyType::VideoConverter)), ..t!(MainMenuBuilder_VideoConverter, i::VIDEO_CONVERTER) },
+                ToolEntry { action: Rc::new(|cx| crate::video_player_window::show(None, cx)), ..t!(MainMenuBuilder_VideoPlayer, i::CIRCLE_PLAY) },
+                ToolEntry { action: Rc::new(job(HotkeyType::VideoThumbnailer)), ..t!(MainMenuBuilder_VideoThumbnailer, i::CLAPPERBOARD) },
                 t!(MainMenuBuilder_VideoTrimmer, i::SCISSORS),
             ],
         ),

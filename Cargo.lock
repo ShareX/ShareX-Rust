@@ -4647,6 +4647,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lz4_flex"
+version = "0.11.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13591d77a9b6d941f7e6fcade7f9dfd9e801308752bde50c0a9bb5852778c22c"
+
+[[package]]
 name = "lzma-rust2"
 version = "0.15.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7766,6 +7772,7 @@ dependencies = [
  "sharex-image-effects",
  "sharex-imaging",
  "sharex-l10n",
+ "sharex-media",
  "sharex-ocr",
  "sharex-record",
  "sharex-region",
@@ -7917,6 +7924,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharex-media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "sharex-native-messaging-host"
 version = "0.1.0"
 dependencies = [
@@ -7947,16 +7964,25 @@ name = "sharex-photo-editor"
 version = "0.1.0"
 dependencies = [
  "cosmic-text 0.14.2",
+ "image",
+ "serde",
+ "serde_json",
  "sharex-imaging",
  "sharex-l10n",
  "tiny-skia",
+ "zip",
 ]
 
 [[package]]
 name = "sharex-pixel-editor"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "flate2",
+ "image",
+ "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]
@@ -7973,6 +7999,7 @@ dependencies = [
  "libc",
  "libspa",
  "log",
+ "lz4_flex",
  "memmap2",
  "objc2 0.6.5",
  "objc2-av-foundation",
