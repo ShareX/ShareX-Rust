@@ -5,7 +5,8 @@
 //
 // Writes compositor.bin (named premultiplied RGBA images), layer_ops.bin, commands.txt, history.txt, vector.txt,
 // shapes.bin, text.txt (text layout with Segoe UI and Arial), text.bin, paths.txt, kinds.bin, adjustments.txt,
-// transforms.bin and transforms.txt. "bench"
+// transforms.bin, transforms.txt, project_cs.sxpe and project_cs.txt, and project_rs.txt from the Rust-written
+// project_rs.sxpe when it is there. "bench"
 // instead prints the time to flatten a few document sizes and to rotate, resize and flip a 1920 x 1080 one.
 using System.Diagnostics;
 using System.Globalization;
@@ -43,6 +44,7 @@ using (PixelWriter w = new(Path.Combine(output, "transforms.bin")))
 {
     File.WriteAllText(Path.Combine(output, "transforms.txt"), Part4.Cases(w).ReplaceLineEndings("\n"));
 }
+Part5.Write(output);
 Console.WriteLine($"wrote {output}");
 
 static class Cases

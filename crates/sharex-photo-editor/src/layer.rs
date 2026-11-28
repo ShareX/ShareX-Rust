@@ -39,6 +39,9 @@ pub enum LayerKind {
 }
 
 impl LayerKind {
+    /// Every member, in the C# enum's order (its numbers).
+    pub const ALL: [LayerKind; 8] = [LayerKind::Raster, LayerKind::Text, LayerKind::Shape, LayerKind::Group, LayerKind::Adjustment, LayerKind::Fill, LayerKind::SmartObject, LayerKind::Frame];
+
     /// The C# enum member name, which the project file stores.
     pub fn id(self) -> &'static str {
         match self {

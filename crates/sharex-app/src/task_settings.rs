@@ -758,6 +758,7 @@ impl Pages {
                 m::TaskSettingsWindow_WindowTitle,
                 "capture-custom-window",
                 "CaptureSettings.CaptureCustomWindow",
+                None,
                 move |cx| t.overrides("UseDefaultCaptureSettings", cx),
             )],
         ));
@@ -830,7 +831,7 @@ impl Pages {
                     vec![
                         self.check(m::TaskSettingsWindow_ShowPositionAndSizeInfo, r("ShowInfo"), g),
                         self.check(m::TaskSettingsWindow_UseCustomInfoText, r("UseCustomInfoText"), g),
-                        self.text(m::TaskSettingsWindow_UseCustomInfoText, r("CustomInfoText")),
+                        self.text(m::TaskSettingsWindow_UseCustomInfoText, r("CustomInfoText")).code_menu(code_menu::PIXEL_INFO.to_vec()),
                         self.check(m::TaskSettingsWindow_ShowMagnifierNearCursor, r("ShowMagnifier"), g),
                         self.check(m::TaskSettingsWindow_UseSquareMagnifier, r("UseSquareMagnifier"), g),
                         self.number(m::TaskSettingsWindow_MagnifierSize, r("MagnifierSize"), 50.0, 500.0),
@@ -1130,6 +1131,12 @@ impl Pages {
             let path: &'static str = Box::leak(format!("AdvancedSettings.{name}").into_boxed_str());
             Row::text(name, move |cx| t.get(path, cx).as_str().unwrap_or_default().to_string(), move |v, cx| t.set(path, Value::String(v), cx))
         };
+        // `TextCustom` is multi-line (`AcceptsReturn`, `TextWrapping = Wrap`, `MinHeight = 80` in `AdvancedEditor`).
+        let text_area_row = |name: &'static str| {
+            let t = self.t;
+            let path: &'static str = Box::leak(format!("AdvancedSettings.{name}").into_boxed_str());
+            Row::text_area(name, 80.0, move |cx| t.get(path, cx).as_str().unwrap_or_default().to_string(), move |v, cx| t.set(path, Value::String(v), cx))
+        };
         let number_row = |name: &'static str, min: f64, max: f64| {
             let t = self.t;
             let path: &'static str = Box::leak(format!("AdvancedSettings.{name}").into_boxed_str());
@@ -1147,12 +1154,12 @@ impl Pages {
                 bool_row("EarlyCopyURL"),
                 text_row("TextFileExtension"),
                 text_row("TextFormat"),
-                text_row("TextCustom"),
+                text_area_row("TextCustom"),
                 bool_row("TextCustomEncodeInput"),
                 bool_row("ResultForceHTTPS"),
-                text_row("ClipboardContentFormat"),
-                text_row("BalloonTipContentFormat"),
-                text_row("OpenURLFormat"),
+                text_row("ClipboardContentFormat").code_menu(code_menu::upload_info()),
+                text_row("BalloonTipContentFormat").code_menu(code_menu::upload_info()),
+                text_row("OpenURLFormat").code_menu(code_menu::upload_info()),
                 number_row("AutoShortenURLLength", 0.0, 1000.0),
                 bool_row("AutoCloseAfterUploadForm"),
                 number_row("NamePatternMaxLength", 10.0, 1000.0),
@@ -1252,6 +1259,7 @@ impl Pages {
                     m::TaskSettingsWindow_Format,
                     "tools-picker-format",
                     "ToolsSettings.ScreenColorPickerOptions.Format",
+                    Some(code_menu::PIXEL_INFO.to_vec()),
                     move |cx| t.overrides("UseDefaultToolsSettings", cx),
                 ),
                 self.path_text_row(
@@ -1259,6 +1267,7 @@ impl Pages {
                     m::TaskSettingsWindow_FormatCtrlPlusClick,
                     "tools-picker-format-ctrl",
                     "ToolsSettings.ScreenColorPickerOptions.FormatCtrl",
+                    Some(code_menu::PIXEL_INFO.to_vec()),
                     move |cx| t.overrides("UseDefaultToolsSettings", cx),
                 ),
                 self.path_text_row(
@@ -1266,6 +1275,7 @@ impl Pages {
                     m::TaskSettingsWindow_InfoText,
                     "tools-picker-info-text",
                     "ToolsSettings.ScreenColorPickerOptions.InfoText",
+                    Some(code_menu::PIXEL_INFO.to_vec()),
                     move |cx| t.overrides("UseDefaultToolsSettings", cx),
                 ),
                 self.check(
@@ -1516,6 +1526,7 @@ impl Pages {
         label: Key,
         key: &'static str,
         path: &'static str,
+        code_menu: Option<Vec<code_menu::CodeEntry>>,
         enabled: impl Fn(&App) -> bool + 'static,
     ) -> Row {
         let t = self.t;
@@ -1539,7 +1550,13 @@ impl Pages {
             let control = settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), is_enabled, &p, &Theme::get(cx).density)
                 .min_w(px(300.0))
                 .flex_1()
-                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&input_state), tr(label)).disabled(!is_enabled), &input_state))
+                .child({
+                    let input = sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&input_state), tr(label)).disabled(!is_enabled), &input_state);
+                    match &code_menu {
+                        Some(entries) => input.code_menu(entries.clone()),
+                        None => input,
+                    }
+                })
                 .into_any_element();
             div()
                 .flex()
@@ -2149,6 +2166,49 @@ pub fn open_for_hotkey(index: usize, cx: &mut App) {
 mod tests {
     use super::*;
     use chrono::TimeZone as _;
+
+    /// The text rows of `page` with a code menu: each row's label and its entries.
+    fn code_menus(page: &Page) -> Vec<(String, Vec<code_menu::CodeEntry>)> {
+        page.cards
+            .iter()
+            .flat_map(|card| &card.rows)
+            .filter_map(|row| match row {
+                Row::Text { label, code_menu: Some(entries), .. } => Some((label.as_ref().map(|l| l.to_string()).unwrap_or_default(), entries.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn region_capture_and_advanced_text_boxes_have_their_code_menus_and_text_area() {
+        // `TaskSettingsPageBuilder`'s `CodeMenuText` rows on Region capture and Advanced. The Screen color picker's
+        // three are custom rows, which pass `code_menu::PIXEL_INFO` to `path_text_row`.
+        let pages = Pages { t: Target::Default };
+        let region = code_menus(&pages.region_page());
+        assert_eq!(region, [(tr(m::TaskSettingsWindow_UseCustomInfoText).to_string(), code_menu::PIXEL_INFO.to_vec())]);
+        let advanced = code_menus(&pages.advanced_page());
+        let upload = code_menu::upload_info();
+        assert_eq!(
+            advanced,
+            [
+                ("ClipboardContentFormat".to_string(), upload.clone()),
+                ("BalloonTipContentFormat".to_string(), upload.clone()),
+                ("OpenURLFormat".to_string(), upload),
+            ]
+        );
+        // `TextCustom` has no variables menu: it is multi-line instead (#690).
+        let text_areas: Vec<_> = pages
+            .advanced_page()
+            .cards
+            .iter()
+            .flat_map(|card| &card.rows)
+            .filter_map(|row| match row {
+                Row::TextArea { label, min_height, .. } => Some((label.as_ref().map(|l| l.to_string()).unwrap_or_default(), *min_height)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text_areas, [("TextCustom".to_string(), 80.0)]);
+    }
 
     #[test]
     fn image_effects_page_paths_are_task_image_settings() {
