@@ -618,7 +618,6 @@ impl ScrollingCaptureWindow {
             move |i, w, cx| select(i, w, cx)
         });
         let trigger = sharex_ui::a11y::name(fields::combo(id, names.get(selected).cloned(), "", true, p), tr(s::ScrollingCaptureWindow_Scroll_method))
-            .w_full()
             .font_weight(FontWeight::SEMIBOLD)
             .on_click(cx.listener(|this, e, _, cx| {
                 if sharex_ui::dismiss::just_closed("scroll-method", e) {
@@ -627,10 +626,11 @@ impl ScrollingCaptureWindow {
                 this.method_open = !this.method_open;
                 cx.notify();
             }));
-        let mut el = div().relative().flex_1().min_w_0().flex().child(combo::keyboard(trigger, &nav, keys, p, window, cx).flex_1());
+        // `ComboBox` with its default `HorizontalAlignment="Left"`: as wide as its content, its list at least as wide.
+        let mut el = div().relative().flex_none().flex().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if open {
-            let list = combo_list("scroll-method-list", names, selected, 200.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().right_0().child(list)).with_priority(3));
+            let list = combo_list("scroll-method-list", names, selected, 126.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
+            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
         }
         el.into_any_element()
     }
@@ -661,19 +661,22 @@ impl ScrollingCaptureWindow {
             .min_w_0()
             .h(px(40.0))
             .pr(px(0.0))
-            .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0(), number.label()), &state)))
+            .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0(), number.label()).text_center(), &state)))
             .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, false).on_click(step(true))).child(spin("down", i::CHEVRON_DOWN, true).on_click(step(false))));
         div().flex_1().min_w_0().flex().child(number_box).into_any_element()
     }
 
     fn options_overlay(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let ms = tr(s::ScrollingCaptureWindow_Milliseconds);
+        let times = tr(s::ScrollingCaptureWindow_Times);
+        let show_amount = self.draft.scroll_method != ScrollMethod::PageDown;
+        // `ColumnDefinitions="170,*,Auto"`: the hints share one column as wide as the widest one shown.
+        let hint_width = text_width(ms, window, cx).max(if show_amount { text_width(times, window, cx) } else { 0.0 });
         let label = |text: &'static str| div().w(px(170.0)).flex_none().font_weight(FontWeight::NORMAL).child(text);
-        let hint = |text: &'static str| div().flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text);
+        let hint = move |text: &'static str| div().w(px(hint_width)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text);
         let row = |number: Number, unit: &'static str, this: &Self, cx: &mut Context<Self>| {
             div().flex().items_center().gap(px(8.0)).child(label(number.label())).child(this.numeric(number, p, cx)).child(hint(unit))
         };
-        let ms = tr(s::ScrollingCaptureWindow_Milliseconds);
-        let show_amount = self.draft.scroll_method != ScrollMethod::PageDown;
         let grid = div()
             .flex()
             .flex_col()
@@ -681,7 +684,7 @@ impl ScrollingCaptureWindow {
             .child(row(Number::StartDelay, ms, self, cx))
             .child(row(Number::ScrollDelay, ms, self, cx))
             .child(div().flex().items_center().gap(px(8.0)).child(label(tr(s::ScrollingCaptureWindow_Scroll_method))).child(self.method_combo(p, window, cx)))
-            .when(show_amount, |d| d.child(row(Number::ScrollAmount, tr(s::ScrollingCaptureWindow_Times), self, cx)));
+            .when(show_amount, |d| d.child(row(Number::ScrollAmount, times, self, cx)));
         let toggle = |id: &'static str, text: &'static str, checked: bool, set: fn(&mut ScrollingCaptureOptions, bool), cx: &mut Context<Self>| {
             let view = cx.entity().downgrade();
             check_box(id, text, checked, true, p, move |value, _, cx| {
@@ -692,10 +695,13 @@ impl ScrollingCaptureWindow {
             })
             .font_weight(FontWeight::SEMIBOLD)
         };
+        // `StackPanel Spacing="8"` of 32 high check boxes; ours are 34 with their 1px margins, so they sit 6 apart and
+        // the stack gives back the outer margins.
         let checks = div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(6.0))
+            .my(px(-1.0))
             .child(toggle("scroll-auto-top", tr(s::ScrollingCaptureWindow_Automatically_scroll_to_top), self.draft.auto_scroll_top, |o, v| o.auto_scroll_top = v, cx))
             .child(toggle("scroll-ignore-bottom", tr(s::ScrollingCaptureWindow_Auto_ignore_bottom_edge), self.draft.auto_ignore_bottom_edge, |o, v| o.auto_ignore_bottom_edge = v, cx))
             .child(toggle("scroll-show-region", tr(s::ScrollingCaptureWindow_Show_capture_region), self.draft.show_region, |o, v| o.show_region = v, cx))
@@ -821,17 +827,26 @@ impl ScrollingCaptureWindow {
     }
 }
 
-/// `Button.compact`: 34 high, padding 10,4, an icon and a `TextBlock` 7 apart.
-fn compact_button(id: &'static str, key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+/// How wide `text` is in the theme's 13px font at Normal weight, rounded up.
+fn text_width(text: &str, window: &Window, cx: &App) -> f32 {
+    let font = gpui::Font { weight: FontWeight::NORMAL, ..gpui::font(Theme::get(cx).font_family) };
+    let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    f32::from(window.text_system().layout_line(text, px(13.0), &[run], None).width).ceil()
+}
+
+/// `Button.compact`: 34 high, padding 10,4, an icon and a `TextBlock` 7 apart. The icon takes the button's
+/// `FontSize` (13) and the text is Normal (`Button TextBlock`).
+fn compact_button(id: &'static str, key: &'static str, label: &'static str, enabled: bool, font: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
     sharex_ui::a11y::name(dialog::button_for(id, ButtonContent::TextBlock, enabled, p), label)
         .min_h(px(34.0))
         .h(px(34.0))
         .py(px(4.0))
         .gap(px(7.0))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::NORMAL)
         .text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest))
-        .child(button_icon(key, 17.0, false, enabled, p))
-        .child(div().child(label))
+        .child(button_icon(key, 13.0, false, enabled, p))
+        // A `TextBlock`: ShareX's font, not the button content's.
+        .child(div().font_family(font).child(label))
 }
 
 impl Render for ScrollingCaptureWindow {
@@ -852,15 +867,15 @@ impl Render for ScrollingCaptureWindow {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(compact_button("scroll-capture", i::SCAN_LINE, tr(s::ScrollingCaptureWindow_Capture), idle, &p).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.start_stop(w, cx)))))
-            .child(compact_button("scroll-upload", i::UPLOAD, tr(s::ScrollingCaptureWindow_Upload_Save), has_result, &p).when(has_result, |d| d.on_click(cx.listener(|this, _, _, cx| this.upload(cx)))))
-            .child(compact_button("scroll-copy", i::COPY, tr(s::ScrollingCaptureWindow_Copy), has_result, &p).when(has_result, |d| d.on_click(cx.listener(|this, _, _, _| this.copy()))))
-            .child(compact_button("scroll-options", i::SETTINGS, tr(s::ScrollingCaptureWindow_Options), idle, &p).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.open_options(w, cx)))))
+            .child(compact_button("scroll-capture", i::SCAN_LINE, tr(s::ScrollingCaptureWindow_Capture), idle, theme.font_family, &p).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.start_stop(w, cx)))))
+            .child(compact_button("scroll-upload", i::UPLOAD, tr(s::ScrollingCaptureWindow_Upload_Save), has_result, theme.font_family, &p).when(has_result, |d| d.on_click(cx.listener(|this, _, _, cx| this.upload(cx)))))
+            .child(compact_button("scroll-copy", i::COPY, tr(s::ScrollingCaptureWindow_Copy), has_result, theme.font_family, &p).when(has_result, |d| d.on_click(cx.listener(|this, _, _, _| this.copy()))))
+            .child(compact_button("scroll-options", i::SETTINGS, tr(s::ScrollingCaptureWindow_Options), idle, theme.font_family, &p).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.open_options(w, cx)))))
             .child(div().flex_1())
             .child(
                 sharex_ui::controls::IconButton::new("scroll-help", i::HELP)
                     .size(34.0)
-                    .icon_size(17.0)
+                    .icon_size(13.0)
                     .tooltip(tr(s::ScrollingCaptureWindow_Help))
                     .on_click(|_, _, _| sharex_core::shell::open_url(HELP_URL)),
             );
