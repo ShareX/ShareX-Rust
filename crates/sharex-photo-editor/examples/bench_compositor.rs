@@ -50,7 +50,8 @@ fn main() {
         println!("{w}x{h}: {ms:.1} ms per flatten (4 layers: Normal, 70% Normal, Multiply, Linear Burn with a mask)");
     }
     // Image menu transforms of a 1920 x 1080 document with one pixel layer and a layer mask.
-    let cases: [(&str, fn(&mut PhotoDocument)); 3] = [
+    type Transform = fn(&mut PhotoDocument);
+    let cases: [(&str, Transform); 3] = [
         ("rotate 30 degrees", |d| transforms::rotate(d, 30.0, Color::WHITE)),
         ("resize to half, bicubic", |d| transforms::resize_image(d, 960, 540, ResampleMethod::Bicubic, None)),
         ("flip horizontally", |d| transforms::flip(d, true)),

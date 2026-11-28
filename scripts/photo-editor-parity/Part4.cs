@@ -165,6 +165,34 @@ static class Part4
             using PixelSurface t = MaskOps.Transform(large, SKMatrix.CreateRotationDegrees(25, 32, 22), 64, 44);
             w.Add("large/mask", t.Width, t.Height, MaskBytes(t));
         }
+        // A skew keeps the top and bottom edges horizontal at a fractional row; a perspective warp of a large image.
+        using (SKBitmap big = Surface(0, 40, 40).Bitmap)
+        {
+            using SKBitmap skew = ImageOps.Transform(big, new SKMatrix(1, 0.3f, 2, 0, 1, 3.5f, 0, 0, 1), 64, 48, ResampleMethod.Bicubic);
+            w.Add("large/skew", skew);
+            SKPoint[] warp = [new(1, 2), new(60, 0), new(52, 45), new(6, 40)];
+            using SKBitmap persp = ImageOps.Transform(big, ImageOps.RectToQuad(SKRect.Create(40, 40), warp), 64, 48, ResampleMethod.Bicubic);
+            w.Add("large/perspective", persp);
+        }
+        Case(w, sb, "rotate/90/translucent", d => DocumentTransforms.Rotate(d, 90, new SKColor(200, 100, 50, 128)));
+        Case(w, sb, "in_place/horizon", d => DocumentTransforms.TransformLayerInPlace(d.Root.Children[1], new SKMatrix(1, 0, 0, 0, 1, 0, -0.08f, 0, 1), d.Width, d.Height, ResampleMethod.Bicubic));
+        // Targets wider than Skia's 8191-pixel tiles.
+        using (SKBitmap small = Surface(1, 6, 4).Bitmap)
+        {
+            w.Add("tile/skew", ImageOps.Transform(small, new SKMatrix(1, 0.4f, 8187.25f, 0.1f, 1, 0.5f, 0, 0, 1), 8200, 6, ResampleMethod.Bicubic));
+            w.Add("tile/rect", ImageOps.Transform(small, new SKMatrix(1.5f, 0, 8186.3f, 0, 1, 0.75f, 0, 0, 1), 8200, 6, ResampleMethod.Bilinear));
+            w.Add("tile/nearest", ImageOps.Transform(small, new SKMatrix(0.9f, -0.3f, 8188, 0.3f, 0.9f, 0, 0, 0, 1), 8200, 6, ResampleMethod.NearestNeighbor));
+        }
+        // Text through a perspective crop (Arial, so the comparison runs where the font is installed).
+        using (PhotoDocument textDoc = new(96, 48, 72, createBackground: false) { Title = "Test" })
+        {
+            textDoc.Root.Add(new TextLayer("Text") { Text = "Perspective", FontFamily = "Arial", FontSize = 20, Position = new SKPoint(6, 30) });
+            SKPoint[] tquad = [new(4, 2), new(90, 8), new(86, 44), new(2, 40)];
+            DocumentTransforms.PerspectiveCrop(textDoc, tquad, 80, 40, ResampleMethod.Bicubic);
+            using SKBitmap flat = Compositor.Flatten(textDoc);
+            byte[] rgba = Rgba(flat);
+            w.Add("text/perspective", flat.Width, flat.Height, Enumerable.Range(0, flat.Width * flat.Height).Select(i => rgba[i * 4 + 3]).ToArray());
+        }
 
         sb.Append("## bounds\n");
         using (PhotoDocument doc = Build())
@@ -178,6 +206,12 @@ static class Part4
                     sb.Append($"trim {Dump.B(transparent)}{Dump.B(topLeft)} {RI(DocumentTransforms.TrimBounds(flat, transparent, topLeft))}\n");
                 }
             }
+        }
+        using (PhotoDocument sparse = new(W, H, 72, createBackground: false) { Title = "Test" })
+        {
+            sparse.Root.Add(new RasterLayer("Paint", Surface(1, 9, 7), new SKPointI(6, 4)));
+            using SKBitmap flat = Compositor.Flatten(sparse);
+            sb.Append($"trim_sparse {RI(DocumentTransforms.TrimBounds(flat, true, true))}\n");
         }
         using (SKBitmap framed = ImageOps.CreateBitmap(10, 8))
         {

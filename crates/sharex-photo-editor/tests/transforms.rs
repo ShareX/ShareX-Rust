@@ -273,6 +273,21 @@ fn produce() -> (Images, String) {
         transforms::crop_rotated(d, Point::new(32.0, 22.0), Size::new(40.0, 26.0), -20.0, true, BACKGROUND, ResampleMethod::Bicubic)
     });
     add_mask(im, "large/mask".into(), &transforms::transform_mask(&mask_sized(0, 64, 44), &rotation_about(25.0, 32.0, 22.0), 64, 44, true));
+    // A skew keeps the top and bottom edges horizontal at a fractional row; a perspective warp of a large image.
+    let big = pixmap(0, 40, 40);
+    add_pixmap(im, "large/skew".into(), &transforms::transform_image(&big, &skew_matrix(), 64, 48, ResampleMethod::Bicubic));
+    add_pixmap(im, "large/perspective".into(), &transforms::transform_image(&big, &warp_matrix(), 64, 48, ResampleMethod::Bicubic));
+    case(im, &mut s, "rotate/90/translucent", |d| transforms::rotate(d, 90.0, Color::rgba(200, 100, 50, 128)));
+    case(im, &mut s, "in_place/horizon", |d| {
+        let m = Matrix::new([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -0.08, 0.0, 1.0]);
+        transforms::transform_layer_in_place(paint_layer(d, 1), &m, W, H, ResampleMethod::Bicubic, None)
+    });
+    // Targets wider than Skia's 8191-pixel tiles.
+    let small = pixmap(1, 6, 4);
+    let tile = |m: [f32; 6]| Matrix::new([m[0], m[1], m[2], m[3], m[4], m[5], 0.0, 0.0, 1.0]);
+    add_pixmap(im, "tile/skew".into(), &transforms::transform_image(&small, &tile([1.0, 0.4, 8187.25, 0.1, 1.0, 0.5]), 8200, 6, ResampleMethod::Bicubic));
+    add_pixmap(im, "tile/rect".into(), &transforms::transform_image(&small, &tile([1.5, 0.0, 8186.3, 0.0, 1.0, 0.75]), 8200, 6, ResampleMethod::Bilinear));
+    add_pixmap(im, "tile/nearest".into(), &transforms::transform_image(&small, &tile([0.9, -0.3, 8188.0, 0.3, 0.9, 0.0]), 8200, 6, ResampleMethod::NearestNeighbor));
 
     s += "## bounds\n";
     let doc = build();
@@ -283,6 +298,10 @@ fn produce() -> (Images, String) {
             writeln!(s, "trim {}{} {}", b(transparent), b(top_left), ri(transforms::trim_bounds(&flat, transparent, top_left))).unwrap();
         }
     }
+    let mut sparse = PhotoDocument::with_options(W, H, 72.0, false, None);
+    let root = sparse.root().id();
+    sparse.add_to_group(root, Layer::raster("Paint", surface(1, 9, 7), PointI::new(6, 4)), None);
+    writeln!(s, "trim_sparse {}", ri(transforms::trim_bounds(&compositor::flatten(&sparse), true, true))).unwrap();
     let mut framed = Pixmap::new(10, 8).unwrap();
     let fill_rect = |p: &mut Pixmap, x0: i32, y0: i32, w: i32, h: i32, c: [u8; 4]| {
         for y in y0..y0 + h {
@@ -344,12 +363,88 @@ fn scale_about(scale: f32, px: f32, py: f32) -> Matrix {
     Matrix::new([scale, 0.0, px - scale * px, 0.0, scale, py - scale * py, 0.0, 0.0, 1.0])
 }
 
-/// The largest channel difference each image may have from C#, and how many channels may differ. Anything not
-/// listed must be exact.
-fn tolerance(name: &str) -> Option<(u8, usize)> {
-    // Rotated images past 28 pixels: Skia antialiases their edges with its analytic rasterizer, which the resampler
-    // approximates with the exact covered area. Only edge pixels differ (measured: up to 34 levels, 543 channels).
-    name.starts_with("large/").then_some((40, 600))
+fn skew_matrix() -> Matrix {
+    Matrix::new([1.0, 0.3, 2.0, 0.0, 1.0, 3.5, 0.0, 0.0, 1.0])
+}
+
+fn warp_matrix() -> Matrix {
+    let warp = [Point::new(1.0, 2.0), Point::new(60.0, 0.0), Point::new(52.0, 45.0), Point::new(6.0, 40.0)];
+    transforms::rect_to_quad(Rect::from_xywh(0.0, 0.0, 40.0, 40.0), &warp)
+}
+
+/// `transforms::rotate`'s matrix for the 64 x 44 document.
+fn large_rotation() -> Matrix {
+    let radians = 30.0f32 * std::f32::consts::PI / 180.0;
+    let (cos, sin) = (radians.cos().abs(), radians.sin().abs());
+    let (width, height) = ((64.0 * cos + 44.0 * sin).round_ties_even(), (64.0 * sin + 44.0 * cos).round_ties_even());
+    Matrix::translation(-32.0, -22.0).post_concat(&Matrix::rotation_degrees(30.0)).post_concat(&Matrix::translation(width / 2.0, height / 2.0))
+}
+
+/// `transforms::crop_rotated`'s matrix for the 40 x 26 crop at -20 degrees.
+fn large_crop() -> Matrix {
+    Matrix::translation(-32.0, -22.0).post_concat(&Matrix::rotation_degrees(20.0)).post_concat(&Matrix::translation(20.0, 13.0))
+}
+
+/// For the images Skia antialiases with its analytic rasterizer (#732), the drawn rectangles whose edges may differ:
+/// each a matrix and the source size.
+fn analytic_edges(name: &str) -> Option<Vec<(Matrix, i32, i32)>> {
+    let paint = |m: Matrix| Matrix::translation(10.0, 6.0).post_concat(&m);
+    Some(match name {
+        "large/rotate/Background" => vec![(large_rotation(), 64, 44)],
+        "large/rotate/Paint" => vec![(paint(large_rotation()), 40, 30)],
+        "large/crop_rotated/Background" => vec![(large_crop(), 64, 44)],
+        "large/crop_rotated/Paint" => vec![(paint(large_crop()), 40, 30)],
+        "large/mask" => vec![(rotation_about(25.0, 32.0, 22.0), 64, 44)],
+        "large/skew" => vec![(skew_matrix(), 40, 40)],
+        "large/perspective" => vec![(warp_matrix(), 40, 40)],
+        // Drawn into the kept-overflow surface at (10, 6), across the horizon.
+        "in_place/horizon/Paint" => vec![(
+            Matrix::translation(6.0, 4.0)
+                .post_concat(&Matrix::new([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -0.08, 0.0, 1.0]))
+                .post_concat(&Matrix::translation(-10.0, -6.0)),
+            9,
+            7,
+        )],
+        _ => return None,
+    })
+}
+
+/// Whether a pixel lies within a pixel of one of the drawn rectangles' edges.
+fn near_edge(rects: &[(Matrix, i32, i32)], x: i32, y: i32) -> bool {
+    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+    rects.iter().any(|(m, w, h)| {
+        let (w, h) = (*w as f32, *h as f32);
+        // The rectangle in front of the perspective horizon, as Skia clips it, then mapped.
+        let v = &m.values;
+        let wv = |p: Point| v[6] * p.x + v[7] * p.y + v[8];
+        let plane = 1.0 / 16384.0;
+        let corners = [Point::new(0.0, 0.0), Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)];
+        let mut front = Vec::new();
+        for i in 0..4 {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            if wv(a) > plane {
+                front.push(a);
+            }
+            if (wv(a) > plane) != (wv(b) > plane) {
+                let t = (plane - wv(a)) / (wv(b) - wv(a));
+                front.push(Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+            }
+        }
+        let c: Vec<Point> = front.into_iter().map(|p| m.map_point(p)).collect();
+        (0..c.len()).any(|i| {
+            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let t = (((px - a.x) * dx + (py - a.y) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            let (ex, ey) = (a.x + t * dx - px, a.y + t * dy - py);
+            (ex * ex + ey * ey).sqrt() <= 1.0
+        })
+    })
+}
+
+/// The largest channel difference an image may have from C#. Only the analytic-rasterizer cases may differ, and
+/// only on their antialiased edges (checked separately); measured, up to 34 levels.
+fn tolerance(name: &str) -> u8 {
+    if analytic_edges(name).is_some() { 40 } else { 0 }
 }
 
 #[test]
@@ -370,7 +465,7 @@ fn transforms_match_the_csharp_core() {
     }
     println!("transforms.txt: {} sections, {inexact} within 1e-4", actual.len());
     // Pixels.
-    let goldens = read_pixels("transforms.bin");
+    let goldens: Vec<_> = read_pixels("transforms.bin").into_iter().filter(|(n, _)| n != "text/perspective").collect();
     let mut failures = Vec::new();
     let (mut exact, mut report) = (0, String::new());
     for (name, g) in &goldens {
@@ -383,7 +478,7 @@ fn transforms_match_the_csharp_core() {
             continue;
         }
         let d = diff(data, &g.rgba);
-        let (allowed, channels) = tolerance(name).unwrap_or((0, 0));
+        let allowed = tolerance(name);
         if d.max == 0 {
             exact += 1;
         } else {
@@ -402,12 +497,58 @@ fn transforms_match_the_csharp_core() {
             )
             .unwrap();
         }
-        if d.max > allowed || d.channels > channels {
-            failures.push(format!("{name}: max {} in {} of {} channels, allowed {allowed} in {channels}", d.max, d.channels, data.len()));
+        if d.max > allowed {
+            failures.push(format!("{name}: max {} in {} of {} channels, allowed {allowed}", d.max, d.channels, data.len()));
+        }
+        if let Some(rects) = analytic_edges(name) {
+            let ch = data.len() / (*w * *h) as usize;
+            for (i, (a, e)) in data.iter().zip(&g.rgba).enumerate() {
+                let (x, y) = ((i / ch) as i32 % w, (i / ch) as i32 / w);
+                if a != e && !near_edge(&rects, x, y) {
+                    failures.push(format!("{name}: pixel {x},{y} differs away from the edges: {a} (C# {e})"));
+                    break;
+                }
+            }
         }
     }
     assert_eq!(goldens.len(), images.len(), "number of images");
     println!("transforms.bin: {exact} of {} exact\n{report}", goldens.len());
     assert!(text_failures.is_empty(), "transforms.txt:\n{}", text_failures.join("\n"));
     assert!(failures.is_empty(), "transforms.bin:\n{}", failures.join("\n"));
+}
+
+/// Text through a perspective crop, against C# (Arial, so only where the font is installed). Text renders differ from
+/// DirectWrite's pixel by pixel (part 2, #700), so this compares as `layers.rs` does: the solidly inked box within
+/// 2 px of C#'s and the ink 0.85 to 1.30 times C#'s.
+#[test]
+fn perspective_text_renders_close_to_csharp() {
+    if !sharex_photo_editor::font::Font::family_exists("Arial") {
+        println!("Arial is not installed: skipping the perspective text comparison");
+        return;
+    }
+    let mut doc = PhotoDocument::with_options(96, 48, 72.0, false, None);
+    let root = doc.root().id();
+    let text = TextContent { text: "Perspective".into(), font_family: "Arial".into(), font_size: 20.0, position: Point::new(6.0, 30.0), ..TextContent::default() };
+    doc.add_to_group(root, Layer::text("Text", text), None);
+    let quad = [Point::new(4.0, 2.0), Point::new(90.0, 8.0), Point::new(86.0, 44.0), Point::new(2.0, 40.0)];
+    transforms::perspective_crop(&mut doc, &quad, 80, 40, ResampleMethod::Bicubic);
+    let flat = compositor::flatten(&doc);
+    let alpha: Vec<u8> = flat.data().chunks_exact(4).map(|p| p[3]).collect();
+    let golden = read_pixels("transforms.bin").into_iter().find(|(n, _)| n == "text/perspective").expect("golden").1;
+    let ink = |a: &[u8]| {
+        let mut bbox: Option<(usize, usize, usize, usize)> = None;
+        for (i, &v) in a.iter().enumerate() {
+            if v >= 128 {
+                let (x, y) = (i % 80, i / 80);
+                bbox = Some(bbox.map_or((x, y, x, y), |(l, t, r, b)| (l.min(x), t.min(y), r.max(x), b.max(y))));
+            }
+        }
+        (bbox, a.iter().map(|&v| v as u64).sum::<u64>())
+    };
+    let ((ab, ai), (eb, ei)) = (ink(&alpha), ink(&golden.rgba));
+    let (a, e) = (ab.expect("Rust drew no text"), eb.expect("C# drew no text"));
+    let off = [a.0.abs_diff(e.0), a.1.abs_diff(e.1), a.2.abs_diff(e.2), a.3.abs_diff(e.3)].into_iter().max().unwrap();
+    let ratio = ai as f64 / ei as f64;
+    println!("text/perspective: box {off} px off, ink {ratio:.3} of C#");
+    assert!(off <= 2 && (0.85..=1.30).contains(&ratio), "box {off} px off, ink {ratio:.3} of C#");
 }

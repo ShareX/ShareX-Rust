@@ -17,7 +17,7 @@
 use sharex_l10n::{Key, photo_editor as s};
 use tiny_skia::Pixmap;
 
-use crate::geometry::{Matrix, Rect};
+use crate::geometry::{Matrix, Point, Rect};
 use crate::skia;
 use crate::surface::MaskData;
 
@@ -112,7 +112,7 @@ pub fn draw_image(target: &mut Pixmap, source: &Pixmap, matrix: &Matrix, samplin
         return;
     }
     let (w, h) = (target.width() as i32, target.height() as i32);
-    draw(&mut Dst { w, h, ch: 4, data: target.data_mut() }, src, matrix, sampling, anti_alias);
+    for_each_tile(target.data_mut(), w, h, 4, matrix, src.w, src.h, |dst, m| draw(dst, src, m, sampling, anti_alias));
 }
 
 /// `draw_image` for alpha masks. Skia never copies an alpha-only image as a sprite, so these always go through the
@@ -120,7 +120,7 @@ pub fn draw_image(target: &mut Pixmap, source: &Pixmap, matrix: &Matrix, samplin
 pub fn draw_mask(target: &mut MaskData, source: &MaskData, matrix: &Matrix, sampling: Sampling, anti_alias: bool) {
     let src = Src { w: source.width(), h: source.height(), ch: 1, data: source.data() };
     let (w, h) = (target.width(), target.height());
-    draw(&mut Dst { w, h, ch: 1, data: target.data_mut() }, src, matrix, sampling, anti_alias);
+    for_each_tile(target.data_mut(), w, h, 1, matrix, src.w, src.h, |dst, m| draw(dst, src, m, sampling, anti_alias));
 }
 
 /// Clears the pixels of a mask an aliased path fill of the `width` x `height` rectangle mapped by `matrix` covers
@@ -130,16 +130,61 @@ pub fn clear_footprint(target: &mut MaskData, matrix: &Matrix, width: i32, heigh
     if !matrix.values.iter().all(|v| v.is_finite()) {
         return;
     }
-    let (poly, bounds) = device_polygon(matrix, width, height);
-    let poly = aliased_polygon(poly, bounds, tw, th);
-    let Some(cov) = (if poly.len() < 3 { None } else { edge_fill(&poly, tw, th) }) else { return };
-    let data = target.data_mut();
-    for y in cov.y0..cov.y0 + cov.h {
-        for x in cov.x0..cov.x0 + cov.w {
-            if cov.get(x, y) != 0 {
-                data[(y * tw + x) as usize] = 0;
+    for_each_tile(target.data_mut(), tw, th, 1, matrix, width, height, |dst, m| {
+        let (poly, bounds) = device_polygon(m, width, height);
+        let poly = aliased_polygon(poly, bounds, dst.w, dst.h);
+        let Some(cov) = (if poly.len() < 3 { None } else { edge_fill(&poly, dst.w, dst.h) }) else { return };
+        for y in cov.y0..cov.y0 + cov.h {
+            for x in cov.x0..cov.x0 + cov.w {
+                if cov.get(x, y) != 0 {
+                    let i = dst.index(x, y);
+                    dst.data[i] = 0;
+                }
             }
         }
+    });
+}
+
+/// Skia's bitmap device draws on targets wider or taller than this in tiles of this size (`SkDrawTiler`), so its
+/// fixed-point rasterizers never see coordinates past it.
+const MAX_TILE: i32 = 8192 - 1;
+
+/// Runs `draw` once for the whole target, or, when the drawn image reaches past `MAX_TILE`, once a tile as
+/// `SkDrawTiler` does: tiles of `MAX_TILE` from the drawing's own top-left, each with the matrix moved by the tile's
+/// origin.
+#[allow(clippy::too_many_arguments)]
+fn for_each_tile(data: &mut [u8], w: i32, h: i32, ch: usize, matrix: &Matrix, sw: i32, sh: i32, mut draw: impl FnMut(&mut Dst, &Matrix)) {
+    let whole = |data: &mut [u8], draw: &mut dyn FnMut(&mut Dst, &Matrix)| draw(&mut Dst { w, h, stride: w, ox: 0, oy: 0, ch, data }, matrix);
+    if w <= MAX_TILE && h <= MAX_TILE {
+        return whole(data, &mut draw);
+    }
+    let r = matrix.map_rect(Rect::from_xywh(0.0, 0.0, sw as f32, sh as f32));
+    let (left, top) = ((r.left.floor() as i32).max(0), (r.top.floor() as i32).max(0));
+    let (right, bottom) = ((r.right.ceil() as i32).min(w), (r.bottom.ceil() as i32).min(h));
+    if left >= right || top >= bottom {
+        return;
+    }
+    if right <= MAX_TILE && bottom <= MAX_TILE {
+        return whole(data, &mut draw);
+    }
+    let mut oy = top;
+    while oy < bottom {
+        let mut ox = left;
+        while ox < right {
+            let tile = Matrix::translation(-ox as f32, -oy as f32);
+            let m = if matrix.is_perspective() {
+                Matrix::concat(&tile, matrix)
+            } else {
+                let mut m = *matrix;
+                m.values[2] += -ox as f32;
+                m.values[5] += -oy as f32;
+                m
+            };
+            let mut dst = Dst { w: MAX_TILE.min(w - ox), h: MAX_TILE.min(h - oy), stride: w, ox, oy, ch, data };
+            draw(&mut dst, &m);
+            ox += MAX_TILE;
+        }
+        oy += MAX_TILE;
     }
 }
 
@@ -166,11 +211,22 @@ impl Src<'_> {
     }
 }
 
+/// The target, or one tile of it: `w` x `h` pixels at (`ox`, `oy`) in rows `stride` pixels apart.
 struct Dst<'a> {
     w: i32,
     h: i32,
+    stride: i32,
+    ox: i32,
+    oy: i32,
     ch: usize,
     data: &'a mut [u8],
+}
+
+impl Dst<'_> {
+    #[inline]
+    fn index(&self, x: i32, y: i32) -> usize {
+        ((y + self.oy) as usize * self.stride as usize + (x + self.ox) as usize) * self.ch
+    }
 }
 
 /// A mipmap level (`SkMipmap::Level`), in the base image's channel layout.
@@ -247,7 +303,7 @@ fn draw(dst: &mut Dst, src: Src, m: &Matrix, sampling: Sampling, aa: bool) {
 }
 
 /// Runs a shader and a store over every covered pixel.
-fn for_each<T>(dst: &mut Dst, cov: &Coverage, mut shade: impl FnMut(i32, i32) -> T, store: fn(&mut Dst, usize, T, u8)) {
+fn for_each<T>(dst: &mut Dst, cov: &Coverage, mut shade: impl FnMut(i32, i32) -> T, store: fn(&mut Dst, usize, T, u8, bool)) {
     for y in cov.y0..cov.y0 + cov.h {
         for x in cov.x0..cov.x0 + cov.w {
             let c = cov.get(x, y);
@@ -255,7 +311,8 @@ fn for_each<T>(dst: &mut Dst, cov: &Coverage, mut shade: impl FnMut(i32, i32) ->
                 continue;
             }
             let color = shade(x, y);
-            store(dst, (y as usize * dst.w as usize + x as usize) * dst.ch, color, c);
+            let i = dst.index(x, y);
+            store(dst, i, color, c, cov.fused && c == 255 && dst.ch == 4);
         }
     }
 }
@@ -518,15 +575,23 @@ fn legacy_nearest(dst: &mut Dst, src: Src, inv: &Matrix, cov: &Coverage) {
             }
             let s = src.texel((fx >> 32).clamp(0, maxx) as i32, row);
             fx = fx.wrapping_add(dx);
-            let i = (y as usize * dst.w as usize + x as usize) * 4;
+            let i = dst.index(x, y);
             let d = [dst.data[i], dst.data[i + 1], dst.data[i + 2], dst.data[i + 3]];
             dst.data[i..i + 4].copy_from_slice(&skia::sprite_src_over(s, d, skia::SkBlend::SrcOver, c));
         }
     }
 }
 
-/// The 8-bit pipeline: coverage as `scale_1_float`, then Source Over with the exact division by 255.
-fn store_lowp(dst: &mut Dst, i: usize, s: [u8; 4], cov: u8) {
+/// The 8-bit pipeline: coverage as `scale_1_float`, then Source Over with the exact division by 255; a fully covered
+/// run on a 32-bit target goes through the fused `srcover_rgba_8888` stage, which divides with `(v + 255) >> 8`.
+fn store_lowp(dst: &mut Dst, i: usize, s: [u8; 4], cov: u8, fused: bool) {
+    if fused {
+        let inv = 255 - s[3] as u32;
+        for (d, &sv) in dst.data[i..i + 4].iter_mut().zip(&s) {
+            *d = (sv as u32 + skia::div255(*d as u32 * inv)).min(255) as u8;
+        }
+        return;
+    }
     let mut s = s.map(|v| v as u32);
     if cov < 255 {
         let c = (cov as f32 * (1.0 / 255.0) * 255.0 + 0.5) as u32;
@@ -543,8 +608,16 @@ fn store_lowp(dst: &mut Dst, i: usize, s: [u8; 4], cov: u8) {
     }
 }
 
-/// The float pipeline: coverage as `scale_1_float`, Source Over as `d * (1 - sa) + s`, stored rounded.
-fn store_highp(dst: &mut Dst, i: usize, s: [f32; 4], cov: u8) {
+/// The float pipeline: coverage as `scale_1_float`, Source Over as `d * (1 - sa) + s`, stored rounded; a fully
+/// covered run on a 32-bit target goes through the fused `srcover_rgba_8888`, which works in 0..255.
+fn store_highp(dst: &mut Dst, i: usize, s: [f32; 4], cov: u8, fused: bool) {
+    if fused {
+        let inv = 1.0 - s[3];
+        for (d, &sv) in dst.data[i..i + 4].iter_mut().zip(&s) {
+            *d = ((*d as f32 * inv + sv * 255.0).clamp(0.0, 255.0)).round_ties_even() as u8;
+        }
+        return;
+    }
     let mut s = s;
     if cov < 255 {
         let c = cov as f32 * (1.0 / 255.0);
@@ -570,11 +643,13 @@ struct Coverage {
     w: i32,
     h: i32,
     data: Vec<u8>,
+    /// Whether fully covered pixels are blitted as runs (`blitRect`, the fused store) rather than through a mask.
+    fused: bool,
 }
 
 impl Coverage {
     fn new(x0: i32, y0: i32, x1: i32, y1: i32) -> Option<Self> {
-        (x1 > x0 && y1 > y0).then(|| Coverage { x0, y0, w: x1 - x0, h: y1 - y0, data: vec![0; ((x1 - x0) * (y1 - y0)) as usize] })
+        (x1 > x0 && y1 > y0).then(|| Coverage { x0, y0, w: x1 - x0, h: y1 - y0, data: vec![0; ((x1 - x0) * (y1 - y0)) as usize], fused: true })
     }
 
     #[inline]
@@ -589,8 +664,6 @@ impl Coverage {
     }
 }
 
-/// Skia clips perspective geometry this far in front of the horizon (`kW0PlaneDistance`).
-const W0_PLANE: f64 = 1.0 / 16384.0;
 
 fn coverage(m: &Matrix, sw: i32, sh: i32, tw: i32, th: i32, aa: bool) -> Option<Coverage> {
     let v = &m.values;
@@ -694,39 +767,22 @@ fn anti_fill_rect(r: Rect, tw: i32, th: i32) -> Option<Coverage> {
     Some(cov)
 }
 
-/// The image rectangle mapped to the target, clipped in front of the perspective horizon, and its bounds.
+/// The image rectangle mapped to the target, clipped in front of the perspective horizon (in floats, as
+/// `SkPathPriv::PerspectiveClip`), and its bounds.
 fn device_polygon(m: &Matrix, sw: i32, sh: i32) -> (Vec<(f64, f64)>, [f64; 4]) {
-    let v = m.values.map(|x| x as f64);
-    let (w, h) = (sw as f64, sh as f64);
-    let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
-    let persp = m.values[6] != 0.0 || m.values[7] != 0.0 || m.values[8] != 1.0;
-    let poly: Vec<(f64, f64)> = if persp {
-        let wv = |p: (f64, f64)| v[6] * p.0 + v[7] * p.1 + v[8];
-        let mut front = Vec::new();
-        for i in 0..4 {
-            let (a, b) = (corners[i], corners[(i + 1) % 4]);
-            let (wa, wb) = (wv(a), wv(b));
-            if wa > W0_PLANE {
-                front.push(a);
-            }
-            if (wa > W0_PLANE) != (wb > W0_PLANE) {
-                let t = (W0_PLANE - wa) / (wb - wa);
-                front.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
-            }
-        }
-        front
+    let (w, h) = (sw as f32, sh as f32);
+    let corners = [Point::new(0.0, 0.0), Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)];
+    let mv = &m.values;
+    let poly: Vec<(f64, f64)> = if m.is_perspective() {
+        m.perspective_clip(&corners)
             .into_iter()
             .map(|p| {
-                let mp = m.map_point(crate::geometry::Point::new(p.0 as f32, p.1 as f32));
-                (mp.x as f64, mp.y as f64)
+                let q = m.map_point(p);
+                (q.x as f64, q.y as f64)
             })
             .collect()
     } else {
-        let mv = &m.values;
-        corners.iter().map(|&(x, y)| {
-            let (x, y) = (x as f32, y as f32);
-            ((mv[0] * x + mv[1] * y + mv[2]) as f64, (mv[3] * x + mv[4] * y + mv[5]) as f64)
-        }).collect()
+        corners.iter().map(|p| ((mv[0] * p.x + mv[1] * p.y + mv[2]) as f64, (mv[3] * p.x + mv[4] * p.y + mv[5]) as f64)).collect()
     };
     let bounds = poly.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| {
         [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]
@@ -802,7 +858,8 @@ fn area_fill(poly: &[(f64, f64)], tw: i32, th: i32) -> Option<Coverage> {
             let (a, b) = (strip[i], strip[(i + 1) % strip.len()]);
             lo = lo.min(a.0);
             hi = hi.max(a.0);
-            if a.1 == b.1 {
+            // A horizontal edge on the strip's top or bottom lies along pixel edges; inside the strip it cuts pixels.
+            if a.1 == b.1 && (a.1 == y as f64 || a.1 == (y + 1) as f64) {
                 continue;
             }
             let (x0, x1) = ((a.0.min(b.0).floor() as i32).max(xmin), (a.0.max(b.0).floor() as i32).min(xmax - 1));
@@ -892,6 +949,8 @@ fn supersample_fill(poly: &[(f64, f64)], tw: i32, th: i32) -> Option<Coverage> {
         let t = v as i32 + add;
         (t - (t >> 8)) as u8
     };
+    // `MaskSuperBlitter` hands its mask to `blitMask`, which scales every pixel, full ones too.
+    cov.fused = false;
     let partial = |aa: i32| aa << (8 - 2 * SHIFT);
     walk_spans(poly, SHIFT, tw << SHIFT, th << SHIFT, |y, start, stop| {
         let iy = y >> SHIFT;

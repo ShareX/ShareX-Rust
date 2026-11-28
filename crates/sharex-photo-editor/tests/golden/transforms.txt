@@ -1531,12 +1531,68 @@ layer "Paint" Raster off=0,0 size=77x70
 doc 40x26 res=72
 layer "Background" Raster off=0,0 size=40x26
 layer "Paint" Raster off=0,0 size=40x26
+## rotate/90/translucent
+doc 14x20 res=72
+layer "Background" Raster off=0,0 size=14x20
+layer "Paint" Raster off=0,0 size=14x20
+mask 14x20
+layer "Edge" Raster off=0,0 size=14x20
+layer "Shape" Shape
+fill=Winding subs=2
+  closed=1 [11,1.9999999 11,1.9999999 11,1.9999999 0] [9.999999,20 12.999999,16 5.999999,24 1] [-8,17.999998 -8,17.999998 -8,17.999998 0] [-5,4.999999 -9,8.999999 -5,4.999999 0]
+  closed=0 [-12.000002,25.999998 -12.000002,25.999998 -12.000002,25.999998 0] [1.999999,30 -6.000002,31 7.9999986,29 1]
+layer "Text" Text size=6 pos=3,2 box=8,5 transform=-4.371139E-08,-1,2.5,1,-4.371139E-08,2.5,0,0,1
+layer "Smart" SmartObject source=8x8 transform=-4.371139E-08,-1,12,1,-4.371139E-08,3,0,0,1
+layer "Frame" Frame frame=4.999999,1.9999996,11,12 content=2.999999,0.9999995,12,13
+layer "Art" Group artboard=4,2,12,12
+layer "Inner" Raster off=0,0 size=14x20
+note 11,4.5
+count 7.7499995,11
+sampler 1.999999,17
+path Path 1
+fill=Winding subs=2
+  closed=1 [11,1.9999999 11,1.9999999 11,1.9999999 0] [9.999999,20 12.999999,16 5.999999,24 1] [-8,17.999998 -8,17.999998 -8,17.999998 0] [-5,4.999999 -9,8.999999 -5,4.999999 0]
+  closed=0 [-12.000002,25.999998 -12.000002,25.999998 -12.000002,25.999998 0] [1.999999,30 -6.000002,31 7.9999986,29 1]
+work path
+fill=Winding subs=2
+  closed=1 [11,1.9999999 11,1.9999999 11,1.9999999 0] [9.999999,20 12.999999,16 5.999999,24 1] [-8,17.999998 -8,17.999998 -8,17.999998 0] [-5,4.999999 -9,8.999999 -5,4.999999 0]
+  closed=0 [-12.000002,25.999998 -12.000002,25.999998 -12.000002,25.999998 0] [1.999999,30 -6.000002,31 7.9999986,29 1]
+## in_place/horizon
+doc 20x14 res=72
+layer "Background" Raster off=0,0 size=20x14
+layer "Paint" Raster off=10,6 size=30x22
+mask 20x14
+layer "Edge" Raster off=-2,10 size=6x5
+layer "Shape" Shape
+fill=Winding subs=2
+  closed=1 [2,3 2,3 2,3 0] [20,4 16,1 24,8 1] [18,22 18,22 18,22 0] [5,19 9,23 5,19 0]
+  closed=0 [26,26 26,26 26,26 0] [30,12 31,20 29,6 1]
+layer "Text" Text size=6 pos=3,2 box=8,5 transform=1,0,0,0,1,0,0,0,1
+layer "Smart" SmartObject source=8x8 transform=1,0,3,0,1,2,0,0,1
+layer "Frame" Frame frame=2,3,12,9 content=1,2,13,11
+layer "Art" Group artboard=2,2,12,10
+layer "Inner" Raster off=3,3 size=6x6
+note 4.5,3
+count 11,6.25
+sampler 17,12
+guide 1 5.5
+guide 0 7
+slice 1,1,8,6
+path Path 1
+fill=Winding subs=2
+  closed=1 [2,3 2,3 2,3 0] [20,4 16,1 24,8 1] [18,22 18,22 18,22 0] [5,19 9,23 5,19 0]
+  closed=0 [26,26 26,26 26,26 0] [30,12 31,20 29,6 1]
+work path
+fill=Winding subs=2
+  closed=1 [2,3 2,3 2,3 0] [20,4 16,1 24,8 1] [18,22 18,22 18,22 0] [5,19 9,23 5,19 0]
+  closed=0 [26,26 26,26 26,26 0] [30,12 31,20 29,6 1]
 ## bounds
 content -2,0,31,27
 trim 11 0,0,20,14
 trim 10 0,0,20,14
 trim 01 0,0,20,14
 trim 00 0,0,20,14
+trim_sparse 6,4,15,11
 trim_color 3,2,7,5
 trim_color2 1,2,7,6
 anchor TopLeft 0,0

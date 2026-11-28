@@ -320,10 +320,21 @@ impl Matrix {
         Point::new(x * w, y * w)
     }
 
-    /// `MapRect`: the bounds of the mapped corners.
+    /// `MapRect`: the bounds of the mapped corners. With perspective, Skia maps the rectangle as a path clipped in
+    /// front of the horizon (`SkApplyPerspectiveClip::kYes`), so the bounds are those of the visible part (empty
+    /// when none is).
     pub fn map_rect(&self, r: Rect) -> Rect {
-        let pts = [Point::new(r.left, r.top), Point::new(r.right, r.top), Point::new(r.right, r.bottom), Point::new(r.left, r.bottom)]
-            .map(|p| self.map_point(p));
+        let corners = [Point::new(r.left, r.top), Point::new(r.right, r.top), Point::new(r.right, r.bottom), Point::new(r.left, r.bottom)];
+        if self.has_perspective() {
+            let pts: Vec<Point> = self.perspective_clip(&corners).into_iter().map(|p| self.map_point(p)).collect();
+            if pts.is_empty() {
+                return Rect::EMPTY;
+            }
+            return pts.iter().skip(1).fold(Rect::new(pts[0].x, pts[0].y, pts[0].x, pts[0].y), |b, p| {
+                Rect::new(b.left.min(p.x), b.top.min(p.y), b.right.max(p.x), b.bottom.max(p.y))
+            });
+        }
+        let pts = corners.map(|p| self.map_point(p));
         let (mut out, mut first) = (Rect::EMPTY, true);
         for p in pts {
             if first {
@@ -371,6 +382,34 @@ impl Matrix {
         }
         let dd = |a: usize, b: usize, c: usize, e: usize| (dcross(d(a), d(b), d(c), d(e)) * inv) as f32;
         finite([(d(4) * inv) as f32, (-d(1) * inv) as f32, dd(1, 5, 4, 2), (-d(3) * inv) as f32, (d(0) * inv) as f32, dd(3, 2, 0, 5), 0.0, 0.0, 1.0])
+    }
+
+    /// Skia clips perspective geometry this far in front of the horizon (`kW0PlaneDistance`).
+    pub(crate) const W0_PLANE: f32 = 1.0 / 16384.0;
+
+    /// The part of a polygon (in source space) in front of the perspective horizon, as `SkPathPriv::PerspectiveClip`
+    /// cuts it: each edge crossing the plane where the matrix's divisor is `W0_PLANE` is split there.
+    pub(crate) fn perspective_clip(&self, poly: &[Point]) -> Vec<Point> {
+        let v = &self.values;
+        let w = |p: Point| v[6] * p.x + v[7] * p.y + v[8];
+        let mut out = Vec::with_capacity(poly.len() + 2);
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            let (wa, wb) = (w(a), w(b));
+            if wa > Self::W0_PLANE {
+                out.push(a);
+            }
+            if (wa > Self::W0_PLANE) != (wb > Self::W0_PLANE) {
+                let t = (Self::W0_PLANE - wa) / (wb - wa);
+                out.push(Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+            }
+        }
+        out
+    }
+
+    /// Whether the matrix has a perspective row.
+    pub fn is_perspective(&self) -> bool {
+        self.has_perspective()
     }
 
     /// The affine part as tiny-skia's transform; `None` with perspective.
