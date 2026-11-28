@@ -901,8 +901,12 @@ impl Render for MainWindow {
             }))
             // A file drag never presses a button, so a press while one seems to be over the window means it is stale (X11
             // can start one from a file list that arrives after the drag left). Drop it so the release uploads nothing.
-            .capture_any_mouse_down(cx.listener(|v, _: &MouseDownEvent, window, cx| {
+            .capture_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, window, cx| {
                 v.preview_window_press();
+                // A right press starts over: one whose release went missing (a left click while it was held) opens nothing.
+                if e.button == MouseButton::Right {
+                    v.task_right_press = false;
+                }
                 if v.dragged_files.take().is_some() {
                     cx.stop_active_drag(window);
                     cx.notify();
@@ -942,6 +946,8 @@ impl Render for MainWindow {
                 d.child(dismiss_layer(kind, move |_, cx| {
                     entity.update(cx, |v, cx| {
                         v.flyout = None;
+                        // The press the layer took never reaches the window's own listener, which starts a right press over.
+                        v.task_right_press = false;
                         cx.notify();
                     })
                 }))

@@ -15,7 +15,8 @@
 //!   click on the popup's own button leaves the popup closed, as the button never saw the press ([`Kind::Popup`]).
 //!
 //! [`layer`] is that overlay for a GPUI popup: it covers the window under the popup, so nothing under it shows a hover
-//! or scrolls, closes the popup on a press of any button and when the window is deactivated, and for a
+//! or scrolls, closes the popup on a press of any button (on the native title bar too, which Windows reports outside
+//! the client area) and when the window is deactivated, and for a
 //! [`Kind::ContextMenu`] hands the press on to what is under it once the popup is gone.
 //!
 //! Some popups close on a press outside them without the layer (`on_mouse_down_out`), so the press goes on to what is
@@ -98,7 +99,7 @@ pub fn window_layer(
 
 fn cover(kind: Kind, on_close: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
     let on_close: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(on_close);
-    let watch = on_close.clone();
+    let (watch, frame) = (on_close.clone(), on_close.clone());
     div()
         .id("dismiss-layer")
         .occlude()
@@ -134,11 +135,27 @@ fn cover(kind: Kind, on_close: impl Fn(&mut Window, &mut App) + 'static) -> gpui
                         window.defer(cx, move |window, cx| on_close(window, cx));
                     }
                 },
-                |_, _, _, _| {},
+                move |_, _, window, _| {
+                    // `ListenForNonClientClick`: a press on the window's own title bar or frame. Windows sends it to the
+                    // app at a point outside the client area, where no layer is; it goes on to the system (a move).
+                    let frame = frame.clone();
+                    window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture && !PASSING.get() && outside_client(e.position, window.viewport_size()) {
+                            frame(window, cx);
+                            forget();
+                        }
+                    });
+                },
             )
             .absolute()
             .size_0(),
         )
+}
+
+/// Whether a press at `position` is outside a window's client area of size `viewport`: on its native title bar or frame.
+pub fn outside_client(position: Point<Pixels>, viewport: Size<Pixels>) -> bool {
+    let zero = gpui::px(0.0);
+    position.x < zero || position.y < zero || position.x >= viewport.width || position.y >= viewport.height
 }
 
 /// Sends `press` again once the popup it closed is gone: the window is drawn without it first, so the press finds the
@@ -284,6 +301,17 @@ mod tests {
             assert_eq!(press_outside(Kind::ContextMenu, button), Outside { closes: true, passes: true }, "{button:?}");
             assert_eq!(press_outside(Kind::Popup, button), Outside { closes: true, passes: false }, "{button:?}");
         }
+    }
+
+    #[test]
+    fn a_press_on_the_title_bar_is_outside_the_client_area() {
+        let viewport = gpui::size(px(800.0), px(600.0));
+        // Windows sends a press on the native title bar above the client area.
+        assert!(outside_client(point(px(300.0), px(-12.0)), viewport));
+        assert!(outside_client(point(px(-3.0), px(100.0)), viewport));
+        assert!(outside_client(point(px(800.0), px(100.0)), viewport));
+        assert!(!outside_client(point(px(0.0), px(0.0)), viewport));
+        assert!(!outside_client(point(px(799.0), px(599.0)), viewport));
     }
 
     #[test]
