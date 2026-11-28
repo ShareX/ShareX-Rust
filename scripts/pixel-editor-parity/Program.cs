@@ -6,6 +6,12 @@
 
 using PixelEditorRef;
 
+if (args.Length == 2 && args[0] == "ordinal-casing")
+{
+    // Writes the OrdinalIgnoreCase table (src/ordinal_casing.rs); run with DOTNET_SYSTEM_GLOBALIZATION_USENLS=1.
+    return OrdinalCasing.Write(args[1]);
+}
+
 if (args.Length == 3 && args[0] == "verify-projects")
 {
     // Opens the projects the Rust crate saved (args[2]) with the C# core and compares them with the C#-saved ones.

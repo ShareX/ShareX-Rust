@@ -159,49 +159,18 @@ fn shortcuts_in<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, Option<S
     d.deserialize_option(Visitor)
 }
 
-/// `StringComparison.OrdinalIgnoreCase`'s key: each character mapped to its simple upper case on its own. Rust gives
-/// the full mapping, which is one character for all but a few: those with no simple upper case keep themselves (`ß`
-/// stays `ß`, where `to_uppercase` gives `SS`), and the Greek letters with a subscript iota take their title-case
-/// letter (`ᾀ` is `ᾈ`). .NET's ordinal casing also leaves non-ASCII letters that would become ASCII alone (the
-/// dotless `ı`, the long `ſ`).
+/// `StringComparison.OrdinalIgnoreCase`'s key: each character replaced by the one it folds to. The table is what
+/// .NET gives with NLS globalization, which the ShareX host turns on (`ShareX.csproj`): Windows' simple upper case for
+/// characters in the BMP, and nothing outside it. Rust's own casing folds about 500 more (`µ` to `Μ`, letters newer
+/// than the Windows table, every letter outside the BMP), so it isn't used.
 fn ordinal_upper(text: &str) -> String {
+    use crate::ordinal_casing::UPPER;
     text.chars()
-        .map(|c| {
-            if let Some(title) = iota_subscript_upper(c) {
-                return title;
-            }
-            if newer_than_dotnet_casing(c) {
-                return c;
-            }
-            let mut upper = c.to_uppercase();
-            match (upper.next(), upper.next()) {
-                (Some(u), None) if c.is_ascii() || !u.is_ascii() => u,
-                _ => c,
-            }
+        .map(|c| match UPPER.binary_search_by_key(&(c as u32), |&(from, _)| from) {
+            Ok(i) => char::from_u32(UPPER[i].1).unwrap_or(c),
+            Err(_) => c,
         })
         .collect()
-}
-
-/// Small letters whose upper-case pair Rust's Unicode tables have and .NET 11's ordinal casing table doesn't yet
-/// (case pairs added in Unicode 16): .NET keeps them apart from their capitals. Measured by comparing every letter
-/// [`ordinal_upper`] folds with `string.Equals(.., OrdinalIgnoreCase)` on .NET 11.0.100: these 33 differ, and .NET folds
-/// nothing this doesn't. A newer Rust may add more; the test names two of them.
-fn newer_than_dotnet_casing(c: char) -> bool {
-    matches!(c as u32, 0x019B | 0x0264 | 0x1C8A | 0xA7CD | 0xA7CF | 0xA7D3 | 0xA7D5 | 0xA7DB | 0x16EBB..=0x16ED3)
-}
-
-/// The simple upper case of the Greek small letters with a subscript iota (`UnicodeData.txt`), whose full upper case
-/// is two letters.
-fn iota_subscript_upper(c: char) -> Option<char> {
-    let u = c as u32;
-    let mapped = match u {
-        0x1F80..=0x1F87 | 0x1F90..=0x1F97 | 0x1FA0..=0x1FA7 => u + 8,
-        0x1FB3 => 0x1FBC,
-        0x1FC3 => 0x1FCC,
-        0x1FF3 => 0x1FFC,
-        _ => return None,
-    };
-    char::from_u32(mapped)
 }
 
 /// `EditorSettings`, field for field. The window state (`WindowState`) is kept by the window crate's settings file.
@@ -577,11 +546,16 @@ mod tests {
         s.add_recent_file("\u{1F88}.png");
         assert_eq!(s.recent_files[0], "\u{1F88}.png");
         assert_ne!(s.recent_files[1], "\u{1F80}.png");
-        // Letters whose case pair .NET 11 doesn't know stay apart from their capitals, as there.
-        s.add_recent_file("\u{0264}.png");
-        s.add_recent_file("\u{A7CB}.png");
-        s.add_recent_file("\u{1C8A}.png");
-        s.add_recent_file("\u{1C89}.png");
-        assert_eq!(&s.recent_files[..4], ["\u{1C89}.png", "\u{1C8A}.png", "\u{A7CB}.png", "\u{0264}.png"]);
+        // Letters whose case pair Windows' table doesn't have stay apart from their capitals, as do letters outside
+        // the BMP (Deseret) and the micro sign.
+        for (small, capital) in [("\u{0264}", "\u{A7CB}"), ("\u{1C8A}", "\u{1C89}"), ("\u{10428}", "\u{10400}"), ("\u{B5}", "\u{39C}")] {
+            s.add_recent_file(&format!("{small}.png"));
+            s.add_recent_file(&format!("{capital}.png"));
+            assert_eq!(&s.recent_files[..2], [format!("{capital}.png"), format!("{small}.png")]);
+        }
+        // Cyrillic and Greek letters fold.
+        s.add_recent_file("\u{0436}.png");
+        s.add_recent_file("\u{0416}.png");
+        assert_ne!(s.recent_files[1], "\u{0436}.png");
     }
 }
