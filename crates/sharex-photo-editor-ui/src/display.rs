@@ -1,0 +1,268 @@
+//! `DocumentView`'s bitmaps: the flattened composite of every visible layer at document size (`Composite`), the dirty
+//! area waiting to be composited (`MarkDirty`, `Update`), and what the canvas shows (`Display`, `CopyToDisplay`: the
+//! channel view and the red quick mask and alpha channel tints). The display is cut into tiles so a small change
+//! (a brush dab) re-uploads only the tiles it touches.
+
+use gpui::RenderImage;
+use sharex_photo_editor::geometry::RectI;
+use sharex_photo_editor::items::ChannelView;
+use sharex_photo_editor::{blend, color, compositor, LayerBlendMode, Mask, PhotoDocument};
+use std::sync::Arc;
+use tiny_skia::Pixmap;
+
+/// The display's tile size in document pixels.
+pub const TILE: i32 = 256;
+
+/// One display tile: its document pixels and the GPU image of them.
+pub struct Tile {
+    pub rect: RectI,
+    pub image: Arc<RenderImage>,
+}
+
+#[derive(Default)]
+pub struct Display {
+    composite: Option<Pixmap>,
+    dirty: Option<RectI>,
+    tiles: Vec<Tile>,
+    /// Images replaced since the last paint, for the window to drop from the GPU atlas.
+    stale: Vec<Arc<RenderImage>>,
+}
+
+/// What `CopyToDisplay` overlays on the composite.
+pub struct DisplayOptions<'a> {
+    pub channel: ChannelView,
+    /// The selection shown as the quick mask, and whether the quick mask is on with nothing selected.
+    pub quick_mask: Option<&'a Mask>,
+    pub quick_mask_empty: bool,
+    /// The first visible alpha channel.
+    pub visible_channel: Option<&'a Mask>,
+}
+
+impl<'a> DisplayOptions<'a> {
+    /// The options for `doc`, with `show_quick_mask` as `Update(true)` passes it from the canvas.
+    pub fn of(doc: &'a PhotoDocument, show_quick_mask: bool) -> Self {
+        let on = show_quick_mask && doc.quick_mask;
+        DisplayOptions {
+            channel: doc.channel_view,
+            quick_mask: if on { doc.selection() } else { None },
+            quick_mask_empty: on && doc.selection().is_none(),
+            visible_channel: doc.channels.iter().find(|c| c.visible).map(|c| &c.mask),
+        }
+    }
+}
+
+impl Display {
+    /// `MarkDirty`: adds `area` (the whole document for `None`, or when the composite has another size).
+    pub fn mark_dirty(&mut self, area: Option<RectI>, doc_bounds: RectI) {
+        let sized = self.composite.as_ref().is_some_and(|c| c.width() as i32 == doc_bounds.width() && c.height() as i32 == doc_bounds.height());
+        let rect = if sized { area.unwrap_or(doc_bounds) } else { doc_bounds };
+        self.dirty = Some(match self.dirty {
+            Some(existing) => RectI::union(existing, rect),
+            None => rect,
+        });
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.is_some()
+    }
+
+    /// The flattened document, once it has been composited.
+    pub fn composite(&self) -> Option<&Pixmap> {
+        self.composite.as_ref()
+    }
+
+    /// `Update`: composites the dirty area and rebuilds the tiles it touches. Returns the area it updated.
+    pub fn update(&mut self, doc: &PhotoDocument, options: &DisplayOptions) -> Option<RectI> {
+        let mut dirty = self.dirty.take()?;
+        let bounds = doc.bounds();
+        let size_changed = self.composite.as_ref().is_none_or(|c| c.width() as i32 != bounds.width() || c.height() as i32 != bounds.height());
+        if size_changed {
+            self.composite = Pixmap::new(bounds.width().max(1) as u32, bounds.height().max(1) as u32);
+            self.stale.extend(self.tiles.drain(..).map(|t| t.image));
+            dirty = bounds;
+        }
+        dirty.intersect(bounds);
+        if dirty.is_empty() {
+            return None;
+        }
+        let composite = self.composite.as_mut()?;
+        compositor::render(doc, composite, dirty);
+        if size_changed {
+            self.tiles = tile_rects(bounds).into_iter().map(|rect| Tile { rect, image: tile_image(composite, rect, options) }).collect();
+        } else {
+            for tile in self.tiles.iter_mut().filter(|t| t.rect.intersects_with(dirty)) {
+                let image = tile_image(composite, tile.rect, options);
+                self.stale.push(std::mem::replace(&mut tile.image, image));
+            }
+        }
+        Some(dirty)
+    }
+
+    /// Redraws every tile from the composite without compositing again: the channel view, quick mask or a visible
+    /// channel changed (`CopyToDisplay` over the whole document).
+    pub fn refresh_overlays(&mut self, options: &DisplayOptions) {
+        let Some(composite) = self.composite.as_ref() else { return };
+        for tile in &mut self.tiles {
+            let image = tile_image(composite, tile.rect, options);
+            self.stale.push(std::mem::replace(&mut tile.image, image));
+        }
+    }
+
+    pub fn tiles(&self) -> &[Tile] {
+        &self.tiles
+    }
+
+    /// The images replaced since the last call, to drop from the GPU atlas.
+    pub fn take_stale(&mut self) -> Vec<Arc<RenderImage>> {
+        std::mem::take(&mut self.stale)
+    }
+
+    /// Every image, for dropping them all when the view closes.
+    pub fn take_all(&mut self) -> Vec<Arc<RenderImage>> {
+        let mut all = self.take_stale();
+        all.extend(self.tiles.drain(..).map(|t| t.image));
+        self.composite = None;
+        all
+    }
+}
+
+/// The tiles covering `bounds`, row by row.
+pub fn tile_rects(bounds: RectI) -> Vec<RectI> {
+    let mut out = Vec::new();
+    let mut y = bounds.top;
+    while y < bounds.bottom {
+        let mut x = bounds.left;
+        while x < bounds.right {
+            out.push(RectI::new(x, y, (x + TILE).min(bounds.right), (y + TILE).min(bounds.bottom)));
+            x += TILE;
+        }
+        y += TILE;
+    }
+    out
+}
+
+/// `CopyToDisplay` for one pixel of the composite (premultiplied `0xAARRGGBB`).
+pub fn display_pixel(p: u32, x: i32, y: i32, o: &DisplayOptions) -> u32 {
+    let mut p = p;
+    if o.channel != ChannelView::Composite {
+        let (r, g, b, a) = color::unpack(p);
+        let v = match o.channel {
+            ChannelView::Red => r,
+            ChannelView::Green => g,
+            _ => b,
+        } * a;
+        let c = (v * 255.0) as u32;
+        p = 0xFF00_0000 | (c << 16) | (c << 8) | c;
+    }
+    if o.quick_mask.is_some() || o.quick_mask_empty {
+        // Unselected areas are tinted red at 50%.
+        let coverage = o.quick_mask.map_or(1.0, |m| m.get(x, y) as f32 / 255.0);
+        let tint = (1.0 - coverage) * 0.5;
+        if tint > 0.0 {
+            p = blend::composite_pixel(p, 1.0, 0.0, 0.0, tint, LayerBlendMode::Normal, false);
+        }
+    }
+    if let Some(channel) = o.visible_channel {
+        let coverage = channel.get(x, y) as f32 / 255.0;
+        let tint = (1.0 - coverage) * 0.5;
+        if tint > 0.0 {
+            p = blend::composite_pixel(p, 1.0, 0.0, 0.0, tint, LayerBlendMode::Normal, false);
+        }
+    }
+    p
+}
+
+/// One tile of the display as a GPU image: GPUI takes straight BGRA, so the premultiplied pixels are divided back.
+fn tile_image(composite: &Pixmap, rect: RectI, o: &DisplayOptions) -> Arc<RenderImage> {
+    let (w, h) = (rect.width() as u32, rect.height() as u32);
+    let stride = composite.width() as usize * 4;
+    let data = composite.data();
+    let plain = o.channel == ChannelView::Composite && o.quick_mask.is_none() && !o.quick_mask_empty && o.visible_channel.is_none();
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for (row, line) in out.chunks_exact_mut(w as usize * 4).enumerate() {
+        let y = rect.top + row as i32;
+        let start = y as usize * stride + rect.left as usize * 4;
+        for (col, (src, dst)) in data[start..start + w as usize * 4].chunks_exact(4).zip(line.chunks_exact_mut(4)).enumerate() {
+            let p = if plain { color::load(src) } else { display_pixel(color::load(src), rect.left + col as i32, y, o) };
+            let a = (p >> 24) as u8;
+            let (r, g, b) = ((p >> 16) as u8, (p >> 8) as u8, p as u8);
+            let (r, g, b) = match a {
+                0 => (0, 0, 0),
+                255 => (r, g, b),
+                _ => {
+                    let un = |c: u8| ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
+                    (un(r), un(g), un(b))
+                }
+            };
+            dst.copy_from_slice(&[b, g, r, a]);
+        }
+    }
+    let buffer = image::RgbaImage::from_raw(w, h, out).expect("the tile buffer has the tile's size");
+    Arc::new(RenderImage::new([image::Frame::new(buffer)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_cover_the_document_without_overlap() {
+        let rects = tile_rects(RectI::new(0, 0, 600, 300));
+        assert_eq!(rects.len(), 6);
+        assert_eq!(rects[0], RectI::new(0, 0, 256, 256));
+        assert_eq!(rects[2], RectI::new(512, 0, 600, 256));
+        assert_eq!(rects[5], RectI::new(512, 256, 600, 300));
+        let area: i64 = rects.iter().map(|r| r.width() as i64 * r.height() as i64).sum();
+        assert_eq!(area, 600 * 300);
+    }
+
+    #[test]
+    fn dirty_areas_join_and_a_new_size_redraws_everything() {
+        let mut d = Display::default();
+        let bounds = RectI::new(0, 0, 100, 100);
+        d.mark_dirty(Some(RectI::new(10, 10, 20, 20)), bounds);
+        // No composite yet: the whole document.
+        assert_eq!(d.dirty, Some(bounds));
+        d.composite = Pixmap::new(100, 100);
+        d.dirty = None;
+        d.mark_dirty(Some(RectI::new(10, 10, 20, 20)), bounds);
+        d.mark_dirty(Some(RectI::new(50, 5, 60, 15)), bounds);
+        assert_eq!(d.dirty, Some(RectI::new(10, 5, 60, 20)));
+        d.mark_dirty(Some(RectI::new(0, 0, 1, 1)), RectI::new(0, 0, 200, 100));
+        assert_eq!(d.dirty, Some(RectI::new(0, 0, 200, 100)));
+    }
+
+    #[test]
+    fn only_the_touched_tiles_are_rebuilt() {
+        let mut doc = PhotoDocument::new(600, 300);
+        doc.init_history("Open");
+        let mut d = Display::default();
+        d.mark_dirty(None, doc.bounds());
+        let options = DisplayOptions::of(&doc, true);
+        d.update(&doc, &options);
+        assert_eq!(d.tiles().len(), 6);
+        assert!(d.take_stale().is_empty());
+        let before: Vec<_> = d.tiles().iter().map(|t| Arc::as_ptr(&t.image)).collect();
+        d.mark_dirty(Some(RectI::new(250, 10, 260, 20)), doc.bounds());
+        let options = DisplayOptions::of(&doc, true);
+        assert_eq!(d.update(&doc, &options), Some(RectI::new(250, 10, 260, 20)));
+        let after: Vec<_> = d.tiles().iter().map(|t| Arc::as_ptr(&t.image)).collect();
+        let changed: Vec<usize> = (0..6).filter(|&i| before[i] != after[i]).collect();
+        assert_eq!(changed, vec![0, 1]);
+        assert_eq!(d.take_stale().len(), 2);
+    }
+
+    #[test]
+    fn channel_view_and_tints() {
+        let none = DisplayOptions { channel: ChannelView::Composite, quick_mask: None, quick_mask_empty: false, visible_channel: None };
+        assert_eq!(display_pixel(0x8040_2010, 0, 0, &none), 0x8040_2010);
+        // The red channel of half-transparent pure red: straight red 1.0 times alpha 128/255, 128 grey, opaque.
+        let red = DisplayOptions { channel: ChannelView::Red, ..none };
+        assert_eq!(display_pixel(0x8080_0000, 0, 0, &red), 0xFF80_8080);
+        // Quick mask on with nothing selected tints everything red at 50%.
+        let empty = DisplayOptions { quick_mask_empty: true, ..none };
+        let tinted = display_pixel(0xFF00_0000, 0, 0, &empty);
+        assert_eq!(tinted >> 24, 0xFF);
+        assert!((tinted >> 16) & 0xFF >= 0x7F);
+    }
+}
