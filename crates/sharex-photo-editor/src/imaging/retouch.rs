@@ -208,8 +208,8 @@ impl LiveWire {
     pub fn new(image: &Pixmap) -> LiveWire {
         let (width, height) = (image.width() as i32, image.height() as i32);
         let gradient = compute_gradient(image, width, height);
-        // `Enumerable.Max`.
-        let max = gradient.iter().copied().reduce(|a, b| if b > a || b.is_nan() { b } else { a }).unwrap_or(0.0);
+        // `Enumerable.Max`: NaN only when every value is NaN.
+        let max = gradient.iter().copied().reduce(|a, b| if b > a || a.is_nan() { b } else { a }).unwrap_or(0.0);
         let max = max_nan(1e-3, max);
         let cost = gradient.iter().map(|&g| 1.0 - g / max + 0.02).collect();
         LiveWire { width, height, cost, gradient }
