@@ -324,7 +324,7 @@ impl Tool for QuickSelectionTool {
     fn cursor(&self) -> ToolCursor {
         ToolCursor::Brush
     }
-    fn brush_outline_size(&self) -> f32 {
+    fn brush_outline_size(&self, _host: &dyn EditorHost) -> f32 {
         self.size
     }
 
@@ -467,7 +467,7 @@ impl Tool for SelectionBrushTool {
     fn cursor(&self) -> ToolCursor {
         ToolCursor::Brush
     }
-    fn brush_outline_size(&self) -> f32 {
+    fn brush_outline_size(&self, _host: &dyn EditorHost) -> f32 {
         self.size
     }
 

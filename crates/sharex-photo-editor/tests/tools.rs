@@ -14,7 +14,8 @@ use sharex_photo_editor::tiny_skia::Pixmap;
 use sharex_photo_editor::tools::*;
 use sharex_photo_editor::imaging::mask_ops;
 use sharex_photo_editor::resources::{FOREGROUND_TO_BACKGROUND, GradientDefinition, PatternDefinition};
-use sharex_photo_editor::{LayerContent, PhotoDocument, Point, RectI, compositor};
+use sharex_photo_editor::items::AlphaChannel;
+use sharex_photo_editor::{BrushPreset, LayerContent, PhotoDocument, Point, RectI, compositor};
 
 fn d(v: f64) -> String {
     format!("d{:016x}", v.to_bits())
@@ -58,6 +59,7 @@ struct TestHost {
     gradient: GradientDefinition,
     pattern: Option<PatternDefinition>,
     patterns: Vec<PatternDefinition>,
+    timer: Option<ToolId>,
 }
 
 impl TestHost {
@@ -81,6 +83,7 @@ impl TestHost {
             gradient: GradientDefinition::two_color(Color::BLACK, Color::WHITE, FOREGROUND_TO_BACKGROUND),
             pattern: None,
             patterns: vec![PatternDefinition { name: "Test".into(), tile: std::sync::Arc::new(pixmap(1, 7, 5)) }],
+            timer: None,
         }
     }
 }
@@ -160,6 +163,15 @@ impl EditorHost for TestHost {
     fn patterns(&self) -> &[PatternDefinition] {
         &self.patterns
     }
+    fn brush_presets(&self) -> Vec<BrushPreset> {
+        BrushPreset::defaults()
+    }
+    fn start_timer(&mut self, tool: ToolId, _interval_ms: u32) {
+        self.timer = Some(tool);
+    }
+    fn stop_timer(&mut self, _tool: ToolId) {
+        self.timer = None;
+    }
     /// Run at once, as C#'s `TestHost` does.
     fn run_busy(&mut self, job: BusyJob) {
         self.busy = Some(job.message);
@@ -210,13 +222,13 @@ fn flatten(options: &[ToolOption]) -> Vec<(&'static str, String, Option<OptionVa
             ToolOption::ColorButton { id, tooltip, value, none, .. } => {
                 push(id, format!("color {} tip={}", if *none { "none".into() } else { hex(*value) }, q(Some(tooltip))))
             }
+            ToolOption::BrushPicker { id, size, .. } => push(id, format!("brush {} tip={}", picker_size_text(*size), q(Some(sharex_l10n::tr(sharex_l10n::photo_editor::OptionsBuilder_BrushPresetPickerTip))))),
             ToolOption::SelectionMode { id, value } => {
                 for (mode, icon) in SELECTION_MODES {
                     let text = format!("icon {icon} tip={} active={}", q(Some(selection_mode_tip(mode))), (mode == *value) as i32);
                     out.push((id, text, Some(OptionValue::Selection(mode))));
                 }
             }
-            other => panic!("not flattened yet: {other:?}"),
         }
     }
     out
@@ -245,6 +257,7 @@ fn key(name: &str) -> Key {
         "Delete" => Key::Delete,
         "OemOpenBrackets" => Key::OpenBracket,
         "OemCloseBrackets" => Key::CloseBracket,
+        d if d.len() == 2 && d.starts_with('D') => Key::Digit(d[1..].parse().unwrap()),
         l if l.len() == 1 => Key::Letter(l.chars().next().unwrap()),
         other => panic!("key {other}"),
     }
@@ -309,6 +322,41 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                     }
                 }
                 continue;
+            }
+            "bg" => {
+                let v = u32::from_str_radix(&a[1][1..], 16).unwrap();
+                host.background = Color::rgba((v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8);
+                continue;
+            }
+            "locktransparency" => {
+                let doc = host.document.as_mut().unwrap();
+                let id = doc.active_layer.unwrap();
+                doc.find_layer_mut(id).unwrap().lock_transparency = true;
+                continue;
+            }
+            "nosource" => {
+                host.document.as_mut().unwrap().history_mut().set_source(None);
+                continue;
+            }
+            "channel" => {
+                let doc = host.document.as_mut().unwrap();
+                let (w, h) = (doc.width(), doc.height());
+                doc.channels.push(AlphaChannel { name: "Alpha 1".into(), mask: mask_sized(1, w, h), visible: false });
+                doc.active_channel = Some(doc.channels.len() - 1);
+                continue;
+            }
+            "brushpreset" => {
+                let preset = BrushPreset::defaults()[a[1].parse::<usize>().unwrap()].clone();
+                manager.get_mut(tool.unwrap()).unwrap().set_option(&mut host, "brush", OptionValue::Brush(preset));
+            }
+            "brushsize" => manager.get_mut(tool.unwrap()).unwrap().set_option(&mut host, "brushsize", OptionValue::Number(num(a[1]))),
+            "brushhardness" => manager.get_mut(tool.unwrap()).unwrap().set_option(&mut host, "brushhardness", OptionValue::Number(num(a[1]))),
+            "tick" => {
+                let on = host.timer.is_some();
+                if let Some(t) = host.timer {
+                    manager.timer_tick(&mut host, t);
+                }
+                extra = Some(format!("timer={}", on as i32));
             }
             "quickmask" => {
                 host.document.as_mut().unwrap().quick_mask = a[1] == "1";
@@ -438,15 +486,16 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
         last_selection = selection.clone();
         write!(out, " sel={selection} busy={}", q(host.busy.as_deref())).unwrap();
         // The active layer's pixels and mask; each one a tool changed is in tools_layers.bin and tools_masks.bin.
-        if let Some(layer) = doc.active_layer.and_then(|id| doc.find_layer(id))
-            && let LayerContent::Raster(raster) = &layer.content
-        {
-            let pixels = raster.surface.pixmap();
-            let id = format!("{}@{},{},{}x{}", hash(pixels.data()), raster.offset.x, raster.offset.y, pixels.width(), pixels.height());
-            if last_layer.as_ref().is_some_and(|l| *l != id) {
-                layers.insert(format!("layer/{n}.{}", step - 1), pixels.data().to_vec());
+        if let Some(layer) = doc.active_layer.and_then(|id| doc.find_layer(id)) {
+            let mut id = "-".to_string();
+            if let LayerContent::Raster(raster) = &layer.content {
+                let pixels = raster.surface.pixmap();
+                id = format!("{}@{},{},{}x{}", hash(pixels.data()), raster.offset.x, raster.offset.y, pixels.width(), pixels.height());
+                if last_layer.as_ref().is_some_and(|l| *l != id) {
+                    layers.insert(format!("layer/{n}.{}", step - 1), pixels.data().to_vec());
+                }
+                last_layer = Some(id.clone());
             }
-            last_layer = Some(id.clone());
             let mask = layer.mask.as_ref().map_or("-".to_string(), |m| hash(m.data()));
             if let Some(m) = &layer.mask
                 && mask != last_mask
@@ -454,7 +503,7 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                 masks.insert(format!("lmask/{n}.{}", step - 1), m.data().to_vec());
             }
             last_mask = mask.clone();
-            write!(out, " layer={}:{id} lmask={mask} bgl={}", q(Some(&layer.name)), layer.is_background as i32).unwrap();
+            write!(out, " layer={}:{id} lmask={mask} bgl={} layers={}", q(Some(&layer.name)), layer.is_background as i32, doc.root().children().len()).unwrap();
         }
         let prompt = host.prompt.as_ref().map_or("-".to_string(), |p| format!("{},{},{},{}", q(Some(&p.title)), q(Some(&p.label)), q(Some(&p.initial)), p.multiline as i32));
         write!(out, " prompt={prompt}").unwrap();
@@ -750,4 +799,72 @@ fn same_but_selection(a: &str, e: &str) -> bool {
         l
     };
     strip(a) == strip(e)
+}
+
+/// The Art History Brush paints from the history source. Its strokes are random, in C# too, so only that it paints
+/// is checked.
+#[test]
+fn the_art_history_brush_paints_from_the_source() {
+    let mut host = TestHost::new();
+    let mut doc = PhotoDocument::with_options(32, 24, 72.0, false, None);
+    let root = doc.root().id();
+    let layer = raster_at("Base", 0, 32, 24, 0, 0);
+    let id = layer.id();
+    doc.add_to_group(root, layer, None);
+    doc.active_layer = Some(id);
+    doc.init_history("Open");
+    host.document = Some(doc);
+    host.view = Some(DocumentView::new(32, 24));
+    let before = hash(host.document.as_ref().unwrap().find_layer(id).map(|l| match &l.content {
+        LayerContent::Raster(r) => r.surface.pixmap().data().to_vec(),
+        _ => Vec::new(),
+    }).unwrap().as_slice());
+    // Paint the layer white, then paint the source back in with the art brush.
+    let mut manager = ToolManager::new(&host);
+    host.foreground = Color::WHITE;
+    let at = |x: f32, y: f32| ToolInput { doc: Point::new(x, y), left_button: true, ..ToolInput::default() };
+    let brush = manager.get_mut(ToolId::Brush).unwrap();
+    brush.set_option(&mut host, "brushsize", OptionValue::Number(60.0));
+    brush.pointer_down(&mut host, &at(16.0, 12.0));
+    brush.pointer_up(&mut host, &at(16.0, 12.0));
+    let pixels = |host: &TestHost| match &host.document.as_ref().unwrap().find_layer(id).unwrap().content {
+        LayerContent::Raster(r) => r.surface.pixmap().data().to_vec(),
+        _ => Vec::new(),
+    };
+    let white = pixels(&host);
+    assert_ne!(hash(&white), before);
+    let art = manager.get_mut(ToolId::ArtHistoryBrush).unwrap();
+    art.pointer_down(&mut host, &at(16.0, 12.0));
+    for i in 0..10 {
+        art.pointer_move(&mut host, &at(10.0 + i as f32 * 2.0, 12.0));
+    }
+    art.pointer_up(&mut host, &at(30.0, 12.0));
+    assert_ne!(pixels(&host), white, "the art brush painted");
+    assert_eq!(host.document.as_ref().unwrap().history().current().unwrap().name, "Art History Brush");
+}
+
+/// Painting the quick mask paints the selection in place: a stroke that paints nothing, off the canvas, leaves it.
+#[test]
+fn a_stroke_off_the_canvas_keeps_the_quick_mask() {
+    let mut host = TestHost::new();
+    let mut doc = PhotoDocument::with_options(32, 24, 72.0, false, None);
+    let root = doc.root().id();
+    let layer = raster_at("Base", 0, 32, 24, 0, 0);
+    let id = layer.id();
+    doc.add_to_group(root, layer, None);
+    doc.active_layer = Some(id);
+    doc.init_history("Open");
+    doc.set_selection(Some(mask_ops::from_rect(RectI::new(4, 4, 20, 20), 32, 24)));
+    doc.quick_mask = true;
+    host.document = Some(doc);
+    host.view = Some(DocumentView::new(32, 24));
+    let mut manager = ToolManager::new(&host);
+    let at = |x: f32, y: f32| ToolInput { doc: Point::new(x, y), left_button: true, ..ToolInput::default() };
+    let brush = manager.get_mut(ToolId::Brush).unwrap();
+    brush.set_option(&mut host, "brushsize", OptionValue::Number(4.0));
+    brush.pointer_down(&mut host, &at(-50.0, -50.0));
+    brush.pointer_move(&mut host, &at(-60.0, -50.0));
+    brush.pointer_up(&mut host, &at(-60.0, -50.0));
+    let selection = host.document.as_ref().unwrap().selection().expect("the quick mask is still there");
+    assert_eq!(selection.bounds(), RectI::new(4, 4, 20, 20));
 }

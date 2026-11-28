@@ -44,13 +44,17 @@ impl StrokeTarget<'_> {
 
 /// What a dab processor can read of its stroke.
 #[derive(Clone, Copy, Debug)]
-pub struct DabInfo {
+pub struct DabInfo<'a> {
     pub size: f32,
     pub opacity: f32,
     pub lock_transparency: bool,
     /// The target's size.
     pub width: i32,
     pub height: i32,
+    /// The document position of the target's top-left pixel.
+    pub offset: PointI,
+    /// The selection, in document coordinates.
+    pub selection: Option<&'a Mask>,
 }
 
 /// A per-dab callback for tools that transform the pixels already there (`DabProcessor`). `alpha` is the dab's
@@ -141,6 +145,11 @@ impl BrushStroke {
         self.mode
     }
 
+    /// Whether `target` is the size of the one the stroke started on (after an undo it may not be).
+    pub fn fits(&self, target: &StrokeTarget) -> bool {
+        target.size() == (self.width, self.height)
+    }
+
     /// The area painted so far, in document coordinates (`Dirty`).
     pub fn dirty(&self) -> RectI {
         self.dirty
@@ -220,7 +229,15 @@ impl BrushStroke {
         self.apply_selection(rect, &mut alpha);
 
         if self.mode == StrokeMode::Direct {
-            let info = DabInfo { size: self.size, opacity: self.opacity, lock_transparency: self.lock_transparency, width: self.width, height: self.height };
+            let info = DabInfo {
+                size: self.size,
+                opacity: self.opacity,
+                lock_transparency: self.lock_transparency,
+                width: self.width,
+                height: self.height,
+                offset: self.offset,
+                selection: self.selection.as_ref(),
+            };
             if let (Some(processor), StrokeTarget::Color(pixels)) = (self.processor.as_mut(), &mut *target) {
                 processor.process(&info, pixels, rect, &alpha, center);
             }
