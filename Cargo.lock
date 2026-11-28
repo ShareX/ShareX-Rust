@@ -7969,6 +7969,7 @@ dependencies = [
  "serde_json",
  "sharex-imaging",
  "sharex-l10n",
+ "sharex-tools",
  "tiny-skia",
  "zip",
 ]
