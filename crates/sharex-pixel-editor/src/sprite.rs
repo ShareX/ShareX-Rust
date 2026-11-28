@@ -216,6 +216,139 @@ impl Sprite {
         self.active_frame = clamp(active, self.range_from, self.range_to);
     }
 
+    // ------------------------------------------------------------------ frame operations
+
+    /// Inserts a frame at `index` (clamped). With `copy_from` (an index before the insertion) its duration and cels are
+    /// copied: each cel gets its own image sharing the pixels, or the same image when `linked`. Without it the frame is
+    /// empty and takes the duration of the frame before it. Tags at or after the index move along.
+    pub fn insert_frame(&mut self, index: i32, copy_from: Option<i32>, linked: bool) {
+        let index = clamp(index, 0, self.frame_count()) as usize;
+        let info = match copy_from {
+            Some(source) => self.frames[source as usize],
+            None => FrameInfo { duration: self.frames[clamp(index as i32 - 1, 0, self.frame_count() - 1) as usize].duration },
+        };
+        self.frames.insert(index, info);
+        // The new cel of every pixel layer, in drawing order, worked out before any layer changes.
+        let mut new_cels = Vec::new();
+        for id in self.pixel_layer_ids() {
+            let original = copy_from.and_then(|from| self.pixel_layer(id).and_then(|p| p.cels.get(from as usize).copied().flatten()));
+            new_cels.push(original.map(|cel| {
+                let image = if linked { cel.image } else { self.share_image(cel.image).expect("cel image") };
+                Cel { image, opacity: cel.opacity }
+            }));
+        }
+        let mut new_cels = new_cels.into_iter();
+        visit_drawing_order_mut(&mut self.root, &mut |layer| {
+            if let Some(pixels) = layer.as_pixel_mut() {
+                pixels.cels.insert(index, new_cels.next().flatten());
+            }
+        });
+        let index = index as i32;
+        for tag in &mut self.tags {
+            if tag.from >= index {
+                tag.from += 1;
+            }
+            if tag.to >= index {
+                tag.to += 1;
+            }
+        }
+        self.touch();
+    }
+
+    /// Removes frames `from..=to` (clamped). A sprite keeps at least one frame: removing them all keeps the last one,
+    /// emptied. Tags shrink, move along or go, and the frame after the removed ones becomes active.
+    pub fn remove_frames(&mut self, from: i32, to: i32) {
+        let from = clamp(from, 0, self.frame_count() - 1);
+        let mut to = clamp(to, from, self.frame_count() - 1);
+        let mut count = to - from + 1;
+        if count >= self.frame_count() {
+            count = self.frame_count() - 1;
+            to = from + count - 1;
+            visit_drawing_order_mut(&mut self.root, &mut |layer| {
+                if let Some(last) = layer.as_pixel_mut().and_then(|p| p.cels.last_mut()) {
+                    *last = None;
+                }
+            });
+            if count <= 0 {
+                self.touch();
+                return;
+            }
+        }
+        let range = from as usize..(from + count) as usize;
+        self.frames.drain(range.clone());
+        visit_drawing_order_mut(&mut self.root, &mut |layer| {
+            if let Some(pixels) = layer.as_pixel_mut() {
+                pixels.cels.drain(range.clone());
+            }
+        });
+        self.tags.retain_mut(|tag| {
+            let new_from = if tag.from > to { tag.from - count } else { tag.from.min(from) };
+            let new_to = if tag.to > to {
+                tag.to - count
+            } else if tag.to >= from {
+                from - 1
+            } else {
+                tag.to
+            };
+            if new_to < new_from {
+                return false;
+            }
+            tag.from = new_from;
+            tag.to = new_to;
+            true
+        });
+        self.set_active_frame(from.min(self.frame_count() - 1), false);
+        self.touch();
+    }
+
+    /// Moves frames `from..=to` so they start at `target`, an index in the list without them. The range selects them.
+    pub fn move_frames(&mut self, from: i32, to: i32, target: i32) {
+        let count = to - from + 1;
+        let target = clamp(target, 0, self.frame_count() - count);
+        if target == from {
+            return;
+        }
+        let (f, n, t) = (from as usize, count as usize, target as usize);
+        let block: Vec<FrameInfo> = self.frames.drain(f..f + n).collect();
+        self.frames.splice(t..t, block);
+        visit_drawing_order_mut(&mut self.root, &mut |layer| {
+            if let Some(pixels) = layer.as_pixel_mut() {
+                let cels: Vec<Option<Cel>> = pixels.cels.drain(f..f + n).collect();
+                pixels.cels.splice(t..t, cels);
+            }
+        });
+        self.set_range(target, target + count - 1, target);
+        self.touch();
+    }
+
+    /// Reverses the order of frames `from..=to`.
+    pub fn reverse_frames(&mut self, from: i32, to: i32) {
+        let range = from as usize..(to + 1) as usize;
+        self.frames[range.clone()].reverse();
+        visit_drawing_order_mut(&mut self.root, &mut |layer| {
+            if let Some(pixels) = layer.as_pixel_mut() {
+                pixels.cels[range.clone()].reverse();
+            }
+        });
+        self.touch();
+    }
+
+    /// The length of the whole animation in milliseconds.
+    pub fn total_duration(&self) -> i32 {
+        self.frames.iter().map(|f| f.duration).sum()
+    }
+
+    /// The shortest tag holding a frame (the first of equally short ones).
+    pub fn tag_at(&self, frame: i32) -> Option<&Tag> {
+        let mut best: Option<&Tag> = None;
+        for tag in self.tags.iter().filter(|t| frame >= t.from && frame <= t.to) {
+            if best.is_none_or(|b| tag.to - tag.from < b.to - b.from) {
+                best = Some(tag);
+            }
+        }
+        best
+    }
+
     // ------------------------------------------------------------------ layers
 
     pub fn active_layer(&self) -> Option<LayerId> {
