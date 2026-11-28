@@ -206,6 +206,16 @@
       "ScreenRecordDuration": 3.0,
       "ScreenRecordTwoPassEncoding": false,
       "ScreenRecordAskConfirmationOnAbort": false,
+      "ScrollingCaptureOptions": {
+        "StartDelay": 300,
+        "AutoScrollTop": false,
+        "ScrollDelay": 300,
+        "ScrollMethod": "MouseWheel",
+        "ScrollAmount": 2,
+        "AutoIgnoreBottomEdge": true,
+        "AutoUpload": false,
+        "ShowRegion": true
+      },
       "OCROptions": {
         "SingleLine": false,
         "SeparateParagraphs": true,
@@ -701,6 +711,10 @@
     }
   ],
   "ScreenRecordRegion": "0, 0, 0, 0",
+  "AutoCaptureRegion": "0, 0, 0, 0",
+  "AutoCaptureRepeatTime": 60.0,
+  "AutoCaptureMinimizeToTray": true,
+  "AutoCaptureWaitUpload": true,
   "ApplicationVersion": "18.0.1",
   "ProxySettings": {
     "ProxyMethod": "Manual",

@@ -14,7 +14,8 @@ pub struct Color {
 }
 
 impl Color {
-    pub const TRANSPARENT: Color = Color::rgba(0, 0, 0, 0);
+    /// `SKColors.Transparent`, which is transparent white: it matters where colors are interpolated unpremultiplied.
+    pub const TRANSPARENT: Color = Color::rgba(255, 255, 255, 0);
     pub const BLACK: Color = Color::rgb(0, 0, 0);
     pub const WHITE: Color = Color::rgb(255, 255, 255);
 

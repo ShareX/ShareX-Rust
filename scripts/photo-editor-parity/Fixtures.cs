@@ -49,6 +49,15 @@ static class Fixtures
         return s;
     }
 
+    /// <summary>A one-pixel-high tile: the first row of a pattern two pixels high.</summary>
+    public static PixelSurface Row(int kind, int w)
+    {
+        PixelSurface s = PixelSurface.CreateColor(w, 1);
+        Span<uint> px = s.GetPixelSpan();
+        for (int x = 0; x < w; x++) px[x] = Pattern(kind, x, 0, w, 2);
+        return s;
+    }
+
     public static PixelSurface Mask(int kind, int w = Size, int h = Size)
     {
         PixelSurface m = PixelSurface.CreateMask(w, h);
@@ -177,11 +186,25 @@ static class Dump
             case GroupLayer g:
                 sb.Append($" expanded={B(g.Expanded)} artboard={(g.ArtboardBounds is SKRectI a ? $"{a.Left},{a.Top},{a.Right},{a.Bottom}" : "-")}");
                 break;
+            case FillLayer f:
+                sb.Append($" fill={f.FillKind} color={ShareX.PhotoEditor.Imaging.ColorMath.ToHex(f.Color, true)} gradient={Gradient(f.Gradient)} pattern={f.Pattern?.Name ?? "-"} scale={Fixtures.F(f.PatternScale)}");
+                break;
+            case SmartObjectLayer so:
+                sb.Append($" source={so.Source.Width}x{so.Source.Height} px={Fixtures.Hash(Fixtures.Rgba(so.Source.Bitmap))} transform={string.Join(",", so.Transform.Values.Select(Fixtures.F))} filters={so.Filters.Count}");
+                break;
+            case AdjustmentLayer ad:
+                sb.Append($" adjustment={ad.Settings.Kind} values={string.Join(";", ad.Settings.Values.Select(v => $"{v.Key}={Fixtures.F(v.Value)}"))} gradient={(ad.Settings.Gradient != null ? Gradient(ad.Settings.Gradient) : "-")}");
+                break;
         }
+        LayerStyle? st = l.Style;
+        sb.Append(st == null ? " style=-" : $" style={B(st.DropShadow)}{B(st.Stroke)}{B(st.OuterGlow)}{B(st.ColorOverlay)}{B(st.InnerShadow)}/{Fixtures.F(st.StrokeSize)}");
         return sb.ToString();
     }
 
     public static string Name(Layer? l) => l == null ? "-" : $"\"{l.Name}\"";
+
+    public static string Gradient(GradientDefinition g) =>
+        $"{g.Name}/{g.Type}/{Fixtures.F(g.Angle)}/{B(g.Reverse)}/{string.Join(";", g.Stops.Select(s => $"{Fixtures.F(s.Position)}:{ShareX.PhotoEditor.Imaging.ColorMath.ToHex(s.Color, true)}"))}";
 
     public static string B(bool b) => b ? "1" : "0";
 }
