@@ -1177,12 +1177,14 @@ impl HistoryView {
     fn search_popup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let items: Vec<SharedString> = self.search_suggestions().into_iter().map(SharedString::from).collect();
-        let list = sharex_ui::form::combo_list(
+        // The `AutoCompleteBox` gets the process names as strings, so they are SemiBold `TextBlock`s too.
+        let list = sharex_ui::form::combo_list_weighted(
             "search-suggestions",
             items.clone(),
             self.search_selected.unwrap_or(usize::MAX),
             250.0,
             sharex_ui::combo::ListKeys { highlight: None, ring: false, scroll: self.search_scroll.clone() },
+            FontWeight::SEMIBOLD,
             &p,
             by_value(cx, move |this, i: usize, window, cx| {
                 if let Some(text) = items.get(i) {
