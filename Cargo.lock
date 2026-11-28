@@ -7984,6 +7984,7 @@ name = "sharex-photo-editor-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "chrono",
  "gpui-kit",
  "image",
@@ -7998,6 +7999,7 @@ dependencies = [
  "sharex-theme",
  "sharex-ui",
  "tiny-skia",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

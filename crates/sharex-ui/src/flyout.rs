@@ -297,6 +297,8 @@ pub struct FlyoutMenu {
     unfocusable: bool,
     /// The deferred draw priority its submenus start from ([`FlyoutMenu::priority`]).
     priority: usize,
+    /// A window's own look ([`FlyoutMenu::look`]); `None` draws ShareX's styles.
+    look: Option<Rc<MenuLook>>,
     /// Where the menu was in the window in the last frame.
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The level: 0 for the menu itself, one more for each submenu.
@@ -431,6 +433,46 @@ pub(crate) struct Chrome {
     pub(crate) border: Rgba8,
 }
 
+/// A window's own menu look, for windows whose C# theme restyles menus (the Photo and Pixel editors'
+/// `PhotoEditorTheme.axaml`): every colour and size a menu level draws with. Without one ([`FlyoutMenu::look`]) a menu
+/// is drawn in ShareX's own styles, exactly as before.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuLook {
+    /// The palette the highlight, the accent hover and the scroll buttons come from.
+    pub palette: Palette,
+    pub background: Rgba8,
+    pub border: Rgba8,
+    pub radius: f32,
+    /// The presenter's padding above and below the rows (the 4px scroller margins come on top).
+    pub padding_y: f32,
+    pub font_family: &'static str,
+    pub text_size: f32,
+    /// The text line's height relative to its size.
+    pub line_height: f32,
+    pub item_height: f32,
+    pub item_padding_x: f32,
+    pub item_radius: f32,
+    pub text: Rgba8,
+    pub disabled: Rgba8,
+    /// The hovered item: the accent gradient with the accent foreground for all of its text and marks.
+    pub hover_accent: bool,
+    pub check: Rgba8,
+    /// The check mark column (when an item has one) and the space after it.
+    pub check_column: f32,
+    pub check_gap: f32,
+    pub gesture: Rgba8,
+    pub gesture_size: f32,
+    pub gesture_margin: f32,
+    /// The column after the input gestures, when an item has a submenu; the chevron's centre from the column's right
+    /// edge (it may reach past the edge, as a path scaled about its centre does); the chevron's size.
+    pub chevron_column: f32,
+    pub chevron_center: f32,
+    pub chevron_size: f32,
+    pub separator: Rgba8,
+    pub separator_margin_x: f32,
+    pub separator_margin_y: f32,
+}
+
 /// `OverlayCornerRadius` in Fluent 12.1.6, the corner radius of `MenuFlyoutPresenter` and of a `MenuItem`'s popup.
 const PRESENTER_RADIUS: f32 = 5.0;
 
@@ -490,7 +532,14 @@ impl FlyoutMenu {
             unfocusable: false,
             priority: 3,
             bounds: Default::default(),
+            look: None,
         }
+    }
+
+    /// Draws the menu and its submenus in a window's own look instead of ShareX's styles.
+    pub fn look(mut self, look: Rc<MenuLook>) -> Self {
+        self.look = Some(look);
+        self
     }
 
     /// The menu only drawn, as the spacing preview shows it: the pointer and the wheel go through it.
@@ -614,6 +663,7 @@ impl FlyoutMenu {
                     unfocusable: false,
                     priority: self.priority,
                     bounds: Default::default(),
+                    look: self.look.clone(),
                     depth,
                     shared: self.shared.clone(),
                     focus: None,
@@ -851,12 +901,17 @@ impl FlyoutMenu {
     }
 
     fn style(&self) -> Style {
-        Style { full: self.full, plain_separators: self.plain_separators, menu_flyout: self.menu_flyout }
+        Style { full: self.full, plain_separators: self.plain_separators, menu_flyout: self.menu_flyout, look: self.look.as_deref().map(LookSizes::of) }
     }
 
-    /// This menu's size, measured with the theme's font.
+    /// This menu's size, measured with the theme's font (the look's, with one).
     pub fn size(&self, cx: &App) -> gpui::Size<Pixels> {
-        measure_menu(&(self.source)(cx), self.style(), self.trim_toggle, cx)
+        match &self.look {
+            // Once drawn, the size it was laid out at (the bounds are inside the 1px border).
+            Some(_) if self.bounds.get().is_some() => self.bounds.get().map(|b| b.size + gpui::size(px(2.0), px(2.0))).expect("checked"),
+            Some(look) => measure_look(&(self.source)(cx), look, None, cx),
+            None => measure_menu(&(self.source)(cx), self.style(), self.trim_toggle, cx),
+        }
     }
 
     /// This menu's height in device pixels as GPUI lays it out at `scale` ([`device_height`]), for a window sized to
@@ -904,14 +959,22 @@ impl Render for FlyoutMenu {
             (shared.nav.selected(self.depth), shared.nav.adorned(self.depth), keyboard_item)
         };
         let open_row = self.open_child.as_ref().map(|(index, _)| *index);
+        let look = self.look.clone();
+        let p = look.as_ref().map_or(p, |l| l.palette.clone());
         let lit = highlight(&p);
-        let chrome = chrome(self.menu_flyout, self.depth, &p);
+        let chrome = match &look {
+            Some(l) => Chrome { radius: l.radius, border: l.border },
+            None => chrome(self.menu_flyout, self.depth, &p),
+        };
         let (focus_primary, focus_secondary) = crate::focus::focus_colors(&p);
         let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
         let full = self.full;
         let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
         let any_icons = has_icons(&entries);
-        let gesture_width = gesture_column_width(&entries, full, cx);
+        let gesture_width = match &look {
+            Some(l) => look_gesture_width(&entries, l, Some(window), cx),
+            None => gesture_column_width(&entries, full, cx),
+        };
 
         // The scroll buttons: the items with the 4px scroller margins, and the room the menu has for them within its
         // maximum height (below), less its border and padding.
@@ -945,6 +1008,14 @@ impl Render for FlyoutMenu {
         let mut list = div().flex().flex_col().py(px(4.0));
         for (index, entry) in entries.into_iter().enumerate() {
             let row: AnyElement = match entry {
+                FlyoutEntry::Separator if look.is_some() => {
+                    let l = look.as_ref().expect("checked");
+                    div().mx(px(l.separator_margin_x)).my(px(l.separator_margin_y)).h(px(1.0)).bg(hsla(l.separator)).into_any_element()
+                }
+                FlyoutEntry::Item(item) if look.is_some() => {
+                    let l = look.clone().expect("checked");
+                    self.look_row(item, index, &l, LookRow { selected: selected == Some(index), adorned: adorned == Some(index), keyboard: keyboard_item == Some(index), open: open_row == Some(index), any_toggles, any_children, gesture_width }, window, cx)
+                }
                 FlyoutEntry::Separator if self.menu_flyout => div()
                     .mx(px(FLYOUT_SEPARATOR_MARGIN.0))
                     .my(px(FLYOUT_SEPARATOR_MARGIN.1))
@@ -1157,10 +1228,10 @@ impl Render for FlyoutMenu {
                     .on_action(cx.listener(|this, _: &crate::focus::FocusNextControl, window, cx| this.press(Key::Tab, window, cx)))
                     .on_action(cx.listener(|this, _: &crate::focus::FocusPreviousControl, window, cx| this.press(Key::BackTab, window, cx)))
             })
-            .font_family(theme.font_family)
-            .text_size(px(13.0))
-            .line_height(gpui::relative(theme.line_height))
-            .bg(hsla(p.background_menu))
+            .font_family(look.as_ref().map_or(theme.font_family, |l| l.font_family))
+            .text_size(px(look.as_ref().map_or(13.0, |l| l.text_size)))
+            .line_height(gpui::relative(look.as_ref().map_or(theme.line_height, |l| l.line_height)))
+            .bg(hsla(look.as_ref().map_or(p.background_menu, |l| l.background)))
             .border_1()
             .border_color(hsla(chrome.border))
             .rounded(px(chrome.radius))
@@ -1192,7 +1263,140 @@ impl Render for FlyoutMenu {
     }
 }
 
+/// What a row of a look depends on besides its item.
+struct LookRow {
+    selected: bool,
+    adorned: bool,
+    keyboard: bool,
+    open: bool,
+    any_toggles: bool,
+    any_children: bool,
+    gesture_width: f32,
+}
+
 impl FlyoutMenu {
+    /// An item row in a window's own look: the check column when the menu has checks, the header, the input gesture
+    /// after its margin, the chevron column when the menu has submenus; the accent gradient under the pointer.
+    fn look_row(&mut self, item: FlyoutItem, index: usize, l: &MenuLook, r: LookRow, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = &l.palette;
+        let lit = highlight(p);
+        let (focus_primary, focus_secondary) = crate::focus::focus_colors(p);
+        let fg = if item.enabled { l.text } else { l.disabled };
+        let group = SharedString::from(format!("{}-item-{index}", self.id));
+        let accent_fg = p.accent_foreground;
+        let hover_mark = |key: &'static str, size: f32, color: Rgba8, hover: bool| -> AnyElement {
+            if hover {
+                div()
+                    .relative()
+                    .child(icon(key, size, color))
+                    .child(div().absolute().inset_0().invisible().group_hover(group.clone(), |s| s.visible()).child(icon(key, size, accent_fg)))
+                    .into_any_element()
+            } else {
+                icon(key, size, color).into_any_element()
+            }
+        };
+        let hover = item.enabled && l.hover_accent;
+        let mark: Option<AnyElement> = match item.toggle.mark() {
+            Mark::None => None,
+            Mark::Check => Some(hover_mark(sharex_icons::app::CHECK, l.check_column, if item.enabled { l.check } else { l.disabled }, hover)),
+            Mark::Dot => Some(div().size(px(RADIO_DOT)).rounded_full().bg(hsla(fg)).into_any_element()),
+        };
+        let chevron = item.children.is_some().then(|| hover_mark(sharex_icons::app::CHEVRON_RIGHT, l.chevron_size, if r.selected { lit.foreground } else { fg }, hover));
+        let accent_bg = crate::accent_gradient(p);
+        let a11y = item_a11y(&item, r.open, r.keyboard);
+        let mut row = a11y
+            .apply(div().id(index))
+            .group(group)
+            .h(px(l.item_height))
+            .px(px(l.item_padding_x))
+            .rounded(px(l.item_radius))
+            .flex()
+            .items_center()
+            .text_color(hsla(if r.selected { lit.foreground } else { fg }))
+            .when(r.selected, |d| d.bg(hsla(lit.background)))
+            .when(hover, |d| d.hover(move |s| s.bg(accent_bg).text_color(hsla(accent_fg))))
+            .when(r.adorned, |d| crate::focus::adorn(d, focus_primary, focus_secondary))
+            .when(r.any_toggles, |d| d.child(div().flex_none().w(px(l.check_column)).mr(px(l.check_gap)).flex().justify_center().children(mark)))
+            .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .ml(px(l.gesture_margin))
+                    .min_w(px(r.gesture_width))
+                    .flex()
+                    .justify_end()
+                    .text_size(px(l.gesture_size))
+                    .text_color(hsla(if item.enabled { l.gesture } else { fg }))
+                    .when(hover, |d| d.group_hover(SharedString::from(format!("{}-item-{index}", self.id)), move |s| s.text_color(hsla(accent_fg))))
+                    .children(item.gesture.clone()),
+            )
+            .when(r.any_children, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .relative()
+                        .w(px(l.chevron_column))
+                        .h_full()
+                        .children(chevron.map(|c| div().absolute().top_0().bottom_0().right(px(l.chevron_center - l.chevron_size / 2.0)).flex().items_center().child(c))),
+                )
+            });
+        let entity = cx.entity();
+        if item.enabled {
+            let depth = self.depth;
+            row = row.on_hover(cx.listener(move |this: &mut FlyoutMenu, hovered: &bool, _, cx| this.pointer(depth, index, *hovered, cx)));
+            let action = item.action.clone();
+            let stays_open = item.stays_open;
+            let on_close = self.on_close.clone();
+            let children = item.children.clone();
+            if children.is_some() {
+                let (open, close) = (entity.clone(), entity.clone());
+                row = row
+                    .on_a11y_action(gpui::AccessibleAction::Expand, move |_, _, cx| open.update(cx, |this, cx| this.press_submenu(index, cx)))
+                    .on_a11y_action(gpui::AccessibleAction::Collapse, move |_, _, cx| close.update(cx, |this, cx| this.collapse_submenu(index, cx)));
+            }
+            row = row.on_click(move |_, window, cx| {
+                if let Some(a) = &action {
+                    if !stays_open {
+                        on_close(window, cx);
+                    }
+                    a(cx);
+                    if stays_open {
+                        entity.update(cx, |_, cx| cx.notify());
+                    }
+                } else if children.is_some() {
+                    entity.update(cx, |this, cx| this.press_submenu(index, cx));
+                }
+            });
+        }
+        let bounds_store = self.row_bounds.clone();
+        let mut wrapper = div().relative().child(row).child(
+            gpui::canvas(
+                move |bounds, _, _| {
+                    let mut rows = bounds_store.borrow_mut();
+                    if rows.len() <= index {
+                        rows.resize(index + 1, Bounds::default());
+                    }
+                    rows[index] = bounds;
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+        if let Some((open, child)) = &self.open_child
+            && *open == index
+        {
+            let left = self.submenu_opens_left(index, child, window, cx);
+            if let OpenSubmenu::Menu(m) = child {
+                m.update(cx, |c, _| c.prefer_left = left);
+            }
+            let anchor = div().absolute().top_0();
+            let anchor = if left { anchor.left(px(SUBMENU_OVERLAP - f32::from(child.size(cx).width))) } else { anchor.right(px(SUBMENU_OVERLAP)) };
+            wrapper = wrapper.child(anchor.child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(child.view())).with_priority(self.priority + self.id.len())));
+        }
+        wrapper.into_any_element()
+    }
+
     /// A scroll button (`RepeatButton` in `FluentMenuScrollViewer`), docked above or below the items: as wide as the
     /// menu inside its padding, transparent at rest, the base colour at 10% under the pointer and at 40% (and 98% of
     /// its size) while pressed, the chevron in the base colour. It scrolls on a press, never on hover.
@@ -1275,16 +1479,38 @@ struct Style {
     full: bool,
     plain_separators: bool,
     menu_flyout: bool,
+    /// A window's own look: its presenter padding, item height and separator margins.
+    look: Option<LookSizes>,
+}
+
+/// The sizes of a [`MenuLook`] that rows and the presenter are laid out with.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct LookSizes {
+    padding_y: f32,
+    item_height: f32,
+    separator_margin_y: f32,
+}
+
+impl LookSizes {
+    fn of(look: &MenuLook) -> Self {
+        LookSizes { padding_y: look.padding_y, item_height: look.item_height, separator_margin_y: look.separator_margin_y }
+    }
 }
 
 impl Style {
     /// The presenter's padding inside its border: none in a `MenuFlyout`, whose items carry the margins.
     fn padding(self, d: &sharex_theme::Density) -> sharex_theme::Thickness {
+        if let Some(l) = self.look {
+            return sharex_theme::Thickness { left: 0.0, top: l.padding_y, right: 0.0, bottom: l.padding_y };
+        }
         if self.menu_flyout { sharex_theme::Thickness::all(0.0) } else { d.menu_padding }
     }
 
     /// The space beside the rows: a `MenuFlyout`'s 6px item margins, otherwise the presenter's padding.
     fn side_space(self, d: &sharex_theme::Density) -> f32 {
+        if self.look.is_some() {
+            return 0.0;
+        }
         if self.menu_flyout { 2.0 * FLYOUT_ITEM_MARGIN.0 } else { d.menu_padding.left + d.menu_padding.right }
     }
 }
@@ -1300,6 +1526,12 @@ fn entry_height(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density) ->
 
 /// The height of a menu row with each length the row is drawn with passed through `len` (as authored in `render`).
 fn entry_height_with(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density, len: &dyn Fn(f32) -> f32) -> f32 {
+    if let Some(l) = style.look {
+        return match entry {
+            FlyoutEntry::Separator => 2.0 * len(l.separator_margin_y) + len(1.0),
+            _ => len(l.item_height),
+        };
+    }
     match entry {
         FlyoutEntry::Separator if style.menu_flyout => 2.0 * len(FLYOUT_SEPARATOR_MARGIN.1) + len(1.0),
         FlyoutEntry::Separator if style.full => len(1.0) + len(1.0),
@@ -1408,9 +1640,98 @@ fn measure_menu(entries: &[FlyoutEntry], style: Style, trim_toggle: bool, cx: &A
     gpui::size(px(width.ceil()), px(height))
 }
 
+/// The width of a text in a font, as GPUI lays it out.
+fn text_width(text: &str, family: &'static str, size: f32, weight: FontWeight, cx: &App) -> f32 {
+    let system = cx.text_system();
+    let id = system.resolve_font(&gpui::Font { weight, ..gpui::font(family) });
+    text.chars().map(|c| system.advance(id, px(size), c).map(|a| f32::from(a.width)).unwrap_or(0.0)).sum()
+}
+
+/// A line's width as the window shapes it (kerning included), which is how the reference measures a `TextBlock`; the
+/// advance sum of [`text_width`] comes out a few pixels wider on a menu of shortcuts.
+fn shaped_width(text: &str, family: &'static str, size: f32, window: &Window) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let run = gpui::TextRun { len: text.len(), font: gpui::font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    f32::from(window.text_system().layout_line(text, px(size), &[run], None).width)
+}
+
+/// How a look measures a line: shaped in a window, else by its advances (a submenu's size before it is drawn).
+fn look_text_width(text: &str, size: f32, look: &MenuLook, window: Option<&Window>, cx: &App) -> f32 {
+    match window {
+        Some(window) => shaped_width(text, look.font_family, size, window),
+        None => text_width(text, look.font_family, size, FontWeight::NORMAL, cx),
+    }
+}
+
+/// The widest input gesture of a menu in a look.
+fn look_gesture_width(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window>, cx: &App) -> f32 {
+    entries
+        .iter()
+        .filter_map(|e| match e {
+            FlyoutEntry::Item(i) => i.gesture.as_ref(),
+            FlyoutEntry::Separator => None,
+        })
+        .map(|g| look_text_width(g, look.gesture_size, look, window, cx))
+        .fold(0.0, f32::max)
+}
+
+/// The size a menu takes in a look: border, padding, the check column when an item has a check mark, the widest
+/// header, the gesture margin and column, and the chevron column when an item has a submenu.
+fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window>, cx: &App) -> gpui::Size<gpui::Pixels> {
+    let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
+    let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
+    let header = entries
+        .iter()
+        .filter_map(|e| match e {
+            FlyoutEntry::Item(i) => Some(look_text_width(&i.label, look.text_size, look, window, cx)),
+            FlyoutEntry::Separator => None,
+        })
+        .fold(0.0f32, f32::max);
+    let check = if any_toggles { look.check_column + look.check_gap } else { 0.0 };
+    let chevron = if any_children { look.chevron_column } else { 0.0 };
+    let width = 2.0 + 2.0 * look.item_padding_x + check + header + look.gesture_margin + look_gesture_width(entries, look, window, cx) + chevron;
+    let rows: f32 = entries.iter().map(|e| entry_height(e, Style { look: Some(LookSizes::of(look)), ..Style::default() }, &Theme::get(cx).density)).sum();
+    gpui::size(px(width.ceil()), px(2.0 + 2.0 * look.padding_y + 8.0 + rows))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menus_without_a_look_keep_their_sizes() {
+        let d = sharex_theme::Density::default();
+        let item = FlyoutEntry::item("Open", "", |_| {});
+        let sep = FlyoutEntry::Separator;
+        let compact = Style::default();
+        let full = Style { full: true, ..Style::default() };
+        let flyout = Style { full: true, menu_flyout: true, ..Style::default() };
+        let plain = Style { plain_separators: true, ..Style::default() };
+        assert_eq!(entry_height(&item, compact, &d), d.menu_item_height);
+        assert_eq!(entry_height(&sep, compact, &d), d.menu_separator_margin.top + 1.0 + d.menu_separator_margin.bottom);
+        assert_eq!((entry_height(&item, full, &d), entry_height(&sep, full, &d)), (34.0, 2.0));
+        assert_eq!((entry_height(&item, flyout, &d), entry_height(&sep, flyout, &d)), (38.0, 9.0));
+        assert_eq!(entry_height(&sep, plain, &d), 1.0);
+        assert_eq!((compact.padding(&d), compact.side_space(&d)), (d.menu_padding, d.menu_padding.left + d.menu_padding.right));
+        assert_eq!((flyout.padding(&d), flyout.side_space(&d)), (sharex_theme::Thickness::all(0.0), 12.0));
+        let p = Palette::dark();
+        assert_eq!(chrome(false, 0, &p), Chrome { radius: 6.0, border: p.border });
+        assert_eq!(chrome(true, 0, &p), Chrome { radius: PRESENTER_RADIUS, border: presenter_border(&p) });
+        assert_eq!(PRESENTER_RADIUS, 5.0);
+    }
+
+    #[test]
+    fn a_look_sets_the_rows_and_the_presenter() {
+        let d = sharex_theme::Density::default();
+        let look = Style { look: Some(LookSizes { padding_y: 4.0, item_height: 24.0, separator_margin_y: 3.0 }), ..Style::default() };
+        assert_eq!(entry_height(&FlyoutEntry::item("New", "", |_| {}), look, &d), 24.0);
+        assert_eq!(entry_height(&FlyoutEntry::Separator, look, &d), 7.0);
+        assert_eq!((look.padding(&d), look.side_space(&d)), (sharex_theme::Thickness { left: 0.0, top: 4.0, right: 0.0, bottom: 4.0 }, 0.0));
+        // A 24px item, 4px padding and 4px scroller margins inside a 1px border, as the reference's File menu.
+        assert_eq!(device_height(&[FlyoutEntry::item("New", "", |_| {})], look, &d, 1.0), 2.0 + 8.0 + 8.0 + 24.0);
+    }
 
     fn item(entry: FlyoutEntry) -> FlyoutItem {
         match entry {
@@ -1464,7 +1785,7 @@ mod tests {
         // Measured on the C# scroll bar menu: 34px items 2px from the next row, 1px separators 4px from the items, and
         // the first item 7px in from the edge (the 1px border and the 6px margin, no padding).
         let d = sharex_theme::Density::default();
-        let style = Style { full: true, plain_separators: false, menu_flyout: true };
+        let style = Style { full: true, plain_separators: false, menu_flyout: true, look: None };
         assert_eq!(entry_height(&FlyoutEntry::item("Top", "", |_| {}), style, &d), 38.0);
         assert_eq!(entry_height(&FlyoutEntry::Separator, style, &d), 9.0);
         assert_eq!(style.padding(&d), sharex_theme::Thickness::all(0.0));
