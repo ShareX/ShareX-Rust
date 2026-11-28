@@ -41,8 +41,9 @@ pub enum Row {
     Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool, code_menu: Option<Vec<CodeEntry>>, enabled: Option<Get<bool>> },
     /// A multi-line text box ([`Row::text_area`]).
     TextArea { label: Option<SharedString>, get: Get<String>, set: Set<String>, min_height: f32, enabled: Option<Get<bool>> },
-    /// `step`: what a spinner button adds (`Increment`, 1 unless [`Row::step`] sets it).
-    Number { label: SharedString, min: f64, max: f64, step: f64, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString>, enabled: Option<Get<bool>> },
+    /// `step`: what a spinner button adds (`Increment`, 1 unless [`Row::step`] sets it). `single`: the setting is a
+    /// `float` ([`Row::single`]).
+    Number { label: SharedString, min: f64, max: f64, step: f64, single: bool, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString>, enabled: Option<Get<bool>> },
     /// `Button.compact`s in a row ([`Row::button`], [`Row::buttons`]).
     Buttons { buttons: Vec<(SharedString, Action)>, enabled: Option<Get<bool>> },
     /// A text box with buttons after it (`Grid ColumnDefinitions="*,Auto,Auto"`), like a path with Browse and Open.
@@ -99,13 +100,21 @@ impl Row {
     }
 
     pub fn number(label: impl Into<SharedString>, min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Self {
-        Row::Number { label: label.into(), min, max, step: 1.0, get: Rc::new(get), set: Rc::new(set), suffix: None, enabled: None }
+        Row::Number { label: label.into(), min, max, step: 1.0, single: false, get: Rc::new(get), set: Rc::new(set), suffix: None, enabled: None }
     }
 
     /// A number box's spinner step (`Increment`).
     pub fn step(self, step: f64) -> Self {
         match self {
-            Row::Number { label, min, max, get, set, suffix, enabled, .. } => Row::Number { label, min, max, step, get, set, suffix, enabled },
+            Row::Number { label, min, max, single, get, set, suffix, enabled, .. } => Row::Number { label, min, max, step, single, get, set, suffix, enabled },
+            r => r,
+        }
+    }
+
+    /// A number box over a `float` setting, whose value the box takes as `(decimal)value` ([`NumberBox::single`]).
+    pub fn single(self) -> Self {
+        match self {
+            Row::Number { label, min, max, step, get, set, suffix, enabled, .. } => Row::Number { label, min, max, step, single: true, get, set, suffix, enabled },
             r => r,
         }
     }
@@ -174,7 +183,7 @@ impl Row {
             Row::Menu { label, icon, text, menu, min_width, .. } => Row::Menu { label, icon, text, menu, min_width, enabled: e },
             Row::Text { label, get, set, password, code_menu, .. } => Row::Text { label, get, set, password, code_menu, enabled: e },
             Row::TextArea { label, get, set, min_height, .. } => Row::TextArea { label, get, set, min_height, enabled: e },
-            Row::Number { label, min, max, step, get, set, suffix, .. } => Row::Number { label, min, max, step, get, set, suffix, enabled: e },
+            Row::Number { label, min, max, step, single, get, set, suffix, .. } => Row::Number { label, min, max, step, single, get, set, suffix, enabled: e },
             Row::Buttons { buttons, .. } => Row::Buttons { buttons, enabled: e },
             Row::Visible { visible, row } => Row::Visible { visible, row: Box::new(row.with_enabled(enabled)) },
             r => r,
@@ -651,12 +660,20 @@ impl SettingsView {
                     .into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
-            Row::Number { label, min, max, step: increment, get, set, suffix, enabled } => {
+            Row::Number { label, min, max, step: increment, single, get, set, suffix, enabled } => {
                 let value = get(cx);
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let (min, max, increment) = (*min, *max, crate::numeric::Decimal::from_f64(*increment));
                 // `NumericUpDown`'s own value beside its text ([`crate::numeric`]).
-                let number = self.numbers.entry(key.clone()).or_insert_with(|| Rc::new(RefCell::new(NumberBox::new(value, min, max)))).clone();
+                let single = *single;
+                let number = self
+                    .numbers
+                    .entry(key.clone())
+                    .or_insert_with(|| {
+                        let b = NumberBox::new(value, min, max);
+                        Rc::new(RefCell::new(if single { b.single() } else { b }))
+                    })
+                    .clone();
                 let set_text: Set<String> = {
                     let (set, get, number) = (set.clone(), get.clone(), number.clone());
                     Rc::new(move |text: String, cx: &mut App| {

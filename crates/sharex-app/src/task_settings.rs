@@ -161,10 +161,10 @@ impl Pages {
         Row::number(tr(label), min, max, move |cx| t.get(path, cx).as_f64().unwrap_or(0.0), move |v, cx| t.set(path, Value::from(v.trunc() as i64), cx))
     }
 
-    /// A float setting's number box, stepped by 0.1 (`Number(..., 0.1m)`).
+    /// A `float` setting's number box, stepped by 0.1 (`Number(() => (decimal)value, ..., 0.1m)`).
     fn float_number(&self, label: Key, path: &'static str, min: f64, max: f64) -> Row {
         let t = self.t;
-        Row::number(tr(label), min, max, move |cx| f32_number(t.get(path, cx).as_f64().unwrap_or(0.0)), move |v, cx| t.set(path, Value::from(v), cx)).step(0.1)
+        Row::number(tr(label), min, max, move |cx| t.get(path, cx).as_f64().unwrap_or(0.0), move |v, cx| t.set(path, Value::from(v), cx)).step(0.1).single()
     }
 
     /// One half of a `"w, h"` size value.
@@ -1813,12 +1813,6 @@ fn ensure_ui_input_with_enter(
     input_state
 }
 
-/// A `float` setting's value, read as an `f64`, as the number it holds (`(decimal)value`): 0.1 rather than the
-/// 0.10000000149011612 its widening gives, so the box shows 0.1 and steps from it.
-pub(crate) fn f32_number(v: f64) -> f64 {
-    (v as f32).to_string().parse().unwrap_or(v)
-}
-
 type GetNumber = Rc<dyn Fn(&App) -> f64>;
 type SetNumber = Rc<dyn Fn(f64, &mut App)>;
 type StepNumber = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -1830,20 +1824,27 @@ struct NumberSpec {
     step: f64,
     width: f32,
     is_float: bool,
+    /// The setting is a `float`, which the box takes as `(decimal)value` ([`sharex_ui::numeric::NumberBox::single`]).
+    single: bool,
     enabled: bool,
 }
 
 impl NumberSpec {
     const fn int(min: f64, max: f64) -> Self {
-        Self { min, max, step: 1.0, width: 130.0, is_float: false, enabled: true }
+        Self { min, max, step: 1.0, width: 130.0, is_float: false, single: false, enabled: true }
     }
 
     const fn int_step(min: f64, max: f64, step: f64) -> Self {
-        Self { min, max, step, width: 130.0, is_float: false, enabled: true }
+        Self { min, max, step, width: 130.0, is_float: false, single: false, enabled: true }
     }
 
     const fn float(min: f64, max: f64, step: f64) -> Self {
-        Self { min, max, step, width: 130.0, is_float: true, enabled: true }
+        Self { min, max, step, width: 130.0, is_float: true, single: false, enabled: true }
+    }
+
+    const fn single(mut self) -> Self {
+        self.single = true;
+        self
     }
 
     const fn width(mut self, width: f32) -> Self {
@@ -1876,7 +1877,10 @@ fn number_control(
     let number = {
         let fresh = !ui.read(cx).inputs.contains_key(key);
         ui.update(cx, |u, _| {
-            let make = || Rc::new(std::cell::RefCell::new(sharex_ui::numeric::NumberBox::new(stored, spec.min, spec.max)));
+            let make = || {
+                let b = sharex_ui::numeric::NumberBox::new(stored, spec.min, spec.max);
+                Rc::new(std::cell::RefCell::new(if spec.single { b.single() } else { b }))
+            };
             if fresh {
                 u.numbers.insert(key.to_string(), make());
             }

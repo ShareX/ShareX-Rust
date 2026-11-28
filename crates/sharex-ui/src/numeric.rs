@@ -86,6 +86,18 @@ impl Decimal {
         Decimal::parse(&format!("{v}")).unwrap_or(Decimal::ZERO)
     }
 
+    /// A `float` setting as the box's `Value` takes it (`(decimal)value`, which .NET 11 converts exactly): 0.3f is
+    /// 0.300000011920928955078125, and a value with more than 28 digits after the point is rounded to 28.
+    pub fn from_f32(v: f32) -> Self {
+        if !v.is_finite() {
+            return Decimal::ZERO;
+        }
+        // Rust formats a float exactly to the digits asked for; past 40 there's nothing a `decimal` keeps.
+        let text = format!("{:.40}", f64::from(v));
+        let d = Decimal::parse(text.trim_end_matches('0')).unwrap_or(Decimal::ZERO);
+        if d.mantissa == 0 { Decimal::ZERO } else { d }
+    }
+
     /// `decimal.TryParse(text, NumberStyles.Any, NumberFormatInfo)` with the en-US number format (C# uses the current
     /// culture's; #358 tracks the system's decimal separator): white space around
     /// it, a sign before or after it, parentheses for a negative number, a `$`, `,` between the digits before the
@@ -203,25 +215,22 @@ impl Decimal {
             }
             scale = 0;
         }
-        // Too many digits after the point: round them off, halves to even (`decimal` rounds that way).
-        if scale > i64::from(MAX_SCALE) {
-            let drop = (scale - i64::from(MAX_SCALE)) as usize;
-            scale = i64::from(MAX_SCALE);
-            let (keep, dropped) = digits.split_at(digits.len().saturating_sub(drop));
-            let (keep, dropped) = (keep.to_string(), format!("{}{dropped}", "0".repeat(drop - dropped.len())));
-            let first = dropped.as_bytes()[0] - b'0';
-            let rest = dropped[1..].bytes().any(|b| b != b'0');
-            let keep_odd = keep.bytes().last().is_some_and(|b| (b - b'0') % 2 == 1);
-            digits = if first > 5 || (first == 5 && (rest || keep_odd)) { increment(&keep) } else { keep };
+        // Too many digits after the point, or more than the mantissa holds: round digits off after the point, halves
+        // to even, as `decimal` does (`100.0000000000000000000000000001` is 100 with 26 zeros after the point).
+        let mut drop = (scale - i64::from(MAX_SCALE)).max(0) as usize;
+        loop {
+            let rounded = round_off(&digits, drop);
+            let mantissa = (rounded.len() <= 30).then(|| if rounded.is_empty() { Some(0) } else { rounded.parse::<i128>().ok() }).flatten();
+            match mantissa {
+                Some(m) if m <= MAX_MANTISSA => {
+                    let scale = (scale - drop as i64) as u32;
+                    return Some(Decimal { mantissa: if negative { -m } else { m }, scale });
+                }
+                // A whole number past `decimal.MaxValue`.
+                _ if drop as i64 >= scale => return None,
+                _ => drop += 1,
+            }
         }
-        if digits.len() > 30 {
-            return None;
-        }
-        let mantissa: i128 = if digits.is_empty() { 0 } else { digits.parse().ok()? };
-        if mantissa > MAX_MANTISSA {
-            return None;
-        }
-        Some(Decimal { mantissa: if negative { -mantissa } else { mantissa }, scale: scale as u32 })
     }
 
     /// `self + other`, at the larger scale (as `decimal` adds); `None` past what a `decimal` holds.
@@ -245,6 +254,19 @@ impl Decimal {
             self
         }
     }
+}
+
+/// `digits` without its last `drop` digits, rounded halves to even.
+fn round_off(digits: &str, drop: usize) -> String {
+    if drop == 0 {
+        return digits.to_string();
+    }
+    let (keep, dropped) = digits.split_at(digits.len().saturating_sub(drop));
+    let dropped = format!("{}{dropped}", "0".repeat(drop - dropped.len()));
+    let first = dropped.as_bytes()[0] - b'0';
+    let rest = dropped[1..].bytes().any(|b| b != b'0');
+    let keep_odd = keep.bytes().last().is_some_and(|b| (b - b'0') % 2 == 1);
+    if first > 5 || (first == 5 && (rest || keep_odd)) { increment(keep) } else { keep.to_string() }
 }
 
 /// The decimal digits of `digits` plus one.
@@ -290,6 +312,8 @@ pub struct NumberBox {
     max: Decimal,
     refused: bool,
     editing: bool,
+    /// The setting is a `float` ([`NumberBox::single`]).
+    single: bool,
     /// The setting's value as the box last knew it: what it opened with, what typing or the spinner stored, or a
     /// change it took from somewhere else.
     seen: f64,
@@ -299,7 +323,19 @@ impl NumberBox {
     /// A box over a setting that holds `stored`, for numbers `min..=max`.
     pub fn new(stored: f64, min: f64, max: f64) -> Self {
         let (min, max) = (Decimal::from_f64(min), Decimal::from_f64(max));
-        NumberBox { value: Some(Decimal::from_f64(stored)), min, max: max.max(min), refused: false, editing: false, seen: stored }
+        NumberBox { value: Some(Decimal::from_f64(stored)), min, max: max.max(min), refused: false, editing: false, single: false, seen: stored }
+    }
+
+    /// The setting is a `float`: its value is taken as `(decimal)value` ([`Decimal::from_f32`]), so a box over 0.3f
+    /// shows 0.300000011920928955078125 and steps from it, as the C# box does.
+    pub fn single(mut self) -> Self {
+        self.single = true;
+        self.value = Some(self.decimal(self.seen));
+        self
+    }
+
+    fn decimal(&self, stored: f64) -> Decimal {
+        if self.single { Decimal::from_f32(stored as f32) } else { Decimal::from_f64(stored) }
     }
 
     /// The box's value as a number, for screen readers.
@@ -366,7 +402,7 @@ impl NumberBox {
         if !editing && stored != self.seen && !(stored.is_nan() && self.seen.is_nan()) {
             self.seen = stored;
             self.refused = false;
-            self.value = Some(Decimal::from_f64(stored));
+            self.value = Some(self.decimal(stored));
             return Some(self.text());
         }
         left.then(|| self.left())
@@ -442,9 +478,10 @@ mod tests {
         for text in ["", " ", "abc", "1e", "1.2.3", ",5", "--5", "5-5", "(5", "inf", "NaN", "0x10", "1 000", "１２", "- 5", "( 5)"] {
             assert!(Decimal::parse(text).is_none(), "{text:?} is no number");
         }
-        // Past `decimal.MaxValue` is no number either.
+        // Past `decimal.MaxValue` is no number either; digits after the point that don't fit are rounded off.
         assert!(Decimal::parse("79228162514264337593543950335").is_some());
         assert!(Decimal::parse("79228162514264337593543950336").is_none());
+        assert_eq!(d("100.0000000000000000000000000001").to_string(), "100.00000000000000000000000000");
     }
 
     #[test]
@@ -456,6 +493,13 @@ mod tests {
         assert_eq!(Decimal::from_f64(0.5).to_string(), "0.5");
         assert_eq!(Decimal::from_f64(100.0).to_string(), "100");
         assert_eq!(Decimal::from_f64(f64::from(i32::MIN)).to_string(), "-2147483648");
+        // A float converts exactly, as .NET 11's `(decimal)float` does (checked with `dotnet run`).
+        assert_eq!(Decimal::from_f32(0.3).to_string(), "0.300000011920928955078125");
+        assert_eq!(Decimal::from_f32(2.9).to_string(), "2.900000095367431640625");
+        assert_eq!(Decimal::from_f32(3.0).to_string(), "3");
+        assert_eq!(Decimal::from_f32(0.001).to_string(), "0.0010000000474974513053894043");
+        assert_eq!(Decimal::from_f32(1e-10).to_string(), "0.0000000001000000013351431960");
+        assert_eq!(Decimal::from_f32(1e-30).to_string(), "0");
     }
 
     #[test]
@@ -563,6 +607,15 @@ mod tests {
         assert_eq!(b.render(70.0, true), None);
         assert_eq!(b.render(70.0, false).as_deref(), Some("70"));
         assert!(b.can_spin(true));
+        // A float setting's box holds what `(decimal)value` gives, and steps from it: down from 0.3f three times by
+        // 0.1 leaves a remainder above 0, so down stays enabled.
+        let mut b = NumberBox::new(f64::from(0.3f32), 0.0, 60.0).single();
+        assert_eq!(b.text(), "0.300000011920928955078125");
+        for _ in 0..3 {
+            b.spin(false, d("0.1"));
+        }
+        assert_eq!(b.text(), "0.000000011920928955078125");
+        assert!(b.can_spin(false));
         // Typed 2.5 in an int setting stores 2: that is the box's own change, so leaving it shows 2.5.
         let mut b = NumberBox::new(1.0, 0.0, 10.0);
         b.render(1.0, true);
