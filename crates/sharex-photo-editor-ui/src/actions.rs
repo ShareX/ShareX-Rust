@@ -15,6 +15,11 @@ pub const PORTED: &[&str] = &[
     "file.newFromClipboard",
     "file.newFromRegion",
     "file.newFromScreen",
+    "file.save",
+    "file.saveAs",
+    "file.saveCopy",
+    "file.revert",
+    "file.quickExport",
     "file.close",
     "file.closeAll",
     "file.upload",
@@ -119,7 +124,8 @@ impl PhotoEditorWindow {
         match id {
             "file.newFromRegion" => self.services.capture_region.is_some(),
             "file.newFromScreen" => self.services.capture_fullscreen.is_some(),
-            "file.close" | "file.closeAll" => has_doc,
+            "file.close" | "file.closeAll" | "file.save" | "file.saveAs" | "file.saveCopy" | "file.quickExport" => has_doc,
+            "file.revert" => doc.is_some_and(|d| d.file_path.is_some()),
             "file.upload" => has_doc && self.services.upload_image.is_some(),
             "file.runTasks" => has_doc && self.services.run_image_task.is_some(),
             "file.pin" => has_doc && self.services.pin_image.is_some(),
@@ -201,14 +207,14 @@ impl PhotoEditorWindow {
             "file.newFromRegion" | "file.newFromScreen" => self.new_from_capture(id == "file.newFromScreen", window, cx),
             "file.close" => {
                 if let Some(i) = self.active {
-                    self.close_view(i, window, cx);
+                    self.request_close(i, Box::new(|_, _, _, _| {}), window, cx);
                 }
             }
-            "file.closeAll" => {
-                while !self.docs.is_empty() {
-                    self.close_view(self.docs.len() - 1, window, cx);
-                }
-            }
+            "file.closeAll" => self.close_all(Box::new(|_, _, _, _| {}), window, cx),
+            "file.save" | "file.saveAs" => self.save_document(id == "file.saveAs", Box::new(|_, _, _, _| {}), window, cx),
+            "file.saveCopy" => self.save_copy(window, cx),
+            "file.revert" => self.revert(window, cx),
+            "file.quickExport" => self.quick_export(window, cx),
             "file.upload" => self.send_flat(|s| s.upload_image.clone().map(|f| Box::new(move |image, cx: &mut gpui::App| f(image, cx)) as _), cx),
             "file.pin" => self.send_flat(|s| s.pin_image.clone().map(|f| Box::new(move |image, cx: &mut gpui::App| f(image, cx)) as _), cx),
             "file.print" => self.send_flat(|s| s.print_image.clone().map(|f| Box::new(move |image, cx: &mut gpui::App| f(image, cx)) as _), cx),

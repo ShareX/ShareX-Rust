@@ -38,6 +38,8 @@ pub struct PhotoEditorWindow {
     menu_headers: Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     /// The recent files that exist, read when a menu opens (`RecentFiles` checks them as its submenu opens).
     pub(crate) menu_recent: Vec<std::path::PathBuf>,
+    /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
+    closing_confirmed: bool,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
     outline: Option<(sharex_photo_editor::surface::Mask, canvas::SelectionEdges)>,
     /// The drawn ants overlay, kept across frames.
@@ -151,6 +153,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             open_menu: None,
             menu_headers: Default::default(),
             menu_recent: Vec::new(),
+            closing_confirmed: false,
             outline: None,
             ants: Default::default(),
             pending_selection: None,
@@ -440,6 +443,20 @@ impl PhotoEditorWindow {
     /// `OnClosing`: saves the settings, takes the task document's flattened image (`CaptureTaskResult`) and hands it
     /// back to the task.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // `OnClosing`: changed documents are asked about first, one by one; the window closes once they all closed.
+        if !self.closing_confirmed && self.docs.iter().any(|e| e.doc.is_dirty && !e.task) {
+            self.close_all(
+                Box::new(|v, closed, window, cx| {
+                    if closed {
+                        v.closing_confirmed = true;
+                        v.close(window, cx);
+                    }
+                }),
+                window,
+                cx,
+            );
+            return false;
+        }
         self.save_settings(window);
         if let Some(entry) = self.docs.iter().find(|e| e.task) {
             self.task_result = Some(entry.flattened());
@@ -878,7 +895,7 @@ impl PhotoEditorWindow {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |v, _, window, cx| {
                     cx.stop_propagation();
-                    v.close_view(i, window, cx);
+                    v.request_close(i, Box::new(|_, _, _, _| {}), window, cx);
                 }))
                 .child(sharex_ui::icon(sharex_icons::photo_editor::CLOSE, 10.0, c::TEXT));
             out.push(
@@ -897,7 +914,7 @@ impl PhotoEditorWindow {
                     .when(active, |d| d.border_t_2().border_color(hsla(accent)))
                     .tooltip(tooltip(tip))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| v.activate(i, cx)))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, window, cx| v.close_view(i, window, cx)))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, window, cx| v.request_close(i, Box::new(|_, _, _, _| {}), window, cx)))
                     .child(div().whitespace_nowrap().text_color(hsla(if active { c::WHITE } else { c::TAB_INACTIVE_TEXT })).child(documents::tab_text(&entry.doc, entry.view.zoom)))
                     .child(close)
                     .into_any_element(),
