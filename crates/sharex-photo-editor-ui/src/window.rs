@@ -38,8 +38,6 @@ pub struct PhotoEditorWindow {
     menu_headers: Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     /// The recent files that exist, read when a menu opens (`RecentFiles` checks them as its submenu opens).
     pub(crate) menu_recent: Vec<std::path::PathBuf>,
-    /// The style Copy Layer Style keeps for Paste Layer Style (`_copiedStyle`).
-    pub(crate) copied_style: crate::doc_commands::CopiedStyle,
     /// A status message (`SetStatus`); the tool's hint comes with the tools.
     status_text: Option<String>,
     /// Set for a window opened by an after capture task (`TaskDocument`): closing it hands the image back.
@@ -147,7 +145,6 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             open_menu: None,
             menu_headers: Default::default(),
             menu_recent: Vec::new(),
-            copied_style: None,
             status_text: None,
         });
         // `ApplyVisibility` refreshes the start screen as it first shows.

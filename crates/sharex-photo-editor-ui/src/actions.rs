@@ -109,7 +109,7 @@ impl PhotoEditorWindow {
     /// `CanExecute`: whether the command runs now. A command whose part isn't ported yet never does.
     pub(crate) fn can_execute(&self, id: &str) -> bool {
         if crate::doc_commands::ports(id) {
-            return crate::doc_commands::can_execute(id, self.active_doc(), self.copied_style.is_some());
+            return crate::doc_commands::can_execute(id, self.active_doc());
         }
         if !PORTED.contains(&id) {
             return false;

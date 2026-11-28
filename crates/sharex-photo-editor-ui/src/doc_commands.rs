@@ -84,10 +84,24 @@ pub const PORTED: &[&str] = &[
     "select.allLayers",
 ];
 
-/// `layer.adjust.<Kind>`: New Adjustment Layer, a command per kind.
+/// `layer.adjust.<Kind>`: New Adjustment Layer, a command per kind of its menu (`AdjustmentLayerGroups`).
 fn adjustment_layer_kind(id: &str) -> Option<AdjustmentKind> {
     let name = id.strip_prefix("layer.adjust.")?;
-    AdjustmentKind::ALL.iter().copied().find(|k| format!("{k:?}") == name)
+    crate::commands::ADJUSTMENT_LAYER_GROUPS.iter().flat_map(|g| g.iter()).copied().find(|k| format!("{k:?}") == name)
+}
+
+/// The style Copy Layer Style keeps for Paste Layer Style, for every editor window this run (`_copiedStyle`, a
+/// static in the reference).
+static COPIED_STYLE: std::sync::Mutex<Option<LayerStyle>> = std::sync::Mutex::new(None);
+
+fn copied_style() -> Option<LayerStyle> {
+    COPIED_STYLE.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+fn set_copied_style(style: Option<LayerStyle>) {
+    if let Ok(mut s) = COPIED_STYLE.lock() {
+        *s = style;
+    }
 }
 
 /// Whether the module runs `id`.
@@ -134,7 +148,7 @@ fn can_reselect(doc: &PhotoDocument) -> bool {
 }
 
 /// `CanExecute` of the module's commands, on the active document.
-pub fn can_execute(id: &str, doc: Option<&PhotoDocument>, copied_style: bool) -> bool {
+pub fn can_execute(id: &str, doc: Option<&PhotoDocument>) -> bool {
     let Some(doc) = doc else { return false };
     let active = doc.active();
     let has_layer = active.is_some();
@@ -151,7 +165,7 @@ pub fn can_execute(id: &str, doc: Option<&PhotoDocument>, copied_style: bool) ->
         | "layer.smart.convert" | "layer.mergeDown" | "layer.lock" | "layer.link" | "layer.hide" | "layer.selectNext" | "layer.selectPrevious" => has_layer,
         "layer.newViaCut" | "select.deselect" => has_selection,
         "layer.ungroup" => active.is_some_and(|l| l.is_group()),
-        "layer.style.paste" => copied_style && has_layer,
+        "layer.style.paste" => has_layer && COPIED_STYLE.lock().is_ok_and(|s| s.is_some()),
         "layer.mask.revealAll" | "layer.mask.hideAll" => has_layer,
         "layer.mask.revealSelection" | "layer.mask.hideSelection" => has_selection && has_layer,
         "layer.mask.fromTransparency" => active.is_some_and(|l| l.is_raster()),
@@ -172,6 +186,8 @@ pub fn is_checked(id: &str, doc: Option<&PhotoDocument>) -> Option<bool> {
         "layer.mask.edit" => Some(doc.is_some_and(|d| d.editing_mask)),
         "layer.clip" => Some(doc.and_then(|d| d.active()).is_some_and(|l| l.is_clipped)),
         "layer.lock" => Some(doc.and_then(|d| d.active()).is_some_and(|l| l.lock_all)),
+        // Disable is checked while the mask is off.
+        "layer.mask.toggle" => Some(doc.and_then(|d| d.active()).is_some_and(|l| l.mask.is_some() && !l.mask_enabled)),
         _ => None,
     }
 }
@@ -224,10 +240,17 @@ impl PhotoEditorWindow {
         Color::parse_hex(&self.settings.background).unwrap_or(Color::WHITE)
     }
 
-    /// What a command of the core did: a message shown, or nothing more to do (the history state is recorded).
+    /// What a command of the core did: a message shown, or the canvas redrawn after the recorded history state, as
+    /// `Commit` redraws (`InvalidateCanvas`).
     fn outcome(&mut self, outcome: CommandOutcome, window: &mut Window, cx: &mut Context<Self>) {
-        if let CommandOutcome::Message(key) = outcome {
-            self.show_message(tr(key).to_string(), window, cx);
+        match outcome {
+            CommandOutcome::Message(key) => self.show_message(tr(key).to_string(), window, cx),
+            CommandOutcome::Committed(_) => {
+                if let Some(entry) = self.active_entry() {
+                    redraw_after(&mut entry.doc, outcome);
+                }
+            }
+            CommandOutcome::Nothing => {}
         }
         cx.notify();
     }
@@ -244,6 +267,7 @@ impl PhotoEditorWindow {
             if let Some(entry) = self.active_entry() {
                 // `NewAdjustmentLayer`; the Properties panel it shows comes with the panels (#122).
                 entry.doc.new_adjustment_layer(kind, foreground, background);
+                entry.doc.invalidate(None);
             }
             cx.notify();
             return;
@@ -266,11 +290,11 @@ impl PhotoEditorWindow {
                 "layer.duplicate" => doc.duplicate_layers(),
                 "layer.delete" => doc.delete_layers(),
                 "layer.style.copy" => {
-                    self.copied_style = self.docs[self.active.unwrap_or(0)].doc.copy_layer_style();
+                    set_copied_style(doc.copy_layer_style());
                     return;
                 }
-                "layer.style.paste" => match self.copied_style.clone() {
-                    Some(style) => self.docs[self.active.unwrap_or(0)].doc.paste_layer_style(&style),
+                "layer.style.paste" => match copied_style() {
+                    Some(style) => doc.paste_layer_style(&style),
                     None => CommandOutcome::Nothing,
                 },
                 "layer.style.clear" => doc.clear_layer_style(),
@@ -491,14 +515,20 @@ impl PhotoEditorWindow {
     }
 }
 
-/// `w.Commit(name)` for a command that edits the document here.
+/// `Commit`'s `InvalidateCanvas`: a recorded change redraws the whole canvas (the core's commit records the state
+/// only).
+fn redraw_after(doc: &mut PhotoDocument, outcome: CommandOutcome) {
+    if matches!(outcome, CommandOutcome::Committed(_)) {
+        doc.invalidate(None);
+    }
+}
+
+/// `w.Commit(name)` for a command that edits the document here (the canvas is redrawn by [`PhotoEditorWindow`]'s
+/// `outcome`).
 fn commit(doc: &mut PhotoDocument, name: Key) -> CommandOutcome {
     doc.commit(tr(name));
     CommandOutcome::Committed(name)
 }
-
-/// The style a Copy Layer Style keeps for Paste (`_copiedStyle`), per window.
-pub type CopiedStyle = Option<LayerStyle>;
 
 #[cfg(test)]
 mod tests {
@@ -518,12 +548,28 @@ mod tests {
     }
 
     #[test]
-    fn select_all_then_inverse_selects_nothing() {
+    fn a_recorded_layer_change_redraws_the_canvas() {
         let mut doc = PhotoDocument::new(4, 3);
-        let (w, h) = (doc.width(), doc.height());
-        doc.set_selection(Some(mask_ops::from_rect(doc.bounds(), w, h)));
-        let mut mask = doc.selection().map(Mask::deep_clone).expect("selected");
-        mask.make_mut().invert();
-        assert!(mask.data().iter().all(|&v| v == 0));
+        doc.new_layer();
+        let _ = doc.take_changes();
+        let outcome = doc.toggle_hide_layers();
+        redraw_after(&mut doc, outcome);
+        assert!(doc.take_changes().pixels.is_some());
+    }
+
+    #[test]
+    fn adjustment_layers_are_the_menus_kinds() {
+        assert!(ports("layer.adjust.Levels"));
+        assert!(!ports("layer.adjust.HdrToning"));
+    }
+
+    #[test]
+    fn mask_disable_is_checked_while_the_mask_is_off() {
+        let mut doc = PhotoDocument::new(4, 3);
+        doc.new_layer();
+        doc.add_mask(MaskMode::RevealAll);
+        assert_eq!(is_checked("layer.mask.toggle", Some(&doc)), Some(false));
+        doc.toggle_mask_enabled();
+        assert_eq!(is_checked("layer.mask.toggle", Some(&doc)), Some(true));
     }
 }
