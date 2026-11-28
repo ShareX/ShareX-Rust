@@ -173,7 +173,8 @@ enum SlicePrompt {
 #[derive(Default)]
 pub struct SliceSelectTool {
     /// The slice's index, the document's state generation when it was picked and the slice as this tool last left
-    /// it. C# holds the slice object, which an undo, Slices from Guides or a resize takes out of the document.
+    /// it. C# holds the slice object, which an undo, Slices from Guides or a resize takes out of the document; a
+    /// canvas change that only moves the slices keeps it.
     selected: Option<(usize, u64, SliceItem)>,
     handle: i32,
     drag_start: Point,
@@ -184,8 +185,14 @@ pub struct SliceSelectTool {
 impl SliceSelectTool {
     /// The selected slice's index, while it is still the document's.
     pub fn selected(&self, doc: &PhotoDocument) -> Option<usize> {
-        let (i, generation, slice) = self.selected.as_ref()?;
-        (*generation == doc.state_generation() && doc.slices.get(*i) == Some(slice)).then_some(*i)
+        let (i, generation, kept) = self.selected.as_ref()?;
+        let s = doc.slices.get(*i)?;
+        // The same slice, perhaps moved by a canvas change (`ApplyMatrix` offsets slices in place).
+        let same = s.name == kept.name
+            && s.url == kept.url
+            && s.user_slice == kept.user_slice
+            && (s.bounds.width(), s.bounds.height()) == (kept.bounds.width(), kept.bounds.height());
+        (*generation == doc.state_generation() && same).then_some(*i)
     }
 
     fn selected_in(&self, host: &dyn EditorHost) -> Option<usize> {

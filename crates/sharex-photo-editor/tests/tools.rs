@@ -1219,6 +1219,11 @@ fn slice_select_lets_go_of_a_replaced_slice() {
     select.pointer_up(&mut host, &at(15.0, 5.0));
     let selected = |m: &ToolManager, h: &TestHost| m.get_as::<SliceSelectTool>().unwrap().selected(h.document.as_ref().unwrap());
     assert_eq!(selected(&manager, &host), Some(1));
+    // A canvas change that only moves the slices keeps it, as C#'s offsets the slice it holds.
+    let doc = host.document.as_mut().unwrap();
+    sharex_photo_editor::transforms::canvas_size(doc, 40, 30, sharex_photo_editor::transforms::CanvasAnchor::Center, Color::WHITE);
+    assert_eq!(doc.slices[1].bounds.left, 16, "moved");
+    assert_eq!(selected(&manager, &host), Some(1));
     host.document.as_mut().unwrap().guides.push(Guide { horizontal: false, position: 16.0 });
     manager.get_mut(ToolId::Slice).unwrap().set_option(&mut host, "fromguides", OptionValue::Click);
     assert_eq!(selected(&manager, &host), None);
