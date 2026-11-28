@@ -846,6 +846,7 @@ impl Render for SettingsView {
         let nav = div().id("settings-nav").role(gpui::Role::Tree).track_scroll(&scroll);
         let mut nav = crate::focus::list_keys(nav, &focus, visible.len(), current, crate::focus::ListKind::Tree, select).flex_1().overflow_y_scroll().flex().flex_col();
         let brushes = p.tree_view_item();
+        let levels: Vec<usize> = visible.iter().map(|pg| usize::from(pg.level)).collect();
         for (n, page) in visible.iter().enumerate() {
             let selected = page.id == self.selected;
             let id = page.id;
@@ -868,7 +869,10 @@ impl Render for SettingsView {
             nav = nav.child(
                 crate::focus::list_item(tree_item)
                     .min_h(px(d.settings_nav_item_min_height))
-                    .my(px(1.0))
+                    .map(|d| {
+                        let (top, bottom) = tree_item_margins(&levels, n);
+                        d.mt(px(top)).mb(px(bottom))
+                    })
                     .rounded(px(4.0))
                     .flex()
                     .items_center()
@@ -1076,6 +1080,16 @@ const TREE_CHEVRON_MARGIN: f32 = 12.0;
 /// Where a level-0 item's content starts: the chevron's column, as wide on an item without children.
 const TREE_CHEVRON_COLUMN: f32 = TREE_CHEVRON_MARGIN + TREE_CHEVRON_SIZE + TREE_CHEVRON_MARGIN;
 
+/// The top and bottom margins of the `n`th shown item, whose levels are `levels`. Each `TreeViewItem` has `Margin`
+/// 0,1 around its header and its children, so a parent's bottom margin comes after its last child: 1px from a parent
+/// to its first child, 2 between siblings, 3 from a last child to the next parent.
+fn tree_item_margins(levels: &[usize], n: usize) -> (f32, f32) {
+    let level = levels[n];
+    let next = levels.get(n + 1).copied().unwrap_or(0);
+    let bottom = if next > level { 0 } else { 1 + level - next };
+    (1.0, bottom as f32)
+}
+
 /// The chevron's outline in the toggle whose top left corner is `origin`: the `Path` has `Stretch="Uniform"` and is
 /// centred, so the path's bounds are scaled to fit the 12px square (12 x 6 expanded, 6 x 12 collapsed).
 fn tree_chevron_points(expanded: bool, origin: (f32, f32)) -> [(f32, f32); 6] {
@@ -1135,6 +1149,18 @@ mod tests {
         assert_eq!(tree_chevron_points(false, (0.0, 0.0))[1], (9.0, 6.0));
         // A level-0 item's content starts after the 12 + 12 + 12 chevron column.
         assert_eq!(TREE_CHEVRON_COLUMN, 36.0);
+    }
+
+    #[test]
+    fn a_parents_margin_comes_after_its_children() {
+        // General, Notifications, Image, Effects, Thumbnail, Capture (Task settings).
+        let levels = [0, 1, 0, 1, 1, 0];
+        let gaps: Vec<f32> = (0..levels.len() - 1).map(|n| tree_item_margins(&levels, n).1 + tree_item_margins(&levels, n + 1).0).collect();
+        assert_eq!(gaps, [1.0, 3.0, 1.0, 2.0, 3.0]);
+        // A flat list (Application settings): 2px between items, 1 at either end.
+        assert_eq!(tree_item_margins(&[0, 0, 0], 0), (1.0, 1.0));
+        // The last child closes its parent too.
+        assert_eq!(tree_item_margins(&[0, 1], 1), (1.0, 2.0));
     }
 
     #[test]
