@@ -63,6 +63,11 @@ static class Part10
         _ => null
     };
 
+    /// <summary>The values the Photo editor's dialog stores (CreateParameterEditor): every parameter it has an editor
+    /// for, which file paths have not, in order.</summary>
+    static Dictionary<string, object?> Dialog(ImageEffectBase effect, Func<EffectParameter, object?> value) =>
+        effect.Parameters.Where(p => p is not FilePathEffectParameter).ToDictionary(p => p.Key, value);
+
     static string Describe(EffectParameter p) => p switch
     {
         SliderEffectParameter s => $"slider {D(s.Minimum)} {D(s.Maximum)} {D(s.DefaultValue)}",
@@ -119,13 +124,54 @@ static class Part10
             w.Add("roundtrip/straight", W, H, straight);
             w.Add("roundtrip/back", ImageOps.Convert(unpremul));
         }
+        unsafe
+        {
+            // Every valid premultiplied pair (channel at most alpha), 256 to a row: R = G = B = channel.
+            int count = 256 * 257 / 2, rows = (count + 255) / 256;
+            using SKBitmap premul = ImageOps.CreateBitmap(256, rows);
+            premul.Erase(SKColors.Transparent);
+            uint* p = (uint*)premul.GetPixels();
+            int k = 0;
+            for (int a = 0; a < 256; a++)
+                for (int c = 0; c <= a; c++, k++) p[k] = ((uint)a << 24) | ((uint)c << 16) | ((uint)c << 8) | (uint)c;
+            using SKBitmap unpremul = new(new SKImageInfo(256, rows, SKColorType.Bgra8888, SKAlphaType.Unpremul));
+            using (SKPixmap pixmap = premul.PeekPixels()) pixmap.ReadPixels(unpremul.Info, unpremul.GetPixels(), unpremul.RowBytes);
+            byte[] raw = new byte[256 * rows * 4];
+            byte* u = (byte*)unpremul.GetPixels();
+            for (int i = 0; i < 256 * rows; i++) { raw[i * 4] = u[i * 4 + 2]; raw[i * 4 + 1] = u[i * 4 + 1]; raw[i * 4 + 2] = u[i * 4]; raw[i * 4 + 3] = u[i * 4 + 3]; }
+            w.Add("roundtrip/all/straight", 256, rows, raw);
+            // Every straight pair: x the channel, y the alpha.
+            using SKBitmap straightAll = new(new SKImageInfo(256, 256, SKColorType.Bgra8888, SKAlphaType.Unpremul));
+            uint* q = (uint*)straightAll.GetPixels();
+            for (int a = 0; a < 256; a++)
+                for (int c = 0; c < 256; c++) q[a * 256 + c] = ((uint)a << 24) | ((uint)c << 16) | ((uint)c << 8) | (uint)c;
+            w.Add("roundtrip/all/premultiplied", ImageOps.Convert(straightAll));
+        }
+        // A portrait image resized with the aspect ratio kept (C# anchors on the largest dimension), and a fractional
+        // value of an integer slider (rounded half to even).
+        {
+            Type resize = types.First(t => t.Name == "ResizeImageEffect");
+            using SKBitmap portrait = Surface(0, 20, 24).Bitmap;
+            using SKBitmap resized = SmartFilterFactory.LibraryFunc(resize, new Dictionary<string, object?> { ["width"] = 100m, ["height"] = 100m, ["maintain_aspect_ratio"] = true })(portrait);
+            sb.Append($"special resize/portrait: {resized.Width}x{resized.Height}\n");
+            w.Add("special/resize/portrait", 48, 48, Sampled(resized));
+            Type outline = types.First(t => t.Name == "OutlineImageEffect");
+            foreach (double size in new[] { 2.5, 3.5 })
+            {
+                using SKBitmap source = Surface(0, W, H).Bitmap;
+                using SKBitmap o = SmartFilterFactory.LibraryFunc(outline, new Dictionary<string, object?> { ["size"] = size })(source);
+                sb.Append($"special outline/{size.ToString(CultureInfo.InvariantCulture)}: {o.Width}x{o.Height}\n");
+                if (o.Width * o.Height <= 64 * 64) w.Add($"special/outline/{size.ToString(CultureInfo.InvariantCulture)}", o);
+                else w.Add($"special/outline/{size.ToString(CultureInfo.InvariantCulture)}", 48, 48, Sampled(o));
+            }
+        }
         foreach (Type t in types)
         {
             ImageEffectBase effect = (ImageEffectBase)Activator.CreateInstance(t)!;
             foreach ((string label, Dictionary<string, object?> values) in new[]
                      {
                          ("defaults", new Dictionary<string, object?>()),
-                         ("alternate", effect.Parameters.ToDictionary(p => p.Key, Alternate)),
+                         ("alternate", Dialog(effect, Alternate)),
                      })
             {
                 if (label == "alternate" && effect.Parameters.Count == 0) continue;
@@ -145,13 +191,13 @@ static class Part10
         }
 
         // Smart filters made from effects with the values the dialog stores, and their recipes.
-        foreach (Type t in types.Take(6).Concat(types.Where(t => t.Name.Contains("Blur") || t.Name.Contains("Pixelate") || t.Name.Contains("Border"))).Distinct())
+        foreach (Type t in types.Take(6).Concat(types.Where(t => t.Name.Contains("Blur") || t.Name.Contains("Pixelate") || t.Name.Contains("Border") || t.Name.Contains("DrawImage"))).Distinct())
         {
             ImageEffectBase effect = (ImageEffectBase)Activator.CreateInstance(t)!;
-            Dictionary<string, object?> values = effect.Parameters.ToDictionary(p => p.Key, Alternate);
+            Dictionary<string, object?> values = Dialog(effect, Alternate);
             SmartFilter f = SmartFilterFactory.CreateLibrary(effect.Name, t, values, 2);
             sb.Append($"smart {f.Name}|{f.Key}|{f.Recipe!.Kind}|{f.Recipe.Id}|{string.Join(",", f.Recipe.Library!.Select(v => $"{v.Key}={v.Value}"))}\n");
-            Dictionary<string, object?> defaults = effect.Parameters.ToDictionary(p => p.Key, Default);
+            Dictionary<string, object?> defaults = Dialog(effect, Default);
             SmartFilter d = SmartFilterFactory.CreateLibrary(effect.Name, t, defaults, 0);
             sb.Append($"smart {d.Name}|{d.Key}|{d.Recipe!.Kind}|{d.Recipe.Id}|{string.Join(",", d.Recipe.Library!.Select(v => $"{v.Key}={v.Value}"))}\n");
         }
@@ -164,6 +210,15 @@ static class Part10
                      ("badNumber", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "d:abc" } }),
                      ("badEnum", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "e:Nope.Type|Value" } }),
                      ("short", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "d" } }),
+                     ("unicode", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "d\U0001F4A5" } }),
+                     ("enumNoPipe", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "e:NoPipe" } }),
+                     ("decimalNaN", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "m:NaN" } }),
+                     ("decimalExponent", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "m:1e2" } }),
+                     ("decimalGrouped", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "m:1,234.5" } }),
+                     ("decimalHuge", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "m:99999999999999999999999999999" } }),
+                     ("decimalSpaces", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "m: -12.5 " } }),
+                     ("colorBad", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "c:XYZ" } }),
+                     ("intBad", new SmartFilterRecipe { Kind = "library", Id = first.FullName!, Library = new() { ["x"] = "i:1.5" } }),
                  })
         {
             SmartFilter? r = SmartFilterFactory.Restore("Name", "Key", false, recipe);

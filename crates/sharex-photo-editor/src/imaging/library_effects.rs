@@ -27,6 +27,9 @@ pub struct LibraryType {
     pub id: &'static str,
     /// The choice parameters' enum types, by parameter key.
     pub enums: &'static [LibraryEnum],
+    /// The sliders declared with `EffectParameters.IntSlider`, which round their value half to even
+    /// (`(int)Math.Round(value)`).
+    pub int_sliders: &'static [&'static str],
 }
 
 /// The enum a choice parameter's options are values of, with its members in the options' order.
@@ -84,15 +87,14 @@ pub enum StoredValue {
 /// `DecodeValue`. `None` where C# throws (a number that does not parse, an enum without `|`), which makes `Restore`
 /// leave the filter out; an enum type C# cannot find reads as [`StoredValue::None`].
 pub fn decode_value(text: &str) -> Option<StoredValue> {
-    let mut chars = text.chars();
-    let (Some(tag), Some(_)) = (chars.next(), chars.next()) else { return Some(StoredValue::None) };
-    let body = &text[tag.len_utf8() + 1..];
+    // `text[2..]`: everything after the tag and its separator (counted in characters, so a stray multi-byte
+    // character is not cut; C# then fails to parse it, as this does).
+    let mut chars = text.char_indices();
+    let (Some((_, tag)), Some((i, second))) = (chars.next(), chars.next()) else { return Some(StoredValue::None) };
+    let body = &text[i + second.len_utf8()..];
     Some(match tag {
         'd' => StoredValue::Double(parse_float(body)?),
-        'm' => {
-            parse_float(body)?;
-            StoredValue::Decimal(body.to_string())
-        }
+        'm' => StoredValue::Decimal(parse_decimal(body)?),
         'b' => StoredValue::Bool(body == "1"),
         's' => StoredValue::Text(body.to_string()),
         'c' => StoredValue::Color(u32::from_str_radix(body.trim(), 16).ok()?),
@@ -108,6 +110,35 @@ pub fn decode_value(text: &str) -> Option<StoredValue> {
         }
         _ => StoredValue::None,
     })
+}
+
+/// `decimal.Parse` with the invariant culture (`NumberStyles.Number`): white space around, a leading sign, group
+/// separators in the whole part, one decimal point, no exponent, and at most `decimal.MaxValue`. Returns the value as
+/// invariant text without group separators.
+fn parse_decimal(text: &str) -> Option<String> {
+    let t = text.trim_matches(|c: char| c == ' ' || ('\t'..='\r').contains(&c));
+    let (sign, digits) = match t.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", t.strip_prefix('+').unwrap_or(t)),
+    };
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if !whole.starts_with(|c: char| c.is_ascii_digit()) && !(whole.is_empty() && !fraction.is_empty()) {
+        return None;
+    }
+    if !whole.chars().all(|c| c.is_ascii_digit() || c == ',') || !fraction.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let whole: String = whole.chars().filter(|&c| c != ',').collect();
+    if whole.is_empty() && fraction.is_empty() {
+        return None;
+    }
+    // `decimal.MaxValue` is 79,228,162,514,264,337,593,543,950,335.
+    let significant = whole.trim_start_matches('0');
+    if significant.len() > 29 || (significant.len() == 29 && significant > "79228162514264337593543950335") {
+        return None;
+    }
+    let whole = if whole.is_empty() { "0" } else { &whole };
+    Some(if fraction.is_empty() { format!("{sign}{whole}") } else { format!("{sign}{whole}.{fraction}") })
 }
 
 /// `double.Parse` with the invariant culture: Rust's parser, without the `inf` .NET does not read.
@@ -190,6 +221,7 @@ pub fn values_from_recipe(ty: &LibraryType, definition: &EffectDefinition, store
         let Some((_, text)) = stored.iter().find(|(k, _)| k == param.key) else { continue };
         let Some(stored) = decode_value(text) else { continue };
         let value = match (param.kind, stored) {
+            (ParamKind::Slider { .. }, StoredValue::Double(v)) if ty.int_sliders.contains(&param.key) => Value::Number(v.round_ties_even()),
             (ParamKind::Slider { .. }, StoredValue::Double(v)) => Value::Number(v),
             (ParamKind::Number { .. }, StoredValue::Decimal(m)) => Value::Number(m.trim().parse().unwrap_or(0.0)),
             (ParamKind::Number { .. }, StoredValue::Double(v)) => Value::Number(v),
@@ -212,12 +244,16 @@ pub fn values_from_recipe(ty: &LibraryType, definition: &EffectDefinition, store
 }
 
 /// `SmartFilterFactory.CreateLibrary`: a smart filter running an effect with these values; `index` is its place on
-/// the smart object.
+/// the smart object. It stores what the Photo editor's dialog stores: every parameter it has an editor for, which
+/// file paths have not.
 pub fn create_library(ty: &LibraryType, name: &str, values: &Values, index: usize) -> SmartFilter {
     let params = values.params();
     let mut library = Vec::new();
     let mut shown = Vec::new();
     for (i, p) in params.iter().enumerate() {
+        if matches!(p.kind, ParamKind::FilePath { .. }) {
+            continue;
+        }
         library.push((p.key.to_string(), encode_value(ty, p.key, &p.kind, values.get(i))));
         shown.push(format!("{}={}", p.key, display_value(ty, p.key, &p.kind, values.get(i))));
     }
@@ -236,13 +272,28 @@ pub fn apply(recipe: &SmartFilterRecipe, source: &Pixmap) -> Pixmap {
     let Some(ty) = LibraryType::by_full_name(&recipe.id) else { return source.clone() };
     let Some(definition) = ty.definition() else { return source.clone() };
     let values = values_from_recipe(ty, definition, recipe.library.as_deref().unwrap_or(&[]));
-    let result = definition.apply(&unpremultiply(source), &values);
+    let straight = unpremultiply(source);
+    let result = if ty.id == "resize_image" {
+        // The C# effect keeps the aspect ratio on the largest dimension (`AspectRatioAnchor`, not a parameter); the
+        // port picks the side changed last, which a recipe has no notion of.
+        let (w, h) = effects::resize_target_size(
+            straight.width(),
+            straight.height(),
+            values.int("width"),
+            values.int("height"),
+            values.bool("maintain_aspect_ratio"),
+            effects::ResizeAnchor::LargestDimension,
+        );
+        effects::resize_image(&straight, w, h)
+    } else {
+        definition.apply(&straight, &values)
+    };
     premultiply(&result)
 }
 
 /// Skia's premultiplied to straight conversion (`SKPixmap.ReadPixels` into an unpremultiplied bitmap), as its raster
-/// pipeline does it: bytes loaded as `byte * (1/255)`, each channel times `1 / alpha`, stored as
-/// `trunc(v * 255 + 0.5)` (no fused multiply-add on x64).
+/// pipeline does it on x64: bytes loaded as `byte * (1/255)`, each channel times `1 / alpha`, stored rounded half to
+/// even (`_mm_cvtps_epi32`). Checked on every channel and alpha pair.
 pub fn unpremultiply(source: &Pixmap) -> RgbaImage {
     const INV_255: f32 = 1.0 / 255.0;
     let mut out = RgbaImage::new(source.width(), source.height());
@@ -253,7 +304,7 @@ pub fn unpremultiply(source: &Pixmap) -> RgbaImage {
             continue;
         }
         let scale = 1.0 / (a as f32 * INV_255);
-        let ch = |c: u8| ((c as f32 * INV_255 * scale).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        let ch = |c: u8| ((c as f32 * INV_255 * scale).clamp(0.0, 1.0) * 255.0).round_ties_even() as u8;
         o.0 = [ch(p[0]), ch(p[1]), ch(p[2]), a];
     }
     out

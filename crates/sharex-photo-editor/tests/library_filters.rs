@@ -51,8 +51,14 @@ fn the_type_table_is_the_csharp_assembly() {
         assert_eq!(enums.len(), t.enums.len(), "{}: choice parameters", t.id);
         for ((key, desc), e) in enums.iter().zip(t.enums) {
             assert_eq!(*key, e.key);
-            let members: Vec<&str> = desc.split_once(' ').unwrap().1.split_once(' ').unwrap().1.split(';').map(|o| o.rsplit('|').next().unwrap()).collect();
+            let options: Vec<(&str, &str)> = desc.split_once(' ').unwrap().1.split_once(' ').unwrap().1.split(';').map(|o| o.rsplit_once('=').unwrap().1.rsplit_once('|').unwrap()).collect();
+            let members: Vec<&str> = options.iter().map(|o| o.1).collect();
             assert_eq!(members, e.members, "{}.{key}", t.id);
+            assert!(options.iter().all(|o| o.0 == e.type_name), "{}.{key}: enum type {}", t.id, e.type_name);
+        }
+        // The integer sliders are sliders of the effect.
+        for key in t.int_sliders {
+            assert!(d.params.iter().any(|(k, desc)| k == key && desc.starts_with("slider ")), "{}.{key}: not a slider", t.id);
         }
         // The port has the effect, with the same parameters in the same order.
         match t.definition() {
@@ -70,20 +76,30 @@ fn the_type_table_is_the_csharp_assembly() {
 #[test]
 fn premultiplication_matches_skia() {
     let goldens = read_pixels("library.bin");
-    let get = |n: &str| &goldens.iter().find(|(name, _)| name == n).unwrap().1;
+    let get = |n: &str| &goldens.iter().find(|(name, _)| name == n).unwrap_or_else(|| panic!("no golden {n}")).1;
     let straight = library_effects::unpremultiply(&pixmap(0, W, H));
-    if let Ok(dir) = std::env::var("PE_DEBUG_DIR") {
-        let g = &get("roundtrip/straight").rgba;
-        let src = pixmap(0, W, H);
-        let lines: Vec<String> = straight.as_raw().chunks(4).zip(g.chunks(4)).zip(src.data().chunks(4)).filter(|((a, b), _)| a != b).map(|((a, b), p)| format!("{p:?} rust {a:?} c# {b:?}")).collect();
-        std::fs::write(format!("{dir}/unpremul.txt"), lines.join("
-")).unwrap();
-    }
     let d = diff(straight.as_raw(), &get("roundtrip/straight").rgba);
     assert_eq!(d.channels, 0, "unpremultiply: max {} in {} channels", d.max, d.channels);
     let back = library_effects::premultiply(&straight);
     let d = diff(back.data(), &get("roundtrip/back").rgba);
     assert_eq!(d.channels, 0, "premultiply: max {} in {} channels", d.max, d.channels);
+
+    // Every valid premultiplied pair (channel at most alpha), 256 to a row, the rest of the last row transparent.
+    let g = get("roundtrip/all/straight");
+    let mut all = Pixmap::new(256, g.height as u32).unwrap();
+    let mut k = 0;
+    for a in 0..=255u8 {
+        for c in 0..=a {
+            all.data_mut()[k * 4..k * 4 + 4].copy_from_slice(&[c, c, c, a]);
+            k += 1;
+        }
+    }
+    let d = diff(library_effects::unpremultiply(&all).as_raw(), &g.rgba);
+    assert_eq!(d.channels, 0, "unpremultiply, every pair: max {} in {} channels", d.max, d.channels);
+    // Every straight pair: x the channel, y the alpha.
+    let straight_all = image::RgbaImage::from_fn(256, 256, |c, a| image::Rgba([c as u8, c as u8, c as u8, a as u8]));
+    let d = diff(library_effects::premultiply(&straight_all).data(), &get("roundtrip/all/premultiplied").rgba);
+    assert_eq!(d.channels, 0, "premultiply, every pair: max {} in {} channels", d.max, d.channels);
 }
 
 /// `Part10.Alternate`: each number about a quarter of the way from its default to its maximum (on a snapping
@@ -119,24 +135,54 @@ fn sampled(image: &Pixmap) -> Pixmap {
     grid
 }
 
-/// The effects that give other pixels each time they run (random without a fixed seed), in C# as in the port, found
-/// by running each twice at both sets of values. Their pixels can't be compared; their sizes are.
-fn random_effects() -> std::collections::HashSet<&'static str> {
+/// The effects whose pixels differ from one run to the next (random without a fixed seed), in C# as in the port.
+/// Their pixels can't be compared; their sizes are.
+const RANDOM_EFFECTS: [&str; 10] = [
+    "blood_splash",
+    "blueprint_drawing",
+    "claymation_texture",
+    "confetti",
+    "fake_cursor",
+    "fake_hair",
+    "ink_splatter_drips",
+    "slice",
+    "snowfall_depth_fog",
+    "snowflakes",
+];
+
+#[test]
+fn the_random_effects_are_the_known_ones() {
+    // Run each effect twice at both sets of values: exactly the listed ones give other pixels, so an effect that
+    // becomes random fails here instead of leaving the comparison.
     let source = pixmap(0, W, H);
-    let mut random = std::collections::HashSet::new();
+    let mut random = Vec::new();
     for t in LibraryType::all() {
         let Some(def) = t.definition() else { continue };
         let mut alt = def.defaults();
         alternate(&mut alt);
-        for values in [def.defaults(), alt] {
-            let run = || library_effects::premultiply(&def.apply(&library_effects::unpremultiply(&source), &values));
-            if run().data() != run().data() {
-                random.insert(t.id);
-            }
+        let differs = [def.defaults(), alt].iter().any(|values| {
+            let run = || library_effects::premultiply(&def.apply(&library_effects::unpremultiply(&source), values));
+            run().data() != run().data()
+        });
+        if differs {
+            random.push(t.id);
         }
     }
-    random
+    random.sort();
+    assert_eq!(random, RANDOM_EFFECTS);
 }
+
+/// The runs that draw text in Windows' fonts (Segoe UI, Arial, Consolas): their baseline holds only where those
+/// are installed.
+const FONT_RUNS: [&str; 7] = [
+    "draw_text/defaults",
+    "text_watermark/defaults",
+    "ascii_art/defaults",
+    "ascii_art/alternate",
+    "macos_window/alternate",
+    "polaroid_frame/alternate",
+    "windows11_window/alternate",
+];
 
 /// Every effect run on the test image through a library recipe, as `Part10.Write` does; also the sizes.
 fn effect_runs() -> (HashMap<String, Pixmap>, String) {
@@ -170,7 +216,7 @@ fn effect_runs() -> (HashMap<String, Pixmap>, String) {
 }
 
 /// The measured difference of every effect run from C#'s, in `library_baseline.txt`: `name max channels`. The effects
-/// are `sharex-imaging`'s port of the Image Editor's (#198); 93 of them differ from C# even at their defaults on this
+/// are `sharex-imaging`'s port of the Image Editor's (#198); 83 of them differ from C# even at their defaults on this
 /// image. The test fails when a run gets further from C# than its baseline; `PE_WRITE_BASELINE=1` rewrites it.
 fn baseline() -> HashMap<String, (u8, usize)> {
     read_text("library_baseline.txt")
@@ -186,26 +232,34 @@ fn baseline() -> HashMap<String, (u8, usize)> {
 #[test]
 fn effects_through_library_recipes_match_csharp() {
     let (images, sizes) = effect_runs();
-    let random = random_effects();
-    // Every result has C#'s size, but for the random effects (`slice` cuts at random places).
-    let effect = |line: &str| line.split(['/', ' ']).nth(1).unwrap_or("").to_string();
-    let golden_sizes: Vec<String> = read_text("library.txt").lines().filter(|l| l.starts_with("size ") && !random.contains(effect(l).as_str())).map(String::from).collect();
-    let sizes: Vec<String> = sizes.lines().filter(|l| !random.contains(effect(l).as_str())).map(String::from).collect();
-    assert_eq!(sizes, golden_sizes, "result sizes");
+    // Every run has C#'s size, the random ones included.
+    let golden_text = read_text("library.txt");
+    let golden_sizes: Vec<&str> = golden_text.lines().filter(|l| l.starts_with("size ")).collect();
+    let size_diffs: Vec<String> = golden_sizes.iter().zip(sizes.lines()).filter(|(a, b)| **a != *b).map(|(a, b)| format!("C# {a}, Rust {b}")).collect();
+    assert_eq!(golden_sizes.len(), sizes.lines().count(), "number of runs");
+    assert!(size_diffs.is_empty(), "result sizes:
+{}", size_diffs.join("
+"));
+    // A pixel record for every run C# made, and none other.
     let goldens = read_pixels("library.bin");
-    let mut measured = String::from("# name max-level-difference differing-channels (see tests/library_filters.rs)
-");
-    let base = if std::env::var("PE_WRITE_BASELINE").is_ok() { HashMap::new() } else { baseline() };
-    // These draw text in Windows' fonts, so the baseline (measured on Windows) holds only where they are installed.
-    const FONT_EFFECTS: [&str; 6] = ["draw_text", "text_watermark", "ascii_art", "macos_window", "polaroid_frame", "windows11_window"];
-    let fonts = sharex_photo_editor::font::Font::family_exists("Segoe UI");
+    let mut recorded: Vec<String> = goldens.iter().filter(|(n, _)| n.starts_with("effect/")).map(|(n, _)| n.trim_start_matches("effect/").to_string()).collect();
+    let mut runs: Vec<String> = golden_sizes.iter().map(|l| l.trim_start_matches("size ").split(':').next().unwrap().to_string()).collect();
+    recorded.sort();
+    runs.sort();
+    assert_eq!(recorded, runs, "pixel records");
+
+    let mut measured = String::from("# name max-level-difference differing-channels (see tests/library_filters.rs)\n");
+    let writing = std::env::var("PE_WRITE_BASELINE").is_ok();
+    let base = if writing { HashMap::new() } else { baseline() };
+    let fonts = ["Segoe UI", "Arial", "Consolas"].iter().all(|f| sharex_photo_editor::font::Font::family_exists(f));
     if !fonts {
-        println!("Segoe UI is not installed: skipping the effects that draw text ({FONT_EFFECTS:?})");
+        println!("Segoe UI, Arial or Consolas is not installed: skipping the runs that draw text ({FONT_RUNS:?})");
     }
     let (mut exact, mut total, mut worse) = (0, 0, Vec::new());
     for (name, g) in goldens.iter().filter(|(n, _)| n.starts_with("effect/")) {
-        let id = name.split('/').nth(1).unwrap();
-        if random.contains(id) || (!fonts && FONT_EFFECTS.contains(&id)) {
+        let run = name.trim_start_matches("effect/");
+        let id = run.split('/').next().unwrap();
+        if RANDOM_EFFECTS.contains(&id) || (!fonts && FONT_RUNS.contains(&run)) {
             continue;
         }
         total += 1;
@@ -222,25 +276,51 @@ fn effects_through_library_recipes_match_csharp() {
         }
     }
     println!("library.bin: {exact} of {total} exact");
-    if std::env::var("PE_WRITE_BASELINE").is_ok() {
+    if writing {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/library_baseline.txt");
         std::fs::write(path, measured).unwrap();
         return;
     }
-    assert!(worse.is_empty(), "{} effect runs moved further from C#:
-{}", worse.len(), worse.join("
-"));
+    assert!(worse.is_empty(), "{} effect runs moved further from C#:\n{}", worse.len(), worse.join("\n"));
+}
+
+#[test]
+fn resize_and_integer_sliders_follow_csharp() {
+    let goldens = read_pixels("library.bin");
+    let golden = read_text("library.txt");
+    let get = |n: &str| &goldens.iter().find(|(name, _)| name == n).unwrap_or_else(|| panic!("no golden {n}")).1;
+    let size_of = |key: &str| golden.lines().find_map(|l| l.strip_prefix(&format!("special {key}: "))).unwrap().to_string();
+    let recipe = |full_name: &str, library: &[(&str, &str)]| SmartFilterRecipe {
+        kind: "library".into(),
+        id: full_name.into(),
+        library: Some(library.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()),
+        ..SmartFilterRecipe::default()
+    };
+    // A portrait image resized to 100 x 100 keeping the aspect ratio: C# anchors on the largest dimension.
+    let resize = LibraryType::by_id("resize_image").unwrap();
+    let resized = library_effects::apply(&recipe(resize.full_name, &[("width", "m:100"), ("height", "m:100"), ("maintain_aspect_ratio", "b:1")]), &pixmap(0, 20, 24));
+    assert_eq!(format!("{}x{}", resized.width(), resized.height()), size_of("resize/portrait"));
+    let d = diff(sampled(&resized).data(), &get("special/resize/portrait").rgba);
+    println!("resize/portrait: max {} in {} channels", d.max, d.channels);
+    // Outline's size is an integer slider: 2.5 rounds to 2 and 3.5 to 4, as `Math.Round` does.
+    let outline = LibraryType::by_id("outline").unwrap();
+    for size in ["2.5", "3.5"] {
+        let o = library_effects::apply(&recipe(outline.full_name, &[("size", &format!("d:{size}"))]), &pixmap(0, W, H));
+        assert_eq!(format!("{}x{}", o.width(), o.height()), size_of(&format!("outline/{size}")), "outline {size}");
+        let image = if o.width() * o.height() <= 64 * 64 { o } else { sampled(&o) };
+        let d = diff(image.data(), &get(&format!("special/outline/{size}")).rgba);
+        assert_eq!(d.channels, 0, "outline {size}: max {} in {} channels", d.max, d.channels);
+    }
 }
 
 #[test]
 fn a_library_recipe_runs_its_effect_on_exactly_the_stored_values() {
     // Running through the recipe (encode, decode, convert to the effect's values) gives the pixels of running the
-    // effect on the values directly, for every effect at its other values.
+    // effect on the values directly, for every deterministic effect at its other values.
     let source = pixmap(0, W, H);
-    let random = random_effects();
     for t in LibraryType::all() {
         let Some(def) = t.definition() else { continue };
-        if def.params.is_empty() || random.contains(t.id) {
+        if def.params.is_empty() || RANDOM_EFFECTS.contains(&t.id) || t.id == "resize_image" {
             continue;
         }
         let mut values = def.defaults();
@@ -270,9 +350,9 @@ fn library_recipes_match_csharp() {
         let lib: Vec<String> = r.library.unwrap().iter().map(|(k, v)| format!("{k}={v}")).collect();
         writeln!(s, "smart {}|{}|{}|{}|{}", f.name, f.key, r.kind, r.id, lib.join(",")).unwrap();
     }
-    let produced: String = s;
     let expected: String = golden.lines().filter(|l| l.starts_with("smart ")).map(|l| format!("{l}\n")).collect();
-    let mismatches: Vec<String> = expected.lines().zip(produced.lines()).filter(|(a, b)| a != b).map(|(a, b)| format!("C#:   {a}\nRust: {b}")).collect();
+    assert_eq!(expected.lines().count(), s.lines().count());
+    let mismatches: Vec<String> = expected.lines().zip(s.lines()).filter(|(a, b)| a != b).map(|(a, b)| format!("C#:   {a}\nRust: {b}")).collect();
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 
     let first = LibraryType::all().iter().find(|t| t.definition().is_some_and(|d| d.params.len() > 1)).unwrap();
@@ -282,13 +362,23 @@ fn library_recipes_match_csharp() {
         library: library.map(|l| l.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()),
         ..SmartFilterRecipe::default()
     };
+    let one = |v: &'static str| recipe(Some(vec![("x", v)]), first.full_name);
     let cases = [
-        ("known", recipe(Some(vec![("x", "d:1.5")]), first.full_name)),
+        ("known", one("d:1.5")),
         ("noValues", recipe(None, first.full_name)),
         ("unknownType", recipe(None, "ShareX.ImageEditor.Core.ImageEffects.Nothing")),
-        ("badNumber", recipe(Some(vec![("x", "d:abc")]), first.full_name)),
-        ("badEnum", recipe(Some(vec![("x", "e:Nope.Type|Value")]), first.full_name)),
-        ("short", recipe(Some(vec![("x", "d")]), first.full_name)),
+        ("badNumber", one("d:abc")),
+        ("badEnum", one("e:Nope.Type|Value")),
+        ("short", one("d")),
+        ("unicode", one("d\u{1F4A5}")),
+        ("enumNoPipe", one("e:NoPipe")),
+        ("decimalNaN", one("m:NaN")),
+        ("decimalExponent", one("m:1e2")),
+        ("decimalGrouped", one("m:1,234.5")),
+        ("decimalHuge", one("m:99999999999999999999999999999")),
+        ("decimalSpaces", one("m: -12.5 ")),
+        ("colorBad", one("c:XYZ")),
+        ("intBad", one("i:1.5")),
     ];
     let mut s = String::new();
     for (label, r) in &cases {

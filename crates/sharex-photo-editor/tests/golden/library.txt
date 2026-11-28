@@ -1,3 +1,6 @@
+special resize/portrait: 100x120
+special outline/2.5: 28x24
+special outline/3.5: 32x28
 size alpha/defaults: 24x20
 size alpha/alternate: 24x20
 size auto_contrast/defaults: 24x20
@@ -457,6 +460,8 @@ smart Channel swap|ChannelSwapImageEffectmode=RotateBGR#2|library|ShareX.ImageEd
 smart Channel swap|ChannelSwapImageEffectmode=RedGreen#0|library|ShareX.ImageEditor.Core.ImageEffects.Adjustments.ChannelSwapImageEffect|mode=e:ShareX.ImageEditor.Core.ImageEffects.Adjustments.ChannelSwapMode|RedGreen
 smart Clarity|ClarityImageEffectamount=25#2|library|ShareX.ImageEditor.Core.ImageEffects.Adjustments.ClarityImageEffect|amount=d:25
 smart Clarity|ClarityImageEffectamount=0#0|library|ShareX.ImageEditor.Core.ImageEffects.Adjustments.ClarityImageEffect|amount=d:0
+smart Image|DrawImageEffectplacement=BottomRight,offset_x=2500,offset_y=2500,size_mode=PercentageOfCanvas,size_width=2500,size_height=2500,rotate_flip=Rotate90FlipY,tile=True,auto_hide=True,interpolation_mode=NearestNeighbor,compositing_mode=SourceCopy,opacity=100#2|library|ShareX.ImageEditor.Core.ImageEffects.Drawings.DrawImageEffect|placement=e:ShareX.ImageEditor.Core.ImageEffects.Drawings.DrawingPlacement|BottomRight,offset_x=m:2500,offset_y=m:2500,size_mode=e:ShareX.ImageEditor.Core.ImageEffects.Drawings.DrawingImageSizeMode|PercentageOfCanvas,size_width=m:2500,size_height=m:2500,rotate_flip=e:ShareX.ImageEditor.Core.ImageEffects.Drawings.DrawingImageRotateFlipType|Rotate90FlipY,tile=b:1,auto_hide=b:1,interpolation_mode=e:ShareX.ImageEditor.Core.ImageEffects.Drawings.DrawingInterpolationMode|NearestNeighbor,compositing_mode=e:ShareX.ImageEditor.Core.ImageEffects.Drawings.DrawingCompositingMode|SourceCopy,opacity=d:100
+smart Image|DrawImageEffectplacement=TopLeft,offset_x=0,offset_y=0,size_mode=DontResize,size_width=0,size_height=0,rotate_flip=None,tile=False,auto_hide=False,interpolation_mode=HighQualityBicubic,compositing_mode=SourceOver,opacity=100#0|library|ShareX.ImageEditor.Core.ImageEffects.Drawings.DrawImageEffect|placement=e:ShareX.ImageEditor.Core.ImageEffects.Drawings.DrawingPlacement|TopLeft,offset_x=m:0,offset_y=m:0,size_mode=e:ShareX.ImageEditor.Core.ImageEffects.Drawings.DrawingImageSizeMode|DontResize,size_width=m:0,size_height=m:0,rotate_flip=e:ShareX.ImageEditor.Core.ImageEffects.Drawings.DrawingImageRotateFlipType|None,tile=b:0,auto_hide=b:0,interpolation_mode=e:ShareX.ImageEditor.Core.ImageEffects.Drawings.DrawingInterpolationMode|HighQualityBicubic,compositing_mode=e:ShareX.ImageEditor.Core.ImageEffects.Drawings.DrawingCompositingMode|SourceOver,opacity=d:100
 smart Art deco border|ArtDecoBorderImageEffectborder_size=123,bg_color=#b40ac81e,accent_color=#b40ac81e,fan_spacing=110,fan_rays=8,inner_lines=False#2|library|ShareX.ImageEditor.Core.ImageEffects.Filters.ArtDecoBorderImageEffect|border_size=m:123,bg_color=c:B40AC81E,accent_color=c:B40AC81E,fan_spacing=d:110,fan_rays=d:8,inner_lines=b:0
 smart Art deco border|ArtDecoBorderImageEffectborder_size=64,bg_color=#ff0f0f19,accent_color=#ffd4af37,fan_spacing=80,fan_rays=7,inner_lines=True#0|library|ShareX.ImageEditor.Core.ImageEffects.Filters.ArtDecoBorderImageEffect|border_size=m:64,bg_color=c:FF0F0F19,accent_color=c:FFD4AF37,fan_spacing=d:80,fan_rays=d:7,inner_lines=b:1
 smart Blur|BlurImageEffectradius=58#2|library|ShareX.ImageEditor.Core.ImageEffects.Filters.BlurImageEffect|radius=d:58
@@ -531,3 +536,12 @@ restore unknownType: -
 restore badNumber: -
 restore badEnum: Name|Key|False
 restore short: Name|Key|False
+restore unicode: -
+restore enumNoPipe: -
+restore decimalNaN: -
+restore decimalExponent: -
+restore decimalGrouped: Name|Key|False
+restore decimalHuge: -
+restore decimalSpaces: Name|Key|False
+restore colorBad: -
+restore intBad: -
