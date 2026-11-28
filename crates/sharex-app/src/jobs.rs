@@ -609,7 +609,7 @@ fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
                     };
                     cx.spawn(async move |cx| {
                         cx.background_executor().timer(Duration::from_millis(300)).await;
-                        let _ = cx.update(|cx| {
+                        cx.update(|cx| {
                             let image = sharex_capture::capture_window_transparent_over(handle, &image, rect, &options)
                                 .unwrap_or_else(|e| {
                                     log::warn!("transparent window capture failed: {e:#}");
