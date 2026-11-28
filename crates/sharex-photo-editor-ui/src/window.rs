@@ -40,8 +40,6 @@ pub struct PhotoEditorWindow {
     pub(crate) menu_recent: Vec<std::path::PathBuf>,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
     outline: Option<(sharex_photo_editor::surface::Mask, canvas::SelectionEdges)>,
-    /// The marching ants' dash phase (`AntsPhase`), stepped every 150ms while they show.
-    ants_phase: u8,
     /// A status message (`SetStatus`); the tool's hint comes with the tools.
     status_text: Option<String>,
     /// Set for a window opened by an after capture task (`TaskDocument`): closing it hands the image back.
@@ -150,7 +148,6 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             menu_headers: Default::default(),
             menu_recent: Vec::new(),
             outline: None,
-            ants_phase: 0,
             status_text: None,
         });
         // `_antsTimer`: every 150ms the ants move on while a selection's edges show.
@@ -377,7 +374,8 @@ impl PhotoEditorWindow {
             self.outline = Some((mask, canvas::SelectionEdges::new(segments)));
         }
         let (_, edges) = self.outline.as_ref()?;
-        Some(canvas::SelectionEdges { phase: self.ants_phase, ..edges.clone() })
+        let phase = self.active.map_or(0, |i| self.docs[i].ants_phase);
+        Some(canvas::SelectionEdges { phase, ..edges.clone() })
     }
 
     /// The ants timer's tick.
@@ -398,7 +396,9 @@ impl PhotoEditorWindow {
         if x > vw + 1.0 || y > vh + 1.0 || x + w < -1.0 || y + h < -1.0 {
             return;
         }
-        self.ants_phase = (self.ants_phase + 1) % 8;
+        if let Some(i) = self.active {
+            self.docs[i].ants_phase = (self.docs[i].ants_phase + 1) % 8;
+        }
         cx.notify();
     }
 

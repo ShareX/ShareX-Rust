@@ -323,7 +323,17 @@ impl PhotoEditorWindow {
         } else {
             match id {
                 "layer.new" => doc.new_layer(),
-                "layer.newViaCopy" | "layer.newViaCut" => doc.layer_via(id == "layer.newViaCut", background),
+                "layer.newViaCopy" | "layer.newViaCut" => {
+                    // Cutting grows an editable pixel layer to the document before it erases (`EraseMasked`): a
+                    // growth no bitmap can hold is reported before anything is taken or changed.
+                    let cut = id == "layer.newViaCut";
+                    if cut && doc.active().is_some_and(|l| l.is_raster() && l.can_edit_pixels() && !can_cover(doc, l.id())) {
+                        let text = crate::commands::get(id).map(|c| c.text.replace("...", "")).unwrap_or_default();
+                        let message = tr(s::PhotoEditorWindow_CouldNotComplete).replacen("{0}", &text, 1).replacen("{1}", OUT_OF_MEMORY, 1);
+                        return self.show_message(message, window, cx);
+                    }
+                    doc.layer_via(cut, background)
+                }
                 "layer.newGroup" => doc.new_group(),
                 "layer.group" => doc.group_layers(),
                 "layer.ungroup" => doc.ungroup(),
