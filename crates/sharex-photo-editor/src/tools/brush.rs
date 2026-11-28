@@ -129,6 +129,10 @@ pub trait BrushKind: Any {
     fn brush_outline_size(&self, base: &BrushBase, _host: &dyn EditorHost) -> f32 {
         base.size
     }
+    /// After the brush base has finished a release (`SourceBrushToolBase.PointerUp`).
+    fn after_pointer_up(&mut self, _base: &mut BrushBase, _host: &mut dyn EditorHost) {}
+    /// The result of a busy job the kind started.
+    fn busy_finished(&mut self, _base: &mut BrushBase, _host: &mut dyn EditorHost, _result: super::BusyResult) {}
     fn draw_overlay(&self, base: &BrushBase, _host: &dyn EditorHost, overlay: &mut Overlay) {
         base.draw_outline(overlay);
     }
@@ -514,6 +518,11 @@ impl<K: BrushKind> Tool for Painting<K> {
 
     fn pointer_up(&mut self, host: &mut dyn EditorHost, _input: &ToolInput) {
         self.base.pointer_up(host, &mut self.kind);
+        self.kind.after_pointer_up(&mut self.base, host);
+    }
+
+    fn busy_finished(&mut self, host: &mut dyn EditorHost, result: super::BusyResult) {
+        self.kind.busy_finished(&mut self.base, host, result);
     }
 
     fn key_down(&mut self, host: &mut dyn EditorHost, key: Key, modifiers: Modifiers) -> bool {

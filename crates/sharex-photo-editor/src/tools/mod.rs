@@ -6,6 +6,8 @@ mod annotation;
 mod auto_selection;
 mod brush;
 mod paint;
+mod retouch;
+mod stamp;
 mod fill;
 mod lasso;
 mod manager;
@@ -28,6 +30,8 @@ pub use paint::{
     EraserKind, EraserMode, EraserSampling, EraserTool, HistoryBrushKind, HistoryBrushTool, SharpenKind, SharpenTool, SmudgeKind, SmudgeTool, SpongeKind,
     SpongeTool, history_sampler,
 };
+pub use retouch::{ContentAwareMoveTool, PatchTool, RedEyeTool, SelectionDrag};
+pub use stamp::{CloneStampKind, CloneStampTool, HealType, HealingBrushKind, HealingBrushTool, PatternStampKind, PatternStampTool, SpotHealingKind, SpotHealingTool};
 pub use fill::{GradientTool, MagicEraserTool, PaintBucketTool};
 pub use auto_selection::{MagicWandTool, ObjectSelectionTool, QuickSelectionTool, SelectionBrushTool};
 pub use lasso::{LassoTool, MagneticLassoTool, PolygonalLassoTool};
