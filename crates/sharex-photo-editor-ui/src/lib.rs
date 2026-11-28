@@ -8,6 +8,7 @@
 //! toolbar, options bar, dock and status bar, the start screen) and its settings file.
 
 pub mod display;
+pub mod documents;
 pub mod layout;
 pub mod ruler;
 pub mod settings;
