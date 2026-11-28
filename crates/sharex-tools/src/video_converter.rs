@@ -121,7 +121,9 @@ pub fn output_file_path(folder: &str, name: &str, codec: Codec) -> Option<PathBu
         return None;
     }
     let path = Path::new(folder).join(name);
-    Some(if Path::new(name).extension().is_some() { path } else { path.with_extension(codec.extension()) })
+    // `Path.HasExtension`: a name ending in a point has none.
+    let has_extension = Path::new(name).extension().is_some_and(|e| !e.is_empty());
+    Some(if has_extension { path } else { path.with_extension(codec.extension()) })
 }
 
 /// `AnimationOnlyExtensions`: inputs without sound.
@@ -274,8 +276,9 @@ impl Progress {
 }
 
 /// `RunVideoConversionAsync`: runs FFmpeg with `args`, reporting the percentage, until it ends or `stop` is set
-/// (`Close`: `q` to FFmpeg, then a kill if it keeps going). A finished file's details come from `ffmpeg -i`.
-pub fn convert(ffmpeg: &Path, args: &[String], output: &Path, stop: Arc<AtomicBool>, mut progress: impl FnMut(f64)) -> Result<Outcome> {
+/// (`Close`: `q` to FFmpeg, then a kill if it keeps going). `finished` runs as soon as FFmpeg succeeded (the folder
+/// opens there), before the finished file's details are read with `ffmpeg -i`.
+pub fn convert(ffmpeg: &Path, args: &[String], output: &Path, stop: Arc<AtomicBool>, mut progress: impl FnMut(f64), finished: impl FnOnce()) -> Result<Outcome> {
     let mut child = crate::sys::background_command(ffmpeg)
         .args(args)
         .stdin(std::process::Stdio::piped())
@@ -347,6 +350,7 @@ pub fn convert(ffmpeg: &Path, args: &[String], output: &Path, stop: Arc<AtomicBo
     if !status.success() {
         return Ok(Outcome::Failed(last_line));
     }
+    finished();
     let info = std::fs::metadata(output).ok().map(|m| m.len()).and_then(|size| {
         let report = crate::sys::background_command(ffmpeg).arg("-i").arg(output).output().ok()?;
         Some(parse_output_info(&String::from_utf8_lossy(&report.stderr), size))
@@ -396,6 +400,7 @@ mod tests {
         assert_eq!(output_file_path("C:/v", "clip.mkv", Codec::Vp9), Some(PathBuf::from("C:/v").join("clip.mkv")));
         assert_eq!(output_file_path("", "clip", Codec::X264), None);
         assert_eq!(output_file_path("C:/v", " ", Codec::X264), None);
+        assert_eq!(output_file_path("C:/v", "clip.", Codec::X264), Some(PathBuf::from("C:/v").join("clip.mp4")));
     }
 
     #[test]

@@ -290,14 +290,21 @@ impl VideoConverterWindow {
         let (tx, rx) = async_channel::unbounded::<f64>();
         let target = output.clone();
         let work = cx.background_executor().spawn(async move {
-            let outcome = vc::convert(&ffmpeg, &args, &target, stop, |p| {
-                let _ = tx.try_send(p);
-            });
-            // `OpenFolderWithFile` after a finished conversion, whether the window is still open or not.
-            if auto_open && matches!(outcome, Ok(Outcome::Succeeded(_))) {
-                sharex_core::shell::show_in_explorer(&target);
-            }
-            outcome
+            vc::convert(
+                &ffmpeg,
+                &args,
+                &target,
+                stop,
+                |p| {
+                    let _ = tx.try_send(p);
+                },
+                // `OpenFolderWithFile` right after FFmpeg succeeded, whether the window is still open or not.
+                || {
+                    if auto_open {
+                        sharex_core::shell::show_in_explorer(&target);
+                    }
+                },
+            )
         });
         cx.spawn(async move |this, cx| {
             while let Ok(p) = rx.recv().await {
