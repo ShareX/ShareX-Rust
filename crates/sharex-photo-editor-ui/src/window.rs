@@ -911,9 +911,11 @@ impl PhotoEditorWindow {
         if k.alt && !k.control && !k.shift && !k.platform && self.title_bar_shown() {
             if let Some(index) = crate::menu_bar::header_for_access_key(&e.keystroke.key) {
                 cx.stop_propagation();
-                if self.open_menu.as_ref().is_some_and(|(i, _)| *i != index) {
-                    self.open_menu = None;
+                // The access key of the menu already open leaves it open.
+                if self.open_menu.as_ref().is_some_and(|(i, _)| *i == index) {
+                    return;
                 }
+                self.open_menu = None;
                 self.open_menu_at(index, true, window, cx);
                 return;
             }

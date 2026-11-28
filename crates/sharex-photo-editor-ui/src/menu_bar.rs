@@ -249,19 +249,21 @@ pub fn command_for(keystroke: &gpui::Keystroke, editor: &PhotoEditorWindow, cx: 
         }) else {
             return false;
         };
-        // Without a mapper of its own (X11 and Wayland) the platform still reports the shifted character without
-        // Shift: the US layout's, as the gestures are written.
-        if g.shift && us_shifted(symbol).is_some_and(|c| keystroke.key.chars().eq([c])) && !m.shift && m.control == g.ctrl && m.alt == g.alt && m.platform == g.meta {
-            return true;
-        }
         let gesture = gpui::Keystroke {
             modifiers: gpui::Modifiers { control: g.ctrl, alt: g.alt, shift: g.shift, platform: g.meta, function: false },
             key,
             key_char: None,
         };
-        let mapped = mapper.map_key_equivalent(gesture, true);
+        let mapped = mapper.map_key_equivalent(gesture.clone(), true);
         let inner = mapped.inner();
-        inner.key == keystroke.key && inner.modifiers.control == m.control && inner.modifiers.shift == m.shift && inner.modifiers.alt == m.alt && inner.modifiers.platform == m.platform
+        if inner.key == keystroke.key && inner.modifiers.control == m.control && inner.modifiers.shift == m.shift && inner.modifiers.alt == m.alt && inner.modifiers.platform == m.platform {
+            return true;
+        }
+        // Without a mapper of its own (X11 and Wayland, where the gesture comes back as it went in) the platform still
+        // reports the shifted character without Shift: the US layout's, as the gestures are written. (Other layouts
+        // there need the key code, which GPUI doesn't give.)
+        let unmapped = inner.key == gesture.key && inner.modifiers == gesture.modifiers;
+        unmapped && g.shift && us_shifted(symbol).is_some_and(|c| keystroke.key.chars().eq([c])) && !m.shift && m.control == g.ctrl && m.alt == g.alt && m.platform == g.meta
     })
     .map(|c| c.id.as_str())
 }
