@@ -12,6 +12,7 @@ use sharex_theme::Rgba8;
 use sharex_ui::hairline::line;
 use sharex_ui::hsla;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -54,6 +55,241 @@ pub struct CanvasFrame {
     /// From 200%: the nearest-neighbour picture of the visible document and where it goes (x, y, width, height in
     /// logical pixels from the canvas's top left), drawn instead of the tiles.
     pub zoomed: Option<((f32, f32, f32, f32), Arc<RenderImage>)>,
+    /// The selection's edges to draw (`DrawSelection`), in document pixel corners, when Show Selection Edges is on, a
+    /// selection is made and Quick Mask is off.
+    pub selection: Option<SelectionEdges>,
+}
+
+/// The marching ants: the traced outline, its bounds, the dash phase (`AntsPhase`, still past
+/// [`MAX_ANIMATED_SEGMENTS`]), and the window's cache of the drawn overlay.
+#[derive(Clone)]
+pub struct SelectionEdges {
+    pub segments: Arc<Vec<(sharex_photo_editor::geometry::Point, sharex_photo_editor::geometry::Point)>>,
+    /// The edges' bounds in document pixels (left, top, right, bottom).
+    pub bounds: (f32, f32, f32, f32),
+    pub phase: u8,
+    pub cache: Rc<std::cell::RefCell<AntsCache>>,
+    /// Unique for every outline traced, for the overlay's cache (an address could be reused).
+    pub id: u64,
+}
+
+impl SelectionEdges {
+    /// The traced edges and their bounds, drawn through `cache`.
+    pub fn new(segments: Vec<(sharex_photo_editor::geometry::Point, sharex_photo_editor::geometry::Point)>, cache: Rc<std::cell::RefCell<AntsCache>>) -> Self {
+        let bounds = segments.iter().flat_map(|(a, b)| [*a, *b]).fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(l, t, r, b), p| (l.min(p.x), t.min(p.y), r.max(p.x), b.max(p.y)));
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        SelectionEdges { segments: Arc::new(segments), bounds, phase: 0, cache, id }
+    }
+
+    /// Whether any of the outline's ink lands on a canvas `width` x `height` (logical) at `scale` seen through `view`,
+    /// by the same test the drawing uses: the timer redraws only then.
+    pub fn crosses(&self, view: &ViewState, width: f64, height: f64, scale: f32) -> bool {
+        let (l, t, r, b) = self.bounds;
+        let (x, y, w, h) = view.doc_to_screen().transform_rect((l as f64, t as f64, (r - l) as f64, (b - t) as f64));
+        if self.segments.is_empty() || x > width + 1.0 || y > height + 1.0 || x + w < -1.0 || y + h < -1.0 {
+            return false;
+        }
+        let (dw, dh) = ((width as f32 * scale).ceil(), (height as f32 * scale).ceil());
+        !strokes(self, view, dw, dh, scale, false).0.is_empty()
+    }
+}
+
+/// The ants overlay last drawn, as tiles, and what it was drawn for; the tiles it replaced wait in `stale` for the
+/// window to take out of the GPU atlas.
+#[derive(Default)]
+pub struct AntsCache {
+    key: Option<[u64; 9]>,
+    tiles: Vec<(u32, u32, u32, u32, Arc<RenderImage>)>,
+    pub stale: Vec<Arc<RenderImage>>,
+}
+
+impl AntsCache {
+    /// Forgets the overlay (no selection drawn any more).
+    pub fn clear(&mut self) {
+        self.key = None;
+        let tiles = std::mem::take(&mut self.tiles);
+        self.stale.extend(tiles.into_iter().map(|t| t.4));
+    }
+}
+
+/// `MaxAnimatedSegments`: a selection with more edges than this is drawn without dashes and doesn't animate.
+pub const MAX_ANIMATED_SEGMENTS: usize = 5000;
+
+/// The side of an ants tile in device pixels: the overlay is only made where the outline is, and no tile comes near a
+/// GPU's texture limit.
+const ANTS_TILE: u32 = 128;
+
+/// One stroke of the outline in device pixels: along which axis, the line across, where it starts and ends, and the
+/// pen's width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ink {
+    vertical: bool,
+    across: f32,
+    from: f32,
+    to: f32,
+    width: f32,
+}
+
+impl Ink {
+    /// The device rectangle it covers (left, top, right, bottom).
+    fn rect(&self) -> (f32, f32, f32, f32) {
+        let (a, b) = (self.across - self.width / 2.0, self.across + self.width / 2.0);
+        if self.vertical { (a, self.from, b, self.to) } else { (self.from, a, self.to, b) }
+    }
+}
+
+/// The outline's black and white strokes whose ink lands on a canvas `width` x `height` device pixels, cut to it.
+/// The reference's pens are 1/zoom document pixels wide, dashed in multiples of that width, through the view's
+/// transform, which snaps the document to whole device pixels: so a pen is as wide as the transform's scale across
+/// the edge, and the dashes as long as its scale along it, each against the zoom. With `dashes` false only the black
+/// strokes are made.
+fn strokes(edges: &SelectionEdges, view: &ViewState, width: f32, height: f32, scale: f32, dashes: bool) -> (Vec<Ink>, Vec<Ink>) {
+    let m = view.doc_to_screen();
+    let (o, ux, uy) = (m.transform((0.0, 0.0)), m.transform((1.0, 0.0)), m.transform((0.0, 1.0)));
+    let zoom = view.zoom.max(f64::MIN_POSITIVE);
+    let (sx, sy) = (((ux.0 - o.0) / zoom) as f32 * scale, ((uy.1 - o.1) / zoom) as f32 * scale);
+    let animated = edges.segments.len() <= MAX_ANIMATED_SEGMENTS;
+    let (mut black, mut white) = (Vec::new(), Vec::new());
+    for (a, b) in edges.segments.iter() {
+        let (ax, ay) = m.transform((a.x as f64, a.y as f64));
+        let (bx, by) = m.transform((b.x as f64, b.y as f64));
+        let (ax, ay, bx, by) = (ax as f32 * scale, ay as f32 * scale, bx as f32 * scale, by as f32 * scale);
+        let vertical = a.x == b.x;
+        // An edge runs from its start (its smaller end, as traced) along the line `across`.
+        let (across, start, end) = if vertical { (ax, ay.min(by), ay.max(by)) } else { (ay, ax.min(bx), ax.max(bx)) };
+        let (pen, along) = if vertical { (sx, sy) } else { (sy, sx) };
+        let (length, breadth) = if vertical { (height, width) } else { (width, height) };
+        // Only ink that lands on the canvas: the pen's band across, and the run along cut to the canvas.
+        if end <= 0.0 || start >= length || across + pen / 2.0 <= 0.0 || across - pen / 2.0 >= breadth {
+            continue;
+        }
+        let (from, to) = (start.max(0.0), end.min(length));
+        black.push(Ink { vertical, across, from, to, width: pen });
+        if !dashes {
+            continue;
+        }
+        if !animated {
+            white.push(Ink { vertical, across, from, to, width: pen * 0.5 });
+            continue;
+        }
+        // The dashes still count from the edge's start: the first one reaching the visible part, then on.
+        let (dash, period, phase) = (4.0 * along, 8.0 * along, edges.phase as f32 * along);
+        if period <= 0.0 {
+            continue;
+        }
+        let skipped = ((from - start + phase) / period).floor().max(0.0);
+        let mut on = start - phase + skipped * period;
+        while on < to {
+            let (p, q) = (on.max(from), (on + dash).min(to));
+            if q > p {
+                white.push(Ink { vertical, across, from: p, to: q, width: pen });
+            }
+            on += period;
+        }
+    }
+    (black, white)
+}
+
+/// `DrawSelection`: the whole outline as one geometry through the view, a black pen under a white one dashed 4 on 4
+/// off from each edge's start (each edge is its own figure), shifted by the phase; past [`MAX_ANIMATED_SEGMENTS`] the
+/// white pen is half as wide and solid. Drawn as Skia draws it, into tiles of an overlay of the canvas made only where
+/// the outline is, and again only when the phase, the view, the canvas or the selection changes.
+fn paint_selection(f: &CanvasFrame, edges: &SelectionEdges, clip: Bounds<Pixels>, window: &mut Window) {
+    let scale = window.scale_factor();
+    let (width, height) = ((f32::from(clip.size.width) * scale).ceil() as u32, (f32::from(clip.size.height) * scale).ceil() as u32);
+    if width == 0 || height == 0 {
+        return;
+    }
+    let m = f.view.doc_to_screen();
+    let (o, u) = (m.transform((0.0, 0.0)), m.transform((1.0, 1.0)));
+    let key = [
+        edges.id,
+        edges.phase as u64,
+        o.0.to_bits(),
+        o.1.to_bits(),
+        u.0.to_bits(),
+        u.1.to_bits(),
+        ((width as u64) << 32) | height as u64,
+        scale.to_bits() as u64,
+        f.view.zoom.to_bits(),
+    ];
+    let mut cache = edges.cache.borrow_mut();
+    if cache.key != Some(key) {
+        cache.clear();
+        // The replaced tiles leave the atlas now: no other frame may follow (the ants stand still past the edge limit
+        // or off the canvas).
+        for image in std::mem::take(&mut cache.stale) {
+            let _ = window.drop_image(image);
+        }
+        cache.tiles = ants_tiles(edges, &f.view, width, height, scale);
+        cache.key = Some(key);
+    }
+    for (x, y, w, h, image) in cache.tiles.clone() {
+        let b = Bounds::new(point(clip.origin.x + px(x as f32 / scale), clip.origin.y + px(y as f32 / scale)), size(px(w as f32 / scale), px(h as f32 / scale)));
+        let _ = window.paint_image(b, b, Corners::default(), image, 0, false);
+    }
+}
+
+/// The ants overlay's tiles (left, top, width, height in device pixels, and the image) where the outline's ink is.
+fn ants_tiles(edges: &SelectionEdges, view: &ViewState, width: u32, height: u32, scale: f32) -> Vec<(u32, u32, u32, u32, Arc<RenderImage>)> {
+    use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
+    let (black, white) = strokes(edges, view, width as f32, height as f32, scale, true);
+    // Each stroke goes to every tile its ink touches.
+    let mut buckets: HashMap<(u32, u32), (Vec<Ink>, Vec<Ink>)> = HashMap::new();
+    let tile = ANTS_TILE as f32;
+    for (ink, is_white) in black.iter().map(|i| (i, false)).chain(white.iter().map(|i| (i, true))) {
+        let (l, t, r, b) = ink.rect();
+        let (c0, c1) = ((l.max(0.0) / tile).floor() as u32, ((r.min(width as f32) - 0.001).max(0.0) / tile).floor() as u32);
+        let (r0, r1) = ((t.max(0.0) / tile).floor() as u32, ((b.min(height as f32) - 0.001).max(0.0) / tile).floor() as u32);
+        for row in r0..=r1 {
+            for col in c0..=c1 {
+                let bucket = buckets.entry((col, row)).or_default();
+                if is_white { bucket.1.push(*ink) } else { bucket.0.push(*ink) }
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(buckets.len());
+    for ((col, row), (black, white)) in buckets {
+        let (x, y) = (col * ANTS_TILE, row * ANTS_TILE);
+        let (w, h) = (ANTS_TILE.min(width - x), ANTS_TILE.min(height - y));
+        let Some(mut pixmap) = Pixmap::new(w, h) else { continue };
+        let to_tile = Transform::from_translate(-(x as f32), -(y as f32));
+        let mut paint = Paint { anti_alias: true, ..Paint::default() };
+        // Black under white, as the reference draws the two pens; one path per pen width.
+        for (inks, color) in [(&black, Color::BLACK), (&white, Color::WHITE)] {
+            paint.set_color(color);
+            let mut widths: Vec<f32> = inks.iter().map(|i| i.width).collect();
+            widths.sort_by(f32::total_cmp);
+            widths.dedup();
+            for pen in widths {
+                let mut pb = PathBuilder::new();
+                for ink in inks.iter().filter(|i| i.width == pen) {
+                    if ink.vertical {
+                        pb.move_to(ink.across, ink.from);
+                        pb.line_to(ink.across, ink.to);
+                    } else {
+                        pb.move_to(ink.from, ink.across);
+                        pb.line_to(ink.to, ink.across);
+                    }
+                }
+                if let Some(path) = pb.finish() {
+                    let stroke = Stroke { width: pen, line_cap: LineCap::Butt, ..Stroke::default() };
+                    pixmap.stroke_path(&path, &paint, &stroke, to_tile, None);
+                }
+            }
+        }
+        // GPUI takes straight BGRA.
+        let mut data = Vec::with_capacity(pixmap.data().len());
+        for p in pixmap.pixels() {
+            let c = p.demultiply();
+            data.extend_from_slice(&[c.blue(), c.green(), c.red(), c.alpha()]);
+        }
+        if let Some(buffer) = image::RgbaImage::from_raw(w, h, data) {
+            out.push((x, y, w, h, Arc::new(RenderImage::new([image::Frame::new(buffer)]))));
+        }
+    }
+    out
 }
 
 fn rgba(c: Rgba8) -> Hsla {
@@ -124,6 +360,10 @@ fn paint_document(f: &CanvasFrame, bounds: Bounds<Pixels>, window: &mut Window) 
             paint_guide(f, g, false, bounds, window);
         }
     }
+    if let Some(edges) = &f.selection {
+        paint_selection(f, edges, bounds, window);
+    }
+    // The guide being dragged out of a ruler goes over everything, as the reference draws it last.
     if let Some(g) = &f.pending_guide {
         paint_guide(f, g, true, bounds, window);
     }
@@ -284,5 +524,38 @@ fn paint_ruler(f: &RulerFrame, bounds: Bounds<Pixels>, window: &mut Window) {
         line(window, true, bx + m, by, ruler::SIZE, f.marker);
     } else {
         line(window, false, by + m, bx, ruler::SIZE, f.marker);
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edges(segments: Vec<((f32, f32), (f32, f32))>) -> SelectionEdges {
+        use sharex_photo_editor::geometry::Point;
+        SelectionEdges::new(segments.into_iter().map(|(a, b)| (Point::new(a.0, a.1), Point::new(b.0, b.1))).collect(), Default::default())
+    }
+
+    #[test]
+    fn strokes_keep_to_the_canvas_and_count_dashes_from_the_edge() {
+        let mut view = ViewState::new(100, 100);
+        view.set_viewport(50.0, 50.0, 1.0);
+        view.actual_pixels();
+        let e = edges(vec![((0.0, 30.0), (100.0, 30.0))]);
+        let (black, white) = strokes(&e, &view, 50.0, 50.0, 1.0, true);
+        assert_eq!(black.len(), 1);
+        let ink = black[0];
+        assert!(ink.from >= 0.0 && ink.to <= 50.0 && (ink.width - 1.0).abs() < 1e-4);
+        assert!(white.iter().all(|w| w.to - w.from <= 4.0 + 1e-4 && w.from >= 0.0 && w.to <= 50.0));
+    }
+
+    #[test]
+    fn an_edge_whose_ink_is_off_the_canvas_draws_nothing() {
+        let mut view = ViewState::new(100, 100);
+        view.set_viewport(50.0, 50.0, 1.0);
+        view.actual_pixels();
+        let off = edges(vec![((0.0, 1000.0), (100.0, 1000.0))]);
+        assert!(strokes(&off, &view, 50.0, 50.0, 1.0, true).0.is_empty());
     }
 }

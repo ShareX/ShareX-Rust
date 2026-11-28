@@ -535,12 +535,14 @@ pub struct ScrollBar {
     border: f32,
     /// The viewer's top padding, when the bar's layout anchor makes up for the border ([`ScrollBar::viewer_padding`]).
     padding_top: Option<f32>,
+    /// Whether the viewer was laid out with space for an always-expanded bar ([`ScrollBar::reserved_in_layout`]).
+    reserved_in_layout: Option<bool>,
 }
 
 impl ScrollBar {
     #[track_caller]
     fn new<H: ScrollbarHandle + Clone>(handle: &H, vertical: bool, horizontal: bool) -> Self {
-        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0, padding_top: None }
+        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0, padding_top: None, reserved_in_layout: None }
     }
 
     /// Places the bar's zero-size layout anchor so that GPUI measures the content of a bordered viewer with `top`
@@ -566,6 +568,21 @@ impl ScrollBar {
         self.id = id.into();
         self
     }
+
+    /// Tells the bar whether its viewer was laid out with space for it ([`reserve`]), so the bar lays the viewer out
+    /// again when the overflow it finds doesn't match that space. Without it, the bar compares with its last frame,
+    /// which misses a change when its state is new (a viewer that shows with another scroll handle).
+    pub fn reserved_in_layout(mut self, reserved: bool) -> Self {
+        self.reserved_in_layout = Some(reserved);
+        self
+    }
+}
+
+/// Whether a viewer must be laid out again because an always-expanded bar's space changed: `now` is whether the bar
+/// needs space after this layout, `in_layout` whether the layout kept it ([`ScrollBar::reserved_in_layout`]) when the
+/// bar was told, and `last_frame` whether it needed space in the last frame.
+fn lay_out_again(in_layout: Option<bool>, last_frame: bool, now: bool) -> bool {
+    in_layout.unwrap_or(last_frame) != now
 }
 
 /// Space for an always-expanded vertical bar ([`reserved_space`]) on the scroll viewer `handle` tracks.
@@ -606,14 +623,14 @@ pub trait ScrollBarExt: ParentElement + Styled + Sized {
     /// after the children and the padding.
     #[track_caller]
     fn vertical_scroll_bar<H: ScrollbarHandle + Clone>(self, handle: &H, cx: &App) -> Self {
-        let bar = vertical(handle);
+        let bar = vertical(handle).reserved_in_layout(reserved_width(handle, cx) > 0.0);
         reserve(self, handle, cx).child(bar)
     }
 
     /// [`Self::vertical_scroll_bar`] for a viewer with a border `width` wide ([`ScrollBar::inside_border`]).
     #[track_caller]
     fn vertical_scroll_bar_inside_border<H: ScrollbarHandle + Clone>(self, handle: &H, width: f32, cx: &App) -> Self {
-        let bar = vertical(handle).inside_border(width);
+        let bar = vertical(handle).inside_border(width).reserved_in_layout(reserved_width(handle, cx) > 0.0);
         reserve(self, handle, cx).child(bar)
     }
 }
@@ -743,7 +760,8 @@ impl Element for ScrollBar {
             schedule_wake(&state, i, at, view, window, cx);
         }
         let reserved = self.vertical && reserved_space(always, v_bounds.is_some()) > 0.0;
-        let reserve_changed = state.update(cx, |s, _| std::mem::replace(&mut s.reserved, reserved) != reserved);
+        let last_frame = state.update(cx, |s, _| std::mem::replace(&mut s.reserved, reserved));
+        let reserve_changed = lay_out_again(self.reserved_in_layout, last_frame, reserved);
         if reserve_changed {
             // The viewer was laid out with the space of the last frame's overflow; lay it out again.
             window.on_next_frame(move |_, cx| cx.notify(view));
@@ -1345,6 +1363,19 @@ mod tests {
         assert_eq!(over(c.thumb_pressed), 0xA6);
         assert_eq!(over(c.collapsed_thumb), 0x85);
         assert_eq!(over(Colors::new(false).collapsed_thumb), 0x7A);
+    }
+
+    #[test]
+    fn a_viewer_is_laid_out_again_when_the_space_it_kept_for_the_bar_is_wrong() {
+        // Told what the layout kept: the last frame doesn't count. A page shown for the first time (no space kept, a
+        // new bar state) that overflows, and one shown again that now fits but kept the space of its last showing.
+        assert!(lay_out_again(Some(false), true, true));
+        assert!(lay_out_again(Some(true), false, false));
+        assert!(!lay_out_again(Some(true), false, true));
+        assert!(!lay_out_again(Some(false), true, false));
+        // Not told: the last frame stands in for the layout.
+        assert!(lay_out_again(None, false, true));
+        assert!(!lay_out_again(None, true, true));
     }
 
     #[test]

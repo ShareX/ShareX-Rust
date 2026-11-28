@@ -175,7 +175,7 @@ fn pen_line(window: &mut Window, o: Point<Pixels>, vertical: bool, center: f64, 
 
 /// A selection edge between two canvas points along one axis, from the first to the second (`Outline`'s runs go left
 /// to right and top to bottom), so a dash pattern starts at its first point.
-fn segment(window: &mut Window, o: Point<Pixels>, (x0, y0, x1, y1): Edge, color: Rgba8, dash: Option<(f64, f64, f64)>) {
+pub(crate) fn paint_edge(window: &mut Window, o: Point<Pixels>, (x0, y0, x1, y1): Edge, color: Rgba8, dash: Option<(f64, f64, f64)>) {
     if y0 == y1 {
         pen_line(window, o, false, y0, (x0, x1 - x0), color, dash);
     } else {
@@ -205,7 +205,7 @@ fn paint_grid(window: &mut Window, o: Point<Pixels>, lines: &GridLines, color: R
     }
 }
 
-fn paint_slice(window: &mut Window, o: Point<Pixels>, s: &SliceOverlay) {
+pub(crate) fn paint_slice(window: &mut Window, o: Point<Pixels>, s: &SliceOverlay) {
     let (ox, oy) = (f32::from(o.x), f32::from(o.y));
     let (l, t, r, b) = s.rect;
     let rect = Bounds::new(point(px(ox + l as f32), px(oy + t as f32)), size(px((r - l) as f32), px((b - t) as f32)));
@@ -271,10 +271,10 @@ pub(crate) fn paint(window: &mut Window, o: Point<Pixels>, canvas: (f64, f64), o
         // Only the parts on the canvas: a large selection at a high zoom would otherwise make dashes far off it.
         let visible: Vec<(Edge, f64)> = edges.iter().filter_map(|&e| clip_edge(e, canvas)).collect();
         for &(e, _) in &visible {
-            segment(window, o, e, black, None);
+            paint_edge(window, o, e, black, None);
         }
         for &(e, skipped) in &visible {
-            segment(window, o, e, pc::RULER_MARKER, Some((4.0, 4.0, *phase as f64 + skipped)));
+            paint_edge(window, o, e, pc::RULER_MARKER, Some((4.0, 4.0, *phase as f64 + skipped)));
         }
     }
 }

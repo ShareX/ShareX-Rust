@@ -275,9 +275,10 @@ impl PhotoDocument {
     pub fn apply_mask(&mut self) -> CommandOutcome {
         let bounds = self.bounds();
         let Some(layer) = self.active_mut().filter(|l| l.is_raster() && l.mask.is_some()) else { return CommandOutcome::Nothing };
+        // The surface grows first: if it can't, the layer keeps its mask.
+        layer.as_raster_mut().expect("raster").ensure_covers(bounds);
         let mask = layer.mask.take().expect("mask");
         let raster = layer.as_raster_mut().expect("raster");
-        raster.ensure_covers(bounds);
         let offset = raster.offset;
         let pixmap = raster.surface.make_mut();
         let width = pixmap.width() as i32;
