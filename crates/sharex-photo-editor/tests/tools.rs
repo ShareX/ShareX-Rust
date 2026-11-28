@@ -13,7 +13,8 @@ use sharex_photo_editor::color::Color;
 use sharex_photo_editor::tiny_skia::Pixmap;
 use sharex_photo_editor::tools::*;
 use sharex_photo_editor::imaging::mask_ops;
-use sharex_photo_editor::{PhotoDocument, Point, RectI, compositor};
+use sharex_photo_editor::resources::{FOREGROUND_TO_BACKGROUND, GradientDefinition, PatternDefinition};
+use sharex_photo_editor::{LayerContent, PhotoDocument, Point, RectI, compositor};
 
 fn d(v: f64) -> String {
     format!("d{:016x}", v.to_bits())
@@ -54,6 +55,9 @@ struct TestHost {
     /// A finished busy job, handed to the manager after the event.
     pending: Option<(ToolId, BusyResult)>,
     commands: Vec<EditorCommand>,
+    gradient: GradientDefinition,
+    pattern: Option<PatternDefinition>,
+    patterns: Vec<PatternDefinition>,
 }
 
 impl TestHost {
@@ -74,6 +78,9 @@ impl TestHost {
             busy: None,
             pending: None,
             commands: Vec::new(),
+            gradient: GradientDefinition::two_color(Color::BLACK, Color::WHITE, FOREGROUND_TO_BACKGROUND),
+            pattern: None,
+            patterns: vec![PatternDefinition { name: "Test".into(), tile: std::sync::Arc::new(pixmap(1, 7, 5)) }],
         }
     }
 }
@@ -137,6 +144,21 @@ impl EditorHost for TestHost {
     }
     fn run_command(&mut self, command: EditorCommand) {
         self.commands.push(command);
+    }
+    fn gradient(&self) -> GradientDefinition {
+        self.gradient.clone()
+    }
+    fn set_gradient(&mut self, gradient: GradientDefinition) {
+        self.gradient = gradient;
+    }
+    fn pattern(&self) -> Option<PatternDefinition> {
+        self.pattern.clone()
+    }
+    fn set_pattern(&mut self, pattern: Option<PatternDefinition>) {
+        self.pattern = pattern;
+    }
+    fn patterns(&self) -> &[PatternDefinition] {
+        &self.patterns
     }
     /// Run at once, as C#'s `TestHost` does.
     fn run_busy(&mut self, job: BusyJob) {
@@ -232,8 +254,9 @@ fn num(s: &str) -> f64 {
     s.parse().unwrap()
 }
 
-fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<String, Vec<u8>>) {
+fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<String, Vec<u8>>, layers: &mut HashMap<String, Vec<u8>>) {
     let mut last_selection = "-".to_string();
+    let (mut last_layer, mut last_mask): (Option<String>, String) = (None, "-".to_string());
     let mut host = TestHost::new();
     let mut manager = ToolManager::new(&host);
     let mut tool: Option<ToolId> = None;
@@ -264,6 +287,36 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
             }
             "tool" => {
                 tool = Some(ToolId::parse(a[1]).unwrap());
+                continue;
+            }
+            "lockpixels" | "unlock" | "hide" | "show" | "background" | "addmask" => {
+                let doc = host.document.as_mut().unwrap();
+                let (w, h) = (doc.width(), doc.height());
+                let id = doc.active_layer.unwrap();
+                let layer = doc.find_layer_mut(id).unwrap();
+                match a[0] {
+                    "lockpixels" => layer.lock_pixels = true,
+                    "unlock" => layer.lock_pixels = false,
+                    "hide" => layer.visible = false,
+                    "show" => layer.visible = true,
+                    "background" => {
+                        layer.is_background = true;
+                        layer.name = sharex_l10n::tr(sharex_l10n::photo_editor::LayerNames_Background).into();
+                    }
+                    _ => {
+                        layer.mask = Some(mask_sized(0, w, h));
+                        doc.editing_mask = true;
+                    }
+                }
+                continue;
+            }
+            "quickmask" => {
+                host.document.as_mut().unwrap().quick_mask = a[1] == "1";
+                continue;
+            }
+            "fg" => {
+                let v = u32::from_str_radix(&a[1][1..], 16).unwrap();
+                host.foreground = Color::rgba((v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8);
                 continue;
             }
             "selrect" => {
@@ -384,6 +437,25 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
         }
         last_selection = selection.clone();
         write!(out, " sel={selection} busy={}", q(host.busy.as_deref())).unwrap();
+        // The active layer's pixels and mask; each one a tool changed is in tools_layers.bin and tools_masks.bin.
+        if let Some(layer) = doc.active_layer.and_then(|id| doc.find_layer(id))
+            && let LayerContent::Raster(raster) = &layer.content
+        {
+            let pixels = raster.surface.pixmap();
+            let id = format!("{}@{},{},{}x{}", hash(pixels.data()), raster.offset.x, raster.offset.y, pixels.width(), pixels.height());
+            if last_layer.as_ref().is_some_and(|l| *l != id) {
+                layers.insert(format!("layer/{n}.{}", step - 1), pixels.data().to_vec());
+            }
+            last_layer = Some(id.clone());
+            let mask = layer.mask.as_ref().map_or("-".to_string(), |m| hash(m.data()));
+            if let Some(m) = &layer.mask
+                && mask != last_mask
+            {
+                masks.insert(format!("lmask/{n}.{}", step - 1), m.data().to_vec());
+            }
+            last_mask = mask.clone();
+            write!(out, " layer={}:{id} lmask={mask} bgl={}", q(Some(&layer.name)), layer.is_background as i32).unwrap();
+        }
         let prompt = host.prompt.as_ref().map_or("-".to_string(), |p| format!("{},{},{},{}", q(Some(&p.title)), q(Some(&p.label)), q(Some(&p.initial)), p.multiline as i32));
         write!(out, " prompt={prompt}").unwrap();
         if let Some(e) = extra {
@@ -505,12 +577,13 @@ fn tools_match_csharp() {
     }
 
     let mut masks = HashMap::new();
+    let mut layers = HashMap::new();
     for line in read_text("tools_cases.txt").lines() {
         let (head, script) = line.split_once('|').unwrap();
         let (kind, n) = head.split_once(' ').unwrap();
         let n: usize = n.parse().unwrap();
         if kind == "tools" {
-            run_tools(n, script, &mut out, &mut masks);
+            run_tools(n, script, &mut out, &mut masks, &mut layers);
         } else {
             run_manager(n, script, &names, &mut out);
         }
@@ -532,6 +605,20 @@ fn tools_match_csharp() {
         close_masks.insert(name.clone());
     }
     assert_eq!(goldens.len(), masks.len(), "selections");
+    // The layers the tools changed: exact, or within the gradients' tolerance.
+    let layer_goldens = read_pixels("tools_layers.bin");
+    for (name, g) in &layer_goldens {
+        let actual = layers.get(name).unwrap_or_else(|| panic!("no Rust layer at {name}"));
+        let diff = diff(actual, &g.rgba);
+        if diff.max == 0 {
+            continue;
+        }
+        writeln!(report, "{name}: max {} in {} values", diff.max, diff.channels).unwrap();
+        let (max, count) = layer_tolerance(name);
+        assert!(diff.max <= max && diff.channels <= count, "{name}: max {} in {} values, allowed {max} in {count}", diff.max, diff.channels);
+        close_masks.insert(name.clone());
+    }
+    assert_eq!(layer_goldens.len(), layers.len(), "layers");
     println!("tools_masks.bin: {} of {} exact
 {report}", goldens.len() - close_masks.len(), goldens.len());
 
@@ -624,19 +711,43 @@ fn overlays() {
 
 /// The largest level difference and the number of differing values allowed in a selection, as measured: tiny-skia
 /// fills antialiased paths (ellipses, lassos) a few levels apart from Skia (#765).
-fn mask_tolerance(_name: &str) -> (u8, usize) {
+fn mask_tolerance(name: &str) -> (u8, usize) {
+    // A gradient written into the quick mask or a layer mask (see `layer_tolerance`).
+    if in_gradient_scenario(name) {
+        return (2, 200);
+    }
     (1, 4)
+}
+
+/// Whether a golden comes from a Gradient tool scenario.
+fn in_gradient_scenario(name: &str) -> bool {
+    let n: usize = name.split('/').nth(1).and_then(|s| s.split('.').next()).and_then(|s| s.parse().ok()).unwrap();
+    read_text("tools_cases.txt").lines().any(|l| l.starts_with(&format!("tools {n}|")) && l.contains("tool Gradient;"))
+}
+
+/// The largest level difference and the number of differing values allowed in a layer a tool changed, as measured:
+/// C# dithers Skia's gradient shaders and tiny-skia draws the radial ones, so gradients land a level apart here and
+/// there. The rest is exact.
+fn layer_tolerance(name: &str) -> (u8, usize) {
+    if in_gradient_scenario(name) { (1, 400) } else { (0, 0) }
 }
 
 /// The same lines apart from the selection's hash (its mask is compared on its own).
 fn same_but_selection(a: &str, e: &str) -> bool {
     let strip = |l: &str| {
-        let i = l.find(" sel=").map(|i| i + 5);
-        match i {
-            Some(i) if l[i..].starts_with('-') => l.to_string(),
-            Some(i) => format!("{}#{}", &l[..i], &l[i + 16..]),
-            None => l.to_string(),
+        let mut l = l.to_string();
+        for key in [" sel=", " lmask=", ":"] {
+            let mut from = 0;
+            while let Some(found) = l[from..].find(key) {
+                let i = from + found + key.len();
+                let hex = l.get(i..i + 16).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+                if hex.is_some() && (key != ":" || l[i + 16..].starts_with('@')) {
+                    l.replace_range(i..i + 16, "#");
+                }
+                from = i;
+            }
         }
+        l
     };
     strip(a) == strip(e)
 }

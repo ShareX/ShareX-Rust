@@ -4,6 +4,7 @@
 
 mod annotation;
 mod auto_selection;
+mod fill;
 mod lasso;
 mod manager;
 mod navigation;
@@ -16,6 +17,7 @@ use std::any::Any;
 use tiny_skia::Pixmap;
 
 pub use annotation::{CountTool, NoteTool};
+pub use fill::{GradientTool, MagicEraserTool, PaintBucketTool};
 pub use auto_selection::{MagicWandTool, ObjectSelectionTool, QuickSelectionTool, SelectionBrushTool};
 pub use lasso::{LassoTool, MagneticLassoTool, PolygonalLassoTool};
 pub use selection::{MarqueeStyle, MarqueeTool, SELECTION_MODES, SelectionBase, SingleLineMarqueeTool, selection_mode_tip};
@@ -30,7 +32,7 @@ pub(crate) use crate::document::format1;
 use crate::document::PhotoDocument;
 use crate::geometry::{Point, PointI, Rect, RectI};
 use crate::imaging::SelectionMode;
-use crate::resources::BrushPreset;
+use crate::resources::{BrushPreset, GradientDefinition, PatternDefinition};
 
 /// Every tool (`ToolId`), in the C# order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -254,6 +256,8 @@ pub enum EditorCommand {
     SelectAndMask,
     /// Select > Subject.
     SelectSubject,
+    /// The gradient editor, for the host's gradient (the Gradient tool's Edit... button).
+    EditGradient,
 }
 
 /// The result of a [`BusyJob`].
@@ -301,6 +305,13 @@ pub trait EditorHost {
     /// The signed-in user's name, a new note's author (`Environment.UserName`).
     fn user_name(&self) -> String;
     fn run_command(&mut self, command: EditorCommand);
+    /// The gradient the Gradient tool and gradient fills start from (`Gradient`).
+    fn gradient(&self) -> GradientDefinition;
+    fn set_gradient(&mut self, gradient: GradientDefinition);
+    /// The pattern the Paint Bucket and pattern fills use (`Pattern`), and the patterns to choose from.
+    fn pattern(&self) -> Option<PatternDefinition>;
+    fn set_pattern(&mut self, pattern: Option<PatternDefinition>);
+    fn patterns(&self) -> &[PatternDefinition];
     fn run_busy(&mut self, job: BusyJob);
 }
 
@@ -579,6 +590,27 @@ pub fn push_history(host: &mut dyn EditorHost, name: &str) {
     let Some(doc) = host.document_mut() else { return };
     doc.commit(name);
     host.refresh_panels();
+}
+
+/// `ToolBase.RequireEditableLayer`: the active layer when it is a visible raster layer whose pixels can be edited;
+/// otherwise a message saying why the tool cannot be used, and `None`.
+pub fn require_editable_layer(host: &mut dyn EditorHost, tool_name: &str) -> Option<crate::layer::LayerId> {
+    let doc = host.document()?;
+    let id = doc.active_layer?;
+    let layer = doc.find_layer(id)?;
+    let (raster, editable, visible) = (layer.is_raster(), layer.can_edit_pixels(), doc.is_effectively_visible(id));
+    if raster && editable && visible {
+        return Some(id);
+    }
+    let key = if raster && !editable {
+        sharex_l10n::photo_editor::ToolBase_CannotUseLocked
+    } else if raster && !visible {
+        sharex_l10n::photo_editor::ToolBase_CannotUseHidden
+    } else {
+        sharex_l10n::photo_editor::ToolBase_CannotUseNotPixelLayer
+    };
+    host.show_message(format1(sharex_l10n::tr(key), tool_name));
+    None
 }
 
 /// `ToolBase.Constrain45`: a drag held to 45 degree steps (Shift).
