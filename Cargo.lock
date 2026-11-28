@@ -7774,6 +7774,7 @@ dependencies = [
  "sharex-l10n",
  "sharex-media",
  "sharex-ocr",
+ "sharex-photo-editor-ui",
  "sharex-record",
  "sharex-region",
  "sharex-render",
@@ -7980,6 +7981,21 @@ dependencies = [
 [[package]]
 name = "sharex-photo-editor-ui"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "gpui-kit",
+ "image",
+ "log",
+ "serde",
+ "serde_json",
+ "sharex-core",
+ "sharex-icons",
+ "sharex-l10n",
+ "sharex-photo-editor",
+ "sharex-theme",
+ "sharex-ui",
+]
 
 [[package]]
 name = "sharex-pixel-editor"

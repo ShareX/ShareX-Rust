@@ -235,6 +235,13 @@ pub fn make_frame_only(native_handle: isize, width: i32, height: i32, border: i3
         .detach();
 }
 
+/// Whether a window is shown (`IsWindowVisible`: not hidden to the tray; a minimized window still is), which GPUI does
+/// not report.
+pub fn is_visible(native_handle: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    native_handle != 0 && unsafe { IsWindowVisible(native_handle as windows_sys::Win32::Foundation::HWND) } != 0
+}
+
 /// Whether a window is minimized (`IsIconic`), which GPUI does not report.
 pub fn is_minimized(native_handle: isize) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
