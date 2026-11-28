@@ -19,3 +19,6 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2
 # Saving GIF and BMP as the C# app does: ShareX's own adaptive GIF quantizer and BMP writer, which the Image converter
 # already ports (`image_converter::save`).
 sharex-tools.workspace = true
+# Path Selection's Combine, Subtract, Intersect and Exclude (C#'s `SKPath.Op`): boolean operations on Bézier paths that keep
+# the curves.
+linesweeper.workspace = true
