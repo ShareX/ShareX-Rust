@@ -78,31 +78,48 @@ fn paint_selection(f: &CanvasFrame, edges: &SelectionEdges, clip: Bounds<Pixels>
     let m = f.view.doc_to_screen();
     let (ox, oy) = (f32::from(clip.origin.x), f32::from(clip.origin.y));
     let (right, bottom) = (ox + f32::from(clip.size.width), oy + f32::from(clip.size.height));
+    // Each edge on screen: across which line, and from where to where along it, cut to the canvas (one pixel more
+    // each way for the antialiased ends).
+    let visible: Vec<(bool, f32, f32, f32, f32)> = edges
+        .segments
+        .iter()
+        .filter_map(|(a, b)| {
+            let (ax, ay) = m.transform((a.x as f64, a.y as f64));
+            let (bx, by) = m.transform((b.x as f64, b.y as f64));
+            let (ax, ay, bx, by) = (ox + ax as f32, oy + ay as f32, ox + bx as f32, oy + by as f32);
+            let vertical = ax == bx;
+            let (center, start, end) = if vertical { (ax, ay.min(by), ay.max(by)) } else { (ay, ax.min(bx), ax.max(bx)) };
+            let (low, high) = if vertical { (oy - 1.0, bottom + 1.0) } else { (ox - 1.0, right + 1.0) };
+            let (across_low, across_high) = if vertical { (ox, right) } else { (oy, bottom) };
+            if end < low || start > high || center < across_low - 1.0 || center > across_high + 1.0 {
+                return None;
+            }
+            Some((vertical, center, start, start.max(low), end.min(high)))
+        })
+        .collect();
+    // The whole outline in black first, then the white over it, as the reference draws the two pens.
     let black = Rgba8::rgb(0x000000);
+    for &(vertical, center, _, from, to) in &visible {
+        line(window, vertical, center, from, to - from, black);
+    }
     let animated = edges.segments.len() <= MAX_ANIMATED_SEGMENTS;
-    let white = if animated { Rgba8::rgb(0xFFFFFF) } else { Rgba8 { a: 128, ..Rgba8::rgb(0xFFFFFF) } };
-    for (a, b) in edges.segments.iter() {
-        let (ax, ay) = m.transform((a.x as f64, a.y as f64));
-        let (bx, by) = m.transform((b.x as f64, b.y as f64));
-        let (ax, ay, bx, by) = (ox + ax as f32, oy + ay as f32, ox + bx as f32, oy + by as f32);
-        let vertical = ax == bx;
-        let (center, start, end) = if vertical { (ax, ay.min(by), ay.max(by)) } else { (ay, ax.min(bx), ax.max(bx)) };
-        let (low, high) = if vertical { (oy, bottom) } else { (ox, right) };
-        let (across_low, across_high) = if vertical { (ox, right) } else { (oy, bottom) };
-        if end < low || start > high || center < across_low - 1.0 || center > across_high + 1.0 {
-            continue;
+    if !animated {
+        let white = Rgba8 { a: 128, ..Rgba8::rgb(0xFFFFFF) };
+        for &(vertical, center, _, from, to) in &visible {
+            line(window, vertical, center, from, to - from, white);
         }
-        line(window, vertical, center, start, end - start, black);
-        if !animated {
-            line(window, vertical, center, start, end - start, white);
-            continue;
-        }
-        let length = end - start;
-        let mut on = -(edges.phase as f32);
-        while on < length {
-            let (from, to) = (on.max(0.0), (on + 4.0).min(length));
-            if to > from {
-                line(window, vertical, center, start + from, to - from, white);
+        return;
+    }
+    let white = Rgba8::rgb(0xFFFFFF);
+    for &(vertical, center, start, from, to) in &visible {
+        // The dashes count from the edge's start: the first one reaching the visible part, then on.
+        let phase = edges.phase as f32;
+        let skipped = ((from - start + phase) / 8.0).floor().max(0.0);
+        let mut on = start - phase + skipped * 8.0;
+        while on < to {
+            let (a, b) = (on.max(from), (on + 4.0).min(to));
+            if b > a {
+                line(window, vertical, center, a, b - a, white);
             }
             on += 8.0;
         }

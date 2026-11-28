@@ -364,11 +364,12 @@ impl PhotoEditorWindow {
     /// The selection's edges for the canvas when they show (`ShowSelectionEdges`, a selection, not Quick Mask), traced
     /// again only when the selection changed.
     fn selection_edges(&mut self) -> Option<canvas::SelectionEdges> {
-        let doc = self.active_doc()?;
-        if !self.settings.show_selection_edges || doc.quick_mask {
+        let shown = self.active_doc().filter(|d| self.settings.show_selection_edges && !d.quick_mask).and_then(|d| d.selection().cloned());
+        let Some(mask) = shown else {
+            // Nothing drawn: the traced selection isn't kept (it would hold a closed document's mask).
+            self.outline = None;
             return None;
-        }
-        let mask = doc.selection()?.clone();
+        };
         if !self.outline.as_ref().is_some_and(|(m, _)| m.ptr_eq(&mask)) {
             let segments = sharex_photo_editor::imaging::mask_ops::trace_outline(mask.as_data(), 400_000);
             self.outline = Some((mask, canvas::SelectionEdges { segments: Arc::new(segments), phase: 0 }));
@@ -379,11 +380,20 @@ impl PhotoEditorWindow {
 
     /// The ants timer's tick.
     fn step_ants(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_doc() else { return };
+        let Some(entry) = self.active.map(|i| &self.docs[i]) else { return };
+        let doc = &entry.doc;
         if doc.selection().is_none() || !self.settings.show_selection_edges || doc.quick_mask {
             return;
         }
-        if self.outline.as_ref().is_some_and(|(_, e)| e.segments.len() > canvas::MAX_ANIMATED_SEGMENTS) {
+        // No redraw for ants that don't move or can't be seen: too many edges, none, or all off the canvas.
+        let Some((_, edges)) = self.outline.as_ref() else { return };
+        if edges.segments.is_empty() || edges.segments.len() > canvas::MAX_ANIMATED_SEGMENTS {
+            return;
+        }
+        let b = doc.selection_bounds();
+        let (x, y, w, h) = entry.view.doc_to_screen().transform_rect((b.left as f64, b.top as f64, b.width() as f64, b.height() as f64));
+        let (vw, vh) = entry.view.viewport;
+        if x > vw + 1.0 || y > vh + 1.0 || x + w < -1.0 || y + h < -1.0 {
             return;
         }
         self.ants_phase = (self.ants_phase + 1) % 8;

@@ -199,6 +199,31 @@ pub fn is_checked(id: &str, doc: Option<&PhotoDocument>) -> Option<bool> {
     }
 }
 
+/// .NET's `OutOfMemoryException` message, the reason the reference gives when a bitmap can't be made.
+const OUT_OF_MEMORY: &str = "Insufficient memory to continue the execution of the program.";
+
+/// Whether a bitmap of `width` x `height` can be made (tiny-skia's limits: a row and the whole image within
+/// `i32::MAX` bytes); past them the reference's allocation fails and the command says so.
+pub fn fits_bitmap(width: i32, height: i32) -> bool {
+    width > 0 && height > 0 && (width as u64) * 4 <= i32::MAX as u64 && (width as u64) * (height as u64) * 4 <= i32::MAX as u64
+}
+
+/// `EditorCommands_CouldNotActionReason` for a bitmap that can't be made.
+fn could_not(action: &str) -> String {
+    tr(s::EditorCommands_CouldNotActionReason).replacen("{0}", action, 1).replacen("{1}", OUT_OF_MEMORY, 1)
+}
+
+/// Whether the raster `layer` can grow to cover the document (`EnsureCovers`).
+fn can_cover(doc: &PhotoDocument, layer: LayerId) -> bool {
+    match doc.find_layer(layer).map(|l| &l.content) {
+        Some(LayerContent::Raster(r)) => {
+            let union = RectI::union(r.surface_bounds(), doc.bounds());
+            fits_bitmap(union.width(), union.height())
+        }
+        _ => true,
+    }
+}
+
 /// `string.Format` with one argument.
 fn format1(template: &str, arg: &str) -> String {
     template.replacen("{0}", arg, 1)
@@ -308,7 +333,13 @@ impl PhotoEditorWindow {
                 "layer.rasterizeStyle" => doc.rasterize(true),
                 "layer.rasterize" => doc.rasterize(false),
                 "layer.mask.delete" => doc.delete_mask(),
-                "layer.mask.apply" => doc.apply_mask(),
+                "layer.mask.apply" => {
+                    if doc.active().is_some_and(|l| !can_cover(doc, l.id())) {
+                        let message = could_not(&tr(s::EditorCommands_ApplyLayerMask).to_lowercase());
+                        return self.show_message(message, window, cx);
+                    }
+                    doc.apply_mask()
+                }
                 "layer.mask.toggle" => doc.toggle_mask_enabled(),
                 "layer.mask.edit" => {
                     doc.toggle_edit_mask();
@@ -476,6 +507,7 @@ impl PhotoEditorWindow {
             }
         }
         match editable_raster(doc, &name.to_lowercase()) {
+            Ok(layer) if !can_cover(doc, layer) => self.show_message(could_not(&name.to_lowercase()), window, cx),
             Ok(layer) => {
                 edit_in_selection(doc, layer, |pixmap, area, weight| adjustments::apply(&settings, pixmap, area, weight));
                 doc.commit(name);
@@ -490,6 +522,7 @@ impl PhotoEditorWindow {
         let Some(entry) = self.active_entry() else { return };
         let doc = &mut entry.doc;
         match editable_raster(doc, tr(s::EditorCommands_ActionEqualize)) {
+            Ok(layer) if !can_cover(doc, layer) => self.show_message(could_not(tr(s::EditorCommands_ActionEqualize)), window, cx),
             Ok(layer) => {
                 edit_in_selection(doc, layer, |pixmap, area, weight| adjustments::equalize(pixmap, area, weight));
                 doc.commit(tr(s::EditorCommands_Equalize));
@@ -523,9 +556,11 @@ impl PhotoEditorWindow {
         work.restore_state(&before);
         // The reference catches what the edit throws (out of memory, a size too big for a bitmap) and says so, the
         // document untouched; the edit runs on the copy, so nothing is half done.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || edit(&mut work).then(|| work.capture_state())));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || edit(&mut work).then(|| (work.capture_state(), (work.width(), work.height())))));
         let after = match result {
-            Ok(Some(after)) => after,
+            // A canvas no bitmap can hold isn't taken: the reference's edit fails making it.
+            Ok(Some((_, (w, h)))) if !fits_bitmap(w, h) => return self.show_message(could_not(action), window, cx),
+            Ok(Some((after, _))) => after,
             Ok(None) => return,
             Err(panic) => {
                 let reason = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
@@ -619,6 +654,13 @@ mod tests {
         let mask = doc.selection().map(Mask::deep_clone).expect("selected");
         doc.channels.push(sharex_photo_editor::items::AlphaChannel { name: "Alpha 1".into(), mask, visible: false });
         assert!(can_execute("select.load", Some(&doc)));
+    }
+
+    #[test]
+    fn bitmaps_past_the_limits_do_not_fit() {
+        assert!(fits_bitmap(8192, 8192));
+        assert!(!fits_bitmap(600_000_256, 10));
+        assert!(!fits_bitmap(0, 10));
     }
 
     #[test]
