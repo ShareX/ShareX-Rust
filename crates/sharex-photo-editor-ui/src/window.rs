@@ -273,8 +273,14 @@ impl PhotoEditorWindow {
 
     /// `ShowMessage`. The editor's own message dialog comes with its dialogs; until then ShareX's message box.
     pub(crate) fn show_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let mb = sharex_ui::message_box::MessageBox::new(text, tr(s::PhotoEditorWindow_PhotoEditor).to_string(), sharex_ui::message_box::Buttons::Ok);
-        sharex_ui::message_box::show_over(Some(window.window_handle()), mb, |_, _, _| {}, cx);
+        // `DialogBuilder.ShowMessageAsync`, titled with the editor's name.
+        crate::dialogs::message(window.window_handle(), tr(s::PhotoEditorWindow_PhotoEditor).to_string(), text, |_| {}, cx);
+    }
+
+    /// Whether a dialog over the editor (its own or ShareX's message box) is open: the editor takes no input then.
+    pub(crate) fn dialog_open(window: &Window, cx: &gpui::App) -> bool {
+        let handle = window.window_handle();
+        crate::dialogs::blocks(handle, cx) || sharex_ui::message_box::blocks(handle, cx)
     }
 
     /// `EditorCommands.OpenAsync`: the files picked in the system's dialog, one after another.
@@ -443,6 +449,9 @@ impl PhotoEditorWindow {
     /// `OnClosing`: saves the settings, takes the task document's flattened image (`CaptureTaskResult`) and hands it
     /// back to the task.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if Self::dialog_open(window, cx) {
+            return false;
+        }
         // `OnClosing`: changed documents are asked about first, one by one; the window closes once they all closed.
         if !self.closing_confirmed && self.docs.iter().any(|e| e.doc.is_dirty && !e.task) {
             self.close_all(
@@ -996,6 +1005,10 @@ impl PhotoEditorWindow {
     /// `OnKeyDownTunnel`: Space held pans with the left button (`SpaceHeld`); a key gesture of the registry runs its
     /// command. (Tab comes as the window's focus action: see `render`.)
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if Self::dialog_open(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         // An access key opens its menu (`_File`: Alt+F), also from another open menu, which passes Alt keys on; not
         // while the menu isn't shown (full screen), as the access keys skip what isn't visible.
         let k = &e.keystroke.modifiers;
@@ -1140,6 +1153,9 @@ impl Render for PhotoEditorWindow {
             .child(body)
             .child(status_bar(zoom, info, cursor_info, self.status_text.clone().unwrap_or_default(), line_height))
             .children(menu_layer)
+            // While a dialog is open, a press anywhere brings it to the front.
+            .children(crate::dialogs::owner_blocker(window.window_handle(), cx))
+            .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
     }
 }
 

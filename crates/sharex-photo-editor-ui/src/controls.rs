@@ -152,8 +152,11 @@ pub fn slider(
             let dragging = dragging.clone();
             move |_, _, _| dragging.set(false)
         })
-        .on_key_down(key);
-    sharex_ui::focus::tab_stop(element, true, &p)
+        .on_key_down(key)
+        // The focus adorner while the keyboard focused it; Enter goes on to the dialog's default button, as the
+        // slider doesn't take it.
+        .child(sharex_ui::focus::adorner_for(focus, &p));
+    element
 }
 
 /// `TextBox` in the editor theme around an input: a #262626 field with a 1px #454545 border (#5C5C5C under the

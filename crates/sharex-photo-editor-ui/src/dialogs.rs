@@ -7,8 +7,8 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, AnyView, AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent, ParentElement, Render,
-    SharedString, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, px, AnyElement, AnyView, AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, FontWeight, Global, IntoElement, KeyDownEvent,
+    ParentElement, Render, SharedString, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui::{InteractiveElement, StatefulInteractiveElement};
 use sharex_l10n::{photo_editor as s, tr};
@@ -21,6 +21,51 @@ use std::rc::Rc;
 
 type OnClosed = Box<dyn FnOnce(Option<bool>, &mut App)>;
 
+gpui::actions!(photo_editor_dialog, [
+    /// Presses the dialog's default button: a form's input that takes Enter itself dispatches it (`IsDefault`).
+    Accept
+]);
+/// Makes a form's view in the dialog's own window (its inputs belong to that window: focus, the caret).
+type Build = Box<dyn FnOnce(&mut Window, &mut App) -> AnyView>;
+
+/// The editor dialogs open now, by their owner: the owner takes no input meanwhile, also where the system doesn't
+/// disable it (Linux, macOS).
+#[derive(Default)]
+struct OpenDialogs(Vec<(AnyWindowHandle, AnyWindowHandle)>);
+
+impl Global for OpenDialogs {}
+
+/// Whether an editor dialog over `owner` is open.
+pub fn blocks(owner: AnyWindowHandle, cx: &App) -> bool {
+    cx.try_global::<OpenDialogs>().is_some_and(|d| d.0.iter().any(|(o, _)| *o == owner))
+}
+
+/// Over a window with an editor dialog open: a layer that takes every press and brings the dialog to the front, as a
+/// press on a disabled owner does on Windows.
+pub fn owner_blocker(owner: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
+    let dialog = cx.try_global::<OpenDialogs>()?.0.iter().find(|(o, _)| *o == owner)?.1;
+    Some(
+        div()
+            .id("pe-dialog-owner-blocker")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                cx.defer(move |cx| {
+                    let _ = dialog.update(cx, |_, w, _| w.activate_window());
+                });
+            })
+            .into_any_element(),
+    )
+}
+
+fn forget(dialog: AnyWindowHandle, cx: &mut App) {
+    if cx.has_global::<OpenDialogs>() {
+        cx.global_mut::<OpenDialogs>().0.retain(|(_, w)| *w != dialog);
+    }
+}
+
 /// What the dialog shows.
 enum Body {
     /// `ConfirmAsync`: the text, then Yes (the default), No and, when shown, Cancel.
@@ -29,6 +74,21 @@ enum Body {
     Message { text: String },
     /// `ShowAsync`: the form, then OK (the default) and Cancel.
     Form { content: AnyView, ok: String },
+}
+
+/// A dialog's body before its window is open (a form is made in that window).
+enum Spec {
+    Ready(Body),
+    Form { build: Build, ok: String },
+}
+
+impl Spec {
+    fn body(self, window: &mut Window, cx: &mut App) -> Body {
+        match self {
+            Spec::Ready(body) => body,
+            Spec::Form { build, ok } => Body::Form { content: build(window, cx), ok },
+        }
+    }
 }
 
 impl Body {
@@ -56,22 +116,31 @@ pub fn confirm(owner: AnyWindowHandle, title: String, text: String, yes: Option<
         no: no.unwrap_or_else(|| tr(s::DialogBuilder_No).to_string()),
         cancel,
     };
-    open(owner, title, 460.0, body, Box::new(on_closed), cx);
+    open(owner, title, 460.0, Spec::Ready(body), Box::new(on_closed), cx);
 }
 
 /// `ShowMessageAsync`.
 pub fn message(owner: AnyWindowHandle, title: String, text: String, on_closed: impl FnOnce(&mut App) + 'static, cx: &mut App) {
-    open(owner, title, 440.0, Body::Message { text }, Box::new(move |_, cx| on_closed(cx)), cx);
+    open(owner, title, 440.0, Spec::Ready(Body::Message { text }), Box::new(move |_, cx| on_closed(cx)), cx);
 }
 
-/// `ShowAsync`: `content` `width` wide with OK (`ok`, else "OK") and Cancel; `true` when OK was pressed.
-pub fn show(owner: AnyWindowHandle, title: String, content: AnyView, width: f32, ok: Option<String>, on_closed: impl FnOnce(bool, &mut App) + 'static, cx: &mut App) {
-    let body = Body::Form { content, ok: ok.unwrap_or_else(|| tr(s::DialogBuilder_OK).to_string()) };
-    open(owner, title, width, body, Box::new(move |answer, cx| on_closed(answer == Some(true), cx)), cx);
+/// `ShowAsync`: the form `build` makes (in the dialog's window), `width` wide, with OK (`ok`, else "OK") and Cancel;
+/// `true` when OK was pressed.
+pub fn show(
+    owner: AnyWindowHandle,
+    title: String,
+    build: impl FnOnce(&mut Window, &mut App) -> AnyView + 'static,
+    width: f32,
+    ok: Option<String>,
+    on_closed: impl FnOnce(bool, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let spec = Spec::Form { build: Box::new(build), ok: ok.unwrap_or_else(|| tr(s::DialogBuilder_OK).to_string()) };
+    open(owner, title, width, spec, Box::new(move |answer, cx| on_closed(answer == Some(true), cx)), cx);
 }
 
 /// `CreateWindow` + `ShowDialog(owner)`, after the current update.
-fn open(owner: AnyWindowHandle, title: String, width: f32, body: Body, on_closed: OnClosed, cx: &mut App) {
+fn open(owner: AnyWindowHandle, title: String, width: f32, body: Spec, on_closed: OnClosed, cx: &mut App) {
     cx.defer(move |cx| {
         let pending = Rc::new(RefCell::new(Some((body, on_closed))));
         let for_owner = pending.clone();
@@ -87,7 +156,7 @@ fn open(owner: AnyWindowHandle, title: String, width: f32, body: Body, on_closed
     });
 }
 
-fn open_over(owner: &mut Window, title: String, width: f32, body: Body, on_closed: OnClosed, cx: &mut App) {
+fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_closed: OnClosed, cx: &mut App) {
     let owner_handle = owner.window_handle();
     let platform = native::owner(owner);
     let owner_native = native::native_handle(owner);
@@ -114,6 +183,7 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Body, on_close
         }
         native::hide_from_taskbar(native::native_handle(window));
         let on_closed = for_window.borrow_mut().take();
+        let body = body.body(window, cx);
         let view = cx.new(|cx| DialogView::new(body, owner_handle, owner_rect, on_closed, cx));
         view.update(cx, |v, cx| v.root = Some(sharex_ui::focus::initial_focus(window, cx)));
         let weak = view.downgrade();
@@ -124,8 +194,9 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Body, on_close
         Ok(handle) => handle,
         Err(e) => {
             log::error!("opening the Photo editor's dialog failed: {e:#}");
+            // After the owner's update, which this runs inside, so that the owner can be reached.
             if let Some(on_closed) = pending.borrow_mut().take() {
-                on_closed(None, cx);
+                cx.defer(move |cx| on_closed(None, cx));
             }
             return;
         }
@@ -134,6 +205,9 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Body, on_close
     if native::set_window_enabled(owner_native, false) {
         let _ = handle.update(cx, |v, _, _| v.disabled_owner = Some(owner_native));
     }
+    let dialog: AnyWindowHandle = handle.into();
+    let _ = handle.update(cx, |v, _, _| v.window = Some(dialog));
+    cx.default_global::<OpenDialogs>().0.push((owner_handle, dialog));
 }
 
 /// A dialog window's view.
@@ -145,6 +219,8 @@ pub struct DialogView {
     /// The owner's native handle while this dialog keeps it disabled.
     disabled_owner: Option<isize>,
     root: Option<FocusHandle>,
+    /// This dialog's window, in [`OpenDialogs`] while it's open.
+    window: Option<AnyWindowHandle>,
     fit: Rc<RefCell<Fit>>,
     height: Rc<Cell<f32>>,
 }
@@ -154,12 +230,15 @@ impl DialogView {
         // Gone without an answer (ShareX quits): the owner takes input again and the caller still hears.
         cx.on_release(|view, cx| {
             view.release_owner();
+            if let Some(dialog) = view.window.take() {
+                forget(dialog, cx);
+            }
             if let Some(on_closed) = view.on_closed.take() {
                 cx.defer(move |cx| on_closed(None, cx));
             }
         })
         .detach();
-        DialogView { body, on_closed, owner, owner_rect, disabled_owner: None, root: None, fit: Rc::default(), height: Rc::default() }
+        DialogView { body, on_closed, owner, owner_rect, disabled_owner: None, root: None, window: None, fit: Rc::default(), height: Rc::default() }
     }
 
     fn release_owner(&mut self) {
@@ -168,32 +247,37 @@ impl DialogView {
         }
     }
 
-    /// Records the answer, frees the owner, closes the window and calls back after this event.
+    /// Records the answer, frees the owner, closes the window and calls back after this event, the owner active
+    /// again first: what the answer starts (the system's save dialog) belongs to the active window, and this one is
+    /// only taken down later.
     fn answer(&mut self, answer: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(on_closed) = self.on_closed.take() else { return };
-        let natively = self.disabled_owner.is_some();
-        self.release_owner();
-        let owner = self.owner;
-        cx.defer(move |cx| {
-            if !natively {
-                let _ = owner.update(cx, |_, w, _| w.activate_window());
-            }
-            on_closed(answer, cx);
-        });
+        self.hand_back(on_closed, answer, cx);
         window.remove_window();
+    }
+
+    fn hand_back(&mut self, on_closed: OnClosed, answer: Option<bool>, cx: &mut Context<Self>) {
+        self.release_owner();
+        if let Some(dialog) = self.window.take() {
+            forget(dialog, cx);
+        }
+        let owner = self.owner;
+        let _ = owner.update(cx, |_, w, _| w.activate_window());
+        cx.defer(move |cx| on_closed(answer, cx));
     }
 
     /// The window's close button: as Cancel (`ConfirmAsync` and `ShowAsync` give no answer then).
     fn closing(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(on_closed) = self.on_closed.take() {
-            self.release_owner();
-            let owner = self.owner;
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |_, w, _| w.activate_window());
-                on_closed(None, cx);
-            });
+            self.hand_back(on_closed, None, cx);
         }
         true
+    }
+
+    /// The default button's answer.
+    fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = self.body.buttons().iter().find(|b| b.1).map(|b| b.2).unwrap_or(None);
+        self.answer(answer, window, cx);
     }
 
     /// Enter presses the default button (`IsDefault`) unless a focused button takes it; Escape cancels (`IsCancel`,
@@ -206,8 +290,7 @@ impl DialogView {
         match e.keystroke.key.as_str() {
             "enter" => {
                 cx.stop_propagation();
-                let answer = self.body.buttons().iter().find(|b| b.1).map(|b| b.2).unwrap_or(None);
-                self.answer(answer, window, cx);
+                self.accept(window, cx);
             }
             "escape" => {
                 cx.stop_propagation();
@@ -279,6 +362,7 @@ impl Render for DialogView {
             .line_height(gpui::relative(line_height))
             .text_color(hsla(c::TEXT))
             .on_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| v.key_down(e, window, cx)))
+            .on_action(cx.listener(|v, _: &Accept, window, cx| v.accept(window, cx)))
             .child(
                 div()
                     .relative()

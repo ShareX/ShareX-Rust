@@ -4,7 +4,7 @@
 
 use crate::dialogs;
 use crate::window::PhotoEditorWindow;
-use gpui::{AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Window, WindowHandle};
+use gpui::{AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window, WindowHandle};
 use sharex_l10n::{photo_editor as s, tr};
 use sharex_photo_editor::{image_io, PhotoDocument};
 use std::cell::Cell;
@@ -56,10 +56,18 @@ impl PhotoEditorWindow {
         self.docs.iter().position(|e| e.id == id)
     }
 
-    /// `SaveAsync`: the active document to its file, or to one picked (`save_as`, or no file yet). A layered document
-    /// saved over a flat image asks first whether to flatten it or save it as a project.
+    /// `SaveAsync` for the active document.
     pub(crate) fn save_document(&mut self, save_as: bool, then: Then, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(i) = self.active else { return then(self, false, window, cx) };
+        match self.active.map(|i| self.docs[i].id) {
+            Some(id) => self.save_document_id(id, save_as, then, window, cx),
+            None => then(self, false, window, cx),
+        }
+    }
+
+    /// `SaveAsync`: the document `id` to its file, or to one picked (`save_as`, or no file yet). A layered document
+    /// saved over a flat image asks first whether to flatten it or save it as a project.
+    pub(crate) fn save_document_id(&mut self, id: u64, save_as: bool, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.doc_index(id) else { return then(self, false, window, cx) };
         let entry = &self.docs[i];
         let (id, path, layered) = (entry.id, entry.doc.file_path.clone(), is_layered(&entry.doc));
         let Some(handle) = Self::handle(window) else { return then(self, false, window, cx) };
@@ -97,25 +105,45 @@ impl PhotoEditorWindow {
         }
         let stem = doc.file_path.as_deref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file_stem(&doc.title));
         let name = format!("{stem}{}", if layered { sharex_photo_editor::project::PROJECT_EXTENSION } else { ".png" });
-        self.pick_save_path(name, layered, window, cx, move |v, path, window, cx| match path {
+        self.pick_save_path(Some(id), name, layered, window, cx, move |v, path, window, cx| match path {
             Some(path) => v.save_quality(id, path, then, window, cx),
             None => then(v, false, window, cx),
         });
     }
 
-    /// `PickSaveFileAsync`: the system's save dialog in the document's folder, else the host's default folder.
+    /// `PickSaveFileAsync`: the system's save dialog in the folder of the document `id`, else the host's default
+    /// folder. It opens once the editor is the active window again (the system gives it to the active window, which
+    /// a dialog just answered may still be). A name typed without an extension gets the default type's; when that
+    /// file exists, the dialog opens again on it, so the system asks before it's replaced.
     pub(crate) fn pick_save_path(
         &mut self,
+        id: Option<u64>,
         name: String,
         project_first: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Option<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let folder = self.active_doc().and_then(|d| d.file_path.as_deref()).and_then(Path::parent).map(Path::to_path_buf).or_else(|| self.services.default_folder.clone()).unwrap_or_default();
-        let receiver = cx.prompt_for_new_path(&folder, Some(&name));
+        let doc = id.and_then(|id| self.doc_index(id)).map(|i| &self.docs[i].doc);
+        let folder = doc.and_then(|d| d.file_path.as_deref()).and_then(Path::parent).map(Path::to_path_buf).or_else(|| self.services.default_folder.clone()).unwrap_or_default();
         cx.spawn_in(window, async move |this, cx| {
-            let picked = receiver.await.ok().and_then(|r| r.ok()).flatten().map(|p| with_extension(p, project_first));
+            for _ in 0..40 {
+                if this.update_in(cx, |_, window, _| window.is_window_active()).unwrap_or(true) {
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+            }
+            let (mut folder, mut name) = (folder, name);
+            let picked = loop {
+                let Ok(receiver) = this.update(cx, |_, cx| cx.prompt_for_new_path(&folder, Some(&name))) else { return };
+                let Some(path) = receiver.await.ok().and_then(|r| r.ok()).flatten() else { break None };
+                let with = with_extension(path.clone(), project_first);
+                if with == path || !with.exists() {
+                    break Some(with);
+                }
+                folder = with.parent().map(Path::to_path_buf).unwrap_or_default();
+                name = with.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            };
             let _ = this.update_in(cx, move |v, window, cx| done(v, picked, window, cx));
         })
         .detach();
@@ -128,11 +156,11 @@ impl PhotoEditorWindow {
         }
         let Some(handle) = Self::handle(window) else { return then(self, false, window, cx) };
         let quality = Rc::new(Cell::new(90));
-        let form = QualityForm::new(quality.clone(), window, cx);
+        let for_form = quality.clone();
         dialogs::show(
             handle.into(),
             tr(s::EditorCommands_ImageOptions).to_string(),
-            form.into(),
+            move |window, cx| QualityForm::new(for_form, window, cx).into(),
             380.0,
             None,
             move |ok, cx| {
@@ -176,7 +204,7 @@ impl PhotoEditorWindow {
         let Some(i) = self.active else { return };
         let (id, title) = (self.docs[i].id, self.docs[i].doc.title.clone());
         let name = format!("{}.png", format(tr(s::LayerNames_Copy), &[&file_stem(&title)]));
-        self.pick_save_path(name, false, window, cx, move |v, path, window, cx| {
+        self.pick_save_path(Some(id), name, false, window, cx, move |v, path, window, cx| {
             let (Some(path), Some(i)) = (path, v.doc_index(id)) else { return };
             match image_io::save(&v.docs[i].doc, &path, 90) {
                 Ok(()) => v.set_status(Some(format(tr(s::EditorCommands_SavedCopyTo), &[&path.to_string_lossy()])), cx),
@@ -190,7 +218,7 @@ impl PhotoEditorWindow {
         let Some(i) = self.active else { return };
         let (id, title) = (self.docs[i].id, self.docs[i].doc.title.clone());
         let name = format!("{}.png", file_stem(&title));
-        self.pick_save_path(name, false, window, cx, move |v, path, window, cx| {
+        self.pick_save_path(Some(id), name, false, window, cx, move |v, path, window, cx| {
             let (Some(path), Some(i)) = (path, v.doc_index(id)) else { return };
             let flat = sharex_photo_editor::compositor::flatten(&v.docs[i].doc);
             match image_io::save_bitmap(&flat, &path, 90, false) {
@@ -248,7 +276,8 @@ impl PhotoEditorWindow {
                         }
                         then(v, true, window, cx)
                     }
-                    Some(true) => v.save_document(
+                    Some(true) => v.save_document_id(
+                        id,
                         false,
                         Box::new(move |v, saved, window, cx| {
                             if saved {
@@ -302,15 +331,28 @@ impl QualityForm {
         cx.new(|cx| {
             let input = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value(quality.get().to_string()));
             let q = quality.clone();
-            let change = cx.subscribe(&input, move |_, input, e: &gpui::component::input::InputEvent, cx| {
-                if matches!(e, gpui::component::input::InputEvent::Change) {
-                    if let Ok(v) = input.read(cx).value().trim().parse::<i32>() {
-                        q.set(v.clamp(1, 100));
-                        cx.notify();
+            let change = cx.subscribe_in(&input, window, move |_, input, e: &gpui::component::input::InputEvent, window, cx| {
+                use gpui::component::input::InputEvent;
+                match e {
+                    InputEvent::Change => {
+                        if let Ok(v) = input.read(cx).value().trim().parse::<i32>() {
+                            q.set(v.clamp(1, 100));
+                            cx.notify();
+                        }
                     }
+                    // `NumericUpDown` shows the value it took (clamped to its range) once it loses the focus.
+                    InputEvent::Blur => {
+                        let shown = q.get().to_string();
+                        if input.read(cx).value().trim() != shown {
+                            input.update(cx, |state, cx| state.set_value(shown, window, cx));
+                        }
+                    }
+                    // A text box takes no Enter: the dialog's default button does.
+                    InputEvent::PressEnter { .. } => window.dispatch_action(Box::new(crate::dialogs::Accept), cx),
+                    InputEvent::Focus => {}
                 }
             });
-            QualityForm { quality, input, slider_focus: cx.focus_handle(), slider: Default::default(), _change: change }
+            QualityForm { quality, input, slider_focus: cx.focus_handle().tab_stop(true), slider: Default::default(), _change: change }
         })
     }
 }
@@ -329,7 +371,23 @@ impl Render for QualityForm {
             let _ = view.update(cx, |_, cx| cx.notify());
         }, cx);
         let input_focus = gpui::Focusable::focus_handle(self.input.read(cx), cx);
-        let number = crate::controls::field(&input_focus, window, cx).w(gpui::px(58.0)).child(gpui::component::Sizable::with_size(sharex_ui::fields::input(&self.input), gpui::component::Size::XSmall));
+        // Up and Down step by `Increment` 1 within the range, before the input's own keys.
+        let step = {
+            let (q, input) = (self.quality.clone(), self.input.clone());
+            cx.listener(move |_, e: &gpui::KeyDownEvent, window, cx| {
+                let delta = match e.keystroke.key.as_str() {
+                    "up" => 1,
+                    "down" => -1,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                let v = (q.get() + delta).clamp(1, 100);
+                q.set(v);
+                input.update(cx, |state, cx| state.set_value(v.to_string(), window, cx));
+                cx.notify();
+            })
+        };
+        let number = crate::controls::field(&input_focus, window, cx).w(gpui::px(58.0)).capture_key_down(step).child(gpui::component::Sizable::with_size(sharex_ui::fields::input(&self.input), gpui::component::Size::XSmall));
         // `Form()`: an `Auto,*` grid 10 apart; the label, then the slider (6 in) and the number box 8 apart.
         gpui::div()
             .flex()
