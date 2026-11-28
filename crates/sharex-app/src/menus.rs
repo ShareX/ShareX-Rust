@@ -118,33 +118,31 @@ fn format_delay(v: f64) -> String {
     s.trim_end_matches(".0").to_string()
 }
 
+/// `BuildWindowMenu`: the visible windows with their icons; one is restored, activated and captured
+/// (`new CaptureWindow(handle).Capture(!_trayMenu)`).
 fn window_menu(_: &App, hide: bool) -> Vec<FlyoutEntry> {
-    let windows: Vec<_> = sharex_capture::windows();
-    let mut seen = std::collections::HashSet::new();
-    let mut items: Vec<FlyoutEntry> = windows
+    let mut items: Vec<FlyoutEntry> = sharex_capture::visible_windows()
         .into_iter()
-        .filter(|w| !w.title.trim().is_empty() && seen.insert(w.title.clone()))
         .map(|w| {
+            // `Truncate(50, "...")`.
             let title: String = if w.title.chars().count() > 50 { w.title.chars().take(50).collect::<String>() + "..." } else { w.title.clone() };
-            let rect = w.bounds;
-            FlyoutEntry::item(title, "", move |cx| {
-                let mut task = AppState::get(cx).default_task_settings();
-                task.job = HotkeyType::CustomWindow;
-                window_capture(rect, task, hide, cx);
-            })
+            let handle = w.handle;
+            let entry = FlyoutEntry::item(title, "", move |cx| {
+                let task = AppState::get(cx).default_task_settings();
+                // `AllowAutoHideForm`: the main window is not hidden when it is the window captured.
+                let own = crate::main_window::native_handle(cx).is_some_and(|h| h as u64 == handle);
+                jobs::capture(CaptureKind::Window(handle), task, hide && !own, cx);
+            });
+            match sharex_tools::inspect_window::icon(handle as isize) {
+                Some(icon) => entry.image_icon(crate::main_window::thumbnails::to_render_image(icon)),
+                None => entry,
+            }
         })
         .collect();
     if items.is_empty() {
         items.push(FlyoutEntry::disabled(tr(m::MainMenuBuilder_NoWindowsFound), i::WINDOW));
     }
     items
-}
-
-fn window_capture(rect: sharex_capture::PixelRect, task: TaskSettings, hide: bool, cx: &mut App) {
-    let mut task = task;
-    let cs = task.capture_settings.get_or_insert_with(Default::default);
-    cs.capture_custom_region = sharex_core::drawing::DRect { x: rect.x, y: rect.y, width: rect.width as i32, height: rect.height as i32 };
-    jobs::capture(CaptureKind::CustomRegion, task, hide, cx);
 }
 
 fn monitor_menu(_: &App, hide: bool) -> Vec<FlyoutEntry> {

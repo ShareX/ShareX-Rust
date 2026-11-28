@@ -341,6 +341,75 @@ pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
     }
 }
 
+/// `WindowsList.GetVisibleWindowsList`, for the Capture > Window menu: top-level windows with a title, topmost first,
+/// minimized ones included.
+pub fn visible_windows() -> Vec<WindowInfo> {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::visible_windows()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        xcap_windows().into_iter().filter(|w| !w.title.trim().is_empty()).collect()
+    }
+}
+
+/// A window's frame bounds and client area by its native handle ([`WindowInfo::handle`]), `None` when it is gone.
+pub fn window_by_handle(handle: u64) -> Option<(WindowInfo, PixelRect)> {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::window_info(handle)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        xcap_windows().into_iter().find(|w| w.handle == handle).map(|w| {
+            let bounds = w.bounds;
+            (w, bounds)
+        })
+    }
+}
+
+/// `NativeMethods.SearchWindow`: the handle of the window titled `title`, else of the first window whose title
+/// contains it, ignoring case.
+pub fn find_window(title: &str) -> Option<u64> {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::find_window(title)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let list = xcap_windows();
+        let needle = title.to_lowercase();
+        list.iter().find(|w| w.title == title).or_else(|| list.iter().find(|w| !w.title.is_empty() && w.title.to_lowercase().contains(&needle))).map(|w| w.handle)
+    }
+}
+
+/// Restores a minimized window and brings it to the front (`CaptureWindow.Execute`). Returns (was minimized, was
+/// active), which say how long to wait before capturing it; `(false, true)` where windows cannot be raised.
+pub fn restore_and_activate_window(handle: u64) -> (bool, bool) {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::restore_and_activate(handle)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
+        (false, true)
+    }
+}
+
+/// Turns the foreground window's always-on-top state over (`MakeActiveWindowTopMost`). Returns whether it did.
+pub fn toggle_foreground_topmost() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::toggle_foreground_topmost()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 /// The pointer position in desktop pixels, where the platform allows reading it.
 pub fn cursor_position() -> Option<(i32, i32)> {
     #[cfg(target_os = "windows")]

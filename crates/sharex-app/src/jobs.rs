@@ -40,6 +40,13 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
     match job {
         HotkeyType::PrintScreen => capture(CaptureKind::Fullscreen, task, false, cx),
         HotkeyType::ActiveWindow => capture(CaptureKind::ActiveWindow, task, false, cx),
+        HotkeyType::CustomWindow => custom_window(task, cx),
+        HotkeyType::ActiveWindowTopMost => {
+            // `MakeActiveWindowTopMost`.
+            if sharex_capture::toggle_foreground_topmost() {
+                crate::sound::play(sharex_core::NotificationSound::ActionCompleted, &task);
+            }
+        }
         HotkeyType::ActiveMonitor => capture(CaptureKind::ActiveMonitor, task, false, cx),
         HotkeyType::RectangleRegion => capture(CaptureKind::Region, task, false, cx),
         HotkeyType::RectangleTransparent => transparent_region(task, cx),
@@ -263,6 +270,8 @@ pub enum CaptureKind {
     ActiveWindow,
     ActiveMonitor,
     Monitor(usize),
+    /// A window by its native handle (`CaptureWindow`): restored and activated first.
+    Window(u64),
     Region,
     CustomRegion,
     LastRegion,
@@ -295,6 +304,17 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
         }
         if hide {
             cx.background_executor().timer(Duration::from_millis(250)).await;
+        }
+        // `CaptureWindow.Execute`: a minimized window is restored and given 250 ms, an inactive one activated and
+        // given 100 ms.
+        if let CaptureKind::Window(handle) = kind {
+            let (minimized, active) = sharex_capture::restore_and_activate_window(handle);
+            if minimized {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+            }
+            if !active {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
         }
         // One that opened during the wait (an upload finishing) is closed too, and new ones wait until the screen
         // has been read.
@@ -351,6 +371,13 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
             let image = rect.and_then(|r| screenshot.crop(r));
             finish(image, TaskMetadata::default(), task, cx);
         }
+        CaptureKind::Window(handle) => {
+            let Some((window, client)) = sharex_capture::window_by_handle(handle) else { return };
+            let rect = if task.capture().capture_client_area { client } else { window.bounds };
+            let image = screenshot.crop(rect);
+            let meta = TaskMetadata { window_title: Some(window.title), process_name: Some(window.app_name), ..Default::default() };
+            finish(image, meta, task, cx);
+        }
         CaptureKind::Monitor(index) => {
             let image = screenshot.monitors.get(index).and_then(|m| screenshot.crop(m.bounds));
             finish(image, TaskMetadata::default(), task, cx);
@@ -384,6 +411,22 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
             None => region_capture(screenshot, task, cx),
         },
         CaptureKind::Region => region_capture(screenshot, task, cx),
+    }
+}
+
+/// `CaptureCustomWindow`: the window titled `CaptureSettings.CaptureCustomWindow`, or a message when there is none.
+fn custom_window(task: TaskSettings, cx: &mut App) {
+    let title = task.capture().capture_custom_window;
+    if title.is_empty() {
+        return;
+    }
+    match sharex_capture::find_window(&title) {
+        Some(handle) => capture(CaptureKind::Window(handle), task, false, cx),
+        None => {
+            let msg = crate::message_box::MessageBox::new(tr(m::UnableToFindAWindowWithSpecifiedWindowTitle), "ShareX", crate::message_box::Buttons::Ok)
+                .icon(crate::message_box::Icon::Information);
+            crate::message_box::show_over_active(msg, |_, _, _| {}, cx);
+        }
     }
 }
 
