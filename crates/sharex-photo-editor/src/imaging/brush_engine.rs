@@ -67,7 +67,7 @@ pub struct BrushStroke {
     /// The document position of the target's top-left pixel.
     pub offset: PointI,
     pub tip: BrushPreset,
-    pub mode: StrokeMode,
+    mode: StrokeMode,
     pub size: f32,
     pub opacity: f32,
     pub flow: f32,
@@ -136,6 +136,11 @@ impl BrushStroke {
         }
     }
 
+    /// What the stroke paints; fixed when it starts, as the coverage and the base copy depend on it.
+    pub fn mode(&self) -> StrokeMode {
+        self.mode
+    }
+
     /// The area painted so far, in document coordinates (`Dirty`).
     pub fn dirty(&self) -> RectI {
         self.dirty
@@ -184,6 +189,8 @@ impl BrushStroke {
 
     /// Stamps one dab centred at a document point (`Dab`).
     pub fn dab(&mut self, target: &mut StrokeTarget, point: Point, pressure: f32) {
+        // Every call must hand over the target the stroke started on (or its copy).
+        assert_eq!(target.size(), (self.width, self.height), "the stroke's target changed size");
         let mut size = self.effective_size(pressure);
         if self.tip.size_jitter > 0.0 {
             size *= 1.0 - self.random.next_single() * self.tip.size_jitter;
@@ -213,10 +220,9 @@ impl BrushStroke {
         self.apply_selection(rect, &mut alpha);
 
         if self.mode == StrokeMode::Direct {
-            if let (Some(mut processor), StrokeTarget::Color(pixels)) = (self.processor.take(), &mut *target) {
-                let info = DabInfo { size: self.size, opacity: self.opacity, lock_transparency: self.lock_transparency, width: self.width, height: self.height };
+            let info = DabInfo { size: self.size, opacity: self.opacity, lock_transparency: self.lock_transparency, width: self.width, height: self.height };
+            if let (Some(processor), StrokeTarget::Color(pixels)) = (self.processor.as_mut(), &mut *target) {
                 processor.process(&info, pixels, rect, &alpha, center);
-                self.processor = Some(processor);
             }
         } else {
             self.accumulate(target, rect, &alpha);
@@ -412,6 +418,7 @@ impl BrushStroke {
     /// Puts the pixels from before the stroke back inside an area in target coordinates (`RestoreBase`).
     pub fn restore_base(&self, target: &mut Pixmap, area: RectI) {
         let Some(base) = &self.base_color else { return };
+        assert_eq!((target.width() as i32, target.height() as i32), (self.width, self.height), "the stroke's target changed size");
         let area = RectI::intersection(area, RectI::new(0, 0, self.width, self.height));
         let data = target.data_mut();
         for y in area.top..area.bottom.max(area.top) {

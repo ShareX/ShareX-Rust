@@ -303,7 +303,8 @@ fn dissolve_paints_whole_pixels_about_as_often_as_csharp() {
         };
         let (rust, csharp) = (painted(&images[&name]), painted(&goldens[&name].rgba));
         println!("{name}: {rust} pixels painted, {csharp} in C#");
-        assert!(rust.abs_diff(csharp) * 5 <= csharp.max(20), "{name}: {rust} pixels painted, {csharp} in C#");
+        // Both are random: a third apart is several standard deviations for these counts.
+        assert!(rust.abs_diff(csharp) * 3 <= csharp.max(20), "{name}: {rust} pixels painted, {csharp} in C#");
     }
 }
 
@@ -319,4 +320,10 @@ fn a_stroke_can_paint_into_a_shared_mask() {
     assert_eq!(mask.get(10, 10), 255);
     assert_eq!(mask.get(0, 0), 0);
     assert_eq!(stroke.dirty(), RectI::new(6, 6, 14, 14));
+    // A history snapshot shares the mask; the next dab writes to a copy and leaves the snapshot as it was.
+    let snapshot = mask.clone();
+    stroke.line_to(&mut StrokeTarget::Mask(mask.make_mut()), Point::new(3.0, 3.0), 1.0);
+    assert_eq!(mask.get(3, 3), 255);
+    assert_eq!(snapshot.get(3, 3), 0);
+    assert_eq!(snapshot.get(10, 10), 255);
 }

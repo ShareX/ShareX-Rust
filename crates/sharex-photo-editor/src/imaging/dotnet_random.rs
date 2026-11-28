@@ -99,8 +99,13 @@ impl DotnetRandom {
         ((d * range as f64) as i64 + min_value as i64) as i32
     }
 
-    /// `NextSingle()`: a float in 0..1.
+    /// `NextSingle()`: a float in 0..1. A sample that rounds up to 1 is drawn again, as .NET does.
     pub fn next_single(&mut self) -> f32 {
-        self.sample() as f32
+        loop {
+            let f = self.sample() as f32;
+            if f < 1.0 {
+                return f;
+            }
+        }
     }
 }
