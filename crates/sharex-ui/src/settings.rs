@@ -10,6 +10,7 @@ use crate::escape::Escape;
 use crate::scroll_bar::ScrollBarExt;
 use crate::code_menu::CodeEntry;
 use crate::numeric::NumberBox;
+use crate::settings_nav::{self, TreeKey};
 use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box_for, text_box_frame_for};
 use crate::{hsla, icon, Theme};
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -21,7 +22,7 @@ use gpui::{
 };
 use sharex_theme::Rgba8;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 type Get<T> = Rc<dyn Fn(&App) -> T>;
@@ -292,14 +293,16 @@ pub struct Page {
 }
 
 impl Page {
-    fn matches(&self, search: &str) -> bool {
-        let s = search.to_lowercase();
-        self.title.to_lowercase().contains(&s)
-            || self.cards.iter().any(|c| {
-                c.title.as_ref().is_some_and(|t| t.to_lowercase().contains(&s))
-                    || c.rows.iter().any(|r| r.label().is_some_and(|l| l.to_lowercase().contains(&s)))
-                    || c.search_terms.iter().any(|t| t.to_lowercase().contains(&s))
-            })
+    /// Whether every term of a query ([`settings_nav::terms`]) is in the page's text: its title, its cards' titles,
+    /// its rows' labels and the text of its custom rows (`SettingsSearch` collects the page's displayed text).
+    fn matches(&self, terms: &[String]) -> bool {
+        let mut texts: Vec<&str> = vec![&self.title];
+        for c in &self.cards {
+            texts.extend(c.title.as_deref());
+            texts.extend(c.rows.iter().filter_map(|r| r.label()));
+            texts.extend(c.search_terms.iter().map(|t| t.as_ref()));
+        }
+        settings_nav::matches_terms(terms, texts.iter().copied())
     }
 }
 
@@ -340,6 +343,13 @@ pub struct SettingsView {
     /// The page a search picked, and the search: it stays listed while the search is the same, as the C# window
     /// matches a search once, even if the hook changed the text that matched (`SettingsSearch.Apply`).
     search_pick: Option<(String, &'static str)>,
+    /// The parents whose pages are hidden (`IsExpanded` off). Every parent starts expanded in each window.
+    collapsed: HashSet<&'static str>,
+    /// The page the list's keyboard is on, when it isn't the selected one: a press on a parent's chevron focuses that
+    /// parent without selecting it, and the arrow keys go on from there.
+    nav_focus: Option<&'static str>,
+    /// The page list's focus handle ([`crate::focus::list_focus`]), from the last render.
+    nav_handle: Option<FocusHandle>,
     /// What closing the window runs first (set with [`SettingsView::on_close`]): the caption's close button and
     /// Escape both go through it.
     closing: Option<Closing>,
@@ -386,8 +396,10 @@ impl SettingsView {
         let all = pages(cx);
         let first = all.iter().find(|p| !p.cards.is_empty()).or(all.first()).map(|p| p.id).unwrap_or("");
         let search = cx.new(|cx| InputState::new(window, cx));
-        let sub = cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
+        let sub = cx.subscribe(&search, |view: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
+                // Each change of the query filters the list again (`QueueFilterUpdate`), expanding parents as it goes.
+                view.expand_for_search(cx);
                 cx.notify();
             }
         });
@@ -410,12 +422,73 @@ impl SettingsView {
             section_title_top: 4.0,
             on_select: None,
             search_pick: None,
+            collapsed: HashSet::new(),
+            nav_focus: None,
+            nav_handle: None,
             closing: None,
         }
     }
 
+    /// The pages, their levels, and which pages the query lists ([`settings_nav::listed`]): a page that matches every
+    /// term, or that a search picked while the query is the same ([`SettingsView::search_pick`]), or that has a listed
+    /// child.
+    fn listed(&self, pages: &[Page], query: &str) -> (Vec<u8>, Vec<bool>) {
+        let terms = settings_nav::terms(query);
+        let trimmed = query.trim();
+        let levels: Vec<u8> = pages.iter().map(|p| p.level).collect();
+        let matches: Vec<bool> = pages
+            .iter()
+            .map(|pg| terms.is_empty() || pg.matches(&terms) || self.search_pick.as_ref().is_some_and(|(q, id)| q == trimmed && *id == pg.id))
+            .collect();
+        let listed = settings_nav::listed(&levels, &matches);
+        (levels, listed)
+    }
+
+    /// Filters the list for the query (`SettingsNavigationItem.ApplyFilter`): a parent with a listed child is
+    /// expanded while the query isn't empty. The C# list runs it when the query or the selected page changes.
+    fn expand_for_search(&mut self, cx: &App) {
+        let query = self.search.read(cx).value().to_string();
+        if query.trim().is_empty() {
+            return;
+        }
+        let pages = (self.pages)(cx);
+        let (levels, listed) = self.listed(&pages, &query);
+        for p in settings_nav::expanded_by_search(&levels, &listed) {
+            self.collapsed.remove(pages[p].id);
+        }
+    }
+
+    /// Collapses or expands the parent `id` (the chevron, Left, Right, Enter, double-click, a screen reader). When the
+    /// list's keyboard was on one of the pages it hides, the focus leaves the list, as Avalonia drops the focus of a
+    /// control that is hidden.
+    fn set_expanded(&mut self, id: &'static str, expanded: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if expanded {
+            self.collapsed.remove(id);
+        } else if self.collapsed.insert(id) {
+            let pages = (self.pages)(cx);
+            let levels: Vec<u8> = pages.iter().map(|p| p.level).collect();
+            let on = self.nav_focus.unwrap_or(self.selected);
+            let parent = pages.iter().position(|p| p.id == id);
+            let hidden = pages.iter().position(|p| p.id == on).is_some_and(|mut at| {
+                while let Some(p) = settings_nav::parent(&levels, at) {
+                    if Some(p) == parent {
+                        return true;
+                    }
+                    at = p;
+                }
+                false
+            });
+            if hidden && self.nav_handle.as_ref().is_some_and(|h| h.is_focused(window)) {
+                self.nav_focus = None;
+                window.focus(&self.focus, cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn select(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.selected = id;
+        self.nav_focus = None;
         self.open_combo = None;
         self.close_color_picker(cx);
         // A page clicked during a search stays listed as a searched one does, whatever the hook changes.
@@ -424,6 +497,8 @@ impl SettingsView {
         if let Some(on_select) = self.on_select.clone() {
             on_select(id, cx);
         }
+        // A new selected page filters the list again, as the C# list does.
+        self.expand_for_search(cx);
         cx.notify();
     }
 
@@ -957,63 +1032,120 @@ impl Render for SettingsView {
         let d = theme.density.clone();
         let search = self.search.read(cx).value().to_string();
         let query = search.trim().to_string();
-        let shown = |pg: &Page, pick: &Option<(String, &'static str)>| {
-            query.is_empty() || pg.matches(&query) || pick.as_ref().is_some_and(|(q, id)| *q == query && *id == pg.id)
-        };
         let mut pages = (self.pages)(cx);
-        let picked = {
-            let visible: Vec<&Page> = pages.iter().filter(|pg| shown(pg, &self.search_pick)).collect();
-            if visible.iter().any(|pg| pg.id == self.selected) { None } else { visible.first().map(|pg| pg.id) }
-        };
-        if let Some(id) = picked {
+        let (levels, mut listed) = self.listed(&pages, &search);
+        // The selected page isn't listed: the first listed page without children is picked, else the first listed.
+        if let Some(i) = settings_nav::pick(&levels, &listed, pages.iter().position(|pg| pg.id == self.selected)) {
+            let id = pages[i].id;
             self.selected = id;
+            self.nav_focus = None;
             self.search_pick = Some((query.clone(), id));
             // A search picked the page: it is picked as a click picks it, and built again with what the hook read.
             if let Some(on_select) = self.on_select.clone() {
                 on_select(id, cx);
                 pages = (self.pages)(cx);
+                listed = self.listed(&pages, &search).1;
             }
         }
-        let visible: Vec<&Page> = pages.iter().filter(|pg| shown(pg, &self.search_pick)).collect();
+        // The rows: listed pages whose parents are expanded.
+        let rows = settings_nav::rows(&levels, &listed, |p| !self.collapsed.contains(pages[p].id));
+        let visible: Vec<&Page> = rows.iter().map(|&i| &pages[i]).collect();
 
         // Sidebar: `Border` padding 8 on `Background.Toolbar`; the search box, `NavSpacing` (10px), then the pages.
         // Items are `NavItemMinHeight` (32) tall with `NavItemMargin` (2,3) around their contents.
         let item = d.settings_nav_item_margin;
-        // The `TreeView` is one tab stop; Up, Down, Home and End move the selection, which shows its page.
+        // The `TreeView` is one tab stop; Up, Down, Home and End move the selection, which shows its page, and Left,
+        // Right and Enter collapse, expand and move as `TreeViewItem.OnKeyDown` does ([`settings_nav::tree_key`]).
         let focus = crate::focus::list_focus("settings-nav", window, cx);
+        self.nav_handle = Some(focus.clone());
         let scroll = crate::focus::keyed_scroll("settings-nav", window, cx);
         let ring = crate::focus::keyboard_focused(&focus, window, cx);
-        let current = visible.iter().position(|pg| pg.id == self.selected);
+        // The keyboard is on the page a chevron press focused, else on the selected page.
+        let current = self.nav_focus.and_then(|f| visible.iter().position(|pg| pg.id == f)).or_else(|| visible.iter().position(|pg| pg.id == self.selected));
         let ids: Vec<&'static str> = visible.iter().map(|pg| pg.id).collect();
         let pointer = crate::list_item::pointer("settings-nav", |k| ids.contains(&k), window, cx);
         let view = cx.entity().downgrade();
         let to = scroll.clone();
-        let select = move |n: usize, _: &mut Window, cx: &mut App| {
-            to.scroll_to_item(n);
-            let _ = view.update(cx, |v, cx| v.select(ids[n], cx));
+        let select = {
+            let ids = ids.clone();
+            move |n: usize, _: &mut Window, cx: &mut App| {
+                to.scroll_to_item(n);
+                let _ = view.update(cx, |v, cx| v.select(ids[n], cx));
+            }
         };
-        let nav = div().id("settings-nav").role(gpui::Role::Tree).track_scroll(&scroll);
+        let tree_keys = {
+            let view = cx.entity().downgrade();
+            let (levels, rows, to) = (levels.clone(), rows.clone(), scroll.clone());
+            let page_ids: Vec<&'static str> = pages.iter().map(|pg| pg.id).collect();
+            let collapsed = self.collapsed.clone();
+            move |e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
+                let m = e.keystroke.modifiers;
+                // Ctrl applies a key to the page's subtree, which in a two-level list does the same.
+                if m.shift || m.alt || m.platform || m.function || window.default_prevented() {
+                    return;
+                }
+                let Some(row) = current else { return };
+                let key = e.keystroke.key.as_str();
+                let action = settings_nav::tree_key(key, &levels, rows[row], |p| !collapsed.contains(page_ids[p]));
+                let _ = view.update(cx, |v, cx| match action {
+                    TreeKey::Collapse(p) => v.set_expanded(page_ids[p], false, window, cx),
+                    TreeKey::Expand(p) => v.set_expanded(page_ids[p], true, window, cx),
+                    TreeKey::Focus(p) => {
+                        if let Some(n) = rows.iter().position(|&r| r == p) {
+                            to.scroll_to_item(n);
+                        }
+                        v.select(page_ids[p], cx);
+                        crate::focus::moved_by_keyboard(window, cx);
+                    }
+                    TreeKey::Down => {
+                        if let Some(&p) = rows.get(row + 1) {
+                            to.scroll_to_item(row + 1);
+                            v.select(page_ids[p], cx);
+                            crate::focus::moved_by_keyboard(window, cx);
+                        }
+                    }
+                    TreeKey::None => {}
+                });
+                if action != TreeKey::None {
+                    cx.stop_propagation();
+                }
+            }
+        };
+        let nav = div().id("settings-nav").role(gpui::Role::Tree).track_scroll(&scroll).on_key_down(tree_keys);
         let mut nav = crate::focus::list_keys(nav, &focus, visible.len(), current, crate::focus::ListKind::Tree, select).flex_1().overflow_y_scroll().flex().flex_col();
         let brushes = p.tree_view_item();
         for (n, page) in visible.iter().enumerate() {
             let selected = page.id == self.selected;
+            let keyboard = Some(n) == current;
             let id = page.id;
             let focus = focus.clone();
             // `TreeViewItem`: `PART_Header` is indented 16px a level (`TreeViewItemIndent`), and its content starts after
-            // the chevron's column, 12 + 12 + 12 wide; parents show an expanded chevron.
+            // the chevron's column, 12 + 12 + 12 wide; a parent shows its chevron, even while a search lists none of its
+            // children (`:empty` follows `ItemCount`).
             let indent = TREE_CHEVRON_COLUMN + 16.0 * page.level as f32;
-            let is_parent = page.level == 0 && visible.get(n + 1).is_some_and(|next| next.level > 0);
+            let is_parent = settings_nav::has_children(&levels, rows[n]);
+            let expanded = !self.collapsed.contains(id);
             // The chevron is filled with `TreeViewItemForeground` (`SystemControlForegroundBaseHighBrush`), which ShareX
             // leaves alone: the base colour in every state, not the item's text colour (measured, #697).
             let chevron = p.text_strong;
-            // A `TreeItem` named after the page, selected while it shows (`SettingsNavigation`'s `TreeView`, whose items
-            // report no level or expanded state).
+            // A `TreeItem` named after the page, selected while it shows; a parent reports whether it is expanded and
+            // takes Expand and Collapse (`TreeViewItemAutomationPeer`'s `IExpandCollapseProvider`).
             let tree_item = div()
                 .id(SharedString::from(format!("nav-{id}")))
                 .role(gpui::Role::TreeItem)
                 .aria_label(page.title.clone())
                 .aria_selected(selected)
-                .when(focus.is_focused(window) && selected, |d| d.aria_active_descendant());
+                .when(is_parent, |d| {
+                    let (open, close) = (cx.entity().downgrade(), cx.entity().downgrade());
+                    d.aria_expanded(expanded)
+                        .on_a11y_action(gpui::AccessibleAction::Expand, move |_, window, cx| {
+                            let _ = open.update(cx, |v, cx| v.set_expanded(id, true, window, cx));
+                        })
+                        .on_a11y_action(gpui::AccessibleAction::Collapse, move |_, window, cx| {
+                            let _ = close.update(cx, |v, cx| v.set_expanded(id, false, window, cx));
+                        })
+                })
+                .when(focus.is_focused(window) && keyboard, |d| d.aria_active_descendant());
             nav = nav.child(
                 crate::focus::list_item(tree_item)
                     .min_h(px(d.settings_nav_item_min_height))
@@ -1032,10 +1164,51 @@ impl Render for SettingsView {
                     // shows when the fill is close to the background). A child rather than a border, so the focus ring
                     // drawn after it covers it, as Avalonia's adorner covers the item: GPUI paints a border over children.
                     .when(selected, |d| d.child(div().absolute().inset_0().rounded(px(4.0)).border_1().border_color(hsla(p.accent_border))))
-                    .when(is_parent, |d| d.child(tree_chevron(chevron)))
+                    .when(is_parent, |d| {
+                        let view = cx.entity().downgrade();
+                        let toggle = cx.entity().downgrade();
+                        let focus = focus.clone();
+                        d.child(tree_chevron(chevron, expanded)).child(
+                            // `PART_ExpandCollapseChevron`, a 12px `ToggleButton` that isn't focusable: a press focuses the
+                            // item without selecting it (the button handles the press), and the click toggles it.
+                            div()
+                                .absolute()
+                                .left(px(TREE_CHEVRON_MARGIN))
+                                .top_0()
+                                .bottom_0()
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("nav-{id}-chevron")))
+                                        .size(px(TREE_CHEVRON_SIZE))
+                                        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                                            window.prevent_default();
+                                            crate::focus::list_clicked(&focus, n, current, window, cx);
+                                            let _ = view.update(cx, |v, cx| {
+                                                v.nav_focus = Some(id);
+                                                cx.notify();
+                                            });
+                                        })
+                                        .on_click(move |_, window, cx| {
+                                            let _ = toggle.update(cx, |v, cx| v.set_expanded(id, v.collapsed.contains(id), window, cx));
+                                        }),
+                                ),
+                        )
+                    })
                     .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
-                    .when(ring && selected, |d| d.child(crate::combo::focus_ring(&p)))
+                    .when(ring && keyboard, |d| d.child(crate::combo::focus_ring(&p)))
+                    // A double-click on the header toggles a parent (`OnHeaderDoubleTapped`), after the first press
+                    // selected it.
+                    .when(is_parent, |d| {
+                        let view = cx.entity().downgrade();
+                        d.on_mouse_down(gpui::MouseButton::Left, move |e, window, cx| {
+                            if e.click_count == 2 && !window.default_prevented() {
+                                let _ = view.update(cx, |v, cx| v.set_expanded(id, v.collapsed.contains(id), window, cx));
+                            }
+                        })
+                    })
                     .map(|d| {
                         let view = cx.entity().downgrade();
                         crate::focus::select_on_press(d, &focus, n, current, move |_, cx| {
@@ -1220,9 +1393,11 @@ pub fn follow_window_width(handle: gpui::WindowHandle<SettingsView>, old: &share
     });
 }
 
-/// Fluent's `TreeViewItemExpandedChevronPathData` (`M0,1 L10,10 20,1 19,0 10,8 1,0 Z`): a down chevron. The list has
-/// no collapsed items (#761), whose toggle swaps in `TreeViewItemCollapsedChevronPathData`.
+/// Fluent's `TreeViewItemExpandedChevronPathData` (`M0,1 L10,10 20,1 19,0 10,8 1,0 Z`): a down chevron.
 const TREE_CHEVRON_EXPANDED: [(f32, f32); 6] = [(0.0, 1.0), (10.0, 10.0), (20.0, 1.0), (19.0, 0.0), (10.0, 8.0), (1.0, 0.0)];
+/// Fluent's `TreeViewItemCollapsedChevronPathData` (`M 1,0 10,10 l -9,10 -1,-1 L 8,10 -0,1 Z`): a right chevron,
+/// 10 x 20.
+const TREE_CHEVRON_COLLAPSED: [(f32, f32); 6] = [(1.0, 0.0), (10.0, 10.0), (1.0, 20.0), (0.0, 19.0), (8.0, 10.0), (0.0, 1.0)];
 /// `TreeViewItemExpandCollapseChevronSize`: the toggle's width and height.
 const TREE_CHEVRON_SIZE: f32 = 12.0;
 /// `TreeViewItemExpandCollapseChevronMargin` (12,0,12,0) around the toggle.
@@ -1247,15 +1422,19 @@ fn tree_item_margins(level: usize, next: Option<usize>, scale: f32) -> (f32, f32
     (unit, ends as f32 * unit)
 }
 
-/// The expanded chevron's outline in the toggle whose top left corner is `origin`, at `device` device pixels a pixel:
-/// the `Path` has `Stretch="Uniform"` and is centred, so the path's 20 x 10 bounds are scaled to 12 x 6 in the 12px
-/// square, centred as Avalonia arranges it: the path's 6px height rounded up to device pixels (a desired size), then
-/// its offset rounded.
-fn tree_chevron_points(origin: (f32, f32), device: f32) -> [(f32, f32); 6] {
+/// The chevron's outline in the toggle whose top left corner is `origin`, at `device` device pixels a pixel: the
+/// `Path` has `Stretch="Uniform"` and is centred, so the expanded path's 20 x 10 bounds are scaled to 12 x 6 in the
+/// 12px square (the collapsed one's 10 x 20 to 6 x 12), centred as Avalonia arranges it: the path's 6px side rounded
+/// up to device pixels (a desired size), then its offset rounded.
+fn tree_chevron_points(origin: (f32, f32), device: f32, expanded: bool) -> [(f32, f32); 6] {
     let scale = TREE_CHEVRON_SIZE / 20.0;
-    let height = (10.0 * scale * device).ceil() / device;
-    let top = origin.1 + layout_round((TREE_CHEVRON_SIZE - height) / 2.0, device);
-    TREE_CHEVRON_EXPANDED.map(|(x, y)| (origin.0 + x * scale, top + y * scale))
+    let short = (10.0 * scale * device).ceil() / device;
+    let offset = layout_round((TREE_CHEVRON_SIZE - short) / 2.0, device);
+    if expanded {
+        TREE_CHEVRON_EXPANDED.map(|(x, y)| (origin.0 + x * scale, origin.1 + offset + y * scale))
+    } else {
+        TREE_CHEVRON_COLLAPSED.map(|(x, y)| (origin.0 + offset + x * scale, origin.1 + y * scale))
+    }
 }
 
 /// How far below the item's top the toggle is, in an item `height` tall at `scale` device pixels a pixel: centred, and
@@ -1264,16 +1443,16 @@ fn tree_chevron_top(height: f32, scale: f32) -> f32 {
     layout_round((height - TREE_CHEVRON_SIZE) / 2.0, scale)
 }
 
-/// A tree item's expanded chevron (`PART_ExpandCollapseChevron`), filled in `color`: the toggle is 12px from the item's
-/// left edge and centred on its height.
-fn tree_chevron(color: Rgba8) -> impl IntoElement {
+/// A tree item's chevron (`PART_ExpandCollapseChevron`), down while `expanded`, right while collapsed, filled in
+/// `color`: the toggle is 12px from the item's left edge and centred on its height.
+fn tree_chevron(color: Rgba8, expanded: bool) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let x = f32::from(bounds.origin.x);
             let scale = window.scale_factor();
             let y = f32::from(bounds.origin.y) + tree_chevron_top(f32::from(bounds.size.height), scale);
-            let pts = tree_chevron_points((x, y), scale).map(|(x, y)| gpui::point(px(x), px(y)));
+            let pts = tree_chevron_points((x, y), scale, expanded).map(|(x, y)| gpui::point(px(x), px(y)));
             let mut path = gpui::PathBuilder::fill();
             path.add_polygon(&pts, true);
             if let Ok(path) = path.build() {
@@ -1308,15 +1487,20 @@ mod tests {
 
     #[test]
     fn the_tree_chevron_fills_the_12px_toggle_as_fluents_uniform_path_does() {
-        let pts = tree_chevron_points((12.0, 10.0), 1.0);
+        let pts = tree_chevron_points((12.0, 10.0), 1.0, true);
         let bounds = pts.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)));
         // 20 x 10 scaled to 12 x 6, centred vertically in the square at (12, 10); the tip at the middle of the bottom.
         assert_eq!(bounds, (12.0, 13.0, 24.0, 19.0));
         assert_eq!(pts[1], (18.0, 19.0));
         // At 150% the 3px offset is 4.5 device pixels, which Avalonia arranges at 4.
-        assert_eq!(tree_chevron_points((0.0, 0.0), 1.5)[3].1, 4.0 / 1.5);
+        assert_eq!(tree_chevron_points((0.0, 0.0), 1.5, true)[3].1, 4.0 / 1.5);
         // At 225% the path is 13.5 device pixels tall, laid out as 14, so it sits (27 - 14) / 2 = 6.5, rounded to 6, down.
-        assert_eq!(tree_chevron_points((0.0, 0.0), 2.25)[3].1, 6.0 / 2.25);
+        assert_eq!(tree_chevron_points((0.0, 0.0), 2.25, true)[3].1, 6.0 / 2.25);
+        // Collapsed: 10 x 20 scaled to 6 x 12, centred across the square, the tip at the middle of the right side.
+        let pts = tree_chevron_points((12.0, 10.0), 1.0, false);
+        let bounds = pts.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)));
+        assert_eq!(bounds, (15.0, 10.0, 21.0, 22.0));
+        assert_eq!(pts[1], (21.0, 16.0));
         // The toggle is centred on the item and rounded as Avalonia rounds: halves go to even.
         assert_eq!(tree_chevron_top(32.0, 1.0), 10.0);
         assert_eq!(tree_chevron_top(29.0, 1.0), 8.0);
