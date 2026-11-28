@@ -66,8 +66,8 @@ pub fn start_stop(task: TaskSettings, cx: &mut App) {
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(620.0), px(440.0))),
         is_resizable: true,
-        // `WindowState = Minimized` before it is shown: it comes up once the capture is done.
-        show: false,
+        // `WindowState = Minimized`: it opens without the focus and is minimized at once (`SelectWindowAsync`), and comes
+        // up once the capture is done. (GPUI does not draw a window created hidden after it is restored.)
         focus: false,
         app_id: Some("ShareX".into()),
         ..Default::default()
@@ -370,7 +370,7 @@ impl ScrollingCaptureWindow {
                         log::error!("capture failed: {e:#}");
                         this.status = Status { text: e.to_string().into(), ..Status::of(ScrollingStatus::Failed) };
                         this.busy = false;
-                        this.restore_and_activate(window);
+                        this.restore_and_activate(window, cx);
                         cx.notify();
                         return;
                     }
@@ -415,7 +415,7 @@ impl ScrollingCaptureWindow {
             None => {
                 self.busy = false;
                 self.status = Status::plain(tr(s::ScrollingCaptureWindow_Selection_cancelled));
-                self.restore_and_activate(window);
+                self.restore_and_activate(window, cx);
                 cx.notify();
             }
         }
@@ -484,7 +484,7 @@ impl ScrollingCaptureWindow {
             self.preview = tiles.unwrap_or_default();
             self.scroll.set_offset(point(px(0.0), px(0.0)));
         }
-        self.restore_and_activate(window);
+        self.restore_and_activate(window, cx);
         if self.options.auto_upload {
             self.upload(cx);
         }
@@ -494,10 +494,17 @@ impl ScrollingCaptureWindow {
         }
     }
 
-    /// `RestoreAndActivate`.
-    fn restore_and_activate(&self, window: &mut Window) {
-        crate::platform::show_window(window);
-        window.activate_window();
+    /// `RestoreAndActivate`, after the current update: the window's messages come in synchronously. GPUI restores it
+    /// (to the place it keeps for it) and presses Alt to win the foreground; the window is brought to the front first so
+    /// that Alt does not show the captured window's access keys.
+    fn restore_and_activate(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let native = crate::platform::native_handle(window);
+        let handle = window.window_handle();
+        cx.spawn(async move |_, cx| {
+            crate::sys::set_foreground(native);
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        })
+        .detach();
     }
 
     /// `UploadResult`: a copy through the task's after capture tasks (`UploadManager.RunImageTask`).

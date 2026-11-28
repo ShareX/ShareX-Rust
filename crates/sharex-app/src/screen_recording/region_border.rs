@@ -296,6 +296,15 @@ impl RegionOutlineWindow {
                 Some((frame_x, frame_y, frame_w, frame_h)),
                 cx,
             );
+            // Only the 1px frame is drawn, so the window keeps only it and the pointer goes through to the region
+            // under it (`ApplyNativeFrameRegion`, `WS_EX_TRANSPARENT`).
+            crate::sys::make_frame_only(
+                crate::platform::native_handle(window),
+                frame_w,
+                frame_h,
+                BORDER_PIXELS,
+                cx,
+            );
             cx.new(|_| Self {
                 accent,
                 overlay_rect: None,
