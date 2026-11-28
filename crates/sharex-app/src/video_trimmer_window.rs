@@ -584,7 +584,7 @@ impl VideoTrimmerWindow {
     }
 
     /// A 40-wide button with an icon (`Width="40"` and an `IconPresenter`).
-    fn icon_button(id: &'static str, key: &'static str, tip: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    pub(crate) fn icon_button(id: &'static str, key: &'static str, tip: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
         sharex_ui::a11y::name(dialog::button_for(id, ButtonContent::TextBlock, enabled, p), tip)
             .w(px(40.0))
             .flex_none()
