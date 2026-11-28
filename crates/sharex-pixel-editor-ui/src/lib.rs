@@ -24,6 +24,11 @@ use std::sync::Arc;
 
 use gpui::{App, Global, RenderImage, WindowHandle};
 
+/// Does something with an image of the editor (upload).
+pub type ImageAction = Rc<dyn Fn(image::RgbaImage, &mut App)>;
+/// The ShareX icon at a size in device pixels.
+pub type TitleIcon = Rc<dyn Fn(u32) -> Option<Arc<RenderImage>>>;
+
 /// `PixelEditorServices`: the callbacks the host application gives the editor.
 #[derive(Clone, Default)]
 pub struct PixelEditorServices {
@@ -31,11 +36,11 @@ pub struct PixelEditorServices {
     /// memory only (the sandbox).
     pub settings_file_path: Option<PathBuf>,
     /// Uploads an image with the host's uploader.
-    pub upload_image: Option<Rc<dyn Fn(image::RgbaImage, &mut App)>>,
+    pub upload_image: Option<ImageAction>,
     /// The host's screenshots folder, where the file dialogs start.
     pub default_folder: Option<PathBuf>,
     /// The ShareX icon at a size in device pixels, for the title bar (the C# window loads `ShareXResources.IconBytes`).
-    pub title_icon: Option<Rc<dyn Fn(u32) -> Option<Arc<RenderImage>>>>,
+    pub title_icon: Option<TitleIcon>,
     /// The display the host's main window is on (`DesktopServices.PlaceOnMainWindowScreen`).
     pub display: Option<gpui::DisplayId>,
 }
