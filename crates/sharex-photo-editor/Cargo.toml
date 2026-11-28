@@ -11,3 +11,8 @@ tiny-skia.workspace = true
 # The same version as sharex-render, for its fontdb and ttf-parser (text layers).
 cosmic-text = "0.14"
 sharex-imaging.workspace = true
+# The project file (.sxpe, a zip of document.json and PNGs) and image import and export.
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
