@@ -69,13 +69,17 @@ pub struct SelectionEdges {
     pub bounds: (f32, f32, f32, f32),
     pub phase: u8,
     pub cache: Rc<std::cell::RefCell<AntsCache>>,
+    /// Unique for every outline traced, for the overlay's cache (an address could be reused).
+    pub id: u64,
 }
 
 impl SelectionEdges {
     /// The traced edges and their bounds, drawn through `cache`.
     pub fn new(segments: Vec<(sharex_photo_editor::geometry::Point, sharex_photo_editor::geometry::Point)>, cache: Rc<std::cell::RefCell<AntsCache>>) -> Self {
         let bounds = segments.iter().flat_map(|(a, b)| [*a, *b]).fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(l, t, r, b), p| (l.min(p.x), t.min(p.y), r.max(p.x), b.max(p.y)));
-        SelectionEdges { segments: Arc::new(segments), bounds, phase: 0, cache }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        SelectionEdges { segments: Arc::new(segments), bounds, phase: 0, cache, id }
     }
 
     /// Whether any of the outline's ink lands on a canvas `width` x `height` (logical) at `scale` seen through `view`,
@@ -200,7 +204,7 @@ fn paint_selection(f: &CanvasFrame, edges: &SelectionEdges, clip: Bounds<Pixels>
     let m = f.view.doc_to_screen();
     let (o, u) = (m.transform((0.0, 0.0)), m.transform((1.0, 1.0)));
     let key = [
-        Arc::as_ptr(&edges.segments) as usize as u64,
+        edges.id,
         edges.phase as u64,
         o.0.to_bits(),
         o.1.to_bits(),
@@ -213,6 +217,11 @@ fn paint_selection(f: &CanvasFrame, edges: &SelectionEdges, clip: Bounds<Pixels>
     let mut cache = edges.cache.borrow_mut();
     if cache.key != Some(key) {
         cache.clear();
+        // The replaced tiles leave the atlas now: no other frame may follow (the ants stand still past the edge limit
+        // or off the canvas).
+        for image in std::mem::take(&mut cache.stale) {
+            let _ = window.drop_image(image);
+        }
         cache.tiles = ants_tiles(edges, &f.view, width, height, scale);
         cache.key = Some(key);
     }
@@ -351,11 +360,12 @@ fn paint_document(f: &CanvasFrame, bounds: Bounds<Pixels>, window: &mut Window) 
             paint_guide(f, g, false, bounds, window);
         }
     }
-    if let Some(g) = &f.pending_guide {
-        paint_guide(f, g, true, bounds, window);
-    }
     if let Some(edges) = &f.selection {
         paint_selection(f, edges, bounds, window);
+    }
+    // The guide being dragged out of a ruler goes over everything, as the reference draws it last.
+    if let Some(g) = &f.pending_guide {
+        paint_guide(f, g, true, bounds, window);
     }
 }
 
