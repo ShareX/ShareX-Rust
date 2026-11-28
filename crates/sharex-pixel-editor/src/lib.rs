@@ -10,10 +10,11 @@
 //!
 //! Landed so far: the document, colours, pixel buffers, the selection mask, the compositor, the palette, the frame
 //! operations, the rasterizers, the painter, the image effects, the whole-sprite operations, tilemaps and the pixel
-//! font. The files follow.
+//! font, palette files and the `.sxpixel` project file. Image import, sprite sheets and animation export follow.
 
 pub mod argb;
 pub mod buffer;
+pub mod codec;
 pub mod compositor;
 pub mod effects;
 mod dotnet;
@@ -21,8 +22,10 @@ pub mod geometry;
 pub mod history;
 pub mod layers;
 pub mod painter;
+pub mod palette_file;
 pub mod palettes;
 pub mod pixel_font;
+pub mod project;
 pub mod raster;
 mod resample;
 pub mod selection;
