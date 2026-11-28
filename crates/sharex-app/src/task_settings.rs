@@ -1423,7 +1423,7 @@ impl Pages {
                     );
                 // A `Popup` with light dismiss: a press outside it closes it and goes no further, its button's too. The
                 // layer comes first, so the popup at the same priority lies over it.
-                let close = sharex_ui::dismiss::window_layer(sharex_ui::dismiss::Kind::Popup, 2, window.viewport_size(), move |_, cx| {
+                let close = sharex_ui::dismiss::window_layer("canvas-fill-color-dismiss", sharex_ui::dismiss::Kind::Popup, 2, window.viewport_size(), move |_, cx| {
                     ui_out.update(cx, |u, cx| {
                         u.canvas_color_open = false;
                         u.inputs.remove("image-editor-canvas-hex");
@@ -1431,7 +1431,7 @@ impl Pages {
                     });
                     cx.refresh_windows();
                 });
-                wrapper = wrapper.child(div().id("canvas-fill-color-dismiss").child(close)).child(
+                wrapper = wrapper.child(close).child(
                     div()
                         .absolute()
                         .top(px(36.0))

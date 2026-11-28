@@ -717,12 +717,13 @@ fn build(id: SharedString, text: SharedString, on_click: Option<ClickAction>, wi
         .when_some(menu, |d, (position, menu)| {
             // A press of any button outside the flyout closes it and goes no further (a `MenuFlyout`'s light dismiss).
             let state = state.downgrade();
-            d.child(div().id(SharedString::from(format!("{id}-dismiss"))).child(crate::dismiss::window_layer(
+            d.child(crate::dismiss::window_layer(
+                SharedString::from(format!("{id}-dismiss")),
                 crate::dismiss::Kind::Popup,
                 2,
                 window.viewport_size(),
                 move |_, cx| close_menu(&state, cx),
-            )))
+            ))
             .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
         })
 }

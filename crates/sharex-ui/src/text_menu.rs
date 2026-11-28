@@ -836,7 +836,7 @@ fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, m
 fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, context_menu: bool, window: &Window) -> AnyElement {
     let kind = if context_menu { crate::dismiss::Kind::ContextMenu } else { crate::dismiss::Kind::Popup };
     gpui::div()
-        .child(gpui::div().id("text-box-menu-dismiss").child(crate::dismiss::window_layer(kind, MENU_PRIORITY - 1, window.viewport_size(), move |_, cx| close(&slot, view, cx))))
+        .child(crate::dismiss::window_layer("text-box-menu-dismiss", kind, MENU_PRIORITY - 1, window.viewport_size(), move |_, cx| close(&slot, view, cx)))
         // Flipped or pushed in where it doesn't fit, as a popup is.
         .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(open.menu.clone())).with_priority(MENU_PRIORITY))
         .into_any_element()

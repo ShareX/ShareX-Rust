@@ -319,7 +319,7 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
     // Under the list (drawn deferred at priority 3 by the call site), over the rest of the window.
     let dismiss = keys.open.then(|| {
         let set_open = keys.set_open.clone();
-        div().id("combo-dismiss").child(crate::dismiss::window_layer(crate::dismiss::Kind::Popup, 2, window.viewport_size(), move |w, cx| set_open(false, w, cx)))
+        crate::dismiss::window_layer("combo-dismiss", crate::dismiss::Kind::Popup, 2, window.viewport_size(), move |w, cx| set_open(false, w, cx))
     });
     let focused = state.update(cx, |s, _| {
         if let Some(i) = s.nav.sync(keys.open, keys.selected, count) {

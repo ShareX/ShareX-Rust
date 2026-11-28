@@ -20,7 +20,7 @@ use crate::Theme;
 use gpui::component::scroll::ScrollbarHandle;
 use gpui::{
     fill, point, px, size, AnyElement, App, AppContext as _, AvailableSpace, Bounds, Context, CursorStyle, DefiniteLength, Element, ElementId,
-    Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
+    Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Style, Styled, Task, WeakEntity, Window,
 };
 use sharex_l10n::{avalonia as a, tr};
@@ -763,12 +763,13 @@ impl Element for ScrollBar {
 /// goes no further (the light dismiss of a `MenuFlyout`).
 fn menu_layer(position: Point<Pixels>, menu: Entity<FlyoutMenu>, state: WeakEntity<BarState>, view: gpui::EntityId, window: &Window) -> AnyElement {
     gpui::div()
-        .child(gpui::div().id("scroll-bar-menu-dismiss").child(crate::dismiss::window_layer(
+        .child(crate::dismiss::window_layer(
+            "scroll-bar-menu-dismiss",
             crate::dismiss::Kind::Popup,
             MENU_PRIORITY - 1,
             window.viewport_size(),
             move |_, cx| close_menu(&state, view, cx),
-        )))
+        ))
         // `PlacementMode.Pointer`: the top left at the pointer, flipped to the other side where it doesn't fit.
         .child(gpui::deferred(gpui::anchored().position(position).child(menu)).with_priority(MENU_PRIORITY))
         .into_any_element()

@@ -81,12 +81,19 @@ pub fn layer(kind: Kind, priority: usize, on_close: impl Fn(&mut Window, &mut Ap
     gpui::deferred(cover(kind, on_close).absolute().inset_0()).with_priority(priority)
 }
 
-/// [`layer`] for a popup drawn as a root of its own (from a prepaint, `prepaint_as_root`), where there is no window-sized
-/// parent to cover: the layer takes the window's `viewport` size at its top left.
-pub fn window_layer(kind: Kind, priority: usize, viewport: Size<Pixels>, on_close: impl Fn(&mut Window, &mut App) + 'static) -> gpui::AnyElement {
-    gpui::deferred(gpui::anchored().position(gpui::point(gpui::px(0.0), gpui::px(0.0))).child(cover(kind, on_close).w(viewport.width).h(viewport.height)))
-        .with_priority(priority)
-        .into_any_element()
+/// [`layer`] for a popup drawn anywhere in the window, with no window-sized parent to cover (inside a control, or as a
+/// root of its own from a prepaint): the layer takes the window's `viewport` size at its top left. It takes no room
+/// where it is placed; `id` keeps its state apart from another layer's beside it.
+pub fn window_layer(
+    id: impl Into<gpui::ElementId>,
+    kind: Kind,
+    priority: usize,
+    viewport: Size<Pixels>,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::AnyElement {
+    let layer = gpui::deferred(gpui::anchored().position(gpui::point(gpui::px(0.0), gpui::px(0.0))).child(cover(kind, on_close).w(viewport.width).h(viewport.height)))
+        .with_priority(priority);
+    div().id(id.into()).absolute().size_0().child(layer).into_any_element()
 }
 
 fn cover(kind: Kind, on_close: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {

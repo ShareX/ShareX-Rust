@@ -232,7 +232,8 @@ impl MouseHighlighterSettings {
             let view = cx.entity().downgrade();
             // `ColorView` in a `Popup` with light dismiss: a press outside it closes it and goes no further, its button's
             // too.
-            el = el.child(div().id(SharedString::from(format!("{}-dismiss", target.key()))).child(sharex_ui::dismiss::window_layer(
+            el = el.child(sharex_ui::dismiss::window_layer(
+                SharedString::from(format!("{}-dismiss", target.key())),
                 sharex_ui::dismiss::Kind::Popup,
                 2,
                 viewport,
@@ -242,7 +243,7 @@ impl MouseHighlighterSettings {
                         cx.notify();
                     });
                 },
-            )));
+            ));
             el = el.child(
                 div().absolute().top(px(36.0)).left_0().child(
                     gpui::deferred(
