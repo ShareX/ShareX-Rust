@@ -1,0 +1,8 @@
+[package]
+name = "sharex-pixel-editor-ui"
+description = "The Pixel editor window (ShareX.PixelEditor/UI and Integration): the start screen, documents and the canvas with rulers, the toolbar and tool options, commands, menus and the command palette, panels, the timeline, dialogs, recovery and settings, on the sharex-pixel-editor core and its tools."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
