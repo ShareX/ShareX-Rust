@@ -66,6 +66,15 @@ impl From<std::io::Error> for ProjectError {
     }
 }
 
+/// A failed read of an entry: damaged data (bad deflate stream or checksum, cut short) is a damaged project, as
+/// `DeflateStream`'s `InvalidDataException` is in C#; anything else is the I/O error it is.
+fn entry_error(e: std::io::Error, name: &str) -> ProjectError {
+    match e.kind() {
+        std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput | std::io::ErrorKind::UnexpectedEof => invalid(format!("The project file's {name} is damaged.")),
+        _ => ProjectError::Io(e),
+    }
+}
+
 fn invalid(message: impl Into<String>) -> ProjectError {
     ProjectError::Invalid(message.into())
 }
@@ -554,7 +563,9 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<PhotoDocument, ProjectErro
     let text = {
         let mut entry = zip.by_name("document.json").map_err(|_| invalid("The project file is missing document.json."))?;
         let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes)?;
+        // A damaged entry (bad deflate data or checksum) is a damaged project, as `DeflateStream`'s
+        // `InvalidDataException` is in C#.
+        entry.read_to_end(&mut bytes).map_err(|e| entry_error(e, "document.json"))?;
         String::from_utf8(bytes).map_err(|_| invalid("The project file is damaged."))?
     };
     let dto = json::parse(&text).map_err(|e| invalid(format!("The project file is damaged: {e}")))?;
@@ -650,7 +661,7 @@ impl<R: Read + Seek> Reader<R> {
     fn png(&mut self, name: &str) -> Result<Pixmap, ProjectError> {
         let mut entry = self.zip.by_name(name).map_err(|_| invalid(format!("The project file is missing {name}.")))?;
         let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes)?;
+        entry.read_to_end(&mut bytes).map_err(|e| entry_error(e, name))?;
         codec::decode_premultiplied(&bytes).map_err(|_| invalid(format!("Could not decode {name}.")))
     }
 
