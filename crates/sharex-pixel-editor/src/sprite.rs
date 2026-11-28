@@ -617,7 +617,14 @@ impl Sprite {
             }
         };
         self.touch();
-        Arc::make_mut(&mut self.images.get_mut(&image).expect("cel image").buffer)
+        // C# copies a buffer the history froze into a new buffer object: one the current history state holds (even
+        // after a stroke copied it on write, which stays the same object) or that something else shares.
+        let held = self.history.current_state().and_then(|s| s.images.get(&image)).map(|i| i.buffer_id());
+        let image = self.images.get_mut(&image).expect("cel image");
+        if Arc::strong_count(&image.buffer) > 1 || held == Some(image.buffer_id()) {
+            image.renew_buffer_id();
+        }
+        Arc::make_mut(&mut image.buffer)
     }
 
     /// Replaces the pixels of a cel and of the cels linked to it; `None` removes the cel. Panics where

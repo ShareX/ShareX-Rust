@@ -137,6 +137,11 @@ impl CelImage {
         self.buffer_id = new_buffer_id();
     }
 
+    /// The C# `GetWritable` of a frozen buffer: the image gets a copy, which is another buffer object.
+    pub(crate) fn renew_buffer_id(&mut self) {
+        self.buffer_id = new_buffer_id();
+    }
+
     /// `CelImage.Share`: a separate image with the same pixels and tiles; either side copies the pixels before painting.
     pub fn share(&self) -> CelImage {
         self.clone()

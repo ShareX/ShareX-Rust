@@ -797,6 +797,29 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_curve_draws_out_of_sight_once_a_recorded_cel_is_written_again() {
+        use crate::tools::{Modifiers, ToolId, ToolManager, ToolPointer};
+        let mut e = Editor::new(EditorSettings::default());
+        let mut tools = ToolManager::new();
+        tools.open_sprite(&mut e, Sprite::create(8, 8, "t", "Layer 1", 0), None);
+        let layer = e.sprite().unwrap().active_layer().unwrap();
+        tools.select(&mut e, ToolId::Curve);
+        let p = |x: f64, y: f64| ToolPointer::at(x, y, false, Modifiers::NONE);
+        tools.active_mut().down(&mut e, p(0.5, 0.5));
+        tools.active_mut().drag(&mut e, p(6.5, 0.5));
+        tools.active_mut().up(&mut e, p(6.5, 0.5));
+        // A step is recorded (the cel's buffer is frozen in C#), the curve bends on, then the Palette panel writes the
+        // cel: C# gives it a copy of the frozen buffer, and the painter goes on drawing on the frozen one.
+        e.commit("Move Frames");
+        tools.active_mut().hover(&mut e, p(3.5, 5.5));
+        assert_eq!(e.sprite().unwrap().get_buffer(layer, 0).unwrap().get(3, 5), argb::BLACK);
+        e.sprite_mut().unwrap().get_writable(layer, 0).set(7, 7, 0xFF12_3456);
+        let before = (**e.sprite().unwrap().get_buffer(layer, 0).unwrap()).clone();
+        tools.active_mut().hover(&mut e, p(3.5, 2.5));
+        assert_eq!(**e.sprite().unwrap().get_buffer(layer, 0).unwrap(), before);
+    }
+
+    #[test]
     fn format_fills_the_placeholders() {
         assert_eq!(format("X {0}  Y {1} {0}", &[&3, &-0.0f64]), "X 3  Y -0 3");
     }
