@@ -174,8 +174,10 @@ fn paint(f: &RulerFrame, bounds: Bounds<Pixels>, window: &mut Window) {
 pub(crate) struct GuideDrag {
     pub view: u64,
     pub index: usize,
-    /// Dragged out of the left ruler.
+    /// A vertical guide (dragged out of the left ruler, or taken on the canvas).
     pub vertical: bool,
+    /// Taken on the canvas by the Move tool (`_guideDrag`), rather than dragged out of a ruler.
+    pub canvas: bool,
 }
 
 impl PixelEditorWindow {
@@ -200,7 +202,7 @@ impl PixelEditorWindow {
     fn ruler_press(&mut self, vertical: bool, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         let Some(view) = self.editor.view_mut() else { return false };
         view.guides.push(Guide { vertical, position: 0 });
-        self.ruler_drag = Some(GuideDrag { view: view.id(), index: view.guides.len() - 1, vertical });
+        self.ruler_drag = Some(GuideDrag { view: view.id(), index: view.guides.len() - 1, vertical, canvas: false });
         self.ruler_drag(at, cx);
         true
     }
@@ -229,6 +231,10 @@ impl PixelEditorWindow {
             && drag.index < view.guides.len()
         {
             view.guides.remove(drag.index);
+        }
+        // The canvas's guide drag clears the status (`SetStatus(null)`); a ruler's leaves it.
+        if drag.canvas {
+            self.set_status(None);
         }
         cx.notify();
     }
