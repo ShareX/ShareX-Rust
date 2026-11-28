@@ -74,6 +74,9 @@ pub struct MainWindow {
     task_menu: task_menu::TaskMenuState,
     /// The right button went down beside the tasks, so its release opens the area's menu.
     task_area_right_press: bool,
+    /// A right press on a task card or row, whose release opens that task's menu. A press a popup's dismiss layer took
+    /// never sets it, so its release opens nothing, as Avalonia's overlay keeps the pointer it pressed.
+    task_right_press: bool,
     /// The keyboard focus of the task area (`ThumbnailPanel`).
     focus: gpui::FocusHandle,
     /// The window's own focus, while nothing in it has the focus: GPUI only gives keys to the focused element and
@@ -209,6 +212,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 task_area_menu: None,
                 task_menu: Default::default(),
                 task_area_right_press: false,
+                task_right_press: false,
                 focus,
                 window_focus: cx.focus_handle(),
                 dragged_files: None,
@@ -755,13 +759,17 @@ impl MainWindow {
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(|this, e: &MouseUpEvent, window, cx| {
+                    this.task_right_press = false;
                     if std::mem::take(&mut this.task_area_right_press) {
                         this.open_task_area_menu(e.position, window, cx);
                     }
                 }),
             )
             // Released outside the task area: no menu, and no later release opens one.
-            .on_mouse_up_out(MouseButton::Right, cx.listener(|this, _, _, _| this.task_area_right_press = false))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(|this, _, _, _| {
+                this.task_area_right_press = false;
+                this.task_right_press = false;
+            }))
             .children(view)
             .children(hotkeys)
     }

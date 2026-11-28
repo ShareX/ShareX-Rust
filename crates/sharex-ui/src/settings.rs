@@ -935,8 +935,8 @@ impl Render for SettingsView {
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
-            .child(sidebar)
-            .child(crate::focus::scroll_viewer(div(), &self.page_scroll).id("settings-page").flex_1().h_full().overflow_y_scroll().track_scroll(&self.page_scroll).child(content).vertical_scroll_bar(&self.page_scroll, cx))
+            // Before the body: deferred layers of the same priority stack in the order they are laid out, so the open
+            // list or menu in the body stays above the layer that closes it.
             .when(self.open_combo.is_some() || self.open_menu.is_some() || self.open_color.is_some(), |d| {
                 let on_change = self.on_change.clone();
                 // A row's menu is a `ContextMenu`, which lets the press through; a combo box's drop-down and a color
@@ -954,6 +954,8 @@ impl Render for SettingsView {
                     })
                 }))
             })
+            .child(sidebar)
+            .child(crate::focus::scroll_viewer(div(), &self.page_scroll).id("settings-page").flex_1().h_full().overflow_y_scroll().track_scroll(&self.page_scroll).child(content).vertical_scroll_bar(&self.page_scroll, cx))
             // A message box over the window, where the system does not disable it: the window takes no clicks.
             .children(crate::message_box::owner_blocker(window.window_handle(), cx))
     }

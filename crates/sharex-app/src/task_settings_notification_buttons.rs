@@ -371,12 +371,6 @@ fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &
                 cx.stop_propagation();
             }
         })
-        .capture_any_mouse_down(move |e, _, cx| {
-            let outside = menu_state.read(cx).editor.as_ref().and_then(|ed| ed.add_menu.as_ref()).is_some_and(|(_, menu)| !menu.read(cx).contains(e.position, cx));
-            if outside {
-                update_editor(&menu_state, cx, |e| e.add_menu = None);
-            }
-        })
         .child(header)
         .child(toolbar)
         .child(list_area)
@@ -390,8 +384,17 @@ fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &
                 .h(size.height)
                 .relative()
                 .child(dialog::modal(panel, &p, move |_, cx| close_editor(&dismiss_state, cx)))
+                // A `ContextMenu`: a press outside it closes it and goes on to what is under it.
                 .when_some(add_menu, |d, (at, menu)| {
-                    d.child(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(6))
+                    let close_state = menu_state.clone();
+                    d.child(sharex_ui::dismiss::window_layer(
+                        "notification-buttons-add-dismiss",
+                        sharex_ui::dismiss::Kind::ContextMenu,
+                        6,
+                        size,
+                        move |_, cx| update_editor(&close_state, cx, |e| e.add_menu = None),
+                    ))
+                    .child(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(6))
                 }),
         ),
     )
