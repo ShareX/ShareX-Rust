@@ -454,20 +454,23 @@ where
             for pct in pending_progress {
                 forward(RunnerEvent::EncodingProgress(pct));
             }
-            let wait_result = wait_forwarding_events(recorder.as_mut(), &cb_rx, &mut forward);
+            // Abort still works while a GIF encodes (#719): the recorder stops between frames.
+            // A restarted attempt leaves its commands queued for the next attempt.
+            let commands = (!aborted && !restart_requested).then_some(cmd_rx);
+            let waited = wait_forwarding_events(recorder.as_mut(), &cb_rx, commands, &mut forward);
 
             if restart_requested {
                 let _ = std::fs::remove_file(&temp_path);
                 continue;
             }
 
-            if aborted {
+            if aborted || waited.aborted {
                 let _ = std::fs::remove_file(&temp_path);
                 emit(RunnerEvent::Finished(RecordingSessionOutcome::Aborted));
                 return RecordingSessionOutcome::Aborted;
             }
 
-            match wait_result {
+            match waited.result {
                 Ok(mut result) => {
                     if let Err(e) = commit_temp_output(
                         &temp_path,
@@ -497,20 +500,49 @@ where
     }
 }
 
+/// What [`wait_forwarding_events`] returns: the recorder's result, and whether an Abort command
+/// arrived while it was finishing.
+struct WaitOutcome {
+    result: anyhow::Result<RecordingResult>,
+    aborted: bool,
+}
+
 /// Runs `recorder.wait()` (which finalizes and encodes the output, and can take minutes for a large
 /// GIF) on a scoped thread while forwarding the recorder's callback events to `forward` as they
 /// arrive, so the recording bar shows encoding progress live instead of in one burst at the end.
+///
+/// When `cmd_rx` is given, an Abort read from it meanwhile goes to the recorder's
+/// [`sharex_record::AbortHandle`], which stops the encode between frames and discards its output;
+/// progress after it is not forwarded. Other commands have nothing left to act on once the
+/// session is finishing and are dropped.
 fn wait_forwarding_events(
     recorder: &mut dyn RecorderBackend,
     cb_rx: &mpsc::Receiver<RunnerEvent>,
+    cmd_rx: Option<&mpsc::Receiver<RunnerCommand>>,
     forward: &mut impl FnMut(RunnerEvent),
-) -> anyhow::Result<RecordingResult> {
+) -> WaitOutcome {
+    let abort_handle = recorder.abort_handle();
+    let mut aborted = false;
+    let mut forward_unless_aborted = |ev: RunnerEvent, aborted: bool| {
+        if !(aborted && matches!(ev, RunnerEvent::EncodingProgress(_))) {
+            forward(ev);
+        }
+    };
     std::thread::scope(|scope| {
         let waiter = scope.spawn(move || recorder.wait());
         // The runner still holds a sender, so the channel never disconnects: stop when the waiter does.
         while !waiter.is_finished() {
+            while let Some(Ok(cmd)) = cmd_rx.map(mpsc::Receiver::try_recv) {
+                if cmd == RunnerCommand::Abort
+                    && !aborted
+                    && let Some(handle) = &abort_handle
+                {
+                    handle.abort();
+                    aborted = true;
+                }
+            }
             match cb_rx.recv_timeout(Duration::from_millis(20)) {
-                Ok(ev) => forward(ev),
+                Ok(ev) => forward_unless_aborted(ev, aborted),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -520,9 +552,9 @@ fn wait_forwarding_events(
             .unwrap_or_else(|_| Err(anyhow::anyhow!("the recorder panicked while finishing the recording")));
         // Events sent just before wait() returned (such as the final 100%).
         while let Ok(ev) = cb_rx.try_recv() {
-            forward(ev);
+            forward_unless_aborted(ev, aborted);
         }
-        result
+        WaitOutcome { result, aborted }
     })
 }
 
@@ -1860,6 +1892,130 @@ mod tests {
     }
 
     #[test]
+    fn session_abort_cancels_a_gif_encode_in_progress() {
+        let dir = temp_dir("gif-abort-encoding");
+        let final_path = dir.join("clip.gif");
+        std::fs::write(&final_path, b"EXISTING").unwrap();
+
+        // wait() reports 30% and then encodes "frames" until it is aborted (or gives up after 5 s),
+        // as GifWriter::finish checks its abort flag between frames.
+        struct EndlessGifEncode {
+            inner: FakeRecorder,
+            callbacks: RecorderCallbacks,
+            abort: Arc<AtomicBool>,
+            output: PathBuf,
+        }
+        impl RecorderBackend for EndlessGifEncode {
+            fn prepare(&mut self) -> anyhow::Result<()> {
+                self.inner.prepare()
+            }
+            fn start(&mut self) -> anyhow::Result<()> {
+                self.inner.start()
+            }
+            fn pause(&mut self) -> anyhow::Result<()> {
+                self.inner.pause()
+            }
+            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
+                self.inner.resume(moved)
+            }
+            fn request_stop(&self) {
+                self.inner.request_stop();
+            }
+            fn request_abort(&self) {
+                self.abort.store(true, Ordering::SeqCst);
+            }
+            fn abort_handle(&self) -> Option<sharex_record::AbortHandle> {
+                let abort = self.abort.clone();
+                Some(sharex_record::AbortHandle::new(move || abort.store(true, Ordering::SeqCst)))
+            }
+            fn wait(&mut self) -> anyhow::Result<RecordingResult> {
+                std::fs::write(&self.output, b"PARTIAL GIF").unwrap();
+                self.callbacks.emit_encoding_progress(30);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < deadline {
+                    if self.abort.load(Ordering::SeqCst) {
+                        // A late progress report must not reach the bar after the abort.
+                        self.callbacks.emit_encoding_progress(31);
+                        let _ = std::fs::remove_file(&self.output);
+                        anyhow::bail!("GIF encoding aborted.");
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                self.inner.wait()
+            }
+            fn is_recording(&self) -> bool {
+                self.inner.is_recording()
+            }
+            fn is_paused(&self) -> bool {
+                self.inner.is_paused()
+            }
+            fn elapsed(&self) -> Duration {
+                self.inner.elapsed()
+            }
+        }
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Stop).unwrap();
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: true,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: true,
+            use_native: true,
+        };
+        let session = RecordingSession::new(config, |opts, cbs| {
+            let output = opts.output_path.clone();
+            let inner = FakeRecorder::new(opts, cbs.clone())?;
+            Ok(Box::new(EndlessGifEncode {
+                inner,
+                callbacks: cbs,
+                abort: Arc::new(AtomicBool::new(false)),
+                output,
+            }))
+        });
+
+        let started = Instant::now();
+        let mut events = Vec::new();
+        let outcome = session.run(&cmd_rx, |ev| match &ev {
+            RunnerEvent::State(s) => events.push(format!("{s:?}")),
+            RunnerEvent::EncodingProgress(p) => {
+                if *p == 30 {
+                    // The user aborts from the tray or a hotkey while the bar shows encoding.
+                    cmd_tx.send(RunnerCommand::Abort).unwrap();
+                }
+                events.push(format!("{p}%"));
+            }
+            RunnerEvent::Finished(o) => events.push(format!("Finished({o:?})")),
+            _ => {}
+        });
+
+        assert_eq!(outcome, RecordingSessionOutcome::Aborted);
+        assert!(started.elapsed() < Duration::from_secs(4), "abort did not stop the encode");
+        assert_eq!(
+            events,
+            vec![
+                "BeforeStart",
+                "AfterStart",
+                "AfterRecordingStart",
+                "RecordingEnd",
+                "Encoding",
+                "30%",
+                "Finished(Aborted)",
+            ]
+        );
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"EXISTING", "an aborted encode keeps the existing file");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "clip.gif")
+            .collect();
+        assert!(leftovers.is_empty(), "partial output left behind: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn session_gif_abort_and_restart_never_emit_encoding_even_with_stray_progress() {
         struct ProgressOnAbortRecorder {
             inner: FakeRecorder,
@@ -2087,12 +2243,14 @@ mod tests {
         rec.request_stop();
 
         let mut forwarded = Vec::new();
-        let res = wait_forwarding_events(&mut rec, &cb_rx, &mut |ev| {
+        let (_idle_cmd_tx, idle_cmd_rx) = mpsc::channel();
+        let waited = wait_forwarding_events(&mut rec, &cb_rx, Some(&idle_cmd_rx), &mut |ev| {
             if let RunnerEvent::EncodingProgress(p) = ev {
                 forwarded.push(p);
             }
         });
-        assert!(res.is_ok(), "{res:?}");
+        assert!(waited.result.is_ok(), "{:?}", waited.result);
+        assert!(!waited.aborted);
         assert_eq!(forwarded, vec![50, 100]);
 
         // 3. Recorder panic during wait() is converted to Failed and still emits Finished.

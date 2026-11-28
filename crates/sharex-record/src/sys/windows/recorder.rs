@@ -268,6 +268,14 @@ impl RecorderBackend for WindowsRecorder {
         self.shared.stop.set();
     }
 
+    fn abort_handle(&self) -> Option<crate::AbortHandle> {
+        let shared = Arc::clone(&self.shared);
+        Some(crate::AbortHandle::new(move || {
+            shared.aborted.store(true, Ordering::Release);
+            shared.stop.set();
+        }))
+    }
+
     fn wait(&mut self) -> Result<RecordingResult> {
         if !self.prepared {
             bail!("The recorder has not been prepared.");

@@ -581,6 +581,14 @@ impl RecorderBackend for LinuxNativeRecorder {
         self.stop_requested.store(true, Ordering::Release);
     }
 
+    fn abort_handle(&self) -> Option<crate::AbortHandle> {
+        let (abort, stop) = (Arc::clone(&self.abort_requested), Arc::clone(&self.stop_requested));
+        Some(crate::AbortHandle::new(move || {
+            abort.store(true, Ordering::Release);
+            stop.store(true, Ordering::Release);
+        }))
+    }
+
     fn wait(&mut self) -> Result<RecordingResult> {
         if !self.prepared {
             bail!("The recorder has not been prepared.");
