@@ -783,15 +783,14 @@ impl EditorView {
                         sharex_ui::controls::DropdownButton::new(("effect-color", i), div().mr(px(6.0)).child(sharex_ui::controls::color_swatch(c, 24.0, 4.0, false, p)))
                             .min_width(62.0)
                             .open(open)
-                            .on_click(cx.listener(move |this, e, window, cx| {
-                                // The press that closed the popup does not open it again.
-                                if !sharex_ui::dismiss::just_closed("EffectColor", e) {
-                                    this.effect_picker(i, window, cx);
-                                }
-                            })),
+                            .on_click(cx.listener(move |this, _, window, cx| this.effect_picker(i, window, cx))),
                     );
                     if let Some((_, picker, _)) = session.picker.as_ref().filter(|(pi, ..)| *pi == i) {
-                        let entity = entity.clone();
+                        // `ColorPickerDropdown`'s light dismiss: a press outside only closes it; the layer under it takes it.
+                        let close = entity.downgrade();
+                        swatch = swatch.child(sharex_ui::dismiss::window_layer("effect-color-dismiss", sharex_ui::dismiss::Kind::Popup, 2, window.viewport_size(), move |_, cx| {
+                            let _ = close.update(cx, |this, cx| this.close_effect_picker(cx));
+                        }));
                         swatch = swatch.child(
                             gpui::deferred(
                                 div().absolute().top(px(44.0)).left_0().child(
@@ -804,11 +803,6 @@ impl EditorView {
                                         .rounded(px(8.0))
                                         .p(px(4.0))
                                         .shadow(crate::toolbar::popup_shadow())
-                                        // A press outside closes it (light dismiss of `ColorPickerDropdown`).
-                                        .on_mouse_down_out(move |e, _, cx| {
-                                            sharex_ui::dismiss::closed_by_press("EffectColor", e.position);
-                                            entity.update(cx, |this, cx| this.close_effect_picker(cx));
-                                        })
                                         .child(picker.clone()),
                                 ),
                             )
