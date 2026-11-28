@@ -98,20 +98,48 @@ pub struct CelImageId(pub u32);
 /// The pixels of a cel (`CelImage`). Linked cels share one image, so painting on one changes them all.
 #[derive(Clone, Debug)]
 pub struct CelImage {
+    /// The pixels. Painting goes through `Arc::make_mut`; putting a different buffer in place goes through
+    /// [`CelImage::replace_buffer`], so [`CelImage::buffer_id`] follows.
     pub buffer: Arc<PixelBuffer>,
     /// On a tilemap layer, the tile in each cell, row by row; `None` until the cel is split into tiles.
     pub map: Option<Vec<i32>>,
     /// On a tilemap layer, the buffer last drawn from the tiles; a different buffer means the pixels were painted since.
     pub rendered: Option<Arc<PixelBuffer>>,
+    buffer_id: u64,
+}
+
+/// Hands out [`CelImage::buffer_id`]s.
+static NEXT_BUFFER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn new_buffer_id() -> u64 {
+    NEXT_BUFFER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl CelImage {
     pub fn new(buffer: PixelBuffer) -> Self {
-        Self { buffer: Arc::new(buffer), map: None, rendered: None }
+        Self::from_arc(Arc::new(buffer))
     }
 
     pub fn from_arc(buffer: Arc<PixelBuffer>) -> Self {
-        Self { buffer, map: None, rendered: None }
+        Self { buffer, map: None, rendered: None, buffer_id: new_buffer_id() }
+    }
+
+    /// Stands for the identity of the C# `PixelBuffer` object the image holds: it stays the same while the pixels are
+    /// painted, copied on write or saved in the history, and changes when another buffer is put in its place, so an
+    /// edit holding on to the buffer (a curve waiting for its bend) can tell it no longer has it.
+    pub fn buffer_id(&self) -> u64 {
+        self.buffer_id
+    }
+
+    /// Puts another buffer in place of the image's (`Image.Buffer = ...`).
+    pub fn replace_buffer(&mut self, buffer: Arc<PixelBuffer>) {
+        self.buffer = buffer;
+        self.buffer_id = new_buffer_id();
+    }
+
+    /// The C# `GetWritable` of a frozen buffer: the image gets a copy, which is another buffer object.
+    pub(crate) fn renew_buffer_id(&mut self) {
+        self.buffer_id = new_buffer_id();
     }
 
     /// `CelImage.Share`: a separate image with the same pixels and tiles; either side copies the pixels before painting.

@@ -1909,10 +1909,11 @@ impl DestinationSettingsWindow {
         };
         let inst_list = sharex_ui::a11y::list_box(div().id("instances-list"), count).track_scroll(&scroll);
         let mut inst_list = sharex_ui::focus::list_keys(inst_list, &focus, count, current, sharex_ui::focus::ListKind::Vertical, select).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(3.0));
+        // Keyed by index, as the item elements are.
+        let pointer = sharex_ui::list_item::pointer("instances-list", |k| k.parse::<usize>().is_ok_and(|i| i < count), window, cx);
         for (idx, inst) in table.instances.iter().enumerate() {
             let selected = self.selected_instance_id.as_deref() == Some(inst.id.as_str());
             let focus = focus.clone();
-            let hover = hsla(p.control_background_hover);
             let fg = if selected { p.accent_foreground } else { p.text };
             let sub_fg = if selected { p.accent_foreground } else { p.text_secondary };
             let id_click = inst.id.clone();
@@ -1927,14 +1928,17 @@ impl DestinationSettingsWindow {
                     .flex_col()
                     .gap(px(1.0))
                     .when(selected, |d| d.bg(accent_gradient(&p)))
-                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    .map(|d| sharex_ui::list_item::hover_fill(d, SharedString::from(idx.to_string()), (!selected).then_some(p.control_background_hover), &pointer, window, cx))
                     .child(div().text_color(hsla(fg)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(inst.name.clone()))
                     .child(div().text_size(px(11.0)).font_weight(FontWeight::NORMAL).text_color(hsla(sub_fg)).child(inst.uploader.clone()))
                     .when(ring && current == Some(idx), |d| d.child(sharex_ui::combo::focus_ring(&p)))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        sharex_ui::focus::list_clicked(&focus, idx, current, w, cx);
-                        this.select_instance(Some(id_click.clone()), w, cx);
-                    })),
+                    // A list as the app's others: it selects as the button goes down (`ListBox`).
+                    .map(|d| {
+                        let view = cx.entity().downgrade();
+                        sharex_ui::focus::select_on_press(d, &focus, idx, current, move |w, cx| {
+                            let _ = view.update(cx, |this, cx| this.select_instance(Some(id_click.clone()), w, cx));
+                        })
+                    }),
             );
         }
 
@@ -1955,7 +1959,7 @@ impl DestinationSettingsWindow {
             .child(if table.instances.is_empty() {
                 div().flex_1().min_h(px(120.0)).relative().child(empty_state(i::SERVER, 22.0, p.text_secondary, "No instances yet.", &p)).into_any_element()
             } else {
-                inst_list.vertical_scroll_bar(&scroll, cx).into_any_element()
+                inst_list.child(sharex_ui::list_item::exit_tracker(&pointer)).vertical_scroll_bar(&scroll, cx).into_any_element()
             });
 
         // Right panel: selected instance editor

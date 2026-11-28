@@ -9,8 +9,8 @@
 //! element's hover state under its id, so a key that moves while the id stays would light the wrong item.
 
 use gpui::{
-    canvas, App, Context, DispatchPhase, Entity, HoverListenerMode, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, App, Context, DispatchPhase, Entity, HitboxBehavior, HoverListenerMode, IntoElement, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_theme::{ListItemBrushes, ListItemState, Rgba8};
 
@@ -118,7 +118,13 @@ pub fn hover_fill<E: StatefulInteractiveElement + Styled>(
 
 /// Whether the pointer is over the item `key` this frame, for a list that draws the look on a part of the item.
 pub fn is_pointer_over(key: &str, state: &Entity<ListPointer>, window: &Window, cx: &App) -> bool {
-    pointer_state(key, &drawn(state, window, cx)).0
+    pointer_at(key, state, window, cx).0
+}
+
+/// Whether the pointer is over the item `key` this frame and whether a left press on it is held ([`pointer_state`]),
+/// for a list that draws its own looks from both.
+pub fn pointer_at(key: &str, state: &Entity<ListPointer>, window: &Window, cx: &App) -> (bool, bool) {
+    pointer_state(key, &drawn(state, window, cx))
 }
 
 /// Tracks the pointer over `element`, the item `key`, and a left press on it, in `state`.
@@ -146,8 +152,91 @@ pub fn track<E: StatefulInteractiveElement>(element: E, key: SharedString, state
         .on_mouse_up_out(MouseButton::Left, move |_, _, cx| out.update(cx, |s, cx| set_held(s, None, cx)))
 }
 
+/// Gives `element`, the item `key` of the list whose pointer is tracked in `state`, the background `fill` while the
+/// pointer is over it, as [`hover_fill`] does, for an item that also takes clicks (`on_click`). GPUI reports an element
+/// with `on_click` as not hovered for the whole time a press on it is pending, so [`track`] would drop the look while
+/// the item is pressed; this tracks the pointer with [`pointer_area`] instead. `element` must be positioned
+/// (`relative`).
+pub fn hover_fill_clickable<E: ParentElement + Styled>(
+    element: E,
+    key: SharedString,
+    fill: Option<Rgba8>,
+    state: &Entity<ListPointer>,
+    window: &Window,
+    cx: &App,
+) -> E {
+    let over = is_pointer_over(&key, state, window, cx);
+    let element = match fill {
+        Some(fill) if over => element.bg(crate::hsla(fill)),
+        _ => element,
+    };
+    element.child(pointer_area(key, state))
+}
+
+/// Notes in `state` whether the pointer is over the item `key`.
+fn set_over(state: &Entity<ListPointer>, key: &SharedString, over: bool, cx: &mut App) {
+    state.update(cx, |s, cx| {
+        if over {
+            if s.over.as_ref() == Some(key) {
+                return;
+            }
+            s.over = Some(key.clone());
+        } else if s.over.as_ref() == Some(key) {
+            s.over = None;
+        } else {
+            return;
+        }
+        if !s.exited {
+            cx.notify();
+        }
+    })
+}
+
+/// An empty element over the item `key` that tracks the pointer over it and a left press on it in `state`, through a
+/// hitbox of its own (it takes no input itself), so it works whatever the item's own listeners do. A press anywhere
+/// in the item counts, on a button in it too: the press holds the pointer, and no other item shows it over it until
+/// the release, which the list's [`exit_tracker`] notes (an item scrolled out of view while held has no listeners left).
+/// Put it in the item, once; the item must be positioned (`relative`), and the list needs its [`exit_tracker`].
+pub fn pointer_area(key: SharedString, state: &Entity<ListPointer>) -> impl IntoElement {
+    let state = state.clone();
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, cx| {
+            // A layout change under a resting pointer (a scroll, a filter) moves it onto another item, whatever the last
+            // input was. Checked once this frame is the rendered one: before then the hit test is the last frame's, whose
+            // hitbox ids don't match this frame's. It keeps whatever blocks the pointer (a scroll bar over the list).
+            // Only the item whose visible part has the pointer and the one marked under it can change, so only they
+            // hit-test (a list that draws every row would otherwise test every row each frame).
+            let pointer = window.mouse_position();
+            let inside = hitbox.bounds.intersect(&hitbox.content_mask.bounds).contains(&pointer);
+            if inside || state.read(cx).over.as_ref() == Some(&key) {
+                let (state, key, hitbox) = (state.clone(), key.clone(), hitbox.clone());
+                window.defer(cx, move |window, cx| {
+                    let now = !cx.has_active_drag() && hitbox.is_hovered_at(window.mouse_position(), window);
+                    set_over(&state, &key, now, cx);
+                });
+            }
+            let (moved, down) = ((state.clone(), key.clone(), hitbox.clone()), (state, key, hitbox));
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    let (state, key, hitbox) = &moved;
+                    set_over(state, key, !cx.has_active_drag() && hitbox.is_hovered(window), cx);
+                }
+            });
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                let (state, key, hitbox) = &down;
+                if phase == DispatchPhase::Capture && e.button == MouseButton::Left && hitbox.is_hovered(window) {
+                    state.update(cx, |s, cx| set_held(s, Some(key.clone()), cx));
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// An empty element that notes in `state` when the pointer leaves the window, until it moves or presses in it again, and
-/// ends a held press when the pointer moves without the button. Put it in the list, once.
+/// ends a held press when the left button comes up anywhere or the pointer moves without it. Put it in the list, once.
 pub fn exit_tracker(state: &Entity<ListPointer>) -> impl IntoElement {
     let state = state.clone();
     canvas(
@@ -161,7 +250,7 @@ pub fn exit_tracker(state: &Entity<ListPointer>) -> impl IntoElement {
                     }
                 })
             };
-            let (exit, moved, down) = (state.clone(), state.clone(), state);
+            let (exit, moved, down, up) = (state.clone(), state.clone(), state.clone(), state);
             window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
                     mark(true, &exit, cx);
@@ -180,6 +269,11 @@ pub fn exit_tracker(state: &Entity<ListPointer>) -> impl IntoElement {
             window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
                     mark(false, &down, cx);
+                }
+            });
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                    up.update(cx, |s, cx| set_held(s, None, cx));
                 }
             });
         },

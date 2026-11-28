@@ -296,6 +296,8 @@ pub(super) struct ThumbnailView {
     /// The view's width, measured on the last frame.
     width: Option<f32>,
     columns: usize,
+    /// The card under the pointer and the card a left press is held on, by task id; set at each render (#745).
+    pointer: Option<gpui::Entity<sharex_ui::list_item::ListPointer>>,
 }
 
 impl Thumbnails {
@@ -571,6 +573,9 @@ impl MainWindow {
         self.thumbnails.columns = columns(width - 2.0 * LIST_MARGIN - sharex_ui::scroll_bar::reserved_width(&self.thumbnails.scroll, cx), tw, scale);
         let count = AppState::get(cx).tasks.len();
         let rows = count.div_ceil(self.thumbnails.columns);
+        let ids: std::collections::HashSet<u64> = AppState::get(cx).tasks.iter().map(|t| t.id).collect();
+        let pointer = sharex_ui::list_item::pointer("thumbnail-cards", |k| k.parse::<u64>().is_ok_and(|id| ids.contains(&id)), window, cx);
+        self.thumbnails.pointer = Some(pointer.clone());
         // The cards drawn this frame are recorded again as they are painted.
         self.combine.cards.borrow_mut().clear();
         let entity = cx.entity();
@@ -585,6 +590,7 @@ impl MainWindow {
             .relative()
             .child(list)
             .child(sharex_ui::scroll_bar::vertical(&self.thumbnails.scroll))
+            .child(sharex_ui::list_item::exit_tracker(&pointer))
             // Measures the view, for the number of cards in a row (`OnThumbnailListSizeChanged`).
             .child(
                 canvas(
@@ -765,6 +771,7 @@ impl MainWindow {
         }
 
         let hover_bg = hsla(p.control_background_hover);
+        let pointer_over = self.thumbnails.pointer.as_ref().is_some_and(|pointer| sharex_ui::list_item::is_pointer_over(&id.to_string(), pointer, window, cx));
         let focus_border = hsla(focus_brushes(&p).0);
         let hover_border = if keyboard_focused { focus_border } else { hsla(p.accent_border) };
         let task_for_click = task.clone();
@@ -778,7 +785,10 @@ impl MainWindow {
             // `Border.thumbnail-card.selected` and `:pointerover`.
             .bg(hsla(if selected { p.control_background_hover } else { p.control_background }))
             .border_color(hsla(if selected { p.accent_border } else { p.border }))
-            .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+            // `Border.thumbnail-card:pointerover`, which a key press doesn't drop and a press held on another card holds
+            // off.
+            .when(pointer_over, |d| d.bg(hover_bg).border_color(hover_border))
+            .children(self.thumbnails.pointer.as_ref().map(|pointer| sharex_ui::list_item::pointer_area(id.to_string().into(), pointer)))
             .when(keyboard_focused, |d| d.rounded(px(0.0)).border_color(focus_border))
             .flex()
             .flex_col()

@@ -70,7 +70,7 @@ fn main() {
         }
         sharex_region::start(screenshot, options, EditorOptions::default(), cx, |result, _, cx| {
             match result {
-                sharex_region::RegionResult::Captured { image, rect, regions, window } => {
+                sharex_region::RegionResult::Captured { image, rect, regions, window, .. } => {
                     println!("captured {}x{} at {:?}, {} region(s), window {:?}", image.width(), image.height(), rect, regions.len(), window.map(|w| w.title));
                 }
                 sharex_region::RegionResult::Color(c) => println!("color {c:?}"),

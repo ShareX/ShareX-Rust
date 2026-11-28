@@ -263,6 +263,7 @@ pub fn rotate(sprite: &mut Sprite, quarter_turns: i32) {
     let (w, h) = (sprite.width(), sprite.height());
     sprite.replace_content(if swap { h } else { w }, if swap { w } else { h }, |b| b.rotate90(quarter_turns), None);
     sprite.slices.clear();
+    sprite.renew_slice_list();
 }
 
 /// Draws a layer (a group with its visible children) of one frame onto `target`, as merging does. The layer's own

@@ -625,6 +625,7 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
     let silent = options.silent || state.config.silent_run;
     let start_screen = start_screen::should_show(&state.config, state.paths.sandbox);
     cx.set_global(state);
+    state::watch_save_failures(cx);
     apply_theme(cx);
     theme::watch_system(cx);
     init_screen_color_picker(cx);

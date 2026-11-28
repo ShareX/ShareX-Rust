@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# The tools' history step names and status messages, from the C# Pixel editor's catalog.
+sharex-l10n.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true

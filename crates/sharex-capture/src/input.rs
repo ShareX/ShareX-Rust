@@ -18,6 +18,20 @@ pub enum ScrollCommand {
     LineDown,
 }
 
+/// Whether the digit key being handled (`0` to `9`) is the number pad's, not the number row's: GPUI reports both as
+/// the same digit, where ShareX's hotkeys tell `NumPad1` from `D1`. `None` where it can't be told (only Windows can).
+pub fn number_pad_digit_down(digit: u8) -> Option<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        (digit < 10).then(|| crate::sys::windows::input::number_pad_digit_down(digit))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = digit;
+        None
+    }
+}
+
 /// Brings a window to the front (`SetForegroundWindow`). Returns whether it worked.
 pub fn activate_window(handle: u64) -> bool {
     #[cfg(target_os = "windows")]

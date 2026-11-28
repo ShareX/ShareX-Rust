@@ -297,6 +297,19 @@ fn row_a11y(task: &str, hotkey: &str, index: usize, selected: bool) -> sharex_ui
     sharex_ui::a11y::OptionA11y::new(task.to_string(), index, selected, false).description(hotkey.to_string())
 }
 
+/// A row's background: `Border.hotkey-item` takes `hover` selected and with the pointer over it, over the
+/// `ListBoxItem`'s Fluent fill, which is `pressed` while a press on the row is held (it shows once the press is dragged
+/// off the row; a press on the row itself selects it).
+fn row_fill(selected: bool, over: bool, held: bool, hover: Rgba8, pressed: Rgba8) -> Option<Rgba8> {
+    if selected || over {
+        Some(hover)
+    } else if held {
+        Some(pressed)
+    } else {
+        None
+    }
+}
+
 /// The hotkey button's padding (`Button.hotkey-capture`, 16 each side) and border (ShareX's `Button`, 1 each side).
 const HOTKEY_BUTTON_CHROME: f32 = 2.0 * 16.0 + 2.0 * 1.0;
 /// The column spacing in a row's hotkey cell and the status icon's width after it.
@@ -442,7 +455,13 @@ impl Render for HotkeySettingsWindow {
         };
         let rows = sharex_ui::a11y::list_box(div().id("hotkey-rows"), hotkeys.len()).track_scroll(&scroll);
         let mut rows = sharex_ui::focus::list_keys(rows, &focus, hotkeys.len(), current, sharex_ui::focus::ListKind::Vertical, select).flex_1().overflow_y_scroll().flex().flex_col();
-        let hover = hsla(p.control_background_hover);
+        // `Border.hotkey-item` takes `Control.Background.Hover` with the pointer over it and selected; the `ListBoxItem`
+        // under it keeps Fluent's pressed fill (`list_medium`), which shows when a press on one of the row's buttons is
+        // dragged off the row. Keyed by row, as the row elements are.
+        let count = hotkeys.len();
+        let pointer = sharex_ui::list_item::pointer("hotkey-rows", |k| k.parse::<usize>().is_ok_and(|i| i < count), window, cx);
+        let hover = p.control_background_hover;
+        let pressed = p.list_medium();
         for (index, hk) in hotkeys.iter().enumerate() {
             let selected = self.selected == Some(index);
             let focus = focus.clone();
@@ -481,25 +500,31 @@ impl Render for HotkeySettingsWindow {
             }
             let mut a11y = row_a11y(sharex_core::text::hotkey_type_description(job), &hotkey_text, index, selected);
             a11y.focused = has_focus && current == Some(index);
+            let key = SharedString::from(index.to_string());
+            let (over, held) = sharex_ui::list_item::pointer_at(&key, &pointer, window, cx);
+            let view = cx.entity().downgrade();
             rows = rows.child(
                 sharex_ui::focus::list_item(a11y.apply(div().id(("row", index))))
                     .relative()
                     .px(px(4.0))
                     .py(px(3.0))
                     .rounded(px(4.0))
-                    .when(selected, |d| d.bg(hover))
-                    .hover(move |s| s.bg(hover))
+                    .when_some(row_fill(selected, over, held, hover, pressed), |d, fill| d.bg(hsla(fill)))
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .on_click(cx.listener(move |v, _, window, cx| {
-                        // A click on one of the row's buttons leaves the focus on the button.
-                        if window.focused(cx).is_none_or(|f| f == v.focus || f == focus) {
-                            sharex_ui::focus::list_clicked(&focus, index, current, window, cx);
-                        }
-                        v.selected = Some(index);
-                        cx.notify();
-                    }))
+                    // The `ListBox` selects as the button goes down; a left press on one of the row's buttons is the
+                    // button's (it takes the focus, `select_on_press` leaves it), and its click does what the button
+                    // does. The row's pointer tracking still sees it, as the reference's `ListBoxItem` shows it pressed.
+                    .map(|d| {
+                        sharex_ui::focus::select_on_press(d, &focus, index, current, move |_, cx| {
+                            let _ = view.update(cx, |v, cx| {
+                                v.selected = Some(index);
+                                cx.notify();
+                            });
+                        })
+                    })
+                    .child(sharex_ui::list_item::pointer_area(key, &pointer))
                     .child(task_cell)
                     .child(
                         sharex_ui::a11y::name(button_frame(("edit-row", index), &p, false, false), tr(m::HotkeySettingsWindow_EditTaskSettings))
@@ -569,7 +594,7 @@ impl Render for HotkeySettingsWindow {
                     .child(div().flex_1().child(tr(m::HotkeySettingsWindow_Task).to_uppercase()))
                     .child(div().w(px(hotkey_column)).flex_none().whitespace_nowrap().child(heading)),
             )
-            .child(rows.vertical_scroll_bar(&scroll, cx))
+            .child(rows.child(sharex_ui::list_item::exit_tracker(&pointer)).vertical_scroll_bar(&scroll, cx))
             .when(empty, |d| {
                 d.child(
                     div()
@@ -788,7 +813,22 @@ mod win_keys {
 
 #[cfg(test)]
 mod tests {
-    use super::{hotkey_column_width, row_a11y};
+    use super::{hotkey_column_width, row_a11y, row_fill};
+    use sharex_theme::Rgba8;
+
+    #[test]
+    fn a_rows_fill_follows_selection_pointer_and_a_held_press() {
+        let (hover, pressed) = (Rgba8::rgb(0x3A3A3A), Rgba8::rgb(0x505050));
+        // At rest, with the pointer over it, selected (measured 36 / 58 / 58 on the reference, dark).
+        assert_eq!(row_fill(false, false, false, hover, pressed), None);
+        assert_eq!(row_fill(false, true, false, hover, pressed), Some(hover));
+        assert_eq!(row_fill(true, false, false, hover, pressed), Some(hover));
+        // A press on one of its buttons: the pointer-over fill while on the row, Fluent's pressed fill (80) dragged off.
+        assert_eq!(row_fill(false, true, true, hover, pressed), Some(hover));
+        assert_eq!(row_fill(false, false, true, hover, pressed), Some(pressed));
+        // A selected row hides the pressed fill.
+        assert_eq!(row_fill(true, false, true, hover, pressed), Some(hover));
+    }
 
     #[test]
     fn the_hotkey_column_fits_the_widest_button_and_the_heading() {

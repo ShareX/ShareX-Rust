@@ -157,7 +157,7 @@ pub fn sync(sprite: &mut Sprite, share_edits: bool) {
             let image = sprite.image_mut(*id).expect("image");
             let buffer = Arc::new(render(&set, image.map.as_deref().unwrap_or(&[]), sw, sh));
             image.rendered = Some(buffer.clone());
-            image.buffer = buffer;
+            image.replace_buffer(buffer);
         }
         if let Some(pixels) = sprite.pixel_layer_mut(layer) {
             pixels.tileset = Some(set);
@@ -183,7 +183,7 @@ pub fn set_tile(sprite: &mut Sprite, layer: LayerId, image: CelImageId, column: 
         let target = sprite.image_mut(image).expect("image");
         target.map = Some(map);
         target.rendered = Some(buffer.clone());
-        target.buffer = buffer;
+        target.replace_buffer(buffer);
     }
     if let Some(pixels) = sprite.pixel_layer_mut(layer) {
         pixels.tileset = Some(set);

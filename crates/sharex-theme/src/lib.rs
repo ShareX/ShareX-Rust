@@ -396,6 +396,12 @@ impl ListItemBrushes {
 }
 
 impl Palette {
+    /// `SystemListMediumColor`: the base colour at 0x33, which Fluent's list items take pressed
+    /// (`ListBoxItemBackgroundPressed`) and, on a `TreeViewItem`, with the pointer over them. Measured 80 over 36 dark.
+    pub fn list_medium(&self) -> Rgba8 {
+        Rgba8 { a: 0x33, ..self.text_strong }
+    }
+
     /// Fluent's `TreeViewItem` backgrounds (`TreeViewItemBackground*`), as on Application and Task settings' page list.
     /// The pointer over an item and a press on it both use `SystemControlHighlightListLowRevealBackgroundBrush` and
     /// `…ListMediumRevealBackgroundBrush`, which are both `SystemListMediumColor` (the base colour at 0x33); ShareX
@@ -406,7 +412,7 @@ impl Palette {
     /// both themes. A press on an unselected page selects it at once, so it shows the selected pressed fill; dragged
     /// off the page while held, it shows the selected fill.
     pub fn tree_view_item(&self) -> ListItemBrushes {
-        let list_medium = Rgba8 { a: 0x33, ..self.text_strong };
+        let list_medium = self.list_medium();
         ListItemBrushes {
             rest: Rgba8::TRANSPARENT,
             pointer_over: list_medium,
