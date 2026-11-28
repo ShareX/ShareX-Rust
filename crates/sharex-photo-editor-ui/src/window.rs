@@ -42,6 +42,8 @@ pub struct PhotoEditorWindow {
     outline: Option<(sharex_photo_editor::surface::Mask, canvas::SelectionEdges)>,
     /// The drawn ants overlay, kept across frames.
     ants: Rc<RefCell<canvas::AntsCache>>,
+    /// The selection's edges worked out for the frame being rendered.
+    pending_selection: Option<canvas::SelectionEdges>,
     /// A status message (`SetStatus`); the tool's hint comes with the tools.
     status_text: Option<String>,
     /// Set for a window opened by an after capture task (`TaskDocument`): closing it hands the image back.
@@ -151,6 +153,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             menu_recent: Vec::new(),
             outline: None,
             ants: Default::default(),
+            pending_selection: None,
             status_text: None,
         });
         // `_antsTimer`: every 150ms the ants move on while a selection's edges show.
@@ -383,6 +386,13 @@ impl PhotoEditorWindow {
         Some(canvas::SelectionEdges { phase, ..edges.clone() })
     }
 
+    /// Takes the ants tiles nothing draws any more out of the GPU atlas.
+    fn drop_stale_ants(&mut self, window: &mut Window) {
+        for image in std::mem::take(&mut self.ants.borrow_mut().stale) {
+            let _ = window.drop_image(image);
+        }
+    }
+
     /// The ants timer's tick.
     fn step_ants(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.active.map(|i| &self.docs[i]) else { return };
@@ -396,7 +406,8 @@ impl PhotoEditorWindow {
         if edges.is_some_and(|e| e.segments.len() > canvas::MAX_ANIMATED_SEGMENTS) {
             return;
         }
-        let visible = edges.is_some_and(|e| e.crosses(&entry.view, entry.view.viewport.0, entry.view.viewport.1));
+        let scale = self.canvas.get().scale.max(1.0);
+        let visible = edges.is_some_and(|e| e.crosses(&entry.view, entry.view.viewport.0, entry.view.viewport.1, scale));
         if let Some(i) = self.active {
             self.docs[i].ants_phase = (self.docs[i].ants_phase + 1) % 8;
         }
@@ -734,9 +745,7 @@ impl PhotoEditorWindow {
         for image in entry.display.take_stale() {
             let _ = window.drop_image(image);
         }
-        for image in std::mem::take(&mut self.ants.borrow_mut().stale) {
-            let _ = window.drop_image(image);
-        }
+
         self.update_zoomed(window);
     }
 
@@ -790,7 +799,7 @@ impl PhotoEditorWindow {
 
     /// The canvas with the rulers above and to its left (`canvasGrid`), and the corner between them.
     fn canvas_area(&mut self, rulers: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let selection = self.selection_edges();
+        let selection = self.pending_selection.take();
         let entry = self.active.map(|i| &self.docs[i]);
         let frame = entry.map(|e| CanvasFrame {
             view: e.view.clone(),
@@ -1018,6 +1027,10 @@ impl Render for PhotoEditorWindow {
         let theme = Theme::get(cx);
         let (font, line_height) = (theme.font_family, theme.line_height);
         self.update_active(window);
+        // The selection's edges for this frame; an overlay they no longer need leaves the GPU atlas now, also when
+        // the last document closed.
+        self.pending_selection = self.selection_edges();
+        self.drop_stale_ants(window);
         let title = documents::window_title(self.active_doc());
         if title != self.window_title {
             window.set_window_title(&title);
