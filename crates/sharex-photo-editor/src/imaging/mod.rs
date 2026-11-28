@@ -8,6 +8,7 @@
 //! [`crate::Mask`]s.
 
 pub mod adjustments;
+pub mod brush_engine;
 pub mod color_lut;
 pub mod color_match;
 pub mod color_math;

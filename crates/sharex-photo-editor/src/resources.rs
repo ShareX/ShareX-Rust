@@ -346,3 +346,74 @@ impl PatternDefinition {
         color::load(&self.tile.data()[i..i + 4])
     }
 }
+
+/// A brush tip's shape (`BrushTipShape`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BrushTipShape {
+    #[default]
+    Round,
+    Square,
+    Sampled,
+}
+
+/// A brush preset: the tip's shape and its dynamics (`BrushPreset`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BrushPreset {
+    pub name: String,
+    pub size: f32,
+    /// 0..1, where 1 is a hard edge.
+    pub hardness: f32,
+    /// The distance between dabs as a fraction of the brush diameter.
+    pub spacing: f32,
+    /// Tip roundness from 0.05 to 1.
+    pub roundness: f32,
+    /// Tip angle in degrees.
+    pub angle: f32,
+    pub shape: BrushTipShape,
+    /// A sampled tip (white paints nothing, black paints fully, by its alpha) for custom brushes.
+    pub sampled_tip: Option<std::sync::Arc<Pixmap>>,
+    pub pressure_size: bool,
+    pub pressure_opacity: bool,
+    /// Random size jitter, 0..1.
+    pub size_jitter: f32,
+    /// Random scatter as a fraction of the diameter.
+    pub scatter: f32,
+}
+
+impl Default for BrushPreset {
+    fn default() -> Self {
+        Self {
+            name: sharex_l10n::tr(s::Resources_SoftRound).to_string(),
+            size: 30.0,
+            hardness: 0.0,
+            spacing: 0.1,
+            roundness: 1.0,
+            angle: 0.0,
+            shape: BrushTipShape::Round,
+            sampled_tip: None,
+            pressure_size: false,
+            pressure_opacity: true,
+            size_jitter: 0.0,
+            scatter: 0.0,
+        }
+    }
+}
+
+impl BrushPreset {
+    /// The built-in brushes (`CreateDefaults`).
+    pub fn defaults() -> Vec<BrushPreset> {
+        let named = |key: sharex_l10n::Key, size: f32, hardness: f32| BrushPreset { name: sharex_l10n::tr(key).to_string(), size, hardness, ..BrushPreset::default() };
+        vec![
+            named(s::Resources_SoftRound, 30.0, 0.0),
+            named(s::Resources_HardRound, 30.0, 1.0),
+            BrushPreset { pressure_size: true, ..named(s::Resources_SoftRoundPressure, 45.0, 0.0) },
+            BrushPreset { pressure_size: true, ..named(s::Resources_HardRoundPressure, 19.0, 1.0) },
+            BrushPreset { spacing: 0.05, ..named(s::Resources_AirbrushSoft, 100.0, 0.0) },
+            BrushPreset { roundness: 0.25, angle: 45.0, ..named(s::Resources_CalligraphicFlat, 25.0, 1.0) },
+            BrushPreset { shape: BrushTipShape::Square, ..named(s::Resources_SquareHard, 20.0, 1.0) },
+            BrushPreset { spacing: 0.5, size_jitter: 0.8, scatter: 1.2, ..named(s::Resources_Spatter, 40.0, 0.6) },
+            BrushPreset { spacing: 0.15, size_jitter: 0.3, scatter: 0.15, roundness: 0.7, ..named(s::Resources_Chalk, 36.0, 0.8) },
+            BrushPreset { shape: BrushTipShape::Square, spacing: 0.05, ..named(s::Resources_HardPixel, 1.0, 1.0) },
+        ]
+    }
+}
