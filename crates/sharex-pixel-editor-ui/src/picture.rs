@@ -132,9 +132,12 @@ impl Axis {
                 axis.w_first.push(1.0);
                 axis.w_last.push(1.0);
             } else {
-                let (s, e) = (doc(d).max(lo as f64), doc(d + 1.0).min(hi as f64));
-                let first = (s.floor() as i32).clamp(lo, hi - 1);
-                let last = ((e.ceil() as i32) - 1).clamp(first, hi - 1);
+                // The copy under the device pixel's centre: C# draws each repeat as its own aliased image, so a
+                // device pixel never mixes two copies.
+                let copy = ((doc(d + 0.5) / len as f64).floor() as i32).clamp(lo / len, hi / len - 1) * len;
+                let (s, e) = (doc(d).max(copy as f64), doc(d + 1.0).min((copy + len) as f64));
+                let first = (s.floor() as i32).clamp(copy, copy + len - 1);
+                let last = ((e.ceil() as i32) - 1).clamp(first, copy + len - 1);
                 axis.first.push(first);
                 axis.last.push(last);
                 if first == last {
@@ -427,6 +430,22 @@ mod tests {
         sprite.set(0, 0, 0xFF00_FF00);
         assert_eq!(update(&mut p, &sprite, place, GREY, (0, 0, 1, 1)), Updated::Changed(vec![(0, 0, 2, 2), (4, 0, 2, 2), (8, 0, 2, 2)]));
         assert_eq!(p, visible(&sprite, place, GREY).unwrap());
+    }
+
+    #[test]
+    fn below_100_percent_a_tiled_pixel_averages_only_the_copy_under_its_centre() {
+        // A red and blue sprite at 50%, repeated: the device pixel at the seam takes the copy under its centre only.
+        let mut sprite = PixelBuffer::new(2, 1);
+        sprite.set(0, 0, 0xFFFF_0000);
+        sprite.set(1, 0, 0xFF00_00FF);
+        let black = Checker { color1: 0xFF00_0000, color2: 0xFF00_0000, size: 8 };
+        // Pan 8.25: device pixel 8 covers sprite x -0.5..1.5, its centre in the middle copy at 0.5.
+        let place = Placement { zoom: 0.5, pan: (8.25, 0.0), viewport: (100.0, 100.0), scale: 1.0, repeat: (true, false) };
+        let p = visible(&sprite, place, black).unwrap();
+        let x = (8.0 - p.x) as u32;
+        // Sprite x 0..1.5 of the middle copy: 1 red and half a blue, never the previous copy's blue at -0.5.
+        let c = pixel(&p, x, 0);
+        assert_eq!(((c >> 16) & 0xFF, c & 0xFF), (170, 85));
     }
 
     #[test]

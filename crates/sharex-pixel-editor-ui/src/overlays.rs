@@ -85,6 +85,22 @@ pub(crate) fn selection_edges(segments: &[(i32, i32, i32, i32)], zoom: f64, pan:
         .collect()
 }
 
+/// An edge cut to the canvas (with a pixel to spare), and how far along it the cut starts, so a dash pattern keeps its
+/// place; `None` when none of it is on the canvas.
+pub(crate) fn clip_edge((x0, y0, x1, y1): Edge, canvas: (f64, f64)) -> Option<(Edge, f64)> {
+    let (horizontal, across, from, to, extent_along, extent_across) =
+        if y0 == y1 { (true, y0, x0, x1, canvas.0, canvas.1) } else { (false, x0, y0, y1, canvas.1, canvas.0) };
+    if across < -1.0 || across > extent_across + 1.0 {
+        return None;
+    }
+    let (start, end) = (from.max(-1.0), to.min(extent_along + 1.0));
+    if end <= start {
+        return None;
+    }
+    let edge = if horizontal { (start, across, end, across) } else { (across, start, across, end) };
+    Some((edge, start - from))
+}
+
 /// The dashes of a dashed line `length` long: `on` drawn, `off` skipped, starting `phase` into the pattern (Skia's
 /// dash phase). Each is (start, length) along the line.
 pub(crate) fn dashes(length: f64, on: f64, off: f64, phase: f64) -> Vec<(f64, f64)> {
@@ -252,11 +268,13 @@ pub(crate) fn paint(window: &mut Window, o: Point<Pixels>, canvas: (f64, f64), o
     }
     if let Some((edges, phase)) = &ov.selection {
         let black = Rgba8::rgb(0x000000);
-        for &e in edges {
+        // Only the parts on the canvas: a large selection at a high zoom would otherwise make dashes far off it.
+        let visible: Vec<(Edge, f64)> = edges.iter().filter_map(|&e| clip_edge(e, canvas)).collect();
+        for &(e, _) in &visible {
             segment(window, o, e, black, None);
         }
-        for &e in edges {
-            segment(window, o, e, pc::RULER_MARKER, Some((4.0, 4.0, *phase as f64)));
+        for &(e, skipped) in &visible {
+            segment(window, o, e, pc::RULER_MARKER, Some((4.0, 4.0, *phase as f64 + skipped)));
         }
     }
 }
@@ -274,6 +292,14 @@ mod tests {
         // Starting in the gap.
         assert_eq!(dashes(8.0, 4.0, 4.0, 6.0), vec![(2.0, 4.0)]);
         assert_eq!(dashes(3.0, 6.0, 3.0, 0.0), vec![(0.0, 3.0)]);
+    }
+
+    #[test]
+    fn selection_edges_are_cut_to_the_canvas_keeping_the_dash_phase() {
+        assert_eq!(clip_edge((-500.0, 10.0, 50.0, 10.0), (100.0, 100.0)), Some(((-1.0, 10.0, 50.0, 10.0), 499.0)));
+        assert_eq!(clip_edge((5.0, -10.0, 5.0, 900.0), (100.0, 100.0)), Some(((5.0, -1.0, 5.0, 101.0), 9.0)));
+        assert_eq!(clip_edge((0.0, 500.0, 50.0, 500.0), (100.0, 100.0)), None);
+        assert_eq!(clip_edge((200.0, 5.0, 300.0, 5.0), (100.0, 100.0)), None);
     }
 
     #[test]

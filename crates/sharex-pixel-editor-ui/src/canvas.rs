@@ -372,7 +372,8 @@ impl PixelEditorWindow {
     /// per step around the pointer, and a sideways wheel pans.
     fn canvas_wheel(&mut self, e: &ScrollEvent, at: (f64, f64), window: &mut Window, cx: &mut Context<Self>) {
         let (dx, dy) = sharex_ui::wheel::notches(e.delta, e.modifiers.shift);
-        if self.editor.view().is_none() {
+        // A ruler holds the pointer while a guide is dragged out of it, and takes the wheel (`Pointer.Capture`).
+        if self.editor.view().is_none() || self.ruler_drag.is_some() {
             return;
         }
         if e.modifiers.alt && dy != 0.0 {
