@@ -269,7 +269,8 @@ pub(crate) fn render(view: &mut PixelEditorWindow, scale: f32, cx: &mut Context<
         .hover(|s| s.bg(hsla(c::HOVER)))
         .on_click(cx.listener(|v, _, window, cx| {
             v.editor.settings.recent_files.clear();
-            v.save_settings(window);
+            let _ = window;
+            v.save_settings();
             v.refresh_start_screen();
             cx.notify();
         }))

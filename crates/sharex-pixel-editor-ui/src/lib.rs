@@ -45,9 +45,10 @@ pub struct PixelEditorServices {
     pub display: Option<gpui::DisplayId>,
 }
 
-/// The one window that `Show` reuses (`PixelEditorIntegration._window`).
+/// The one window that `Show` reuses (`PixelEditorIntegration._window`), and whether its settings are saved when the
+/// app quits.
 #[derive(Default)]
-struct SharedWindow(Option<WindowHandle<PixelEditorWindow>>);
+struct SharedWindow(Option<WindowHandle<PixelEditorWindow>>, bool);
 
 impl Global for SharedWindow {}
 
@@ -60,7 +61,18 @@ pub fn show(services: PixelEditorServices, files: Vec<PathBuf>, cx: &mut App) {
         Some(handle) => handle,
         None => match window::open(services, cx) {
             Ok(handle) => {
-                cx.default_global::<SharedWindow>().0 = Some(handle);
+                let shared = cx.default_global::<SharedWindow>();
+                shared.0 = Some(handle);
+                if !std::mem::replace(&mut shared.1, true) {
+                    // Quitting ShareX closes the window without its close handler; C# saves on `Closing` then too.
+                    cx.on_app_quit(|cx| {
+                        if let Some(handle) = cx.try_global::<SharedWindow>().and_then(|w| w.0) {
+                            let _ = handle.update(cx, |v, _, _| v.save_settings());
+                        }
+                        async {}
+                    })
+                    .detach();
+                }
                 handle
             }
             Err(e) => {

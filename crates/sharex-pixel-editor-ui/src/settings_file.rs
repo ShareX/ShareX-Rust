@@ -39,7 +39,8 @@ impl SettingsFile {
     /// `null` gives the defaults (`Deserialize(...) ?? new EditorSettings()`).
     pub fn parse(bytes: &[u8]) -> serde_json::Result<Self> {
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-        let mut file: SettingsFile = Option::<SettingsFile>::deserialize(&mut serde_json::Deserializer::from_slice(bytes))?.unwrap_or_default();
+        // `from_slice` also refuses anything after the value, as System.Text.Json does.
+        let mut file: SettingsFile = serde_json::from_slice::<Option<SettingsFile>>(bytes)?.unwrap_or_default();
         file.editor.normalize();
         Ok(file)
     }
@@ -87,6 +88,8 @@ mod tests {
     fn a_bad_or_null_file_gives_the_defaults_and_values_are_normalized() {
         assert_eq!(SettingsFile::parse(b"null").unwrap(), SettingsFile::default());
         assert!(SettingsFile::parse(b"{\"BrushSize\":").is_err());
+        assert!(SettingsFile::parse(b"{\"BrushSize\":5} x").is_err());
+        assert!(SettingsFile::parse(b"{} {}").is_err());
         let file = SettingsFile::parse(b"\xEF\xBB\xBF{\"BrushSize\":900,\"WindowState\":null}").unwrap();
         assert_eq!(file.editor.brush_size, 64);
         assert_eq!(file.window_state, WindowState::default());

@@ -16,7 +16,7 @@ use gpui::{
 use sharex_icons::pixel_editor as icons;
 use sharex_l10n::{pixel_editor as s, tr};
 use sharex_photo_editor_ui::chrome::{self, caption_button};
-use sharex_photo_editor_ui::layout::{self as placement, WindowShown};
+use sharex_photo_editor_ui::layout as placement;
 use sharex_pixel_editor::editor::Editor;
 use sharex_pixel_editor::tools::ToolManager;
 use sharex_theme::photo_editor::{colors as c, metrics as m};
@@ -36,12 +36,55 @@ pub struct PixelEditorWindow {
     pub(crate) tools: ToolManager,
     /// The Tab key's state (`TogglePanels`).
     panels_hidden: bool,
+    /// The window's bounds the last time it was normal (x, y, width, height), whether it is maximized and whether it is
+    /// full screen, kept as they change (`QueueWindowPlacementSave`), so the settings can be saved without the window
+    /// (on quit) and whatever GPUI reports for a maximized window on each system.
+    placement: Tracked,
+    /// The title last given to the system's window (`UpdateTitle`).
+    native_title: String,
     focus: FocusHandle,
     title_icon: Option<(u32, Option<Arc<RenderImage>>)>,
     pub(crate) start: start_screen::StartState,
 }
 
 /// Opens a Pixel editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen.
+/// What [`PixelEditorWindow::save_settings`] needs of the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Tracked {
+    pub normal: Option<(f32, f32, f32, f32)>,
+    pub maximized: bool,
+    pub full_screen: bool,
+}
+
+impl Tracked {
+    /// `SaveNormalWindowPlacement` while the window is normal, and its state.
+    pub fn update(&mut self, bounds: (f32, f32, f32, f32), maximized: bool, full_screen: bool) {
+        self.maximized = maximized;
+        self.full_screen = full_screen;
+        if !maximized && !full_screen && bounds.2 > 0.0 && bounds.3 > 0.0 {
+            self.normal = Some(bounds);
+        }
+    }
+
+    /// `SaveSettings`' part for the window: the last normal placement, then whether it is maximized; a full screen
+    /// window leaves the maximized flag as it was.
+    pub fn save(&self, remember: bool, state: &mut sharex_photo_editor_ui::settings::WindowState) {
+        use sharex_photo_editor_ui::settings::{DrawingPoint, DrawingSize};
+        if !remember {
+            return;
+        }
+        if let Some((x, y, w, h)) = self.normal {
+            // C# stores the normal placement as the window moves, without touching `IsMaximized`.
+            state.size = DrawingSize::new(w.round() as i32, h.round() as i32);
+            state.location = DrawingPoint::new(x.round() as i32, y.round() as i32);
+        }
+        // `if (WindowState is Normal or Maximized) IsMaximized = ...`: full screen leaves it.
+        if !self.full_screen {
+            state.is_maximized = self.maximized;
+        }
+    }
+}
+
 pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Result<WindowHandle<PixelEditorWindow>> {
     let file = SettingsFile::load(services.settings_file_path.as_deref());
     let displays = cx.displays();
@@ -78,12 +121,18 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             editor: Editor::new(settings),
             tools: ToolManager::new(),
             panels_hidden: false,
+            placement: Tracked::default(),
+            native_title: title.to_string(),
             focus: cx.focus_handle(),
             title_icon: None,
             start: Default::default(),
         });
         // `ApplyVisibility` refreshes the start screen as it first shows.
-        view.update(cx, |v, _| v.refresh_start_screen());
+        view.update(cx, |v, cx| {
+            v.refresh_start_screen();
+            v.track_placement(window);
+            cx.observe_window_bounds(window, |v, window, _| v.track_placement(window)).detach();
+        });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
         let v = view.clone();
@@ -127,28 +176,36 @@ impl PixelEditorWindow {
         self.start.refresh(&self.editor.settings);
     }
 
+    fn track_placement(&mut self, window: &Window) {
+        let b = window.bounds();
+        let bounds = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+        self.placement.update(bounds, window.is_maximized(), window.is_fullscreen());
+    }
+
     /// `SaveSettings`: the window's placement, then the file.
-    pub(crate) fn save_settings(&mut self, window: &Window) {
-        let normal = |b: Bounds<gpui::Pixels>| WindowShown::Normal(f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
-        let remember = self.editor.settings.remember_window_state;
-        match window.window_bounds() {
-            WindowBounds::Windowed(b) => placement::save_state(remember, &mut self.window_state, normal(b)),
-            WindowBounds::Maximized(b) => {
-                // GPUI keeps the bounds a maximized window restores to, which `SaveNormalWindowPlacement` stored while
-                // it was normal.
-                placement::save_state(remember, &mut self.window_state, normal(b));
-                placement::save_state(remember, &mut self.window_state, WindowShown::Maximized);
-            }
-            WindowBounds::Fullscreen(_) => placement::save_state(remember, &mut self.window_state, WindowShown::Other),
-        }
+    pub(crate) fn save_settings(&mut self) {
+        self.placement.save(self.editor.settings.remember_window_state, &mut self.window_state);
         let file = SettingsFile { editor: self.editor.settings.clone(), window_state: self.window_state };
         file.save(self.services.settings_file_path.as_deref());
+    }
+
+    /// `UpdateTitle`: the system's window title names the open sprite.
+    fn update_native_title(&mut self, window: &mut Window) {
+        let title = match self.editor.sprite() {
+            Some(sprite) => tr(s::Window_TitleWithSprite).replace("{0}", &sprite.display_name()),
+            None => tr(s::Window_Title).to_owned(),
+        };
+        if title != self.native_title {
+            window.set_window_title(&title);
+            self.native_title = title;
+        }
     }
 
     /// `OnClosing`: saves the settings. Asking about unsaved sprites comes with the documents (part 3).
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.editor.commit_floating();
-        self.save_settings(window);
+        self.track_placement(window);
+        self.save_settings();
         if let Some(handle) = window.window_handle().downcast::<PixelEditorWindow>() {
             cx.defer(move |cx| crate::window_closed(handle, cx));
         }
@@ -216,7 +273,16 @@ impl PixelEditorWindow {
             .items_center()
             .window_control_area(WindowControlArea::Drag)
             .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(hsla(c::TEXT_DIM)).child(self.title_text()));
-        let search_tip = tr(s::Command_CommandPalette).replace("...", "");
+        // `CommandRegistry.GetGesture("help.commandPalette")`: a saved shortcut, none when it was taken away, else the
+        // default.
+        let gesture = match self.editor.settings.shortcuts.iter().find(|(id, _)| id == "help.commandPalette") {
+            Some((_, custom)) => custom.clone().filter(|g| !g.trim().is_empty()),
+            None => Some(COMMAND_PALETTE_GESTURE.to_owned()),
+        };
+        let search_tip = match gesture {
+            Some(g) => format!("{} ({g})", tr(s::Command_CommandPalette).replace("...", "")),
+            None => tr(s::Command_CommandPalette).replace("...", ""),
+        };
         let search = sharex_ui::a11y::button(div().id("px-command-palette"), search_tip.clone())
             .flex_none()
             .mr(px(pm::SEARCH_MARGIN_RIGHT))
@@ -248,6 +314,9 @@ impl PixelEditorWindow {
         div().id("px-title-bar").flex_none().h(px(m::TITLE_BAR_HEIGHT)).w_full().flex().items_center().bg(hsla(c::CHROME)).child(left).child(title).child(right)
     }
 }
+
+/// The command palette's default shortcut (`R("help.commandPalette", ..., "Ctrl+Shift+P")`).
+const COMMAND_PALETTE_GESTURE: &str = "Ctrl+Shift+P";
 
 /// The top level menus of `EditorCommands.MainMenu`. Their items come with the commands (#125, part 5).
 pub(crate) const MENUS: [sharex_l10n::Key; 9] =
@@ -290,6 +359,7 @@ pub(crate) fn toolbar_width(two_columns: bool) -> f32 {
 
 impl Render for PixelEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_native_title(window);
         let theme = Theme::get(cx);
         let (font, line_height) = (theme.font_family, theme.line_height);
         let full_screen = window.is_fullscreen();
@@ -342,6 +412,28 @@ mod tests {
     fn toolbar_width_follows_the_columns() {
         assert_eq!(super::toolbar_width(true), 76.0);
         assert_eq!(super::toolbar_width(false), 48.0);
+    }
+
+    #[test]
+    fn the_normal_placement_and_maximized_state_are_saved_as_tracked() {
+        use sharex_photo_editor_ui::settings::{DrawingPoint, DrawingSize, WindowState};
+        let mut t = super::Tracked::default();
+        t.update((10.0, 20.0, 900.0, 700.0), false, false);
+        // Maximized: GPUI may report the maximized bounds (X11); they aren't the normal placement.
+        t.update((0.0, 0.0, 2560.0, 1400.0), true, false);
+        let mut state = WindowState::default();
+        t.save(true, &mut state);
+        assert_eq!(state, WindowState { location: DrawingPoint::new(10, 20), size: DrawingSize::new(900, 700), is_maximized: true });
+        // Full screen keeps the flag as it was; restored, the window is normal again.
+        t.update((0.0, 0.0, 2560.0, 1440.0), false, true);
+        t.save(true, &mut state);
+        assert!(state.is_maximized);
+        t.update((30.0, 40.0, 1000.0, 800.0), false, false);
+        t.save(true, &mut state);
+        assert_eq!(state, WindowState { location: DrawingPoint::new(30, 40), size: DrawingSize::new(1000, 800), is_maximized: false });
+        let mut untouched = WindowState::default();
+        t.save(false, &mut untouched);
+        assert_eq!(untouched, WindowState::default());
     }
 
     #[test]
