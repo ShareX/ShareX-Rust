@@ -302,10 +302,16 @@ impl PhotoEditorWindow {
             }
             ScreenMode::Standard => {
                 if window.is_fullscreen() {
+                    // Leaving full screen takes effect after this update, back to the maximized window it started
+                    // from; the window is restored after that.
                     window.toggle_fullscreen();
-                }
-                if window.is_maximized() {
-                    window.zoom_window();
+                    cx.spawn_in(window, async move |_, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                        let _ = cx.update(|window, _| crate::sys::restore(window));
+                    })
+                    .detach();
+                } else {
+                    crate::sys::restore(window);
                 }
             }
         }
@@ -329,24 +335,31 @@ impl PhotoEditorWindow {
         }
     }
 
-    /// `NewFromCaptureAsync`: a region or full screen capture through the host as a new document titled "Screenshot".
+    /// `NewFromCaptureAsync`: the window out of the way for 250ms, a region or full screen capture through the host,
+    /// then the window back and in front whether or not an image came, the image as a new document titled
+    /// "Screenshot".
     fn new_from_capture(&mut self, full_screen: bool, window: &mut Window, cx: &mut Context<Self>) {
         let request = if full_screen { self.services.capture_fullscreen.clone() } else { self.services.capture_region.clone() };
         let Some(request) = request else { return };
         let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
-        cx.defer(move |cx| {
-            request(
-                Box::new(move |image, cx| {
-                    if let Some(image) = image {
+        window.minimize_window();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+            let _ = cx.update(|cx| {
+                request(
+                    Box::new(move |image, cx| {
                         let _ = handle.update(cx, |v, window, cx| {
-                            v.open_image(image, Some(tr(s::EditorCommands_Screenshot).to_string()), window, cx);
-                            window.activate_window();
+                            crate::sys::show(window);
+                            if let Some(image) = image {
+                                v.open_image(image, Some(tr(s::EditorCommands_Screenshot).to_string()), window, cx);
+                            }
                         });
-                    }
-                }),
-                cx,
-            )
-        });
+                    }),
+                    cx,
+                )
+            });
+        })
+        .detach();
     }
 }
 

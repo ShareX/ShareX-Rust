@@ -907,8 +907,8 @@ impl FlyoutMenu {
     /// This menu's size, measured with the theme's font (the look's, with one).
     pub fn size(&self, cx: &App) -> gpui::Size<Pixels> {
         match &self.look {
-            // Once drawn, the size it was laid out at.
-            Some(_) if self.bounds.get().is_some() => self.bounds.get().map(|b| b.size).expect("checked"),
+            // Once drawn, the size it was laid out at (the bounds are inside the 1px border).
+            Some(_) if self.bounds.get().is_some() => self.bounds.get().map(|b| b.size + gpui::size(px(2.0), px(2.0))).expect("checked"),
             Some(look) => measure_look(&(self.source)(cx), look, None, cx),
             None => measure_menu(&(self.source)(cx), self.style(), self.trim_toggle, cx),
         }

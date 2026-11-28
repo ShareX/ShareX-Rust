@@ -33,6 +33,11 @@ pub struct PhotoEditorWindow {
     pub(crate) panels_hidden: bool,
     /// The main menu open under its header (`Menu`), by header.
     open_menu: Option<(usize, gpui::Entity<sharex_ui::flyout::FlyoutMenu>)>,
+    /// Where the menu headers were drawn, in window coordinates: a press or the pointer over one while a menu is open
+    /// goes to it through the window's layers.
+    menu_headers: Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
+    /// The recent files that exist, read when a menu opens (`RecentFiles` checks them as its submenu opens).
+    pub(crate) menu_recent: Vec<std::path::PathBuf>,
     /// A status message (`SetStatus`); the tool's hint comes with the tools.
     status_text: Option<String>,
     /// Set for a window opened by an after capture task (`TaskDocument`): closing it hands the image back.
@@ -138,6 +143,8 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             window_title: title.to_string(),
             zoomed: None,
             open_menu: None,
+            menu_headers: Default::default(),
+            menu_recent: Vec::new(),
             status_text: None,
         });
         // `ApplyVisibility` refreshes the start screen as it first shows.
@@ -282,12 +289,19 @@ impl PhotoEditorWindow {
 
     /// Opens the main menu under header `index`, or closes it when it is the one open.
     fn toggle_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu_at(index, false, window, cx);
+    }
+
+    /// Opens the menu under header `index` (closing it when it is the one open); from the keyboard (an access key)
+    /// with its first item selected, as `Open(item, selectFirst: true)`.
+    fn open_menu_at(&mut self, index: usize, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_menu.as_ref().is_some_and(|(i, _)| *i == index) {
             self.close_menu(cx);
             return;
         }
+        self.menu_recent = self.settings.recent_files.iter().map(std::path::PathBuf::from).filter(|p| p.is_file()).take(15).collect();
         let view = cx.entity();
-        let menu = crate::menu_bar::open(index, &view, window, cx);
+        let menu = crate::menu_bar::open(index, keyboard, &view, window, cx);
         self.open_menu = Some((index, menu));
         cx.notify();
     }
@@ -297,6 +311,23 @@ impl PhotoEditorWindow {
         if self.open_menu.as_ref().is_some_and(|(i, _)| *i != index) {
             self.open_menu = None;
             self.toggle_menu(index, window, cx);
+        }
+    }
+
+    /// The header at `point`, in window coordinates.
+    fn header_at(&self, point: gpui::Point<gpui::Pixels>) -> Option<usize> {
+        self.menu_headers.borrow().iter().position(|b| b.contains(&point))
+    }
+
+    /// A press outside the open menu: on another header it opens that menu, on the open one's header or anywhere
+    /// else it closes the menu and goes no further (`Menu`'s popup eats it).
+    fn dismiss_menu_at(&mut self, point: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        match self.header_at(point) {
+            Some(index) if self.open_menu.as_ref().is_some_and(|(i, _)| *i != index) => {
+                self.open_menu = None;
+                self.toggle_menu(index, window, cx);
+            }
+            _ => self.close_menu(cx),
         }
     }
 
@@ -389,31 +420,64 @@ impl PhotoEditorWindow {
                     cx.stop_propagation();
                     v.toggle_menu(i, window, cx);
                 }))
-                .on_hover(cx.listener(move |v, hovered: &bool, window, cx| {
-                    if *hovered {
-                        v.hover_menu(i, window, cx);
-                    }
-                }))
+                .child({
+                    let store = self.menu_headers.clone();
+                    gpui::canvas(
+                        move |bounds, _, _| {
+                            let mut headers = store.borrow_mut();
+                            if headers.len() <= i {
+                                headers.resize(i + 1, gpui::Bounds::default());
+                            }
+                            headers[i] = bounds;
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                })
                 .child(crate::menu_bar::header_text(i))
                 .when_some(open.as_ref().filter(|(o, _)| *o == i).map(|(_, menu)| menu.clone()), |d, menu| {
                     // The menu's top left on the header's bottom left, as the reference opens it.
                     d.child(div().absolute().top(px(m::MENU_HEADER_HEIGHT)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
                 })
         });
-        let view = cx.entity().downgrade();
-        div()
-            .flex_none()
-            .h(px(m::MENU_HEIGHT))
-            .px(px(m::MENU_PADDING_X))
-            .flex()
-            .items_center()
-            .when(open.is_some(), move |d| {
-                // A menu's popup eats the press that closes it (`Popup` light dismiss).
-                d.child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
-                    let _ = view.update(cx, |v, cx| v.close_menu(cx));
+        div().flex_none().h(px(m::MENU_HEIGHT)).px(px(m::MENU_PADDING_X)).flex().items_center().children(headers)
+    }
+
+    /// While a menu is open: the window's layer that a press outside the menu closes it on (the popup eats the press,
+    /// `Popup` light dismiss; a press on another header opens that menu), and the pointer moving onto another header
+    /// opening that one (`Menu`'s behaviour), heard by the window as the layer covers the headers.
+    fn menu_layer(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.open_menu.as_ref()?;
+        let (close, hover) = (cx.entity().downgrade(), cx.entity().downgrade());
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |window, cx| {
+                    let point = window.mouse_position();
+                    let _ = close.update(cx, |v, cx| v.dismiss_menu_at(point, window, cx));
                 }))
-            })
-            .children(headers)
+                .child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            let hover = hover.clone();
+                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Bubble {
+                                    let _ = hover.update(cx, |v, cx| {
+                                        if let Some(index) = v.header_at(e.position) {
+                                            v.hover_menu(index, window, cx);
+                                        }
+                                    });
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                ),
+        )
     }
 
     /// `CreateTitleBar`: the icon and menu on the left, the document's name centred on the window when it fits
@@ -844,9 +908,21 @@ impl PhotoEditorWindow {
             cx.stop_propagation();
             return;
         }
-        if let Some(id) = crate::menu_bar::command_for(&e.keystroke.key, &e.keystroke.modifiers, self) {
+        // An access key opens its menu (`_File`: Alt+F).
+        let k = &e.keystroke.modifiers;
+        if k.alt && !k.control && !k.shift && !k.platform {
+            if let Some(index) = crate::menu_bar::header_for_access_key(&e.keystroke.key) {
+                cx.stop_propagation();
+                self.open_menu_at(index, true, window, cx);
+                return;
+            }
+        }
+        if let Some(id) = crate::menu_bar::command_for(&e.keystroke, self, cx) {
+            // `Match` takes the key whether or not the command can run now.
             cx.stop_propagation();
-            self.execute(id, window, cx);
+            if self.can_execute(id) {
+                self.execute(id, window, cx);
+            }
         }
     }
 
@@ -900,6 +976,7 @@ impl Render for PhotoEditorWindow {
             .when(vis.dock, |d| {
                 d.child(div().flex_none().w(px(m::DOCK_SPLITTER_WIDTH)).bg(hsla(c::GUTTER))).child(div().flex_none().w(px(dock_width)).bg(hsla(c::CHROME)))
             });
+        let menu_layer = self.menu_layer(cx);
         div()
             .id("photo-editor")
             .track_focus(&self.focus)
@@ -949,6 +1026,7 @@ impl Render for PhotoEditorWindow {
             .when(vis.options, |d| d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).bg(hsla(c::CHROME))))
             .child(body)
             .child(status_bar(zoom, info, cursor_info, self.status_text.clone().unwrap_or_default(), line_height))
+            .children(menu_layer)
     }
 }
 

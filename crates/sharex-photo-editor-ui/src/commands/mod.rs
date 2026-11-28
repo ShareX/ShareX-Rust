@@ -350,7 +350,12 @@ pub fn gesture_of<'a>(command: &'a Command, shortcuts: &'a std::collections::BTr
 
 /// `CommandRegistry.Match`: the first command, in registration order, one of whose gestures is the keystroke.
 pub fn find(key: &str, ctrl: bool, shift: bool, alt: bool, meta: bool, shortcuts: &std::collections::BTreeMap<String, String>) -> Option<&'static Command> {
-    all().iter().find(|c| gesture_of(c, shortcuts).is_some_and(|text| text.split(',').filter_map(parse).any(|g| matches(&g, key, ctrl, shift, alt, meta))))
+    find_by(shortcuts, |g| matches(g, key, ctrl, shift, alt, meta))
+}
+
+/// [`find`] with the keystroke test given: the first command one of whose gestures passes `test`.
+pub fn find_by(shortcuts: &std::collections::BTreeMap<String, String>, test: impl Fn(&Gesture) -> bool) -> Option<&'static Command> {
+    all().iter().find(|c| gesture_of(c, shortcuts).is_some_and(|text| text.split(',').filter_map(parse).any(|g| test(&g))))
 }
 
 /// A node of the main menu (`MenuNode`).

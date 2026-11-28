@@ -118,9 +118,10 @@ fn dynamic_items(dynamic: Dynamic, editor: &PhotoEditorWindow, view: &WeakEntity
     match dynamic {
         // `RecentFiles`: the first 15 that exist, then Clear Recent File List.
         Dynamic::RecentFiles => {
-            let files: Vec<std::path::PathBuf> = editor.settings.recent_files.iter().map(std::path::PathBuf::from).filter(|p| p.is_file()).take(15).collect();
-            let mut items: Vec<FlyoutEntry> = files
-                .into_iter()
+            let mut items: Vec<FlyoutEntry> = editor
+                .menu_recent
+                .iter()
+                .cloned()
                 .map(|path| {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let open = path.clone();
@@ -146,14 +147,21 @@ fn dynamic_items(dynamic: Dynamic, editor: &PhotoEditorWindow, view: &WeakEntity
 }
 
 /// The menu open under the header `index`, for `view`.
-pub fn open(index: usize, view: &Entity<PhotoEditorWindow>, window: &mut Window, cx: &mut App) -> Entity<FlyoutMenu> {
+pub fn open(index: usize, keyboard: bool, view: &Entity<PhotoEditorWindow>, window: &mut Window, cx: &mut App) -> Entity<FlyoutMenu> {
     let menus = Rc::new(commands::main_menu());
     let weak = view.downgrade();
     let handle = window.window_handle();
     let look = menu_look(cx);
     let close_view = weak.clone();
+    // From the keyboard the first item that can be selected is (`MoveSelection(First)` skips disabled items).
+    let first = keyboard
+        .then(|| match menus.get(index) {
+            Some(MenuNode::Submenu { children, dynamic, .. }) => entries(children, *dynamic, &weak, handle, cx).iter().position(|e| matches!(e, FlyoutEntry::Item(i) if i.enabled)),
+            _ => None,
+        })
+        .flatten();
     cx.new(move |_| {
-        FlyoutMenu::new(
+        let menu = FlyoutMenu::new(
             format!("pe-menu-{index}"),
             move |cx| match menus.get(index) {
                 Some(MenuNode::Submenu { children, dynamic, .. }) => entries(children, *dynamic, &weak, handle, cx),
@@ -164,7 +172,21 @@ pub fn open(index: usize, view: &Entity<PhotoEditorWindow>, window: &mut Window,
             },
         )
         .look(look)
-        .priority(4)
+        .priority(4);
+        match first {
+            Some(i) => menu.focused(i),
+            None => menu,
+        }
+    })
+}
+
+/// The header whose access key (`_File`) is `key`.
+pub fn header_for_access_key(key: &str) -> Option<usize> {
+    let mut chars = key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+    commands::MENU_HEADERS.iter().position(|h| {
+        let (text, at) = access_text(tr(*h));
+        at.and_then(|at| text.chars().nth(at)).is_some_and(|k| k.to_lowercase().eq(c.to_lowercase()))
     })
 }
 
@@ -173,8 +195,43 @@ pub fn header_text(index: usize) -> String {
     access_text(tr(commands::MENU_HEADERS[index])).0
 }
 
-/// For the window's key dispatch: whether a keystroke opens a command, and which.
-pub fn command_for(key: &str, m: &gpui::Modifiers, editor: &PhotoEditorWindow) -> Option<&'static str> {
-    commands::find(key, m.control, m.shift, m.alt, m.platform, &editor.settings.shortcuts).map(|c| c.id.as_str())
+/// For the window's key dispatch: whether a keystroke opens a command, and which. A gesture with Shift on a digit or
+/// punctuation key also matches as the platform reports it: Windows gives the shifted character without Shift
+/// (Ctrl+Shift+; comes as Ctrl and `:` on a US layout), which GPUI's keyboard mapper gives for the gesture too.
+pub fn command_for(keystroke: &gpui::Keystroke, editor: &PhotoEditorWindow, cx: &App) -> Option<&'static str> {
+    let m = &keystroke.modifiers;
+    let mapper = cx.keyboard_mapper().clone();
+    commands::find_by(&editor.settings.shortcuts, |g| {
+        if commands::matches(g, &keystroke.key, m.control, m.shift, m.alt, m.platform) {
+            return true;
+        }
+        let key = commands::gpui_key(&g.key);
+        let mut chars = key.chars();
+        let shifted_symbol = g.shift && matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_alphabetic());
+        if !shifted_symbol {
+            return false;
+        }
+        let gesture = gpui::Keystroke {
+            modifiers: gpui::Modifiers { control: g.ctrl, alt: g.alt, shift: g.shift, platform: g.meta, function: false },
+            key,
+            key_char: None,
+        };
+        let mapped = mapper.map_key_equivalent(gesture, true);
+        let inner = mapped.inner();
+        inner.key == keystroke.key && inner.modifiers.control == m.control && inner.modifiers.shift == m.shift && inner.modifiers.alt == m.alt && inner.modifiers.platform == m.platform
+    })
+    .map(|c| c.id.as_str())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_keys_open_their_menus() {
+        assert_eq!(header_for_access_key("f"), Some(0));
+        assert_eq!(header_for_access_key("v"), Some(7));
+        assert_eq!(header_for_access_key("w"), Some(8));
+        assert_eq!(header_for_access_key("ff"), None);
+    }
+}
