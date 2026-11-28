@@ -438,7 +438,8 @@ impl EditorView {
             .flex()
             .items_center()
             .gap(px(12.0))
-            .when(!can_smart, |d| d.opacity(0.5))
+            // `side-panel-toggle-row:disabled`: the content at 35%.
+            .when(!can_smart, |d| d.opacity(0.35))
             .child(div().flex_1().child(tr(s::EditorView_SmartPadding)))
             .child(sharex_ui::form::switch_pill(smart_on, can_smart, p))
             .when(can_smart, |d| {
