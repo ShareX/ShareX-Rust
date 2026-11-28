@@ -7,6 +7,8 @@
 use anyhow::{Context, Result};
 use image::RgbaImage;
 
+pub mod input;
+pub mod scrolling;
 mod sys;
 
 /// A rectangle in capture pixels.
@@ -75,6 +77,8 @@ pub struct WindowInfo {
     pub pid: u32,
     /// Bounds in capture pixels (desktop coordinates), without invisible resize borders.
     pub bounds: PixelRect,
+    /// The native handle: the `HWND` on Windows, the X11 window or `CGWindowID` elsewhere; 0 when unknown.
+    pub handle: u64,
 }
 
 /// A frozen image of every monitor.
@@ -208,6 +212,7 @@ fn xcap_windows() -> Vec<WindowInfo> {
                 title: w.title().unwrap_or_default(),
                 app_name: w.app_name().unwrap_or_default(),
                 pid: w.pid().unwrap_or(0),
+                handle: w.id().map(u64::from).unwrap_or(0),
                 bounds: PixelRect {
                     x: (x as f32 * k).round() as i32,
                     y: (y as f32 * k).round() as i32,
@@ -244,6 +249,31 @@ pub fn capture_all() -> Result<Screenshot> {
         image::imageops::replace(&mut image, &shot, (info.bounds.x - bounds.x) as i64, (info.bounds.y - bounds.y) as i64);
     }
     Ok(Screenshot { image, origin: (bounds.x, bounds.y), monitors: infos, windows })
+}
+
+/// Captures one desktop rectangle, without the cursor (`Screenshot.CaptureRectangle`). Parts outside every monitor
+/// stay transparent.
+///
+/// Windows captures only the monitors the rectangle crosses, each with xcap's region capture (GDI `BitBlt`, like
+/// ShareX). Elsewhere xcap's region coordinates are logical, so the rectangle is cropped out of a full capture.
+pub fn capture_rect(rect: PixelRect) -> Result<RgbaImage> {
+    anyhow::ensure!(rect.width > 0 && rect.height > 0, "empty capture rectangle");
+    if cfg!(target_os = "windows") {
+        let list = xcap::Monitor::all().context("listing monitors")?;
+        let infos = monitors()?;
+        let mut image = RgbaImage::new(rect.width, rect.height);
+        for (m, info) in list.iter().zip(infos.iter()) {
+            let Some(part) = info.bounds.intersect(&rect) else { continue };
+            let shot = m
+                .capture_region((part.x - info.bounds.x) as u32, (part.y - info.bounds.y) as u32, part.width, part.height)
+                .with_context(|| format!("capturing a region of {}", info.name))?;
+            image::imageops::replace(&mut image, &shot, (part.x - rect.x) as i64, (part.y - rect.y) as i64);
+        }
+        Ok(image)
+    } else {
+        let screenshot = capture_all()?;
+        screenshot.crop(rect).context("the rectangle is outside every monitor")
+    }
 }
 
 #[cfg(test)]
@@ -307,7 +337,76 @@ pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
     {
         let w = xcap::Window::all().ok()?.into_iter().find(|w| w.is_focused().unwrap_or(false))?;
         let bounds = PixelRect { x: w.x().ok()?, y: w.y().ok()?, width: w.width().ok()?, height: w.height().ok()? };
-        Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds }, bounds))
+        Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds, handle: w.id().map(u64::from).unwrap_or(0) }, bounds))
+    }
+}
+
+/// `WindowsList.GetVisibleWindowsList`, for the Capture > Window menu: top-level windows with a title, topmost first,
+/// minimized ones included.
+pub fn visible_windows() -> Vec<WindowInfo> {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::visible_windows()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        xcap_windows().into_iter().filter(|w| !w.title.trim().is_empty()).collect()
+    }
+}
+
+/// A window's frame bounds and client area by its native handle ([`WindowInfo::handle`]), `None` when it is gone.
+pub fn window_by_handle(handle: u64) -> Option<(WindowInfo, PixelRect)> {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::window_info(handle)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        xcap_windows().into_iter().find(|w| w.handle == handle).map(|w| {
+            let bounds = w.bounds;
+            (w, bounds)
+        })
+    }
+}
+
+/// `NativeMethods.SearchWindow`: the handle of the window titled `title`, else of the first window whose title
+/// contains it, ignoring case.
+pub fn find_window(title: &str) -> Option<u64> {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::find_window(title)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let list = xcap_windows();
+        let needle = title.to_lowercase();
+        list.iter().find(|w| w.title == title).or_else(|| list.iter().find(|w| !w.title.is_empty() && w.title.to_lowercase().contains(&needle))).map(|w| w.handle)
+    }
+}
+
+/// Restores a minimized window and brings it to the front (`CaptureWindow.Execute`). Returns (was minimized, was
+/// active), which say how long to wait before capturing it; `(false, true)` where windows cannot be raised.
+pub fn restore_and_activate_window(handle: u64) -> (bool, bool) {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::restore_and_activate(handle)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
+        (false, true)
+    }
+}
+
+/// Turns the foreground window's always-on-top state over (`MakeActiveWindowTopMost`). Returns whether it did.
+pub fn toggle_foreground_topmost() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::toggle_foreground_topmost()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
     }
 }
 

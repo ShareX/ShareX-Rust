@@ -40,11 +40,22 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
     match job {
         HotkeyType::PrintScreen => capture(CaptureKind::Fullscreen, task, false, cx),
         HotkeyType::ActiveWindow => capture(CaptureKind::ActiveWindow, task, false, cx),
+        HotkeyType::CustomWindow => custom_window(task, cx),
+        HotkeyType::ActiveWindowTopMost => {
+            // `MakeActiveWindowTopMost`.
+            if sharex_capture::toggle_foreground_topmost() {
+                crate::sound::play(sharex_core::NotificationSound::ActionCompleted, &task);
+            }
+        }
         HotkeyType::ActiveMonitor => capture(CaptureKind::ActiveMonitor, task, false, cx),
         HotkeyType::RectangleRegion => capture(CaptureKind::Region, task, false, cx),
         HotkeyType::RectangleTransparent => transparent_region(task, cx),
         HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, false, cx),
         HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, false, cx),
+        HotkeyType::ScrollingCapture => crate::scrolling_capture_window::start_stop(task, cx),
+        HotkeyType::AutoCapture => crate::auto_capture_window::show(task, cx),
+        HotkeyType::StartAutoCapture => crate::auto_capture_window::start(task, cx),
+        HotkeyType::StopAutoCapture => crate::auto_capture_window::stop(cx),
         HotkeyType::ScreenRecorder => crate::screen_recording::start_stop_recording(
             sharex_core::enums::ScreenRecordOutput::FFmpeg,
             sharex_core::enums::ScreenRecordStartMethod::Region,
@@ -235,7 +246,7 @@ impl JobWait {
 /// awaiting it. Only the jobs C# awaits hold it: the Text upload, URL upload and Shorten URL dialogs until they close,
 /// and Pin to screen (from screen) until the region is picked or the capture cancelled. Every other job starts its
 /// capture, tool or window without being awaited, so `done` is dropped before this returns. (C# also awaits Scrolling
-/// capture and OCR, which are not ported yet.)
+/// capture, whose `StartStopAsync` returns once the window is posted, and OCR, which is not ported yet.)
 pub fn execute_job_awaited(job: HotkeyType, done: JobDone, cx: &mut App) {
     let mut task = AppState::get(cx).default_task_settings();
     task.job = job;
@@ -259,6 +270,8 @@ pub enum CaptureKind {
     ActiveWindow,
     ActiveMonitor,
     Monitor(usize),
+    /// A window by its native handle (`CaptureWindow`): restored and activated first.
+    Window(u64),
     Region,
     CustomRegion,
     LastRegion,
@@ -291,6 +304,17 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
         }
         if hide {
             cx.background_executor().timer(Duration::from_millis(250)).await;
+        }
+        // `CaptureWindow.Execute`: a minimized window is restored and given 250 ms, an inactive one activated and
+        // given 100 ms.
+        if let CaptureKind::Window(handle) = kind {
+            let (minimized, active) = sharex_capture::restore_and_activate_window(handle);
+            if minimized {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+            }
+            if !active {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
         }
         // One that opened during the wait (an upload finishing) is closed too, and new ones wait until the screen
         // has been read.
@@ -347,6 +371,13 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
             let image = rect.and_then(|r| screenshot.crop(r));
             finish(image, TaskMetadata::default(), task, cx);
         }
+        CaptureKind::Window(handle) => {
+            let Some((window, client)) = sharex_capture::window_by_handle(handle) else { return };
+            let rect = if task.capture().capture_client_area { client } else { window.bounds };
+            let image = screenshot.crop(rect);
+            let meta = TaskMetadata { window_title: Some(window.title), process_name: Some(window.app_name), ..Default::default() };
+            finish(image, meta, task, cx);
+        }
         CaptureKind::Monitor(index) => {
             let image = screenshot.monitors.get(index).and_then(|m| screenshot.crop(m.bounds));
             finish(image, TaskMetadata::default(), task, cx);
@@ -380,6 +411,22 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
             None => region_capture(screenshot, task, cx),
         },
         CaptureKind::Region => region_capture(screenshot, task, cx),
+    }
+}
+
+/// `CaptureCustomWindow`: the window titled `CaptureSettings.CaptureCustomWindow`, or a message when there is none.
+fn custom_window(task: TaskSettings, cx: &mut App) {
+    let title = task.capture().capture_custom_window;
+    if title.is_empty() {
+        return;
+    }
+    match sharex_capture::find_window(&title) {
+        Some(handle) => capture(CaptureKind::Window(handle), task, false, cx),
+        None => {
+            let msg = crate::message_box::MessageBox::new(tr(m::UnableToFindAWindowWithSpecifiedWindowTitle), "ShareX", crate::message_box::Buttons::Ok)
+                .icon(crate::message_box::Icon::Information);
+            crate::message_box::show_over_active(msg, |_, _, _| {}, cx);
+        }
     }
 }
 
@@ -613,6 +660,26 @@ fn draw_cursor(screenshot: &mut Screenshot) {
 
 /// `CaptureRegionTransparent`: a rectangle drawn over the live desktop, captured once the selection is gone.
 fn transparent_region(task: TaskSettings, cx: &mut App) {
+    transparent_region_in(task, false, cx);
+}
+
+/// `new CaptureRegionTransparent().Capture(autoHide)` from the main window's Capture menu: with `hide` the main window
+/// is hidden first (250 ms, as `CaptureBase` waits) and shown again once the region is captured or cancelled.
+pub fn transparent_region_from_menu(task: TaskSettings, hide: bool, cx: &mut App) {
+    if !hide {
+        return transparent_region_in(task, false, cx);
+    }
+    cx.spawn(async move |cx| {
+        let hidden = cx.update(crate::main_window::hide_for_capture);
+        if hidden {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+        }
+        let _ = cx.update(|cx| transparent_region_in(task, hidden, cx));
+    })
+    .detach();
+}
+
+fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut App) {
     let auto_hide_notification = task.general().toast_window_auto_hide;
     if auto_hide_notification {
         crate::notification::close_active(cx);
@@ -628,7 +695,12 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
     };
     let Some(screen) = screen else { return };
     let result = sharex_region::select_transparent_region(screen, rc.active_monitor_mode, cx, move |rect, cx| {
-        let Some(rect) = rect else { return };
+        let Some(rect) = rect else {
+            if restore_main_window {
+                crate::main_window::restore_after_capture(cx);
+            }
+            return;
+        };
         // A notification shown while selecting is closed too, before the frame below.
         if auto_hide_notification {
             crate::notification::close_active(cx);
@@ -643,6 +715,9 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
                 let screenshot = sharex_capture::capture_all();
                 if auto_hide_notification {
                     crate::notification::release(cx);
+                }
+                if restore_main_window {
+                    crate::main_window::restore_after_capture(cx);
                 }
                 let mut screenshot = match screenshot {
                     Ok(s) => s,
@@ -669,6 +744,9 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
     });
     if let Err(e) = result {
         log::error!("transparent region capture failed: {e:#}");
+        if restore_main_window {
+            crate::main_window::restore_after_capture(cx);
+        }
     }
 }
 

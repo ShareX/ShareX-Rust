@@ -195,6 +195,65 @@ pub fn place_popup(native_handle: isize, rect: Option<super::DesktopRect>, cx: &
         .detach();
 }
 
+/// `ScrollingCaptureRegionWindow`'s `ApplyClickThroughToolWindowStyle` and `ApplyNativeFrameRegion`: the window, `width`
+/// by `height` physical pixels, keeps only its outer `border` pixels and lets the pointer through to what is under it,
+/// and stays out of Alt+Tab. Done right after the current update, as [`place_popup`] is, which it follows.
+pub fn make_frame_only(native_handle: isize, width: i32, height: i32, border: i32, cx: &gpui::App) {
+    use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, IsWindow, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT};
+    if native_handle == 0 || width <= border * 2 || height <= border * 2 {
+        return;
+    }
+    cx.foreground_executor()
+        .spawn(async move {
+            let h = native_handle as windows_sys::Win32::Foundation::HWND;
+            unsafe {
+                if IsWindow(h) == 0 {
+                    return;
+                }
+                let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+                SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW) as isize);
+                let frame = CreateRectRgn(0, 0, width, height);
+                let aperture = CreateRectRgn(border, border, width - border, height - border);
+                if frame.is_null() || aperture.is_null() {
+                    if !frame.is_null() {
+                        DeleteObject(frame);
+                    }
+                    if !aperture.is_null() {
+                        DeleteObject(aperture);
+                    }
+                    return;
+                }
+                CombineRgn(frame, frame, aperture, RGN_DIFF);
+                DeleteObject(aperture);
+                // The window owns the region once it is set.
+                if SetWindowRgn(h, frame, 1) == 0 {
+                    DeleteObject(frame);
+                }
+            }
+        })
+        .detach();
+}
+
+/// Whether a window is minimized (`IsIconic`), which GPUI does not report.
+pub fn is_minimized(native_handle: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+    native_handle != 0 && unsafe { IsIconic(native_handle as windows_sys::Win32::Foundation::HWND) } != 0
+}
+
+/// Brings a window to the front by its native handle (`SetForegroundWindow`), so that GPUI's activation after it, which
+/// presses Alt to win the foreground, presses it in this window rather than in the one in front (whose access keys
+/// would show). Call it outside GPUI's updates: the activation messages come in synchronously.
+pub fn set_foreground(native_handle: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
+    let h = native_handle as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        if native_handle != 0 && IsWindow(h) != 0 {
+            SetForegroundWindow(h);
+        }
+    }
+}
+
 /// The lines GPUI scrolls for one wheel notch: the system's setting (`SPI_GETWHEELSCROLLLINES`, which GPUI multiplies
 /// the notches by, "one screen at a time" included), 3 when it cannot be read.
 pub fn wheel_lines_per_notch() -> f32 {
