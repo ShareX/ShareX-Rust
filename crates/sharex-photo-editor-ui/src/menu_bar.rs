@@ -68,7 +68,11 @@ fn run(view: &WeakEntity<PhotoEditorWindow>, window: AnyWindowHandle, id: String
 /// The items of a menu level, with the window's state now.
 pub fn entries(nodes: &[MenuNode], dynamic: Option<Dynamic>, view: &WeakEntity<PhotoEditorWindow>, window: AnyWindowHandle, cx: &App) -> Vec<FlyoutEntry> {
     let Some(editor) = view.upgrade() else { return Vec::new() };
-    let editor = editor.read(cx);
+    entries_of(editor.read(cx), nodes, dynamic, view, window)
+}
+
+/// [`entries`] from the editor itself, for when it is being updated (its entity can't be read then).
+fn entries_of(editor: &PhotoEditorWindow, nodes: &[MenuNode], dynamic: Option<Dynamic>, view: &WeakEntity<PhotoEditorWindow>, window: AnyWindowHandle) -> Vec<FlyoutEntry> {
     let mut out: Vec<FlyoutEntry> = Vec::new();
     for node in nodes {
         match node {
@@ -146,20 +150,22 @@ fn dynamic_items(dynamic: Dynamic, editor: &PhotoEditorWindow, view: &WeakEntity
     }
 }
 
-/// The menu open under the header `index`, for `view`.
-pub fn open(index: usize, keyboard: bool, view: &Entity<PhotoEditorWindow>, window: &mut Window, cx: &mut App) -> Entity<FlyoutMenu> {
+/// The first item of the menu under header `index` that can be selected (`MoveSelection(First)` skips disabled
+/// items), which a menu opened from the keyboard selects.
+pub fn first_enabled(index: usize, editor: &PhotoEditorWindow, view: &WeakEntity<PhotoEditorWindow>, window: AnyWindowHandle) -> Option<usize> {
+    match commands::main_menu().get(index) {
+        Some(MenuNode::Submenu { children, dynamic, .. }) => entries_of(editor, children, *dynamic, view, window).iter().position(|e| matches!(e, FlyoutEntry::Item(i) if i.enabled)),
+        _ => None,
+    }
+}
+
+/// The menu open under the header `index`, for `view`, with item `first` selected when it opens from the keyboard.
+pub fn open(index: usize, first: Option<usize>, view: &Entity<PhotoEditorWindow>, window: &mut Window, cx: &mut App) -> Entity<FlyoutMenu> {
     let menus = Rc::new(commands::main_menu());
     let weak = view.downgrade();
     let handle = window.window_handle();
     let look = menu_look(cx);
     let close_view = weak.clone();
-    // From the keyboard the first item that can be selected is (`MoveSelection(First)` skips disabled items).
-    let first = keyboard
-        .then(|| match menus.get(index) {
-            Some(MenuNode::Submenu { children, dynamic, .. }) => entries(children, *dynamic, &weak, handle, cx).iter().position(|e| matches!(e, FlyoutEntry::Item(i) if i.enabled)),
-            _ => None,
-        })
-        .flatten();
     cx.new(move |_| {
         let menu = FlyoutMenu::new(
             format!("pe-menu-{index}"),
@@ -180,6 +186,35 @@ pub fn open(index: usize, keyboard: bool, view: &Entity<PhotoEditorWindow>, wind
     })
 }
 
+/// A US layout key's character with Shift.
+fn us_shifted(c: char) -> Option<char> {
+    let shifted = match c {
+        ';' => ':',
+        '\'' => '"',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        '=' => '+',
+        '-' => '_',
+        '`' => '~',
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        _ => return None,
+    };
+    Some(shifted)
+}
+
 /// The header whose access key (`_File`) is `key`.
 pub fn header_for_access_key(key: &str) -> Option<usize> {
     let mut chars = key.chars();
@@ -195,9 +230,10 @@ pub fn header_text(index: usize) -> String {
     access_text(tr(commands::MENU_HEADERS[index])).0
 }
 
-/// For the window's key dispatch: whether a keystroke opens a command, and which. A gesture with Shift on a digit or
-/// punctuation key also matches as the platform reports it: Windows gives the shifted character without Shift
-/// (Ctrl+Shift+; comes as Ctrl and `:` on a US layout), which GPUI's keyboard mapper gives for the gesture too.
+/// For the window's key dispatch: whether a keystroke opens a command, and which. A gesture on a digit or punctuation
+/// key also matches as the platform reports it, as the reference matches the virtual key: Windows gives the key's
+/// character on the current layout, and with Shift the shifted character without Shift (Ctrl+Shift+; comes as Ctrl
+/// and `:` on a US layout), which GPUI's keyboard mapper gives for the gesture too.
 pub fn command_for(keystroke: &gpui::Keystroke, editor: &PhotoEditorWindow, cx: &App) -> Option<&'static str> {
     let m = &keystroke.modifiers;
     let mapper = cx.keyboard_mapper().clone();
@@ -207,9 +243,16 @@ pub fn command_for(keystroke: &gpui::Keystroke, editor: &PhotoEditorWindow, cx: 
         }
         let key = commands::gpui_key(&g.key);
         let mut chars = key.chars();
-        let shifted_symbol = g.shift && matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_alphabetic());
-        if !shifted_symbol {
+        let Some(symbol) = (match (chars.next(), chars.next()) {
+            (Some(c), None) if !c.is_alphabetic() => Some(c),
+            _ => None,
+        }) else {
             return false;
+        };
+        // Without a mapper of its own (X11 and Wayland) the platform still reports the shifted character without
+        // Shift: the US layout's, as the gestures are written.
+        if g.shift && us_shifted(symbol).is_some_and(|c| keystroke.key.chars().eq([c])) && !m.shift && m.control == g.ctrl && m.alt == g.alt && m.platform == g.meta {
+            return true;
         }
         let gesture = gpui::Keystroke {
             modifiers: gpui::Modifiers { control: g.ctrl, alt: g.alt, shift: g.shift, platform: g.meta, function: false },
@@ -233,5 +276,13 @@ mod tests {
         assert_eq!(header_for_access_key("v"), Some(7));
         assert_eq!(header_for_access_key("w"), Some(8));
         assert_eq!(header_for_access_key("ff"), None);
+    }
+
+    #[test]
+    fn shifted_symbols_are_the_us_layout_ones() {
+        assert_eq!(us_shifted(';'), Some(':'));
+        assert_eq!(us_shifted('\\'), Some('|'));
+        assert_eq!(us_shifted('0'), Some(')'));
+        assert_eq!(us_shifted('a'), None);
     }
 }

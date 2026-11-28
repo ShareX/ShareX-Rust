@@ -301,7 +301,8 @@ impl PhotoEditorWindow {
         }
         self.menu_recent = self.settings.recent_files.iter().map(std::path::PathBuf::from).filter(|p| p.is_file()).take(15).collect();
         let view = cx.entity();
-        let menu = crate::menu_bar::open(index, keyboard, &view, window, cx);
+        let first = if keyboard { crate::menu_bar::first_enabled(index, self, &view.downgrade(), window.window_handle()) } else { None };
+        let menu = crate::menu_bar::open(index, first, &view, window, cx);
         self.open_menu = Some((index, menu));
         cx.notify();
     }
@@ -314,6 +315,11 @@ impl PhotoEditorWindow {
         }
     }
 
+    /// Whether the title bar with the menu is shown.
+    fn title_bar_shown(&self) -> bool {
+        layout::visibility(self.screen_mode, self.panels_hidden, &self.settings, self.active.is_some()).title_bar
+    }
+
     /// The header at `point`, in window coordinates.
     fn header_at(&self, point: gpui::Point<gpui::Pixels>) -> Option<usize> {
         self.menu_headers.borrow().iter().position(|b| b.contains(&point))
@@ -322,7 +328,9 @@ impl PhotoEditorWindow {
     /// A press outside the open menu: on another header it opens that menu, on the open one's header or anywhere
     /// else it closes the menu and goes no further (`Menu`'s popup eats it).
     fn dismiss_menu_at(&mut self, point: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        match self.header_at(point) {
+        // The layer also closes the menu when the window is deactivated: no press then.
+        let pressed = window.is_window_active().then(|| self.header_at(point)).flatten();
+        match pressed {
             Some(index) if self.open_menu.as_ref().is_some_and(|(i, _)| *i != index) => {
                 self.open_menu = None;
                 self.toggle_menu(index, window, cx);
@@ -897,6 +905,19 @@ impl PhotoEditorWindow {
     /// `OnKeyDownTunnel`: Space held pans with the left button (`SpaceHeld`); a key gesture of the registry runs its
     /// command. (Tab comes as the window's focus action: see `render`.)
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // An access key opens its menu (`_File`: Alt+F), also from another open menu, which passes Alt keys on; not
+        // while the menu isn't shown (full screen), as the access keys skip what isn't visible.
+        let k = &e.keystroke.modifiers;
+        if k.alt && !k.control && !k.shift && !k.platform && self.title_bar_shown() {
+            if let Some(index) = crate::menu_bar::header_for_access_key(&e.keystroke.key) {
+                cx.stop_propagation();
+                if self.open_menu.as_ref().is_some_and(|(i, _)| *i != index) {
+                    self.open_menu = None;
+                }
+                self.open_menu_at(index, true, window, cx);
+                return;
+            }
+        }
         if self.open_menu.is_some() {
             return;
         }
@@ -907,15 +928,6 @@ impl PhotoEditorWindow {
             }
             cx.stop_propagation();
             return;
-        }
-        // An access key opens its menu (`_File`: Alt+F).
-        let k = &e.keystroke.modifiers;
-        if k.alt && !k.control && !k.shift && !k.platform {
-            if let Some(index) = crate::menu_bar::header_for_access_key(&e.keystroke.key) {
-                cx.stop_propagation();
-                self.open_menu_at(index, true, window, cx);
-                return;
-            }
         }
         if let Some(id) = crate::menu_bar::command_for(&e.keystroke, self, cx) {
             // `Match` takes the key whether or not the command can run now.
@@ -946,6 +958,10 @@ impl Render for PhotoEditorWindow {
         }
         let title_text = self.active_doc().map(|d| d.display_name()).unwrap_or_else(|| tr(s::PhotoEditorWindow_PhotoEditor).to_string());
         let vis = layout::visibility(self.screen_mode, self.panels_hidden, &self.settings, self.active.is_some());
+        if !vis.title_bar {
+            // No headers to press or point at while the title bar is hidden.
+            self.menu_headers.borrow_mut().clear();
+        }
         let dock_width = self.settings.dock_width();
         let canvas_area = div().flex_1().min_h_0().relative().map(|d| {
             if vis.start_screen { d.child(start_screen::render(self, cx)) } else { d.flex().flex_col().child(self.canvas_area(vis.rulers, cx)) }
