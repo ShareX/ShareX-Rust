@@ -155,12 +155,16 @@ impl Pages {
         }
     }
 
+    /// An int setting's number box: a typed fraction is stored without its fraction (`(int)value`).
     fn number(&self, label: Key, path: &'static str, min: f64, max: f64) -> Row {
         let t = self.t;
-        Row::number(tr(label), min, max, move |cx| t.get(path, cx).as_f64().unwrap_or(0.0), move |v, cx| {
-            let value = if v.fract() == 0.0 { Value::from(v as i64) } else { Value::from(v) };
-            t.set(path, value, cx)
-        })
+        Row::number(tr(label), min, max, move |cx| t.get(path, cx).as_f64().unwrap_or(0.0), move |v, cx| t.set(path, Value::from(v.trunc() as i64), cx))
+    }
+
+    /// A `float` setting's number box, stepped by 0.1 (`Number(() => (decimal)value, ..., 0.1m)`).
+    fn float_number(&self, label: Key, path: &'static str, min: f64, max: f64) -> Row {
+        let t = self.t;
+        Row::number(tr(label), min, max, move |cx| t.get(path, cx).as_f64().unwrap_or(0.0), move |v, cx| t.set(path, Value::from(v), cx)).step(0.1).single()
     }
 
     /// One half of a `"w, h"` size value.
@@ -385,8 +389,8 @@ impl Pages {
             s(m::TaskSettingsWindow_ToastNotification),
             vec![
                 self.check(m::TaskSettingsWindow_ShowToastNotificationAfterTaskIsCompleted, "GeneralSettings.ShowToastNotificationAfterTaskCompleted", g),
-                self.number(m::TaskSettingsWindow_DurationSeconds, "GeneralSettings.ToastWindowDuration", 0.0, 60.0).enabled_when(toast()),
-                self.number(m::TaskSettingsWindow_FadeDurationSeconds, "GeneralSettings.ToastWindowFadeDuration", 0.0, 10.0).enabled_when(toast()),
+                self.float_number(m::TaskSettingsWindow_DurationSeconds, "GeneralSettings.ToastWindowDuration", 0.0, 60.0).enabled_when(toast()),
+                self.float_number(m::TaskSettingsWindow_FadeDurationSeconds, "GeneralSettings.ToastWindowFadeDuration", 0.0, 10.0).enabled_when(toast()),
                 self.combo(
                     m::TaskSettingsWindow_Placement,
                     "GeneralSettings.ToastWindowPlacement",
@@ -730,7 +734,7 @@ impl Pages {
                     t.update(cx, |task, defaults| {
                         task.ensure_section("CaptureSettings", defaults);
                         let cap = task.capture_settings.get_or_insert_with(Default::default);
-                        cap.capture_custom_region = update_custom_region_component(cap.capture_custom_region, axis, v.round() as i32);
+                        cap.capture_custom_region = update_custom_region_component(cap.capture_custom_region, axis, v.trunc() as i32);
                     });
                 });
                 number_control(&ui_region, key, name, NumberSpec::int(min, max).enabled(enabled), get, set, window, cx)
@@ -1560,11 +1564,8 @@ impl Pages {
             let fg = p.text;
             let get: GetNumber = Rc::new(move |cx| t.get(path, cx).as_f64().unwrap_or(0.0));
             let set: SetNumber = Rc::new(move |v, cx| {
-                let value = if !spec.is_float || v.fract() == 0.0 {
-                    Value::from(v.round() as i64)
-                } else {
-                    Value::from((v * 100.0).round() / 100.0)
-                };
+                // `(int)value` drops a typed fraction; a float setting keeps what was typed.
+                let value = if spec.is_float { Value::from(v) } else { Value::from(v.trunc() as i64) };
                 t.set(path, value, cx);
             });
             let control = number_control(&ui, key, tr(label), spec.enabled(is_enabled), get, set, window, cx);
@@ -1731,6 +1732,8 @@ fn select_custom_region(t: Target, ui: &Entity<TaskSettingsUiState>, cx: &mut Ap
 
 struct TaskSettingsUiState {
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
+    /// The value of each number box (`NumericUpDown.Value`), by the key of its input, made with the input.
+    numbers: HashMap<String, Rc<std::cell::RefCell<sharex_ui::numeric::NumberBox>>>,
     canvas_color_open: bool,
     /// The Mouse highlighter page's settings, made the first time the page shows.
     mouse_highlighter: Option<Entity<crate::mouse_highlighter_settings::MouseHighlighterSettings>>,
@@ -1744,6 +1747,7 @@ impl TaskSettingsUiState {
     fn new() -> Self {
         Self {
             inputs: HashMap::new(),
+            numbers: HashMap::new(),
             canvas_color_open: false,
             mouse_highlighter: None,
             screen_recorder: screen_recorder::ScreenRecorderUiState::new(),
@@ -1777,6 +1781,19 @@ fn ensure_ui_input(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<InputState> {
+    ensure_ui_input_with_enter(ui, key, initial, on_change, None, window, cx)
+}
+
+/// [`ensure_ui_input`] with `on_enter` run on Enter (a number box's commit).
+fn ensure_ui_input_with_enter(
+    ui: &Entity<TaskSettingsUiState>,
+    key: &str,
+    initial: String,
+    on_change: impl Fn(String, &mut App) + 'static,
+    on_enter: Option<Rc<dyn Fn(&mut App)>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
     if let Some((existing, _)) = ui.read(cx).inputs.get(key) {
         return existing.clone();
     }
@@ -1786,21 +1803,14 @@ fn ensure_ui_input(
             let val = state.read(cx).value().to_string();
             on_change(val, cx);
             crate::main_window::refresh(cx);
+        } else if let (InputEvent::PressEnter { .. }, Some(on_enter)) = (e, &on_enter) {
+            on_enter(cx);
         }
     });
     ui.update(cx, |u, _| {
         u.inputs.insert(key.to_string(), (input_state.clone(), sub));
     });
     input_state
-}
-
-fn format_number_input(v: f64, is_float: bool) -> String {
-    if !is_float || v.fract() == 0.0 {
-        format!("{}", v.round() as i64)
-    } else {
-        let rounded = (v * 100.0).round() / 100.0;
-        format!("{rounded}")
-    }
 }
 
 type GetNumber = Rc<dyn Fn(&App) -> f64>;
@@ -1814,20 +1824,27 @@ struct NumberSpec {
     step: f64,
     width: f32,
     is_float: bool,
+    /// The setting is a `float`, which the box takes as `(decimal)value` ([`sharex_ui::numeric::NumberBox::single`]).
+    single: bool,
     enabled: bool,
 }
 
 impl NumberSpec {
     const fn int(min: f64, max: f64) -> Self {
-        Self { min, max, step: 1.0, width: 130.0, is_float: false, enabled: true }
+        Self { min, max, step: 1.0, width: 130.0, is_float: false, single: false, enabled: true }
     }
 
     const fn int_step(min: f64, max: f64, step: f64) -> Self {
-        Self { min, max, step, width: 130.0, is_float: false, enabled: true }
+        Self { min, max, step, width: 130.0, is_float: false, single: false, enabled: true }
     }
 
     const fn float(min: f64, max: f64, step: f64) -> Self {
-        Self { min, max, step, width: 130.0, is_float: true, enabled: true }
+        Self { min, max, step, width: 130.0, is_float: true, single: false, enabled: true }
+    }
+
+    const fn single(mut self) -> Self {
+        self.single = true;
+        self
     }
 
     const fn width(mut self, width: f32) -> Self {
@@ -1855,34 +1872,72 @@ fn number_control(
 ) -> AnyElement {
     let p = Theme::get(cx).palette.clone();
     let enabled = spec.enabled;
-    let current = get(cx).clamp(spec.min, spec.max);
-    let set_text = set.clone();
-    let state = ensure_ui_input(
-        ui,
-        key,
-        format_number_input(current, spec.is_float),
-        move |text, cx| {
-            if let Ok(v) = text.trim().parse::<f64>() {
-                set_text(v.clamp(spec.min, spec.max), cx);
+    let stored = get(cx);
+    // A new input (the page opened, or its inputs were dropped to show other settings) gets a new value.
+    let number = {
+        let fresh = !ui.read(cx).inputs.contains_key(key);
+        ui.update(cx, |u, _| {
+            let make = || {
+                let b = sharex_ui::numeric::NumberBox::new(stored, spec.min, spec.max);
+                Rc::new(std::cell::RefCell::new(if spec.single { b.single() } else { b }))
+            };
+            if fresh {
+                u.numbers.insert(key.to_string(), make());
             }
-        },
-        window,
-        cx,
-    );
-    let step_btn = |delta: f64| {
-        let get = get.clone();
-        let set = set.clone();
-        let state = state.clone();
+            u.numbers.entry(key.to_string()).or_insert_with(make).clone()
+        })
+    };
+    let state = {
+        let (set, get, number) = (set.clone(), get.clone(), number.clone());
+        let initial = number.borrow().text();
+        let on_enter: Rc<dyn Fn(&mut App)> = {
+            let number = number.clone();
+            Rc::new(move |cx| {
+                number.borrow_mut().entered();
+                cx.refresh_windows();
+            })
+        };
+        ensure_ui_input_with_enter(
+            ui,
+            key,
+            initial,
+            move |text, cx| {
+                let typed = number.borrow_mut().typed(&text);
+                if let Some(v) = typed {
+                    set(v, cx);
+                    number.borrow_mut().stored_here(get(cx));
+                    // Another settings window showing the setting follows it.
+                    cx.refresh_windows();
+                }
+            },
+            Some(on_enter),
+            window,
+            cx,
+        )
+    };
+    // Left, the box shows its value (`NumericUpDown.OnLostFocus`), and a change made elsewhere once it isn't edited.
+    let editing = window.is_window_active() && gpui::Focusable::focus_handle(&state, cx).is_focused(window);
+    let shown = number.borrow_mut().render(stored, editing);
+    if let Some(text) = shown
+        && state.read(cx).value().as_ref() != text
+    {
+        state.update(cx, |s, cx| s.set_value(text, window, cx));
+    }
+    let step = sharex_ui::numeric::Decimal::from_f64(spec.step);
+    let step_btn = |up: bool| {
+        let (get, set, number, state) = (get.clone(), set.clone(), number.clone(), state.clone());
         move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-            let next = (get(cx) + delta).clamp(spec.min, spec.max);
+            let spun = number.borrow_mut().spin(up, step);
+            let Some((next, text)) = spun else { return };
             set(next, cx);
-            state.update(cx, |s, cx| s.set_value(format_number_input(next, spec.is_float), window, cx));
+            number.borrow_mut().stored_here(get(cx));
+            state.update(cx, |s, cx| s.set_value(text, window, cx));
             crate::main_window::refresh(cx);
             cx.refresh_windows();
         }
     };
     let on_step: StepNumber = {
-        let (up, down) = (Rc::new(step_btn(spec.step)), Rc::new(step_btn(-spec.step)));
+        let (up, down) = (Rc::new(step_btn(true)), Rc::new(step_btn(false)));
         Rc::new(move |increment, window, cx| {
             if !enabled {
                 return;
@@ -1891,11 +1946,12 @@ fn number_control(
             if increment { up(&click, window, cx) } else { down(&click, window, cx) }
         })
     };
-    let spin = sharex_ui::a11y::RangeA11y::new(name, current, spec.min, spec.max, spec.step);
+    let spin = sharex_ui::a11y::RangeA11y::new(name, number.borrow().value().unwrap_or(stored), spec.min, spec.max, spec.step);
+    let spin_dirs = (number.borrow().can_spin(true), number.borrow().can_spin(false));
     sharex_ui::focus::skip_input(&state, !enabled, cx);
     let input = sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&state), name).text_center().disabled(!enabled), &state);
     spin.apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step)
-        .child(sharex_ui::form::number_box(key, enabled, spec.width, input, step_btn(spec.step), step_btn(-spec.step), &p, &Theme::get(cx).density))
+        .child(sharex_ui::form::number_box_spin(key, enabled, spin_dirs, spec.width, input, step_btn(true), step_btn(false), &p, &Theme::get(cx).density))
         .into_any_element()
 }
 
