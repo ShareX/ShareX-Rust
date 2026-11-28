@@ -562,6 +562,7 @@ impl SettingsView {
                     .min_h(px(*min_height))
                     .px(px(px_frame))
                     .py(px(d.settings_control_padding.top))
+                    .child(crate::focus::reveal(&state.focus_handle(cx)))
                     .into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
@@ -971,6 +972,7 @@ impl Render for SettingsView {
         // Inputs of other pages are dropped so they rebuild from the settings when shown again.
         let prefix = format!("{}-", self.selected);
         self.inputs.retain(|k, _| k.starts_with(&prefix));
+        self.text_areas.retain(|k, _| k.starts_with(&prefix));
         self.synced.retain(|k, _| k.starts_with(&prefix));
 
         let entity = cx.entity();

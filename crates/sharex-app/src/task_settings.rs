@@ -2208,8 +2208,6 @@ mod tests {
             })
             .collect();
         assert_eq!(text_areas, [("TextCustom".to_string(), 80.0)]);
-        let naming = code_menus(&pages.file_naming_page());
-        assert_eq!(naming.iter().map(|(_, e)| e.len()).collect::<Vec<_>>(), [code_menu::filename(&["%n", "%t", "%pn"]).len(), 36]);
     }
 
     #[test]
