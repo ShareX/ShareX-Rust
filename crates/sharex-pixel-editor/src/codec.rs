@@ -85,8 +85,9 @@ fn try_zeroed(len: usize) -> Result<Vec<u8>> {
 /// - JPEG: the colour planes, and for a progressive image 2 bytes a sample of coefficients, up to 4 components.
 /// - WebP: the lossless ARGB image and its transforms, or the lossy planes and alpha; for an animation, the frame.
 ///   A lossless stream also builds Huffman tables, up to 65,536 groups of five whatever the image's size. Each table
-///   is read from the stream, so they are bounded by its length: at most about 1 KiB of tables for each byte (a 4 KiB
-///   table takes at least 4 bytes to describe), counted here as 2 KiB.
+///   is read from the stream, so they are bounded by its length: the most is about 0.55 KiB of tables a byte (a green
+///   tree of 2,328 symbols, 78 KiB, described in about 150 bytes), counted here as 1 KiB. Large lossless files probe
+///   a lot of memory for it, up to 7.5 GiB, as the number of groups cannot be known without decoding the stream.
 /// - BMP, ICO: rows, and for an icon the image inside it.
 fn decoder_scratch(format: image::ImageFormat, width: u32, height: u32, total: u64, file: &[u8]) -> (u64, u64) {
     use image::ImageFormat;
@@ -99,7 +100,7 @@ fn decoder_scratch(format: image::ImageFormat, width: u32, height: u32, total: u
         ImageFormat::Gif => 4 * pixels,
         ImageFormat::Tiff => total.max(8 * pixels) + file_len,
         ImageFormat::Jpeg => 12 * pixels,
-        ImageFormat::WebP => 8 * pixels + (webp_lossless_len(file) * 2048).min(65_536 * 5 * (24 << 10)),
+        ImageFormat::WebP => 8 * pixels + (webp_lossless_len(file) * 1024).min(65_536 * 5 * (24 << 10)),
         _ => total.max(4 * pixels) + 2 * row,
     } + extra;
     let probe = match format {
@@ -110,26 +111,35 @@ fn decoder_scratch(format: image::ImageFormat, width: u32, height: u32, total: u
 }
 
 /// The length of the lossless streams in a WebP file: `VP8L` image chunks and `ALPH` alpha chunks, at the top level
-/// and inside animation frames.
+/// and inside top-level animation frames, which is all the decoder reads.
 fn webp_lossless_len(file: &[u8]) -> u64 {
-    fn scan(data: &[u8], mut at: usize, end: usize, total: &mut u64) {
-        while at + 8 <= end {
+    /// The chunks in `data[at..end]` as (type, body start, body end), the body cut at `end`.
+    fn chunks(data: &[u8], mut at: usize, end: usize) -> impl Iterator<Item = (&[u8], usize, usize)> + '_ {
+        std::iter::from_fn(move || {
+            let body = at.checked_add(8).filter(|&b| b <= end)?;
             let kind = &data[at..at + 4];
             let len = u32::from_le_bytes([data[at + 4], data[at + 5], data[at + 6], data[at + 7]]) as usize;
-            let body = at + 8;
             let body_end = body.saturating_add(len).min(end);
-            match kind {
-                b"VP8L" | b"ALPH" => *total += (body_end - body) as u64,
-                b"ANMF" if body + 16 <= body_end => scan(data, body + 16, body_end, total),
-                _ => {}
-            }
             // Chunks are padded to an even length.
             at = body.saturating_add(len).saturating_add(len & 1);
-        }
+            Some((kind, body, body_end))
+        })
     }
     let mut total = 0;
     if file.len() >= 12 && &file[..4] == b"RIFF" && &file[8..12] == b"WEBP" {
-        scan(file, 12, file.len(), &mut total);
+        for (kind, body, body_end) in chunks(file, 12, file.len()) {
+            match kind {
+                b"VP8L" | b"ALPH" => total += (body_end - body) as u64,
+                b"ANMF" if body + 16 <= body_end => {
+                    for (kind, body, body_end) in chunks(file, body + 16, body_end) {
+                        if kind == b"VP8L" || kind == b"ALPH" {
+                            total += (body_end - body) as u64;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
     total
 }
@@ -158,38 +168,66 @@ fn png_profile_chunks(data: &[u8], start: usize, found: &mut Vec<usize>) {
     }
 }
 
-/// The file with its PNG colour profiles (`iCCP` chunks, in a PNG or in the PNGs inside an icon) renamed to a private
-/// chunk the decoder skips, and their CRCs fixed. The `png` crate inflates a profile while it reads the header, before
-/// the image's size is known, into memory that cannot fail (an icon's PNG with no bound at all), so a small file
-/// could make it allocate gigabytes. Nothing reads the profile: the `image` crate leaves colours as they are, and
-/// `SKBitmap.Decode` drops the colour space, so the pixels are the same. The file is copied only when it has one.
-fn without_png_profiles(format: image::ImageFormat, file: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
-    let mut found = Vec::new();
-    match format {
-        image::ImageFormat::Png => png_profile_chunks(file, 0, &mut found),
-        image::ImageFormat::Ico if file.len() >= 6 => {
-            // An icon's entries each point at a BMP or a PNG, which is read from there to the end of the file.
-            let count = usize::from(u16::from_le_bytes([file[4], file[5]]));
-            for entry in (0..count).map(|i| 6 + 16 * i).take_while(|&e| e + 16 <= file.len()) {
-                let offset = u32::from_le_bytes([file[entry + 12], file[entry + 13], file[entry + 14], file[entry + 15]]);
-                png_profile_chunks(file, offset as usize, &mut found);
-            }
+/// Where the image the `image` crate's icon decoder reads starts: its `best_entry`, the last entry unless an earlier
+/// one has strictly more bits a pixel or, at the same depth, a larger area. `None` when the decoder refuses the
+/// directory before it reads any image.
+fn ico_entry_offset(file: &[u8]) -> Option<usize> {
+    let count = usize::from(u16::from_le_bytes([*file.get(4)?, *file.get(5)?]));
+    let entries = file.get(6..6 + 16 * count)?;
+    let mut best: Option<((u16, u32), usize)> = None;
+    let mut scored = Vec::new();
+    for entry in entries.chunks_exact(16) {
+        let side = |b: u8| if b == 0 { 256 } else { u32::from(b) };
+        let planes = u16::from_le_bytes([entry[4], entry[5]]);
+        let bits = u16::from_le_bytes([entry[6], entry[7]]);
+        if planes > 256 || bits > 256 {
+            return None;
         }
-        _ => {}
+        let offset = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+        scored.push(((bits, side(entry[0]) * side(entry[1])), offset));
     }
+    let last = scored.pop()?;
+    for candidate in std::iter::once(last).chain(scored) {
+        if best.is_none_or(|(score, _)| candidate.0 > score) {
+            best = Some(candidate);
+        }
+    }
+    best.map(|(_, offset)| offset)
+}
+
+/// The file with its PNG colour profiles (`iCCP` chunks, in a PNG or in the PNG an icon's decoder reads) renamed to a
+/// private chunk the decoder skips, and their CRCs fixed. The `png` crate inflates a profile while it reads the
+/// header, before the image's size is known, into memory that cannot fail (an icon's PNG with no bound at all), so a
+/// small file could make it allocate gigabytes. Nothing reads the profile: the `image` crate leaves colours as they
+/// are, and `SKBitmap.Decode` drops the colour space, so the pixels are the same. The file is copied only when it has
+/// one, and checked again afterwards: a profile still there is an error.
+fn without_png_profiles(format: image::ImageFormat, file: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
+    let start = match format {
+        image::ImageFormat::Png => 0,
+        image::ImageFormat::Ico => match ico_entry_offset(file) {
+            Some(offset) => offset,
+            None => return Ok(std::borrow::Cow::Borrowed(file)),
+        },
+        _ => return Ok(std::borrow::Cow::Borrowed(file)),
+    };
+    let mut found = Vec::new();
+    png_profile_chunks(file, start, &mut found);
     if found.is_empty() {
         return Ok(std::borrow::Cow::Borrowed(file));
     }
     let mut copy = Vec::new();
     copy.try_reserve_exact(file.len()).ok().context(NOT_ENOUGH_MEMORY)?;
     copy.extend_from_slice(file);
-    found.sort_unstable();
-    found.dedup();
-    for at in found {
+    for &at in &found {
         let len = u32::from_be_bytes([copy[at], copy[at + 1], copy[at + 2], copy[at + 3]]) as usize;
         copy[at + 4..at + 8].copy_from_slice(b"iCCx");
         let crc = crc32(&copy[at + 4..at + 8 + len]);
         copy[at + 8 + len..at + 12 + len].copy_from_slice(&crc.to_be_bytes());
+    }
+    found.clear();
+    png_profile_chunks(&copy, start, &mut found);
+    if !found.is_empty() {
+        anyhow::bail!("the image's colour profile cannot be skipped");
     }
     Ok(std::borrow::Cow::Owned(copy))
 }
@@ -518,6 +556,64 @@ mod tests {
         // A file without a profile is not copied.
         let plain = encode_png(&PixelBuffer::new(1, 1)).unwrap();
         assert!(matches!(without_png_profiles(image::ImageFormat::Png, &plain).unwrap(), std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn only_the_icon_entry_the_decoder_reads_is_scanned() {
+        // The `image` crate's `best_entry`: the last entry, replaced only by one with strictly more bits a pixel or,
+        // at the same depth, a larger area (0 is 256).
+        let ico = |entries: &[(u8, u16, u32)]| {
+            let mut ico = vec![0, 0, 1, 0];
+            ico.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            for &(side, bits, offset) in entries {
+                ico.extend_from_slice(&[side, side, 0, 0, 1, 0]);
+                ico.extend_from_slice(&bits.to_le_bytes());
+                ico.extend_from_slice(&0u32.to_le_bytes());
+                ico.extend_from_slice(&offset.to_le_bytes());
+            }
+            ico
+        };
+        assert_eq!(ico_entry_offset(&ico(&[(16, 32, 100), (32, 32, 200), (32, 32, 300)])), Some(300));
+        assert_eq!(ico_entry_offset(&ico(&[(16, 32, 100), (0, 32, 200), (32, 32, 300)])), Some(200));
+        assert_eq!(ico_entry_offset(&ico(&[(0, 8, 100), (16, 32, 200), (32, 24, 300)])), Some(200));
+        assert_eq!(ico_entry_offset(&ico(&[(16, 32, 100), (16, 32, 200)])), Some(200));
+        // A directory the decoder refuses, or one cut short, is not scanned.
+        assert_eq!(ico_entry_offset(&ico(&[(16, 300, 100)])), None);
+        assert_eq!(ico_entry_offset(&ico(&[])), None);
+        assert_eq!(ico_entry_offset(&ico(&[(16, 32, 100)])[..20]), None);
+        // With two PNGs, each with a profile, the decoder reads the one picked here (the earlier one, at more bits a
+        // pixel), and its profile is gone.
+        let (first, second) = (png_with_profile(0xFF11_2233, &zlib_stored(b"one")), png_with_profile(0xFF44_5566, &zlib_stored(b"two")));
+        let mut file = ico(&[(1, 32, 38), (1, 8, 38 + first.len() as u32)]);
+        file[14..18].copy_from_slice(&(first.len() as u32).to_le_bytes());
+        file[30..34].copy_from_slice(&(second.len() as u32).to_le_bytes());
+        file.extend_from_slice(&first);
+        file.extend_from_slice(&second);
+        assert_eq!(ico_entry_offset(&file), Some(38));
+        let cleaned = without_png_profiles(image::ImageFormat::Ico, &file).unwrap();
+        let mut decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(&cleaned[38..])).unwrap();
+        assert_eq!(image::ImageDecoder::icc_profile(&mut decoder).unwrap(), None);
+        assert_eq!(decode_bitmap(&file).unwrap().unwrap().pixels(), &[0xFF11_2233]);
+    }
+
+    #[test]
+    fn nested_animation_frames_are_not_followed() {
+        // 100,000 frames each inside the one before: only the top-level frame's chunks are what the decoder reads.
+        let depth = 100_000;
+        let inner = [b"VP8L".as_slice(), &4u32.to_le_bytes(), &[0; 4]].concat();
+        let mut lens = vec![inner.len()];
+        for _ in 0..depth {
+            lens.push(8 + 16 + lens.last().unwrap());
+        }
+        let mut body = Vec::with_capacity(*lens.last().unwrap());
+        for level in (1..=depth).rev() {
+            body.extend_from_slice(b"ANMF");
+            body.extend_from_slice(&((lens[level] - 8) as u32).to_le_bytes());
+            body.extend_from_slice(&[0; 16]);
+        }
+        body.extend_from_slice(&inner);
+        let file = [b"RIFF".as_slice(), &(body.len() as u32 + 4).to_le_bytes(), b"WEBP", &body].concat();
+        assert_eq!(webp_lossless_len(&file), 0);
     }
 
     #[test]
