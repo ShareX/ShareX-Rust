@@ -435,9 +435,12 @@ mod tests {
     #[test]
     fn below_100_percent_a_tiled_pixel_averages_only_the_copy_under_its_centre() {
         // A red and blue sprite at 50%, repeated: the device pixel at the seam takes the copy under its centre only.
-        let mut sprite = PixelBuffer::new(2, 1);
-        sprite.set(0, 0, 0xFFFF_0000);
-        sprite.set(1, 0, 0xFF00_00FF);
+        // Two rows, so one device row shows at 50%.
+        let mut sprite = PixelBuffer::new(2, 2);
+        for y in 0..2 {
+            sprite.set(0, y, 0xFFFF_0000);
+            sprite.set(1, y, 0xFF00_00FF);
+        }
         let black = Checker { color1: 0xFF00_0000, color2: 0xFF00_0000, size: 8 };
         // Pan 8.25: device pixel 8 covers sprite x -0.5..1.5, its centre in the middle copy at 0.5.
         let place = Placement { zoom: 0.5, pan: (8.25, 0.0), viewport: (100.0, 100.0), scale: 1.0, repeat: (true, false) };
