@@ -19,6 +19,9 @@ pub enum GradientType {
 }
 
 impl GradientType {
+    /// Every member, in the C# enum's order (its numbers).
+    pub const ALL: [GradientType; 5] = [GradientType::Linear, GradientType::Radial, GradientType::Angle, GradientType::Reflected, GradientType::Diamond];
+
     pub fn id(self) -> &'static str {
         match self {
             GradientType::Linear => "Linear",
