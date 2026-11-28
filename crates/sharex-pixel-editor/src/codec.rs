@@ -54,11 +54,12 @@ pub fn decode(bytes: &[u8]) -> Result<PixelBuffer> {
     decode_bitmap(bytes)?.context("the image's pixels cannot be read")
 }
 
-/// The most memory one decoded image may take: 4 GiB, far above any sprite (8192 x 8192 is 256 MiB) or tileset strip
-/// the C# app writes (513 tiles of 512 x 512 is about 2 GiB). Skia has no limit; the `image` crate's default of
-/// 512 MiB would turn a large tileset strip into "no pixels" and lose it on the next save. Beyond the limit opening
-/// fails with an error. Within it, what decoding needs is reserved or probed before the decoder starts (see
-/// [`decode_bitmap`]), so running out of memory is an error too, not an abort.
+/// The most memory one decoded image may take, not included: 4 GiB, far above any sprite the C# app writes (8192 x
+/// 8192 is 256 MiB). A tileset strip grows with its tiles (2,048 tiles of 512 x 512 are 2 GiB), and palette images are
+/// any picture. Skia has no limit; the `image` crate's default of 512 MiB would turn a large tileset strip into "no
+/// pixels" and lose it on the next save. From the limit up opening fails with an error. Below it, what decoding needs
+/// is reserved or probed before the decoder starts (see [`decode_bitmap`]), so running out of memory is an error too,
+/// not an abort.
 pub const MAX_DECODE_BYTES: u64 = 4 << 30;
 
 const NOT_ENOUGH_MEMORY: &str = "not enough memory to decode the image";
@@ -75,25 +76,30 @@ fn try_zeroed(len: usize) -> Result<Vec<u8>> {
 /// them into: `(budget, probe)`. The decoder is held to `budget` where the `image` crate counts its allocations;
 /// `probe` is what is checked before it starts, the budget and what the decoder allocates without counting it. Each
 /// is sized from the decoder's buffers in `image` 0.25, with 16 MiB more for small tables and rows:
-/// - PNG: two rows (the current one and the one before, for the filters).
+/// - PNG: the rows waiting to be unfiltered, which the `png` crate keeps up to about 8 before it shifts them back,
+///   and as much again while its buffer grows.
 /// - GIF (counted): a frame buffer when the first frame does not fill the image, here up to one RGBA frame of the
 ///   image; not counted, the frame's palette indexes, a quarter of that again.
 /// - TIFF (counted): a decoding buffer as large as the samples before conversion (8 bytes a pixel for 16-bit CMYK),
 ///   and the compressed strips or tiles, which cannot be larger than the file.
 /// - JPEG: the colour planes, and for a progressive image 2 bytes a sample of coefficients, up to 4 components.
 /// - WebP: the lossless ARGB image and its transforms, or the lossy planes and alpha; for an animation, the frame.
+///   A lossless stream also builds Huffman tables, up to 65,536 groups of five whatever the image's size. Each table
+///   is read from the stream, so they are bounded by its length: at most about 1 KiB of tables for each byte (a 4 KiB
+///   table takes at least 4 bytes to describe), counted here as 2 KiB.
 /// - BMP, ICO: rows, and for an icon the image inside it.
-fn decoder_scratch(format: image::ImageFormat, width: u32, height: u32, total: u64, file_len: u64) -> (u64, u64) {
+fn decoder_scratch(format: image::ImageFormat, width: u32, height: u32, total: u64, file: &[u8]) -> (u64, u64) {
     use image::ImageFormat;
     let pixels = u64::from(width) * u64::from(height);
     let row = if height == 0 { 0 } else { total / u64::from(height) };
+    let file_len = file.len() as u64;
     let extra: u64 = 16 << 20;
     let budget = match format {
-        ImageFormat::Png => 2 * row,
+        ImageFormat::Png => 16 * (row + 1),
         ImageFormat::Gif => 4 * pixels,
         ImageFormat::Tiff => total.max(8 * pixels) + file_len,
         ImageFormat::Jpeg => 12 * pixels,
-        ImageFormat::WebP => 8 * pixels,
+        ImageFormat::WebP => 8 * pixels + (webp_lossless_len(file) * 2048).min(65_536 * 5 * (24 << 10)),
         _ => total.max(4 * pixels) + 2 * row,
     } + extra;
     let probe = match format {
@@ -101,6 +107,103 @@ fn decoder_scratch(format: image::ImageFormat, width: u32, height: u32, total: u
         _ => budget,
     };
     (budget, probe)
+}
+
+/// The length of the lossless streams in a WebP file: `VP8L` image chunks and `ALPH` alpha chunks, at the top level
+/// and inside animation frames.
+fn webp_lossless_len(file: &[u8]) -> u64 {
+    fn scan(data: &[u8], mut at: usize, end: usize, total: &mut u64) {
+        while at + 8 <= end {
+            let kind = &data[at..at + 4];
+            let len = u32::from_le_bytes([data[at + 4], data[at + 5], data[at + 6], data[at + 7]]) as usize;
+            let body = at + 8;
+            let body_end = body.saturating_add(len).min(end);
+            match kind {
+                b"VP8L" | b"ALPH" => *total += (body_end - body) as u64,
+                b"ANMF" if body + 16 <= body_end => scan(data, body + 16, body_end, total),
+                _ => {}
+            }
+            // Chunks are padded to an even length.
+            at = body.saturating_add(len).saturating_add(len & 1);
+        }
+    }
+    let mut total = 0;
+    if file.len() >= 12 && &file[..4] == b"RIFF" && &file[8..12] == b"WEBP" {
+        scan(file, 12, file.len(), &mut total);
+    }
+    total
+}
+
+/// The offsets of the `iCCP` chunks in the PNG that starts at `data[start..]`.
+fn png_profile_chunks(data: &[u8], start: usize, found: &mut Vec<usize>) {
+    const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if start > data.len() || !data[start..].starts_with(SIGNATURE) {
+        return;
+    }
+    let mut at = start + 8;
+    while at + 12 <= data.len() {
+        let len = u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize;
+        let kind = &data[at + 4..at + 8];
+        // A chunk cut short is never parsed, so it is left alone.
+        let Some(next) = at.checked_add(12).and_then(|n| n.checked_add(len)).filter(|&n| n <= data.len()) else {
+            break;
+        };
+        if kind == b"iCCP" {
+            found.push(at);
+        }
+        if kind == b"IEND" {
+            break;
+        }
+        at = next;
+    }
+}
+
+/// The file with its PNG colour profiles (`iCCP` chunks, in a PNG or in the PNGs inside an icon) renamed to a private
+/// chunk the decoder skips, and their CRCs fixed. The `png` crate inflates a profile while it reads the header, before
+/// the image's size is known, into memory that cannot fail (an icon's PNG with no bound at all), so a small file
+/// could make it allocate gigabytes. Nothing reads the profile: the `image` crate leaves colours as they are, and
+/// `SKBitmap.Decode` drops the colour space, so the pixels are the same. The file is copied only when it has one.
+fn without_png_profiles(format: image::ImageFormat, file: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
+    let mut found = Vec::new();
+    match format {
+        image::ImageFormat::Png => png_profile_chunks(file, 0, &mut found),
+        image::ImageFormat::Ico if file.len() >= 6 => {
+            // An icon's entries each point at a BMP or a PNG, which is read from there to the end of the file.
+            let count = usize::from(u16::from_le_bytes([file[4], file[5]]));
+            for entry in (0..count).map(|i| 6 + 16 * i).take_while(|&e| e + 16 <= file.len()) {
+                let offset = u32::from_le_bytes([file[entry + 12], file[entry + 13], file[entry + 14], file[entry + 15]]);
+                png_profile_chunks(file, offset as usize, &mut found);
+            }
+        }
+        _ => {}
+    }
+    if found.is_empty() {
+        return Ok(std::borrow::Cow::Borrowed(file));
+    }
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(file.len()).ok().context(NOT_ENOUGH_MEMORY)?;
+    copy.extend_from_slice(file);
+    found.sort_unstable();
+    found.dedup();
+    for at in found {
+        let len = u32::from_be_bytes([copy[at], copy[at + 1], copy[at + 2], copy[at + 3]]) as usize;
+        copy[at + 4..at + 8].copy_from_slice(b"iCCx");
+        let crc = crc32(&copy[at + 4..at + 8 + len]);
+        copy[at + 8 + len..at + 12 + len].copy_from_slice(&crc.to_be_bytes());
+    }
+    Ok(std::borrow::Cow::Owned(copy))
+}
+
+/// The CRC-32 a PNG chunk ends with.
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
 }
 
 /// The output buffer of `total` bytes, after checking that `scratch` more bytes can be had for the decoder: they are
@@ -152,17 +255,19 @@ fn to_argb(raw: &[u8], color: image::ColorType, pixels: usize) -> Result<Vec<u32
 /// format or header is unreadable; C# throws) or the image is larger than [`MAX_DECODE_BYTES`] or the memory, and
 /// `None` when the header reads but the pixels do not (C# gets null).
 ///
-/// One decoder reads the header and then the pixels. Before it reads them, the output buffer is reserved, and the
+/// One decoder reads the header and then the pixels, after the file's PNG colour profiles are taken out
+/// ([`without_png_profiles`]). Before it reads the pixels, the output buffer is reserved, and the
 /// memory for the decoder's own buffers ([`decoder_scratch`]) is probed: reserved and released, so that a file the
 /// memory cannot hold is an error rather than an abort inside the decoder. The decoder is held to that budget where
 /// the `image` crate counts its allocations (GIF and TIFF); the others allocate rows or planes within it. Another
 /// thread could in theory take the probed memory before the decoder does; the probe makes that unlikely, not
 /// impossible.
 pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().context("reading the image")?;
-    let Some(format) = reader.format() else {
+    let Some(format) = image::guess_format(bytes).ok() else {
         anyhow::bail!("not an image");
     };
+    let bytes = &*without_png_profiles(format, bytes)?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     // A buffer's sides are `i32`.
@@ -179,10 +284,11 @@ pub fn decode_bitmap(bytes: &[u8]) -> Result<Option<PixelBuffer>> {
     // allocated: the decoder's buffer and the pixels, whichever is larger.
     let (w, h) = image::ImageDecoder::dimensions(&decoder);
     let total = image::ImageDecoder::total_bytes(&decoder);
-    if total.max(u64::from(w) * u64::from(h) * 4) > MAX_DECODE_BYTES {
+    // From exactly 4 GiB up, as one decoder (animated WebP) works out `width * height * 4` in `u32`.
+    if total.max(u64::from(w) * u64::from(h) * 4) >= MAX_DECODE_BYTES {
         anyhow::bail!("the image is too large to decode ({w} x {h})");
     }
-    let (budget, probe) = decoder_scratch(format, w, h, total, bytes.len() as u64);
+    let (budget, probe) = decoder_scratch(format, w, h, total, bytes);
     let mut decoder_limits = image::Limits::default();
     decoder_limits.max_alloc = Some(budget);
     decoder_limits.max_image_width = Some(i32::MAX as u32);
@@ -356,15 +462,93 @@ mod tests {
         assert!(buffer.pixels().iter().all(|&p| p == 0xFFFF_FFFF));
     }
 
-    fn crc32(data: &[u8]) -> u32 {
-        let mut crc = 0xFFFF_FFFFu32;
-        for &b in data {
-            crc ^= u32::from(b);
-            for _ in 0..8 {
-                crc = if crc & 1 != 0 { 0xEDB8_8320 ^ (crc >> 1) } else { crc >> 1 };
-            }
+    /// A 1 x 1 PNG of `pixel` with an `iCCP` chunk after the header whose compressed profile is `profile`.
+    fn png_with_profile(pixel: u32, profile: &[u8]) -> Vec<u8> {
+        let png = encode_png(&PixelBuffer::from_pixels(1, 1, vec![pixel])).unwrap();
+        let mut data = b"bad\0\0".to_vec();
+        data.extend_from_slice(profile);
+        let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
+        chunk.extend_from_slice(b"iCCP");
+        chunk.extend_from_slice(&data);
+        let crc = crc32(&chunk[4..]);
+        chunk.extend_from_slice(&crc.to_be_bytes());
+        // The signature and IHDR are 33 bytes.
+        [&png[..33], &chunk, &png[33..]].concat()
+    }
+
+    /// `data` as a zlib stream of one stored block.
+    fn zlib_stored(data: &[u8]) -> Vec<u8> {
+        let len = data.len() as u16;
+        let mut out = vec![0x78, 0x01, 0x01];
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(data);
+        let (mut a, mut b) = (1u32, 0u32);
+        for &byte in data {
+            a = (a + u32::from(byte)) % 65_521;
+            b = (b + a) % 65_521;
         }
-        crc ^ 0xFFFF_FFFF
+        out.extend_from_slice(&((b << 16) | a).to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn png_colour_profiles_are_never_inflated() {
+        // The decoder inflates a profile while it reads the header; taken out, it has none to inflate, so a small
+        // file cannot make it allocate the gigabytes a deflate bomb would. The pixels are the same.
+        let profile_of = |file: &[u8]| {
+            let mut decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(file)).unwrap();
+            image::ImageDecoder::icc_profile(&mut decoder).unwrap()
+        };
+        let pixel = 0xFF20_4060;
+        let png = png_with_profile(pixel, &zlib_stored(b"a colour profile"));
+        assert_eq!(profile_of(&png).as_deref(), Some(b"a colour profile".as_slice()));
+        let cleaned = without_png_profiles(image::ImageFormat::Png, &png).unwrap();
+        assert_eq!(cleaned.len(), png.len());
+        assert_eq!(profile_of(&cleaned), None);
+        assert_eq!(decode_bitmap(&png).unwrap().unwrap().pixels(), &[pixel]);
+        // The same PNG inside an icon, where the `image` crate gives the PNG no limit at all.
+        let mut ico = vec![0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0];
+        ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        ico.extend_from_slice(&22u32.to_le_bytes());
+        ico.extend_from_slice(&png);
+        let cleaned = without_png_profiles(image::ImageFormat::Ico, &ico).unwrap();
+        assert_eq!(profile_of(&cleaned[22..]), None);
+        assert_eq!(decode_bitmap(&ico).unwrap().unwrap().pixels(), &[pixel]);
+        // A file without a profile is not copied.
+        let plain = encode_png(&PixelBuffer::new(1, 1)).unwrap();
+        assert!(matches!(without_png_profiles(image::ImageFormat::Png, &plain).unwrap(), std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn an_image_of_exactly_the_decode_limit_is_an_error() {
+        // 32768 x 32768 RGBA is 4 GiB exactly, where animated WebP's `u32` arithmetic would wrap.
+        let error = decode_bitmap(&png_claiming(32_768, 32_768)).unwrap_err();
+        assert!(format!("{error:#}").contains("too large"), "{error:#}");
+    }
+
+    #[test]
+    fn webp_lossless_streams_are_counted_where_they_are() {
+        fn chunk(kind: &[u8; 4], len: usize) -> Vec<u8> {
+            let mut chunk = kind.to_vec();
+            chunk.extend_from_slice(&(len as u32).to_le_bytes());
+            chunk.resize(8 + len + (len & 1), 0);
+            chunk
+        }
+        let riff = |body: Vec<u8>| [b"RIFF".as_slice(), &(body.len() as u32 + 4).to_le_bytes(), b"WEBP", &body].concat();
+        assert_eq!(webp_lossless_len(&riff(chunk(b"VP8L", 101))), 101);
+        assert_eq!(webp_lossless_len(&riff(chunk(b"VP8 ", 500))), 0);
+        // An extended file with alpha, and an animation frame holding a lossless image.
+        let mut frame = vec![0; 16];
+        frame.extend(chunk(b"VP8L", 40));
+        let mut anmf = chunk(b"ANMF", frame.len());
+        anmf[8..8 + frame.len()].copy_from_slice(&frame);
+        let body = [chunk(b"VP8X", 10), chunk(b"ALPH", 7), chunk(b"VP8 ", 30), anmf].concat();
+        assert_eq!(webp_lossless_len(&riff(body)), 47);
+        // A chunk that claims more than the file counts only what is there.
+        let mut cut = riff(chunk(b"VP8L", 10));
+        cut[16..20].copy_from_slice(&1_000_000u32.to_le_bytes());
+        assert_eq!(webp_lossless_len(&cut), 10);
     }
 
     #[test]
