@@ -129,17 +129,18 @@ pub fn text_area_box(
                         .flex_col()
                         .pb(px(reserved))
                         .child(room())
-                        .child(div().flex_none().w_full().child(text_area))
+                        // Clipped at the text's own edges, inside the editor padding, as the C# scroll viewer clips a
+                        // line that runs off sideways at the box's padding; a press on that padding is the frame's.
+                        .child(div().flex_none().mx(inset).overflow_hidden().child(div().mx(-inset).child(text_area)))
                         .child(room())
-                        .when_some(bars, |d, bars| d.child(SidewaysBar { state: state.clone(), bars, reserved: reserved > 0.0 }))
+                        .when_some(bars, |d, bars| d.child(SidewaysBar { state: state.clone(), bars, inset, reserved: reserved > 0.0 }))
                         // Over the room too, as the scroll viewer fills it; over the lines GPUI Kit takes it first.
                         .on_scroll(move |e, _, cx| {
                             let Some(bars) = wheel_bars.as_ref().and_then(|b| b.borrow().clone()) else { return };
                             let Some(line_height) = wheel_state.read(cx).line_height() else { return };
                             let delta = e.delta.pixel_delta(line_height);
                             let offset = wheel_state.read(cx).scroll_offset();
-                            let (viewport, content) = Sideways::extent(&bars);
-                            if let Some(x) = sideways_wheel(f32::from(offset.x), (f32::from(delta.x), f32::from(delta.y)), viewport, content) {
+                            if let Some(x) = sideways_wheel(f32::from(offset.x), (f32::from(delta.x), f32::from(delta.y)), Sideways::range(&bars)) {
                                 cx.stop_propagation();
                                 wheel_state.update(cx, |s, cx| s.set_scroll_offset(point(px(x), offset.y), cx));
                             }
@@ -151,53 +152,49 @@ pub fn text_area_box(
 }
 
 /// The sideways offset after a wheel step `delta` (GPUI's, x then y, Shift already turned into x) over a centred box
-/// whose text is `content` wide in a `viewport` as wide, scrolled by `offset` (0 or less); none when the step isn't
-/// the box's: the text fits, or the step is mostly up or down, which goes on to the section. A step at the end of the
-/// text is still the box's, as GPUI Kit keeps it over the lines.
-fn sideways_wheel(offset: f32, delta: (f32, f32), viewport: f32, content: f32) -> Option<f32> {
+/// whose text scrolls `range` pixels sideways, scrolled by `offset` (0 or less); none when the step isn't the box's:
+/// the text fits, or the step is mostly up or down, which goes on to the section. A step at the end of the text is
+/// still the box's, as GPUI Kit keeps it over the lines.
+fn sideways_wheel(offset: f32, delta: (f32, f32), range: f32) -> Option<f32> {
     let (dx, dy) = delta;
-    if content <= viewport || dy.abs() >= dx.abs() {
+    if range <= 0.0 || dy.abs() >= dx.abs() {
         return None;
     }
-    Some((offset + dx).clamp(-(content - viewport), 0.0))
+    Some((offset + dx).clamp(-range, 0.0))
 }
 
 /// A centred box's horizontal scroll: the text area's own range (GPUI Kit's), with the bar along the bottom of the
-/// box's room inside its padding rather than of the text area, and as wide as the text area without its editor
-/// padding (the C# `ScrollViewer` is inside the box's padding, which the frame's padding and the editor padding make
-/// up together).
+/// box's room inside its padding rather than of the text area. The C# `ScrollViewer` is inside the box's padding,
+/// which the frame's padding and the editor padding (`inset`, at each side) make up together.
 #[derive(Clone)]
 struct Sideways {
     bars: EditorScrollbarContext,
     room: Bounds<Pixels>,
+    inset: Pixels,
 }
 
 impl Sideways {
-    /// The text area's viewport width without its editor padding, and the width of its text (GPUI Kit's scroll
-    /// size): the scroll range is their difference.
-    fn extent(bars: &EditorScrollbarContext) -> (f32, f32) {
-        let padding = bars.viewport_bounds().size.width - bars.scroll_viewport_size().width;
-        (f32::from(bars.scroll_viewport_size().width), f32::from(bars.content_size().width - padding))
+    /// How far the text scrolls sideways: GPUI Kit's content less its viewport.
+    fn range(bars: &EditorScrollbarContext) -> f32 {
+        if !bars.axis().has_horizontal() {
+            return 0.0;
+        }
+        f32::from(bars.content_size().width - bars.viewport_bounds().size.width).max(0.0)
     }
 
     fn overflows(bars: &EditorScrollbarContext) -> bool {
-        bars.axis().has_horizontal() && {
-            let (viewport, content) = Self::extent(bars);
-            content > viewport && viewport > 0.0
-        }
+        Self::range(bars) > 0.0
     }
 }
 
-/// The bar's viewport: across the text area without its editor padding (`text` is the text area, `scroll_width` its
-/// width without that padding, the same at both sides), and down the room.
-fn sideways_viewport(text: Bounds<Pixels>, scroll_width: Pixels, room: Bounds<Pixels>) -> Bounds<Pixels> {
-    let padding = (text.size.width - scroll_width) / 2.0;
-    Bounds::new(point(text.origin.x + padding, room.origin.y), size(scroll_width, room.size.height))
+/// The bar's viewport: the room less `inset` at each side, down the whole room.
+fn sideways_viewport(room: Bounds<Pixels>, inset: Pixels) -> Bounds<Pixels> {
+    Bounds::new(point(room.origin.x + inset, room.origin.y), size((room.size.width - inset * 2.0).max(px(0.0)), room.size.height))
 }
 
 impl ScrollbarHandle for Sideways {
     fn viewport_bounds(&self) -> Bounds<Pixels> {
-        sideways_viewport(self.bars.viewport_bounds(), self.bars.scroll_viewport_size().width, self.room)
+        sideways_viewport(self.room, self.inset)
     }
 
     fn offset(&self) -> Point<Pixels> {
@@ -208,9 +205,10 @@ impl ScrollbarHandle for Sideways {
         self.bars.set_offset(point(offset.x, self.bars.offset().y));
     }
 
+    /// The bar's viewport and the text area's range, so the thumb maps onto GPUI Kit's offsets.
     fn content_size(&self) -> Size<Pixels> {
-        let (_, content) = Self::extent(&self.bars);
-        size(px(content), self.room.size.height)
+        let viewport = self.viewport_bounds().size;
+        size(viewport.width + px(Self::range(&self.bars)), viewport.height)
     }
 }
 
@@ -219,6 +217,8 @@ impl ScrollbarHandle for Sideways {
 struct SidewaysBar {
     state: Entity<TextareaState>,
     bars: Slot,
+    /// The editor padding at each side of the text, inside the room.
+    inset: Pixels,
     /// Whether this frame's layout kept the bar's row (it always stays expanded and the text overflowed last frame).
     reserved: bool,
 }
@@ -262,7 +262,7 @@ impl Element for SidewaysBar {
             return None;
         }
         // Drawn while the text fits too: the bar then shows nothing and forgets the pointer, as a bar that goes away does.
-        let mut bar = crate::scroll_bar::horizontal(&Sideways { bars, room }).into_any_element();
+        let mut bar = crate::scroll_bar::horizontal(&Sideways { bars, room, inset: self.inset }).into_any_element();
         bar.prepaint_as_root(room.origin, size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
         Some(bar)
     }
@@ -383,17 +383,16 @@ mod tests {
 
     #[test]
     fn the_sideways_bar_lies_along_the_bottom_of_the_room() {
-        // Request data: the room inside the frame's padding (290..1085 inside the border, 3px padding) is 293..1082 by
-        // 302..592; the text area spans it with 4px of editor padding at each side, and holds one 16px line in the middle.
-        let room = Bounds::new(point(px(293.0), px(302.0)), size(px(789.0), px(290.0)));
-        let text = Bounds::new(point(px(293.0), px(439.0)), size(px(789.0), px(16.0)));
-        let viewport = sideways_viewport(text, px(781.0), room);
-        assert_eq!(viewport, Bounds::new(point(px(297.0), px(302.0)), size(px(781.0), px(290.0))));
-        // The bar shows once the text is wider than that, at the room's bottom, across the text without the padding.
-        let [v, h, corner] = crate::scroll_bar::layout(viewport, size(px(1600.0), px(290.0)), false, true);
+        // Request data: the room inside the frame's 3px padding is 293..1083 by 302..592, and the text sits 4px of
+        // editor padding in from each side, so the bar spans 297..1079 as the C# scroll viewer does (inside 7px).
+        let room = Bounds::new(point(px(293.0), px(302.0)), size(px(790.0), px(290.0)));
+        let viewport = sideways_viewport(room, px(4.0));
+        assert_eq!(viewport, Bounds::new(point(px(297.0), px(302.0)), size(px(782.0), px(290.0))));
+        // The bar shows once the text scrolls, at the room's bottom, across the text without the padding.
+        let [v, h, corner] = crate::scroll_bar::layout(viewport, size(px(782.0 + 800.0), px(290.0)), false, true);
         assert_eq!((v, corner), (None, None));
-        assert_eq!(h, Some(Bounds::new(point(px(297.0), px(576.0)), size(px(781.0), px(16.0)))));
-        assert_eq!(crate::scroll_bar::layout(viewport, size(px(781.0), px(290.0)), false, true)[1], None);
+        assert_eq!(h, Some(Bounds::new(point(px(297.0), px(576.0)), size(px(782.0), px(16.0)))));
+        assert_eq!(crate::scroll_bar::layout(viewport, size(px(782.0), px(290.0)), false, true)[1], None);
     }
 
     #[test]
@@ -406,14 +405,14 @@ mod tests {
 
     #[test]
     fn the_wheel_scrolls_sideways_over_the_room_only_when_the_text_is_wider() {
-        // A horizontal step (or Shift, which GPUI turns into one) of 48px, with 800px of text in 781.
-        assert_eq!(sideways_wheel(0.0, (-48.0, 0.0), 781.0, 1600.0), Some(-48.0));
-        assert_eq!(sideways_wheel(-48.0, (48.0, 0.0), 781.0, 1600.0), Some(0.0));
+        // A horizontal step (or Shift, which GPUI turns into one) of 48px, with text that scrolls 819px.
+        assert_eq!(sideways_wheel(0.0, (-48.0, 0.0), 819.0), Some(-48.0));
+        assert_eq!(sideways_wheel(-48.0, (48.0, 0.0), 819.0), Some(0.0));
         // Clamped at both ends, and still the box's there.
-        assert_eq!(sideways_wheel(0.0, (48.0, 0.0), 781.0, 1600.0), Some(0.0));
-        assert_eq!(sideways_wheel(-800.0, (-48.0, 0.0), 781.0, 1600.0), Some(-819.0));
+        assert_eq!(sideways_wheel(0.0, (48.0, 0.0), 819.0), Some(0.0));
+        assert_eq!(sideways_wheel(-800.0, (-48.0, 0.0), 819.0), Some(-819.0));
         // The plain wheel goes on to the section, and so does any step while the text fits.
-        assert_eq!(sideways_wheel(0.0, (0.0, -48.0), 781.0, 1600.0), None);
-        assert_eq!(sideways_wheel(0.0, (-48.0, 0.0), 781.0, 700.0), None);
+        assert_eq!(sideways_wheel(0.0, (0.0, -48.0), 819.0), None);
+        assert_eq!(sideways_wheel(0.0, (-48.0, 0.0), 0.0), None);
     }
 }
