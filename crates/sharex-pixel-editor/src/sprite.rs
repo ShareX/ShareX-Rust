@@ -630,7 +630,7 @@ impl Sprite {
                 let image = self.add_image(CelImage::new(buffer));
                 self.pixel_layer_mut(layer).expect("pixel layer").cels[frame as usize] = Some(Cel::new(image));
             }
-            (Some(buffer), Some(cel)) => self.images.get_mut(&cel.image).expect("cel image").buffer = Arc::new(buffer),
+            (Some(buffer), Some(cel)) => self.images.get_mut(&cel.image).expect("cel image").replace_buffer(Arc::new(buffer)),
         }
         self.touch();
     }
@@ -727,7 +727,8 @@ impl Sprite {
         }
         for id in done {
             if let Some(image) = self.images.get_mut(&id) {
-                image.buffer = Arc::new(transform(&image.buffer));
+                let buffer = Arc::new(transform(&image.buffer));
+                image.replace_buffer(buffer);
             }
         }
         self.width = width.clamp(1, Self::MAX_SIZE);

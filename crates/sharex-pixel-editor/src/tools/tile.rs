@@ -133,7 +133,7 @@ impl TileStampTool {
             let target = sprite.image_mut(image).expect("cel image");
             target.map = Some(map);
             target.rendered = Some(buffer.clone());
-            target.buffer = buffer;
+            target.replace_buffer(buffer);
         }
         // The tileset goes back either way: the C# `BuildMap` adds the cel's new tiles to it even when the fill
         // changes nothing.

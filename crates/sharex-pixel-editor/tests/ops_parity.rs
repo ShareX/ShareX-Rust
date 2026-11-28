@@ -332,7 +332,9 @@ fn tilemaps_match_csharp() {
     tilemap::sync(&mut s, false);
     g.check("sync_after_resize", ops_dump(&s));
     let wrong_size = s.add_image(CelImage::new(rng.buffer(5, 5, false)));
-    let unrendered = s.add_image(CelImage { buffer: Arc::new(rng.buffer(12, 8, false)), map: Some(vec![1, 0, 2, 0, 1, 0, 2, 0, 1]), rendered: None });
+    let mut unrendered = CelImage::new(rng.buffer(12, 8, false));
+    unrendered.map = Some(vec![1, 0, 2, 0, 1, 0, 2, 0, 1]);
+    let unrendered = s.add_image(unrendered);
     s.pixel_layer_mut(tiles).unwrap().cels[1] = Some(Cel::new(wrong_size));
     s.pixel_layer_mut(tiles).unwrap().cels[2] = Some(Cel::new(unrendered));
     tilemap::sync(&mut s, false);

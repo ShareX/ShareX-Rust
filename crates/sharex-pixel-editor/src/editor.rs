@@ -6,7 +6,7 @@
 //! Where the C# code refreshes a control (`RefreshPanels`, `RefreshOptions`, `Canvas.InvalidateVisual`) this bumps a
 //! revision the window watches, and where it opens a dialog it queues an [`EditorRequest`] the window answers.
 
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use sharex_l10n::{pixel_editor as text, tr};
 
@@ -75,11 +75,11 @@ pub struct Stroke {
     pub painter: Painter,
     view: u64,
     image: CelImageId,
-    /// The buffer being painted. A copy made because the history saved the buffer in the meantime is the same C#
-    /// object, so the stroke follows it; a buffer put in its place (a tilemap layer redrawn from its tiles when a step
-    /// is recorded) is not, and the C# painter goes on drawing on the old one, which nothing shows. The weak reference
-    /// keeps the old allocation, so a replacement can't be given its address and be taken for it.
-    buffer: Weak<PixelBuffer>,
+    /// The buffer being painted ([`crate::layers::CelImage::buffer_id`]). A copy made because the history saved the
+    /// buffer, or a recolour of it, is the same C# object, so the stroke follows it; a buffer put in its place (a
+    /// tilemap layer redrawn from its tiles when a step is recorded) is not, and the C# painter goes on drawing on the
+    /// old one, which nothing shows.
+    buffer: u64,
 }
 
 impl Stroke {
@@ -88,15 +88,11 @@ impl Stroke {
     pub fn paint<R>(&mut self, editor: &mut Editor, f: impl FnOnce(&mut Painter, &mut PixelBuffer) -> R) -> Option<R> {
         let view = editor.views.iter_mut().find(|v| v.id() == self.view)?;
         let image = view.sprite.image_mut(self.image)?;
-        if !std::ptr::eq(self.buffer.as_ptr(), Arc::as_ptr(&image.buffer)) {
+        if image.buffer_id() != self.buffer {
             return None;
         }
-        // Copies the pixels only when the history shares them, which doesn't count as a change of the sprite. The
-        // weak reference goes first, or `make_mut` would move a buffer it doesn't share into a new allocation.
-        self.buffer = Weak::new();
-        let result = f(&mut self.painter, Arc::make_mut(&mut image.buffer));
-        self.buffer = Arc::downgrade(&image.buffer);
-        Some(result)
+        // Copies the pixels only when the history shares them, which doesn't count as a change of the sprite.
+        Some(f(&mut self.painter, Arc::make_mut(&mut image.buffer)))
     }
 }
 
@@ -377,7 +373,7 @@ impl Editor {
         };
         sprite.get_writable(layer, frame);
         let image = sprite.get_cel(layer, frame).expect("get_writable makes the cel").image;
-        let buffer = Arc::downgrade(&sprite.image(image).expect("cel image").buffer);
+        let buffer = sprite.image(image).expect("cel image").buffer_id();
         let mut painter = Painter::new(original);
         painter.color = color;
         painter.clip = sprite.selection.clone();
@@ -778,6 +774,26 @@ mod tests {
         let before = (**e.sprite().unwrap().get_buffer(layer, 0).unwrap()).clone();
         tools.active_mut().hover(&mut e, p(3.5, 5.5));
         assert_eq!(**e.sprite().unwrap().get_buffer(layer, 0).unwrap(), before);
+    }
+
+    #[test]
+    fn a_waiting_curve_keeps_bending_after_its_cel_is_recoloured() {
+        use crate::tools::{Modifiers, ToolId, ToolManager, ToolPointer};
+        let mut e = Editor::new(EditorSettings::default());
+        let mut tools = ToolManager::new();
+        tools.open_sprite(&mut e, Sprite::create(8, 8, "t", "Layer 1", 0), None);
+        let layer = e.sprite().unwrap().active_layer().unwrap();
+        tools.select(&mut e, ToolId::Curve);
+        let p = |x: f64, y: f64| ToolPointer::at(x, y, false, Modifiers::NONE);
+        tools.active_mut().down(&mut e, p(0.5, 0.5));
+        tools.active_mut().drag(&mut e, p(6.5, 0.5));
+        tools.active_mut().up(&mut e, p(6.5, 0.5));
+        // The Palette panel replacing a colour edits the cel's pixels in place, curve and all.
+        e.sprite_mut().unwrap().get_writable(layer, 0).set(7, 7, 0xFF12_3456);
+        tools.active_mut().hover(&mut e, p(3.5, 5.5));
+        let buffer = e.sprite().unwrap().get_buffer(layer, 0).unwrap().clone();
+        assert_eq!(buffer.get(3, 5), argb::BLACK);
+        assert_eq!(buffer.get(3, 0), 0);
     }
 
     #[test]
