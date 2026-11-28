@@ -869,7 +869,7 @@ impl Render for SettingsView {
                 crate::focus::list_item(tree_item)
                     .min_h(px(d.settings_nav_item_min_height))
                     .map(|d| {
-                        let (top, bottom) = tree_item_margins(usize::from(page.level), visible.get(n + 1).map(|next| usize::from(next.level)));
+                        let (top, bottom) = tree_item_margins(usize::from(page.level), visible.get(n + 1).map(|next| usize::from(next.level)), window.scale_factor());
                         d.mt(px(top)).mb(px(bottom))
                     })
                     .rounded(px(4.0))
@@ -1078,27 +1078,36 @@ const TREE_CHEVRON_MARGIN: f32 = 12.0;
 /// Where a level-0 item's content starts: the chevron's column, as wide on an item without children.
 const TREE_CHEVRON_COLUMN: f32 = TREE_CHEVRON_MARGIN + TREE_CHEVRON_SIZE + TREE_CHEVRON_MARGIN;
 
-/// The top and bottom margins of an item at `level` followed by one at `next` (`None` at the end). Each `TreeViewItem`
-/// has `Margin` 0,1 around its header and its children, so a parent's bottom margin comes after its last child: 1px
-/// from a parent to its first child, 2 between siblings, 3 from a last child to the next parent.
-fn tree_item_margins(level: usize, next: Option<usize>) -> (f32, f32) {
-    let next = next.unwrap_or(0);
-    let bottom = if next > level { 0 } else { 1 + level - next };
-    (1.0, bottom as f32)
+/// `v` rounded to whole device pixels at `scale` device pixels a pixel, as Avalonia's layout rounding does
+/// (`Math.Round`: halves to even).
+fn layout_round(v: f32, scale: f32) -> f32 {
+    (v * scale).round_ties_even() / scale
 }
 
-/// The expanded chevron's outline in the toggle whose top left corner is `origin`: the `Path` has `Stretch="Uniform"`
-/// and is centred, so the path's 20 x 10 bounds are scaled to 12 x 6 in the 12px square.
-fn tree_chevron_points(origin: (f32, f32)) -> [(f32, f32); 6] {
+/// The top and bottom margins of an item at `level` followed by one at `next` (`None` at the end), at `scale` device
+/// pixels a pixel. Each `TreeViewItem` has `Margin` 0,1 around its header and its children, so a parent's bottom margin
+/// comes after its last child: 1px from a parent to its first child, 2 between siblings, 3 from a last child to the next
+/// parent. Avalonia rounds each item's margin to device pixels on its own, so the margins a row ends add up rounded.
+fn tree_item_margins(level: usize, next: Option<usize>, scale: f32) -> (f32, f32) {
+    let next = next.unwrap_or(0);
+    let unit = layout_round(1.0, scale);
+    let ends = if next > level { 0 } else { 1 + level - next };
+    (unit, ends as f32 * unit)
+}
+
+/// The expanded chevron's outline in the toggle whose top left corner is `origin`, at `device` device pixels a pixel:
+/// the `Path` has `Stretch="Uniform"` and is centred, so the path's 20 x 10 bounds are scaled to 12 x 6 in the 12px
+/// square, 3px down (rounded to device pixels as Avalonia arranges it).
+fn tree_chevron_points(origin: (f32, f32), device: f32) -> [(f32, f32); 6] {
     let scale = TREE_CHEVRON_SIZE / 20.0;
-    let top = origin.1 + (TREE_CHEVRON_SIZE - 10.0 * scale) / 2.0;
+    let top = origin.1 + layout_round((TREE_CHEVRON_SIZE - 10.0 * scale) / 2.0, device);
     TREE_CHEVRON_EXPANDED.map(|(x, y)| (origin.0 + x * scale, top + y * scale))
 }
 
 /// How far below the item's top the toggle is, in an item `height` tall at `scale` device pixels a pixel: centred, and
 /// rounded to device pixels as Avalonia's layout rounding does (`Math.Round`, halves to even).
 fn tree_chevron_top(height: f32, scale: f32) -> f32 {
-    ((height - TREE_CHEVRON_SIZE) / 2.0 * scale).round_ties_even() / scale
+    layout_round((height - TREE_CHEVRON_SIZE) / 2.0, scale)
 }
 
 /// A tree item's expanded chevron (`PART_ExpandCollapseChevron`), filled in `color`: the toggle is 12px from the item's
@@ -1108,8 +1117,9 @@ fn tree_chevron(color: Rgba8) -> impl IntoElement {
         |_, _, _| (),
         move |bounds, _, window, _| {
             let x = f32::from(bounds.origin.x);
-            let y = f32::from(bounds.origin.y) + tree_chevron_top(f32::from(bounds.size.height), window.scale_factor());
-            let pts = tree_chevron_points((x, y)).map(|(x, y)| gpui::point(px(x), px(y)));
+            let scale = window.scale_factor();
+            let y = f32::from(bounds.origin.y) + tree_chevron_top(f32::from(bounds.size.height), scale);
+            let pts = tree_chevron_points((x, y), scale).map(|(x, y)| gpui::point(px(x), px(y)));
             let mut path = gpui::PathBuilder::fill();
             path.add_polygon(&pts, true);
             if let Ok(path) = path.build() {
@@ -1130,11 +1140,13 @@ mod tests {
 
     #[test]
     fn the_tree_chevron_fills_the_12px_toggle_as_fluents_uniform_path_does() {
-        let pts = tree_chevron_points((12.0, 10.0));
+        let pts = tree_chevron_points((12.0, 10.0), 1.0);
         let bounds = pts.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)));
         // 20 x 10 scaled to 12 x 6, centred vertically in the square at (12, 10); the tip at the middle of the bottom.
         assert_eq!(bounds, (12.0, 13.0, 24.0, 19.0));
         assert_eq!(pts[1], (18.0, 19.0));
+        // At 150% the 3px offset is 4.5 device pixels, which Avalonia arranges at 4.
+        assert_eq!(tree_chevron_points((0.0, 0.0), 1.5)[3].1, 4.0 / 1.5);
         // The toggle is centred on the item and rounded as Avalonia rounds: halves go to even.
         assert_eq!(tree_chevron_top(32.0, 1.0), 10.0);
         assert_eq!(tree_chevron_top(29.0, 1.0), 8.0);
@@ -1148,14 +1160,17 @@ mod tests {
     fn a_parents_margin_comes_after_its_children() {
         // General, Notifications, Image, Effects, Thumbnail, Capture (Task settings).
         let levels = [0, 1, 0, 1, 1, 0];
-        let margins = |n: usize| tree_item_margins(levels[n], levels.get(n + 1).copied());
+        let margins = |n: usize| tree_item_margins(levels[n], levels.get(n + 1).copied(), 1.0);
         let gaps: Vec<f32> = (0..levels.len() - 1).map(|n| margins(n).1 + margins(n + 1).0).collect();
         assert_eq!(gaps, [1.0, 3.0, 1.0, 2.0, 3.0]);
         // A flat list (Application settings): 2px between items, 1 at either end.
-        assert_eq!(tree_item_margins(0, Some(0)), (1.0, 1.0));
-        assert_eq!(tree_item_margins(0, None), (1.0, 1.0));
+        assert_eq!(tree_item_margins(0, Some(0), 1.0), (1.0, 1.0));
+        assert_eq!(tree_item_margins(0, None, 1.0), (1.0, 1.0));
         // The last child closes its parent too.
-        assert_eq!(tree_item_margins(1, None), (1.0, 2.0));
+        assert_eq!(tree_item_margins(1, None, 1.0), (1.0, 2.0));
+        // At 175% each 1px margin is 2 device pixels, so a last child's gap to the next parent is 6, not 5.25 rounded.
+        let (child_bottom, parent_top) = (tree_item_margins(1, Some(0), 1.75).1, tree_item_margins(0, None, 1.75).0);
+        assert_eq!(((child_bottom + parent_top) * 1.75).round(), 6.0);
     }
 
     #[test]
