@@ -272,8 +272,8 @@ pub fn suggestion_list(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ListRows {
     /// A `ComboBox`'s `ComboBoxItem`s: ShareX's padding 10,8 and radius 4, 6px in from the sides and touching each
-    /// other, in Fluent's popup with 4px above the first and below the last (`ComboBoxDropdownContentMargin`).
-    /// Measured on the reference: 34px apart, the selected one 34px tall, 6px from the border.
+    /// other, with 6px above the first and below the last. Measured on the reference: 34px apart, the selected one
+    /// 34px tall and 6px from the border on every side (a six-item list is 218px: 1 + 6 + 6 * 34 + 6 + 1).
     ComboBox,
     /// An `AutoCompleteBox`'s `ListBoxItem`s: Fluent's padding 12,9,12,12 with square corners, as wide as the popup
     /// (the `ListBox` has a -1,0 margin over its 1px border, `AutoCompleteListPadding`), with 2px above and below
@@ -299,7 +299,7 @@ struct ListGeometry {
 impl ListRows {
     const fn geometry(self) -> ListGeometry {
         match self {
-            ListRows::ComboBox => ListGeometry { padding: [10.0, 8.0, 10.0, 8.0], inset: 6.0, padding_y: 4.0, radius: 4.0, max_height: 504.0 },
+            ListRows::ComboBox => ListGeometry { padding: [10.0, 8.0, 10.0, 8.0], inset: 6.0, padding_y: 6.0, radius: 4.0, max_height: 504.0 },
             // 12px left of the text from the popup's outer edge: the row starts on the border, 1px out.
             ListRows::ListBox => ListGeometry { padding: [11.0, 9.0, 12.0, 12.0], inset: 0.0, padding_y: 2.0, radius: 0.0, max_height: 374.0 },
         }
