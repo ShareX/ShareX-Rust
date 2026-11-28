@@ -20,7 +20,7 @@ use crate::palettes;
 use crate::sprite::Sprite;
 
 /// How the frames are laid out on a sprite sheet.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SheetLayout {
     #[default]
     Horizontal,
