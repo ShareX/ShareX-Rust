@@ -22,6 +22,9 @@ pub(crate) fn rgba(c: u32) -> Rgba8 {
     Rgba8 { r: (c >> 16) as u8, g: (c >> 8) as u8, b: c as u8, a: (c >> 24) as u8 }
 }
 
+/// Segoe UI's line height relative to its size ((ascender 2210 + descender 514) / 2048), `FormattedText.Height`.
+const SEGOE_LINE_HEIGHT: f32 = 2724.0 / 2048.0;
+
 /// A slice as `OverlayContext.Slice` draws it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SliceOverlay {
@@ -212,9 +215,12 @@ fn paint_slice(window: &mut Window, o: Point<Pixels>, s: &SliceOverlay) {
         if let Some((image, w, h)) = text_image(name, pm::SLICE_LABEL_SIZE, pc::SLICE_LABEL_TEXT, false, scale) {
             let (w, h) = (w as f32 / scale, h as f32 / scale);
             // `new Rect(a.X, a.Y - text.Height - 2, text.Width + 6, text.Height + 2)`, the text 3 in and 1 down.
-            let (lx, ly) = (ox + l as f32, oy + t as f32 - h - 2.0);
-            window.paint_quad(fill(Bounds::new(point(px(lx), px(ly)), size(px(w + 6.0), px(h + 2.0))), hsla(s.pen)));
-            let tb = Bounds::new(point(px(lx + 3.0), px(ly + 1.0)), size(px(w), px(h)));
+            // `text.Height` is Segoe UI's line height ((2210 + 514) / 2048 of the size), less than the glyph image's;
+            // measured against the reference, the glyph image then sits 2px below the label's top.
+            let line = pm::SLICE_LABEL_SIZE * SEGOE_LINE_HEIGHT;
+            let (lx, ly) = (ox + l as f32, oy + t as f32 - line - 2.0);
+            window.paint_quad(fill(Bounds::new(point(px(lx), px(ly)), size(px(w + 6.0), px(line + 2.0))), hsla(s.pen)));
+            let tb = Bounds::new(point(px(lx + 3.0), px(ly + 2.0)), size(px(w), px(h)));
             let _ = window.paint_image(tb, tb, Corners::default(), image, 0, false);
         }
     }

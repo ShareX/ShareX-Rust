@@ -144,8 +144,10 @@ fn paint(f: &RulerFrame, bounds: Bounds<Pixels>, window: &mut Window) {
         if let Some((image, w, h)) = text_image(&value.to_string(), pm::RULER_LABEL_SIZE, pc::RULER_TICK, f.vertical, scale) {
             let (w, h) = (w as f32 / scale, h as f32 / scale);
             // Horizontal: right of the tick at the top. Vertical: turned a quarter left, ending 2px above the tick.
+            // Measured against the reference, Avalonia's text box puts the digits 1px further down its line (and so
+            // 1px right and down on the vertical ruler) than ours.
             let at = at as f32;
-            let place = if f.vertical { point(px(bx), px(by + at - 2.0 - h)) } else { point(px(bx + at + 2.0), px(by)) };
+            let place = if f.vertical { point(px(bx + 1.0), px(by + at - 2.0 - h + 1.0)) } else { point(px(bx + at + 2.0), px(by + 1.0)) };
             let b = Bounds::new(place, size(px(w), px(h)));
             let _ = window.paint_image(b, b, Corners::default(), image, 0, false);
         }
