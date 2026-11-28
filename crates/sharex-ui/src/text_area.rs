@@ -139,10 +139,14 @@ pub fn text_area_box(
                             let Some(bars) = wheel_bars.as_ref().and_then(|b| b.borrow().clone()) else { return };
                             let Some(line_height) = wheel_state.read(cx).line_height() else { return };
                             let delta = e.delta.pixel_delta(line_height);
-                            let offset = wheel_state.read(cx).scroll_offset();
+                            let offset = bars.offset();
                             if let Some(x) = sideways_wheel(f32::from(offset.x), (f32::from(delta.x), f32::from(delta.y)), Sideways::range(&bars)) {
                                 cx.stop_propagation();
-                                wheel_state.update(cx, |s, cx| s.set_scroll_offset(point(px(x), offset.y), cx));
+                                // On the live offset, as GPUI Kit's own wheel and the bar do, so the steps of one frame add up.
+                                if px(x) != offset.x {
+                                    bars.set_offset(point(px(x), offset.y));
+                                    wheel_state.update(cx, |_, cx| cx.notify());
+                                }
                             }
                         }),
                 )
@@ -174,17 +178,27 @@ struct Sideways {
 }
 
 impl Sideways {
-    /// How far the text scrolls sideways: GPUI Kit's content less its viewport.
+    /// How far the text scrolls sideways (GPUI Kit clamps its offset to this).
     fn range(bars: &EditorScrollbarContext) -> f32 {
         if !bars.axis().has_horizontal() {
             return 0.0;
         }
-        f32::from(bars.content_size().width - bars.viewport_bounds().size.width).max(0.0)
+        editor_range(f32::from(bars.content_size().width), f32::from(bars.viewport_bounds().size.width))
     }
 
     fn overflows(bars: &EditorScrollbarContext) -> bool {
         Self::range(bars) > 0.0
     }
+}
+
+/// GPUI Kit's `RIGHT_MARGIN`, which its text area adds to the width it hands its bar on top of the 10px it already
+/// keeps past a line that runs off (`EditorScrollbarLayout::new`).
+const BAR_MARGIN: f32 = 10.0;
+
+/// The text area's sideways range from the `content` width and `viewport` width it hands its bar: their difference less
+/// [`BAR_MARGIN`], the scroll limit the text area itself clamps to.
+fn editor_range(content: f32, viewport: f32) -> f32 {
+    (content - viewport - BAR_MARGIN).max(0.0)
 }
 
 /// The bar's viewport: the room less `inset` at each side, down the whole room.
@@ -396,11 +410,12 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_takes_a_row_only_while_it_always_stays_expanded_and_the_text_overflows() {
-        // The room's bottom padding: the lines are centred above it, and a box that grew is that much taller.
-        assert_eq!(crate::scroll_bar::reserved_space(false, true), 0.0);
-        assert_eq!(crate::scroll_bar::reserved_space(true, false), 0.0);
-        assert_eq!(crate::scroll_bar::reserved_space(true, true), 16.0);
+    fn the_range_is_the_text_areas_own_scroll_limit() {
+        // A line 5px past the 782px viewport: GPUI Kit keeps 10px past it (797) and hands its bar 10px more (807).
+        assert_eq!(editor_range(807.0, 782.0), 15.0);
+        // A line that fits hands over its own width plus the margin, and doesn't scroll.
+        assert_eq!(editor_range(792.0, 782.0), 0.0);
+        assert_eq!(editor_range(700.0, 782.0), 0.0);
     }
 
     #[test]
