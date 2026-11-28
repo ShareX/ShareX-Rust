@@ -173,3 +173,84 @@ mod tests {
         assert!(values.windows(2).all(|w| w[0] <= w[1]));
     }
 }
+
+/// `System.Random` with a seed (.NET's `Net5CompatSeedImpl`, Knuth's subtractive generator), so a tool's random
+/// output can be checked against C# with the same seed.
+#[derive(Clone, Debug)]
+pub struct NetRandom {
+    seed_array: [i32; 56],
+    inext: usize,
+    inextp: usize,
+}
+
+impl NetRandom {
+    const MBIG: i32 = i32::MAX;
+    const MSEED: i32 = 161_803_398;
+
+    pub fn new(seed: i32) -> Self {
+        let mut seed_array = [0i32; 56];
+        let subtraction = if seed == i32::MIN { i32::MAX } else { seed.abs() };
+        let mut mj = Self::MSEED - subtraction;
+        seed_array[55] = mj;
+        let mut mk = 1;
+        let mut ii = 0;
+        for _ in 1..55 {
+            ii += 21;
+            if ii >= 55 {
+                ii -= 55;
+            }
+            seed_array[ii] = mk;
+            mk = mj - mk;
+            if mk < 0 {
+                mk += Self::MBIG;
+            }
+            mj = seed_array[ii];
+        }
+        for _ in 1..5 {
+            for i in 1..56 {
+                let mut n = i + 30;
+                if n >= 55 {
+                    n -= 55;
+                }
+                seed_array[i] = seed_array[i].wrapping_sub(seed_array[1 + n]);
+                if seed_array[i] < 0 {
+                    seed_array[i] += Self::MBIG;
+                }
+            }
+        }
+        Self { seed_array, inext: 0, inextp: 21 }
+    }
+
+    /// A generator seeded from the clock, for use outside tests (C# `new Random()` is unseeded).
+    pub fn from_time() -> Self {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() ^ d.as_secs() as u32);
+        Self::new((nanos & 0x7FFF_FFFF) as i32)
+    }
+
+    fn internal_sample(&mut self) -> i32 {
+        let mut next = self.inext + 1;
+        if next >= 56 {
+            next = 1;
+        }
+        let mut nextp = self.inextp + 1;
+        if nextp >= 56 {
+            nextp = 1;
+        }
+        let mut value = self.seed_array[next].wrapping_sub(self.seed_array[nextp]);
+        if value == Self::MBIG {
+            value -= 1;
+        }
+        if value < 0 {
+            value += Self::MBIG;
+        }
+        self.seed_array[next] = value;
+        self.inext = next;
+        self.inextp = nextp;
+        value
+    }
+
+    /// `Random.NextDouble()`.
+    pub fn next_double(&mut self) -> f64 {
+        self.internal_sample() as f64 * (1.0 / Self::MBIG as f64)
+    }
+}

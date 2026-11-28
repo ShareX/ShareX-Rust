@@ -7990,6 +7990,7 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
+ "sharex-l10n",
  "zip",
 ]
 
