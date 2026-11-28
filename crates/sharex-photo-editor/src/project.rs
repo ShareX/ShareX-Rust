@@ -594,7 +594,7 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<PhotoDocument, ProjectErro
             position: point_value(n, "Position")?.unwrap_or_default(),
             author: text_value(n, "Author")?.unwrap_or(d.author),
             text: text_value(n, "Text")?.unwrap_or(d.text),
-            color: color_value(n, "Color")?.unwrap_or(d.color),
+            color: color_member(n, "Color", d.color)?,
         });
     }
     for c in objects(&dto, "Counts")? {
@@ -607,7 +607,7 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<PhotoDocument, ProjectErro
             let d = CountGroup::default();
             doc.count_groups.push(CountGroup {
                 name: text_value(g, "Name")?.unwrap_or(d.name),
-                color: color_value(g, "Color")?.unwrap_or(d.color),
+                color: color_member(g, "Color", d.color)?,
                 marker_size: num(g, "MarkerSize", d.marker_size)?,
                 label_size: num(g, "LabelSize", d.label_size)?,
                 visible: boolean(g, "Visible", d.visible)?,
@@ -712,7 +712,7 @@ impl<R: Read + Seek> Reader<R> {
             LayerKind::Group => {
                 let mut group = Layer::group(name);
                 let mut children = Vec::new();
-                for child in objects(d, "Children")? {
+                for child in nullable_objects(d, "Children")? {
                     children.push(self.layer(child)?);
                 }
                 if let LayerContent::Group(g) = &mut group.content {
@@ -744,7 +744,7 @@ impl<R: Read + Seek> Reader<R> {
                 let file = text_value(d, "Source")?.ok_or_else(|| invalid("Smart object source is missing."))?;
                 let mut smart = SmartObjectContent::new(Surface::from_pixmap(self.png(&file)?));
                 smart.transform = matrix_value(d, "Transform")?.unwrap_or(Matrix::IDENTITY);
-                for f in objects(d, "SmartFilters")? {
+                for f in nullable_objects(d, "SmartFilters")? {
                     // C# restores each recipe through its filter registry (`SmartFilterFactory.Restore`, the imaging
                     // port, #123) and drops recipes it does not know; here every stored recipe is kept.
                     let recipe = f.value("Recipe").map(recipe_value).transpose()?.unwrap_or_default();
@@ -809,11 +809,31 @@ fn objects<'a>(o: &'a Json, key: &str) -> Result<&'a [Json], ProjectError> {
     Ok(items)
 }
 
-/// An array member, empty when missing.
+/// An array member, empty when missing. Null fails: C# sets the list to null and the load then fails on it.
 fn list<'a>(o: &'a Json, key: &str) -> Result<&'a [Json], ProjectError> {
-    match o.value(key) {
+    match o.get(key) {
         None => Ok(&[]),
+        Some(Json::Null) => Err(invalid(format!("{key} is null"))),
         Some(v) => v.as_array().ok_or_else(|| invalid(format!("{key} is not a list"))),
+    }
+}
+
+/// The objects of an array member C# declares nullable (`Children`, `SmartFilters`): null reads as none.
+fn nullable_objects<'a>(o: &'a Json, key: &str) -> Result<&'a [Json], ProjectError> {
+    if o.get(key) == Some(&Json::Null) {
+        return Ok(&[]);
+    }
+    objects(o, key)
+}
+
+/// A colour member C# declares as a plain `SKColor`: the default when missing, and black for null, which the
+/// converter cannot parse (`ColorMath.TryParseHex`).
+fn color_member(o: &Json, key: &str, default: Color) -> Result<Color, ProjectError> {
+    match o.get(key) {
+        None => Ok(default),
+        Some(Json::Null) => Ok(Color::BLACK),
+        Some(Json::Str(s)) => Ok(parse_color(s)),
+        Some(_) => Err(invalid(format!("{key} is not a colour"))),
     }
 }
 
@@ -844,7 +864,16 @@ fn enum_value<T: Copy>(o: &Json, key: &str, all: &[T], id: fn(T) -> &'static str
     match o.get(key) {
         None => Ok(None),
         Some(Json::Null) => Err(invalid(format!("{key} is null"))),
-        Some(Json::Str(s)) => all.iter().copied().find(|&v| id(v).eq_ignore_ascii_case(s)).map(Some).ok_or_else(|| invalid(format!("{key} has an unknown value"))),
+        // `JsonStringEnumConverter` also reads a number written as text and ignores surrounding spaces. It takes any
+        // number, member or not; a number with no member cannot be held here, so it fails (C# would carry the
+        // undefined value on).
+        Some(Json::Str(s)) => {
+            let s = s.trim();
+            match s.parse::<i32>() {
+                Ok(i) => all.get(i as usize).copied().map(Some).ok_or_else(|| invalid(format!("{key} has an unknown value"))),
+                Err(_) => all.iter().copied().find(|&v| id(v).eq_ignore_ascii_case(s)).map(Some).ok_or_else(|| invalid(format!("{key} has an unknown value"))),
+            }
+        }
         Some(v) => v.as_i32().and_then(|i| all.get(i as usize).copied()).map(Some).ok_or_else(|| invalid(format!("{key} has an unknown value"))),
     }
 }
@@ -923,7 +952,7 @@ fn path_value(p: &Json) -> Result<VectorPath, ProjectError> {
 fn style_value(o: &Json) -> Result<LayerStyle, ProjectError> {
     object(o, "Style")?;
     let d = LayerStyle::default();
-    let c = |key: &str, dflt: Color| color_value(o, key).map(|v| v.unwrap_or(dflt));
+    let c = |key: &str, dflt: Color| color_member(o, key, dflt);
     Ok(LayerStyle {
         drop_shadow: boolean(o, "DropShadow", d.drop_shadow)?,
         shadow_color: c("ShadowColor", d.shadow_color)?,
@@ -958,7 +987,7 @@ fn gradient_value(o: &Json) -> Result<GradientDefinition, ProjectError> {
     for st in list(o, "Stops")? {
         object(st, "A gradient stop")?;
         // The record's constructor gets `default(SKColor)`, transparent black, for a missing colour.
-        stops.push(GradientStop { position: num(st, "Position", 0.0)?, color: color_value(st, "Color")?.unwrap_or(Color::rgba(0, 0, 0, 0)) });
+        stops.push(GradientStop { position: num(st, "Position", 0.0)?, color: color_member(st, "Color", Color::rgba(0, 0, 0, 0))? });
     }
     Ok(GradientDefinition {
         name: text_value(o, "Name")?.unwrap_or_else(|| sharex_l10n::tr(s::GradientEditorDialog_Custom).to_string()),
@@ -973,7 +1002,16 @@ fn gradient_value(o: &Json) -> Result<GradientDefinition, ProjectError> {
 /// Ordered `Dictionary<string, float>` members.
 fn values_value(v: &Json, key: &str) -> Result<Vec<(String, f32)>, ProjectError> {
     let members = v.as_object().ok_or_else(|| invalid(format!("{key} is not an object")))?;
-    members.iter().map(|(k, n)| n.as_f32().map(|f| (k.clone(), f)).ok_or_else(|| invalid(format!("{key}.{k} is not a number")))).collect()
+    let mut out: Vec<(String, f32)> = Vec::with_capacity(members.len());
+    for (k, n) in members {
+        let f = n.as_f32().ok_or_else(|| invalid(format!("{key}.{k} is not a number")))?;
+        // A key written twice keeps its first place and its last value, as a `Dictionary` reads it.
+        match out.iter_mut().find(|(e, _)| e == k) {
+            Some(entry) => entry.1 = f,
+            None => out.push((k.clone(), f)),
+        }
+    }
+    Ok(out)
 }
 
 /// `AdjustmentSettings`: built for its kind (`new AdjustmentSettings(kind)`), then the stored members over it.
@@ -981,6 +1019,9 @@ fn adjustment_value(o: &Json) -> Result<AdjustmentSettings, ProjectError> {
     object(o, "Adjustment")?;
     let kind = enum_value(o, "Kind", AdjustmentKind::ALL, AdjustmentKind::id)?.unwrap_or(AdjustmentKind::BrightnessContrast);
     let mut a = AdjustmentSettings::new(kind);
+    if o.get("Values") == Some(&Json::Null) || o.get("Curves") == Some(&Json::Null) {
+        return Err(invalid("Values or Curves is null"));
+    }
     if let Some(v) = o.value("Values") {
         a.values = values_value(v, "Values")?;
     }
@@ -1003,9 +1044,7 @@ fn adjustment_value(o: &Json) -> Result<AdjustmentSettings, ProjectError> {
         }
         a.curves = out;
     }
-    if let Some(c) = color_value(o, "Color")? {
-        a.color = c;
-    }
+    a.color = color_member(o, "Color", a.color)?;
     a.gradient = o.value("Gradient").map(gradient_value).transpose()?;
     a.lut = match o.value("Lut") {
         None => None,
@@ -1036,13 +1075,18 @@ fn adjustment_value(o: &Json) -> Result<AdjustmentSettings, ProjectError> {
         }
     };
     let colors = |key: &str| -> Result<Option<Vec<Color>>, ProjectError> {
-        match o.value(key) {
+        match o.get(key) {
             None => Ok(None),
+            Some(Json::Null) => Err(invalid(format!("{key} is null"))),
             Some(v) => v
                 .as_array()
                 .ok_or_else(|| invalid(format!("{key} is not a list")))?
                 .iter()
-                .map(|c| c.as_str().map(parse_color).ok_or_else(|| invalid(format!("{key} holds something not a colour"))))
+                .map(|c| match c {
+                    // A null in a `List<SKColor>` goes through the converter too, and reads as black.
+                    Json::Null => Ok(Color::BLACK),
+                    c => c.as_str().map(parse_color).ok_or_else(|| invalid(format!("{key} holds something not a colour"))),
+                })
                 .collect::<Result<Vec<_>, _>>()
                 .map(Some),
         }
@@ -1067,8 +1111,8 @@ fn recipe_value(o: &Json) -> Result<SmartFilterRecipe, ProjectError> {
             None => 0,
             Some(v) => v.as_i32().ok_or_else(|| invalid("Seed is not a whole number"))?,
         },
-        foreground: color_value(o, "Foreground")?.unwrap_or(d.foreground),
-        background: color_value(o, "Background")?.unwrap_or(d.background),
+        foreground: color_member(o, "Foreground", d.foreground)?,
+        background: color_member(o, "Background", d.background)?,
         adjustment: o.value("Adjustment").map(adjustment_value).transpose()?,
         library: match o.value("Library") {
             None => None,
@@ -1076,8 +1120,14 @@ fn recipe_value(o: &Json) -> Result<SmartFilterRecipe, ProjectError> {
                 v.as_object()
                     .ok_or_else(|| invalid("Library is not an object"))?
                     .iter()
-                    .map(|(k, s)| s.as_str().map(|s| (k.clone(), s.to_string())).ok_or_else(|| invalid("A library value is not text")))
-                    .collect::<Result<_, _>>()?,
+                    .try_fold(Vec::<(String, String)>::new(), |mut out, (k, s)| {
+                        let s = s.as_str().ok_or_else(|| invalid("A library value is not text"))?.to_string();
+                        match out.iter_mut().find(|(e, _)| e == k) {
+                            Some(entry) => entry.1 = s,
+                            None => out.push((k.clone(), s)),
+                        }
+                        Ok::<_, ProjectError>(out)
+                    })?,
             ),
         },
     })

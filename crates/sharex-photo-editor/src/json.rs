@@ -37,12 +37,13 @@ impl Json {
         }
     }
 
-    /// How deeply arrays and objects nest (an empty document is 0).
+    /// How deep the value goes as `System.Text.Json`'s writer counts it: each array or object a level, and a value
+    /// inside one another (so 64 arrays around a number are 65 deep, 64 empty ones 64).
     pub(crate) fn depth(&self) -> usize {
         match self {
             Json::Arr(items) => 1 + items.iter().map(Json::depth).max().unwrap_or(0),
             Json::Obj(members) => 1 + members.iter().map(|(_, v)| v.depth()).max().unwrap_or(0),
-            _ => 0,
+            _ => 1,
         }
     }
 
@@ -53,7 +54,8 @@ impl Json {
     /// A member of an object.
     pub(crate) fn get(&self, key: &str) -> Option<&Json> {
         match self {
-            Json::Obj(members) => members.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            // With a key written twice, the last one counts, as `System.Text.Json` reads it.
+            Json::Obj(members) => members.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
     }
@@ -457,6 +459,22 @@ mod tests {
         for v in [0.1f32, 1.0 / 3.0, 1e-30, 3.4e38, -0.0, 120.0, 0.75] {
             assert_eq!(Json::float(v).as_f32().unwrap().to_bits(), v.to_bits(), "{v}");
         }
+    }
+
+    #[test]
+    fn depth_counts_as_the_writer_does() {
+        let nest = |n: usize, inner: Json| (0..n).fold(inner, |v, _| Json::Arr(vec![v]));
+        // System.Text.Json writes 63 arrays around a number and 64 empty ones, and refuses one level more.
+        assert_eq!(nest(63, Json::int(1)).depth(), MAX_DEPTH);
+        assert_eq!(nest(64, Json::int(1)).depth(), MAX_DEPTH + 1);
+        assert_eq!(nest(63, Json::Arr(vec![])).depth(), MAX_DEPTH);
+        assert_eq!(nest(64, Json::Arr(vec![])).depth(), MAX_DEPTH + 1);
+    }
+
+    #[test]
+    fn the_last_of_a_repeated_key_counts() {
+        let v = parse("{\"a\": 1, \"a\": 2}").unwrap();
+        assert_eq!(v.get("a").unwrap().as_i32(), Some(2));
     }
 
     #[test]
