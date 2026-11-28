@@ -7772,6 +7772,7 @@ dependencies = [
  "sharex-image-effects",
  "sharex-imaging",
  "sharex-l10n",
+ "sharex-media",
  "sharex-ocr",
  "sharex-record",
  "sharex-region",
@@ -7923,6 +7924,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharex-media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "sharex-native-messaging-host"
 version = "0.1.0"
 dependencies = [
@@ -7953,9 +7964,13 @@ name = "sharex-photo-editor"
 version = "0.1.0"
 dependencies = [
  "cosmic-text 0.14.2",
+ "image",
+ "serde",
+ "serde_json",
  "sharex-imaging",
  "sharex-l10n",
  "tiny-skia",
+ "zip",
 ]
 
 [[package]]
