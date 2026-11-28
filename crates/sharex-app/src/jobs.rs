@@ -660,6 +660,26 @@ fn draw_cursor(screenshot: &mut Screenshot) {
 
 /// `CaptureRegionTransparent`: a rectangle drawn over the live desktop, captured once the selection is gone.
 fn transparent_region(task: TaskSettings, cx: &mut App) {
+    transparent_region_in(task, false, cx);
+}
+
+/// `new CaptureRegionTransparent().Capture(autoHide)` from the main window's Capture menu: with `hide` the main window
+/// is hidden first (250 ms, as `CaptureBase` waits) and shown again once the region is captured or cancelled.
+pub fn transparent_region_from_menu(task: TaskSettings, hide: bool, cx: &mut App) {
+    if !hide {
+        return transparent_region_in(task, false, cx);
+    }
+    cx.spawn(async move |cx| {
+        let hidden = cx.update(crate::main_window::hide_for_capture);
+        if hidden {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+        }
+        let _ = cx.update(|cx| transparent_region_in(task, hidden, cx));
+    })
+    .detach();
+}
+
+fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut App) {
     let auto_hide_notification = task.general().toast_window_auto_hide;
     if auto_hide_notification {
         crate::notification::close_active(cx);
@@ -675,7 +695,12 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
     };
     let Some(screen) = screen else { return };
     let result = sharex_region::select_transparent_region(screen, rc.active_monitor_mode, cx, move |rect, cx| {
-        let Some(rect) = rect else { return };
+        let Some(rect) = rect else {
+            if restore_main_window {
+                crate::main_window::restore_after_capture(cx);
+            }
+            return;
+        };
         // A notification shown while selecting is closed too, before the frame below.
         if auto_hide_notification {
             crate::notification::close_active(cx);
@@ -690,6 +715,9 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
                 let screenshot = sharex_capture::capture_all();
                 if auto_hide_notification {
                     crate::notification::release(cx);
+                }
+                if restore_main_window {
+                    crate::main_window::restore_after_capture(cx);
                 }
                 let mut screenshot = match screenshot {
                     Ok(s) => s,
@@ -716,6 +744,9 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
     });
     if let Err(e) = result {
         log::error!("transparent region capture failed: {e:#}");
+        if restore_main_window {
+            crate::main_window::restore_after_capture(cx);
+        }
     }
 }
 

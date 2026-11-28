@@ -97,7 +97,10 @@ fn capture_menu(cx: &App, hide: bool) -> Vec<FlyoutEntry> {
         FlyoutEntry::parent(tr(m::MainMenuBuilder_Window), i::WINDOW, move |cx| window_menu(cx, hide)),
         FlyoutEntry::parent(tr(m::MainMenuBuilder_Monitor), i::MONITOR, move |cx| monitor_menu(cx, hide)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_Region), i::REGION, self::capture(CaptureKind::Region, hide)),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_RegionTransparent), i::REGION_TRANSPARENT, not_ported("Region (Transparent)")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_RegionTransparent), i::REGION_TRANSPARENT, move |cx| {
+            let task = AppState::get(cx).default_task_settings();
+            jobs::transparent_region_from_menu(task, hide, cx);
+        }),
         FlyoutEntry::item(tr(m::MainMenuBuilder_LastRegion), i::LAST_REGION, self::capture(CaptureKind::LastRegion, hide)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenRecording), i::SCREEN_RECORDING, job(HotkeyType::ScreenRecorder)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenRecordingGif), i::FILM, job(HotkeyType::ScreenRecorderGIF)),
@@ -191,7 +194,7 @@ fn upload_menu(_: &App) -> Vec<FlyoutEntry> {
         }),
         FlyoutEntry::item(tr(m::MainMenuBuilder_UploadText), i::FILE_TEXT, job(HotkeyType::UploadText)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_UploadUrl), i::LINK, job(HotkeyType::UploadURL)),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_DragAndDropUpload), i::DRAG_DROP_UPLOAD, not_ported("Drag and drop upload")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_DragAndDropUpload), i::DRAG_DROP_UPLOAD, job(HotkeyType::DragDropUpload)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_ShortenUrl), i::SHORT_LINK, job(HotkeyType::ShortenURL)),
     ]
 }
@@ -385,7 +388,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
         ToolCategory::new(
             tr(m::MainMenuBuilder_ToolCategoryImages),
             vec![
-                t!(MainMenuBuilder_BackgroundRemover, i::BACKGROUND_REMOVER),
+                ToolEntry { action: Rc::new(job(HotkeyType::BackgroundRemover)), ..t!(MainMenuBuilder_BackgroundRemover, i::BACKGROUND_REMOVER) },
                 ToolEntry { action: Rc::new(job(HotkeyType::IconConverter)), ..t!(MainMenuBuilder_IconConverter, i::ICON_CONVERTER) },
                 ToolEntry { action: Rc::new(job(HotkeyType::ImageBeautifier)), ..t!(MainMenuBuilder_ImageBeautifier, i::IMAGE_BEAUTIFIER) },
                 ToolEntry { action: Rc::new(job(HotkeyType::ImageCombiner)), ..t!(MainMenuBuilder_ImageCombiner, i::COMBINE) },
@@ -420,7 +423,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 hash_checker,
                 index_folder,
                 { let mut e = t!(MainMenuBuilder_Metadata, i::TAG); e.action = Rc::new(job(HotkeyType::Metadata)); e },
-                t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION),
+                ToolEntry { action: Rc::new(job(HotkeyType::OCR)), ..t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION) },
                 ToolEntry { action: Rc::new(job(HotkeyType::QRCode)), ..t!(MainMenuBuilder_QRCode, i::QR_CODE) },
                 t!(MainMenuBuilder_RemoteStorageBrowser, i::REMOTE_STORAGE_BROWSER),
             ],
@@ -736,13 +739,42 @@ fn debug_menu(cx: &App) -> Vec<FlyoutEntry> {
         FlyoutEntry::item(tr(m::MainMenuBuilder_DisplayDiagnostics), i::MONITOR, crate::display_diagnostics_window::show),
     ];
     if uploads {
-        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestImageUpload), i::IMAGE_UPLOAD, not_ported("Test image upload")));
-        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestTextUpload), i::FILE_UPLOAD, not_ported("Test text upload")));
-        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestFileUpload), i::UPLOAD, not_ported("Test file upload")));
-        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestUrlShortener), i::SHORT_LINK, not_ported("Test URL shortener")));
-        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestUrlSharing), i::SHARE, not_ported("Test URL sharing")));
+        // `MainFormCommand.Test*`: the ShareX logo, a line of text and the website, with the default task.
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestImageUpload), i::IMAGE_UPLOAD, |cx| test_image_upload(false, cx)));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestTextUpload), i::FILE_UPLOAD, |cx| {
+            let task = AppState::get(cx).default_task_settings();
+            crate::upload_jobs::upload_text(tr(m::MainForm_tsmiTestTextUpload_Click_Text_upload_test).to_owned(), task, false, cx);
+        }));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestFileUpload), i::UPLOAD, |cx| test_image_upload(true, cx)));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestUrlShortener), i::SHORT_LINK, |cx| {
+            let task = AppState::get(cx).default_task_settings();
+            crate::upload_jobs::shorten_url(WEBSITE.to_owned(), task, cx);
+        }));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestUrlSharing), i::SHARE, |cx| {
+            let task = AppState::get(cx).default_task_settings();
+            crate::upload_jobs::share_url(WEBSITE.to_owned(), task, cx);
+        }));
     }
     v
+}
+
+/// `Links.Website`.
+const WEBSITE: &str = "https://getsharex.com";
+
+/// `UploadManager.UploadImage(ShareXResources.Logo)`, or with `as_file` `UploadImage(Logo, ImageDestination.FileUploader,
+/// DefaultTaskSettings.FileDestination)`: the logo uploaded and nothing else (`AfterCaptureJob = UploadImageToHost`).
+fn test_image_upload(as_file: bool, cx: &mut App) {
+    static LOGO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
+    let Ok(logo) = image::load_from_memory_with_format(LOGO, image::ImageFormat::Png) else { return };
+    let mut task = AppState::get(cx).default_task_settings();
+    task.use_default_after_capture_job = false;
+    task.after_capture_job = AfterCaptureTasks::UploadImageToHost;
+    if as_file {
+        task.use_default_destinations = false;
+        task.image_destination = "FileUploader".to_owned();
+        task.image_file_destination = task.file_destination.clone();
+    }
+    crate::tasks::run_capture_task(logo.into_rgba8(), Default::default(), task, cx);
 }
 
 /// `BuildTrayMenu`.
