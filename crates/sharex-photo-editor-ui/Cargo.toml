@@ -1,0 +1,8 @@
+[package]
+name = "sharex-photo-editor-ui"
+description = "The Photo editor window (ShareX.PhotoEditor/UI and Integration): documents and the canvas, menus and commands, panels, the toolbar and options bar, and dialogs, on the sharex-photo-editor core."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
