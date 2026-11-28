@@ -243,12 +243,12 @@ pub fn code_menu_opens_on_focus(gained: bool, open: bool, disabled: bool) -> boo
     gained && !open && !disabled
 }
 
-/// Whether a code menu opens on the release of the left button (`textBox.PointerReleased`): the box sees the release
-/// when it is over the box, or when the press began in it (`TextBox` captures the pointer on a press). Not while the
-/// menu is open, nor for a disabled box. A press outside the menu closes it first, so a click on the box closes it
-/// and opens it again, as in C#.
-pub fn code_menu_opens_on_release(pressed_in_box: bool, over_box: bool, open: bool, disabled: bool) -> bool {
-    (pressed_in_box || over_box) && !open && !disabled
+/// Whether a code menu opens on the release of the left button (`textBox.PointerReleased`): the release of a press
+/// that began on the box, wherever it is (`TextBox` captures the pointer on a press, so the release is the box's). Not
+/// while the menu is open, nor for a disabled box. A press outside the menu closes it first, so a click on the box
+/// closes it and opens it again, as in C#.
+pub fn code_menu_opens_on_release(pressed_in_box: bool, open: bool, disabled: bool) -> bool {
+    pressed_in_box && !open && !disabled
 }
 
 /// Where the caret of a box without the focus is, with `selection` as GPUI Kit kept it: `TextBox.OnLostFocus` cleared
@@ -711,7 +711,7 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
     let menu = match kind {
         Kind::Variables(entries) => {
             let entries = entries.clone();
-            cx.new(|_| FlyoutMenu::context(id, move |cx| entries(handle, cx), on_close))
+            cx.new(|_| FlyoutMenu::context(id, move |cx| entries(handle, cx), on_close).priority(MENU_PRIORITY))
         }
         Kind::Code(entries) => {
             // `InsertText`, once the click is handled: the box gets the focus, which opens no menu (C#'s is still open
@@ -721,6 +721,13 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
                 let (target, weak) = (target.clone(), weak.clone());
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |_, window, cx| {
+                        // A box that lost the focus while the menu stayed open (Tab) lost its selection with it.
+                        if !(target.focus)(cx).is_some_and(|f| f.is_focused(window))
+                            && let Some(now) = (target.snapshot)(cx)
+                        {
+                            let caret = unfocused_caret(&now.selection, weak.upgrade().is_none_or(|s| s.read(cx).ever_focused));
+                            (target.select)((caret..caret, false), cx);
+                        }
                         (target.insert)(pattern, window, cx);
                         let _ = weak.update(cx, |s, _| s.focused = true);
                         if let Some(focus) = (target.focus)(cx) {
@@ -730,7 +737,7 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
                 });
             });
             let entries = code_entries(entries, insert);
-            cx.new(|_| FlyoutMenu::context(id, move |_| entries.clone(), on_close).unfocusable())
+            cx.new(|_| FlyoutMenu::context(id, move |_| entries.clone(), on_close).unfocusable().priority(MENU_PRIORITY))
         }
         Kind::Flyout => {
             let state = now.state;
@@ -746,7 +753,7 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
                 .collect();
             let first = first_enabled(state);
             cx.new(|_| {
-                let menu = FlyoutMenu::menu_flyout(id, move |_| entries.clone(), on_close);
+                let menu = FlyoutMenu::menu_flyout(id, move |_| entries.clone(), on_close).priority(MENU_PRIORITY);
                 match first {
                     Some(index) => menu.focused(index),
                     None => menu,
@@ -854,7 +861,10 @@ fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<S
 
 pub struct Prepaint {
     slot: Entity<Slot>,
-    bounds: Bounds<Pixels>,
+    /// Where a press is on the box (its frame, or the input without one) and on its input, as GPUI hit-tests it:
+    /// not where a menu or a scroll viewer's clip covers it.
+    box_hitbox: Hitbox,
+    input_hitbox: Hitbox,
     layer: Option<AnyElement>,
 }
 
@@ -912,6 +922,9 @@ impl Element for TextBoxMenu {
             s.frame = frame;
             s.visible = Some(window.content_mask().bounds);
         });
+        // They take nothing from the input's own hitboxes (`Normal` doesn't block what is under it).
+        let box_hitbox = window.insert_hitbox(frame.unwrap_or(bounds), HitboxBehavior::Normal);
+        let input_hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let view = window.current_view();
         let focused = (self.target.focus)(cx).is_some_and(|f| f.is_focused(window));
         let gained = slot.update(cx, |s, _| {
@@ -939,7 +952,7 @@ impl Element for TextBoxMenu {
             layer.prepaint_as_root(point(px(0.0), px(0.0)), size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
             layer
         });
-        Prepaint { slot: slot.clone(), bounds, layer }
+        Prepaint { slot: slot.clone(), box_hitbox, input_hitbox, layer }
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut Entity<Slot>, p: &mut Prepaint, window: &mut Window, cx: &mut App) {
@@ -958,36 +971,37 @@ impl Element for TextBoxMenu {
         // Before the text box handles a right-press (it moves the caret there, or collapses a selection the press is
         // outside of), keep the caret and selection to put back when the flyout opens, and what has the focus: GPUI
         // Kit focuses the box on any press, Avalonia's `FocusManager` on a left one only.
-        // A press while the flyout is open goes to its dismiss layer, not to the text box.
-        let (slot, bounds, target) = (p.slot.downgrade(), p.bounds, self.target.clone());
+        // A press while the flyout is open goes to its dismiss layer, not to the text box. Every press sets what it
+        // keeps, so nothing is left from a press whose bubble phase never came.
+        let (slot, target, box_hitbox, input_hitbox) = (p.slot.downgrade(), self.target.clone(), p.box_hitbox.clone(), p.input_hitbox.clone());
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Capture || FORWARDING.get().is_some() {
                 return;
             }
             let Some(now) = (target.snapshot)(cx) else { return };
-            let over = slot.upgrade().and_then(|s| s.read(cx).frame).unwrap_or(bounds).contains(&e.position);
+            let (on_box, on_input) = (box_hitbox.is_hovered(window), input_hitbox.is_hovered(window) && !now.disabled);
             let focus = window.focused(cx);
             let own = (target.focus)(cx).is_some_and(|f| f.is_focused(window));
             let _ = slot.update(cx, |s, _| match e.button {
-                MouseButton::Left => s.left_press = over && !now.disabled,
-                MouseButton::Right if bounds.contains(&e.position) => {
-                    if s.menu.is_none() {
+                MouseButton::Left => s.left_press = on_box && !now.disabled,
+                MouseButton::Right => {
+                    if on_input && s.menu.is_none() {
                         s.pressed = Some(now.selection);
                     }
-                    s.right_press_focus = (!own).then_some(focus);
+                    s.right_press_focus = (on_input && !own).then_some(focus);
                 }
                 _ => {}
             });
         });
         // After the text box handled it (bubble listeners run in the reverse order), a right press leaves the focus
         // where it was.
-        let slot = p.slot.downgrade();
+        let (slot, target) = (p.slot.downgrade(), self.target.clone());
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || e.button != MouseButton::Right {
                 return;
             }
             let Ok(Some(before)) = slot.update(cx, |s, _| s.right_press_focus.take()) else { return };
-            if window.focused(cx) != before {
+            if (target.focus)(cx).is_some_and(|f| f.is_focused(window)) && window.focused(cx) != before {
                 match before {
                     Some(focus) => window.focus(&focus, cx),
                     None => window.blur(cx),
@@ -1041,7 +1055,6 @@ impl Element for TextBoxMenu {
         // pointer on a press): a right one over the frame opens the flyout at the pointer. A code menu also opens on the
         // release of the left button over the box, or of a press that began in it (`textBox.PointerReleased`).
         let (slot, target, kind) = (p.slot.downgrade(), self.target.clone(), self.kind.clone());
-        let bounds = p.bounds;
         window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
             if phase != DispatchPhase::Capture || FORWARDING.get().is_some() {
                 return;
@@ -1054,10 +1067,8 @@ impl Element for TextBoxMenu {
                         std::mem::take(&mut s.left_press)
                     });
                     if let Kind::Code(_) = &kind {
-                        let s = slot.read(cx);
-                        let over = s.frame.unwrap_or(bounds).contains(&e.position);
                         let disabled = (target.snapshot)(cx).is_none_or(|now| now.disabled);
-                        if code_menu_opens_on_release(pressed, over, s.menu.is_some(), disabled) {
+                        if code_menu_opens_on_release(pressed, slot.read(cx).menu.is_some(), disabled) {
                             open(&slot, &target, &kind, Origin::Focus, view, window, cx);
                         }
                     }
@@ -1211,16 +1222,14 @@ mod tests {
     }
 
     #[test]
-    fn a_code_menu_opens_on_a_left_release_over_its_box_or_after_a_press_in_it() {
-        assert!(code_menu_opens_on_release(true, true, false, false));
-        // A drag that began in the box and ends outside it: the box has the pointer captured.
-        assert!(code_menu_opens_on_release(true, false, false, false));
-        // A press elsewhere released over the box.
-        assert!(code_menu_opens_on_release(false, true, false, false));
-        assert!(!code_menu_opens_on_release(false, false, false, false));
+    fn a_code_menu_opens_on_the_release_of_a_press_on_its_box() {
+        // Over the box or not: a drag that began in the box ends with the pointer captured by it.
+        assert!(code_menu_opens_on_release(true, false, false));
+        // A press elsewhere (another box, a menu over this one) released over the box is that control's.
+        assert!(!code_menu_opens_on_release(false, false, false));
         // Open already (the release of the press that focused the box), or disabled.
-        assert!(!code_menu_opens_on_release(true, true, true, false));
-        assert!(!code_menu_opens_on_release(true, true, false, true));
+        assert!(!code_menu_opens_on_release(true, true, false));
+        assert!(!code_menu_opens_on_release(true, false, true));
     }
 
     #[test]

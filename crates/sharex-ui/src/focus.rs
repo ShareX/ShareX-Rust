@@ -531,9 +531,13 @@ pub fn initial_focus<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Fo
     let handle = cx.focus_handle();
     window.focus(&handle, cx);
     let root = handle.clone();
-    cx.on_focus_lost(window, move |_, window, cx| {
-        let target = crate::flyout::focus_to_give_back(window, cx).unwrap_or_else(|| root.clone());
-        window.focus(&target, cx)
+    cx.on_focus_lost(window, move |_, window, cx| match crate::flyout::focus_to_give_back(window, cx).filter(|f| root.contains(f, window)) {
+        Some(target) => {
+            window.focus(&target, cx);
+            // GPUI draws no frame for a focus moved here, and only a frame gives the box its text input back.
+            window.defer(cx, |window, _| window.refresh());
+        }
+        None => window.focus(&root, cx),
     })
     .detach();
     handle

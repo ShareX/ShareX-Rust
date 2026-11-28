@@ -295,6 +295,8 @@ pub struct FlyoutMenu {
     own_window: bool,
     /// The menu never takes the keyboard focus ([`FlyoutMenu::unfocusable`]).
     unfocusable: bool,
+    /// The deferred draw priority its submenus start from ([`FlyoutMenu::priority`]).
+    priority: usize,
     /// Where the menu was in the window in the last frame.
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The level: 0 for the menu itself, one more for each submenu.
@@ -486,6 +488,7 @@ impl FlyoutMenu {
             menu_flyout: false,
             own_window: false,
             unfocusable: false,
+            priority: 3,
             bounds: Default::default(),
         }
     }
@@ -514,6 +517,14 @@ impl FlyoutMenu {
     /// boxes' variables menus): the keys go on to the control that has the focus, and only the pointer works the menu.
     pub fn unfocusable(mut self) -> Self {
         self.unfocusable = true;
+        self
+    }
+
+    /// The deferred draw priority the menu itself is drawn at, so its submenus are drawn over it (they go above
+    /// `base` and above one another). A menu drawn at a higher priority than the default needs it, or the menu covers
+    /// the side of its submenus that overlaps it.
+    pub fn priority(mut self, base: usize) -> Self {
+        self.priority = base;
         self
     }
 
@@ -601,6 +612,7 @@ impl FlyoutMenu {
                     menu_flyout: self.menu_flyout,
                     own_window: false,
                     unfocusable: false,
+                    priority: self.priority,
                     bounds: Default::default(),
                     depth,
                     shared: self.shared.clone(),
@@ -1125,7 +1137,7 @@ impl Render for FlyoutMenu {
                             };
                             wrapper = wrapper.child(
                                 anchor.child(
-                                    gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(child.view())).with_priority(3 + self.id.len()),
+                                    gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(child.view())).with_priority(self.priority + self.id.len()),
                                 ),
                             );
                         }
