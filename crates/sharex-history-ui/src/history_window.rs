@@ -1630,7 +1630,8 @@ impl HistoryView {
         // The `anchored` element is absolutely positioned. Left at its static place in the combo's (block) parent, it
         // would sit below the box and the 42px would come on top of that; at the parent's top left it starts at the box.
         let anchored = match popup {
-            Popup::Host => gpui::anchored().anchor(gpui::Anchor::TopCenter).offset(gpui::point(px(min_width / 2.0), px(0.0))),
+            // Snapped to the window, not switched to another anchor, which would drop the centring offset.
+            Popup::Host => gpui::anchored().anchor(gpui::Anchor::TopCenter).offset(gpui::point(px(min_width / 2.0), px(0.0))).snap_to_window(),
             _ => gpui::anchored(),
         };
         gpui::deferred(div().absolute().top_0().left_0().child(anchored.child(div().pt(px(42.0)).child(list)))).with_priority(2)
