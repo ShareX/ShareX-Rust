@@ -65,6 +65,7 @@ pub const PORTED: &[&str] = &[
     "window.toolsTwoColumns",
     "window.options",
     "window.dock",
+    "window.workspace.reset",
     "window.workspace.save",
     "window.nextDocument",
     "window.previousDocument",
@@ -116,6 +117,9 @@ impl PhotoEditorWindow {
         if crate::doc_commands::ports(id) {
             return crate::doc_commands::can_execute(id, self.active_doc());
         }
+        if id.starts_with("window.panel.") {
+            return crate::dock::title(&id["window.panel.".len()..]).is_some();
+        }
         if !PORTED.contains(&id) {
             return false;
         }
@@ -157,7 +161,7 @@ impl PhotoEditorWindow {
             "window.toolsTwoColumns" => self.settings.toolbar_two_columns,
             "window.options" => self.settings.options_visible,
             "window.dock" => self.settings.right_dock_visible,
-            _ if id.starts_with("window.panel.") => false,
+            _ if id.starts_with("window.panel.") => crate::dock::is_visible(&self.dock.layout, &id["window.panel.".len()..]),
             _ if id.starts_with("type.aa.") || id == "type.horizontal" || id == "type.vertical" => false,
             _ => return None,
         })
@@ -180,7 +184,7 @@ impl PhotoEditorWindow {
 
     fn execute_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_execute(id) {
-            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) {
+            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) && !id.starts_with("window.panel.") {
                 log::warn!("Photo editor: the {id} command is not ported yet");
             }
             return;
@@ -279,6 +283,19 @@ impl PhotoEditorWindow {
             }
             "window.dock" => {
                 self.settings.right_dock_visible = !self.settings.right_dock_visible;
+                cx.notify();
+            }
+            // `ResetEssentials`: the toolbar, options bar and dock shown, the dock 300 wide, the default panels.
+            "window.workspace.reset" => {
+                self.settings.toolbar_visible = true;
+                self.settings.options_visible = true;
+                self.settings.right_dock_visible = true;
+                self.settings.right_dock_width = 300.0;
+                self.dock.layout = crate::dock::default_layout();
+                cx.notify();
+            }
+            _ if id.starts_with("window.panel.") => {
+                crate::dock::toggle(&mut self.dock.layout, &id["window.panel.".len()..]);
                 cx.notify();
             }
             "window.workspace.save" => {

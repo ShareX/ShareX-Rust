@@ -38,6 +38,8 @@ pub struct PhotoEditorWindow {
     menu_headers: Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     /// The recent files that exist, read when a menu opens (`RecentFiles` checks them as its submenu opens).
     pub(crate) menu_recent: Vec<std::path::PathBuf>,
+    /// The dock's groups and what it keeps between frames.
+    pub(crate) dock: crate::dock_view::DockState,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
     closing_confirmed: bool,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
@@ -130,6 +132,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
     };
     cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        let settings_panels = settings.panels.clone();
         let view = cx.new(|cx| PhotoEditorWindow {
             services,
             settings,
@@ -154,6 +157,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             menu_headers: Default::default(),
             menu_recent: Vec::new(),
             closing_confirmed: false,
+            dock: crate::dock_view::DockState::new(&settings_panels),
             outline: None,
             ants: Default::default(),
             pending_selection: None,
@@ -443,6 +447,8 @@ impl PhotoEditorWindow {
             }
             WindowBounds::Fullscreen(_) => layout::save_window_state(&mut self.settings, WindowShown::Other),
         }
+        // `Panels.SaveLayout`.
+        self.settings.panels = self.dock.layout.clone();
         self.settings.save(self.services.settings_file_path.as_deref());
     }
 
@@ -1093,6 +1099,7 @@ impl Render for PhotoEditorWindow {
             None => (String::new(), String::new()),
         };
         let cursor_info = if self.active.is_some() { self.cursor_info.clone() } else { String::new() };
+        let dock = self.dock_view(cx);
         let body = div()
             .flex_1()
             .min_h_0()
@@ -1100,9 +1107,10 @@ impl Render for PhotoEditorWindow {
             .when(vis.toolbar, |d| d.child(div().flex_none().w(px(toolbar_width(self.settings.toolbar_two_columns))).mr(px(m::TOOLBAR_MARGIN_RIGHT)).bg(hsla(c::CHROME))))
             .child(center)
             .when(vis.dock, |d| {
-                d.child(div().flex_none().w(px(m::DOCK_SPLITTER_WIDTH)).bg(hsla(c::GUTTER))).child(div().flex_none().w(px(dock_width)).bg(hsla(c::CHROME)))
+                d.child(div().flex_none().w(px(m::DOCK_SPLITTER_WIDTH)).bg(hsla(c::GUTTER))).child(div().flex_none().w(px(dock_width)).h_full().child(dock))
             });
         let menu_layer = self.menu_layer(cx);
+        let dock_menu = self.dock_menu_layer(cx);
         div()
             .id("photo-editor")
             .track_focus(&self.focus)
@@ -1153,6 +1161,7 @@ impl Render for PhotoEditorWindow {
             .child(body)
             .child(status_bar(zoom, info, cursor_info, self.status_text.clone().unwrap_or_default(), line_height))
             .children(menu_layer)
+            .children(dock_menu)
             // While a dialog is open, a press anywhere brings it to the front.
             .children(crate::dialogs::owner_blocker(window.window_handle(), cx))
             .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))

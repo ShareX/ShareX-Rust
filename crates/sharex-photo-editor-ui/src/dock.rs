@@ -1,5 +1,5 @@
 //! The right-hand dock (`UI/Panels/PanelDock.cs`): stacked groups of tabbed panels, each group collapsible and as
-//! tall as its share of the dock, with 2px splitters between them; panels move between groups or close through the
+//! tall as its share of the dock, with splitters between them; panels move between groups or close through the
 //! tab's menu and the Window menu. The layout is `PhotoEditor.json`'s `Panels`.
 //!
 //! The layout's operations are here, without the window; the window draws the groups and their panels.
@@ -21,6 +21,10 @@ pub const PANELS: &[(&str, Key)] = &[
     ("navigator", s::EditorCommands_Navigator),
     ("info", s::EditorCommands_Info),
 ];
+
+/// The splitters' height: `GridSplitter` with `Height = 2` is held at Fluent's `MinHeight` of 6 (as the dock's own
+/// splitter is at its `MinWidth`), measured on the reference.
+pub const SPLITTER: f32 = 6.0;
 
 /// A panel's title.
 pub fn title(id: &str) -> Option<Key> {
@@ -137,11 +141,11 @@ pub fn press_tab(group: &mut PanelGroupLayout, id: &str, double: bool) {
 }
 
 /// The groups' heights in a dock `height` tall (`Grid` rows: a collapsed group is its 26px header; the others share
-/// the rest by their `Height` stars, at least 0.2, each at least 60), less the 2px splitters between them.
+/// the rest by their `Height` stars, at least 0.2, each at least 60), less the splitters between them.
 pub fn group_heights(layout: &[PanelGroupLayout], height: f32) -> Vec<f32> {
     const HEADER: f32 = 26.0;
     const MIN: f32 = 60.0;
-    let splitters = 2.0 * layout.len().saturating_sub(1) as f32;
+    let splitters = SPLITTER * layout.len().saturating_sub(1) as f32;
     let fixed: f32 = layout.iter().filter(|g| g.collapsed).count() as f32 * HEADER;
     let room = (height - splitters - fixed).max(0.0);
     let stars: f32 = layout.iter().filter(|g| !g.collapsed).map(|g| g.height.max(0.2) as f32).sum();
@@ -244,15 +248,16 @@ mod tests {
     #[test]
     fn groups_share_the_dock_by_their_stars_and_a_collapsed_one_is_its_header() {
         let l = default_layout();
-        let h = group_heights(&l, 4.8 + 6.0);
+        let h = group_heights(&l, 4.8 + 18.0);
         // 4.8 stars over 4.8px would be under the 60px minimum: every row gets 60.
         assert!(h.iter().all(|&v| v == 60.0));
-        let h = group_heights(&l, 486.0);
-        assert!((h.iter().sum::<f32>() - 480.0).abs() < 0.01);
+        // The reference's dock at 1500 x 920: 824 high, groups 176, 210, 269 and 151 (rounded).
+        let h = group_heights(&l, 824.0);
+        assert_eq!(h.iter().map(|v| v.round()).collect::<Vec<_>>(), vec![176.0, 210.0, 269.0, 151.0]);
         assert!((h[2] / h[3] - 1.6 / 0.9).abs() < 0.01);
         let mut c = l.clone();
         c[0].collapsed = true;
-        assert_eq!(group_heights(&c, 486.0)[0], 26.0);
+        assert_eq!(group_heights(&c, 824.0)[0], 26.0);
     }
 
     #[test]

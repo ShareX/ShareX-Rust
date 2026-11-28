@@ -14,6 +14,7 @@ mod file_commands;
 pub mod display;
 pub mod dock;
 mod doc_commands;
+mod dock_view;
 pub mod documents;
 pub mod layout;
 pub mod ruler;
