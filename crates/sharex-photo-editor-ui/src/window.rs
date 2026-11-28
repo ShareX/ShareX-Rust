@@ -784,6 +784,7 @@ impl PhotoEditorWindow {
         window.focus(&self.focus, cx);
         if self.active.is_some() {
             self.pan_last = Some(self.canvas_point(e.position));
+            cx.notify();
         }
     }
 
@@ -792,6 +793,7 @@ impl PhotoEditorWindow {
         window.focus(&self.focus, cx);
         if self.active.is_some() && self.space_held {
             self.pan_last = Some(self.canvas_point(e.position));
+            cx.notify();
         }
     }
 
@@ -917,8 +919,27 @@ impl Render for PhotoEditorWindow {
                     v.toggle_panels(cx);
                 }
             }))
-            // A pan holds the pointer until the button comes up, wherever it goes (`Pointer.Capture`).
-            .on_mouse_move(cx.listener(Self::on_pan_move))
+            // A pan holds the pointer until the button comes up, wherever it goes (`Pointer.Capture`). The platform
+            // captures the mouse while a button is down, but an element only hears moves over it, so while a pan is on
+            // the window's own listener takes them, outside the window too.
+            .when(self.pan_last.is_some(), |d| {
+                let view = cx.entity().downgrade();
+                d.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            let view = view.clone();
+                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Bubble {
+                                    let _ = view.update(cx, |v, cx| v.on_pan_move(e, window, cx));
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_pan_release))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_pan_release))
             .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::on_pan_release))
