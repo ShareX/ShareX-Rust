@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn arrow_keys_move_between_listed_pages() {
         // "magnifier" lists Capture, Region capture and a parent below them; Down on Region capture goes to the next
-        // listed page, not to a hidden sibling (D080).
+        // listed page, not to a hidden sibling (D081).
         let levels = [0, 1, 1, 0];
         let listed = listed(&levels, &[false, true, false, true]);
         let rows = rows(&levels, &listed, |_| true);
