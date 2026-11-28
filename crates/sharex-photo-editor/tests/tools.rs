@@ -914,3 +914,61 @@ fn an_undo_during_a_healing_stroke_drops_it() {
         assert_eq!(host.document.as_ref().unwrap().history().current().unwrap().name, "Open", "{tool:?}");
     }
 }
+
+/// A snapshot taken while a stroke is held changes no pixels, so the stroke goes on and is recorded.
+#[test]
+fn a_snapshot_during_a_stroke_keeps_it() {
+    let mut host = TestHost::new();
+    let mut doc = PhotoDocument::with_options(32, 24, 72.0, false, None);
+    let root = doc.root().id();
+    let layer = raster_at("Base", 0, 32, 24, 0, 0);
+    let id = layer.id();
+    doc.add_to_group(root, layer, None);
+    doc.active_layer = Some(id);
+    doc.init_history("Open");
+    host.document = Some(doc);
+    host.view = Some(DocumentView::new(32, 24));
+    let mut manager = ToolManager::new(&host);
+    let at = |x: f32, y: f32| ToolInput { doc: Point::new(x, y), left_button: true, ..ToolInput::default() };
+    let remove = manager.get_mut(ToolId::Remove).unwrap();
+    remove.pointer_down(&mut host, &at(16.0, 12.0));
+    host.document.as_mut().unwrap().create_snapshot(None);
+    remove.pointer_move(&mut host, &at(20.0, 12.0));
+    remove.pointer_up(&mut host, &at(20.0, 12.0));
+    if let Some((t, result)) = host.pending.take() {
+        manager.busy_finished(&mut host, t, result);
+    }
+    assert_eq!(host.document.as_ref().unwrap().history().current().unwrap().name, "Remove");
+}
+
+/// The quick mask is the stroke's own copy, in C# too: after an undo the stroke goes on painting it and shows it as
+/// the selection.
+#[test]
+fn a_quick_mask_stroke_goes_on_after_an_undo() {
+    let mut host = TestHost::new();
+    let mut doc = PhotoDocument::with_options(32, 24, 72.0, false, None);
+    let root = doc.root().id();
+    let layer = raster_at("Base", 0, 32, 24, 0, 0);
+    let id = layer.id();
+    doc.add_to_group(root, layer, None);
+    doc.active_layer = Some(id);
+    doc.init_history("Open");
+    doc.set_selection(Some(mask_ops::from_rect(RectI::new(0, 0, 8, 8), 32, 24)));
+    doc.commit("Select");
+    doc.quick_mask = true;
+    host.document = Some(doc);
+    host.view = Some(DocumentView::new(32, 24));
+    let mut manager = ToolManager::new(&host);
+    let at = |x: f32, y: f32| ToolInput { doc: Point::new(x, y), left_button: true, ..ToolInput::default() };
+    let brush = manager.get_mut(ToolId::Brush).unwrap();
+    host.foreground = Color::WHITE;
+    brush.set_option(&mut host, "brushsize", OptionValue::Number(4.0));
+    brush.pointer_down(&mut host, &at(20.0, 12.0));
+    host.document.as_mut().unwrap().undo();
+    brush.pointer_move(&mut host, &at(24.0, 12.0));
+    brush.pointer_up(&mut host, &at(24.0, 12.0));
+    let doc = host.document.as_ref().unwrap();
+    assert!(doc.selection().is_some(), "the stroke's mask is shown");
+    assert_eq!(doc.selection_at(2, 2), 1.0, "the box from before the undo is in it");
+    assert!(doc.selection_at(22, 12) > 0.5, "and the stroke: {}", doc.selection_at(22, 12));
+}
