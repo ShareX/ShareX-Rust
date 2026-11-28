@@ -29,6 +29,45 @@ named_enum! {
     pub enum RegionCaptureMagnifierScrollAction { Resize, Zoom }
 }
 
+named_enum! {
+    /// How Scrolling capture scrolls the window (`ScrollMethod`).
+    pub enum ScrollMethod { MouseWheel, DownArrow, PageDown, ScrollMessage }
+}
+
+/// Scrolling capture's options (`ScrollingCaptureOptions`), in the capture settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ScrollingCaptureOptions {
+    /// Milliseconds between activating the window and the first capture.
+    pub start_delay: i32,
+    pub auto_scroll_top: bool,
+    /// Milliseconds between scrolling and the next capture.
+    pub scroll_delay: i32,
+    pub scroll_method: ScrollMethod,
+    pub scroll_amount: i32,
+    pub auto_ignore_bottom_edge: bool,
+    pub auto_upload: bool,
+    pub show_region: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for ScrollingCaptureOptions {
+    fn default() -> Self {
+        Self {
+            start_delay: 300,
+            auto_scroll_top: false,
+            scroll_delay: 300,
+            scroll_method: ScrollMethod::MouseWheel,
+            scroll_amount: 2,
+            auto_ignore_bottom_edge: true,
+            auto_upload: false,
+            show_region: true,
+            other: Other::new(),
+        }
+    }
+}
+
 /// A per-task or per-hotkey destination route override (ShareX#8868, R008 §3.4).
 /// `instance_id: None` inherits the default route for `file_type` ("Use default").
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -693,6 +732,8 @@ pub struct TaskSettingsCapture {
     pub capture_custom_region: DRect,
     pub capture_custom_window: String,
     pub region_capture_options: RegionCaptureOptions,
+    #[serde(deserialize_with = "null_as_default")]
+    pub scrolling_capture_options: ScrollingCaptureOptions,
     #[serde(rename = "FFmpegOptions", deserialize_with = "null_as_default")]
     pub ffmpeg_options: FFmpegOptions,
     pub screen_record_use_native: bool,
@@ -754,6 +795,7 @@ impl Default for TaskSettingsCapture {
             capture_custom_region: DRect::default(),
             capture_custom_window: String::new(),
             region_capture_options: RegionCaptureOptions::default(),
+            scrolling_capture_options: ScrollingCaptureOptions::default(),
             ffmpeg_options: FFmpegOptions::default(),
             screen_record_use_native: true,
             screen_record_show_bar: true,
