@@ -230,8 +230,9 @@ impl AutoCaptureWindow {
         self.tray = None;
     }
 
-    /// `ShowAndActivate`.
+    /// `ShowAndActivate`. The tray icon stays, as in C#; minimizing again goes back to the tray.
     fn show_and_activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hidden_in_tray = false;
         let native = crate::platform::native_handle(window);
         let handle = window.window_handle();
         cx.spawn(async move |_, cx| {
@@ -246,6 +247,11 @@ impl AutoCaptureWindow {
 
     /// `HideToTray`.
     fn hide_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tray.is_some() {
+            self.hidden_in_tray = true;
+            crate::platform::set_window_visible(window, false);
+            return;
+        }
         let view = cx.entity().downgrade();
         let handle = window.window_handle();
         self.tray = ToolTrayIcon::new(
@@ -287,6 +293,7 @@ impl AutoCaptureWindow {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let config = &AppState::get(cx).config;
         self.running = true;
+        self.stopped = false;
         self.delay_ms = (config.auto_capture_repeat_time.clamp(MIN_REPEAT, MAX_REPEAT) * 1000.0) as u64;
         self.wait_uploads = config.auto_capture_wait_upload;
         let minimize = config.auto_capture_minimize_to_tray;
