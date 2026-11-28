@@ -185,6 +185,7 @@ static class Part2
         yield return ("rotated", T(t => { t.Transform = SKMatrix.CreateRotationDegrees(15); t.Text = "Turn"; }));
         yield return ("empty", T(t => { t.Text = ""; }));
         yield return ("aliased_fractional", T(t => { t.AntiAlias = TextAntiAlias.None; t.FontSize = 12.5f; t.Text = "Fractional size"; }));
+        yield return ("aliased_no_vdmx", T(t => { t.AntiAlias = TextAntiAlias.None; t.FontSize = 12.5f; t.FontFamily = "Candara"; t.Text = "Candara 12.5"; }));
         yield return ("other_font", T(t => { t.FontFamily = "Arial"; t.Text = "Arial text"; }));
     }
 

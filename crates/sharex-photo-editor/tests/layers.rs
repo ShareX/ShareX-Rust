@@ -277,6 +277,15 @@ pub fn text_layers() -> Vec<(&'static str, TextContent)> {
             }),
         ),
         (
+            "aliased_no_vdmx",
+            t(&|t| {
+                t.anti_alias = TextAntiAlias::None;
+                t.font_size = 12.5;
+                t.font_family = "Candara".into();
+                t.text = "Candara 12.5".into();
+            }),
+        ),
+        (
             "other_font",
             t(&|t| {
                 t.font_family = "Arial".into();
@@ -304,9 +313,10 @@ fn produce_text_layout() -> String {
     s
 }
 
-/// The C# text uses Segoe UI and Arial, which only Windows has; elsewhere the text tests have nothing to compare.
+/// The C# text uses Segoe UI, Arial and Candara, which only Windows has; elsewhere the text tests have nothing to
+/// compare.
 fn fonts_available() -> bool {
-    let ok = Font::family_exists("Segoe UI") && Font::family_exists("Arial");
+    let ok = Font::family_exists("Segoe UI") && Font::family_exists("Arial") && Font::family_exists("Candara");
     if !ok {
         println!("Segoe UI or Arial is not installed: skipping the text comparison");
     }

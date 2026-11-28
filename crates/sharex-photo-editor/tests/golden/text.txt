@@ -80,6 +80,10 @@ block=4,3,5,29.601562 content=-1,-2,10,34.601562
 metrics=-14.001465,3.0029297 measure=82
 run "Fractional size" 4,17.001465 82
 block=4,3,86,20.004395 content=0.875,-0.125,89.125,23.129395
+## aliased_no_vdmx
+metrics=-11.999512,3.0029297 measure=67
+run "Candara 12.5" 4,14.999512 67
+block=4,3,71,18.002441 content=0.875,-0.125,74.125,21.127441
 ## other_font
 metrics=-18.105469,4.2382812 measure=77.802734
 run "Arial text" 4,21.105469 77.802734

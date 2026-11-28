@@ -99,14 +99,17 @@ impl Font {
                 Some(os2) => (os2.windows_ascender() as f32, os2.windows_descender() as f32),
                 None => (face.ascender() as f32, -(face.descender() as f32)),
             };
+            let (design_ascent, design_descent) = (ascent, descent.abs());
             let (ascent, descent) = (ascent * s, descent.abs() * s);
             if self.aliased {
                 // GDI classic metrics: whole pixels at the GDI pixel size, from the font's VDMX table when it has
-                // one (otherwise the ascent rounded up and the descent to nearest), held in design units and
-                // scaled back to the real size.
+                // one, otherwise the Windows ascent and descent at that size rounded to nearest (measured with
+                // Candara, which has no VDMX); held in design units, rounded, and scaled back to the real size.
                 let upem = face.units_per_em() as f32;
-                let (ascent_px, descent_px) = vdmx(face, self.gdi_ppem()).unwrap_or((ascent.ceil(), descent.round()));
-                let design = |px: f32| (px * upem / self.size).ceil() * s;
+                let ppem = self.gdi_ppem() as f32;
+                let fallback = || ((design_ascent * ppem / upem).round(), (design_descent * ppem / upem).round());
+                let (ascent_px, descent_px) = vdmx(face, self.gdi_ppem()).unwrap_or_else(fallback);
+                let design = |px: f32| (px * upem / self.size).round() * s;
                 return FontMetrics { ascent: -design(ascent_px), descent: design(descent_px) };
             }
             FontMetrics { ascent: -ascent, descent }
@@ -219,13 +222,17 @@ impl OutlineBuilder for Sink<'_> {
     }
 }
 
-/// A glyph's device width at a pixel size from the `hdmx` table.
+/// A glyph's device width at a pixel size from the `hdmx` table; `None` for a missing or malformed table.
 fn hdmx(face: &Face, ppem: u16, glyph: GlyphId) -> Option<f32> {
     let t = face.raw_face().table(Tag::from_bytes(b"hdmx"))?;
     let count = u16::from_be_bytes([*t.get(2)?, *t.get(3)?]) as usize;
-    let size = i32::from_be_bytes([*t.get(4)?, *t.get(5)?, *t.get(6)?, *t.get(7)?]) as usize;
+    let size = usize::try_from(i32::from_be_bytes([*t.get(4)?, *t.get(5)?, *t.get(6)?, *t.get(7)?])).ok()?;
+    if size < 2 {
+        return None;
+    }
     (0..count).find_map(|r| {
-        let record = t.get(8 + r * size..8 + (r + 1) * size)?;
+        let start = size.checked_mul(r)?.checked_add(8)?;
+        let record = t.get(start..start.checked_add(size)?)?;
         (record[0] as u16 == ppem).then(|| record.get(2 + glyph.0 as usize).map(|&w| w as f32)).flatten()
     })
 }

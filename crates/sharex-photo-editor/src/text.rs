@@ -250,7 +250,9 @@ impl TextContent {
     }
 
     /// The text's outline in document coordinates with the layer transform (`GetTextPath`); with fake bold, Skia's
-    /// stroke-and-fill outline. Affine transforms only: a perspective transform gives `None`.
+    /// stroke-and-fill outline. Affine transforms only: a perspective transform gives `None`. Skia reverses an
+    /// outline that winds counter-clockwise before adding the stroke; TrueType glyphs (Segoe UI, Arial) never do, so
+    /// this does not, and fake bold on a CFF font's path keeps a hole along the inside of the stroke.
     pub fn text_path(&self) -> Option<Path> {
         let font = self.font();
         let mut pb = PathBuilder::new();
