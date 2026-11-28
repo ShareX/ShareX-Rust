@@ -465,6 +465,40 @@
       "BackgroundRemoverOptions": {
         "SelectedModelFileName": "",
         "SelectedDevice": "Auto"
+      },
+      "VideoThumbnailOptions": {
+        "OutputLocation": "DefaultFolder",
+        "CustomOutputDirectory": "",
+        "ImageFormat": "PNG",
+        "ThumbnailCount": 9,
+        "FilenameSuffix": "_Thumbnail",
+        "RandomFrame": false,
+        "UploadThumbnails": true,
+        "KeepScreenshots": false,
+        "OpenDirectory": false,
+        "MaxThumbnailWidth": 512,
+        "CombineScreenshots": true,
+        "Padding": 10,
+        "Spacing": 10,
+        "ColumnCount": 3,
+        "AddVideoInfo": true,
+        "AddTimestamp": true,
+        "DrawShadow": true,
+        "DrawBorder": true,
+        "DefaultOutputDirectory": "",
+        "LastVideoPath": ""
+      },
+      "VideoConverterOptions": {
+        "InputFilePath": "",
+        "OutputFolderPath": "",
+        "OutputFileName": "",
+        "VideoCodec": "x264",
+        "VideoQuality": 23,
+        "VideoQualityUseBitrate": false,
+        "VideoQualityBitrate": 3000,
+        "UseCustomArguments": false,
+        "CustomArguments": "",
+        "AutoOpenFolder": true
       }
     },
     "UseDefaultAdvancedSettings": true,
