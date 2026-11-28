@@ -26,12 +26,11 @@ pub(crate) fn drag_rectangle() -> (f32, f32) {
     }
 }
 
-/// Whether the pointer has left `window`. GPUI keeps hit-testing the last position it saw: on Windows it sends no
-/// `MouseExitEvent` (it only clears its hovered flag on `WM_MOUSELEAVE`), and on X11 and Wayland a hover cleared by the
-/// event comes back at the next frame. On those `is_window_hovered` follows the pointer; on macOS it means active, so
-/// it can't be used there.
+/// Whether the pointer has left `window` without a `MouseExitEvent`. GPUI on Windows only clears its hovered flag on
+/// `WM_MOUSELEAVE`; X11, Wayland and macOS send the event (and on macOS `is_window_hovered` means active, so it can't
+/// be used there).
 pub(crate) fn pointer_left_window(window: &gpui::Window) -> bool {
-    cfg!(any(windows, target_os = "linux", target_os = "freebsd")) && !window.is_window_hovered()
+    cfg!(windows) && !window.is_window_hovered()
 }
 
 /// Starts dragging `files` out of `window` (copy only). Windows has ShareX's own drag; elsewhere this does nothing.

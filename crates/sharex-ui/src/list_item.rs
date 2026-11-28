@@ -7,7 +7,10 @@
 //! wherever the pointer goes, and `hover()` follows the pointer during a press, so both are tracked here instead, by
 //! each item's key (a filter can drop items or move them).
 
-use gpui::{App, Context, Entity, HoverListenerMode, MouseButton, SharedString, StatefulInteractiveElement, Styled, Window};
+use gpui::{
+    canvas, App, Context, DispatchPhase, Entity, HoverListenerMode, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    SharedString, StatefulInteractiveElement, Styled, Window,
+};
 use sharex_theme::{ListItemBrushes, ListItemState, Rgba8};
 
 /// Which item of a list the pointer is over, and which one a left press is held on, by key.
@@ -15,6 +18,9 @@ use sharex_theme::{ListItemBrushes, ListItemState, Rgba8};
 pub struct ListPointer {
     pub over: Option<SharedString>,
     pub held: Option<SharedString>,
+    /// The pointer left the window and hasn't moved in it since. GPUI keeps hit-testing the last position it saw, so
+    /// the item there would show the pointer over it again at the next frame ([`exit_tracker`]).
+    pub exited: bool,
 }
 
 impl ListPointer {
@@ -54,6 +60,16 @@ pub fn background(brushes: &ListItemBrushes, selected: bool, key: &str, p: &List
     brushes.background(ListItemState { selected, pointer_over, pressed: is(&p.held) })
 }
 
+/// `p` as drawn: no item is under a pointer that has left the window (`left_window`, or a `MouseExitEvent` since the
+/// last move in it).
+fn in_window(p: &ListPointer, left_window: bool) -> ListPointer {
+    let mut p = p.clone();
+    if p.exited || left_window {
+        p.over = None;
+    }
+    p
+}
+
 /// Gives `element`, the item `key` of the list whose pointer is tracked in `state`, its background, and tracks the
 /// pointer over it and a left press on it.
 pub fn item<E: StatefulInteractiveElement + Styled>(
@@ -65,11 +81,8 @@ pub fn item<E: StatefulInteractiveElement + Styled>(
     window: &Window,
     cx: &App,
 ) -> E {
-    let mut p = state.read(cx).clone();
-    // GPUI hit-tests the last position it saw after the pointer leaves the window, and Windows sends no event then.
-    if crate::sys::pointer_left_window(window) {
-        p.over = None;
-    }
+    // Windows sends no `MouseExitEvent`; X11, Wayland and macOS do ([`exit_tracker`]).
+    let p = in_window(state.read(cx), crate::sys::pointer_left_window(window));
     let bg = background(brushes, selected, &key, &p);
     let (hover, down, up, out) = (state.clone(), state.clone(), state.clone(), state.clone());
     let (k_hover, k_down) = (key.clone(), key);
@@ -85,12 +98,51 @@ pub fn item<E: StatefulInteractiveElement + Styled>(
                 } else {
                     return;
                 }
-                cx.notify();
+                if !s.exited {
+                    cx.notify();
+                }
             })
         })
         .on_mouse_down(MouseButton::Left, move |_, _, cx| down.update(cx, |s, cx| set_held(s, Some(k_down.clone()), cx)))
         .on_mouse_up(MouseButton::Left, move |_, _, cx| up.update(cx, |s, cx| set_held(s, None, cx)))
         .on_mouse_up_out(MouseButton::Left, move |_, _, cx| out.update(cx, |s, cx| set_held(s, None, cx)))
+}
+
+/// An empty element that notes in `state` when the pointer leaves the window, until it moves or presses in it again. Put
+/// it in the list, once.
+pub fn exit_tracker(state: &Entity<ListPointer>) -> impl IntoElement {
+    let state = state.clone();
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let mark = |exited: bool, state: &Entity<ListPointer>, cx: &mut App| {
+                state.update(cx, |s, cx| {
+                    if s.exited != exited {
+                        s.exited = exited;
+                        cx.notify();
+                    }
+                })
+            };
+            let (exit, moved, down) = (state.clone(), state.clone(), state);
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    mark(true, &exit, cx);
+                }
+            });
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    mark(false, &moved, cx);
+                }
+            });
+            window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    mark(false, &down, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 fn set_held(s: &mut ListPointer, held: Option<SharedString>, cx: &mut Context<ListPointer>) {
@@ -105,7 +157,7 @@ mod tests {
     use super::*;
 
     fn at(over: Option<&'static str>, held: Option<&'static str>) -> ListPointer {
-        ListPointer { over: over.map(SharedString::from), held: held.map(SharedString::from) }
+        ListPointer { over: over.map(SharedString::from), held: held.map(SharedString::from), exited: false }
     }
 
     #[test]
@@ -120,6 +172,16 @@ mod tests {
         assert_eq!(background(&b, true, "a", &at(Some("c"), Some("a"))), b.selected);
         // The item the held press was dragged onto shows nothing under the pointer.
         assert_eq!(background(&b, false, "c", &at(Some("c"), Some("a"))), b.rest);
+    }
+
+    #[test]
+    fn no_item_is_under_a_pointer_that_left_the_window() {
+        let held = at(Some("a"), Some("a"));
+        assert_eq!(in_window(&held, false), held);
+        assert_eq!(in_window(&held, true), at(None, Some("a")));
+        // GPUI saw the pointer over "a" last; the exit event came after it.
+        let exited = ListPointer { exited: true, ..at(Some("a"), None) };
+        assert_eq!(in_window(&exited, false).over, None);
     }
 
     #[test]

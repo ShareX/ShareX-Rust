@@ -865,7 +865,7 @@ impl Render for SettingsView {
                             .children(crate::fields::watermark(&self.search, sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings), 9.0, cx)),
                     ),
             )
-            .child(nav.vertical_scroll_bar(&scroll, cx));
+            .child(nav.child(crate::list_item::exit_tracker(&pointer)).vertical_scroll_bar(&scroll, cx));
 
         // The page: `PageMargin` (28,24,28,32); the title (`PageTitleFontSize` 24px SemiBold accent, `PageTitleIconSize`
         // 22px icon, spacing 9) then `PageTitleMargin` (14px).
