@@ -179,17 +179,7 @@ pub fn init(cx: &mut App) {
         }
         // The tray menu window is created now, hidden, so right clicks only have to show it.
         cx.defer(crate::tray_menu::prepare);
-        // Events arrive through a channel the moment they happen, instead of being polled.
-        let (sender, receiver) = async_channel::unbounded();
-        TrayIconEvent::set_event_handler(Some(move |event| {
-            let _ = sender.try_send(event);
-        }));
-        cx.spawn(async move |cx| {
-            while let Ok(event) = receiver.recv().await {
-                let _ = cx.update(|cx| on_event(event, cx));
-            }
-        })
-        .detach();
+        listen(cx);
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -197,8 +187,47 @@ pub fn init(cx: &mut App) {
     }
 }
 
+/// Starts taking the tray icons' events, once: they arrive through a channel the moment they happen, instead of
+/// being polled. One handler serves ShareX's icon and the tools' icons ([`ToolTrayIcon`]), told apart by their id.
+#[cfg(any(windows, target_os = "macos"))]
+fn listen(cx: &mut App) {
+    struct Listening;
+    impl Global for Listening {}
+    if cx.has_global::<Listening>() {
+        return;
+    }
+    cx.set_global(Listening);
+    let (sender, receiver) = async_channel::unbounded();
+    TrayIconEvent::set_event_handler(Some(move |event| {
+        let _ = sender.try_send(event);
+    }));
+    cx.spawn(async move |cx| {
+        while let Ok(event) = receiver.recv().await {
+            let _ = cx.update(|cx| on_event(event, cx));
+        }
+    })
+    .detach();
+}
+
+/// What a click on each tool's tray icon does, by the icon's id.
+#[derive(Default)]
+struct ToolClicks(std::collections::HashMap<String, std::rc::Rc<dyn Fn(&mut App)>>);
+
+impl Global for ToolClicks {}
+
 #[cfg(any(windows, target_os = "macos"))]
 fn on_event(event: TrayIconEvent, cx: &mut App) {
+    // A tool's icon: `TrayIcon.Clicked` is a left click.
+    let click = cx.try_global::<ToolClicks>().and_then(|t| t.0.get(&event.id().0).cloned());
+    if let Some(click) = click {
+        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+            click(cx);
+        }
+        return;
+    }
+    if !cx.has_global::<Tray>() {
+        return;
+    }
     match event {
         TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => left_click(cx),
         TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => left_double_click(cx),
@@ -438,6 +467,59 @@ mod linux {
             .detach();
     }
 
+    /// A tool's tray icon ([`super::ToolTrayIcon`]): an icon and a tooltip; activating it is a click.
+    pub struct ToolTray {
+        id: &'static str,
+        title: String,
+        icon: ksni::Icon,
+        events: mpsc::Sender<()>,
+    }
+
+    impl ksni::Tray for ToolTray {
+        fn id(&self) -> String {
+            format!("sharex-{}", self.id)
+        }
+
+        fn title(&self) -> String {
+            self.title.clone()
+        }
+
+        fn tool_tip(&self) -> ksni::ToolTip {
+            ksni::ToolTip { title: self.title.clone(), ..Default::default() }
+        }
+
+        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+            vec![self.icon.clone()]
+        }
+
+        fn activate(&mut self, _x: i32, _y: i32) {
+            let _ = self.events.send(());
+        }
+    }
+
+    pub fn spawn_tool(id: &'static str, title: String, icon: ksni::Icon, cx: &mut App) -> Option<ksni::blocking::Handle<ToolTray>> {
+        use ksni::blocking::TrayMethods;
+        let (tx, rx) = mpsc::channel();
+        let handle = ToolTray { id, title, icon, events: tx }.spawn().map_err(|e| log::error!("creating the {id} tray icon failed: {e}")).ok()?;
+        let alive = handle.clone();
+        cx.spawn(async move |cx| loop {
+            cx.background_executor().timer(Duration::from_millis(30)).await;
+            if alive.is_closed() {
+                break;
+            }
+            while rx.try_recv().is_ok() {
+                let _ = cx.update(|cx| {
+                    let click = cx.try_global::<super::ToolClicks>().and_then(|t| t.0.get(id).cloned());
+                    if let Some(click) = click {
+                        click(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+        Some(handle)
+    }
+
     pub fn init(title: String, cx: &mut App) {
         use ksni::blocking::TrayMethods;
         let icon = icon_rgba().map(|(rgba, w, h)| ksni_icon(&rgba, w, h));
@@ -476,6 +558,61 @@ mod linux {
             }
         })
         .detach();
+    }
+}
+
+/// A tool's own tray icon next to ShareX's, shown while the tool is hidden in the tray (Auto capture's `TrayIcon`,
+/// drawn with `TrayIconImage` from an app icon in white, or black on a light taskbar). A left click runs `on_click`.
+/// Dropping it removes the icon.
+pub struct ToolTrayIcon {
+    #[cfg(any(windows, target_os = "macos"))]
+    _icon: TrayIcon,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    handle: ksni::blocking::Handle<linux::ToolTray>,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl Drop for ToolTrayIcon {
+    fn drop(&mut self) {
+        let handle = self.handle.clone();
+        std::thread::spawn(move || {
+            handle.shutdown().wait();
+        });
+    }
+}
+
+/// The 32px image of an app icon for a tray (`TrayIconImage.CreateImage` with the theme's icon colour).
+fn tool_icon_rgba(key: &str, cx: &App) -> Option<(Vec<u8>, u32, u32)> {
+    let light = matches!(cx.window_appearance(), gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight);
+    let color = if light { [0, 0, 0, 255] } else { [255, 255, 255, 255] };
+    let bitmap = sharex_icons::rasterize(key, sharex_ui::Theme::get(cx).icon_pack, !light, color, 32)?;
+    Some((bitmap.rgba, bitmap.width, bitmap.height))
+}
+
+impl ToolTrayIcon {
+    /// Shows a tray icon `id` (one per tool) drawing the app icon `icon`, with `tooltip`.
+    pub fn new(id: &'static str, icon: &str, tooltip: &str, on_click: impl Fn(&mut App) + 'static, cx: &mut App) -> Option<Self> {
+        let (rgba, w, h) = tool_icon_rgba(icon, cx)?;
+        cx.default_global::<ToolClicks>().0.insert(id.to_owned(), std::rc::Rc::new(on_click));
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            let image = tray_icon::Icon::from_rgba(rgba, w, h).map_err(|e| log::error!("tool tray icon: {e}")).ok()?;
+            let icon = TrayIconBuilder::new()
+                .with_id(id)
+                .with_icon(image)
+                .with_tooltip(tooltip)
+                .with_menu_on_left_click(false)
+                .build()
+                .map_err(|e| log::error!("creating the {id} tray icon failed: {e}"))
+                .ok()?;
+            listen(cx);
+            Some(Self { _icon: icon })
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let handle = linux::spawn_tool(id, tooltip.to_owned(), linux::ksni_icon(&rgba, w, h), cx)?;
+            Some(Self { handle })
+        }
     }
 }
 

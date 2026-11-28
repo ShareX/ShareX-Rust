@@ -36,6 +36,7 @@ pub mod hotkeys;
 pub mod icon_converter_window;
 pub mod icon_pack_prompt;
 pub mod image_combiner_window;
+pub mod auto_capture_window;
 pub mod background_remover_window;
 pub mod comparison_slider;
 pub mod image_comparer_window;
@@ -71,6 +72,7 @@ pub mod response_window;
 pub mod ruler;
 pub mod screen_color_picker;
 pub mod screen_recording;
+pub mod scrolling_capture_window;
 pub mod start_screen;
 pub mod settings_transfer;
 pub(crate) mod startup;
@@ -694,6 +696,25 @@ fn handle_forwarded_args(args: Vec<String>, cx: &mut App) {
 }
 
 /// Saves the settings and quits (`ApplicationLifecycle.ForceClose`).
+/// What [`restart`] asked for: 0 nothing, 1 a restart, 2 a restart as administrator.
+static RESTART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// `ApplicationLifecycle.Restart(asAdmin)`: ShareX exits, and starts again once it has (`RestartIfRequested`), the
+/// launcher seeing to it after the app is gone ([`take_restart_request`]).
+pub fn restart(as_admin: bool, cx: &mut App) {
+    RESTART.store(if as_admin { 2 } else { 1 }, std::sync::atomic::Ordering::SeqCst);
+    exit(cx);
+}
+
+/// Whether [`restart`] ran, and whether as administrator.
+pub fn take_restart_request() -> Option<bool> {
+    match RESTART.swap(0, std::sync::atomic::Ordering::SeqCst) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
 pub fn exit(cx: &mut App) {
     hotkeys::shutdown(cx);
     mouse_highlighter::stop(cx);

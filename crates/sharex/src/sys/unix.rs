@@ -347,3 +347,23 @@ mod tests {
         drop(again);
     }
 }
+
+/// Starts `exe` with `args`. There is no elevation prompt here: ShareX runs as the user, and `as_admin` starts it the same.
+pub fn start_process(exe: &Path, args: &[String], _as_admin: bool) -> io::Result<()> {
+    std::process::Command::new(exe).args(args).spawn().map(|_| ())
+}
+
+/// Waits up to `timeout` for process `pid` to exit (`-restart-after`): `/proc/<pid>` on Linux, `kill -0` elsewhere.
+pub fn wait_for_exit(pid: u32, timeout: Duration) {
+    let alive = || {
+        if cfg!(target_os = "linux") {
+            Path::new(&format!("/proc/{pid}")).exists()
+        } else {
+            std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().is_ok_and(|s| s.success())
+        }
+    };
+    let end = std::time::Instant::now() + timeout;
+    while alive() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
