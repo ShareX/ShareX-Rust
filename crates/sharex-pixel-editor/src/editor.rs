@@ -6,7 +6,7 @@
 //! Where the C# code refreshes a control (`RefreshPanels`, `RefreshOptions`, `Canvas.InvalidateVisual`) this bumps a
 //! revision the window watches, and where it opens a dialog it queues an [`EditorRequest`] the window answers.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use sharex_l10n::{pixel_editor as text, tr};
 
@@ -75,10 +75,11 @@ pub struct Stroke {
     pub painter: Painter,
     view: u64,
     image: CelImageId,
-    /// The buffer being painted (its address). A copy made because the history saved the buffer in the meantime is
-    /// the same C# object, so the stroke follows it; a buffer put in its place (a tilemap layer redrawn from its
-    /// tiles when a step is recorded) is not, and the C# painter goes on drawing on the old one, which nothing shows.
-    buffer: usize,
+    /// The buffer being painted. A copy made because the history saved the buffer in the meantime is the same C#
+    /// object, so the stroke follows it; a buffer put in its place (a tilemap layer redrawn from its tiles when a step
+    /// is recorded) is not, and the C# painter goes on drawing on the old one, which nothing shows. The weak reference
+    /// keeps the old allocation, so a replacement can't be given its address and be taken for it.
+    buffer: Weak<PixelBuffer>,
 }
 
 impl Stroke {
@@ -87,13 +88,15 @@ impl Stroke {
     pub fn paint<R>(&mut self, editor: &mut Editor, f: impl FnOnce(&mut Painter, &mut PixelBuffer) -> R) -> Option<R> {
         let view = editor.views.iter_mut().find(|v| v.id() == self.view)?;
         let image = view.sprite.image_mut(self.image)?;
-        if Arc::as_ptr(&image.buffer) as usize != self.buffer {
+        if !std::ptr::eq(self.buffer.as_ptr(), Arc::as_ptr(&image.buffer)) {
             return None;
         }
-        // Copies the pixels only when the history shares them, which doesn't count as a change of the sprite.
-        let target = Arc::make_mut(&mut image.buffer);
-        self.buffer = target as *const PixelBuffer as usize;
-        Some(f(&mut self.painter, target))
+        // Copies the pixels only when the history shares them, which doesn't count as a change of the sprite. The
+        // weak reference goes first, or `make_mut` would move a buffer it doesn't share into a new allocation.
+        self.buffer = Weak::new();
+        let result = f(&mut self.painter, Arc::make_mut(&mut image.buffer));
+        self.buffer = Arc::downgrade(&image.buffer);
+        Some(result)
     }
 }
 
@@ -372,8 +375,9 @@ impl Editor {
             Some(buffer) => buffer.clone(),
             None => Arc::new(PixelBuffer::new(sprite.width(), sprite.height())),
         };
-        let buffer = sprite.get_writable(layer, frame) as *const PixelBuffer as usize;
+        sprite.get_writable(layer, frame);
         let image = sprite.get_cel(layer, frame).expect("get_writable makes the cel").image;
+        let buffer = Arc::downgrade(&sprite.image(image).expect("cel image").buffer);
         let mut painter = Painter::new(original);
         painter.color = color;
         painter.clip = sprite.selection.clone();
@@ -764,8 +768,14 @@ mod tests {
         tools.active_mut().up(&mut e, p(6.5, 0.5));
         // Recording a step redraws the tilemap cel from its tiles into a new buffer, as `Tilemaps.Sync` does in C#.
         e.commit("Move Frames");
+        assert_eq!(e.sprite().unwrap().get_buffer(layer, 0).unwrap().get(3, 0), argb::BLACK);
+        // More redraws put more new buffers in its place; none of them may be taken for the curve's buffer, even one
+        // given the freed address of another.
+        let image = e.sprite().unwrap().get_cel(layer, 0).unwrap().image;
+        for tile in [0, 1, 0, 1, 0] {
+            crate::tilemap::set_tile(e.sprite_mut().unwrap(), layer, image, 1, 1, tile);
+        }
         let before = (**e.sprite().unwrap().get_buffer(layer, 0).unwrap()).clone();
-        assert_eq!(before.get(3, 0), argb::BLACK);
         tools.active_mut().hover(&mut e, p(3.5, 5.5));
         assert_eq!(**e.sprite().unwrap().get_buffer(layer, 0).unwrap(), before);
     }
