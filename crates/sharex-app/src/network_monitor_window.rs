@@ -291,7 +291,8 @@ impl NetworkMonitorWindow {
             .w(px(width))
             .child(trigger)
             .when(open, |d| {
-                let list = sharex_ui::form::combo_list((id, 1usize), items, selected, width, list_keys, p, move |i, w, cx| select(i, w, cx));
+                // The reference's `ItemTemplate`s set `FontWeight="Normal"`.
+                let list = sharex_ui::form::combo_list_weighted((id, 1usize), items, selected, width, list_keys, FontWeight::NORMAL, p,move |i, w, cx| select(i, w, cx));
                 d.child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(div().pt(px(42.0)).child(list))).with_priority(2))
             })
             .into_any_element()

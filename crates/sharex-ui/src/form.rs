@@ -200,7 +200,24 @@ pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_wi
         .child(div().ml(px(16.0)).mr(px(4.0)).child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, p.text)))
 }
 
-/// The drop-down list of a combo box (`ComboBoxItem`: padding 10,8, radius 4, the selected item in the accent).
+/// The weight of a C# combo box's item text, in its list and in its closed box, from the `FontWeight` its
+/// `ItemTemplate`'s `TextBlock` sets (`None` when it sets none, or the combo has no template).
+///
+/// Every item reaches the screen through a `TextBlock`: plain strings, enum values, numbers and records go through
+/// Avalonia's default data template (`FuncDataTemplate.Default`, a `TextBlock` showing `ToString()`), a
+/// `<ComboBoxItem Content="…"/>` written in XAML does the same, and the closed box shows the selected item with the
+/// same template. ShareX's base `TextBlock` style makes all of those SemiBold. Only a template whose `TextBlock` sets
+/// its own weight differs: `FontWeight="Normal"` in the Directory indexer, Monitor test, Network monitor, Video
+/// thumbnailer, Inspect window and Borderless window, and the Image effects window's preset and option combos.
+pub const fn combo_item_weight(template: Option<FontWeight>) -> FontWeight {
+    match template {
+        Some(weight) => weight,
+        None => FontWeight::SEMIBOLD,
+    }
+}
+
+/// The drop-down list of a combo box (`ComboBoxItem`: padding 10,8, radius 4, the selected item in the accent), its
+/// items in SemiBold ([`combo_item_weight`]; [`combo_list_weighted`] for a combo whose C# template sets a weight).
 /// `keys` is the keyboard highlight from [`crate::combo::ComboState::list`]: the highlighted item gets Fluent's focus
 /// rectangle once the keyboard has moved it, and is scrolled into view.
 ///
@@ -217,12 +234,11 @@ pub fn combo_list(
     p: &Palette,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    combo_list_weighted(id, items, selected, min_width, keys, FontWeight::NORMAL, p, on_select)
+    combo_list_weighted(id, items, selected, min_width, keys, combo_item_weight(None), p, on_select)
 }
 
-/// [`combo_list`] with the items in `weight`. A C# `ComboBox` whose items are plain strings (`ItemsSource` of
-/// `string`) draws each through Avalonia's default data template, a `TextBlock`, which ShareX's base `TextBlock`
-/// style makes SemiBold.
+/// [`combo_list`] with the items in `weight`: `combo_item_weight(Some(FontWeight::NORMAL))` for a C# combo whose
+/// `ItemTemplate` sets `FontWeight="Normal"`.
 #[allow(clippy::too_many_arguments)]
 pub fn combo_list_weighted(
     id: impl Into<ElementId>,
@@ -234,8 +250,108 @@ pub fn combo_list_weighted(
     p: &Palette,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    drop_down_list(id, items, selected, min_width, keys, weight, ListRows::ComboBox, p, on_select)
+}
+
+/// The suggestions of an `AutoCompleteBox` (Fluent's template: a `ListBox` of `ListBoxItem`s in a bordered popup), as
+/// [`combo_list`] draws a combo box's items: the History search box's process names. The items are strings, so
+/// SemiBold `TextBlock`s ([`combo_item_weight`]).
+pub fn suggestion_list(
+    id: impl Into<ElementId>,
+    items: Vec<SharedString>,
+    selected: usize,
+    min_width: f32,
+    keys: crate::combo::ListKeys,
+    p: &Palette,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    drop_down_list(id, items, selected, min_width, keys, combo_item_weight(None), ListRows::ListBox, p, on_select)
+}
+
+/// The rows of a drop-down list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListRows {
+    /// A `ComboBox`'s `ComboBoxItem`s: ShareX's padding 10,8 and radius 4, 6px in from the sides and touching each
+    /// other, in Fluent's popup with 4px above the first and below the last (`ComboBoxDropdownContentMargin`).
+    /// Measured on the reference: 34px apart, the selected one 34px tall, 6px from the border.
+    ComboBox,
+    /// An `AutoCompleteBox`'s `ListBoxItem`s: Fluent's padding 12,9,12,12 with square corners, as wide as the popup
+    /// (the `ListBox` has a -1,0 margin over its 1px border, `AutoCompleteListPadding`), with 2px above and below
+    /// (`AutoCompleteListMargin`). Measured on the reference: 39px apart, the text 12px from the popup's edge.
+    ListBox,
+}
+
+/// The geometry of a [`ListRows`] list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListGeometry {
+    /// The padding of each row, left, top, right and bottom, inside its margin.
+    pub padding: [f32; 4],
+    /// The space between a row and the popup's sides, inside its 1px border.
+    pub inset: f32,
+    /// The space above the first row and below the last, inside the border.
+    pub padding_y: f32,
+    /// The rows' corner radius.
+    pub radius: f32,
+    /// The popup's maximum height (`ComboBox.MaxDropDownHeight`, `AutoCompleteListMaxHeight`).
+    pub max_height: f32,
+}
+
+impl ListRows {
+    pub const fn geometry(self) -> ListGeometry {
+        match self {
+            ListRows::ComboBox => ListGeometry { padding: [10.0, 8.0, 10.0, 8.0], inset: 6.0, padding_y: 4.0, radius: 4.0, max_height: 504.0 },
+            // 12px left of the text from the popup's outer edge: the row starts on the border, 1px out.
+            ListRows::ListBox => ListGeometry { padding: [11.0, 9.0, 12.0, 12.0], inset: 0.0, padding_y: 2.0, radius: 0.0, max_height: 374.0 },
+        }
+    }
+
+    /// How far apart the rows are, for text `size` px high: Avalonia rounds a `TextBlock`'s line up to whole pixels
+    /// (Segoe UI 13px: 17.3 to 18), where GPUI keeps the fraction and the rows came out 1px shorter.
+    pub fn row_height(self, size: f32) -> f32 {
+        let g = self.geometry();
+        g.padding[1] + text_block_line(size) + g.padding[3]
+    }
+}
+
+/// The height of a one-line `TextBlock` of `size` px in ShareX's TextBlock font (`ShareX.FontFamily.Default`):
+/// Avalonia measures the line at the font's own spacing and rounds it up to whole pixels.
+pub fn text_block_line(size: f32) -> f32 {
+    let spacing = if crate::default_font_family() == "Segoe UI" { 2724.0 / 2048.0 } else { crate::fonts::INTER_LINE_HEIGHT };
+    // A hair under, so a size whose line is a whole number of pixels doesn't round up past it.
+    (size * spacing - 0.001).ceil()
+}
+
+/// The size of the text in a drop-down list (`ShareX.FontSize.Default`).
+const LIST_TEXT_SIZE: f32 = 13.0;
+
+/// Where the scroll bar's layout anchor goes in a [`ListRows`] list so that GPUI measures the content as tall as it is
+/// ([`crate::scroll_bar::ScrollBar::content_top`]): GPUI takes the span of the children's border boxes plus the
+/// padding, which leaves out the 1px border at each end, so the anchor sits 2px above the first row.
+fn scroll_anchor_top(g: &ListGeometry) -> f32 {
+    g.padding_y - 2.0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drop_down_list(
+    id: impl Into<ElementId>,
+    items: Vec<SharedString>,
+    selected: usize,
+    min_width: f32,
+    keys: crate::combo::ListKeys,
+    weight: FontWeight,
+    rows: ListRows,
+    p: &Palette,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let on_select = std::rc::Rc::new(on_select);
-    let hover = hsla(p.control_background_hover);
+    let g = rows.geometry();
+    let hover = hsla(match rows {
+        ListRows::ComboBox => p.control_background_hover,
+        // Fluent's `ListBoxItemBackgroundPointerOver` (`SystemListLowColor`: the base color at 10%); ShareX styles
+        // only the selected `ListBoxItem`.
+        ListRows::ListBox => sharex_theme::approach(p.background_menu, p.text_strong, 0x19 as f32 / 255.0),
+    });
+    let line = text_block_line(LIST_TEXT_SIZE);
     let count = items.len();
     // The items are the scrolling element's own children, so `ScrollHandle::scroll_to_item` finds them.
     let mut list = crate::a11y::list_box(div().id(id), count)
@@ -253,12 +369,15 @@ pub fn combo_list_weighted(
                 .relative()
                 // Items keep their height in the scrolling column instead of shrinking to fit it.
                 .flex_none()
-                .px(px(10.0))
-                .py(px(8.0))
-                .mx(px(4.0))
-                .my(px(1.0))
-                .rounded(px(4.0))
+                .pl(px(g.padding[0]))
+                .pt(px(g.padding[1]))
+                .pr(px(g.padding[2]))
+                .pb(px(g.padding[3]))
+                .mx(px(g.inset))
+                .rounded(px(g.radius))
                 .whitespace_nowrap()
+                .text_size(px(LIST_TEXT_SIZE))
+                .line_height(px(line))
                 .font_weight(weight)
                 .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
                 .when(is_selected, |d| d.bg(accent_gradient(p)))
@@ -270,16 +389,74 @@ pub fn combo_list_weighted(
     }
     // No shadow: Fluent's `ComboBox` popup border sets no `BoxShadow` (measured on screen: nothing changes outside the
     // C# drop-down when it opens), as for the menus (#567).
-    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0).content_top(1.0))
+    list.child(crate::scroll_bar::vertical(&keys.scroll).inside_border(1.0).content_top(scroll_anchor_top(&g)))
         .min_w(px(min_width))
-        .max_h(px(400.0))
+        .max_h(px(g.max_height))
         .overflow_y_scroll()
-        .py(px(4.0))
+        .py(px(g.padding_y))
         .bg(hsla(p.background_menu))
         .border_1()
         .border_color(hsla(p.border))
         .rounded(px(6.0))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    #[test]
+    fn combo_items_are_semibold_unless_the_template_sets_a_weight() {
+        // Strings, enums, numbers, `ComboBoxItem`s in XAML and templates without a weight: a SemiBold `TextBlock`.
+        assert_eq!(combo_item_weight(None), FontWeight::SEMIBOLD);
+        // The Directory indexer, Monitor test, Network monitor and Image effects templates.
+        assert_eq!(combo_item_weight(Some(FontWeight::NORMAL)), FontWeight::NORMAL);
+    }
+
+    #[test]
+    fn rows_are_as_far_apart_as_the_reference_draws_them() {
+        let line = text_block_line(13.0);
+        if crate::default_font_family() == "Segoe UI" {
+            // Measured on the reference (Windows, 100%): 34px for `ComboBoxItem`s, 39 for the History suggestions.
+            assert_eq!(line, 18.0);
+            assert_eq!(ListRows::ComboBox.row_height(13.0), 34.0);
+            assert_eq!(ListRows::ListBox.row_height(13.0), 39.0);
+        } else {
+            // Inter: 13 * 2478 / 2048 = 15.7, rounded up.
+            assert_eq!(line, 16.0);
+            assert_eq!(ListRows::ComboBox.row_height(13.0), 32.0);
+        }
+    }
+
+    #[test]
+    fn a_whole_pixel_line_is_not_rounded_up_past_itself() {
+        // 2048 / 2724 * 18 is exactly 18px of Segoe UI line, or a hair over in floating point.
+        let spacing = if crate::default_font_family() == "Segoe UI" { 2724.0 / 2048.0 } else { crate::fonts::INTER_LINE_HEIGHT };
+        assert_eq!(text_block_line(18.0 / spacing), 18.0);
+    }
+
+    #[test]
+    fn the_scroll_anchor_makes_the_measured_content_the_real_one() {
+        // GPUI: content = last row's bottom - min(anchor, first row's top) + padding; it must equal the list's height,
+        // borders included, so a list that fits doesn't scroll and one that doesn't scrolls to its last pixel.
+        for rows in [ListRows::ComboBox, ListRows::ListBox] {
+            let g = rows.geometry();
+            let n = 5.0;
+            let row = rows.row_height(13.0);
+            let total = 1.0 + g.padding_y + n * row + g.padding_y + 1.0;
+            let first_top = 1.0 + g.padding_y;
+            let last_bottom = first_top + n * row;
+            let anchor = 1.0 + scroll_anchor_top(&g);
+            let measured = last_bottom - anchor.min(first_top) + 2.0 * g.padding_y;
+            assert_eq!(measured, total, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn combo_lists_are_capped_as_fluent_caps_them() {
+        assert_eq!(ListRows::ComboBox.geometry().max_height, 504.0);
+        assert_eq!(ListRows::ListBox.geometry().max_height, 374.0);
+    }
 }
 
 /// The frame of a `TextBox` around a text input: `Control.Background`, 1px border, radius 4, padding 8,4,

@@ -15,7 +15,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
-use sharex_ui::{dialog, fields, form::combo_list, hsla, icon};
+use sharex_ui::{dialog, fields, form::combo_list_weighted, hsla, icon};
 
 /// The `NumericUpDown` range of every number editor.
 const NUMBER_LIMIT: f64 = 1_000_000.0;
@@ -223,7 +223,8 @@ impl ImageEffectsWindow {
         let (button, list_keys) = combo::attach(id.clone(), button, keys, p, window, cx);
         let mut el = div().relative().flex_1().min_w_0().child(button);
         if self.open_combo == Some(combo) {
-            let list = combo_list(SharedString::from(format!("{id}-list")), items, selected, width, list_keys, p, move |i, w, cx| select(i, w, cx));
+            // The reference's preset and option combos draw their items in a `TextBlock` with `FontWeight="Normal"`.
+            let list = combo_list_weighted(SharedString::from(format!("{id}-list")), items, selected, width, list_keys, FontWeight::NORMAL, p,move |i, w, cx| select(i, w, cx));
             el = el.child(div().absolute().top(px(36.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(4)));
         }
         el

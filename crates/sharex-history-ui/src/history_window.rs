@@ -1178,14 +1178,13 @@ impl HistoryView {
     fn search_popup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let items: Vec<SharedString> = self.search_suggestions().into_iter().map(SharedString::from).collect();
-        // The `AutoCompleteBox` gets the process names as strings, so they are SemiBold `TextBlock`s too.
-        let list = sharex_ui::form::combo_list_weighted(
+        // The `AutoCompleteBox` gets the process names as strings, so they are SemiBold `TextBlock`s in `ListBoxItem`s.
+        let list = sharex_ui::form::suggestion_list(
             "search-suggestions",
             items.clone(),
             self.search_selected.unwrap_or(usize::MAX),
             250.0,
             sharex_ui::combo::ListKeys { highlight: None, ring: false, scroll: self.search_scroll.clone() },
-            FontWeight::SEMIBOLD,
             &p,
             by_value(cx, move |this, i: usize, window, cx| {
                 if let Some(text) = items.get(i) {
@@ -1603,13 +1602,12 @@ impl HistoryView {
         };
         let labels: Vec<SharedString> = items.iter().cloned().map(SharedString::from).collect();
         // `TypeFilterComboBox` and `HostFilterComboBox` get plain strings as items, so they are SemiBold `TextBlock`s.
-        let list = sharex_ui::form::combo_list_weighted(
+        let list = sharex_ui::form::combo_list(
             "filter-list",
             labels,
             selected,
             min_width,
             keys,
-            FontWeight::SEMIBOLD,
             &p,
             by_value(cx, move |this, i: usize, window, cx| match items.get(i) {
                 Some(v) => this.pick_from_list(popup, v, window, cx),
