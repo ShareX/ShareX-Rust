@@ -164,6 +164,28 @@ pub fn acquire(loc: &Location, args: &[String]) -> Result<Outcome, Error> {
     }
 }
 
+/// The lock file a forwarded launch holds while it shows the personal folder error boxes (D050): next to the instance
+/// lock on Unix, in the user's temp folder on Windows (the channel there is a pipe, with no folder of its own).
+pub fn box_lock_path(loc: &Location) -> PathBuf {
+    let name = format!("{}.box.lock", loc.key);
+    if loc.dir.as_os_str().is_empty() { std::env::temp_dir().join(format!("ShareX-{name}")) } else { loc.dir.join(name) }
+}
+
+/// Takes the error box lock at `path` without waiting: `Ok(Some)` holds it until the file is dropped (or the process
+/// dies, the kernel drops an advisory lock with its last handle), `Ok(None)` when another launch's box holds it.
+pub fn try_claim_box(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// Reads one line, within `deadline` as a whole and at most [`MAX_MESSAGE`] bytes.
 fn read_line(stream: &mut sys::Stream, deadline: Instant) -> Result<String, String> {
     let mut data = Vec::new();
@@ -403,6 +425,26 @@ mod tests {
         let sent = absolutize_paths(&[typed], Path::new("Z:\\elsewhere"));
         std::env::set_current_dir(before).unwrap();
         assert_eq!(Path::new(&sent[0]), dir.path().join("shot.png"));
+    }
+
+    #[test]
+    fn the_error_box_lock_is_taken_once_and_released_on_drop() {
+        let dir = test_dir("boxlock");
+        std::fs::create_dir_all(dir.path()).unwrap();
+        let loc = Location { dir: dir.path(), key: "k".into() };
+        let path = box_lock_path(&loc);
+        assert_eq!(path, dir.path().join("k.box.lock"));
+        let held = try_claim_box(&path).unwrap().expect("the first launch takes the lock");
+        // Another open of the file is another lock holder, as another process would be.
+        assert!(try_claim_box(&path).unwrap().is_none(), "a second launch finds the box open");
+        drop(held);
+        assert!(try_claim_box(&path).unwrap().is_some(), "the lock goes with its file");
+    }
+
+    #[test]
+    fn without_a_channel_folder_the_error_box_lock_is_in_the_temp_folder() {
+        let path = box_lock_path(&Location { dir: PathBuf::new(), key: "abc".into() });
+        assert_eq!(path, std::env::temp_dir().join("ShareX-abc.box.lock"));
     }
 
     #[test]

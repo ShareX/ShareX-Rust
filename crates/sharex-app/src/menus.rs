@@ -412,7 +412,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 t!(MainMenuBuilder_AnimatedGifTrimmer, i::SCISSORS_FRAME),
                 t!(MainMenuBuilder_VideoConverter, i::VIDEO_CONVERTER),
                 t!(MainMenuBuilder_VideoPlayer, i::CIRCLE_PLAY),
-                t!(MainMenuBuilder_VideoThumbnailer, i::CLAPPERBOARD),
+                ToolEntry { action: Rc::new(job(HotkeyType::VideoThumbnailer)), ..t!(MainMenuBuilder_VideoThumbnailer, i::CLAPPERBOARD) },
                 t!(MainMenuBuilder_VideoTrimmer, i::SCISSORS),
             ],
         ),
