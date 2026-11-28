@@ -305,8 +305,33 @@ fn menu_bar() -> impl IntoElement {
             .whitespace_nowrap()
             .text_color(hsla(c::TEXT))
             .hover(|s| s.bg(hsla(c::HOVER)))
-            .child(tr(key))
+            .child(access_text(tr(key)).0)
     }))
+}
+
+/// `AccessText`: the label without its access key marker (`_File` shows as File, `__` as one underscore), and the
+/// index of the access key's character in what is shown.
+pub(crate) fn access_text(text: &str) -> (String, Option<usize>) {
+    let mut shown = String::with_capacity(text.len());
+    let mut key = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '_' {
+            match chars.next() {
+                Some('_') => shown.push('_'),
+                Some(next) => {
+                    if key.is_none() {
+                        key = Some(shown.chars().count());
+                    }
+                    shown.push(next);
+                }
+                None => {}
+            }
+        } else {
+            shown.push(c);
+        }
+    }
+    (shown, key)
 }
 
 /// The toolbar's width (`ApplyColumns`): two 34px columns plus 8, or one column wide enough for the color widget.
@@ -363,5 +388,13 @@ mod tests {
     fn toolbar_width_follows_the_columns() {
         assert_eq!(super::toolbar_width(true), 76.0);
         assert_eq!(super::toolbar_width(false), 48.0);
+    }
+
+    #[test]
+    fn access_text_drops_the_marker() {
+        assert_eq!(super::access_text("_File"), ("File".to_string(), Some(0)));
+        assert_eq!(super::access_text("Fil_ter"), ("Filter".to_string(), Some(3)));
+        assert_eq!(super::access_text("a__b_c"), ("a_bc".to_string(), Some(3)));
+        assert_eq!(super::access_text("Plain"), ("Plain".to_string(), None));
     }
 }

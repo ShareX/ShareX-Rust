@@ -87,8 +87,9 @@ pub mod metrics {
     /// The toolbar's host has 2px on its right; the toolbar is two 34px columns plus 8 wide.
     pub const TOOLBAR_MARGIN_RIGHT: f32 = 2.0;
     pub const TOOLBAR_BUTTON_WIDTH: f32 = 34.0;
-    /// The splitter between the canvas and the dock.
-    pub const DOCK_SPLITTER_WIDTH: f32 = 2.0;
+    /// The splitter between the canvas and the dock: `Width = 2`, but Fluent's `GridSplitter` style has
+    /// `MinWidth = 6`, which wins (measured on the reference).
+    pub const DOCK_SPLITTER_WIDTH: f32 = 6.0;
     /// `Math.Clamp(Settings.RightDockWidth, 220, 600)`, `MinWidth = 200`.
     pub const DOCK_MIN_WIDTH: f32 = 220.0;
     pub const DOCK_MAX_WIDTH: f32 = 600.0;
