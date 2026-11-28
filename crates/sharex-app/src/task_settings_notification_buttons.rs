@@ -154,14 +154,15 @@ fn open_add_menu(state: &Entity<NotificationButtonsState>, at: Point<Pixels>, cx
 
 impl Pages {
     /// "Notification buttons:" and its "Configure..." button (`Row(NotificationButtonsLabel, Button(ConfigureWithEllipsis))`),
-    /// with the editor over the window while it is open.
-    pub(super) fn notification_buttons_row(&self, state: &Entity<NotificationButtonsState>, section: Option<&'static str>) -> Row {
+    /// with the editor over the window while it is open. The button is enabled while `enabled` is true; the label keeps
+    /// its colour either way, as an Avalonia `TextBlock` has no disabled look.
+    pub(super) fn notification_buttons_row(&self, state: &Entity<NotificationButtonsState>, enabled: impl Fn(&App) -> bool + 'static) -> Row {
         let t = self.t;
         let state = state.clone();
         Row::Custom(Rc::new(move |window, cx| {
-            let enabled = section.is_none_or(|flag| t.overrides(flag, cx));
+            let enabled = enabled(cx);
             let p = Theme::get(cx).palette.clone();
-            let fg = if enabled { p.text } else { sharex_ui::controls::disabled_foreground(&p) };
+            let fg = p.text;
             let open_state = state.clone();
             let overlay = state.read(cx).editor.is_some().then(|| editor_overlay(t, &state, window, cx));
             div()

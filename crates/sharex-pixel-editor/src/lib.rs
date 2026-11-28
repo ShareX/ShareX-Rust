@@ -20,6 +20,7 @@ pub mod editor;
 pub mod effects;
 pub mod export;
 mod dotnet;
+mod ordinal_casing;
 pub mod geometry;
 pub mod gif;
 pub mod history;

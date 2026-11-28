@@ -27,6 +27,10 @@ fixed inputs and writes what it produces to `crates/sharex-pixel-editor/tests/go
   only replays scripts: a new scenario needs no Rust code unless it uses a new step. The Spray tool's
   `System.Random` is seeded by reflection and its 40 ms timer is stepped by hand (`dotnet::NetRandom` is the Rust
   twin). The UI culture is forced to the invariant one, so history names and messages are the English ones.
+- `OrdinalCasing.cs` writes `crates/sharex-pixel-editor/src/ordinal_casing.rs`, the table `StringComparison.OrdinalIgnoreCase`
+  folds characters by, as the ShareX host runs it (NLS globalization, so Windows' upper-case table). It isn't part of
+  `check.sh`: rerun it by hand when the table should follow a newer Windows, with
+  `DOTNET_SYSTEM_GLOBALIZATION_USENLS=1 target/pixel-editor-ref/bin/PixelEditorRef ordinal-casing crates/sharex-pixel-editor/src/ordinal_casing.rs`.
 - Values compare exactly: pixels as `AARRGGBB` hex (large images as their size and an FNV-1a hash), floats as the hex
   of their bits, palette indices and history state as they are, and GIFs byte for byte. The exceptions are measured and
   stated in the tests: the smooth resize, APNG's zlib data (compared once inflated) and JPEG (a different encoder).

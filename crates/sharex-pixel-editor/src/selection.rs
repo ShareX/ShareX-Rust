@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::geometry::RectI;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SelectionMode {
     #[default]
     Replace,
