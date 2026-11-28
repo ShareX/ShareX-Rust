@@ -1,13 +1,18 @@
 //! The Photo editor's pixel maths, ported from `legacy/ShareX.PhotoEditor/Imaging` (PE-03, #123): colour spaces,
-//! lookup tables, bitmap and mask operations, and (in later parts) the adjustments, filters, brushes and retouching
-//! the tools and the compositor use. Nothing here draws a window.
+//! lookup tables, bitmap and mask operations, the adjustments (with Match Color and HDR Toning) and colour-similarity
+//! selection, and (in later parts) the filters, brushes and retouching the tools and the compositor use. Nothing here
+//! draws a window.
 //!
 //! Pixels are premultiplied RGBA `tiny_skia::Pixmap`s, read and written as the C# `0xAARRGGBB` values through
 //! [`crate::color::load`] and [`crate::color::store`], so the integer maths is the C# maths. Masks are
 //! [`crate::Mask`]s.
 
+pub mod adjustments;
 pub mod color_lut;
+pub mod color_match;
 pub mod color_math;
+pub mod flood_fill;
+pub mod hdr_toning;
 pub mod image_ops;
 pub mod mask_ops;
 

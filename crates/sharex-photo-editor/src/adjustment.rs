@@ -1,6 +1,5 @@
 //! Adjustment settings (`Imaging/Adjustments.cs`: `AdjustmentKind`, `AdjustmentSettings`; `ColorLut`'s data), which
-//! adjustment layers and smart filters store. Applying an adjustment to pixels (`Adjustments.Apply`) is part of the
-//! imaging port (PE-03); until then the compositor draws adjustment layers as if they changed nothing.
+//! adjustment layers and smart filters store. Applying them to pixels is [`crate::imaging::adjustments`].
 
 use sharex_l10n::{Key, photo_editor as s};
 
