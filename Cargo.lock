@@ -7772,6 +7772,7 @@ dependencies = [
  "sharex-image-effects",
  "sharex-imaging",
  "sharex-l10n",
+ "sharex-media",
  "sharex-ocr",
  "sharex-record",
  "sharex-region",
@@ -7920,6 +7921,16 @@ name = "sharex-l10n"
 version = "0.1.0"
 dependencies = [
  "roxmltree 0.20.0",
+]
+
+[[package]]
+name = "sharex-media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
