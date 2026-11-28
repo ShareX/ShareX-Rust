@@ -13,19 +13,24 @@ use gpui::{
 };
 use sharex_l10n::{pixel_editor as s, tr};
 use sharex_pixel_editor::argb;
-use sharex_pixel_editor::settings::EditorSettings;
+use sharex_pixel_editor::painter::SymmetryMode;
+use sharex_pixel_editor::settings::{EditorSettings, TiledMode};
+use sharex_pixel_editor::view::SpriteView;
 use sharex_theme::Rgba8;
 use sharex_theme::pixel_editor::{colors as pc, metrics as pm};
 use sharex_ui::hairline::line;
 use sharex_ui::hsla;
 
+use crate::overlays::{self, Overlays};
 use crate::picture::{self, Checker, Picture, Placement, Updated};
 use crate::window::PixelEditorWindow;
 
-/// The canvas's size the last time it was painted (logical pixels), which the view fits and zooms against, and how
-/// many times it has been painted.
+/// The canvas's place in the window and size the last time it was painted (logical pixels), which the view fits and
+/// zooms against, and how many times it has been painted.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Geometry {
+    pub x: f32,
+    pub y: f32,
     pub width: f32,
     pub height: f32,
     pub painted: u64,
@@ -114,6 +119,8 @@ pub(crate) struct CanvasState {
     pub cursor_info: String,
     /// The last fit of a sprite just opened: the view, the paint count and the canvas size it used.
     fit: Option<(u64, u64, (f64, f64))>,
+    /// Where the rulers mark the pointer, in sprite pixels (`_rulerTop.SetMarker(px + 0.5)`).
+    pub marker: Option<(f64, f64)>,
 }
 
 /// Lines of a grid (`DrawGrid`): the x of each vertical line and the y of each horizontal one (canvas coordinates, on
@@ -156,10 +163,60 @@ pub(crate) fn grid_lines(zoom: f64, pan: (f64, f64), sprite: (i32, i32), viewpor
 
 /// What one frame of the canvas draws, taken from the window's state in `render`.
 pub(crate) struct Frame {
-    /// The sprite's rectangle (logical pixels from the canvas's top left).
-    sprite: (f32, f32, f32, f32),
+    /// The sprite's rectangle with its repeats in tiled mode (logical pixels from the canvas's top left).
+    area: (f32, f32, f32, f32),
     tiles: Vec<PlacedTile>,
     pixel_grid: Option<GridLines>,
+    overlays: Overlays,
+}
+
+/// What `Render` draws over the sprite for `view`: the grid, the active tilemap layer's cells, the frame round the
+/// real sprite in tiled mode, the symmetry axes, the guides, the slices and the selection.
+fn overlays_of(view: &SpriteView, settings: &EditorSettings, viewport: (f64, f64), accent: Rgba8) -> Overlays {
+    let (zoom, pan) = (view.zoom(), view.pan());
+    let sprite = &view.sprite;
+    let size = (sprite.width(), sprite.height());
+    let to_screen = |x: f64, y: f64| view.to_screen(x, y);
+    let mut ov = Overlays::default();
+    if settings.show_grid && settings.grid_width as f64 * zoom >= 4.0 && settings.grid_height as f64 * zoom >= 4.0 {
+        let color = overlays::rgba(EditorSettings::parse_color(&settings.grid_color, 0xFF00_A0FF));
+        ov.grid = Some((grid_lines(zoom, pan, size, viewport, (settings.grid_width, settings.grid_height)), overlays::with_opacity(color, 0.55)));
+    }
+    if let Some(tiles) = sprite.active_layer().and_then(|l| sprite.pixel_layer(l)).and_then(|l| l.tileset.as_ref())
+        && tiles.tile_width as f64 * zoom >= 4.0
+        && tiles.tile_height as f64 * zoom >= 4.0
+    {
+        ov.tile_grid = Some(grid_lines(zoom, pan, size, viewport, (tiles.tile_width, tiles.tile_height)));
+    }
+    if settings.tiled != TiledMode::None {
+        // `new Rect(Math.Round(a.X) - 0.5, Math.Round(a.Y) - 0.5, Math.Round(b.X - a.X) + 1, Math.Round(b.Y - a.Y) + 1)`.
+        let (a, b) = (to_screen(0.0, 0.0), to_screen(size.0 as f64, size.1 as f64));
+        let (l, t) = (a.0.round_ties_even() - 0.5, a.1.round_ties_even() - 0.5);
+        ov.tiled_frame = Some((l, t, l + (b.0 - a.0).round_ties_even() + 1.0, t + (b.1 - a.1).round_ties_even() + 1.0));
+    }
+    let axis = |v: f64| v.round_ties_even() + 0.5;
+    if matches!(settings.symmetry, SymmetryMode::Horizontal | SymmetryMode::Both) {
+        ov.symmetry.0 = Some(axis(to_screen(view.axis_x2 as f64 / 2.0, 0.0).0));
+    }
+    if matches!(settings.symmetry, SymmetryMode::Vertical | SymmetryMode::Both) {
+        ov.symmetry.1 = Some(axis(to_screen(0.0, view.axis_y2 as f64 / 2.0).1));
+    }
+    ov.symmetry_color = overlays::with_opacity(accent, 0.9);
+    ov.guides = view
+        .guides
+        .iter()
+        .map(|g| {
+            let at = to_screen(g.position as f64, g.position as f64);
+            (g.vertical, axis(if g.vertical { at.0 } else { at.1 }))
+        })
+        .collect();
+    if settings.show_slices {
+        ov.slices = sprite.slices.iter().map(|s| overlays::slice_overlay(s, false, zoom, pan)).collect();
+    }
+    if let Some(selection) = &sprite.selection {
+        ov.selection = Some((overlays::selection_edges(selection.outline(), zoom, pan), view.ants_phase));
+    }
+    ov
 }
 
 /// The checker the settings ask for (`EditorSettings.ParseColor(CheckerColor1, 0xFF8C8C8C)` and the second colour).
@@ -175,7 +232,7 @@ impl PixelEditorWindow {
     /// `Render`'s first half: the view gets the canvas's size (`UpdateViewport`, fitting a sprite just opened), is
     /// composited (`View.Update`), and the picture follows. `None` while no sprite is open or before the canvas has a
     /// size.
-    pub(crate) fn canvas_frame(&mut self, scale: f32) -> (Option<Frame>, Vec<Arc<RenderImage>>) {
+    pub(crate) fn canvas_frame(&mut self, scale: f32, accent: Rgba8) -> (Option<Frame>, Vec<Arc<RenderImage>>) {
         let geometry = self.canvas.geometry.get();
         let Some((view, settings)) = self.editor.view_with_settings() else {
             self.canvas.images.clear();
@@ -202,18 +259,29 @@ impl PixelEditorWindow {
             }
         }
         let changed = view.update(settings);
-        let place = Placement { zoom: view.zoom(), pan: view.pan(), viewport, scale: scale as f64 };
+        let repeat = (settings.tiled.horizontal(), settings.tiled.vertical());
+        let place = Placement { zoom: view.zoom(), pan: view.pan(), viewport, scale: scale as f64, repeat };
         let checker = checker(settings);
         let (id, zoom, pan) = (view.id(), view.zoom(), view.pan());
         let sprite = (view.sprite.width(), view.sprite.height());
         self.canvas.images.sync(id, view.display(), changed, place, checker);
         let pixel_grid = (settings.show_pixel_grid && zoom >= settings.pixel_grid_zoom as f64).then(|| grid_lines(zoom, pan, sprite, viewport, (1, 1)));
-        let frame = Frame {
-            sprite: (pan.0 as f32, pan.1 as f32, (sprite.0 as f64 * zoom) as f32, (sprite.1 as f64 * zoom) as f32),
-            tiles: self.canvas.images.placed_tiles(),
-            pixel_grid,
-        };
+        let (w, h) = (sprite.0 as f64 * zoom, sprite.1 as f64 * zoom);
+        let area = (
+            (pan.0 - if repeat.0 { w } else { 0.0 }) as f32,
+            (pan.1 - if repeat.1 { h } else { 0.0 }) as f32,
+            (w * if repeat.0 { 3.0 } else { 1.0 }) as f32,
+            (h * if repeat.1 { 3.0 } else { 1.0 }) as f32,
+        );
+        let overlays = overlays_of(view, settings, viewport, accent);
+        let frame = Frame { area, tiles: self.canvas.images.placed_tiles(), pixel_grid, overlays };
         (Some(frame), std::mem::take(&mut self.canvas.images.stale))
+    }
+
+    /// A point in the window as canvas coordinates (`e.GetPosition(_editor.Canvas)`).
+    pub(crate) fn canvas_point(&self, at: Point<Pixels>) -> (f64, f64) {
+        let g = self.canvas.geometry.get();
+        ((f32::from(at.x) - g.x) as f64, (f32::from(at.y) - g.y) as f64)
     }
 
     /// The canvas's cursor (`UpdateCursor`): the hand while Space is held or a pan is in progress. The tools' own
@@ -263,9 +331,12 @@ impl PixelEditorWindow {
         }
         let (x, y) = view.to_document(at.0, at.1);
         self.canvas.hovering = true;
-        let info = self.cursor_status(x.floor() as i32, y.floor() as i32);
-        if info != self.canvas.cursor_info {
+        let (px, py) = (x.floor() as i32, y.floor() as i32);
+        let info = self.cursor_status(px, py);
+        let marker = Some((px as f64 + 0.5, py as f64 + 0.5));
+        if info != self.canvas.cursor_info || marker != self.canvas.marker {
             self.canvas.cursor_info = info;
+            self.canvas.marker = marker;
             cx.notify();
         }
     }
@@ -275,6 +346,7 @@ impl PixelEditorWindow {
         if self.canvas.hovering {
             self.canvas.hovering = false;
             self.canvas.cursor_info.clear();
+            self.canvas.marker = None;
             cx.notify();
         }
     }
@@ -358,7 +430,13 @@ pub(crate) fn element(
                 let _ = window.drop_image(image);
             }
             let was = geometry.get();
-            let now = Geometry { width: f32::from(bounds.size.width), height: f32::from(bounds.size.height), painted: was.painted + 1 };
+            let now = Geometry {
+                x: f32::from(bounds.origin.x),
+                y: f32::from(bounds.origin.y),
+                width: f32::from(bounds.size.width),
+                height: f32::from(bounds.size.height),
+                painted: was.painted + 1,
+            };
             geometry.set(now);
             if (was.width, was.height) != (now.width, now.height) {
                 // The view fits and zooms against this size; it takes it on the next render.
@@ -368,7 +446,7 @@ pub(crate) fn element(
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 window.paint_quad(fill(bounds, hsla(pc::PASTEBOARD)));
                 if let Some(f) = &frame {
-                    let (x, y, w, h) = f.sprite;
+                    let (x, y, w, h) = f.area;
                     let shadow = pm::SHADOW_SIZE;
                     window.paint_quad(fill(rect(origin, (x - shadow, y - shadow, w + shadow * 2.0, h + shadow * 2.0)), hsla(pc::SHADOW)));
                     for (place, image) in &f.tiles {
@@ -378,6 +456,8 @@ pub(crate) fn element(
                     if let Some(grid) = &f.pixel_grid {
                         paint_grid(window, origin, grid, pc::PIXEL_GRID);
                     }
+                    let size = (f32::from(bounds.size.width) as f64, f32::from(bounds.size.height) as f64);
+                    overlays::paint(window, origin, size, &f.overlays);
                 }
             });
             if panning {

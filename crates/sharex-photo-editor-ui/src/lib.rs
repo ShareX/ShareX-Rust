@@ -12,6 +12,7 @@ pub mod documents;
 pub mod layout;
 pub mod ruler;
 pub mod settings;
+pub mod text_image;
 pub mod view;
 pub mod wheel;
 mod canvas;

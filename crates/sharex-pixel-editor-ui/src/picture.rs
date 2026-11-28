@@ -68,14 +68,15 @@ impl Picture {
     }
 }
 
-/// How the sprite is shown: zoom, the sprite's top left on the canvas (logical pixels), the canvas's size (logical)
-/// and the display's scale factor.
+/// How the sprite is shown: zoom, the sprite's top left on the canvas (logical pixels), the canvas's size (logical),
+/// the display's scale factor, and whether it repeats once on each side across and down (`TiledMode`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub zoom: f64,
     pub pan: (f64, f64),
     pub viewport: (f64, f64),
     pub scale: f64,
+    pub repeat: (bool, bool),
 }
 
 /// The transparency checker: two colours in cells `size` screen pixels wide, anchored at the sprite's top left
@@ -88,9 +89,12 @@ pub struct Checker {
 }
 
 /// One axis of a placement: the first device pixel on the canvas, and for each device pixel the sprite pixels it
-/// shows (`first..=last`, with the parts of the first and last it covers) and whether its checker cell is odd.
+/// shows (`first..=last`, with the parts of the first and last it covers) and whether its checker cell is odd. When
+/// the sprite repeats, the pixels run from `-len` to `2 * len` and wrap when read.
 struct Axis {
     start: i64,
+    len: i32,
+    repeat: bool,
     first: Vec<i32>,
     last: Vec<i32>,
     w_first: Vec<f32>,
@@ -99,16 +103,19 @@ struct Axis {
 }
 
 impl Axis {
-    fn new(len: i32, zoom: f64, pan: f64, viewport: f64, scale: f64, cell: f64) -> Option<Axis> {
+    fn new(len: i32, zoom: f64, pan: f64, viewport: f64, scale: f64, cell: f64, repeat: bool) -> Option<Axis> {
+        let (lo, hi) = if repeat { (-len, 2 * len) } else { (0, len) };
         // Aliased edges: the sprite covers the device pixels whose centres fall inside it.
-        let start = ((pan * scale) - 0.5).ceil().max(0.0) as i64;
-        let end = (((pan + len as f64 * zoom) * scale) - 0.5).ceil().min((viewport * scale).ceil()) as i64;
+        let start = (((pan + lo as f64 * zoom) * scale) - 0.5).ceil().max(0.0) as i64;
+        let end = (((pan + hi as f64 * zoom) * scale) - 0.5).ceil().min((viewport * scale).ceil()) as i64;
         if end <= start {
             return None;
         }
         let n = (end - start) as usize;
         let mut axis = Axis {
             start,
+            len,
+            repeat,
             first: Vec::with_capacity(n),
             last: Vec::with_capacity(n),
             w_first: Vec::with_capacity(n),
@@ -119,15 +126,15 @@ impl Axis {
         for d in start..end {
             let d = d as f64;
             if zoom >= 1.0 {
-                let at = (doc(d + 0.5).floor() as i32).clamp(0, len - 1);
+                let at = (doc(d + 0.5).floor() as i32).clamp(lo, hi - 1);
                 axis.first.push(at);
                 axis.last.push(at);
                 axis.w_first.push(1.0);
                 axis.w_last.push(1.0);
             } else {
-                let (s, e) = (doc(d).max(0.0), doc(d + 1.0).min(len as f64));
-                let first = (s.floor() as i32).clamp(0, len - 1);
-                let last = ((e.ceil() as i32) - 1).clamp(first, len - 1);
+                let (s, e) = (doc(d).max(lo as f64), doc(d + 1.0).min(hi as f64));
+                let first = (s.floor() as i32).clamp(lo, hi - 1);
+                let last = ((e.ceil() as i32) - 1).clamp(first, hi - 1);
                 axis.first.push(first);
                 axis.last.push(last);
                 if first == last {
@@ -144,11 +151,25 @@ impl Axis {
         Some(axis)
     }
 
-    /// The device pixels showing any of the sprite pixels `lo..hi` (the maps rise with the device pixel).
-    fn span(&self, (lo, hi): (i32, i32)) -> std::ops::Range<usize> {
-        let start = self.last.partition_point(|&d| d < lo);
-        let end = self.first.partition_point(|&d| d < hi);
-        start..end.max(start)
+    /// The device pixels showing any of the sprite pixels `lo..hi`, in each repeat (the maps rise with the device
+    /// pixel).
+    fn spans(&self, (lo, hi): (i32, i32)) -> Vec<std::ops::Range<usize>> {
+        let shifts: &[i32] = if self.repeat { &[-1, 0, 1] } else { &[0] };
+        shifts
+            .iter()
+            .map(|k| {
+                let (lo, hi) = (lo + k * self.len, hi + k * self.len);
+                let start = self.last.partition_point(|&d| d < lo);
+                let end = self.first.partition_point(|&d| d < hi);
+                start..end.max(start)
+            })
+            .filter(|r| !r.is_empty())
+            .collect()
+    }
+
+    /// The sprite pixel a map entry reads.
+    fn wrap(&self, at: i32) -> usize {
+        at.rem_euclid(self.len) as usize
     }
 
     fn len(&self) -> usize {
@@ -176,10 +197,10 @@ struct Map {
 
 impl Map {
     fn new(display: &PixelBuffer, place: Placement, checker: Checker) -> Option<Map> {
-        let Placement { zoom, pan, viewport, scale } = place;
+        let Placement { zoom, pan, viewport, scale, repeat } = place;
         let cell = checker.size.max(1) as f64;
-        let columns = Axis::new(display.width(), zoom, pan.0, viewport.0, scale, cell)?;
-        let rows = Axis::new(display.height(), zoom, pan.1, viewport.1, scale, cell)?;
+        let columns = Axis::new(display.width(), zoom, pan.0, viewport.0, scale, cell, repeat.0)?;
+        let rows = Axis::new(display.height(), zoom, pan.1, viewport.1, scale, cell, repeat.1)?;
         Some(Map { columns, rows, nearest: zoom >= 1.0 })
     }
 
@@ -190,24 +211,30 @@ impl Map {
         let pixels = display.pixels();
         let width = display.width() as usize;
         let stride = self.columns.len();
-        let (cols, rows) = (self.columns.span(doc_x), self.rows.span(doc_y));
+        let (col_spans, row_spans) = (self.columns.spans(doc_x), self.rows.spans(doc_y));
         let (cx, cy) = (&self.columns, &self.rows);
-        for ry in rows.clone() {
-            for rx in cols.clone() {
-                let under = if cx.odd[rx] ^ cy.odd[ry] { c2 } else { c1 };
-                let c = if self.nearest {
-                    argb::over(under, pixels[cy.first[ry] as usize * width + cx.first[rx] as usize], 255)
-                } else {
-                    average_over(pixels, width, (cx, rx), (cy, ry), under)
-                };
-                let i = (ry * stride + rx) * 4;
-                bgra[i..i + 4].copy_from_slice(&[c as u8, (c >> 8) as u8, (c >> 16) as u8, 0xFF]);
+        for rows in &row_spans {
+            for ry in rows.clone() {
+                for cols in &col_spans {
+                    for rx in cols.clone() {
+                        let under = if cx.odd[rx] ^ cy.odd[ry] { c2 } else { c1 };
+                        let c = if self.nearest {
+                            argb::over(under, pixels[cy.wrap(cy.first[ry]) * width + cx.wrap(cx.first[rx])], 255)
+                        } else {
+                            average_over(pixels, width, (cx, rx), (cy, ry), under)
+                        };
+                        let i = (ry * stride + rx) * 4;
+                        bgra[i..i + 4].copy_from_slice(&[c as u8, (c >> 8) as u8, (c >> 16) as u8, 0xFF]);
+                    }
+                }
             }
         }
-        if cols.is_empty() || rows.is_empty() {
-            return (0, 0, 0, 0);
+        // What changed, as one rectangle around every repeat.
+        let bound = |spans: &[std::ops::Range<usize>]| Some((spans.iter().map(|r| r.start).min()?, spans.iter().map(|r| r.end).max()?));
+        match (bound(&col_spans), bound(&row_spans)) {
+            (Some((x0, x1)), Some((y0, y1))) => (x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32),
+            _ => (0, 0, 0, 0),
         }
-        (cols.start as u32, rows.start as u32, cols.len() as u32, rows.len() as u32)
     }
 }
 
@@ -217,10 +244,10 @@ fn average_over(pixels: &[u32], width: usize, (cx, rx): (&Axis, usize), (cy, ry)
     let (mut sa, mut sr, mut sg, mut sb, mut total) = (0f32, 0f32, 0f32, 0f32, 0f32);
     for y in cy.first[ry]..=cy.last[ry] {
         let wy = cy.weight(ry, y);
-        let row = &pixels[y as usize * width..];
+        let row = &pixels[cy.wrap(y) * width..];
         for x in cx.first[rx]..=cx.last[rx] {
             let w = wy * cx.weight(rx, x);
-            let p = row[x as usize];
+            let p = row[cx.wrap(x)];
             let a = (p >> 24) as f32 * w;
             sa += a;
             sr += ((p >> 16) & 0xFF) as f32 * a;
@@ -296,7 +323,7 @@ mod tests {
         let mut sprite = PixelBuffer::new(2, 2);
         sprite.set(0, 0, 0xFFFF_0000);
         sprite.set(1, 1, 0xFF00_00FF);
-        let place = Placement { zoom: 4.0, pan: (10.0, 20.0), viewport: (100.0, 100.0), scale: 1.0 };
+        let place = Placement { zoom: 4.0, pan: (10.0, 20.0), viewport: (100.0, 100.0), scale: 1.0, repeat: (false, false) };
         let p = visible(&sprite, place, GREY).unwrap();
         assert_eq!((p.x, p.y, p.device_width, p.device_height), (10.0, 20.0, 8, 8));
         assert_eq!(pixel(&p, 0, 0), 0xFFFF_0000);
@@ -314,7 +341,7 @@ mod tests {
     #[test]
     fn the_checker_keeps_its_screen_size_and_follows_the_sprite() {
         let sprite = PixelBuffer::new(4, 1);
-        let place = Placement { zoom: 8.0, pan: (0.0, 0.0), viewport: (100.0, 100.0), scale: 1.0 };
+        let place = Placement { zoom: 8.0, pan: (0.0, 0.0), viewport: (100.0, 100.0), scale: 1.0, repeat: (false, false) };
         let p = visible(&sprite, place, GREY).unwrap();
         assert_eq!(pixel(&p, 7, 0), 0xFF8C_8C8C);
         assert_eq!(pixel(&p, 8, 0), 0xFFA6_A6A6);
@@ -329,7 +356,7 @@ mod tests {
     #[test]
     fn a_changed_area_updates_only_its_device_pixels() {
         let mut sprite = PixelBuffer::new(8, 8);
-        let place = Placement { zoom: 3.0, pan: (1.5, 2.0), viewport: (100.0, 100.0), scale: 1.25 };
+        let place = Placement { zoom: 3.0, pan: (1.5, 2.0), viewport: (100.0, 100.0), scale: 1.25, repeat: (false, false) };
         let mut p = visible(&sprite, place, GREY).unwrap();
         sprite.set(3, 4, 0xFF12_3456);
         sprite.set(7, 7, 0xFF65_4321);
@@ -358,7 +385,7 @@ mod tests {
         sprite.set(2, 0, 0xFFFF_FFFF);
         sprite.set(3, 1, 0xFFFF_FFFF);
         let black = Checker { color1: 0xFF00_0000, color2: 0xFF00_0000, size: 8 };
-        let place = Placement { zoom: 0.5, pan: (0.0, 0.0), viewport: (100.0, 100.0), scale: 1.0 };
+        let place = Placement { zoom: 0.5, pan: (0.0, 0.0), viewport: (100.0, 100.0), scale: 1.0, repeat: (false, false) };
         let p = visible(&sprite, place, black).unwrap();
         assert_eq!((p.device_width, p.device_height), (2, 1));
         assert_eq!(pixel(&p, 0, 0), 0xFFFF_0000);
@@ -376,7 +403,7 @@ mod tests {
     #[test]
     fn tiles_cover_the_picture_and_a_change_touches_only_its_tiles() {
         let sprite = PixelBuffer::new(100, 100);
-        let place = Placement { zoom: 6.0, pan: (0.0, 0.0), viewport: (600.0, 600.0), scale: 1.0 };
+        let place = Placement { zoom: 6.0, pan: (0.0, 0.0), viewport: (600.0, 600.0), scale: 1.0, repeat: (false, false) };
         let p = visible(&sprite, place, GREY).unwrap();
         assert_eq!((p.tile_grid(), p.tile_count()), ((3, 3), 9));
         assert_eq!(p.tile_rect(8), (512, 512, 88, 88));
@@ -389,9 +416,25 @@ mod tests {
     }
 
     #[test]
+    fn a_tiled_sprite_repeats_once_on_each_side_and_changes_in_every_repeat() {
+        let mut sprite = PixelBuffer::new(2, 1);
+        sprite.set(0, 0, 0xFFFF_0000);
+        sprite.set(1, 0, 0xFF00_00FF);
+        let place = Placement { zoom: 2.0, pan: (10.0, 10.0), viewport: (100.0, 100.0), scale: 1.0, repeat: (true, false) };
+        let mut p = visible(&sprite, place, GREY).unwrap();
+        // From -2 to 4 across at 2x: 12 device pixels from x = 6; one row only down.
+        assert_eq!((p.x, p.device_width, p.device_height), (6.0, 12, 2));
+        let row: Vec<u32> = (0..12).step_by(2).map(|x| pixel(&p, x, 0)).collect();
+        assert_eq!(row, [0xFFFF_0000, 0xFF00_00FF].repeat(3));
+        sprite.set(0, 0, 0xFF00_FF00);
+        assert_eq!(update(&mut p, &sprite, place, GREY, (0, 0, 1, 1)), Updated::Changed((0, 0, 10, 2)));
+        assert_eq!(p, visible(&sprite, place, GREY).unwrap());
+    }
+
+    #[test]
     fn only_the_part_on_the_canvas_is_made() {
         let sprite = PixelBuffer::new(100, 100);
-        let place = Placement { zoom: 10.0, pan: (-205.0, -5.0), viewport: (300.0, 200.0), scale: 1.0 };
+        let place = Placement { zoom: 10.0, pan: (-205.0, -5.0), viewport: (300.0, 200.0), scale: 1.0, repeat: (false, false) };
         let p = visible(&sprite, place, GREY).unwrap();
         assert_eq!((p.x, p.y, p.device_width, p.device_height), (0.0, 0.0, 300, 200));
         assert!(visible(&sprite, Placement { pan: (400.0, 0.0), ..place }, GREY).is_none());

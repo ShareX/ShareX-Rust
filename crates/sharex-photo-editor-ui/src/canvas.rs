@@ -12,9 +12,8 @@ use sharex_theme::Rgba8;
 use sharex_ui::hairline::line;
 use sharex_ui::hsla;
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 /// The canvas's background (`Color.FromRgb(0x28, 0x28, 0x28)`).
 pub const PASTEBOARD: Rgba8 = Rgba8::rgb(0x282828);
@@ -269,7 +268,7 @@ fn paint_ruler(f: &RulerFrame, bounds: Bounds<Pixels>, window: &mut Window) {
             line(window, false, by + p, bx + ruler::SIZE - len, len, RULER_TICK);
         }
         if t.major
-            && let Some((image, w, h)) = label_image(&ruler::label(t.value), !f.horizontal, scale)
+            && let Some((image, w, h)) = crate::text_image::text_image(&ruler::label(t.value), 9.0, RULER_TEXT, !f.horizontal, scale)
         {
             let (w, h) = (w as f32 / scale, h as f32 / scale);
             // Horizontal: right of the tick at the top. Vertical: turned a quarter left, ending 2px before the tick.
@@ -286,43 +285,4 @@ fn paint_ruler(f: &RulerFrame, bounds: Bounds<Pixels>, window: &mut Window) {
     } else {
         line(window, false, by + m, bx, ruler::SIZE, f.marker);
     }
-}
-
-type LabelCache = HashMap<(String, bool, u32), Option<(Arc<RenderImage>, u32, u32)>>;
-
-/// A ruler number drawn in 9px Segoe UI, turned a quarter left for the vertical ruler (GPUI can't rotate text), cached
-/// per text, direction and scale.
-fn label_image(text: &str, rotated: bool, scale: f32) -> Option<(Arc<RenderImage>, u32, u32)> {
-    static CACHE: OnceLock<Mutex<LabelCache>> = OnceLock::new();
-    let key = (text.to_string(), rotated, (scale * 100.0).round() as u32);
-    let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
-    if let Some(hit) = cache.get(&key) {
-        return hit.clone();
-    }
-    let made = draw_label(text, rotated, scale);
-    cache.insert(key, made.clone());
-    made
-}
-
-fn draw_label(text: &str, rotated: bool, scale: f32) -> Option<(Arc<RenderImage>, u32, u32)> {
-    let spec = sharex_render::text::TextSpec { text, family: "Segoe UI", size: 9.0, bold: false, italic: false };
-    let mut engine = sharex_render::text::engine().lock().ok()?;
-    let (w, h) = engine.measure(&spec);
-    let (pw, ph) = (((w * scale).ceil() as u32).max(1), ((h * scale).ceil() as u32).max(1));
-    let mut pixmap = tiny_skia::Pixmap::new(pw, ph)?;
-    engine.draw(&mut pixmap, &spec, RULER_TEXT, 0.0, 0.0, scale);
-    drop(engine);
-    // Straight BGRA for GPUI, turned a quarter to the left when rotated.
-    let (ow, oh) = if rotated { (ph, pw) } else { (pw, ph) };
-    let mut out = vec![0u8; (ow * oh * 4) as usize];
-    for y in 0..ph {
-        for x in 0..pw {
-            let c = pixmap.pixel(x, y)?.demultiply();
-            let (tx, ty) = if rotated { (y, pw - 1 - x) } else { (x, y) };
-            let i = ((ty * ow + tx) * 4) as usize;
-            out[i..i + 4].copy_from_slice(&[c.blue(), c.green(), c.red(), c.alpha()]);
-        }
-    }
-    let buffer = image::RgbaImage::from_raw(ow, oh, out)?;
-    Some((Arc::new(RenderImage::new([image::Frame::new(buffer)])), ow, oh))
 }

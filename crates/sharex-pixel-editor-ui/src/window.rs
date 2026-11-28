@@ -29,6 +29,7 @@ use sharex_ui::{Theme, hsla, icon};
 use crate::canvas::{self, CanvasState};
 use crate::documents;
 use crate::layout;
+use crate::rulers;
 use crate::settings_file::SettingsFile;
 use crate::start_screen;
 use crate::PixelEditorServices;
@@ -58,6 +59,8 @@ pub struct PixelEditorWindow {
     status_override: Option<String>,
     /// The status bar's zoom box (`_zoomBox`): Enter zooms to the percentage typed.
     zoom_box: Entity<InputState>,
+    /// A guide being dragged out of a ruler (`Ruler._dragging`).
+    pub(crate) ruler_drag: Option<crate::rulers::GuideDrag>,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -203,11 +206,22 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             canvas: Default::default(),
             status_override: None,
             zoom_box: zoom_box.clone(),
+            ruler_drag: None,
         });
         view.update(cx, |v, cx| {
             v.track_placement(window);
             cx.observe_window_bounds(window, |v, window, _| v.track_placement(window)).detach();
             cx.subscribe_in(&zoom_box, window, |v, _, e: &InputEvent, window, cx| v.zoom_box_event(e, window, cx)).detach();
+            // `_antsTimer`: the selection's marching ants move every 160 ms while the window is open.
+            cx.spawn(async move |v, cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_millis(160)).await;
+                    if v.update(cx, |v, cx| v.tick_ants(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
         });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
@@ -275,6 +289,21 @@ impl PixelEditorWindow {
         use sharex_ui::message_box::{Buttons, MessageBox, show_over};
         let mb = MessageBox::new(text, tr(s::Window_Name).to_string(), Buttons::Ok);
         show_over(Some(window.window_handle()), mb, |_, _, _| {}, cx);
+    }
+
+    /// `SetStatus`: a message in the status bar; `None` goes back to the tool's hint.
+    pub(crate) fn set_status(&mut self, text: Option<String>) {
+        self.status_override = text;
+    }
+
+    /// The ants timer's tick: moves the active sprite's selection outline along.
+    fn tick_ants(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.editor.view_mut()
+            && view.sprite.selection.is_some()
+        {
+            view.ants_phase = (view.ants_phase + 1) % 8;
+            cx.notify();
+        }
     }
 
     /// `ActivateView`.
@@ -644,14 +673,42 @@ impl Render for PixelEditorWindow {
             self.refresh_start_screen();
         }
         self.start_shown = vis.start_screen;
-        let (frame, stale) = self.canvas_frame(scale);
+        let (frame, stale) = self.canvas_frame(scale, accent);
         let canvas = canvas::element(cx.entity(), frame, self.canvas.geometry.clone(), stale, self.canvas_cursor(), self.is_panning());
+        // The rulers round the canvas (`rulers`: the corner, the top ruler, the left ruler and the canvas).
+        let with_rulers = if vis.rulers {
+            let (top, left) = self.ruler_frames();
+            let tip = tr(s::Ruler_Tip).to_owned();
+            let entity = cx.entity();
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .child(div().flex_none().size(px(pm::RULER_SIZE)).bg(hsla(c::GUTTER)))
+                        .child(div().id("px-ruler-top").flex_1().min_w_0().tooltip(chrome::tooltip(tip.clone())).child(rulers::element(entity.clone(), false, top))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(div().id("px-ruler-left").flex_none().h_full().tooltip(chrome::tooltip(tip)).child(rulers::element(entity, true, left)))
+                        .child(div().flex_1().min_w_0().h_full().child(canvas)),
+                )
+                .into_any_element()
+        } else {
+            canvas.into_any_element()
+        };
         // The canvas under the start screen (`canvasStack`), so it has its size when a sprite opens.
         let canvas_area = div()
             .flex_1()
             .min_h_0()
             .relative()
-            .child(div().absolute().inset_0().child(canvas))
+            .child(div().absolute().inset_0().child(with_rulers))
             .when(vis.start_screen, |d| d.child(div().absolute().inset_0().child(start_screen::render(self, scale, cx))));
         let center = div()
             .flex_1()

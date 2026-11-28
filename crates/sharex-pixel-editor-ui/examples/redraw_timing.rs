@@ -39,7 +39,7 @@ fn main() {
         let viewport = (1300.0, 700.0);
         // Centred, as `Center()` puts it.
         let pan = ((viewport.0 - size as f64 * zoom) / 2.0, (viewport.1 - size as f64 * zoom) / 2.0);
-        let place = Placement { zoom, pan, viewport, scale };
+        let place = Placement { zoom, pan, viewport, scale, repeat: (false, false) };
         let label = format!("{size}x{size} at {}% on a {}% display", zoom * 100.0, scale * 100.0);
         let mut shown = picture::visible(view.display(), place, checker).unwrap();
         time(&format!("{label}: one pixel"), 200, || {
