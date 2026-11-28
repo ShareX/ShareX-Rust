@@ -20,9 +20,41 @@ pub struct AppState {
     pub last_region: Option<sharex_capture::PixelRect>,
     /// Each region of the last region capture (`RegionCaptureIntegration.LastRegionRectangles`).
     pub last_regions: Vec<sharex_capture::PixelRect>,
+    /// Why the application settings could not be saved, for the tip [`watch_save_failures`] shows
+    /// (`SettingsSaveFailed`).
+    save_failure: Option<String>,
 }
 
 impl Global for AppState {}
+
+/// `Settings_SettingsSaveFailed`'s message: the anti-virus hint when the file was blocked (`FileHelpers.IsAccessBlocked`:
+/// access denied or not found), else the error itself.
+pub(crate) fn save_failure_message(error: &anyhow::Error) -> String {
+    let blocked = error
+        .chain()
+        .filter_map(|c| c.downcast_ref::<std::io::Error>())
+        .any(|e| matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound));
+    if blocked {
+        sharex_l10n::tr(sharex_l10n::main::YourAntiVirusSoftwareOrTheControlledFolderAccessFeatureInWindowsCouldBeBlockingShareX).to_owned()
+    } else {
+        format!("{error:#}")
+    }
+}
+
+/// `SettingManager.Settings_SettingsSaveFailed`: a tip, "ShareX - Failed to save settings", for 5 seconds, after a save
+/// of the application settings failed.
+pub fn watch_save_failures(cx: &mut App) {
+    cx.observe_global::<AppState>(|cx| {
+        // Only taken when there is one: taking it notifies this observer again.
+        if AppState::get(cx).save_failure.is_none() {
+            return;
+        }
+        let Some(message) = AppState::get_mut(cx).save_failure.take() else { return };
+        let title = format!("ShareX - {}", sharex_l10n::tr(sharex_l10n::main::FailedToSaveSettings));
+        crate::notification::show_tip(&message, &title, Some(5000), cx);
+    })
+    .detach();
+}
 
 impl AppState {
     pub fn load(paths: AppPaths) -> Self {
@@ -44,7 +76,19 @@ impl AppState {
         {
             log::warn!("{e}");
         }
-        Self { paths, config, hotkeys, uploaders, routes, secrets, tasks: Vec::new(), next_task_id: 1, last_region: None, last_regions: Vec::new() }
+        Self {
+            paths,
+            config,
+            hotkeys,
+            uploaders,
+            routes,
+            secrets,
+            tasks: Vec::new(),
+            next_task_id: 1,
+            last_region: None,
+            last_regions: Vec::new(),
+            save_failure: None,
+        }
     }
 
     pub fn get(cx: &App) -> &AppState {
@@ -64,6 +108,7 @@ impl AppState {
         self.config.application_version = settings::SHAREX_VERSION.into();
         if let Err(e) = settings::save(&self.config, &self.paths.application_config_file(), Some(&backup)) {
             log::error!("saving application settings failed: {e:#}");
+            self.save_failure = Some(save_failure_message(&e));
         }
         let mut hotkeys = self.hotkeys.clone();
         hotkeys.application_version = settings::SHAREX_VERSION.into();
@@ -92,5 +137,19 @@ impl AppState {
 
     pub fn screenshots_folder(&self) -> PathBuf {
         self.paths.screenshots_parent_folder(&self.config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blocked_save_names_the_anti_virus() {
+        let denied = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied)).context("replacing ApplicationConfig.json");
+        let hint = save_failure_message(&denied);
+        assert!(hint.contains("anti-virus"), "{hint}");
+        let other = anyhow::anyhow!("the disk is full");
+        assert_eq!(save_failure_message(&other), "the disk is full");
     }
 }
