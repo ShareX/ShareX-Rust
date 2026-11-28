@@ -347,9 +347,8 @@ impl QualityForm {
                             input.update(cx, |state, cx| state.set_value(shown, window, cx));
                         }
                     }
-                    // A text box takes no Enter: the dialog's default button does.
-                    InputEvent::PressEnter { .. } => window.dispatch_action(Box::new(crate::dialogs::Accept), cx),
-                    InputEvent::Focus => {}
+                    // Enter goes on to the dialog, whose default button takes it.
+                    InputEvent::PressEnter { .. } | InputEvent::Focus => {}
                 }
             });
             QualityForm { quality, input, slider_focus: cx.focus_handle().tab_stop(true), slider: Default::default(), _change: change }
@@ -387,7 +386,7 @@ impl Render for QualityForm {
                 cx.notify();
             })
         };
-        let number = crate::controls::field(&input_focus, window, cx).w(gpui::px(58.0)).capture_key_down(step).child(gpui::component::Sizable::with_size(sharex_ui::fields::input(&self.input), gpui::component::Size::XSmall));
+        let number = crate::controls::field(&input_focus, window, cx).w(gpui::px(58.0)).capture_key_down(step).child(sharex_ui::text_menu::input(gpui::component::Sizable::with_size(sharex_ui::fields::input(&self.input), gpui::component::Size::XSmall), &self.input));
         // `Form()`: an `Auto,*` grid 10 apart; the label, then the slider (6 in) and the number box 8 apart.
         gpui::div()
             .flex()

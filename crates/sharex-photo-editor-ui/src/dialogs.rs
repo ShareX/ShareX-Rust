@@ -20,11 +20,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 type OnClosed = Box<dyn FnOnce(Option<bool>, &mut App)>;
-
-gpui::actions!(photo_editor_dialog, [
-    /// Presses the dialog's default button: a form's input that takes Enter itself dispatches it (`IsDefault`).
-    Accept
-]);
 /// Makes a form's view in the dialog's own window (its inputs belong to that window: focus, the caret).
 type Build = Box<dyn FnOnce(&mut Window, &mut App) -> AnyView>;
 
@@ -362,7 +357,6 @@ impl Render for DialogView {
             .line_height(gpui::relative(line_height))
             .text_color(hsla(c::TEXT))
             .on_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| v.key_down(e, window, cx)))
-            .on_action(cx.listener(|v, _: &Accept, window, cx| v.accept(window, cx)))
             .child(
                 div()
                     .relative()
