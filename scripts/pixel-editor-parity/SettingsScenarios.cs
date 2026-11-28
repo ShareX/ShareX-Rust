@@ -27,9 +27,9 @@ public static class SettingsScenarios
         Golden g = new("editor_settings");
         g.Add("defaults", RoundTrip(folder, null));
         string edited = """
-            {"ShowPixelGrid":false,"BrushSize":200,"EraserSize":0,"Opacity":0,"Ink":"lockalpha","Tiled":2,"SheetLayout":"Packed","Pattern":"3",
+            {"ShowPixelGrid":false,"BrushSize":200,"EraserSize":0,"Opacity":0,"Ink":"lockalpha","Tiled":2,"SheetLayout":"Packed","Pattern":"3","Symmetry":"Horizontal, vertical",
              "SelectionMode":"Intersect","GradientDither":"None","RecentColors":[4278190335,16711680],"RecentFiles":null,"RecentCommands":null,
-             "Brushes":null,"Shortcuts":{"edit.undo":"Ctrl+Z","view.fit":"Ctrl+0"},"Panels":[null,{"Panels":null,"Height":2.5,"Selected":"layers"}],
+             "Brushes":null,"Shortcuts":{"edit.undo":"Ctrl+Z","view.fit":"Ctrl+0","file.new":null},"Panels":[null,{"Panels":null,"Height":2.5,"Selected":"layers"}],
              "RightDockWidth":-1,"TimelineHeight":-3,"TextFont":"","ExportFormat":"","CheckerColor1":null,"AutoSaveMinutes":99,
              "GridWidth":5000,"GridHeight":0,"CheckerSize":0,"PixelGridZoom":1,"OnionPrevious":9,"OnionNext":-1,"OnionOpacity":1,
              "HistoryStates":5,"NewWidth":0,"NewHeight":99999,"ExportScale":0,"TimelineCellSize":100,"TextSize":1,"Unknown":1}

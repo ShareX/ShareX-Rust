@@ -37,7 +37,11 @@ fn settings_match_csharp() {
     mine.normalize();
     // Both sides read through the Rust deserializer, so this proves reading and normalizing match. The written file
     // differs in one way: a `null` colour C# keeps as `null` is written back as `""` (both parse to the default).
-    let theirs: EditorSettings = serde_json::from_value(edited["saved"].clone()).unwrap();
+    let mut theirs: EditorSettings = serde_json::from_value(edited["saved"].clone()).unwrap();
+    // The golden file is read through `serde_json::Value`, whose objects sort their keys, so the shortcuts' order is
+    // compared by the unit tests (which read from text) instead.
+    mine.shortcuts.sort();
+    theirs.shortcuts.sort();
     assert_eq!(mine, theirs, "a hand-edited file normalizes as in C#");
     g.finish();
 }

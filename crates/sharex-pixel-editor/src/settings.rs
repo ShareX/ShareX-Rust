@@ -57,24 +57,36 @@ fn strings<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     Ok(Option::<Vec<Option<String>>>::deserialize(d)?.unwrap_or_default().into_iter().flatten().collect())
 }
 
-/// An enum as `JsonStringEnumConverter` reads it: the name in any case, or its number (as a number or a string). A
-/// number past the last value reads as the default, where C# would keep an undefined value.
+/// An enum as `JsonStringEnumConverter` reads it: the name in any case, or its number (as a number or a string), or a
+/// comma-separated list of those, whose values are OR-ed (`"Horizontal, Vertical"` is `Both`). A number outside
+/// `Int32` fails as in C#; a value past the last one reads as the default, where C# would keep an undefined value.
 trait NamedEnum: Sized + Default + Copy + 'static {
     const VALUES: &'static [(&'static str, Self)];
 }
 
 fn named<'de, D: Deserializer<'de>, T: NamedEnum>(d: D) -> Result<T, D::Error> {
-    let by_index = |i: i64| usize::try_from(i).ok().and_then(|i| T::VALUES.get(i)).map_or(T::default(), |v| v.1);
+    use serde::de::Error;
+    let by_value = |v: i32| usize::try_from(v).ok().and_then(|i| T::VALUES.get(i)).map_or(T::default(), |v| v.1);
+    // The values are the declaration order, as the C# enums number them.
+    let value_of = |part: &str| -> Option<i32> {
+        let part = part.trim();
+        T::VALUES
+            .iter()
+            .position(|v| v.0 == part)
+            .or_else(|| T::VALUES.iter().position(|v| v.0.eq_ignore_ascii_case(part)))
+            .map(|i| i as i32)
+            .or_else(|| part.parse::<i32>().ok())
+    };
     match serde_json::Value::deserialize(d)? {
-        serde_json::Value::Number(n) => n.as_i64().map(by_index).ok_or_else(|| serde::de::Error::custom("not an enum number")),
+        serde_json::Value::Number(n) => n.as_i64().and_then(|v| i32::try_from(v).ok()).map(by_value).ok_or_else(|| D::Error::custom("not an Int32 enum number")),
         serde_json::Value::String(text) => {
-            let text = text.trim();
-            if let Some(v) = T::VALUES.iter().find(|v| v.0 == text).or_else(|| T::VALUES.iter().find(|v| v.0.eq_ignore_ascii_case(text))) {
-                return Ok(v.1);
+            let mut value = 0;
+            for part in text.split(',') {
+                value |= value_of(part).ok_or_else(|| D::Error::custom(format!("unknown enum value {text}")))?;
             }
-            text.parse::<i64>().map(by_index).map_err(|_| serde::de::Error::custom(format!("unknown enum value {text}")))
+            Ok(by_value(value))
         }
-        other => Err(serde::de::Error::custom(format!("not an enum value: {other}"))),
+        other => Err(D::Error::custom(format!("not an enum value: {other}"))),
     }
 }
 
@@ -99,8 +111,9 @@ fn panel_groups<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<DockGroupLayout>,
     Ok(Option::<Vec<Option<DockGroupLayout>>>::deserialize(d)?.unwrap_or_default().into_iter().flatten().collect())
 }
 
-/// `Dictionary<string, string>`, an object in the file, kept in the order it was read.
-fn shortcuts_out<S: Serializer>(value: &[(String, String)], s: S) -> Result<S::Ok, S::Error> {
+/// `Dictionary<string, string>`, an object in the file, kept in the order it was read. A `null` value stays: it takes
+/// the command's shortcut away (`CommandRegistry.GetGesture` gives none for a null or blank one).
+fn shortcuts_out<S: Serializer>(value: &[(String, Option<String>)], s: S) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeMap;
     let mut map = s.serialize_map(Some(value.len()))?;
     for (k, v) in value {
@@ -109,10 +122,10 @@ fn shortcuts_out<S: Serializer>(value: &[(String, String)], s: S) -> Result<S::O
     map.end()
 }
 
-fn shortcuts_in<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, String)>, D::Error> {
+fn shortcuts_in<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, Option<String>)>, D::Error> {
     struct Visitor;
     impl<'de> serde::de::Visitor<'de> for Visitor {
-        type Value = Vec<(String, String)>;
+        type Value = Vec<(String, Option<String>)>;
 
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
             f.write_str("an object of strings, or null")
@@ -131,17 +144,12 @@ fn shortcuts_in<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, String)>
         }
 
         fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut out: Vec<(String, String)> = Vec::new();
+            let mut out: Vec<(String, Option<String>)> = Vec::new();
             while let Some((k, v)) = map.next_entry::<String, Option<String>>()? {
-                // A repeated key keeps its place and the last value, as the dictionary does; a null value is
-                // dropped (no shortcut).
-                match (out.iter().position(|(key, _)| *key == k), v) {
-                    (Some(i), Some(v)) => out[i].1 = v,
-                    (Some(i), None) => {
-                        out.remove(i);
-                    }
-                    (None, Some(v)) => out.push((k, v)),
-                    (None, None) => {}
+                // A repeated key keeps its place and the last value, as the dictionary's indexer does.
+                match out.iter().position(|(key, _)| *key == k) {
+                    Some(i) => out[i].1 = v,
+                    None => out.push((k, v)),
                 }
             }
             Ok(out)
@@ -151,13 +159,14 @@ fn shortcuts_in<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, String)>
 }
 
 /// `StringComparison.OrdinalIgnoreCase`'s key: each character upper-cased on its own, kept when that would make more
-/// than one character (`ß` stays `ß`, where `to_uppercase` gives `SS`).
+/// than one character (`ß` stays `ß`, where `to_uppercase` gives `SS`) or would turn a non-ASCII character into an
+/// ASCII one (.NET's ordinal casing leaves the dotless `ı` and the long `ſ` alone).
 fn ordinal_upper(text: &str) -> String {
     text.chars()
         .map(|c| {
             let mut upper = c.to_uppercase();
             match (upper.next(), upper.next()) {
-                (Some(u), None) => u,
+                (Some(u), None) if c.is_ascii() || !u.is_ascii() => u,
                 _ => c,
             }
         })
@@ -289,9 +298,9 @@ pub struct EditorSettings {
     pub sheet_merge_duplicates: bool,
 
     // Workspace
-    /// Command id to shortcut text, for shortcuts the user changed.
+    /// Command id to shortcut text, for shortcuts the user changed; `None` (or blank) takes the shortcut away.
     #[serde(serialize_with = "shortcuts_out", deserialize_with = "shortcuts_in")]
-    pub shortcuts: Vec<(String, String)>,
+    pub shortcuts: Vec<(String, Option<String>)>,
     #[serde(deserialize_with = "panel_groups")]
     pub panels: Vec<DockGroupLayout>,
     pub right_dock_width: f64,
@@ -473,7 +482,7 @@ mod tests {
         assert_eq!((s.selection_mode, s.gradient_dither), (SelectionMode::Intersect, DitherMode::None));
         assert_eq!(s.recent_colors, [0xFF00_00FF]);
         assert!(s.recent_files.is_empty());
-        assert_eq!(s.shortcuts, [("edit.undo".to_string(), "Alt+Back".to_string()), ("view.fit".to_string(), "Ctrl+0".to_string())]);
+        assert_eq!(s.shortcuts, [("edit.undo".to_string(), Some("Alt+Back".to_string())), ("view.fit".to_string(), Some("Ctrl+0".to_string()))]);
         assert_eq!(s.panels, [DockGroupLayout { height: 2.5, ..DockGroupLayout::default() }]);
         assert_eq!(s.right_dock_width, 290.0);
         assert_eq!(s.text_font, pixel_font::BUILT_IN_NAME);
@@ -490,14 +499,19 @@ mod tests {
 
     #[test]
     fn enums_read_in_any_case_or_as_numbers_and_nulls_in_lists_are_dropped() {
-        let json = r#"{"Ink":"lockalpha","Tiled":2,"Pattern":"7","SheetLayout":" grid ","Symmetry":99,
-            "RecentFiles":["a",null,"b"],"Shortcuts":{"edit.undo":"Ctrl+Z","view.fit":null}}"#;
+        let json = r#"{"Ink":"lockalpha","Tiled":"Horizontal, vertical","Pattern":"7","SheetLayout":" grid ","Symmetry":99,
+            "RecentFiles":["a",null,"b"],"Shortcuts":{"edit.undo":null,"view.fit":"Ctrl+0","edit.undo":"Ctrl+Y"}}"#;
         let s: EditorSettings = serde_json::from_str(json).unwrap();
-        assert_eq!((s.ink, s.tiled, s.pattern, s.sheet_layout), (Ink::LockAlpha, TiledMode::Vertical, BrushPattern::Dots, SheetLayout::Grid));
+        assert_eq!((s.ink, s.tiled, s.pattern, s.sheet_layout), (Ink::LockAlpha, TiledMode::Both, BrushPattern::Dots, SheetLayout::Grid));
         assert_eq!(s.symmetry, SymmetryMode::None);
         assert_eq!(s.recent_files, ["a", "b"]);
-        assert_eq!(s.shortcuts, [("edit.undo".to_string(), "Ctrl+Z".to_string())]);
+        // A null shortcut stays (it takes the shortcut away); a repeated key keeps its first place.
+        assert_eq!(s.shortcuts, [("edit.undo".to_string(), Some("Ctrl+Y".to_string())), ("view.fit".to_string(), Some("Ctrl+0".to_string()))]);
+        let unbound: EditorSettings = serde_json::from_str(r#"{"Shortcuts":{"edit.undo":null}}"#).unwrap();
+        assert_eq!(unbound.shortcuts, [("edit.undo".to_string(), None)]);
+        assert_eq!(serde_json::to_value(&unbound).unwrap()["Shortcuts"]["edit.undo"], serde_json::Value::Null);
         assert!(serde_json::from_str::<EditorSettings>(r#"{"Ink":"Sparkle"}"#).is_err());
+        assert!(serde_json::from_str::<EditorSettings>(r#"{"Ink":4294967296}"#).is_err());
     }
 
     #[test]
@@ -515,5 +529,11 @@ mod tests {
         s.add_recent_file("STRASSE.png");
         s.add_recent_file("straße.PNG");
         assert_eq!(&s.recent_files[..2], ["straße.PNG", "STRASSE.png"]);
+        // Nor is the dotless ı an I, or the long ſ an S.
+        s.add_recent_file("ı.png");
+        s.add_recent_file("I.png");
+        s.add_recent_file("ſ.png");
+        s.add_recent_file("s.png");
+        assert_eq!(&s.recent_files[..4], ["s.png", "ſ.png", "I.png", "ı.png"]);
     }
 }
