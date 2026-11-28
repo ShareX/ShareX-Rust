@@ -668,7 +668,8 @@ impl Pages {
                         let p = sharex_ui::form::palette(cx);
                         gpui::IntoElement::into_any_element(sharex_ui::form::hint(format!("{}{name}.jpg", tr(m::TaskSettingsWindow_ImageNameSample)), &p))
                     }))
-                    .search_text([tr(m::TaskSettingsWindow_ImageNameSample)]),
+                    // The sample's name follows the setting; its prefix and extension don't.
+                    .search_text([tr(m::TaskSettingsWindow_ImageNameSample), ".jpg"]),
                     self.check(m::TaskSettingsWindow_CreateThumbnailOnlyIfImageIsBiggerThanThumbnailSize, "ImageSettings.ThumbnailCheckSize", g),
                 ],
             )],
