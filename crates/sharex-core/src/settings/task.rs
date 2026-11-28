@@ -1413,8 +1413,56 @@ pub struct TaskSettingsTools {
     pub background_remover_options: BackgroundRemoverOptions,
     #[serde(deserialize_with = "null_as_default")]
     pub video_thumbnail_options: VideoThumbnailOptions,
+    #[serde(deserialize_with = "null_as_default")]
+    pub video_converter_options: VideoConverterOptions,
     #[serde(flatten)]
     pub other: Other,
+}
+
+named_enum! {
+    /// The Video converter's encoders (`ConverterVideoCodecs`), named as ShareX saves them.
+    #[allow(non_camel_case_types)]
+    pub enum ConverterVideoCodecs { x264, x265, h264_nvenc, hevc_nvenc, h264_amf, hevc_amf, h264_qsv, hevc_qsv, vp8, vp9, av1, xvid, gif, webp, apng }
+}
+
+/// The Video converter's options (`ShareX.Tools.VideoConverterOptions`), in the tools settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct VideoConverterOptions {
+    #[serde(deserialize_with = "null_as_default")]
+    pub input_file_path: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub output_folder_path: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub output_file_name: String,
+    pub video_codec: ConverterVideoCodecs,
+    pub video_quality: i32,
+    pub video_quality_use_bitrate: bool,
+    pub video_quality_bitrate: i32,
+    pub use_custom_arguments: bool,
+    #[serde(deserialize_with = "null_as_default")]
+    pub custom_arguments: String,
+    pub auto_open_folder: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for VideoConverterOptions {
+    fn default() -> Self {
+        Self {
+            input_file_path: String::new(),
+            output_folder_path: String::new(),
+            output_file_name: String::new(),
+            video_codec: ConverterVideoCodecs::x264,
+            video_quality: 23,
+            video_quality_use_bitrate: false,
+            video_quality_bitrate: 3000,
+            use_custom_arguments: false,
+            custom_arguments: String::new(),
+            auto_open_folder: true,
+            other: Other::new(),
+        }
+    }
 }
 
 named_enum! {
