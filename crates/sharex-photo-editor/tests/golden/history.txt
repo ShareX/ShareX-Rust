@@ -67,7 +67,7 @@ doc 16x16 res=72 active="Two" editingMask=0 selected=[Two] selection=-
   Raster "Background" vis=1 op=1 fill=1 blend=Normal clip=0 locks=1010 bg=1 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=89bfa3a928539725
   Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
   Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
-canUndo=0 canRedo=1 dirty=1 snapshots=[Test, Snapshot 1, Mine] source=New Layer previous=-
+canUndo=0 canRedo=1 dirty=1 snapshots=[Test, Snapshot 1, Mine] source=Opacity previous=-
 ## new_group_drops_source
 history: [Open, New Layer, New Group] index=2
 doc 16x16 res=72 active="Group 1" editingMask=0 selected=[Group 1] selection=-
@@ -76,7 +76,7 @@ doc 16x16 res=72 active="Group 1" editingMask=0 selected=[Group 1] selection=-
   Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
   Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=51d88627df287325
   Group "Group 1" vis=1 op=1 fill=1 blend=PassThrough clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 expanded=1 artboard=-
-canUndo=1 canRedo=0 dirty=1 snapshots=[Test, Snapshot 1, Mine] source=New Layer previous=New Layer
+canUndo=1 canRedo=0 dirty=1 snapshots=[Test, Snapshot 1, Mine] source=Test previous=New Layer
 ## restore_snapshot
 history: [Open, New Layer, New Group, Snapshot 1] index=3
 doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[Layer 4] selection=-
@@ -84,7 +84,7 @@ doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[Layer 4] selection=-
   Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
   Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
   Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=51d88627df287325
-canUndo=1 canRedo=0 dirty=1 snapshots=[Test, Snapshot 1, Mine] source=New Layer previous=New Group
+canUndo=1 canRedo=0 dirty=1 snapshots=[Test, Snapshot 1, Mine] source=Test previous=New Group
 ## delete_first_snapshot
 history: [Open, New Layer, New Group, Snapshot 1] index=3
 doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[Layer 4] selection=-
@@ -92,7 +92,7 @@ doc 16x16 res=72 active="Layer 4" editingMask=0 selected=[Layer 4] selection=-
   Raster "One" vis=1 op=0.75 fill=1 blend=Multiply clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=2,3 size=12x10 px=0f5deed7f019da02
   Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
   Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=51d88627df287325
-canUndo=1 canRedo=0 dirty=1 snapshots=[Snapshot 1, Mine] source=New Layer previous=New Group
+canUndo=1 canRedo=0 dirty=1 snapshots=[Snapshot 1, Mine] source=Snapshot 1 previous=New Group
 ## rename_then_undo
 history: [Open, New Layer, New Group, Renamed] index=2
 doc 16x16 res=72 active="Group 1" editingMask=0 selected=[Group 1] selection=-
@@ -101,7 +101,7 @@ doc 16x16 res=72 active="Group 1" editingMask=0 selected=[Group 1] selection=-
   Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
   Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=51d88627df287325
   Group "Group 1" vis=1 op=1 fill=1 blend=PassThrough clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 expanded=1 artboard=-
-canUndo=1 canRedo=1 dirty=1 snapshots=[Snapshot 1, Mine] source=New Layer previous=New Layer
+canUndo=1 canRedo=1 dirty=1 snapshots=[Snapshot 1, Mine] source=Snapshot 1 previous=New Layer
 ## discard_redo
 history: [Open, New Layer, New Group] index=2
 doc 16x16 res=72 active="Group 1" editingMask=0 selected=[Group 1] selection=-
@@ -110,7 +110,7 @@ doc 16x16 res=72 active="Group 1" editingMask=0 selected=[Group 1] selection=-
   Raster "Two" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=41c2645038748e05 maskOn=1 off=0,0 size=16x16 px=7f5e86183e154077
   Raster "Layer 4" vis=1 op=1 fill=1 blend=Normal clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 off=0,0 size=16x16 px=51d88627df287325
   Group "Group 1" vis=1 op=1 fill=1 blend=PassThrough clip=0 locks=0000 bg=0 link=0 mask=- maskOn=1 expanded=1 artboard=-
-canUndo=1 canRedo=0 dirty=1 snapshots=[Snapshot 1, Mine] source=New Layer previous=New Layer
+canUndo=1 canRedo=0 dirty=1 snapshots=[Snapshot 1, Mine] source=Snapshot 1 previous=New Layer
 ## trimmed_to_max
 history: [Step 2, Step 3, Step 4, Step 5, Step 6] index=4
 doc 16x16 res=72 active="Group 1" editingMask=0 selected=[Group 1] selection=-

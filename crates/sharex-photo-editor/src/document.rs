@@ -183,12 +183,18 @@ impl PhotoDocument {
         self.root.descendants()
     }
 
+    /// A layer below the root by id (`FindLayer`); the root itself is not found.
     pub fn find_layer(&self, id: LayerId) -> Option<&Layer> {
-        if id == self.root.id() { Some(&self.root) } else { self.root.find(id) }
+        self.root.find(id)
     }
 
     pub fn find_layer_mut(&mut self, id: LayerId) -> Option<&mut Layer> {
-        if id == self.root.id() { Some(&mut self.root) } else { self.root.find_mut(id) }
+        self.root.find_mut(id)
+    }
+
+    /// A group by id, the root included.
+    fn group(&self, id: LayerId) -> Option<&Layer> {
+        if id == self.root.id() { Some(&self.root) } else { self.root.find(id) }.filter(|l| l.is_group())
     }
 
     pub fn active(&self) -> Option<&Layer> {
@@ -212,11 +218,12 @@ impl PhotoDocument {
 
     /// The children of a group, bottom to top.
     pub fn children_of(&self, group: LayerId) -> &[Layer] {
-        self.find_layer(group).map(|g| g.children()).unwrap_or(&[])
+        self.group(group).map(|g| g.children()).unwrap_or(&[])
     }
 
     pub(crate) fn children_mut(&mut self, group: LayerId) -> Option<&mut Vec<Layer>> {
-        self.find_layer_mut(group).and_then(|g| g.as_group_mut()).map(|g| &mut g.children)
+        let layer = if group == self.root.id() { Some(&mut self.root) } else { self.root.find_mut(group) };
+        layer.and_then(|g| g.as_group_mut()).map(|g| &mut g.children)
     }
 
     /// True when `ancestor` is one of the groups above `layer` (`PhotoDocument.IsDescendant`).
@@ -252,8 +259,12 @@ impl PhotoDocument {
     }
 
     /// Puts a layer into a group at an index clamped to the children, or on top (`GroupLayer.Add`). The layer is
-    /// taken out of the tree first when it is already in it.
+    /// taken out of the tree first when it is already in it. Nothing happens when `group` is not a group, or is the
+    /// layer or inside it.
     pub fn add_to_group(&mut self, group: LayerId, mut layer: Layer, index: Option<usize>) {
+        if self.group(group).is_none() || group == layer.id() || self.is_descendant(group, layer.id()) {
+            return;
+        }
         if let Some(existing) = self.detach(layer.id()) {
             layer = existing;
         }

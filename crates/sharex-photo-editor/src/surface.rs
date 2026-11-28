@@ -164,7 +164,8 @@ impl Mask {
 
     /// A mask from row-major values. Panics when `data` is not `width * height` long.
     pub fn from_data(width: i32, height: i32, data: Vec<u8>) -> Self {
-        assert_eq!(data.len(), width.max(0) as usize * height.max(0) as usize, "mask data size");
+        assert!(width >= 0 && height >= 0, "mask size");
+        assert_eq!(data.len(), width as usize * height as usize, "mask data size");
         Self(Arc::new(MaskData { width, height, data }))
     }
 

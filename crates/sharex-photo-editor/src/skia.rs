@@ -47,6 +47,10 @@ pub fn draw(target: &mut Pixmap, source: &Pixmap, dx: i32, dy: i32, mode: SkBlen
     if x0 >= x1 || y0 >= y1 {
         return;
     }
+    // `SkPaint::nothingToDraw`: these modes with a zero paint alpha leave the target as it is.
+    if alpha == 0 && matches!(mode, SkBlend::SrcOver | SkBlend::DstOver | SkBlend::DstOut) {
+        return;
+    }
     let src = source.data();
     let dst = target.data_mut();
     let pixel: fn([u8; 4], [u8; 4], SkBlend, u8) -> [u8; 4] = match mode {
@@ -109,10 +113,10 @@ fn div255(v: u32) -> u32 {
     (v + 255) >> 8
 }
 
-/// The exact, rounding division by 255 the Porter-Duff modes and Screen use: `(v + (v >> 8) + 128) >> 8`.
+/// The exact, rounding division by 255 the Porter-Duff modes and Screen use.
 #[inline]
 fn div255_accurate(v: u32) -> u32 {
-    (v + (v >> 8) + 128) >> 8
+    (v + 127) / 255
 }
 
 fn lowp(s: [u8; 4], d: [u8; 4], mode: SkBlend, alpha: u8) -> [u8; 4] {
@@ -279,4 +283,31 @@ fn non_separable(mode: SkBlend, s: [f32; 4], d: [f32; 4]) -> [f32; 4] {
         b * inv(da) + db * inv(sa) + c[2],
         sa + da - sa * da,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(rgba: [u8; 4]) -> Pixmap {
+        let mut p = Pixmap::new(1, 1).unwrap();
+        p.data_mut().copy_from_slice(&rgba);
+        p
+    }
+
+    #[test]
+    fn zero_alpha_source_over_draws_nothing() {
+        let mut target = one([255, 255, 255, 255]);
+        draw(&mut target, &one([0, 0, 0, 255]), 0, 0, SkBlend::SrcOver, 0);
+        assert_eq!(target.data(), &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn rounding_division_rounds_half_up() {
+        // Measured with SkiaSharp: alpha 253 kept by 191 (189.5) is 190.
+        assert_eq!(div255_accurate(253 * 191), 190);
+        let mut target = one([253, 253, 253, 253]);
+        draw(&mut target, &one([0, 0, 0, 191]), 0, 0, SkBlend::DstIn, 255);
+        assert_eq!(target.data()[3], 190);
+    }
 }

@@ -72,5 +72,5 @@ fn produce() -> HashMap<String, Pixmap> {
 /// The CPU blend maths is a line-for-line port in the same float precision, so every case matches exactly.
 #[test]
 fn layer_ops_match_csharp() {
-    compare_all("layer_ops.bin", &produce(), &[]);
+    compare_all("layer_ops.bin", &produce(), &|_| None);
 }

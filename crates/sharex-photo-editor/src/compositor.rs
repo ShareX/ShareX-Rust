@@ -2,8 +2,8 @@
 //! masks, groups (isolated and pass-through) and artboards.
 //!
 //! The C# compositor draws with Skia where Skia has the blend mode and with the CPU maths of [`crate::blend`]
-//! otherwise; this one draws the same calls with tiny-skia, a port of Skia's raster pipeline, so the Skia paths give
-//! the same pixels to within rounding (the parity tests measure it).
+//! otherwise; this one makes the same draws with [`crate::skia`], Skia's formulas for them, so the Skia paths give
+//! the same pixels (the parity tests measure it).
 
 use tiny_skia::{Pixmap, Rect as SkRect, Transform};
 
@@ -27,7 +27,8 @@ pub struct RenderContext {
 pub fn render(document: &PhotoDocument, target: &mut Pixmap, mut area: RectI) {
     area.intersect(document.bounds());
     area.intersect(RectI::new(0, 0, target.width() as i32, target.height() as i32));
-    if area.is_empty() {
+    // C# goes on for a zero-width area but its clip then draws nothing.
+    if area.width() <= 0 || area.height() <= 0 {
         return;
     }
     let context = RenderContext { document_width: document.width(), document_height: document.height(), area };

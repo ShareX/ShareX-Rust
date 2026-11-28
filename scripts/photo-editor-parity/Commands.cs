@@ -412,6 +412,17 @@ static class Commands
         if (w.Document.ActiveLayer is RasterLayer r) { LayerOps.UnlockBackground(r); w.Commit(Strings.EditorCommands_LayerFromBackground); }
     }
 
+    // The one-line commands of RegisterLayer.
+    public static void ToggleMaskEnabled(Host w) { Layer l = w.Document.ActiveLayer!; l.MaskEnabled = !l.MaskEnabled; w.Commit(l.MaskEnabled ? Strings.EditorCommands_EnableLayerMask : Strings.EditorCommands_DisableLayerMask); }
+
+    public static void ToggleEditMask(Host w) => w.Document.EditingMask = !w.Document.EditingMask;
+
+    public static void ToggleClipping(Host w) { Layer l = w.Document.ActiveLayer!; l.IsClipped = !l.IsClipped; w.Commit(l.IsClipped ? Strings.EditorCommands_CreateClippingMask : Strings.EditorCommands_ReleaseClippingMask); }
+
+    public static void ToggleLockAll(Host w) { Layer l = w.Document.ActiveLayer!; l.LockAll = !l.LockAll; w.Commit(Strings.EditorCommands_LockLayer); }
+
+    public static void HideLayers(Host w) { foreach (Layer l in w.Document.SelectedLayers) l.Visible = !l.Visible; w.Commit(Strings.EditorCommands_HideLayers); }
+
     public static void SelectAdjacent(Host w, int delta)
     {
         PhotoDocument doc = w.Document;

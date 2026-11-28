@@ -188,6 +188,27 @@ static class Cases
             using SKBitmap target = Surface(2).Bitmap.Copy();
             ShareX.PhotoEditor.Core.Compositor.Render(doc, target, new SKRectI(3, 4, 11, 20));
             w.Add("render_area", target);
+            // A zero-width area inside the document leaves the target alone.
+            using SKBitmap untouched = Surface(2).Bitmap.Copy();
+            ShareX.PhotoEditor.Core.Compositor.Render(doc, untouched, new SKRectI(5, 0, 5, 16));
+            w.Add("render_area_zero_width", untouched);
+        }
+        // Rounding of the 8-bit Destination In a mask is drawn with: alpha 253 masked by 191 is 189.5, which Skia
+        // rounds up.
+        {
+            RasterLayer top = new("Top", PixelSurface.CreateColor(Size, Size, new SKColor(200, 100, 50, 253))) { Mask = PixelSurface.CreateMask(Size, Size, 191) };
+            using PhotoDocument doc = Doc(top);
+            using SKBitmap flat = ShareX.PhotoEditor.Core.Compositor.Flatten(doc);
+            w.Add("rounding/dst_in", flat);
+        }
+        // A paint alpha that rounds to 0 draws nothing in Source Over.
+        {
+            RasterLayer top = Raster("Top", 1);
+            top.Opacity = 0.01f;
+            top.FillOpacity = 0.01f;
+            using PhotoDocument doc = Doc(Raster("Base", 0), top);
+            using SKBitmap flat = ShareX.PhotoEditor.Core.Compositor.Flatten(doc);
+            w.Add("zero_alpha", flat);
         }
         // One layer on its own, with and without its mask, and a set of layers.
         {
@@ -404,7 +425,21 @@ static class Cases
                 Commands.AlignLayers(h, alignment);
             });
         }
-        Run("align_selection", h => { Select(h, "One"); h.Document.SetSelectionLive(PixelSurface.CreateMask(Size, Size)); ((RasterLayer)h.Document.ActiveLayer!).Surface.GetPixelSpan().Clear(); Commands.AlignLayers(h, Commands.LayerAlignment.Right); });
+        Run("align_selection", h => { Select(h, "One"); h.Document.SetSelectionLive(RectMask(3, 4, 9, 11)); Commands.AlignLayers(h, Commands.LayerAlignment.Right); });
+        Run("toggle_mask", h => { Commands.ToggleMaskEnabled(h); sb.Append(Step(h, "toggle_mask/off")); Commands.ToggleMaskEnabled(h); });
+        Run("edit_mask", h => { Commands.ToggleEditMask(h); sb.Append(Step(h, "edit_mask/on")); Commands.ToggleEditMask(h); });
+        Run("clipping", h => { Commands.ToggleClipping(h); sb.Append(Step(h, "clipping/on")); Commands.ToggleClipping(h); });
+        Run("lock_all", h => { Commands.ToggleLockAll(h); sb.Append(Step(h, "lock_all/on")); Commands.ToggleLockAll(h); });
+        Run("hide_layers", h => { Select(h, "One", "Two"); Commands.HideLayers(h); sb.Append(Step(h, "hide_layers/hidden")); Select(h, "Background", "Two"); Commands.HideLayers(h); });
+        Run("delete_group_and_child", h =>
+        {
+            Select(h, "One", "Two");
+            Commands.GroupLayers(h);
+            string group = h.Document.ActiveLayer!.Name;
+            Select(h, group, "Two");
+            Commands.DeleteLayers(h);
+            sb.Append($"## delete_group_and_child/ids\nselected ids left: {h.Document.SelectedLayerIds.Count}\n");
+        });
         Run("remove_layer_in_group", h =>
         {
             Select(h, "One", "Two");
@@ -455,7 +490,7 @@ static class Cases
         history.CreateSnapshot("Mine");
         history.JumpTo(history.Entries.Count - 1);
         Log("jump_to_end");
-        history.Source = history.Entries[1];
+        history.Source = history.Entries[2];
         history.Undo();
         history.Undo();
         history.Undo();

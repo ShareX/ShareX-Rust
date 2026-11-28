@@ -281,9 +281,44 @@ fn produce() -> String {
     }
     run("align_selection", &|h, _| {
         h.select(&["One"]);
-        h.doc.set_selection_live(Some(Mask::new(SIZE, SIZE, 0)));
-        h.doc.active_mut().unwrap().as_raster_mut().unwrap().surface.make_mut().data_mut().fill(0);
+        let data = (0..SIZE * SIZE).map(|i| if (3..9).contains(&(i % SIZE)) && (4..11).contains(&(i / SIZE)) { 255 } else { 0 }).collect();
+        h.doc.set_selection_live(Some(Mask::from_data(SIZE, SIZE, data)));
         h.doc.align_layers(LayerAlignment::Right);
+    });
+    run("toggle_mask", &|h, extra| {
+        h.doc.toggle_mask_enabled();
+        *extra += &step(h, "toggle_mask/off");
+        h.doc.toggle_mask_enabled();
+    });
+    run("edit_mask", &|h, extra| {
+        h.doc.toggle_edit_mask();
+        *extra += &step(h, "edit_mask/on");
+        h.doc.toggle_edit_mask();
+    });
+    run("clipping", &|h, extra| {
+        h.doc.toggle_clipping();
+        *extra += &step(h, "clipping/on");
+        h.doc.toggle_clipping();
+    });
+    run("lock_all", &|h, extra| {
+        h.doc.toggle_lock_all();
+        *extra += &step(h, "lock_all/on");
+        h.doc.toggle_lock_all();
+    });
+    run("hide_layers", &|h, extra| {
+        h.select(&["One", "Two"]);
+        h.doc.toggle_hide_layers();
+        *extra += &step(h, "hide_layers/hidden");
+        h.select(&["Background", "Two"]);
+        h.doc.toggle_hide_layers();
+    });
+    run("delete_group_and_child", &|h, extra| {
+        h.select(&["One", "Two"]);
+        h.doc.group_layers();
+        let group = h.active_name();
+        h.select(&[&group, "Two"]);
+        h.doc.delete_layers();
+        *extra += &format!("## delete_group_and_child/ids\nselected ids left: {}\n", h.doc.selected_layer_ids.len());
     });
     run("remove_layer_in_group", &|h, extra| {
         h.select(&["One", "Two"]);

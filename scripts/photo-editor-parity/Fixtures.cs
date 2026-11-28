@@ -59,6 +59,16 @@ static class Fixtures
         return m;
     }
 
+    /// <summary>A mask that is 255 inside a rectangle and 0 outside.</summary>
+    public static PixelSurface RectMask(int left, int top, int right, int bottom)
+    {
+        PixelSurface m = PixelSurface.CreateMask(Size, Size);
+        Span<byte> px = m.GetSpan();
+        for (int y = top; y < bottom; y++)
+            for (int x = left; x < right; x++) px[y * m.RowBytes + x] = 255;
+        return m;
+    }
+
     public static RasterLayer Raster(string name, int kind, int w = Size, int h = Size, int ox = 0, int oy = 0) =>
         new(name, Surface(kind, w, h), new SKPointI(ox, oy));
 

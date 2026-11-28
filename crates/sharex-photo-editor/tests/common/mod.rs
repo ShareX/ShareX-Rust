@@ -146,9 +146,9 @@ pub fn diff(actual: &[u8], expected: &[u8]) -> Diff {
     d
 }
 
-/// Compares every produced image with its golden. `tolerance` gives the largest channel difference allowed for case
-/// names containing a text (the first match wins; no match means exact). Prints the differences.
-pub fn compare_all(golden: &str, produced: &HashMap<String, Pixmap>, tolerance: &[(&str, u8)]) {
+/// Compares every produced image with its golden. `tolerance` gives, for a case name, the largest channel difference
+/// and the most channels allowed to differ (`None`: exact). Prints the differences.
+pub fn compare_all(golden: &str, produced: &HashMap<String, Pixmap>, tolerance: &dyn Fn(&str) -> Option<(u8, usize)>) {
     let goldens = read_pixels(golden);
     assert_eq!(goldens.len(), produced.len(), "{golden}: number of cases");
     let mut failures = Vec::new();
@@ -158,15 +158,15 @@ pub fn compare_all(golden: &str, produced: &HashMap<String, Pixmap>, tolerance: 
         let actual = produced.get(name).unwrap_or_else(|| panic!("{golden}: no Rust result for {name}"));
         assert_eq!((actual.width() as i32, actual.height() as i32), (g.width, g.height), "{name}: size");
         let d = diff(actual.data(), &g.rgba);
-        let allowed = tolerance.iter().find(|(part, _)| name.contains(part)).map_or(0, |t| t.1);
+        let (allowed, channels) = tolerance(name).unwrap_or((0, 0));
         if d.max == 0 {
             exact += 1;
         } else {
             within += 1;
             writeln!(report, "{name}: max {} in {} channels", d.max, d.channels).unwrap();
         }
-        if d.max > allowed {
-            failures.push(format!("{name}: max {} > {allowed} in {} channels", d.max, d.channels));
+        if d.max > allowed || d.channels > channels {
+            failures.push(format!("{name}: max {} in {} channels, allowed {allowed} in {channels}", d.max, d.channels));
         }
     }
     println!("{golden}: {exact} exact, {within} within tolerance\n{report}");

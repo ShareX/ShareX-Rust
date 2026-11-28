@@ -75,7 +75,7 @@ fn produce() -> String {
     doc.create_snapshot(Some("Mine".into()));
     doc.jump_to(doc.history().entries().len() as i32 - 1);
     out += &log(&doc, "jump_to_end");
-    let source = doc.history().entries()[1].id();
+    let source = doc.history().entries()[2].id();
     doc.history_mut().set_source(Some(source));
     doc.undo();
     doc.undo();

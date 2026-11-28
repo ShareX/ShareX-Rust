@@ -216,6 +216,10 @@ impl PhotoDocument {
         for &id in &layers {
             self.remove_layer(id);
         }
+        // C# also takes a selected child out of a group it already removed, which drops the child's id.
+        for id in &layers {
+            self.selected_layer_ids.remove(id);
+        }
         self.committed(if layers.len() > 1 { s::EditorCommands_DeleteLayers } else { s::EditorCommands_DeleteLayer })
     }
 
@@ -229,6 +233,7 @@ impl PhotoDocument {
         }
         if layer.mask.is_some() && matches!(mode, MaskMode::RevealAll | MaskMode::HideAll) {
             self.editing_mask = true;
+            self.notify_structure_changed();
             return CommandOutcome::Nothing;
         }
         let (w, h) = (self.width, self.height);
@@ -513,6 +518,53 @@ impl PhotoDocument {
         self.selected_layer_ids.clear();
         self.selected_layer_ids.insert(next);
         self.editing_mask = false;
+        self.notify_structure_changed();
+    }
+
+    /// Layer > Layer Mask > Disable or Enable (`layer.mask.toggle`).
+    pub fn toggle_mask_enabled(&mut self) -> CommandOutcome {
+        let Some(layer) = self.active_mut().filter(|l| l.mask.is_some()) else { return CommandOutcome::Nothing };
+        layer.mask_enabled = !layer.mask_enabled;
+        let enabled = layer.mask_enabled;
+        self.committed(if enabled { s::EditorCommands_EnableLayerMask } else { s::EditorCommands_DisableLayerMask })
+    }
+
+    /// Layer > Layer Mask > Edit Mask: painting goes to the mask or back to the pixels; not a history step
+    /// (`layer.mask.edit`).
+    pub fn toggle_edit_mask(&mut self) {
+        if self.active().is_some_and(|l| l.mask.is_some()) {
+            self.editing_mask = !self.editing_mask;
+            self.notify_structure_changed();
+        }
+    }
+
+    /// Layer > Create or Release Clipping Mask (`layer.clip`).
+    pub fn toggle_clipping(&mut self) -> CommandOutcome {
+        let Some(layer) = self.active_mut() else { return CommandOutcome::Nothing };
+        layer.is_clipped = !layer.is_clipped;
+        let clipped = layer.is_clipped;
+        self.committed(if clipped { s::EditorCommands_CreateClippingMask } else { s::EditorCommands_ReleaseClippingMask })
+    }
+
+    /// Layer > Lock All (`layer.lock`).
+    pub fn toggle_lock_all(&mut self) -> CommandOutcome {
+        let Some(layer) = self.active_mut() else { return CommandOutcome::Nothing };
+        layer.lock_all = !layer.lock_all;
+        self.committed(s::EditorCommands_LockLayer)
+    }
+
+    /// Layer > Hide Layers: each selected layer's visibility flips (`layer.hide`).
+    pub fn toggle_hide_layers(&mut self) -> CommandOutcome {
+        let layers = self.selected_layers();
+        if layers.is_empty() {
+            return CommandOutcome::Nothing;
+        }
+        for id in layers {
+            if let Some(layer) = self.find_layer_mut(id) {
+                layer.visible = !layer.visible;
+            }
+        }
+        self.committed(s::EditorCommands_HideLayers)
     }
 }
 

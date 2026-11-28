@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use common::*;
 use sharex_photo_editor::tiny_skia::Pixmap;
-use sharex_photo_editor::{Color, Layer, LayerBlendMode, RectI, compositor};
+use sharex_photo_editor::{Color, Layer, LayerBlendMode, Mask, PointI, RectI, Surface, compositor};
 
 fn f(v: f32) -> String {
     v.to_string()
@@ -131,6 +131,20 @@ pub fn produce() -> HashMap<String, Pixmap> {
         let mut target = pixmap(2, SIZE, SIZE);
         compositor::render(&d, &mut target, RectI::new(3, 4, 11, 20));
         out.insert("render_area".into(), target);
+        let mut untouched = pixmap(2, SIZE, SIZE);
+        compositor::render(&d, &mut untouched, RectI::new(5, 0, 5, 16));
+        out.insert("render_area_zero_width".into(), untouched);
+    }
+    {
+        let mut top = Layer::raster("Top", Surface::filled(SIZE, SIZE, Color::rgba(200, 100, 50, 253)), PointI::default());
+        top.mask = Some(Mask::new(SIZE, SIZE, 191));
+        out.insert("rounding/dst_in".into(), flat(vec![top]));
+    }
+    {
+        let mut top = raster("Top", 1);
+        top.opacity = 0.01;
+        top.fill_opacity = 0.01;
+        out.insert("zero_alpha".into(), flat(vec![raster("Base", 0), top]));
     }
     {
         let mut top = raster_at("Top", 1, 12, 12, 2, 3);
@@ -146,10 +160,13 @@ pub fn produce() -> HashMap<String, Pixmap> {
     out
 }
 
-/// Every case matches the C# pixels exactly except Color Burn and Color Dodge, which Skia computes in floats with
-/// its approximate reciprocal instruction (`_mm256_rcp_ps`, whose result differs between processors): those are
-/// at most 1 level apart, in at most 3 channels of a case.
+/// Every case matches the C# pixels exactly except where Skia draws Color Burn or Color Dodge, in floats with its
+/// approximate reciprocal instruction (`_mm256_rcp_ps`, whose result differs between processors): those are at most
+/// 1 level apart, in at most 3 channels of a case. Clipped layers blend on the CPU, so `clip/` cases stay exact.
 #[test]
 fn compositor_matches_csharp() {
-    compare_all("compositor.bin", &produce(), &[("ColorBurn", 1), ("ColorDodge", 1)]);
+    compare_all("compositor.bin", &produce(), &|name| {
+        let skia_float = (name.contains("ColorBurn") || name.contains("ColorDodge")) && !name.starts_with("clip/");
+        skia_float.then_some((1, 3))
+    });
 }
