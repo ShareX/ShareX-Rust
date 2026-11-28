@@ -7987,6 +7987,7 @@ version = "0.1.0"
 dependencies = [
  "cosmic-text 0.14.2",
  "image",
+ "kurbo 0.13.1",
  "linesweeper",
  "serde",
  "serde_json",

@@ -50,8 +50,9 @@ rxing = { version = "0.9.4", default-features = false, features = ["encoders", "
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-rustls", "api-24"] }
 resvg = "0.45"
 xcap = "0.9"
-# Boolean operations on Bézier paths (the Photo editor's path combine).
+# Boolean operations on Bézier paths (the Photo editor's path combine), and the path type its API takes and returns.
 linesweeper = "0.5"
+kurbo = "0.13"
 
 # General.
 md-5 = "0.10"

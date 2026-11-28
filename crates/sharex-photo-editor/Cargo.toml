@@ -20,5 +20,6 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2
 # already ports (`image_converter::save`).
 sharex-tools.workspace = true
 # Path Selection's Combine, Subtract, Intersect and Exclude (C#'s `SKPath.Op`): boolean operations on Bézier paths that keep
-# the curves.
+# the curves. Its paths are kurbo's `BezPath`, which it doesn't re-export.
 linesweeper.workspace = true
+kurbo.workspace = true
