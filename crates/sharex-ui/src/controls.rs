@@ -324,11 +324,12 @@ pub struct DropdownButton {
     stretch: bool,
     /// The compact toolbar style: padding 4,0 and corner radius 2.
     compact: bool,
+    disabled: bool,
 }
 
 impl DropdownButton {
     pub fn new(id: impl Into<ElementId>, content: impl IntoElement) -> Self {
-        Self { id: id.into(), content: content.into_any_element(), min_width: 60.0, height: 40.0, open: false, tooltip: None, name: None, on_click: None, chevron_margin: (0.0, 0.0), stretch: false, compact: false }
+        Self { id: id.into(), content: content.into_any_element(), min_width: 60.0, height: 40.0, open: false, tooltip: None, name: None, on_click: None, chevron_margin: (0.0, 0.0), stretch: false, compact: false, disabled: false }
     }
 
     pub fn min_width(mut self, w: f32) -> Self {
@@ -364,6 +365,12 @@ impl DropdownButton {
         self
     }
 
+    /// A disabled button: the disabled look, no pointer-over and no press.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip = Some(text.into());
         self
@@ -387,7 +394,7 @@ impl RenderOnce for DropdownButton {
         // The chevron turns up while the popup is open (`IconPresenter.dropdown-chevron.open`).
         let chevron = crate::icon(if self.open { sharex_icons::app::CHEVRON_UP } else { sharex_icons::app::CHEVRON_DOWN }, 10.0, p.text_secondary);
         // An open popup takes the pointer, so the button shows neither its hover state nor its tooltip.
-        let mut el = button_frame_with(self.id, &p, false, false, !self.open)
+        let mut el = button_frame_with(self.id, &p, false, self.disabled, !self.open && !self.disabled)
             .h(px(self.height))
             .min_w(px(self.min_width))
             .px(px(if self.compact { 4.0 } else { 10.0 }))
@@ -405,7 +412,7 @@ impl RenderOnce for DropdownButton {
         if let Some(text) = self.tooltip.filter(|_| !self.open) {
             el = el.tooltip(move |window, cx| Tooltip::view(text.clone(), window, cx));
         }
-        if let Some(f) = self.on_click {
+        if let Some(f) = self.on_click.filter(|_| !self.disabled) {
             el = el.on_click(move |e, w, cx| f(e, w, cx));
         }
         el

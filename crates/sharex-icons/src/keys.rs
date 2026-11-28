@@ -161,6 +161,10 @@ pub mod app {
     pub const CHEVRON_UP: &str = "app/chevron-up";
     pub const CHEVRON_LEFT: &str = "app/chevron-left";
     pub const CHEVRONS_UP_DOWN: &str = "app/chevrons-up-down";
+    /// A `NumericUpDown` spinner's chevrons (Fluent's `ButtonSpinnerIncreaseButtonIcon` and
+    /// `ButtonSpinnerDecreaseButtonIcon`, 20x10 drawn at 16x8), centred in a square.
+    pub const SPINNER_UP: &str = "app/spinner-up";
+    pub const SPINNER_DOWN: &str = "app/spinner-down";
     pub const ARROW_UP: &str = "app/arrow-up";
     pub const ARROW_DOWN: &str = "app/arrow-down";
     pub const ARROW_RIGHT: &str = "app/arrow-right";

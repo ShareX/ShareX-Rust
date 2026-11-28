@@ -741,7 +741,10 @@ pub fn number_spinner_look(enabled: bool, p: &Palette) -> NumberSpinnerLook {
 
 /// A `NumericUpDown.form-control` in a settings window: [`settings_text_box`] `width` wide and
 /// `ShareX.Density.Settings.NumberBoxHeight` high, `input` centred in it and the spinner on the right, two 34px buttons
-/// side by side ([`number_spinner_look`]). A disabled box takes no press on its buttons and shows no pointer-over.
+/// side by side ([`number_spinner_look`]). A disabled box takes no press on its buttons and shows no pointer-over, nor
+/// on its text: give it a read-only `input` rather than a disabled one, as ShareX's `NumericUpDown` style keeps a
+/// disabled box's text in `ShareX.Brush.Text` (its template's `TextPresenter` foreground outranks `TextBox:disabled`'s),
+/// where a disabled input draws its text at half opacity.
 #[allow(clippy::too_many_arguments)]
 pub fn number_box(
     id: &str,
@@ -792,19 +795,20 @@ pub fn number_box_spin(
     };
     let (up_button, down_button) = if look.text_border {
         (
-            button("up", sharex_icons::app::CHEVRON_UP, up_on).w(px(34.0)).border_l_1().border_color(hsla(p.border)),
-            button("down", sharex_icons::app::CHEVRON_DOWN, down_on).w(px(34.0)).border_l_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
+            button("up", sharex_icons::app::SPINNER_UP, up_on).w(px(34.0)).border_l_1().border_color(hsla(p.border)),
+            button("down", sharex_icons::app::SPINNER_DOWN, down_on).w(px(34.0)).border_l_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
         )
     } else {
         // The frame has no border here: the buttons draw the spinner's own on the top, right and bottom.
         (
-            button("up", sharex_icons::app::CHEVRON_UP, false).w(px(34.0 - TEXT_BOX_BORDER)).border_t_1().border_b_1().border_color(hsla(p.border)),
-            button("down", sharex_icons::app::CHEVRON_DOWN, false).w(px(34.0 + TEXT_BOX_BORDER)).border_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
+            button("up", sharex_icons::app::SPINNER_UP, false).w(px(34.0 - TEXT_BOX_BORDER)).border_t_1().border_b_1().border_color(hsla(p.border)),
+            button("down", sharex_icons::app::SPINNER_DOWN, false).w(px(34.0 + TEXT_BOX_BORDER)).border_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
         )
     };
     let up_button = up_button.when(up_on, |b| b.hover(move |s| s.bg(hover)).on_click(up));
     let down_button = down_button.when(down_on, |b| b.hover(move |s| s.bg(hover)).on_click(down));
-    frame.child(div().flex_1().child(input)).child(crate::text_menu::keeps_press(div().h_full().flex()).child(up_button).child(down_button))
+    let text = div().flex_1().when(!enabled, |t| t.capture_any_mouse_down(|_, _, cx| cx.stop_propagation()));
+    frame.child(text.child(input)).child(crate::text_menu::keeps_press(div().h_full().flex()).child(up_button).child(down_button))
 }
 
 /// A section title in a settings card (`TextBlock.section-title`: 15px SemiBold, margin 0,4,0,3).

@@ -576,7 +576,9 @@ fn action_button_row(
         let theme = Theme::get(cx).clone();
         let on_click = on_click.clone();
         let pad = theme.density.settings_button_padding;
+        // `Button.compact`'s margin (0,4).
         div()
+            .my(px(4.0))
             .flex()
             .child(
                 compact_button(id, tr(label), is_enabled, &theme.palette, move |w, cx| {
