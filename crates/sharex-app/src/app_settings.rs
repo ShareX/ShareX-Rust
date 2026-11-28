@@ -182,6 +182,7 @@ fn screenshots_folder_preview(paths: &sharex_core::paths::AppPaths, config: &sha
 /// The screenshots folder preview with the Open button at its right end (`Grid ColumnDefinitions="*,Auto"`).
 fn preview_with_open(preview: String) -> Row {
     let preview = SharedString::from(preview);
+    let texts = [preview.clone(), tr(m::ApplicationSettingsWindow_Open).into()];
     Row::Custom(std::rc::Rc::new(move |_window, cx| {
         use gpui::{div, px, IntoElement, ParentElement, Styled};
         let theme = sharex_ui::Theme::get(cx);
@@ -196,6 +197,7 @@ fn preview_with_open(preview: String) -> Row {
             }))
             .into_any_element()
     }))
+    .search_text(texts)
 }
 
 /// `OpenPersonalFolder` (`FileHelpers.OpenFolder`): opens the previewed folder, or says it does not exist.

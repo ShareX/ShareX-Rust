@@ -58,6 +58,8 @@ pub enum Row {
     Color { label: Option<SharedString>, get: Get<Rgba8>, set: Set<Rgba8> },
     /// A row shown only while `visible` is true (`IsVisible` bindings).
     Visible { visible: Get<bool>, row: Box<Row> },
+    /// A row with the text it shows that the settings search can't read from it ([`Row::search_text`]).
+    Searched { texts: Vec<SharedString>, row: Box<Row> },
     /// Anything else, built on render.
     Custom(Build),
     /// A label with anything built on render in the control column (`Row(label, control)` with a control the
@@ -161,9 +163,16 @@ impl Row {
         Row::Visible { visible: Rc::new(visible), row: Box::new(self) }
     }
 
+    /// Gives a row built on render ([`Row::Custom`], [`Row::LabeledCustom`]) the text it shows (labels, button
+    /// text), which the settings search reads as it reads every control's text in the C# card.
+    pub fn search_text(self, texts: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        Row::Searched { texts: texts.into_iter().map(Into::into).collect(), row: Box::new(self) }
+    }
+
     fn is_visible(&self, cx: &App) -> bool {
         match self {
             Row::Visible { visible, row } => visible(cx) && row.is_visible(cx),
+            Row::Searched { row, .. } => row.is_visible(cx),
             _ => true,
         }
     }
@@ -187,6 +196,7 @@ impl Row {
             Row::Number { label, min, max, step, single, get, set, suffix, .. } => Row::Number { label, min, max, step, single, get, set, suffix, enabled: e },
             Row::Buttons { buttons, .. } => Row::Buttons { buttons, enabled: e },
             Row::Visible { visible, row } => Row::Visible { visible, row: Box::new(row.with_enabled(enabled)) },
+            Row::Searched { texts, row } => Row::Searched { texts, row: Box::new(row.with_enabled(enabled)) },
             r => r,
         }
     }
@@ -213,7 +223,7 @@ impl Row {
         match self {
             Row::Check { label, .. } | Row::Number { label, .. } => label.clone(),
             Row::Combo { label, .. } | Row::Text { label, .. } | Row::TextArea { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.clone().unwrap_or_default(),
-            Row::Visible { row, .. } => row.control_name(),
+            Row::Visible { row, .. } | Row::Searched { row, .. } => row.control_name(),
             _ => SharedString::default(),
         }
     }
@@ -223,7 +233,7 @@ impl Row {
             Row::Check { label, .. } | Row::Number { label, .. } | Row::LabeledCustom { label, .. } => Some(label),
             Row::Combo { label, .. } | Row::Text { label, .. } | Row::TextArea { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.as_deref(),
             Row::Hint(t) => Some(t),
-            Row::Visible { row, .. } => row.label(),
+            Row::Visible { row, .. } | Row::Searched { row, .. } => row.label(),
             _ => None,
         }
     }
@@ -235,6 +245,14 @@ impl Row {
     /// settings. A tooltip isn't read (`ToolTip.Tip` is none of those properties), nor is a hidden row's visibility:
     /// only an availability container hides text from the search, and the pages leave those rows out instead.
     fn search_texts(&self, cx: Option<&App>, out: &mut Vec<String>) {
+        match self {
+            Row::Visible { row, .. } => return row.search_texts(cx, out),
+            Row::Searched { texts, row } => {
+                out.extend(texts.iter().map(|t| t.to_string()));
+                return row.search_texts(cx, out);
+            }
+            _ => {}
+        }
         out.extend(self.label().map(str::to_string));
         match self {
             Row::Combo { options, .. } => out.extend(options.iter().map(|o| o.to_string())),
@@ -247,12 +265,6 @@ impl Row {
             }
             Row::Buttons { buttons, .. } | Row::TextButtons { buttons, .. } => out.extend(buttons.iter().map(|(l, _)| l.to_string())),
             Row::Menu { text, .. } => out.extend(cx.map(|cx| text(cx).to_string())),
-            Row::Visible { row, .. } => {
-                // The label was added above.
-                let mut inner = Vec::new();
-                row.search_texts(cx, &mut inner);
-                out.extend(inner.into_iter().skip(usize::from(row.label().is_some())));
-            }
             _ => {}
         }
     }
@@ -1090,7 +1102,7 @@ impl SettingsView {
                 }
                 labeled(label, wrapper.into_any_element())
             }
-            Row::Visible { row, .. } => self.row(key, row, label_width, window, cx),
+            Row::Visible { row, .. } | Row::Searched { row, .. } => self.row(key, row, label_width, window, cx),
             Row::Hint(text) => hint(text.clone(), &p).into_any_element(),
             Row::Custom(build) => build(window, cx),
             Row::LabeledCustom { label, build } => labeled(&Some(label.clone()), build(window, cx)),
@@ -1703,6 +1715,7 @@ mod tests {
             Card::new("Mouse actions", vec![Row::combo("Right click:", vec!["Cancel capture".into(), "Remove shape".into()], |_| 0, |_, _| {})]),
             Card::new("Information and magnifier", vec![Row::check("Show magnifier", |_| true, |_, _| {}), Row::number("Magnifier pixel count", 1.0, 35.0, |_| 15.0, |_, _| {})]),
             Card::new("Advanced", vec![Row::button("Reset", |_, _| {}), Row::text("Custom info text", |_| "secret value".into(), |_, _| {}).visible_when(|_| false)]),
+            Card::new("Sounds", vec![Row::Custom(Rc::new(|_, _| div().into_any_element())).search_text(["Use custom capture sound", "..."])]),
         ];
         ("Region capture", cards)
     }
@@ -1719,23 +1732,26 @@ mod tests {
     #[test]
     fn a_search_shows_the_cards_whose_text_with_the_page_title_has_every_term() {
         // The bare hint isn't a panel: it always shows.
-        assert_eq!(shown("region magnifier"), [true, false, true, false]);
-        assert_eq!(shown("magnifier"), [true, false, true, false]);
+        assert_eq!(shown("region magnifier"), [true, false, true, false, false]);
+        assert_eq!(shown("magnifier"), [true, false, true, false, false]);
         // Two terms in one card, in any order, either case.
-        assert_eq!(shown("PIXEL show"), [true, false, true, false]);
+        assert_eq!(shown("PIXEL show"), [true, false, true, false, false]);
         // A combo box's options and a button's text are searched.
-        assert_eq!(shown("remove shape"), [true, true, false, false]);
-        assert_eq!(shown("reset"), [true, false, false, true]);
+        assert_eq!(shown("remove shape"), [true, true, false, false, false]);
+        assert_eq!(shown("reset"), [true, false, false, true, false]);
         // A hidden row's label still is, but a text box's text isn't.
-        assert_eq!(shown("custom info"), [true, false, false, true]);
-        assert_eq!(shown("secret"), [true, false, false, false]);
+        assert_eq!(shown("custom info"), [true, false, false, true, false]);
+        assert_eq!(shown("secret"), [true, false, false, false, false]);
         // The page title alone: every card. An empty query: every card.
-        assert_eq!(shown("capture"), [true; 4]);
-        assert_eq!(shown("  "), [true; 4]);
+        assert_eq!(shown("capture"), [true; 5]);
+        assert_eq!(shown("  "), [true; 5]);
         // The terms are in two different cards: the page matches, but no card does.
-        assert_eq!(shown("magnifier reset"), [true, false, false, false]);
+        assert_eq!(shown("magnifier reset"), [true, false, false, false, false]);
         // Nothing matches.
-        assert_eq!(shown("clipboard"), [true, false, false, false]);
+        assert_eq!(shown("clipboard"), [true, false, false, false, false]);
+        // A custom row's text, given with `search_text`: the check box and its "..." button.
+        assert_eq!(shown("capture sound"), [true, false, false, false, true]);
+        assert_eq!(shown("..."), [true, false, false, false, true]);
     }
 
     #[test]
@@ -1743,7 +1759,7 @@ mod tests {
         let (title, cards) = region_capture();
         let texts = texts(&cards);
         let panels: Vec<Vec<String>> = texts.iter().filter(|(panel, _)| *panel).map(|(_, t)| t.clone()).collect();
-        for query in ["region magnifier", "magnifier", "PIXEL show", "remove shape", "reset", "capture", "", "magnifier reset", "clipboard", "settings for", "ion cap", "35"] {
+        for query in ["capture sound", "region magnifier", "magnifier", "PIXEL show", "remove shape", "reset", "capture", "", "magnifier reset", "clipboard", "settings for", "ion cap", "35"] {
             let terms = settings_nav::terms(query);
             let listed = page_matches(title, &panels, &terms);
             let shown = shown_cards(title, &texts, &terms);

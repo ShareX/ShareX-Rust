@@ -407,7 +407,7 @@ impl Pages {
                 self.combo(m::TaskSettingsWindow_RightClickAction, "GeneralSettings.ToastWindowRightClickAction", "ToastClickAction", TOAST_ACTIONS, g).enabled_when(toast()),
                 self.combo(m::TaskSettingsWindow_MiddleClickAction, "GeneralSettings.ToastWindowMiddleClickAction", "ToastClickAction", TOAST_ACTIONS, g).enabled_when(toast()),
                 self.number(m::TaskSettingsWindow_NotificationButtonSize, "GeneralSettings.ToastWindowButtonSize", 16.0, 128.0).enabled_when(toast()),
-                self.notification_buttons_row(buttons, toast()),
+                self.notification_buttons_row(buttons, toast()).search_text([m::TaskSettingsWindow_NotificationButtonsLabel, m::TaskSettingsWindow_ConfigureWithEllipsis].map(tr)),
                 self.check(m::TaskSettingsWindow_AutomaticallyHideOnScreenCapture, "GeneralSettings.ToastWindowAutoHide", g).enabled_when(toast()),
                 self.check(m::TaskSettingsWindow_DisableToastNotificationsOnFullscreen, "GeneralSettings.DisableNotificationsOnFullscreen", g).enabled_when(toast()),
             ],
@@ -420,7 +420,7 @@ impl Pages {
             (m::TaskSettingsWindow_UseCustomActionCompletedSound, "GeneralSettings.UseCustomActionCompletedSound", "GeneralSettings.CustomActionCompletedSoundPath"),
             (m::TaskSettingsWindow_UseCustomErrorSound, "GeneralSettings.UseCustomErrorSound", "GeneralSettings.CustomErrorSoundPath"),
         ] {
-            sounds.push(self.sound_path(ui, label, use_path, file_path, g));
+            sounds.push(self.sound_path(ui, label, use_path, file_path, g).search_text([tr(label), "..."]));
         }
         // The card's `StackPanel` puts 6 between the sounds.
         cards.push(Card::new(s(m::TaskSettingsWindow_CustomSounds), sounds).spacing(6.0));
@@ -667,7 +667,8 @@ impl Pages {
                         let name = t.get("ImageSettings.ThumbnailName", cx).as_str().unwrap_or_default().to_string();
                         let p = sharex_ui::form::palette(cx);
                         gpui::IntoElement::into_any_element(sharex_ui::form::hint(format!("{}{name}.jpg", tr(m::TaskSettingsWindow_ImageNameSample)), &p))
-                    })),
+                    }))
+                    .search_text([tr(m::TaskSettingsWindow_ImageNameSample)]),
                     self.check(m::TaskSettingsWindow_CreateThumbnailOnlyIfImageIsBiggerThanThumbnailSize, "ImageSettings.ThumbnailCheckSize", g),
                 ],
             )],
@@ -805,7 +806,10 @@ impl Pages {
                 .into_any_element()
         }));
 
-        cards.push(Card::new(s(m::TaskSettingsWindow_PreconfiguredRegion), vec![region_grid, select_region_btn]));
+        cards.push(Card::new(s(m::TaskSettingsWindow_PreconfiguredRegion), vec![
+            region_grid.search_text([m::TaskSettingsWindow_X, m::TaskSettingsWindow_Y, m::TaskSettingsWindow_Width, m::TaskSettingsWindow_Height].map(tr)),
+            select_region_btn.search_text([tr(m::TaskSettingsWindow_SelectRegionWithEllipsis)]),
+        ]));
         cards.push(Card::new(
             s(m::TaskSettingsWindow_PreconfiguredWindow),
             vec![self.path_text_row(
@@ -1184,7 +1188,13 @@ impl Pages {
             level: 0,
             icon: i::FILTER,
             title: s(m::TaskSettingsWindow_UploaderFilters),
-            cards: vec![Card::new(tr(m::TaskSettingsWindow_Filters), vec![list_row, uploader_row, extensions_row, hint_row, buttons_row])],
+            cards: vec![Card::new(tr(m::TaskSettingsWindow_Filters), vec![
+                list_row,
+                uploader_row,
+                extensions_row.search_text([tr(m::TaskSettingsWindow_Extensions)]),
+                hint_row,
+                buttons_row.search_text([m::TaskSettingsWindow_Add, m::TaskSettingsWindow_Update, m::TaskSettingsWindow_Remove].map(tr)),
+            ])],
         }
     }
 
@@ -1537,7 +1547,7 @@ impl Pages {
                     self.check(m::TaskSettingsWindow_AutoCopyImageToClipboard, "ToolsSettings.ImageEditorOptions.AutoCopyImageToClipboard", g),
                     self.check(m::TaskSettingsWindow_ShowInsertImageDialog, "ToolsSettings.ImageEditorOptions.ShowInsertImageDialog", g),
                     self.check(m::TaskSettingsWindow_AutoExpandCanvas, "ToolsSettings.ImageEditorOptions.AutoExpandCanvas", g),
-                    canvas_fill_color,
+                    canvas_fill_color.search_text([tr(m::TaskSettingsWindow_CanvasFillColor)]),
                     self.check(m::TaskSettingsWindow_ShowNotifications, "ToolsSettings.ImageEditorOptions.ShowNotifications", g),
                     Row::button(s(m::TaskSettingsWindow_CustomizeToolbarWithEllipsis), move |_, cx| open_editor_toolbar_editor(t, cx))
                         .enabled_when(self.own("UseDefaultToolsSettings")),
@@ -1577,6 +1587,7 @@ impl Pages {
                 .child(control)
                 .into_any_element()
         }))
+        .search_text([tr(label)])
     }
 
     fn path_text_row(
@@ -1626,6 +1637,7 @@ impl Pages {
                 .child(div().flex_1().flex().child(control))
                 .into_any_element()
         }))
+        .search_text([tr(label)])
     }
 }
 

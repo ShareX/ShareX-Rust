@@ -155,7 +155,7 @@ impl Pages {
             level: 0,
             icon: i::FOLDER_SEARCH,
             title: s(m::TaskSettingsWindow_WatchFolders),
-            cards: vec![Card::new(s(m::TaskSettingsWindow_WatchFolders), vec![enabled, list_row, buttons_row])],
+            cards: vec![Card::new(s(m::TaskSettingsWindow_WatchFolders), vec![enabled, list_row, buttons_row.search_text([m::TaskSettingsWindow_AddWithEllipsis, m::TaskSettingsWindow_EditWithEllipsis, m::TaskSettingsWindow_Remove].map(tr))])],
         }
     }
 }

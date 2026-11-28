@@ -99,7 +99,8 @@ pub fn page() -> Page {
             Card::bare(vec![Row::hint(tr(m::ApplicationSettingsWindow_TheseFormatsAppearUnderTheCopySubmenuInTheMainWindowContextMenu))]),
             Card::untitled(vec![Row::Custom(Rc::new(|window, cx| {
                 window.use_keyed_state("clipboard-formats-page", cx, |_, cx| ClipboardFormatsPage::new(cx)).into_any_element()
-            }))]),
+            }))
+            .search_text([m::ApplicationSettingsWindow_Add, m::ApplicationSettingsWindow_Edit, m::ApplicationSettingsWindow_Remove].map(tr))]),
         ],
     }
 }
