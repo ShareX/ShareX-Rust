@@ -125,23 +125,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn either_the_json_key_or_the_policy_disables_the_update_check() {
+        use super::application::update_check_disabled;
+        assert!(!update_check_disabled(false, || false));
+        assert!(update_check_disabled(false, || true));
+        assert!(update_check_disabled(true, || panic!("the policy is not needed")));
+        // Off Windows there is no policy, so the JSON key alone decides.
+        if !cfg!(windows) {
+            assert!(!ApplicationConfig::default().disable_update_check());
+            let on: ApplicationConfig = serde_json::from_str(r#"{"DisableUpdateCheck":true}"#).unwrap();
+            assert!(on.disable_update_check());
+        }
+    }
+
+    #[test]
     fn disable_update_check_is_read_and_kept_from_a_legacy_file() {
-        assert!(!ApplicationConfig::default().disable_update_check());
+        assert!(!ApplicationConfig::default().disable_update_check_key());
         let on: ApplicationConfig = serde_json::from_str(r#"{"AutoCheckUpdate":true,"DisableUpdateCheck":true}"#).unwrap();
-        assert!(on.disable_update_check());
+        assert!(on.disable_update_check_key());
         let written = serde_json::to_value(&on).unwrap();
         assert_eq!(written["DisableUpdateCheck"], serde_json::json!(true));
         let again: ApplicationConfig = serde_json::from_value(written).unwrap();
-        assert!(again.disable_update_check());
+        assert!(again.disable_update_check_key());
         let off: ApplicationConfig = serde_json::from_str(r#"{"DisableUpdateCheck":false}"#).unwrap();
-        assert!(!off.disable_update_check());
+        assert!(!off.disable_update_check_key());
     }
 
     #[test]
     fn disable_update_check_reads_values_like_convert_to_boolean() {
         let read = |v: &str| {
             let c: ApplicationConfig = serde_json::from_str(&format!(r#"{{"DisableUpdateCheck":{v}}}"#)).unwrap();
-            c.disable_update_check()
+            c.disable_update_check_key()
         };
         for on in ["true", "1", "2", "-1", "1.5", r#""true""#, r#""TRUE""#, r#""True""#] {
             assert!(read(on), "{on}");
@@ -149,7 +163,7 @@ mod tests {
         for off in ["false", "0", "0.0", "null", r#""false""#, r#""0""#, r#""""#, r#""yes""#, "[]", "{}"] {
             assert!(!read(off), "{off}");
         }
-        assert!(!serde_json::from_str::<ApplicationConfig>("{}").unwrap().disable_update_check());
+        assert!(!serde_json::from_str::<ApplicationConfig>("{}").unwrap().disable_update_check_key());
     }
 
     #[test]
