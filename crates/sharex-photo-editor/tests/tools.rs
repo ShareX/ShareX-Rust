@@ -5,13 +5,15 @@
 mod common;
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::fmt::Write;
 
 use common::*;
 use sharex_photo_editor::color::Color;
 use sharex_photo_editor::tiny_skia::Pixmap;
 use sharex_photo_editor::tools::*;
-use sharex_photo_editor::{PhotoDocument, Point, compositor};
+use sharex_photo_editor::imaging::mask_ops;
+use sharex_photo_editor::{PhotoDocument, Point, RectI, compositor};
 
 fn d(v: f64) -> String {
     format!("d{:016x}", v.to_bits())
@@ -28,12 +30,10 @@ fn hex(c: Color) -> String {
     format!("{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a)
 }
 
-/// `(decimal)value` then back to double: .NET keeps 15 significant digits.
+/// `(decimal)value` then back to double. .NET 11 converts a double to decimal with up to 29 digits, so the value
+/// comes back unchanged.
 fn through_decimal(v: f64) -> f64 {
-    if v == 0.0 || !v.is_finite() {
-        return v;
-    }
-    format!("{v:.14e}").parse().unwrap()
+    v
 }
 
 /// C#'s `TestHost`.
@@ -50,6 +50,10 @@ struct TestHost {
     status: Option<String>,
     last_message: Option<String>,
     prompt: Option<TextPrompt>,
+    busy: Option<String>,
+    /// A finished busy job, handed to the manager after the event.
+    pending: Option<(ToolId, BusyResult)>,
+    commands: Vec<EditorCommand>,
 }
 
 impl TestHost {
@@ -67,6 +71,9 @@ impl TestHost {
             status: None,
             last_message: None,
             prompt: None,
+            busy: None,
+            pending: None,
+            commands: Vec::new(),
         }
     }
 }
@@ -128,46 +135,64 @@ impl EditorHost for TestHost {
     fn user_name(&self) -> String {
         "Tester".into()
     }
+    fn run_command(&mut self, command: EditorCommand) {
+        self.commands.push(command);
+    }
+    /// Run at once, as C#'s `TestHost` does.
+    fn run_busy(&mut self, job: BusyJob) {
+        self.busy = Some(job.message);
+        let result = (job.work)(&mut |_| {});
+        self.pending = Some((job.tool, result));
+    }
 }
 
-/// The options bar flattened as `Part13.Flatten` flattens the C# controls: each control with the option it came from.
-fn flatten(options: &[ToolOption]) -> Vec<(&'static str, String)> {
+/// The options bar flattened as `Part13.Flatten` flattens the C# controls: each control with the option it came
+/// from, and the value a click on it sets when that is not a plain click.
+fn flatten(options: &[ToolOption]) -> Vec<(&'static str, String, Option<OptionValue>)> {
     let tip = |t: &Option<String>| format!("tip={}", q(t.as_deref()));
     let mut out = Vec::new();
     for o in options {
+        let mut push = |id: &'static str, text: String| out.push((id, text, None));
         match o {
-            ToolOption::Label { text, tooltip } => out.push(("", format!("text {} {}", q(Some(text)), tip(tooltip)))),
-            ToolOption::Separator => out.push(("", "separator".into())),
-            ToolOption::Number { id, label, min, max, value, format, suffix, increment, width, tooltip } => {
+            ToolOption::Label { text, tooltip } => push("", format!("text {} {}", q(Some(text)), tip(tooltip))),
+            ToolOption::Separator => push("", "separator".into()),
+            ToolOption::Number { id, label, min, max, value, format, suffix, increment, width, tooltip, enabled } => {
                 if !label.is_empty() {
-                    out.push((*id, format!("text {} {}", q(Some(label)), tip(tooltip))));
+                    push(id, format!("text {} {}", q(Some(label)), tip(tooltip)));
                 }
                 let v = through_decimal(value.clamp(*min, *max));
-                out.push((*id, format!("number {} {} {} {format} {} {} {}", d(*min), d(*max), d(v), d(*increment), d(*width), tip(tooltip))));
+                let disabled = if *enabled { "" } else { " disabled" };
+                push(id, format!("number {} {} {} {format} {} {} {}{disabled}", d(*min), d(*max), d(v), d(*increment), d(*width), tip(tooltip)));
                 if let Some(s) = suffix {
-                    out.push((*id, format!("suffix {} tip=-", q(Some(s)))));
+                    push(id, format!("suffix {} tip=-", q(Some(s))));
                 }
                 if max - min <= 5000.0 {
-                    out.push((*id, "icon photo-editor/chevron-down tip=- active=0".into()));
+                    push(id, "icon photo-editor/chevron-down tip=- active=0".into());
                 }
             }
             ToolOption::Combo { id, label, items, selected, width, tooltip } => {
                 if let Some(l) = label {
-                    out.push((*id, format!("text {} tip=-", q(Some(l)))));
+                    push(id, format!("text {} tip=-", q(Some(l))));
                 }
-                out.push((*id, format!("combo {} {selected} [{}] {}", d(*width), items.join("|"), tip(tooltip))));
+                push(id, format!("combo {} {selected} [{}] {}", d(*width), items.join("|"), tip(tooltip)));
             }
-            ToolOption::Check { id, text, value, tooltip } => out.push((*id, format!("check {} {} {}", q(Some(text)), *value as i32, tip(tooltip)))),
-            ToolOption::Button { id, text, tooltip } => out.push((*id, format!("button {} {}", q(Some(text)), tip(tooltip)))),
-            ToolOption::IconButton { id, icon, tooltip, active } => out.push((*id, format!("icon {icon} tip={} active={}", q(Some(tooltip)), *active as i32))),
+            ToolOption::Check { id, text, value, tooltip } => push(id, format!("check {} {} {}", q(Some(text)), *value as i32, tip(tooltip))),
+            ToolOption::Button { id, text, tooltip } => push(id, format!("button {} {}", q(Some(text)), tip(tooltip))),
+            ToolOption::IconButton { id, icon, tooltip, active } => push(id, format!("icon {icon} tip={} active={}", q(Some(tooltip)), *active as i32)),
             ToolOption::Text { id, label, value, width } => {
                 if let Some(l) = label {
-                    out.push((*id, format!("text {} tip=-", q(Some(l)))));
+                    push(id, format!("text {} tip=-", q(Some(l))));
                 }
-                out.push((*id, format!("textbox {} {}", q(Some(value)), d(*width))));
+                push(id, format!("textbox {} {}", q(Some(value)), d(*width)));
             }
             ToolOption::ColorButton { id, tooltip, value, none, .. } => {
-                out.push((*id, format!("color {} tip={}", if *none { "none".into() } else { hex(*value) }, q(Some(tooltip)))))
+                push(id, format!("color {} tip={}", if *none { "none".into() } else { hex(*value) }, q(Some(tooltip))))
+            }
+            ToolOption::SelectionMode { id, value } => {
+                for (mode, icon) in SELECTION_MODES {
+                    let text = format!("icon {icon} tip={} active={}", q(Some(selection_mode_tip(mode))), (mode == *value) as i32);
+                    out.push((id, text, Some(OptionValue::Selection(mode))));
+                }
             }
             other => panic!("not flattened yet: {other:?}"),
         }
@@ -194,6 +219,10 @@ fn key(name: &str) -> Key {
     match name {
         "Escape" => Key::Escape,
         "Enter" => Key::Enter,
+        "Back" => Key::Back,
+        "Delete" => Key::Delete,
+        "OemOpenBrackets" => Key::OpenBracket,
+        "OemCloseBrackets" => Key::CloseBracket,
         l if l.len() == 1 => Key::Letter(l.chars().next().unwrap()),
         other => panic!("key {other}"),
     }
@@ -203,7 +232,8 @@ fn num(s: &str) -> f64 {
     s.parse().unwrap()
 }
 
-fn run_tools(n: usize, script: &str, out: &mut String) {
+fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<String, Vec<u8>>) {
+    let mut last_selection = "-".to_string();
     let mut host = TestHost::new();
     let mut manager = ToolManager::new(&host);
     let mut tool: Option<ToolId> = None;
@@ -234,6 +264,13 @@ fn run_tools(n: usize, script: &str, out: &mut String) {
             }
             "tool" => {
                 tool = Some(ToolId::parse(a[1]).unwrap());
+                continue;
+            }
+            "selrect" => {
+                let doc = host.document.as_mut().unwrap();
+                let r = RectI::new(a[1].parse().unwrap(), a[2].parse().unwrap(), a[3].parse().unwrap(), a[4].parse().unwrap());
+                let (w, h) = (doc.width(), doc.height());
+                doc.set_selection(Some(mask_ops::from_rect(r, w, h)));
                 continue;
             }
             "view" => {
@@ -287,7 +324,7 @@ fn run_tools(n: usize, script: &str, out: &mut String) {
                 let index: usize = a[2].parse().unwrap();
                 assert_eq!(flat[index].0, a[1], "{raw}: control {index} is {}", flat[index].1);
                 let value = match a[3] {
-                    "click" => OptionValue::Click,
+                    "click" => flat[index].2.clone().unwrap_or(OptionValue::Click),
                     v => match &v[..2] {
                         "n:" => OptionValue::Number(num(&v[2..])),
                         "b:" => OptionValue::Bool(&v[2..] == "1"),
@@ -297,13 +334,13 @@ fn run_tools(n: usize, script: &str, out: &mut String) {
                     },
                 };
                 // A box set to the value it shows reports no change.
-                if value == OptionValue::Click || current(&options, a[1]) != Some(value.clone()) {
+                if matches!(value, OptionValue::Click | OptionValue::Selection(_)) || current(&options, a[1]) != Some(value.clone()) {
                     t.set_option(&mut host, a[1], value);
                 }
             }
             "options" => {
                 let options = manager.get(tool.unwrap()).unwrap().options(&host);
-                extra = Some(format!("options {}", flatten(&options).into_iter().map(|(_, t)| t).collect::<Vec<_>>().join(" / ")));
+                extra = Some(format!("options {}", flatten(&options).into_iter().map(|(_, t, _)| t).collect::<Vec<_>>().join(" / ")));
             }
             "answer" => {
                 host.prompt = None;
@@ -314,6 +351,9 @@ fn run_tools(n: usize, script: &str, out: &mut String) {
                 manager.answer_prompt(&mut host, tool.unwrap(), None);
             }
             other => panic!("step {other}"),
+        }
+        if let Some((t, result)) = host.pending.take() {
+            manager.busy_finished(&mut host, t, result);
         }
         let view = host.view.as_ref().unwrap();
         let doc = host.document.as_ref().unwrap();
@@ -336,6 +376,14 @@ fn run_tools(n: usize, script: &str, out: &mut String) {
         write!(out, " notes=[{}]", notes.join(";")).unwrap();
         let history = doc.history();
         write!(out, " history={}:{}:{}", history.entries().len(), history.index(), q(history.current().map(|e| e.name.as_str()))).unwrap();
+        let selection = doc.selection().map_or("-".to_string(), |m| hash(m.data()));
+        if let Some(m) = doc.selection()
+            && selection != last_selection
+        {
+            masks.insert(format!("tools/{n}.{}", step - 1), m.data().to_vec());
+        }
+        last_selection = selection.clone();
+        write!(out, " sel={selection} busy={}", q(host.busy.as_deref())).unwrap();
         let prompt = host.prompt.as_ref().map_or("-".to_string(), |p| format!("{},{},{},{}", q(Some(&p.title)), q(Some(&p.label)), q(Some(&p.initial)), p.multiline as i32));
         write!(out, " prompt={prompt}").unwrap();
         if let Some(e) = extra {
@@ -456,21 +504,41 @@ fn tools_match_csharp() {
         writeln!(out, "constrain {}: {}", bits_all(&[x0, y0, x1, y1]), bits_all(&[c.x, c.y])).unwrap();
     }
 
+    let mut masks = HashMap::new();
     for line in read_text("tools_cases.txt").lines() {
         let (head, script) = line.split_once('|').unwrap();
         let (kind, n) = head.split_once(' ').unwrap();
         let n: usize = n.parse().unwrap();
         if kind == "tools" {
-            run_tools(n, script, &mut out);
+            run_tools(n, script, &mut out, &mut masks);
         } else {
             run_manager(n, script, &names, &mut out);
         }
     }
 
+    // The selections: exact, or within what tiny-skia's path fill allows (#765).
+    let goldens = read_pixels("tools_masks.bin");
+    let mut report = String::new();
+    let mut close_masks = std::collections::HashSet::new();
+    for (name, g) in &goldens {
+        let actual = masks.get(name).unwrap_or_else(|| panic!("no Rust selection at {name}"));
+        let diff = diff(actual, &g.rgba);
+        if diff.max == 0 {
+            continue;
+        }
+        writeln!(report, "{name}: max {} in {} values", diff.max, diff.channels).unwrap();
+        let (max, count) = mask_tolerance(name);
+        assert!(diff.max <= max && diff.channels <= count, "{name}: max {} in {} values, allowed {max} in {count}", diff.max, diff.channels);
+        close_masks.insert(name.clone());
+    }
+    assert_eq!(goldens.len(), masks.len(), "selections");
+    println!("tools_masks.bin: {} of {} exact
+{report}", goldens.len() - close_masks.len(), goldens.len());
+
     let (actual, expected): (Vec<&str>, Vec<&str>) = (out.lines().collect(), golden.lines().collect());
     let mut inexact = 0;
     for (a, e) in actual.iter().zip(&expected) {
-        if a == e {
+        if a == e || same_but_selection(a, e) {
             continue;
         }
         // Windows is bit-exact. Elsewhere the C library's sin, cos and atan2 can round a view's matrix a bit apart,
@@ -552,4 +620,23 @@ fn overlays() {
     // The bottom half is the colour being replaced, read after the pick, as C# reads it.
     let f = host.foreground;
     assert_eq!((points.len(), *width, *color), (41, 18.0, Color::rgb(f.r, f.g, f.b)));
+}
+
+/// The largest level difference and the number of differing values allowed in a selection, as measured: tiny-skia
+/// fills antialiased paths (ellipses, lassos) a few levels apart from Skia (#765).
+fn mask_tolerance(_name: &str) -> (u8, usize) {
+    (1, 4)
+}
+
+/// The same lines apart from the selection's hash (its mask is compared on its own).
+fn same_but_selection(a: &str, e: &str) -> bool {
+    let strip = |l: &str| {
+        let i = l.find(" sel=").map(|i| i + 5);
+        match i {
+            Some(i) if l[i..].starts_with('-') => l.to_string(),
+            Some(i) => format!("{}#{}", &l[..i], &l[i + 16..]),
+            None => l.to_string(),
+        }
+    };
+    strip(a) == strip(e)
 }
