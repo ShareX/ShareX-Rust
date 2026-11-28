@@ -155,8 +155,8 @@ impl Tool for SliceTool {
         ToolId::Slice
     }
 
-    fn selected_slice(&self) -> Option<usize> {
-        self.selected.borrow().as_ref().map(|h| h.index)
+    fn selected_slice(&self, editor: &Editor) -> Option<usize> {
+        editor.sprite().and_then(|s| self.current(s))
     }
 
     fn down(&mut self, editor: &mut Editor, p: ToolPointer) {

@@ -357,9 +357,7 @@ impl Tool for SprayTool {
     }
 
     fn tick(&mut self, editor: &mut Editor) {
-        if self.spraying {
-            self.emit(editor);
-        }
+        self.emit(editor);
     }
 }
 

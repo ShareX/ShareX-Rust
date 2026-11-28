@@ -445,6 +445,19 @@ impl Editor {
         }
     }
 
+    /// Makes a layer the active one (`SetActiveLayer`), dropping floating pixels first.
+    pub fn set_active_layer(&mut self, layer: LayerId) {
+        if self.sprite().is_none_or(|s| s.active_layer() == Some(layer)) {
+            return;
+        }
+        self.commit_floating();
+        if let Some(sprite) = self.sprite_mut() {
+            sprite.set_active_layer(Some(layer));
+        }
+        self.panels_changed();
+        self.invalidate_overlay();
+    }
+
     // ------------------------------------------------------------------ floating selection
 
     /// Pixels being moved or transformed; they are part of the cel but not yet of the history.

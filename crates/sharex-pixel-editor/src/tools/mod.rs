@@ -290,7 +290,7 @@ pub enum Overlay {
 }
 
 /// What every tool can do (`ToolBase`). Each call gets the editor the tool acts on.
-pub trait Tool {
+pub trait Tool: std::any::Any {
     fn id(&self) -> ToolId;
 
     fn cursor(&self) -> CursorKind {
@@ -343,8 +343,8 @@ pub trait Tool {
 
     fn overlay(&self, _editor: &Editor, _out: &mut Vec<Overlay>) {}
 
-    /// The Slice tool's selected slice, for the options bar.
-    fn selected_slice(&self) -> Option<usize> {
+    /// The Slice tool's selected slice, for the options bar; `None` also when it no longer belongs to the sprite.
+    fn selected_slice(&self, _editor: &Editor) -> Option<usize> {
         None
     }
 }
@@ -495,6 +495,12 @@ impl ToolManager {
         self.tools.iter_mut().find(|t| t.id() == id).expect("every tool exists").as_mut()
     }
 
+    /// The Spray tool, to seed its generator in tests.
+    pub fn spray_mut(&mut self) -> &mut SprayTool {
+        let tool: &mut dyn std::any::Any = self.get_mut(ToolId::Spray);
+        tool.downcast_mut::<SprayTool>().expect("the Spray tool")
+    }
+
     pub fn group_of(&self, id: ToolId) -> &ToolGroup {
         self.groups.iter().find(|g| g.tools.contains(&id)).expect("every tool has a group")
     }
@@ -518,6 +524,9 @@ impl ToolManager {
             group.current = id;
         }
         self.active_mut().activate(editor);
+        // `OnToolChanged`: the new tool's hint replaces any message.
+        editor.set_status(None);
+        editor.panels_changed();
         self.revision += 1;
     }
 
@@ -679,5 +688,169 @@ mod tests {
         e.settings.grid_width = 8;
         // 13 / 8 = 1.625 → 16, then no guide within 3 of 16 (12 is 4 away).
         assert_eq!(snap_to_grid(&e, PointI::new(13, 3)), PointI::new(16, 0));
+    }
+}
+
+/// What the harness can't see: the C# overlays draw straight onto the canvas, so they are checked here by hand
+/// against `DrawOverlay` in each tool.
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+    use crate::editor::EditorRequest;
+    use crate::settings::EditorSettings;
+    use crate::sprite::Sprite;
+
+    fn open(w: i32, h: i32) -> (Editor, ToolManager) {
+        let mut e = Editor::new(EditorSettings::default());
+        let mut tools = ToolManager::new();
+        tools.open_sprite(&mut e, Sprite::create(w, h, "t", "Layer 1", 0), None);
+        (e, tools)
+    }
+
+    fn p(fx: f64, fy: f64) -> ToolPointer {
+        ToolPointer::at(fx, fy, false, Modifiers::NONE)
+    }
+
+    fn overlays(e: &Editor, tools: &ToolManager) -> Vec<Overlay> {
+        let mut out = Vec::new();
+        tools.active().overlay(e, &mut out);
+        out
+    }
+
+    #[test]
+    fn box_selection_outlines_while_dragging() {
+        let (mut e, mut tools) = open(16, 16);
+        tools.select(&mut e, ToolId::RectSelect);
+        tools.active_mut().down(&mut e, p(1.4, 2.6));
+        tools.active_mut().drag(&mut e, p(6.2, 5.5));
+        assert_eq!(overlays(&e, &tools), [Overlay::RectOutline(RectI::new(1, 3, 6, 6))]);
+        assert_eq!(e.status(), Some("5 \u{d7} 3 px"));
+        tools.active_mut().up(&mut e, p(6.2, 5.5));
+        assert!(overlays(&e, &tools).is_empty());
+        tools.select(&mut e, ToolId::EllipseSelect);
+        tools.active_mut().down(&mut e, p(0.0, 0.0));
+        tools.active_mut().drag(&mut e, p(4.0, 4.0));
+        assert_eq!(overlays(&e, &tools), [Overlay::EllipseOutline(RectI::new(0, 0, 4, 4))]);
+    }
+
+    #[test]
+    fn polygon_lasso_previews_to_the_cursor() {
+        let (mut e, mut tools) = open(16, 16);
+        tools.select(&mut e, ToolId::PolygonLasso);
+        tools.active_mut().down(&mut e, p(1.5, 1.5));
+        tools.active_mut().hover(&mut e, ToolPointer::at(9.5, 2.5, false, Modifiers::SHIFT));
+        assert_eq!(
+            overlays(&e, &tools),
+            [Overlay::PixelPath { points: vec![PointI::new(1, 1), PointI::new(9, 1)], closed: false }]
+        );
+        assert!(tools.active_mut().key_down(&mut e, Key::Escape, Modifiers::NONE));
+        assert!(overlays(&e, &tools).is_empty());
+        assert!(!tools.active_mut().key_down(&mut e, Key::Escape, Modifiers::NONE));
+    }
+
+    #[test]
+    fn move_tool_draws_the_frame_rotation_handle_and_eight_handles() {
+        let (mut e, mut tools) = open(16, 16);
+        let layer = e.sprite().unwrap().active_layer().unwrap();
+        e.sprite_mut().unwrap().get_writable(layer, 0).fill(0xFF00_00FF);
+        e.view_mut().unwrap().zoom_to(2.0, (0.0, 0.0));
+        tools.select(&mut e, ToolId::Move);
+        assert_eq!(tools.active().cursor(), CursorKind::SizeAll);
+        tools.active_mut().down(&mut e, p(3.0, 3.0));
+        tools.active_mut().up(&mut e, p(3.0, 3.0));
+        let out = overlays(&e, &tools);
+        assert_eq!(out.len(), 4 + 1 + 1 + 8);
+        assert_eq!(out[0], Overlay::Line { x0: 0.0, y0: 0.0, x1: 16.0, y1: 0.0 });
+        // The rotation handle sits 22 screen pixels above the top edge.
+        assert_eq!(out[5], Overlay::Handle { x: 8.0, y: -11.0, round: true });
+        assert_eq!(out[6], Overlay::Handle { x: 0.0, y: 0.0, round: false });
+    }
+
+    #[test]
+    fn slice_tool_shows_every_slice_when_slices_are_hidden() {
+        let (mut e, mut tools) = open(16, 16);
+        tools.select(&mut e, ToolId::Slice);
+        for (a, b) in [((1.0, 1.0), (5.0, 5.0)), ((8.0, 8.0), (12.0, 12.0))] {
+            tools.active_mut().down(&mut e, p(a.0, a.1));
+            tools.active_mut().drag(&mut e, p(b.0, b.1));
+            if a.0 == 8.0 {
+                assert_eq!(overlays(&e, &tools), [Overlay::RectOutline(RectI::new(8, 8, 12, 12))]);
+            }
+            tools.active_mut().up(&mut e, p(b.0, b.1));
+        }
+        assert_eq!(overlays(&e, &tools), [Overlay::Slice { index: 1, selected: true }]);
+        e.settings.show_slices = false;
+        assert_eq!(
+            overlays(&e, &tools),
+            [Overlay::Slice { index: 0, selected: false }, Overlay::Slice { index: 1, selected: false }, Overlay::Slice { index: 1, selected: true }]
+        );
+        assert!(tools.active_mut().double_click(&mut e, p(9.0, 9.0)));
+        assert_eq!(e.take_requests(), [EditorRequest::SliceProperties { slice: 1 }]);
+        // Undo gives the sprite new slice objects: the tool finds its slice again by name while drawing.
+        e.sprite_mut().unwrap().undo();
+        e.sprite_mut().unwrap().redo();
+        assert_eq!(tools.active().selected_slice(&e), None);
+        let _ = overlays(&e, &tools);
+        assert_eq!(tools.active().selected_slice(&e), Some(1));
+    }
+
+    #[test]
+    fn a_lost_slice_opens_no_properties() {
+        let (mut e, mut tools) = open(16, 16);
+        tools.select(&mut e, ToolId::Slice);
+        tools.active_mut().down(&mut e, p(1.0, 1.0));
+        tools.active_mut().drag(&mut e, p(5.0, 5.0));
+        tools.active_mut().up(&mut e, p(5.0, 5.0));
+        e.sprite_mut().unwrap().undo();
+        e.sprite_mut().unwrap().redo();
+        // C# opens the dialog for the detached slice here (D073); the double-click is still taken.
+        assert!(tools.active_mut().double_click(&mut e, p(2.0, 2.0)));
+        assert!(e.take_requests().is_empty());
+    }
+
+    #[test]
+    fn tile_stamp_outlines_the_cell_under_the_pointer() {
+        let (mut e, mut tools) = open(16, 12);
+        let layer = e.sprite().unwrap().active_layer().unwrap();
+        e.sprite_mut().unwrap().pixel_layer_mut(layer).unwrap().tileset = Some(crate::layers::Tileset::new(4, 4));
+        tools.select(&mut e, ToolId::TileStamp);
+        tools.active_mut().hover(&mut e, p(5.5, 9.0));
+        assert_eq!(overlays(&e, &tools), [Overlay::RectOutline(RectI::new(4, 8, 8, 12))]);
+        tools.active_mut().hover(&mut e, p(5.5, 13.0));
+        assert!(overlays(&e, &tools).is_empty());
+        tools.active_mut().hover(&mut e, p(5.5, 9.0));
+        tools.select(&mut e, ToolId::Pencil);
+        tools.select(&mut e, ToolId::TileStamp);
+        assert!(overlays(&e, &tools).is_empty());
+    }
+
+    #[test]
+    fn gradient_previews_its_line_and_text_asks_for_a_dialog() {
+        let (mut e, mut tools) = open(16, 16);
+        tools.select(&mut e, ToolId::Gradient);
+        tools.active_mut().down(&mut e, p(1.2, 1.8));
+        tools.active_mut().drag(&mut e, p(9.9, 1.1));
+        assert_eq!(overlays(&e, &tools), [Overlay::Line { x0: 1.5, y0: 1.5, x1: 9.5, y1: 1.5 }]);
+        assert!(tools.active().preview_tip(&e).is_none());
+        tools.active_mut().up(&mut e, p(9.9, 1.1));
+        tools.select(&mut e, ToolId::Text);
+        assert_eq!(tools.active().cursor(), CursorKind::IBeam);
+        tools.active_mut().down(&mut e, p(3.5, 4.5));
+        assert_eq!(e.take_requests(), [EditorRequest::TextDialog { x: 3, y: 4 }]);
+        // The press made no history step of its own.
+        assert_eq!(e.sprite().unwrap().history().count(), 2);
+    }
+
+    #[test]
+    fn spray_ticks_only_while_held() {
+        let (mut e, mut tools) = open(16, 16);
+        tools.select(&mut e, ToolId::Spray);
+        assert_eq!(tools.active().tick_interval(), None);
+        tools.active_mut().down(&mut e, p(8.0, 8.0));
+        assert_eq!(tools.active().tick_interval(), Some(40));
+        assert!(tools.active().has_pending_edit());
+        tools.active_mut().up(&mut e, p(8.0, 8.0));
+        assert_eq!(tools.active().tick_interval(), None);
+        assert_eq!(tools.active().preview_tip(&e).map(|t| t.len()), Some(crate::raster::brush_tip(16, true).len()));
     }
 }
