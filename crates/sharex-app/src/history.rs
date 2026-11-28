@@ -14,7 +14,7 @@ fn download_preview_image(proxy: Option<sharex_uploaders::http::ProxySettings>, 
     sharex_uploaders::http::download_bytes(&job, url, MAX_PREVIEW_BYTES)
 }
 
-/// The actions `TaskHelpers.OpenHistory` gives both windows. The photo editor (PE-02), the video trimmer (TL-35) and the
+/// The actions `TaskHelpers.OpenHistory` gives both windows. The photo editor (PE-02) and the
 /// animated GIF trimmer (TL-32) are not built yet, so their entries stay hidden, as the
 /// windows hide an action that is not given.
 fn services(cx: &App) -> HistoryServices {
@@ -30,6 +30,11 @@ fn services(cx: &App) -> HistoryServices {
         analyze_image: Some(Rc::new(|path, cx| {
             let task = AppState::get(cx).default_task_settings();
             crate::analyze_image_window::show(Some(path.to_path_buf()), &task, cx);
+        })),
+        // `OpenVideoTrimmer(inputFilePath: filePath)`: the default task settings.
+        trim_video: Some(Rc::new(|path, cx| {
+            let task = AppState::get(cx).default_task_settings();
+            crate::video_trimmer_window::show(Some(path.to_path_buf()), task, cx);
         })),
         pin_to_screen: Some(Rc::new(|path, cx| {
             let task = AppState::get(cx).default_task_settings();

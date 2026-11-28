@@ -560,15 +560,15 @@ impl VideoThumbnailerWindow {
     }
 }
 
-fn tool_panel(p: &Palette) -> gpui::Div {
+pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
     div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
-fn heading(text: &'static str, p: &Palette) -> gpui::Div {
+pub(crate) fn heading(text: &'static str, p: &Palette) -> gpui::Div {
     div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
 }
 
-fn row_label(text: &'static str, width: f32, p: &Palette) -> gpui::Div {
+pub(crate) fn row_label(text: &'static str, width: f32, p: &Palette) -> gpui::Div {
     div().w(px(width)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 

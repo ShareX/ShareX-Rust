@@ -1153,6 +1153,8 @@ pub fn upload_resolved_with_secrets(
                 // The pre-flight read the credentials a moment ago; if they cannot be read now, send nothing.
                 Err(e) => return UploadResult::error(format!("{e} Nothing was sent.")),
             };
+            // `try_apply_instance_to_config_with_secrets` refused a credential still encrypted by legacy ShareX, so
+            // nothing below (not even a token refresh) sends one.
             let mut instance_cfg = instance_cfg;
             let mut refresh_warning = None;
             if let Some(store) = secrets {

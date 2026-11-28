@@ -353,9 +353,13 @@ impl AutoCaptureWindow {
         }
         let rect = sharex_capture::PixelRect { x: r.x, y: r.y, width: r.width as u32, height: r.height as u32 };
         let show_cursor = self.task.capture().show_cursor;
+        let hdr = self.task.capture().hdr_screenshot_color_correction;
         let task = capture_task(&self.task);
         let work = cx.background_executor().spawn(async move {
             let mut image = sharex_capture::capture_rect(rect)?;
+            if hdr {
+                sharex_capture::correct_hdr(&mut image, (rect.x, rect.y));
+            }
             if show_cursor && let Some((cursor, (x, y))) = sharex_capture::cursor_image(None) {
                 image::imageops::overlay(&mut image, &cursor, (x - rect.x) as i64, (y - rect.y) as i64);
             }
