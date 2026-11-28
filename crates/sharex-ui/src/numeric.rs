@@ -1,0 +1,578 @@
+//! A settings window's number box (`NumericUpDown.form-control`): what typed text stores, what the box shows once it
+//! is left, and what its spinner does. Avalonia's `NumericUpDown`, as ShareX sets it up in both settings windows
+//! (`ClipValueToMinMax` off, `ParsingNumberStyle` `NumberStyles.Any`, no `FormatString`), keeps a `decimal? Value`
+//! of its own beside its text:
+//!
+//! - Every change of the text is parsed (`SyncTextAndValueProperties(updateValueFromText: true)`). A number inside
+//!   `Minimum..Maximum` that differs from `Value` becomes `Value`, and the setting bound to it is stored at once.
+//!   A number outside the range, or text that isn't a number, throws inside the control (`ValidateMinMax`,
+//!   `InvalidDataException`): nothing is stored, `Value` stays, and the spinner stops (`ValidSpinDirection.None`).
+//!   Empty text makes `Value` null.
+//! - Losing the focus (`OnLostFocus`: Tab, a click elsewhere, and the window being deactivated, which clears
+//!   Avalonia's keyboard focus) commits the text the same way and then shows `Value` (`forceTextUpdate`): typed
+//!   `500` in a 0..100 box that held `50` shows `50` again, and `abc` shows the last number. Enter commits without
+//!   rewriting the text.
+//! - `Value` is shown as `decimal.ToString()`: the digits after the point that were typed stay (`2.50`), group
+//!   separators, a `+`, leading zeros and an exponent don't.
+//! - A spinner button steps `Value` by the increment, clamped to the range; with no `Value`, up goes to `Minimum`
+//!   and down to `Maximum`. A button does nothing at its end of the range (`SetValidSpinDirection`).
+
+use std::cmp::Ordering;
+use std::fmt;
+
+/// The most digits after the point a `decimal` keeps.
+const MAX_SCALE: u32 = 28;
+/// `decimal.MaxValue`'s mantissa (2^96 - 1).
+const MAX_MANTISSA: i128 = (1 << 96) - 1;
+
+/// A number as a .NET `decimal` holds it: `mantissa / 10^scale`. The scale is kept, so `2.50` and `2.5` are the same
+/// number but show differently.
+#[derive(Clone, Copy, Debug)]
+pub struct Decimal {
+    mantissa: i128,
+    scale: u32,
+}
+
+impl PartialEq for Decimal {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Decimal {}
+
+impl PartialOrd for Decimal {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Decimal {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let scale = self.scale.max(other.scale);
+        // Both mantissas fit 96 bits and a scale is at most 28, so the widened values fit an i128 only up to 10^9 more;
+        // compare by sign and then digits when they don't.
+        match (self.widen(scale), other.widen(scale)) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            _ => self.to_f64().total_cmp(&other.to_f64()),
+        }
+    }
+}
+
+impl Decimal {
+    pub const ZERO: Decimal = Decimal { mantissa: 0, scale: 0 };
+
+    /// A whole number.
+    pub const fn whole(v: i64) -> Self {
+        Decimal { mantissa: v as i128, scale: 0 }
+    }
+
+    /// The mantissa at a larger `scale`, if it fits.
+    fn widen(self, scale: u32) -> Option<i128> {
+        10i128.checked_pow(scale - self.scale).and_then(|f| self.mantissa.checked_mul(f))
+    }
+
+    pub fn to_f64(self) -> f64 {
+        // Through the text, so `0.1` is the closest double to 0.1 rather than 1 / 10 computed in doubles.
+        self.to_string().parse().unwrap_or(0.0)
+    }
+
+    /// A stored value as the box's `Value` takes it from the setting (an `int`, or a `float` cast to `decimal`): its
+    /// shortest text, so `0.5` keeps one digit after the point. Not a finite number: zero.
+    pub fn from_f64(v: f64) -> Self {
+        if !v.is_finite() {
+            return Decimal::ZERO;
+        }
+        Decimal::parse(&format!("{v}")).unwrap_or(Decimal::ZERO)
+    }
+
+    /// `decimal.TryParse(text, NumberStyles.Any, NumberFormatInfo)` with the en-US number format (C# uses the current
+    /// culture's; #358 tracks the system's decimal separator): white space around
+    /// it, a sign before or after it, parentheses for a negative number, a `$`, `,` between the digits before the
+    /// point, a `.` and an exponent. `None` for anything else, and for a number a `decimal` can't hold.
+    pub fn parse(text: &str) -> Option<Self> {
+        let is_white = |c: char| matches!(c, ' ' | '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r');
+        // A trailing NUL is ignored, as .NET's number parser does.
+        let s = text.trim_end_matches('\0').trim_matches(is_white);
+        let mut chars = s.chars().peekable();
+        let mut negative = false;
+        let mut signed = false;
+        let mut parens = false;
+        let mut currency = false;
+        // Before the digits: a sign, `(` and `$`, in any order, each once. White space may follow `$`, but not a sign
+        // or `(` unless a `$` came too (en-US `NumberNegativePattern` is 1).
+        loop {
+            match chars.peek().copied() {
+                Some('+') | Some('-') if !signed && !parens => {
+                    negative = chars.next() == Some('-');
+                    signed = true;
+                }
+                Some('(') if !signed && !parens => {
+                    chars.next();
+                    parens = true;
+                }
+                Some('$') if !currency => {
+                    chars.next();
+                    currency = true;
+                }
+                Some(c) if is_white(c) && (!(signed || parens) || currency) => {
+                    chars.next();
+                }
+                _ => break,
+            }
+        }
+        let mut digits = String::new();
+        let mut scale: i64 = 0;
+        let mut any_digit = false;
+        let mut point = false;
+        while let Some(&c) = chars.peek() {
+            match c {
+                '0'..='9' => {
+                    any_digit = true;
+                    digits.push(c);
+                    if point {
+                        scale += 1;
+                    }
+                }
+                ',' if any_digit && !point => {}
+                '.' if !point => point = true,
+                _ => break,
+            }
+            chars.next();
+        }
+        if !any_digit {
+            return None;
+        }
+        let mut exponent: i64 = 0;
+        if matches!(chars.peek(), Some('e') | Some('E')) {
+            let mut look = chars.clone();
+            look.next();
+            let exp_negative = match look.peek() {
+                Some('-') => {
+                    look.next();
+                    true
+                }
+                Some('+') => {
+                    look.next();
+                    false
+                }
+                _ => false,
+            };
+            let mut exp_digits = String::new();
+            while let Some(&c) = look.peek() {
+                if !c.is_ascii_digit() {
+                    break;
+                }
+                exp_digits.push(c);
+                look.next();
+            }
+            // An `e` without digits isn't an exponent, and the text left over makes it no number.
+            if !exp_digits.is_empty() {
+                let e: i64 = exp_digits.parse().unwrap_or(i64::MAX / 2).min(1000);
+                exponent = if exp_negative { -e } else { e };
+                chars = look;
+            }
+        }
+        // After the digits: a sign (unless there was one), `)` closing a `(`, `$`, white space.
+        let mut closed = !parens;
+        while let Some(c) = chars.next() {
+            match c {
+                '+' | '-' if !signed && !parens => {
+                    negative = c == '-';
+                    signed = true;
+                }
+                ')' if !closed => closed = true,
+                '$' if !currency => currency = true,
+                c if is_white(c) => {}
+                _ => return None,
+            }
+        }
+        if !closed {
+            return None;
+        }
+        negative |= parens;
+        Decimal::from_digits(negative, &digits, scale - exponent)
+    }
+
+    /// `digits / 10^scale`, with a scale below zero multiplying it, rounded to 28 digits after the point.
+    fn from_digits(negative: bool, digits: &str, mut scale: i64) -> Option<Self> {
+        let mut digits = digits.trim_start_matches('0').to_string();
+        if scale < 0 {
+            if !digits.is_empty() {
+                digits.extend(std::iter::repeat_n('0', (-scale) as usize));
+            }
+            scale = 0;
+        }
+        // Too many digits after the point: round them off, halves to even (`decimal` rounds that way).
+        if scale > i64::from(MAX_SCALE) {
+            let drop = (scale - i64::from(MAX_SCALE)) as usize;
+            scale = i64::from(MAX_SCALE);
+            let (keep, dropped) = digits.split_at(digits.len().saturating_sub(drop));
+            let (keep, dropped) = (keep.to_string(), format!("{}{dropped}", "0".repeat(drop - dropped.len())));
+            let first = dropped.as_bytes()[0] - b'0';
+            let rest = dropped[1..].bytes().any(|b| b != b'0');
+            let keep_odd = keep.bytes().last().is_some_and(|b| (b - b'0') % 2 == 1);
+            digits = if first > 5 || (first == 5 && (rest || keep_odd)) { increment(&keep) } else { keep };
+        }
+        if digits.len() > 30 {
+            return None;
+        }
+        let mantissa: i128 = if digits.is_empty() { 0 } else { digits.parse().ok()? };
+        if mantissa > MAX_MANTISSA {
+            return None;
+        }
+        Some(Decimal { mantissa: if negative { -mantissa } else { mantissa }, scale: scale as u32 })
+    }
+
+    /// `self + other`, at the larger scale (as `decimal` adds); `None` past what a `decimal` holds.
+    pub fn checked_add(self, other: Decimal) -> Option<Self> {
+        let scale = self.scale.max(other.scale);
+        let mantissa = self.widen(scale)?.checked_add(other.widen(scale)?)?;
+        (mantissa.abs() <= MAX_MANTISSA).then_some(Decimal { mantissa, scale })
+    }
+
+    pub fn negate(self) -> Self {
+        Decimal { mantissa: -self.mantissa, scale: self.scale }
+    }
+
+    /// `Math.Clamp(self, min, max)`: an end of the range is returned as it is.
+    pub fn clamp(self, min: Decimal, max: Decimal) -> Self {
+        if self < min {
+            min
+        } else if self > max {
+            max
+        } else {
+            self
+        }
+    }
+}
+
+/// The decimal digits of `digits` plus one.
+fn increment(digits: &str) -> String {
+    let mut out: Vec<u8> = digits.bytes().collect();
+    for d in out.iter_mut().rev() {
+        if *d == b'9' {
+            *d = b'0';
+        } else {
+            *d += 1;
+            return String::from_utf8(out).unwrap_or_default();
+        }
+    }
+    let mut s = String::from("1");
+    s.push_str(&String::from_utf8(out).unwrap_or_default());
+    s
+}
+
+impl fmt::Display for Decimal {
+    /// `decimal.ToString()` (format `G`, en-US): a `-` when below zero, the digits, and `scale` digits after a `.`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let digits = self.mantissa.unsigned_abs().to_string();
+        let scale = self.scale as usize;
+        let digits = if digits.len() <= scale { format!("{}{digits}", "0".repeat(scale + 1 - digits.len())) } else { digits };
+        let (whole, fraction) = digits.split_at(digits.len() - scale);
+        if self.mantissa < 0 {
+            f.write_str("-")?;
+        }
+        f.write_str(whole)?;
+        if !fraction.is_empty() {
+            write!(f, ".{fraction}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The state a settings number box keeps besides its text: `NumericUpDown.Value`, whether the text typed last was
+/// refused (the spinner is stopped until the box is left), and whether it was being edited at the last render.
+#[derive(Clone, Debug)]
+pub struct NumberBox {
+    value: Option<Decimal>,
+    min: Decimal,
+    max: Decimal,
+    refused: bool,
+    editing: bool,
+    /// What emptying the box stores: nothing in Application settings (a null `Value` doesn't convert to the int
+    /// property it is bound to), 0 in Task settings (`NumericValue`'s setter stores `value ?? 0`).
+    empty_stores: Option<f64>,
+    /// The setting's value as the box last knew it: what it opened with, what typing or the spinner stored, or a
+    /// change it took from somewhere else.
+    seen: f64,
+}
+
+impl NumberBox {
+    /// A box over a setting that holds `stored`, for numbers `min..=max`.
+    pub fn new(stored: f64, min: f64, max: f64) -> Self {
+        let (min, max) = (Decimal::from_f64(min), Decimal::from_f64(max));
+        NumberBox { value: Some(Decimal::from_f64(stored)), min, max: max.max(min), refused: false, editing: false, empty_stores: None, seen: stored }
+    }
+
+    /// Emptying the box stores `v` ([`NumberBox::typed`]).
+    pub fn empty_stores(mut self, v: f64) -> Self {
+        self.empty_stores = Some(v);
+        self
+    }
+
+    /// The box's value as a number, for screen readers.
+    pub fn value(&self) -> Option<f64> {
+        self.value.map(Decimal::to_f64)
+    }
+
+    /// The text of the box's value (empty without one).
+    pub fn text(&self) -> String {
+        self.value.map(|v| v.to_string()).unwrap_or_default()
+    }
+
+    /// The text was changed by typing: the number to store, if it is one inside the range that differs from the box's
+    /// value. Empty text leaves the box without a value, and stores what [`NumberBox::empty_stores`] gave, if the box
+    /// had a value.
+    pub fn typed(&mut self, text: &str) -> Option<f64> {
+        if text.is_empty() {
+            self.refused = false;
+            return self.value.take().and(self.empty_stores);
+        }
+        match Decimal::parse(text).filter(|v| *v >= self.min && *v <= self.max) {
+            Some(v) => {
+                self.refused = false;
+                if self.value == Some(v) {
+                    return None;
+                }
+                self.value = Some(v);
+                Some(v.to_f64())
+            }
+            None => {
+                self.refused = true;
+                None
+            }
+        }
+    }
+
+    /// The box was left (`OnLostFocus`, after the text was committed as it was typed): the text it shows now.
+    fn left(&mut self) -> String {
+        self.refused = false;
+        self.text()
+    }
+
+    /// Typing or the spinner stored a number, which the setting now holds as `stored` (an int setting keeps 2 of 2.5):
+    /// that is no change from somewhere else, so the box keeps its own value.
+    pub fn stored_here(&mut self, stored: f64) {
+        self.seen = stored;
+    }
+
+    /// The text to put in the box on a render where the setting holds `stored` and the box is `editing` (focused in
+    /// the active window), if it should change:
+    /// - the setting was changed somewhere else (another row or window, a section turned on) while the box isn't being
+    ///   edited: the box takes it as its value and shows it. A change while it is being edited waits until it is left;
+    /// - the box was left since the last render (Tab, a click elsewhere, or its window deactivated, which clears
+    ///   Avalonia's keyboard focus too): it shows its value ([`NumberBox::left`]).
+    pub fn render(&mut self, stored: f64, editing: bool) -> Option<String> {
+        let left = self.editing && !editing;
+        self.editing = editing;
+        if !editing && stored != self.seen && !(stored.is_nan() && self.seen.is_nan()) {
+            self.seen = stored;
+            self.refused = false;
+            self.value = Some(Decimal::from_f64(stored));
+            return Some(self.text());
+        }
+        left.then(|| self.left())
+    }
+
+    /// Whether the spinner's up (`up`) or down button steps the box (`SetValidSpinDirection`): not while typed text
+    /// is refused, and not at that end of the range.
+    pub fn can_spin(&self, up: bool) -> bool {
+        if self.refused {
+            return false;
+        }
+        match self.value {
+            None => true,
+            Some(v) if up => v < self.max,
+            Some(v) => v > self.min,
+        }
+    }
+
+    /// A spinner button (or a screen reader's Increment or Decrement) stepped the box by `step`: the number to store
+    /// and the text to show, or `None` when the button does nothing.
+    pub fn spin(&mut self, up: bool, step: Decimal) -> Option<(f64, String)> {
+        if !self.can_spin(up) {
+            return None;
+        }
+        let next = match self.value {
+            None if up => self.min,
+            None => self.max,
+            Some(v) => v.checked_add(if up { step } else { step.negate() }).unwrap_or(if up { self.max } else { self.min }).clamp(self.min, self.max),
+        };
+        self.value = Some(next);
+        Some((next.to_f64(), next.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(text: &str) -> Decimal {
+        Decimal::parse(text).unwrap_or_else(|| panic!("{text} is a number"))
+    }
+
+    #[test]
+    fn text_is_read_as_decimal_parse_reads_it_with_number_styles_any() {
+        for (text, shown) in [
+            ("5", "5"),
+            ("  42 ", "42"),
+            ("+7", "7"),
+            ("-3", "-3"),
+            ("3-", "-3"),
+            ("(12)", "-12"),
+            ("$5", "5"),
+            ("1,000", "1000"),
+            ("1,0,0", "100"),
+            ("5,", "5"),
+            ("007", "7"),
+            ("2.50", "2.50"),
+            (".5", "0.5"),
+            ("5.", "5"),
+            ("1e2", "100"),
+            ("1.50e1", "15.0"),
+            ("15E-1", "1.5"),
+            ("-0", "0"),
+            ("$ 5", "5"),
+            ("-$ 5", "-5"),
+            ("5 -", "-5"),
+            ("0.00", "0.00"),
+            ("0.12345678901234567890123456785", "0.1234567890123456789012345678"),
+            ("0.12345678901234567890123456789", "0.1234567890123456789012345679"),
+        ] {
+            assert_eq!(d(text).to_string(), shown, "{text}");
+        }
+        for text in ["", " ", "abc", "1e", "1.2.3", ",5", "--5", "5-5", "(5", "inf", "NaN", "0x10", "1 000", "１２", "- 5", "( 5)"] {
+            assert!(Decimal::parse(text).is_none(), "{text:?} is no number");
+        }
+        // Past `decimal.MaxValue` is no number either.
+        assert!(Decimal::parse("79228162514264337593543950335").is_some());
+        assert!(Decimal::parse("79228162514264337593543950336").is_none());
+    }
+
+    #[test]
+    fn decimals_compare_by_value_and_keep_their_scale() {
+        assert_eq!(d("2.50"), d("2.5"));
+        assert!(d("10") > d("9.99"));
+        assert_eq!(d("0.1").checked_add(d("0.2")).map(|v| v.to_string()).as_deref(), Some("0.3"));
+        assert_eq!(d("50.50").checked_add(Decimal::whole(1)).map(|v| v.to_string()).as_deref(), Some("51.50"));
+        assert_eq!(Decimal::from_f64(0.5).to_string(), "0.5");
+        assert_eq!(Decimal::from_f64(100.0).to_string(), "100");
+        assert_eq!(Decimal::from_f64(f64::from(i32::MIN)).to_string(), "-2147483648");
+    }
+
+    #[test]
+    fn a_number_outside_the_range_or_no_number_stores_nothing_and_shows_the_last_value_once_left() {
+        let mut b = NumberBox::new(20.0, 0.0, 100.0);
+        // Typing 500 stores 5, then 50; 500 is refused, so leaving the box shows 50.
+        assert_eq!(b.typed("5"), Some(5.0));
+        assert_eq!(b.typed("50"), Some(50.0));
+        assert_eq!(b.typed("500"), None);
+        assert_eq!(b.left(), "50");
+        // Text that isn't a number keeps the value it had.
+        assert_eq!(b.typed("50x"), None);
+        assert_eq!(b.left(), "50");
+        // Below the minimum is refused too: in a 50..500 box, 3 and 30 store nothing and 300 does.
+        let mut b = NumberBox::new(100.0, 50.0, 500.0);
+        assert_eq!(b.typed("3"), None);
+        assert_eq!(b.typed("30"), None);
+        assert_eq!(b.typed("300"), Some(300.0));
+        assert_eq!(b.left(), "300");
+    }
+
+    #[test]
+    fn a_committed_number_shows_as_decimal_to_string() {
+        let mut b = NumberBox::new(5.0, 0.0, 1000.0);
+        assert_eq!(b.typed("1,000"), Some(1000.0));
+        assert_eq!(b.left(), "1000");
+        assert_eq!(b.typed("+0012"), Some(12.0));
+        assert_eq!(b.left(), "12");
+        assert_eq!(b.typed("2.50"), Some(2.5));
+        assert_eq!(b.left(), "2.50");
+        // The same number in another form isn't a change, so the box keeps the form it had.
+        let mut b = NumberBox::new(50.0, 0.0, 100.0);
+        assert_eq!(b.typed("50.0"), None);
+        assert_eq!(b.left(), "50");
+    }
+
+    #[test]
+    fn empty_text_leaves_the_box_empty_and_stores_nothing() {
+        let mut b = NumberBox::new(7.0, 1.0, 10.0);
+        assert_eq!(b.typed(""), None);
+        assert_eq!(b.left(), "");
+        // With no value, up goes to the minimum and down to the maximum.
+        assert_eq!(b.spin(true, Decimal::whole(1)), Some((1.0, "1".into())));
+        b.typed("");
+        assert_eq!(b.spin(false, Decimal::whole(1)), Some((10.0, "10".into())));
+        // In Task settings emptying a box stores 0, once, even below the minimum, and the box stays empty.
+        let mut b = NumberBox::new(150.0, 100.0, 200000.0).empty_stores(0.0);
+        assert_eq!(b.typed(""), Some(0.0));
+        b.stored_here(0.0);
+        assert_eq!(b.typed(""), None);
+        assert_eq!(b.render(0.0, false), None);
+        assert_eq!(b.text(), "");
+        // White space alone is no number, not empty text.
+        let mut b = NumberBox::new(7.0, 1.0, 10.0);
+        assert_eq!(b.typed(" "), None);
+        assert!(!b.can_spin(true));
+        assert_eq!(b.left(), "7");
+    }
+
+    #[test]
+    fn the_spinner_steps_the_boxs_value_and_stops_at_the_ends_and_while_text_is_refused() {
+        let mut b = NumberBox::new(4.0, 0.0, 5.0);
+        assert_eq!(b.spin(true, Decimal::whole(1)), Some((5.0, "5".into())));
+        assert!(!b.can_spin(true));
+        assert_eq!(b.spin(true, Decimal::whole(1)), None);
+        assert!(b.can_spin(false));
+        // A step past an end lands on the end.
+        let mut b = NumberBox::new(0.05, 0.0, 86400.0);
+        assert_eq!(b.spin(false, d("0.1")), Some((0.0, "0".into())));
+        let mut b = NumberBox::new(1.0, 0.0, 86400.0);
+        assert_eq!(b.spin(true, d("0.1")), Some((1.1, "1.1".into())));
+        // Typed text that is refused stops both buttons until the box is left.
+        let mut b = NumberBox::new(3.0, 0.0, 5.0);
+        b.typed("9");
+        assert!(!b.can_spin(true) && !b.can_spin(false));
+        assert_eq!(b.spin(false, Decimal::whole(1)), None);
+        b.left();
+        assert_eq!(b.spin(false, Decimal::whole(1)), Some((2.0, "2".into())));
+        // The step is from the box's value, which can differ from what an int setting stored (2.5 stores 2).
+        let mut b = NumberBox::new(1.0, 0.0, 10.0);
+        b.typed("2.5");
+        assert_eq!(b.spin(true, Decimal::whole(1)).map(|(_, t)| t).as_deref(), Some("3.5"));
+    }
+
+    #[test]
+    fn a_box_shows_its_value_once_left_and_a_setting_changed_elsewhere_once_it_isnt_edited() {
+        let mut b = NumberBox::new(20.0, 0.0, 100.0);
+        assert_eq!(b.render(20.0, false), None, "the first render shows what the box opened with");
+        assert_eq!(b.render(20.0, true), None, "focused");
+        // Typing 500: 50 is stored, 500 is refused; nothing changes the text while the box is being edited.
+        assert_eq!(b.typed("50"), Some(50.0));
+        b.stored_here(50.0);
+        assert_eq!(b.typed("500"), None);
+        assert_eq!(b.render(50.0, true), None);
+        // Tab, a click elsewhere or another window activated: the box shows its value, once.
+        assert_eq!(b.render(50.0, false).as_deref(), Some("50"));
+        assert_eq!(b.render(50.0, false), None);
+        // Another window stored 70 while this box was being edited: it waits until the box is left.
+        b.render(50.0, true);
+        b.typed("5");
+        b.stored_here(5.0);
+        assert_eq!(b.render(70.0, true), None);
+        assert_eq!(b.render(70.0, false).as_deref(), Some("70"));
+        assert!(b.can_spin(true));
+        // Typed 2.5 in an int setting stores 2: that is the box's own change, so leaving it shows 2.5.
+        let mut b = NumberBox::new(1.0, 0.0, 10.0);
+        b.render(1.0, true);
+        assert_eq!(b.typed("2.5"), Some(2.5));
+        b.stored_here(2.0);
+        assert_eq!(b.render(2.0, false).as_deref(), Some("2.5"));
+        // A change made somewhere else while the box isn't focused shows at once, and clears refused text.
+        let mut b = NumberBox::new(3.0, 0.0, 5.0);
+        b.typed("9");
+        assert_eq!(b.render(4.0, false).as_deref(), Some("4"));
+        assert!(b.can_spin(true));
+    }
+}

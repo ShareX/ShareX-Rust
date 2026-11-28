@@ -9,6 +9,7 @@ use crate::combo::{self, ComboKeys};
 use crate::escape::Escape;
 use crate::scroll_bar::ScrollBarExt;
 use crate::code_menu::CodeEntry;
+use crate::numeric::NumberBox;
 use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box_for, text_box_frame_for};
 use crate::{hsla, icon, Theme};
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -19,6 +20,7 @@ use gpui::{
     Window,
 };
 use sharex_theme::Rgba8;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -306,6 +308,8 @@ pub struct SettingsView {
     text_areas: HashMap<String, (Entity<TextareaState>, Subscription)>,
     /// The stored value each `Row::TextButtons` box last showed, by row key.
     synced: HashMap<String, String>,
+    /// The value of each `Row::Number` box, by row key.
+    numbers: HashMap<String, Rc<RefCell<NumberBox>>>,
     focus: FocusHandle,
     /// The page's scroll position, which a control focused with Tab is brought into view in.
     page_scroll: gpui::ScrollHandle,
@@ -313,6 +317,9 @@ pub struct SettingsView {
     on_change: Rc<dyn Fn(&mut App)>,
     /// Top margin of section titles: 4 in Application settings, 1 in Task settings.
     pub section_title_top: f32,
+    /// What emptying a [`Row::Number`] box stores: nothing in Application settings, 0 in Task settings
+    /// ([`NumberBox::empty_stores`]).
+    pub empty_number_stores: Option<f64>,
     /// Runs when a page is picked in the navigation, with its id (`SelectedNavigationItem`'s setter).
     pub on_select: Option<OnSelect>,
     /// The page a search picked, and the search: it stays listed while the search is the same, as the C# window
@@ -380,11 +387,13 @@ impl SettingsView {
             inputs: HashMap::new(),
             text_areas: HashMap::new(),
             synced: HashMap::new(),
+            numbers: HashMap::new(),
             focus: crate::focus::initial_focus(window, cx),
             page_scroll: gpui::ScrollHandle::new(),
             _search_subscription: sub,
             on_change: Rc::new(on_change),
             section_title_top: 4.0,
+            empty_number_stores: None,
             on_select: None,
             search_pick: None,
             closing: None,
@@ -636,11 +645,26 @@ impl SettingsView {
                 let value = get(cx);
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let (min, max) = (*min, *max);
+                // `NumericUpDown`'s own value beside its text ([`crate::numeric`]).
+                let empty = self.empty_number_stores;
+                let number = self
+                    .numbers
+                    .entry(key.clone())
+                    .or_insert_with(|| {
+                        let b = NumberBox::new(value, min, max);
+                        Rc::new(RefCell::new(match empty {
+                            Some(v) => b.empty_stores(v),
+                            None => b,
+                        }))
+                    })
+                    .clone();
                 let set_text: Set<String> = {
-                    let set = set.clone();
+                    let (set, get, number) = (set.clone(), get.clone(), number.clone());
                     Rc::new(move |text: String, cx: &mut App| {
-                        if let Ok(v) = text.trim().parse::<f64>() {
-                            set(v.clamp(min, max), cx);
+                        let typed = number.borrow_mut().typed(&text);
+                        if let Some(v) = typed {
+                            set(v, cx);
+                            number.borrow_mut().stored_here(get(cx));
                         }
                     })
                 };
@@ -648,27 +672,35 @@ impl SettingsView {
                     let get = get.clone();
                     Rc::new(move |cx: &App| format_number(get(cx)))
                 };
-                let state = self.input(&key, format_number(value), set_text, stored, false, window, cx);
-                if self.stored_changed(&key, &format_number(value), window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != format_number(value) {
-                    state.update(cx, |s, cx| s.set_value(format_number(value), window, cx));
+                let state = self.input(&key, number.borrow().text(), set_text, stored, false, window, cx);
+                // Left (Tab, a click elsewhere, the window deactivated, as Avalonia clears the focus then), the box
+                // shows its value, so a number that was refused or written in another form doesn't stay. A change
+                // made elsewhere waits while the box is being edited.
+                let editing = window.is_window_active() && state.focus_handle(cx).is_focused(window);
+                let shown = number.borrow_mut().render(value, editing);
+                if let Some(text) = shown
+                    && state.read(cx).value().as_ref() != text
+                {
+                    state.update(cx, |s, cx| s.set_value(text, window, cx));
                 }
                 crate::focus::skip_input(&state, !enabled, cx);
-                let step = |delta: f64| {
-                    let set = set.clone();
-                    let get = get.clone();
-                    let state = state.clone();
+                let step = |up: bool| {
+                    let (set, get, number, state) = (set.clone(), get.clone(), number.clone(), state.clone());
                     let on_change = on_change.clone();
                     move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                        let v = (get(cx) + delta).clamp(min, max);
+                        let spun = number.borrow_mut().spin(up, crate::numeric::Decimal::whole(1));
+                        let Some((v, text)) = spun else { return };
                         set(v, cx);
+                        // The box shows what it stepped to, even where the setting keeps it in another form.
+                        number.borrow_mut().stored_here(get(cx));
                         on_change(cx);
-                        state.update(cx, |s, cx| s.set_value(format_number(v), window, cx));
+                        state.update(cx, |s, cx| s.set_value(text, window, cx));
                     }
                 };
                 // A `Spinner` with RangeValue for screen readers, as Avalonia's `NumericUpDown`, named after its label;
                 // Increment and Decrement step it as the spinner's buttons do, while it is enabled.
                 let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = {
-                    let (up, down) = (Rc::new(step(1.0)), Rc::new(step(-1.0)));
+                    let (up, down) = (Rc::new(step(true)), Rc::new(step(false)));
                     Rc::new(move |increment, window, cx| {
                         if !enabled {
                             return;
@@ -677,7 +709,8 @@ impl SettingsView {
                         if increment { up(&click, window, cx) } else { down(&click, window, cx) }
                     })
                 };
-                let spin = crate::a11y::RangeA11y::new(row.control_name(), value, min, max, 1.0);
+                let spin = crate::a11y::RangeA11y::new(row.control_name(), number.borrow().value().unwrap_or(value), min, max, 1.0);
+                let spin_dirs = (number.borrow().can_spin(true), number.borrow().can_spin(false));
                 let input = div()
                     .child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center().disabled(!enabled), &state))
                     .child(reveal_input(&state, cx));
@@ -687,7 +720,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(crate::form::number_box(&key, enabled, 130.0, input, step(1.0), step(-1.0), &p, &d))
+                    .child(crate::form::number_box_spin(&key, enabled, spin_dirs, 130.0, input, step(true), step(false), &p, &d))
                     .children(suffix.clone().map(|s| hint(s, &p)))
                     .into_any_element();
                 labeled(&Some(label.clone()), control)
@@ -1076,6 +1109,7 @@ impl Render for SettingsView {
         self.inputs.retain(|k, _| k.starts_with(&prefix));
         self.text_areas.retain(|k, _| k.starts_with(&prefix));
         self.synced.retain(|k, _| k.starts_with(&prefix));
+        self.numbers.retain(|k, _| k.starts_with(&prefix));
 
         let entity = cx.entity();
         // The window's focus, before Tab moves it to a control, needs a node of its own.
