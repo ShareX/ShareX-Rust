@@ -12,6 +12,7 @@ use crate::code_menu::CodeEntry;
 use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box, settings_text_box_for, text_box_frame_for};
 use crate::{hsla, icon, Theme};
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui::component::Sizable as _;
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -548,7 +549,11 @@ impl SettingsView {
                 let value = get(cx);
                 let state = self.text_area(&key, value, set.clone(), window, cx);
                 let size = gpui::component::Size::XSmall;
-                let text_area = crate::text_menu::textarea(gpui::component::Sizable::with_size(Textarea::new(&state).appearance(false).aria_label(row.control_name()), size), &state);
+                // `TextBox` text: Inter 14, at its own line height (ascent and descent), as Avalonia lays the lines.
+                let text_area = crate::text_menu::textarea(
+                    Textarea::new(&state).appearance(false).aria_label(row.control_name()).with_size(size).text_size(px(14.0)).line_height(px(14.0 * crate::fonts::INTER_LINE_HEIGHT)),
+                    &state,
+                );
                 // The box's padding (`ControlPadding`) less the editor padding GPUI Kit keeps at the text's left and right.
                 let px_frame = (d.settings_control_padding.left - f32::from(size.input_px())).max(0.0);
                 let control = crate::text_area::text_area_box(&state, crate::text_area::VerticalContent::Center, size, true, &p, text_area, cx)
