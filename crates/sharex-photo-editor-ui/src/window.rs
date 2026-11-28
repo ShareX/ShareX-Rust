@@ -803,8 +803,9 @@ impl Render for PhotoEditorWindow {
             .flex()
             .flex_col()
             .when(vis.tabs, |d| {
-                // `ScrollViewer` with hidden bars: the wheel scrolls the tabs sideways.
-                d.child(div().id("pe-tabs").flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP)).flex().overflow_x_scroll().children(tabs))
+                // `ScrollViewer` with hidden bars and no vertical scrolling: a horizontal or Shift wheel step scrolls the tabs
+                // sideways, a plain one doesn't.
+                d.child(div().id("pe-tabs").flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP)).flex().overflow_x_scroll().restrict_scroll_to_axis().children(tabs))
             })
             .child(canvas_area);
         let (zoom, info) = match self.active.map(|i| &self.docs[i]) {

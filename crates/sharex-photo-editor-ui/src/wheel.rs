@@ -32,7 +32,8 @@ pub fn notches(delta: gpui::ScrollDelta, shift: bool, amounts: (f32, f32)) -> (f
     match delta {
         gpui::ScrollDelta::Lines(p) => {
             if shift && p.y == 0.0 {
-                // A Shift step GPUI put on x, scaled by the characters per notch.
+                // A Shift step GPUI put on x, scaled by the characters per notch. GPUI reports a horizontal wheel with
+                // Shift held the same way, so that one moves onto y too, where Avalonia keeps it on x.
                 (0.0, (p.x / chars) as f64)
             } else {
                 ((p.x / chars) as f64, (p.y / lines) as f64)
