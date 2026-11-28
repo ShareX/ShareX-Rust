@@ -8,8 +8,8 @@
 //! identity it is plain data here: layers have ids ([`LayerId`]), linked cels share a [`CelImageId`] in the sprite's
 //! image table, and pixel buffers are shared copy-on-write (`Arc`) between the sprite and its history.
 //!
-//! Landed so far: the document, colours, pixel buffers, the selection mask, the compositor and the palette. Frame
-//! operations, drawing and the files follow.
+//! Landed so far: the document, colours, pixel buffers, the selection mask, the compositor, the palette and the frame
+//! operations. Drawing and the files follow.
 
 pub mod argb;
 pub mod buffer;
@@ -22,6 +22,7 @@ pub mod palettes;
 pub mod raster;
 pub mod selection;
 pub mod sprite;
+pub mod sprite_ops;
 
 pub use buffer::PixelBuffer;
 pub use geometry::{PointI, RectI};

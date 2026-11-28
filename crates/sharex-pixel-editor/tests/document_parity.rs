@@ -3,16 +3,15 @@
 
 mod common;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use common::{GoldenFile, Rng, buffer, colors, f, hex, ints, mask, opt_rect, rect};
+use common::{GoldenFile, Rng, buffer, colors, dump, f, hex, ints, mask, opt_rect, paint, rect};
 use serde_json::{Map, Value, json};
 use sharex_pixel_editor::compositor;
 use sharex_pixel_editor::palettes::{self, RemapDither, SortBy};
 use sharex_pixel_editor::{
-    BlendMode, Cel, CelImage, CelImageId, FrameInfo, GroupLayer, Layer, LayerId, LayerKind, PixelBuffer, PointI, RectI, SelectionMask, SelectionMode,
+    BlendMode, Cel, CelImage, FrameInfo, GroupLayer, Layer, LayerId, PixelBuffer, PointI, RectI, SelectionMask, SelectionMode,
     Slice, Sprite, Tag, argb,
 };
 
@@ -418,96 +417,6 @@ fn selections_match_csharp() {
 }
 
 // ------------------------------------------------------------------ sprite and history
-
-/// The twin of `DocumentScenarios.Dump`.
-fn dump(sprite: &Sprite) -> Value {
-    let mut numbers: HashMap<CelImageId, usize> = HashMap::new();
-    let mut images = Vec::new();
-    let mut layers = Vec::new();
-    for layer in sprite.all_layers() {
-        let mut item = json!({
-            "id": layer.id.0,
-            "name": layer.name,
-            "parent": sprite.parent_of(layer.id).map_or(-1, |p| p.0),
-            "depth": sprite.depth(layer.id),
-            "visible": layer.visible,
-            "locked": layer.locked,
-            "opacity": layer.opacity,
-            "blend": layer.blend.name(),
-            "effectively_visible": sprite.is_effectively_visible(layer.id),
-            "effectively_locked": sprite.is_effectively_locked(layer.id),
-        });
-        match &layer.kind {
-            LayerKind::Group(group) => item["collapsed"] = json!(group.collapsed),
-            LayerKind::Pixel(pixels) => {
-                item["reference"] = json!(pixels.is_reference);
-                let mut cels = Vec::new();
-                for cel in &pixels.cels {
-                    let Some(cel) = cel else {
-                        cels.push(Value::Null);
-                        continue;
-                    };
-                    let next = numbers.len();
-                    let number = *numbers.entry(cel.image).or_insert_with(|| {
-                        images.push(buffer(&sprite.image(cel.image).unwrap().buffer));
-                        next
-                    });
-                    cels.push(json!([number, cel.opacity]));
-                }
-                item["cels"] = Value::Array(cels);
-                item["linked"] = Value::Array((0..pixels.cels.len() as i32).map(|f| Value::Bool(sprite.is_linked(layer.id, f))).collect());
-            }
-        }
-        layers.push(item);
-    }
-    let h = sprite.history();
-    json!({
-        "w": sprite.width(),
-        "h": sprite.height(),
-        "active_layer": sprite.active_layer().map_or(-1, |l| l.0),
-        "active_pixel_layer": sprite.active_pixel_layer().map_or(-1, |l| l.0),
-        "active_frame": sprite.active_frame(),
-        "range": [sprite.range_from(), sprite.range_to()],
-        "frames": ints(sprite.frames.iter().map(|f| f.duration)),
-        "palette": colors(&sprite.palette),
-        "selection": mask(sprite.selection.as_deref()),
-        "layers": layers,
-        "rows": ints(sprite.root().rows(false).iter().map(|l| l.id.0)),
-        "rows_all": ints(sprite.root().rows(true).iter().map(|l| l.id.0)),
-        "images": images,
-        "flat": Value::Array((0..sprite.frame_count()).map(|f| buffer(&compositor::flatten(sprite, f, false, None))).collect()),
-        "history": {
-            "index": h.index(),
-            "count": h.count(),
-            "names": h.names().collect::<Vec<_>>(),
-            "can_undo": h.can_undo(),
-            "can_redo": h.can_redo(),
-            "undo_name": h.undo_name(),
-            "redo_name": h.redo_name(),
-            "modified": h.is_modified(),
-        },
-        "tags": Value::Array(sprite.tags.iter().map(|t| json!({
-            "name": t.name, "from": t.from, "to": t.to, "color": hex(t.color), "direction": t.direction.name(), "repeat": t.repeat,
-        })).collect()),
-        "slices": Value::Array(sprite.slices.iter().map(|s| json!({
-            "name": s.name, "bounds": rect(s.bounds), "color": hex(s.color), "center": opt_rect(s.center),
-            "pivot": s.pivot.map_or(Value::Null, |p| json!([p.x, p.y])),
-        })).collect()),
-        "dirty": sprite.is_dirty(),
-        "display_name": sprite.display_name(),
-    })
-}
-
-fn paint(sprite: &mut Sprite, layer: LayerId, frame: i32, rng: &mut Rng, count: i32) {
-    let (w, h) = (sprite.width(), sprite.height());
-    let target = sprite.get_writable(layer, frame);
-    for _ in 0..count {
-        let x = rng.int(w);
-        let y = rng.int(h);
-        let c = rng.color() | 0xFF00_0000;
-        target.set(x, y, c);
-    }
-}
 
 fn add_new_pixel_layer(sprite: &mut Sprite, name: &str, above: Option<LayerId>) -> LayerId {
     let layer = sprite.create_pixel_layer(name);
