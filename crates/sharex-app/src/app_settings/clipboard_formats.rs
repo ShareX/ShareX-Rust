@@ -20,22 +20,8 @@ use sharex_ui::{hsla, icon, Theme};
 use std::rc::Rc;
 
 /// The upload variables (`ApplicationSettingsWindow.ClipboardResultTokens`), in the editor's hint and the
-/// "Upload result" submenu.
-pub const RESULT_TOKENS: [&str; 13] = [
-    "$result",
-    "$url",
-    "$shorturl",
-    "$thumbnailurl",
-    "$deletionurl",
-    "$filepath",
-    "$filename",
-    "$filenamenoext",
-    "$thumbnailfilename",
-    "$thumbnailfilenamenoext",
-    "$folderpath",
-    "$foldername",
-    "$uploadtime",
-];
+/// "Upload result" submenu: the same list as the Advanced upload format boxes' (`UploadInfoTokens`).
+pub const RESULT_TOKENS: [&str; 13] = sharex_ui::code_menu::UPLOAD_RESULT_TOKENS;
 
 /// `CodeMenuEntryFilename`, grouped by category in declaration order (`GroupBy` keeps the first appearance);
 /// `%n` has no category and sits at the root of the menu. The same list as the name pattern boxes' menus.
