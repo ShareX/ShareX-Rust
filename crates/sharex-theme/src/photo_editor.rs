@@ -38,6 +38,9 @@ pub mod colors {
     pub const CLOSE_PRESSED: Rgba8 = Rgba8::rgb(0xA51D12);
     /// The document tab strip (`_tabHost`).
     pub const TAB_STRIP: Rgba8 = Rgba8::rgb(0x262626);
+    /// The inactive document tabs and their text.
+    pub const TAB_INACTIVE: Rgba8 = Rgba8::rgb(0x2A2A2A);
+    pub const TAB_INACTIVE_TEXT: Rgba8 = Rgba8::rgb(0x9E9E9E);
     /// The corner between the rulers (`_rulerCorner`).
     pub const RULER_CORNER: Rgba8 = Rgba8::rgb(0x2C2C2C);
     /// The start screen (`StartScreen`): its background, a hovered recent file, a thumbnail's frame and the dividers.

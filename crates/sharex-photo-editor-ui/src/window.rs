@@ -3,19 +3,22 @@
 //! (`PhotoEditorWindow.cs`), opening and closing (`PhotoEditorWindow.Lifetime.cs`) and the start screen shown while
 //! no document is open.
 
+use crate::canvas::{self, CanvasFrame, CanvasGeometry, RulerFrame};
+use crate::documents::{self, DocumentEntry};
 use crate::layout::{self, ScreenMode, WindowShown};
 use crate::settings::EditorSettings;
 use crate::{start_screen, sys, PhotoEditorServices, TaskCallback};
 use gpui::{
     div, img, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, FocusHandle, Focusable, FontWeight, ImageSource,
-    InteractiveElement, IntoElement, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions,
-    Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
+    InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Render, RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions, Window,
+    WindowBounds, WindowControlArea, WindowHandle, WindowOptions,
 };
 use sharex_l10n::{photo_editor as s, tr};
 use sharex_theme::photo_editor::{colors as c, metrics as m};
 use sharex_theme::Rgba8;
 use sharex_ui::{hsla, Theme};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -34,6 +37,30 @@ pub struct PhotoEditorWindow {
     title_icon: Option<(u32, Option<Arc<RenderImage>>)>,
     pub(crate) thumbnails: start_screen::Thumbnails,
     pub(crate) recent: start_screen::RecentList,
+    /// The open documents (`_views`) and the active one (`_view`).
+    pub(crate) docs: Vec<DocumentEntry>,
+    pub(crate) active: Option<usize>,
+    canvas: Rc<Cell<CanvasGeometry>>,
+    /// The last pointer position over the canvas while panning with the middle button or Space (`_panLast`).
+    pan_last: Option<(f32, f32)>,
+    space_held: bool,
+    /// The pointer's document position (`LastDocPoint`), shown in the status bar and the rulers.
+    last_doc_point: (f64, f64),
+    cursor_info: String,
+    /// The flattened task document, taken when it closed (`TaskResult`).
+    task_result: Option<image::RgbaImage>,
+    window_title: String,
+    /// The zoomed-in picture (from 200%), with what it was made from: the display's revision, the view and the canvas.
+    zoomed: Option<(ZoomedKey, (f32, f32, f32, f32), Arc<RenderImage>)>,
+}
+
+/// What the zoomed-in picture depends on.
+#[derive(Clone, PartialEq)]
+struct ZoomedKey {
+    doc: u64,
+    revision: u64,
+    view: crate::view::ViewState,
+    canvas: CanvasGeometry,
 }
 
 /// The `ToolTip` style of `PhotoEditorTheme.axaml`: light and compact.
@@ -96,6 +123,16 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             title_icon: None,
             thumbnails: Default::default(),
             recent: Default::default(),
+            docs: Vec::new(),
+            active: None,
+            canvas: Default::default(),
+            pan_last: None,
+            space_held: false,
+            last_doc_point: (0.0, 0.0),
+            cursor_info: String::new(),
+            task_result: None,
+            window_title: title.to_string(),
+            zoomed: None,
         });
         // `ApplyVisibility` refreshes the start screen as it first shows.
         view.update(cx, |v, _| v.refresh_start_screen());
@@ -119,25 +156,111 @@ impl PhotoEditorWindow {
         window.activate_window();
     }
 
-    /// `EditorCommands.OpenFile`. Documents come with the canvas (#122, part 2).
-    pub(crate) fn open_file(&mut self, path: &Path, _window: &mut Window, _cx: &mut Context<Self>) {
-        log::warn!("Photo editor: opening {} is not ported yet", path.display());
+    /// `EditorCommands.OpenFile`: activates the document if the file is open, else opens it and adds it to the recent
+    /// files; a failure is shown.
+    pub(crate) fn open_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = documents::find_open(&self.docs, path) {
+            self.activate(i, cx);
+            return;
+        }
+        match documents::open_path(path) {
+            Ok(doc) => {
+                self.settings.add_recent_file(&path.to_string_lossy());
+                self.open_document(doc, None, cx);
+            }
+            Err(message) => self.show_message(message, window, cx),
+        }
     }
 
-    /// `EditorCommands.OpenBitmap`. Documents come with the canvas (#122, part 2).
-    pub(crate) fn open_image(&mut self, image: image::RgbaImage, title: Option<String>, _window: &mut Window, _cx: &mut Context<Self>) {
-        log::warn!("Photo editor: opening a {}x{} image ({}) is not ported yet", image.width(), image.height(), title.unwrap_or_default());
+    /// `EditorCommands.OpenBitmap` as `PhotoEditorIntegration.Show` calls it: titled "Screenshot" unless a title is
+    /// given, keeping the title as the file path when it names a file.
+    pub(crate) fn open_image(&mut self, image: image::RgbaImage, title: Option<String>, _window: &mut Window, cx: &mut Context<Self>) {
+        let name = title.clone().unwrap_or_else(|| tr(s::EditorCommands_Screenshot).to_string());
+        let file = title.as_deref().map(Path::new).filter(|p| p.is_file());
+        let doc = documents::from_image(&image, &name, file);
+        self.open_document(doc, None, cx);
     }
 
     /// The image of a task window (`TaskDocument = Document`).
     pub(crate) fn open_task_image(&mut self, image: image::RgbaImage, title: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_image(image, title, window, cx);
+        if let Some(entry) = self.docs.last_mut() {
+            entry.task = true;
+        }
     }
 
-    /// Runs a menu or start screen command (`Execute`). The commands come with their parts of #122; until then they
-    /// do nothing.
-    pub(crate) fn execute(&mut self, command: &str, _window: &mut Window, _cx: &mut Context<Self>) {
-        log::warn!("Photo editor: the {command} command is not ported yet");
+    /// `OpenDocument`.
+    fn open_document(&mut self, doc: sharex_photo_editor::PhotoDocument, history_name: Option<&str>, cx: &mut Context<Self>) {
+        self.docs.push(DocumentEntry::new(doc, self.settings.history_states, history_name));
+        self.activate(self.docs.len() - 1, cx);
+    }
+
+    /// `ActivateView`.
+    pub(crate) fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.active == Some(index) || index >= self.docs.len() {
+            return;
+        }
+        self.active = Some(index);
+        cx.notify();
+    }
+
+    /// `CloseViewAsync`: closes a document, taking the task document's image first, and activates its neighbour.
+    /// (A document only gets unsaved changes once editing commands exist, which bring the save prompt with them.)
+    pub(crate) fn close_view(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.docs.len() {
+            return;
+        }
+        let mut entry = self.docs.remove(index);
+        if entry.task {
+            self.task_result = Some(entry.flattened());
+        }
+        for image in entry.display.take_all() {
+            let _ = window.drop_image(image);
+        }
+        if let Some((_, _, image)) = self.zoomed.take_if(|(k, _, _)| k.doc == entry.id) {
+            let _ = window.drop_image(image);
+        }
+        self.active = match self.active {
+            Some(a) if a == index => documents::next_after_close(index, self.docs.len()),
+            Some(a) if a > index => Some(a - 1),
+            other => other,
+        };
+        if self.active.is_none() {
+            self.refresh_start_screen();
+            // The canvas isn't laid out while the start screen shows; the next document fits against its next layout.
+            self.canvas.set(CanvasGeometry::default());
+        }
+        cx.notify();
+    }
+
+    /// `ShowMessage`. The editor's own message dialog comes with its dialogs; until then ShareX's message box.
+    pub(crate) fn show_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let mb = sharex_ui::message_box::MessageBox::new(text, tr(s::PhotoEditorWindow_PhotoEditor).to_string(), sharex_ui::message_box::Buttons::Ok);
+        sharex_ui::message_box::show_over(Some(window.window_handle()), mb, |_, _, _| {}, cx);
+    }
+
+    /// `EditorCommands.OpenAsync`: the files picked in the system's dialog, one after another.
+    fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                let _ = this.update_in(cx, |v, window, cx| {
+                    for path in paths {
+                        v.open_file(&path, window, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Runs a menu or start screen command (`Execute`). The other commands come with their parts of #122; until then
+    /// they do nothing.
+    pub(crate) fn execute(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            "file.open" => self.open_dialog(window, cx),
+            _ => log::warn!("Photo editor: the {command} command is not ported yet"),
+        }
     }
 
     /// `RefreshStartScreen`: reads the recent files again.
@@ -161,12 +284,23 @@ impl PhotoEditorWindow {
         self.settings.save(self.services.settings_file_path.as_deref());
     }
 
-    /// `OnClosing`: saves the settings; a task window hands its image back (`TaskResult`, none until documents are
-    /// ported, so the task goes on with the image it had).
+    /// `OnClosing`: saves the settings, takes the task document's flattened image (`CaptureTaskResult`) and hands it
+    /// back to the task.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.save_settings(window);
+        if let Some(entry) = self.docs.iter().find(|e| e.task) {
+            self.task_result = Some(entry.flattened());
+        }
+        for entry in &mut self.docs {
+            for image in entry.display.take_all() {
+                let _ = window.drop_image(image);
+            }
+        }
+        self.docs.clear();
+        self.active = None;
         if let Some(done) = self.task.take().and_then(|slot| slot.borrow_mut().take()) {
-            cx.defer(move |cx| done(None, cx));
+            let result = self.task_result.take();
+            cx.defer(move |cx| done(result, cx));
         }
         if let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() {
             cx.defer(move |cx| crate::window_closed(handle, cx));
@@ -193,7 +327,7 @@ impl PhotoEditorWindow {
     /// `CreateTitleBar`: the icon and menu on the left, the document's name centred on the window when it fits
     /// (`TitleBarPanel`: the two sides share what's left equally until one needs more), the caption buttons on the
     /// right. Everything but the menu and the buttons drags the window.
-    fn title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn title_bar(&mut self, title_text: String, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let maximized = window.is_maximized();
         let drag = || div().h_full().window_control_area(WindowControlArea::Drag);
         let icon = self.title_icon(window);
@@ -226,7 +360,7 @@ impl PhotoEditorWindow {
             .flex()
             .items_center()
             .window_control_area(WindowControlArea::Drag)
-            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(hsla(c::TEXT_DIM)).child(tr(s::PhotoEditorWindow_PhotoEditor)));
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(hsla(c::TEXT_DIM)).child(title_text));
         let close = cx.listener(|v, _, window, cx| v.close(window, cx));
         let right = div().flex_1().flex_basis(px(0.0)).h_full().flex().items_center().child(drag().flex_1()).when(sys::DRAWS_CAPTION_BUTTONS, |d| {
             d.child(caption_button("pe-minimize", tr(s::TitleBar_Minimize), MINIMIZE_GLYPH, WindowControlArea::Min, false).on_click(|_, window, _| window.minimize_window()))
@@ -247,14 +381,26 @@ impl PhotoEditorWindow {
 }
 
 /// The status bar: the zoom box, the document's size and the pointer's position on the left, the status text
-/// filling the rest. All empty while no document is open (the tool's hint comes with the tools).
-fn status_bar() -> impl IntoElement {
-    div()
-        .flex_none()
-        .mt(px(m::STATUS_MARGIN_TOP))
-        .h(px(m::STATUS_HEIGHT))
-        .bg(hsla(c::CHROME))
-        .child(div().mx(px(m::STATUS_MARGIN_X)).h_full().flex().items_center().text_size(px(m::SMALL_FONT_SIZE)).text_color(hsla(c::TEXT_DIM)))
+/// filling the rest (`RefreshStatus`). The tool's hint comes with the tools, and typing a zoom with the commands.
+fn status_bar(zoom: String, doc_info: String, cursor_info: String, line_height: f32) -> impl IntoElement {
+    div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(m::STATUS_HEIGHT)).bg(hsla(c::CHROME)).child(
+        div()
+            .mx(px(m::STATUS_MARGIN_X))
+            .h_full()
+            .flex()
+            .items_start()
+            .gap(px(4.0))
+            .text_size(px(m::SMALL_FONT_SIZE))
+            // Avalonia rounds the 11px line (14.6px) up to 15 and centres it at 3.5px, which its layout rounding takes
+            // to 4 (halves to even); GPUI would put it at 3.
+            .line_height(px((m::SMALL_FONT_SIZE * line_height).ceil()))
+            .pt(px(round_half_even((m::STATUS_HEIGHT - (m::SMALL_FONT_SIZE * line_height).ceil()) / 2.0)))
+            .text_color(hsla(c::TEXT_DIM))
+            // `_zoomBox`: a 54px borderless text box.
+            .child(div().flex_none().w(px(54.0)).px(px(4.0)).whitespace_nowrap().overflow_hidden().text_color(hsla(c::TEXT)).child(zoom))
+            .child(div().flex_none().mx(px(10.0)).whitespace_nowrap().child(doc_info))
+            .child(div().flex_none().mx(px(10.0)).min_w(px(110.0)).whitespace_nowrap().child(cursor_info)),
+    )
 }
 
 pub const MINIMIZE_GLYPH: &str = "M0 5.5 H10";
@@ -348,26 +494,325 @@ pub fn access_text(text: &str) -> (String, Option<usize>) {
     (shown, key)
 }
 
+/// .NET's `Math.Round`: halves go to the even neighbour.
+fn round_half_even(v: f32) -> f32 {
+    let r = v.round();
+    if (v - v.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - v.signum() } else { r }
+}
+
 /// The toolbar's width (`ApplyColumns`): two 34px columns plus 8, or one column wide enough for the color widget.
 fn toolbar_width(two_columns: bool) -> f32 {
     const COLOR_WIDGET_WIDTH: f32 = 46.0;
     if two_columns { m::TOOLBAR_BUTTON_WIDTH * 2.0 + 8.0 } else { (m::TOOLBAR_BUTTON_WIDTH + 6.0).max(COLOR_WIDGET_WIDTH + 2.0) }
 }
 
+/// The marker color of the rulers and the active tab's top edge (`PhotoEditorTheme.AccentBorderBrush`).
+fn accent_border(cx: &App) -> Rgba8 {
+    sharex_theme::photo_editor::palette(&Theme::get(cx).palette).accent_border
+}
+
+/// `EditorSettings.ParseColor(GuideColor, (0, 200, 255))`: `#AARRGGBB` or `#RRGGBB`.
+fn guide_color(text: &str) -> Rgba8 {
+    match sharex_photo_editor::Color::parse_hex(text) {
+        Some(c) => Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a },
+        None => Rgba8::rgb(0x00C8FF),
+    }
+}
+
+impl PhotoEditorWindow {
+    pub(crate) fn active_doc(&self) -> Option<&sharex_photo_editor::PhotoDocument> {
+        self.active.map(|i| &self.docs[i].doc)
+    }
+
+    /// Before drawing: the canvas's size into the view (fitting a new document), the document's changes into the
+    /// display (`Update`), and the replaced tiles out of the GPU atlas.
+    fn update_active(&mut self, window: &mut Window) {
+        let g = self.canvas.get();
+        let Some(i) = self.active else { return };
+        let entry = &mut self.docs[i];
+        if g.width > 0.0 && g.height > 0.0 {
+            entry.view.set_viewport(g.width as f64, g.height as f64, g.scale as f64);
+        }
+        entry.take_changes();
+        entry.update_display();
+        for image in entry.display.take_stale() {
+            let _ = window.drop_image(image);
+        }
+        self.update_zoomed(window);
+    }
+
+    /// `Render`'s interpolation modes: from 200% Avalonia draws the document's pixels as squares (`None`), below 100%
+    /// it samples between mipmap levels (`HighQuality`); GPUI's images are only ever sampled linearly without mipmaps,
+    /// which matches `LowQuality` (100% to 200%) only. Outside that range the visible part is made on the CPU at device
+    /// size whenever the view or the pixels change, and drawn one to one.
+    fn update_zoomed(&mut self, window: &mut Window) {
+        let g = self.canvas.get();
+        // GPUI draws the tiles only where one document pixel is one device pixel: anywhere else its linear sampling of
+        // separate tiles would show their edges.
+        let wanted = self.active.filter(|&i| {
+            let one_to_one = (self.docs[i].view.zoom * g.scale as f64 - 1.0).abs() < 1e-9;
+            !one_to_one && g.width > 0.0 && g.height > 0.0
+        });
+        let Some(i) = wanted else {
+            if let Some((_, _, image)) = self.zoomed.take() {
+                let _ = window.drop_image(image);
+            }
+            return;
+        };
+        let entry = &mut self.docs[i];
+        let key = ZoomedKey { doc: entry.id, revision: entry.display.revision(), view: entry.view.clone(), canvas: g };
+        if self.zoomed.as_ref().is_some_and(|(k, _, _)| *k == key) {
+            return;
+        }
+        let scale = g.scale as f64;
+        // The document's box on the canvas, clipped to it, in device pixels.
+        let (l, t, w, h) = entry.view.doc_to_screen().transform_rect((0.0, 0.0, entry.view.doc_width, entry.view.doc_height));
+        let x0 = (l.max(0.0) * scale).floor() as i32;
+        let y0 = (t.max(0.0) * scale).floor() as i32;
+        let x1 = ((l + w).min(g.width as f64) * scale).ceil() as i32;
+        let y1 = ((t + h).min(g.height as f64) * scale).ceil() as i32;
+        let rect = (x0, y0, (x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32);
+        let m = entry.view.doc_to_screen();
+        let options = crate::display::DisplayOptions::of(&entry.doc, true);
+        let image = if entry.view.zoom >= 2.0 {
+            m.invert().and_then(|inv| entry.display.nearest_image(&options, |x, y| inv.transform((x / scale, y / scale)), rect))
+        } else {
+            let s = scale as f32;
+            let skia = [m.m11 as f32 * s, m.m21 as f32 * s, m.m31 as f32 * s, m.m12 as f32 * s, m.m22 as f32 * s, m.m32 as f32 * s, 0.0, 0.0, 1.0];
+            let sampling = if entry.view.zoom >= 1.0 { crate::display::ViewSampling::Linear } else { crate::display::ViewSampling::Mipmapped };
+            entry.display.resampled_image(&options, skia, rect, sampling)
+        };
+        if let Some((_, _, old)) = self.zoomed.take() {
+            let _ = window.drop_image(old);
+        }
+        let s = g.scale;
+        self.zoomed = image.map(|image| (key, (x0 as f32 / s, y0 as f32 / s, rect.2 as f32 / s, rect.3 as f32 / s), image));
+    }
+
+    /// The canvas with the rulers above and to its left (`canvasGrid`), and the corner between them.
+    fn canvas_area(&mut self, rulers: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let entry = self.active.map(|i| &self.docs[i]);
+        let frame = entry.map(|e| CanvasFrame {
+            view: e.view.clone(),
+            tiles: e.display.tiles().iter().map(|t| (t.rect, t.image.clone())).collect(),
+            checker_size: self.settings.checker_size,
+            show_pixel_grid: self.settings.show_pixel_grid,
+            show_grid: self.settings.show_grid,
+            grid_spacing: self.settings.grid_spacing,
+            grid_subdivisions: self.settings.grid_subdivisions,
+            show_guides: self.settings.show_guides,
+            guides: e.doc.guides.clone(),
+            guide_color: guide_color(&self.settings.guide_color),
+            pending_guide: None,
+            zoomed: self.zoomed.as_ref().filter(|(k, _, _)| k.doc == e.id).map(|(_, r, image)| (*r, image.clone())),
+        });
+        let marker = accent_border(cx);
+        let ruler = |horizontal: bool| {
+            entry.map(|e| RulerFrame { view: e.view.clone(), horizontal, canvas_offset: 0.0, pointer: self.last_doc_point, marker })
+        };
+        let canvas_element = div()
+            .id("pe-canvas")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .on_scroll(cx.listener(Self::on_wheel))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_pan_press))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_press))
+            .on_mouse_move(cx.listener(Self::on_canvas_move))
+            .child(canvas::element(frame, self.canvas.clone()));
+        let (h, v) = (ruler(true), ruler(false));
+        let size = px(crate::ruler::SIZE);
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .when(rulers, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .h(size)
+                        .flex()
+                        .child(div().flex_none().size(size).bg(hsla(c::RULER_CORNER)))
+                        .child(div().flex_1().min_w_0().h_full().child(canvas::ruler_element(h, self.canvas.clone()))),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .when(rulers, |d| d.child(div().flex_none().w(size).h_full().child(canvas::ruler_element(v, self.canvas.clone()))))
+                    .child(canvas_element),
+            )
+    }
+
+    /// `RefreshTabs`: the active tab joins the canvas area, the others sit on the darker strip.
+    fn tabs(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let accent = accent_border(cx);
+        let mut out = Vec::new();
+        for (i, entry) in self.docs.iter().enumerate() {
+            let active = self.active == Some(i);
+            let tip = entry.doc.file_path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| entry.doc.title.clone());
+            let close = div()
+                .id(("pe-tab-close", i))
+                .flex_none()
+                .size(px(16.0))
+                .rounded(px(3.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(if active { 1.0 } else { 0.6 })
+                .hover(|s| s.bg(hsla(c::HOVER)))
+                .tooltip(tooltip(tr(s::EditorCommands_Close)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |v, _, window, cx| {
+                    cx.stop_propagation();
+                    v.close_view(i, window, cx);
+                }))
+                .child(sharex_ui::icon(sharex_icons::photo_editor::CLOSE, 10.0, c::TEXT));
+            out.push(
+                div()
+                    .id(("pe-tab", i))
+                    .flex_none()
+                    .h(px(m::TAB_STRIP_HEIGHT))
+                    .mr(px(1.0))
+                    .pl(px(12.0))
+                    .pr(px(6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .bg(hsla(if active { c::CHROME } else { c::TAB_INACTIVE }))
+                    .when(active, |d| d.border_t_2().border_color(hsla(accent)))
+                    .tooltip(tooltip(tip))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| v.activate(i, cx)))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, window, cx| v.close_view(i, window, cx)))
+                    .child(div().whitespace_nowrap().text_color(hsla(if active { c::WHITE } else { c::TAB_INACTIVE_TEXT })).child(documents::tab_text(&entry.doc, entry.view.zoom)))
+                    .child(close)
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    fn canvas_point(&self, p: gpui::Point<gpui::Pixels>) -> (f32, f32) {
+        let g = self.canvas.get();
+        (f32::from(p.x) - g.x, f32::from(p.y) - g.y)
+    }
+
+    /// `OnPointerWheelChanged`.
+    fn on_wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        let (x, y) = self.canvas_point(e.position);
+        let notches = crate::wheel::notches(e.delta, e.modifiers.shift, sys::wheel_amounts());
+        let view = &mut self.docs[i].view;
+        match crate::wheel::wheel_action(notches, e.modifiers.control || e.modifiers.alt, e.modifiers.shift) {
+            crate::wheel::WheelAction::Zoom(f) => view.zoom_at(view.zoom * f, (x as f64, y as f64)),
+            crate::wheel::WheelAction::Pan(dx, dy) => view.pan = (view.pan.0 + dx, view.pan.1 + dy),
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// `OnPointerPressed` with the middle button: panning starts.
+    fn on_pan_press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if self.active.is_some() {
+            self.pan_last = Some(self.canvas_point(e.position));
+        }
+    }
+
+    /// `OnPointerPressed` with the left button: panning while Space is held; the tools come with the toolbar.
+    fn on_left_press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if self.active.is_some() && self.space_held {
+            self.pan_last = Some(self.canvas_point(e.position));
+        }
+    }
+
+    fn on_pan_release(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.pan_last = None;
+    }
+
+    /// `OnPointerMoved` while panning, anywhere in the window: the view follows the pointer.
+    fn on_pan_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let (Some(i), Some((lx, ly))) = (self.active, self.pan_last) else { return };
+        if e.pressed_button.is_none() {
+            // The button came up somewhere no release reached (outside the window).
+            self.pan_last = None;
+            return;
+        }
+        let (x, y) = self.canvas_point(e.position);
+        let view = &mut self.docs[i].view;
+        view.pan = (view.pan.0 + (x - lx) as f64, view.pan.1 + (y - ly) as f64);
+        self.pan_last = Some((x, y));
+        cx.notify();
+    }
+
+    /// `OnPointerMoved` over the canvas: the pointer's document position for the status bar and the rulers
+    /// (`UpdateStatusForPointer`).
+    fn on_canvas_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        if self.pan_last.is_some() {
+            return;
+        }
+        let (x, y) = self.canvas_point(e.position);
+        let doc = self.docs[i].view.screen_to_doc((x as f64, y as f64));
+        self.last_doc_point = doc;
+        self.cursor_info = documents::cursor_info(doc);
+        cx.notify();
+    }
+
+    /// Space held pans with the left button (`SpaceHeld`).
+    fn on_key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.key == "space" && !self.space_held {
+            self.space_held = true;
+            cx.notify();
+        }
+    }
+
+    fn on_key_up(&mut self, e: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if e.keystroke.key == "space" {
+            self.space_held = false;
+            cx.notify();
+        }
+    }
+}
+
 impl Render for PhotoEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let (font, line_height) = (theme.font_family, theme.line_height);
-        let vis = layout::visibility(self.screen_mode, self.panels_hidden, &self.settings, false);
+        self.update_active(window);
+        let title = documents::window_title(self.active_doc());
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
+        let title_text = self.active_doc().map(|d| d.display_name()).unwrap_or_else(|| tr(s::PhotoEditorWindow_PhotoEditor).to_string());
+        let vis = layout::visibility(self.screen_mode, self.panels_hidden, &self.settings, self.active.is_some());
         let dock_width = self.settings.dock_width();
-        let canvas_area = div().flex_1().min_h_0().relative().when(vis.start_screen, |d| d.child(start_screen::render(self, cx)));
+        let canvas_area = div().flex_1().min_h_0().relative().map(|d| {
+            if vis.start_screen { d.child(start_screen::render(self, cx)) } else { d.flex().flex_col().child(self.canvas_area(vis.rulers, cx)) }
+        });
+        let tabs = self.tabs(cx);
         let center = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .when(vis.tabs, |d| d.child(div().flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP))))
+            .when(vis.tabs, |d| {
+                // `ScrollViewer` with hidden bars and no vertical scrolling: a horizontal or Shift wheel step scrolls the tabs
+                // sideways, a plain one doesn't.
+                d.child(div().id("pe-tabs").flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP)).flex().overflow_x_scroll().restrict_scroll_to_axis().children(tabs))
+            })
             .child(canvas_area);
+        let (zoom, info) = match self.active.map(|i| &self.docs[i]) {
+            Some(e) => (format!("{}%", documents::format_zoom(e.view.zoom * 100.0, 2)), documents::document_info(&e.doc, e.view.rotation)),
+            None => (String::new(), String::new()),
+        };
+        let cursor_info = if self.active.is_some() { self.cursor_info.clone() } else { String::new() };
         let body = div()
             .flex_1()
             .min_h_0()
@@ -389,10 +834,18 @@ impl Render for PhotoEditorWindow {
             .line_height(relative(line_height))
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(c::TEXT))
-            .when(vis.title_bar, |d| d.child(self.title_bar(window, cx)))
+            .on_key_down(cx.listener(Self::on_key_down))
+            // A pan holds the pointer until the button comes up, wherever it goes (`Pointer.Capture`).
+            .on_mouse_move(cx.listener(Self::on_pan_move))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_pan_release))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_pan_release))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::on_pan_release))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_pan_release))
+            .on_key_up(cx.listener(Self::on_key_up))
+            .when(vis.title_bar, |d| d.child(self.title_bar(title_text, window, cx)))
             .when(vis.options, |d| d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).bg(hsla(c::CHROME))))
             .child(body)
-            .child(status_bar())
+            .child(status_bar(zoom, info, cursor_info, line_height))
     }
 }
 
@@ -402,6 +855,14 @@ mod tests {
     fn toolbar_width_follows_the_columns() {
         assert_eq!(super::toolbar_width(true), 76.0);
         assert_eq!(super::toolbar_width(false), 48.0);
+    }
+
+    #[test]
+    fn halves_round_to_even() {
+        assert_eq!(super::round_half_even(3.5), 4.0);
+        assert_eq!(super::round_half_even(2.5), 2.0);
+        assert_eq!(super::round_half_even(2.4), 2.0);
+        assert_eq!(super::round_half_even(-1.5), -2.0);
     }
 
     #[test]
