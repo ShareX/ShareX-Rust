@@ -38,6 +38,10 @@ using (PixelWriter w = new(Path.Combine(output, "text.bin"))) Part2.TextRenderCa
 using (PixelWriter w = new(Path.Combine(output, "kinds.bin"))) Part3.RenderCases(w);
 File.WriteAllText(Path.Combine(output, "adjustments.txt"), Part3.AdjustmentCases().ReplaceLineEndings("\n"));
 File.WriteAllText(Path.Combine(output, "paths.txt"), Part2.PathHistoryCases().ReplaceLineEndings("\n"));
+using (PixelWriter w = new(Path.Combine(output, "transforms.bin")))
+{
+    File.WriteAllText(Path.Combine(output, "transforms.txt"), Part4.Cases(w).ReplaceLineEndings("\n"));
+}
 Console.WriteLine($"wrote {output}");
 
 static class Cases
