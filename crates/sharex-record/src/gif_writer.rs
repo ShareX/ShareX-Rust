@@ -2,14 +2,19 @@
 //!
 //! During capture, [`GifWriter::try_write_bgra`] copies raw BGRA rows into a bounded
 //! queue drained by a background caching thread so zero quantization runs on the capture
-//! loop. After capture stops, [`GifWriter::finish`] deduplicates identical frames,
-//! computes variable centisecond delays (>= 10 ms), encodes an adaptive looping GIF via
-//! the workspace `image` crate, and reports `0..=100` progress with abort support.
+//! loop. After capture stops, [`GifWriter::finish`] reads the cache twice, as the C# writer
+//! does: once to build one adaptive palette for the whole recording ([`quantizer`]), then to
+//! map each frame to it, skip frames whose indices did not change (their time goes to the
+//! previous frame), and write only the changed rectangle, with unchanged pixels transparent
+//! and the canvas kept between frames. Delays are cumulative centiseconds (>= 10 ms), and
+//! progress is reported `0..=100` (20% analysis, 80% encoding) with abort support.
+
+mod quantizer;
 
 use crate::VideoEncoderInfo;
+use quantizer::AdaptiveGifQuantizer;
 use anyhow::{Context, Result, bail};
-use image::codecs::gif::{GifEncoder, Repeat};
-use image::{Delay, Frame, RgbaImage};
+use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -19,7 +24,6 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 const NS_PER_CENTISECOND: i64 = 10_000_000;
-const GIF_ENCODER_SPEED: i32 = 10;
 
 struct CachedFrame {
     pixels: Vec<u8>,
@@ -225,66 +229,75 @@ impl GifWriter {
         };
 
         let encode_result = (|| -> Result<()> {
+            let (width, height) = (self.width as usize, self.height as usize);
+            let mut bgra = vec![0u8; self.frame_bytes];
+
+            // Analyze the lossless cache once to build a stable palette for the whole recording.
             file.seek(SeekFrom::Start(0))?;
-            let mut reader = BufReader::with_capacity(256 * 1024, file);
-
-            let out_file = File::create(&self.output_path)
-                .with_context(|| format!("creating GIF output {}", self.output_path.display()))?;
-            let mut encoder =
-                GifEncoder::new_with_speed(BufWriter::with_capacity(256 * 1024, out_file), GIF_ENCODER_SPEED);
-            encoder.set_repeat(Repeat::Infinite)?;
-
-            let mut bgra_buf = vec![0u8; self.frame_bytes];
-            let mut previous: Option<Vec<u8>> = None;
-            let mut pending: Option<Vec<u8>> = None;
-            let mut written_cs: i64 = 0;
-
+            let mut reader = BufReader::with_capacity(256 * 1024, &mut file);
+            let mut quantizer = AdaptiveGifQuantizer::new();
             for index in 0..frame_count {
                 if aborted() {
                     bail!("GIF encoding aborted.");
                 }
-                let timestamp_ns = read_cached_frame(&mut reader, &mut bgra_buf)?;
-                let rgba = bgra_to_opaque_rgba(&bgra_buf);
+                read_cached_frame(&mut reader, &mut bgra)?;
+                quantizer.add_frame(&bgra, width, height);
+                report(((index + 1) * 20 / frame_count) as u8);
+            }
+            drop(reader);
+            let mut mapper = quantizer.build();
 
-                let changed = match &previous {
-                    None => true,
-                    Some(prev) => prev.as_slice() != rgba.as_slice(),
-                };
-                if changed {
-                    if let Some(frame_rgba) = pending.take() {
-                        write_timed_frame(
-                            &mut encoder,
-                            self.width,
-                            self.height,
-                            frame_rgba,
-                            timestamp_ns,
-                            &mut written_cs,
-                        )?;
-                    }
-                    previous = Some(rgba.clone());
-                    pending = Some(rgba);
+            file.seek(SeekFrom::Start(0))?;
+            let mut reader = BufReader::with_capacity(256 * 1024, &mut file);
+            let out_file = File::create(&self.output_path)
+                .with_context(|| format!("creating GIF output {}", self.output_path.display()))?;
+            let mut encoder = gif::Encoder::new(
+                BufWriter::with_capacity(256 * 1024, out_file),
+                self.width as u16,
+                self.height as u16,
+                &mapper.palette_rgb(),
+            )?;
+            encoder.set_repeat(gif::Repeat::Infinite)?;
+
+            let pixel_count = width * height;
+            let mut image = vec![0u8; pixel_count];
+            let mut previous: Option<Vec<u8>> = None;
+            let mut pending: Option<PatchFrame> = None;
+            let mut written_cs: i64 = 0;
+            for index in 0..frame_count {
+                if aborted() {
+                    bail!("GIF encoding aborted.");
                 }
-
+                let timestamp_ns = read_cached_frame(&mut reader, &mut bgra)?;
+                mapper.quantize(&bgra, width, height, &mut image);
+                // Shared palette indices identify all changed pixels, including restored background.
+                // Skip duplicate frames and encode the rectangle containing the changes.
+                let bounds = match &previous {
+                    None => Some(Rect { x: 0, y: 0, width, height }),
+                    Some(prev) => changed_bounds(prev, &image, width),
+                };
+                if let Some(bounds) = bounds {
+                    if let Some(frame) = pending.take() {
+                        write_patch(&mut encoder, &frame, timestamp_ns, &mut written_cs)?;
+                    }
+                    pending = Some(crop_frame(&image, previous.as_deref(), width, bounds, mapper.palette_len()));
+                }
+                match &mut previous {
+                    Some(prev) => std::mem::swap(prev, &mut image),
+                    None => previous = Some(std::mem::replace(&mut image, vec![0u8; pixel_count])),
+                }
                 if index + 1 < frame_count {
-                    let pct = (((index + 1) * 95) / frame_count).min(95) as u8;
-                    report(pct);
+                    report((20 + (index + 1) * 80 / frame_count) as u8);
                 }
             }
 
             if aborted() {
                 bail!("GIF encoding aborted.");
             }
-            if let Some(frame_rgba) = pending.take() {
-                write_timed_frame(
-                    &mut encoder,
-                    self.width,
-                    self.height,
-                    frame_rgba,
-                    duration_ns,
-                    &mut written_cs,
-                )?;
+            if let Some(frame) = pending.take() {
+                write_patch(&mut encoder, &frame, duration_ns, &mut written_cs)?;
             }
-            drop(encoder);
+            encoder.into_inner()?.flush()?;
             if aborted() {
                 bail!("GIF encoding aborted.");
             }
@@ -426,46 +439,109 @@ fn rle_decode_pixels(src: &[u8], dst: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
-/// Converts BGRA8888 to opaque RGBA8888 (screen recordings are always opaque).
-fn bgra_to_opaque_rgba(bgra: &[u8]) -> Vec<u8> {
-    let mut rgba = vec![0u8; bgra.len()];
-    for (src, dst) in bgra.as_chunks::<4>().0.iter().zip(rgba.as_chunks_mut::<4>().0.iter_mut()) {
-        dst[0] = src[2]; // R
-        dst[1] = src[1]; // G
-        dst[2] = src[0]; // B
-        dst[3] = 255; // Opaque A
-    }
-    rgba
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rect {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
 }
 
-fn write_timed_frame<W: Write>(
-    encoder: &mut GifEncoder<W>,
-    width: u32,
-    height: u32,
-    rgba: Vec<u8>,
+/// A frame's changed rectangle in palette indices, with the index that marks unchanged pixels.
+struct PatchFrame {
+    bounds: Rect,
+    pixels: Vec<u8>,
+    transparent: Option<u8>,
+}
+
+/// The rectangle containing every index that differs from `previous` (`GetChangedBounds`).
+fn changed_bounds(previous: &[u8], image: &[u8], width: usize) -> Option<Rect> {
+    let (mut left, mut top, mut right, mut bottom) = (width, usize::MAX, 0usize, None::<usize>);
+    for (y, (current, before)) in image.chunks_exact(width).zip(previous.chunks_exact(width)).enumerate() {
+        let Some(first) = current.iter().zip(before).position(|(a, b)| a != b) else {
+            continue;
+        };
+        // Only search for a new right edge when pixels beyond the known edge differ.
+        let edge = if bottom.is_some() { right + 1 } else { 0 };
+        if current[edge..] != before[edge..] {
+            let mut last = width - 1;
+            while last > first && current[last] == before[last] {
+                last -= 1;
+            }
+            right = last;
+        }
+        left = left.min(first);
+        top = top.min(y);
+        bottom = Some(y);
+    }
+    bottom.map(|bottom| Rect { x: left, y: top, width: right + 1 - left, height: bottom + 1 - top })
+}
+
+/// Crops `image` to `bounds`; pixels equal to `previous` become a borrowed transparent index (`CropFrame`).
+fn crop_frame(image: &[u8], previous: Option<&[u8]>, width: usize, bounds: Rect, palette_len: usize) -> PatchFrame {
+    let rows = bounds.y..bounds.y + bounds.height;
+    let span = |y: usize| y * width + bounds.x..y * width + bounds.x + bounds.width;
+    let mut transparent = None;
+    if let Some(previous) = previous {
+        let mut used = [false; 256];
+        let mut used_count = 0usize;
+        let mut has_unchanged = false;
+        for y in rows.clone() {
+            if used_count >= palette_len {
+                break;
+            }
+            for (&color, &before) in image[span(y)].iter().zip(&previous[span(y)]) {
+                if color == before {
+                    has_unchanged = true;
+                } else if !used[color as usize] {
+                    used[color as usize] = true;
+                    used_count += 1;
+                }
+            }
+        }
+        // Transparency is per frame. Borrow a palette index unused by changed pixels;
+        // never remove a color or make pixels restoring old content transparent.
+        if has_unchanged && used_count < palette_len {
+            transparent = (0..palette_len).find(|&c| !used[c]).map(|c| c as u8);
+        }
+    }
+    let mut pixels = Vec::with_capacity(bounds.width * bounds.height);
+    for y in rows {
+        match (transparent, previous) {
+            (Some(t), Some(previous)) => pixels.extend(
+                image[span(y)].iter().zip(&previous[span(y)]).map(|(&c, &b)| if c == b { t } else { c }),
+            ),
+            _ => pixels.extend_from_slice(&image[span(y)]),
+        }
+    }
+    PatchFrame { bounds, pixels, transparent }
+}
+
+/// Writes `frame` until `until_ns`, keeping the composed canvas for the next partial frame (`WriteFrame`).
+fn write_patch<W: Write>(
+    encoder: &mut gif::Encoder<W>,
+    frame: &PatchFrame,
     until_ns: i64,
     written_cs: &mut i64,
 ) -> Result<()> {
     // Round cumulative timestamps to avoid drift at rates such as 15 FPS, enforcing >= 10 ms.
     let target_cs = (until_ns.saturating_add(NS_PER_CENTISECOND / 2)) / NS_PER_CENTISECOND;
     let end_cs = (*written_cs + 1).max(target_cs);
-    let mut rgba = Some(rgba);
     while *written_cs < end_cs {
-        let delay_cs = (end_cs - *written_cs).min(u16::MAX as i64) as u32;
-        let is_last = *written_cs + (delay_cs as i64) >= end_cs;
-        let buf = if is_last {
-            rgba.take().unwrap()
-        } else {
-            rgba.as_ref().unwrap().clone()
+        let delay_cs = (end_cs - *written_cs).min(u16::MAX as i64);
+        let gif_frame = gif::Frame {
+            delay: delay_cs as u16,
+            dispose: gif::DisposalMethod::Keep,
+            transparent: frame.transparent,
+            left: frame.bounds.x as u16,
+            top: frame.bounds.y as u16,
+            width: frame.bounds.width as u16,
+            height: frame.bounds.height as u16,
+            buffer: Cow::Borrowed(&frame.pixels),
+            ..gif::Frame::default()
         };
-        let img = RgbaImage::from_raw(width, height, buf)
-            .context("constructing RGBA frame buffer")?;
-        let delay = Delay::from_numer_denom_ms(delay_cs * 10, 1);
-        encoder.encode_frame(Frame::from_parts(img, 0, 0, delay))?;
-        *written_cs += delay_cs as i64;
-        if is_last {
-            break;
-        }
+        encoder.write_frame(&gif_frame)?;
+        *written_cs += delay_cs;
     }
     Ok(())
 }
@@ -549,6 +625,178 @@ mod tests {
         let p0 = frames[0].buffer().get_pixel(0, 0).0;
         assert_eq!(p0, [255, 0, 0, 255]);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct DecodedFrame {
+        left: u16,
+        top: u16,
+        width: u16,
+        height: u16,
+        transparent: Option<u8>,
+        dispose: gif::DisposalMethod,
+        delay_cs: u16,
+        /// The composed canvas after this frame, RGB.
+        canvas: Vec<[u8; 3]>,
+    }
+
+    /// Decodes with the `gif` crate in indexed mode and composes the frames as a viewer does.
+    fn decode(path: &Path) -> (u16, u16, Vec<DecodedFrame>) {
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::Indexed);
+        let mut decoder = options.read_info(BufReader::new(File::open(path).unwrap())).unwrap();
+        let (w, h) = (decoder.width(), decoder.height());
+        let palette = decoder.global_palette().expect("global palette").to_vec();
+        let mut canvas = vec![[0u8; 3]; w as usize * h as usize];
+        let mut frames = Vec::new();
+        while let Some(f) = decoder.read_next_frame().unwrap() {
+            assert!(f.palette.is_none(), "frames use the global palette");
+            for y in 0..f.height as usize {
+                for x in 0..f.width as usize {
+                    let i = f.buffer[y * f.width as usize + x];
+                    if Some(i) == f.transparent {
+                        continue;
+                    }
+                    let c = &palette[i as usize * 3..i as usize * 3 + 3];
+                    canvas[(f.top as usize + y) * w as usize + f.left as usize + x] = [c[0], c[1], c[2]];
+                }
+            }
+            frames.push(DecodedFrame {
+                left: f.left,
+                top: f.top,
+                width: f.width,
+                height: f.height,
+                transparent: f.transparent,
+                dispose: f.dispose,
+                delay_cs: f.delay,
+                canvas: canvas.clone(),
+            });
+        }
+        (w, h, frames)
+    }
+
+    /// A BGRA frame with a gradient (well over 256 colors), a flat panel and an optional box.
+    fn scene(w: u32, h: u32, boxes: &[(usize, usize, usize, [u8; 3])]) -> Vec<u8> {
+        let (w, h) = (w as usize, h as usize);
+        let mut px = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let rgb = if x >= w / 2 {
+                    [240, 240, 236]
+                } else {
+                    [(x * 255 / w) as u8, (y * 255 / h) as u8, ((x * 7 + y * 3) % 256) as u8]
+                };
+                px[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
+            }
+        }
+        for &(bx, by, size, rgb) in boxes {
+            for y in by..by + size {
+                for x in bx..bx + size {
+                    px[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
+                }
+            }
+        }
+        px
+    }
+
+    fn source_rgb(bgra: &[u8]) -> Vec<[u8; 3]> {
+        bgra.as_chunks::<4>().0.iter().map(|p| [p[2], p[1], p[0]]).collect()
+    }
+
+    fn encode(dir: &Path, w: u32, h: u32, frames: &[(Vec<u8>, i64)], duration_ns: i64) -> (PathBuf, Vec<u8>) {
+        let output = dir.join("out.gif");
+        let writer = GifWriter::new(&output, w, h).unwrap();
+        for (bgra, ts) in frames {
+            while !writer.try_write_bgra(bgra, w as usize * 4, *ts).unwrap() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        let mut progress = Vec::new();
+        writer.finish(duration_ns, |p| progress.push(p), || false).unwrap();
+        (output, progress)
+    }
+
+    #[test]
+    fn round_trips_frames_with_a_global_palette_and_changed_rectangles() {
+        let dir = std::env::temp_dir().join(format!("sharex-gif-rt-{}", uuid::Uuid::new_v4()));
+        let (w, h) = (96u32, 64u32);
+        let red = [220, 30, 30];
+        let frames: Vec<(Vec<u8>, i64)> = (0..4)
+            .map(|i| (scene(w, h, &[(56 + i * 6, 10 + i * 4, 8, red)]), i as i64 * 100_000_000))
+            .collect();
+        let (output, progress) = encode(&dir, w, h, &frames, 400_000_000);
+        assert_eq!(progress.first(), Some(&0));
+        assert_eq!(progress.last(), Some(&100));
+        assert!(progress.windows(2).all(|p| p[0] < p[1]), "progress rises: {progress:?}");
+
+        let (dw, dh, decoded) = decode(&output);
+        assert_eq!((dw, dh), (w as u16, h as u16));
+        assert_eq!(decoded.len(), 4);
+        assert_eq!((decoded[0].left, decoded[0].top, decoded[0].width, decoded[0].height), (0, 0, 96, 64));
+        for (i, frame) in decoded.iter().enumerate() {
+            assert_eq!(frame.dispose, gif::DisposalMethod::Keep);
+            assert_eq!(frame.delay_cs, 10);
+            let source = source_rgb(&frames[i].0);
+            let mut total = 0u64;
+            for (j, (got, want)) in frame.canvas.iter().zip(&source).enumerate() {
+                let x = j % w as usize;
+                if x >= w as usize / 2 {
+                    // The flat panel and the box are exact palette colors: never dithered.
+                    assert_eq!(got, want, "frame {i} pixel {j}");
+                }
+                total += (0..3).map(|c| (got[c] as i64 - want[c] as i64).unsigned_abs()).sum::<u64>();
+            }
+            let mean = total / source.len() as u64;
+            assert!(mean <= 8, "frame {i} mean channel error {mean}");
+        }
+        // Later frames hold only the box's old and new place, on the flat panel.
+        for frame in &decoded[1..] {
+            assert!(frame.left >= 48, "patch starts in the flat panel: {}", frame.left);
+            assert_eq!((frame.width, frame.height), (14, 12));
+            assert!(frame.transparent.is_some(), "unchanged pixels inside the patch are transparent");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn identical_frames_merge_into_the_previous_delay() {
+        let dir = std::env::temp_dir().join(format!("sharex-gif-dup-{}", uuid::Uuid::new_v4()));
+        let (w, h) = (64u32, 48u32);
+        let a = scene(w, h, &[]);
+        let b = scene(w, h, &[(40, 20, 4, [0, 90, 200])]);
+        let frames = vec![(a.clone(), 0), (a.clone(), 100_000_000), (a, 200_000_000), (b, 300_000_000)];
+        let (output, progress) = encode(&dir, w, h, &frames, 450_000_000);
+        assert_eq!(progress.last(), Some(&100));
+        let (_, _, decoded) = decode(&output);
+        assert_eq!(decoded.len(), 2, "two duplicates add no frames");
+        assert_eq!(decoded[0].delay_cs, 30, "duplicate time goes to the previous frame");
+        assert_eq!(decoded[1].delay_cs, 15);
+        // A solid box with no unchanged pixels inside needs no transparency.
+        assert_eq!((decoded[1].left, decoded[1].top, decoded[1].width, decoded[1].height), (40, 20, 4, 4));
+        assert_eq!(decoded[1].transparent, None);
+        let size = std::fs::metadata(&output).unwrap().len();
+        assert!(size < 4096, "a 4x4 change keeps the file small: {size} bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unchanged_frames_after_a_still_screen_cost_only_their_changes() {
+        let dir = std::env::temp_dir().join(format!("sharex-gif-small-{}", uuid::Uuid::new_v4()));
+        let (w, h) = (320u32, 200u32);
+        let frames: Vec<(Vec<u8>, i64)> = (0..10)
+            .map(|i| (scene(w, h, &[(170 + i * 10, 20, 6, [10, 160, 60])]), i as i64 * 66_666_667))
+            .collect();
+        let (output, _) = encode(&dir, w, h, &frames, 700_000_000);
+        let (_, _, decoded) = decode(&output);
+        assert_eq!(decoded.len(), 10);
+        for frame in &decoded[1..] {
+            assert!(
+                (frame.width as u32) * (frame.height as u32) <= 16 * 6,
+                "patch {}x{} covers only the moved box",
+                frame.width,
+                frame.height
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
