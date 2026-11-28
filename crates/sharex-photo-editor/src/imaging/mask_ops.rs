@@ -349,7 +349,8 @@ pub fn trace_contours(mask: &MaskData) -> Vec<Vec<Point>> {
     // The C# `Dictionary` hands out its keys in the order they were first added (nothing is added once removing
     // starts), so the edges are kept in that order too.
     let mut index: HashMap<(i32, i32), usize> = HashMap::new();
-    let mut outgoing: Vec<((i32, i32), Vec<(i32, i32)>)> = Vec::new();
+    type Corner = (i32, i32);
+    let mut outgoing: Vec<(Corner, Vec<Corner>)> = Vec::new();
     let mut add_edge = |x0: i32, y0: i32, x1: i32, y1: i32| {
         let i = *index.entry((x0, y0)).or_insert_with(|| {
             outgoing.push(((x0, y0), Vec::new()));

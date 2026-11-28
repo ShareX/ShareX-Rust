@@ -341,3 +341,87 @@ static class Part7
         return sb.ToString();
     }
 }
+
+/// <summary>Times the part 1 operations on a 1920 x 1080 layer (regenerate.sh bench imaging); bench_imaging.rs times the same calls.</summary>
+static class Part7Bench
+{
+    const int W = 1920, H = 1080;
+
+    static void Time(string name, Action run)
+    {
+        run();
+        const int runs = 5;
+        System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < runs; i++) run();
+        Console.WriteLine($"{name}: {sw.Elapsed.TotalMilliseconds / runs:F2} ms");
+    }
+
+    static SKPath Disc()
+    {
+        SKPath p = new();
+        p.AddCircle(960, 540, 400);
+        return p;
+    }
+
+    public static void Run()
+    {
+        PixelSurface soft = Mask(1, W, H);
+        using SKPath disc = Disc();
+        PixelSurface discMask = MaskOps.FromPath(disc, W, H);
+        PixelSurface surface = Surface(0, W, H);
+        Time("MaskOps.FromPath (disc, antialiased)", () => MaskOps.FromPath(disc, W, H).Dispose());
+        Time("MaskOps.Combine (intersect)", () => MaskOps.Combine(soft, discMask, SelectionMode.Intersect)!.Dispose());
+        Time("MaskOps.Blur (radius 10)", () => { using PixelSurface m = soft.Clone(); MaskOps.Blur(m, 10); });
+        Time("MaskOps.Morph (grow 5)", () => MaskOps.Morph(discMask, 5).Dispose());
+        Time("MaskOps.Morph (shrink 5)", () => MaskOps.Morph(discMask, -5).Dispose());
+        Time("MaskOps.Smooth (radius 2)", () => MaskOps.Smooth(discMask, 2).Dispose());
+        Time("MaskOps.TraceOutline (disc)", () => MaskOps.TraceOutline(discMask));
+        Time("MaskOps.ToPath (disc)", () => MaskOps.ToPath(discMask).Dispose());
+        Time("ImageOps.Rotate (30 degrees)", () => ImageOps.Rotate(surface.Bitmap, 30, out _).Dispose());
+        Time("ImageOps.ExtractMasked (whole layer)", () => ImageOps.ExtractMasked(surface.Bitmap, new SKPointI(0, 0), soft, new SKRectI(0, 0, W, H)).Dispose());
+        uint[] pixels = ImageOps.ToPremulArray(surface.Bitmap);
+        Time("ColorMath HSL round trip (every pixel)", () =>
+        {
+            float sum = 0;
+            foreach (uint p in pixels)
+            {
+                ColorMath.Unpack(p, out float r, out float g, out float b, out _);
+                ColorMath.RgbToHsl(r, g, b, out float h, out float s, out float l);
+                ColorMath.HslToRgb(h, s, l, out r, out _, out _);
+                sum += r;
+            }
+            GC.KeepAlive(sum);
+        });
+        Time("ColorMath Lab round trip (every pixel)", () =>
+        {
+            float sum = 0;
+            foreach (uint p in pixels)
+            {
+                ColorMath.Unpack(p, out float r, out float g, out float b, out _);
+                ColorMath.RgbToLab(r, g, b, out float l, out float a, out float bb);
+                ColorMath.LabToRgb(l, a, bb, out r, out _, out _);
+                sum += r;
+            }
+            GC.KeepAlive(sum);
+        });
+        string cube = Path.Combine(Path.GetTempPath(), "sxpe-bench-33.cube");
+        StringBuilder text = new("LUT_3D_SIZE 33\n");
+        for (int b = 0; b < 33; b++)
+            for (int g = 0; g < 33; g++)
+                for (int r = 0; r < 33; r++) text.Append($"{F(r / 32f)} {F(g / 32f * 0.9f)} {F(MathF.Sqrt(b / 32f))}\n");
+        File.WriteAllText(cube, text.ToString());
+        Time("ColorLut.Load (33-point .cube)", () => ColorLut.Load(cube));
+        ColorLut lut = ColorLut.Load(cube);
+        Time("ColorLut.Sample (every pixel, 33 points)", () =>
+        {
+            float sum = 0;
+            foreach (uint p in pixels)
+            {
+                ColorMath.Unpack(p, out float r, out float g, out float b, out _);
+                lut.Sample(ref r, ref g, ref b);
+                sum += r;
+            }
+            GC.KeepAlive(sum);
+        });
+    }
+}

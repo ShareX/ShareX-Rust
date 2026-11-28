@@ -137,6 +137,8 @@ pub fn rgb_to_lab(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
 }
 
 /// `ColorMath.LabToRgb`: CIE Lab (D50) to sRGB in 0..1, clamping colours outside the gamut.
+// The C# literals, which round to the same floats.
+#[allow(clippy::excessive_precision)]
 pub fn lab_to_rgb(lab_l: f32, lab_a: f32, lab_b: f32) -> (f32, f32, f32) {
     let fy = (lab_l + 16.0) / 116.0;
     let x = lab_inverse(fy + lab_a / 500.0) * 0.96422;

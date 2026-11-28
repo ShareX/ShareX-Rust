@@ -183,9 +183,9 @@ fn blobs() -> Mask {
     let mut data = vec![0u8; (w * h) as usize];
     for y in 0..h {
         for x in 0..w {
-            let v = if (x - 10) * (x - 10) + (y - 9) * (y - 9) < 49 {
-                255
-            } else if x > 18 && x < 26 && y > 4 && y < 20 && !((21..=22).contains(&x) && (10..=12).contains(&y)) {
+            let disc = (x - 10) * (x - 10) + (y - 9) * (y - 9) < 49;
+            let boxed = x > 18 && x < 26 && y > 4 && y < 20 && !((21..=22).contains(&x) && (10..=12).contains(&y));
+            let v = if disc || boxed {
                 255
             } else if (x + y) % 7 == 0 && y > 15 {
                 130

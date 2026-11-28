@@ -23,7 +23,8 @@ Strings.Culture = CultureInfo.InvariantCulture;
 
 if (args.Length > 1 && args[1] == "bench")
 {
-    Bench.Run();
+    if (args.Length > 2 && args[2] == "imaging") Part7Bench.Run();
+    else Bench.Run();
     return;
 }
 
