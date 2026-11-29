@@ -822,7 +822,7 @@ fn tools_match_csharp() {
         }
     }
 
-    // The selections: exact, or within what tiny-skia's path fill allows (#765).
+    // The selections: exact, but for the gradients written into masks.
     let goldens = read_pixels("tools_masks.bin");
     let mut report = String::new();
     let mut close_masks = std::collections::HashSet::new();
@@ -942,14 +942,14 @@ fn overlays() {
     assert_eq!((points.len(), *width, *color), (41, 18.0, Color::rgb(f.r, f.g, f.b)));
 }
 
-/// The largest level difference and the number of differing values allowed in a selection, as measured: tiny-skia
-/// fills antialiased paths (ellipses, lassos) a few levels apart from Skia (#765).
+/// The largest level difference and the number of differing values allowed in a selection, as measured. Path
+/// selections (ellipses, lassos) go through Skia's own scan converters and are exact; a gradient written into the
+/// quick mask or a layer mask is not (see `layer_tolerance`).
 fn mask_tolerance(name: &str) -> (u8, usize) {
-    // A gradient written into the quick mask or a layer mask (see `layer_tolerance`).
     if in_gradient_scenario(name) {
         return (2, 200);
     }
-    (1, 16)
+    (0, 0)
 }
 
 /// Whether a golden comes from a Gradient tool scenario.

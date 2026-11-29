@@ -339,21 +339,8 @@ fn ops_cases() -> (HashMap<String, Pixmap>, HashMap<String, Mask>, String) {
 
 /// The largest level difference and the number of differing values allowed for an image or mask case (`None`:
 /// exact).
-fn ops_tolerance(name: &str) -> Option<(u8, usize)> {
-    // tiny-skia fills paths where C# uses Skia's scan converters. Up to 28 pixels across, Skia supersamples, as
-    // tiny-skia does, and they agree within a level; above that Skia uses its analytic rasterizer for simple paths
-    // (#765). The 40-point star (7) is complex enough that Skia supersamples it too, and it matches exactly.
-    match name {
-        // One pixel on the curve where Skia clips it at the canvas edge.
-        "mask/fromPath/5/Winding/aliased" => return Some((255, 1)),
-        "mask/fromPath/5/Winding/aa" => return Some((50, 83)),
-        "mask/fromPath/6/Winding/aa" => return Some((13, 40)),
-        "mask/fromPath/6/InverseWinding/aa" => return Some((13, 39)),
-        _ => {}
-    }
-    if name.starts_with("mask/fromPath/") && name.ends_with("/aa") {
-        return Some((1, 40));
-    }
+fn ops_tolerance(_name: &str) -> Option<(u8, usize)> {
+    // Path masks go through Skia's own scan converters (`sharex_render::scan`), so every case is exact.
     None
 }
 
