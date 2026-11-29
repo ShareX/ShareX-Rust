@@ -311,7 +311,9 @@ fn resize_and_integer_sliders_follow_csharp() {
     let resized = library_effects::apply(&recipe(resize.full_name, &[("width", "m:100"), ("height", "m:100"), ("maintain_aspect_ratio", "b:1")]), &portrait);
     assert_eq!(format!("{}x{}", resized.width(), resized.height()), size_of("resize/portrait"));
     // The pixels are the shared resizer's at that size (it differs from Skia's, #198).
-    let expected = library_effects::premultiply(&sharex_imaging::effects::resize_image(&library_effects::unpremultiply(&portrait), 100, 120));
+    let expected = library_effects::premultiply(&sharex_imaging::effects::on_unpremultiplied_bitmap(|| {
+        sharex_imaging::effects::resize_image(&library_effects::unpremultiply(&portrait), 100, 120)
+    }));
     assert_eq!(resized.data(), expected.data());
     // Outline's size is an integer slider: 2.5 rounds to 2 and 3.5 to 4, as `Math.Round` does.
     let outline = LibraryType::by_id("outline").unwrap();

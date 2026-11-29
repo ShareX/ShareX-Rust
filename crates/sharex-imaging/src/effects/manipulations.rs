@@ -402,28 +402,26 @@ pub(super) fn resize_size_for(source: &RgbaImage, v: &Values) -> (u32, u32) {
     resize_target_size(source.width(), source.height(), v.int("width"), v.int("height"), v.bool("maintain_aspect_ratio"), anchor)
 }
 
-/// Resizes with a Catmull-Rom filter (`SKCubicResampler.CatmullRom`), on premultiplied colors so transparent
-/// pixels do not bleed their color into the edges.
+/// Resizes with a Catmull-Rom filter (`SKBitmap.Resize` with `SKCubicResampler.CatmullRom`): Skia draws the
+/// premultiplied image onto the new size, each pixel the cubic of the 4 x 4 source pixels around its centre, with no
+/// prefilter when it shrinks (see [`resize_catmull_rom`]).
 pub fn resize_image(source: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     let (width, height) = (width.max(1), height.max(1));
     if (width, height) == source.dimensions() {
         return source.clone();
     }
-    let premultiplied = image::Rgba32FImage::from_fn(source.width(), source.height(), |x, y| {
-        let [r, g, b, a] = source.get_pixel(x, y).0;
-        let a = a as f32 / 255.0;
-        image::Rgba([r as f32 / 255.0 * a, g as f32 / 255.0 * a, b as f32 / 255.0 * a, a])
-    });
-    let resized = image::imageops::resize(&premultiplied, width, height, image::imageops::FilterType::CatmullRom);
-    RgbaImage::from_fn(width, height, |x, y| {
-        let [r, g, b, a] = resized.get_pixel(x, y).0;
-        let a = a.clamp(0.0, 1.0);
-        if a <= 0.0 {
-            return image::Rgba([0, 0, 0, 0]);
-        }
-        let c = |v: f32| ((v / a).clamp(0.0, 1.0) * 255.0).round() as u8;
-        image::Rgba([c(r), c(g), c(b), (a * 255.0).round() as u8])
-    })
+    let (sw, sh) = (source.width() as usize, source.height() as usize);
+    if super::helpers::straight_store() {
+        // From one unpremultiplied bitmap to another, Skia resamples the bytes as they are (measured), colours not
+        // clamped to alpha.
+        let out = catmull_rom(Src::new(source).px, sw, sh, width as usize, height as usize, |acc, a| {
+            let ch = |v: f32| round_half_even(v.clamp(0.0, 1.0) * 255.0) as u8;
+            [ch(acc[0]), ch(acc[1]), ch(acc[2]), round_half_even(a * 255.0) as u8]
+        });
+        return from_pixels(width, height, out);
+    }
+    let out = resize_catmull_rom(&premultiplied(Src::new(source).px), sw, sh, width as usize, height as usize);
+    from_pixels(width, height, out.into_iter().map(unpremultiply).collect())
 }
 
 // ----- image effects -----
@@ -1470,6 +1468,14 @@ fn unpremultiply(p: [u8; 4]) -> Px {
 /// destination pixel center maps back into the source, where Skia's bicubic stage weighs the 4 x 4 nearest pixels
 /// (edges clamped), clamps the premultiplied result to its alpha and rounds.
 fn resize_catmull_rom(src: &[[u8; 4]], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<[u8; 4]> {
+    catmull_rom(src, sw, sh, dw, dh, |acc, a| {
+        let ch = |v: f32| round_half_even(v.clamp(0.0, a) * 255.0) as u8;
+        [ch(acc[0]), ch(acc[1]), ch(acc[2]), round_half_even(a * 255.0) as u8]
+    })
+}
+
+/// [`resize_catmull_rom`], each pixel's weighted sum and its alpha (clamped to 0..1) stored by `store`.
+fn catmull_rom(src: &[[u8; 4]], sw: usize, sh: usize, dw: usize, dh: usize, store: impl Fn([f32; 4], f32) -> [u8; 4] + Sync) -> Vec<[u8; 4]> {
     let (scale_x, scale_y) = (sw as f32 / dw as f32, sh as f32 / dh as f32);
     // Catmull-Rom (B = 0, C = 1/2) weights of the four taps around a sample whose fraction is `t`.
     let weights = |t: f32| -> [f32; 4] {
@@ -1499,9 +1505,7 @@ fn resize_catmull_rom(src: &[[u8; 4]], sw: usize, sh: usize, dw: usize, dh: usiz
                     acc[c] += wy[j] * line[c];
                 }
             }
-            let a = acc[3].clamp(0.0, 1.0);
-            let ch = |v: f32| round_half_even(v.clamp(0.0, a) * 255.0) as u8;
-            *d = [ch(acc[0]), ch(acc[1]), ch(acc[2]), round_half_even(a * 255.0) as u8];
+            *d = store(acc, acc[3].clamp(0.0, 1.0));
         }
     });
     Src::new(&img).px.to_vec()
