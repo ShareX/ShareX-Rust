@@ -528,28 +528,24 @@ fn add_line(list: &mut Vec<Edge>, p0: Point, p1: Point) {
     }
 }
 
-/// `SkEdgeBuilder::buildEdges` for analytic edges: the path's edges, clipped to `clip` when given, or `None` when a
-/// clipped point is not finite.
-pub fn build_edges(path: &Path, clip: Option<&Rect>, convex: bool) -> Option<Vec<Edge>> {
+/// The path's segments as `SkEdgeBuilder::build` hands them to its edges: cut to `clip` by the clippers when given
+/// (lines alone, as `buildPoly` does, when the path has nothing else), else with quads and cubics chopped where they
+/// turn in y. `None` when a clipped point is not finite.
+pub fn primitives(path: &Path, clip: Option<&Rect>, convex: bool) -> Option<Vec<PathEdge>> {
     let cull_right = !convex;
-    let mut list = Vec::new();
     let edges = path_edges(path);
-    let only_lines = edges.iter().all(|e| matches!(e, PathEdge::Line(_)));
+    let mut out = Vec::new();
     match clip {
-        Some(clip) if only_lines => {
-            // `buildPoly`: each line cut by the line clipper.
+        Some(clip) if edges.iter().all(|e| matches!(e, PathEdge::Line(_))) => {
             for e in &edges {
                 let PathEdge::Line(l) = e else { unreachable!() };
                 let mut lines = Vec::new();
                 clip_line(*l, clip, cull_right, &mut lines);
-                for l in lines {
-                    add_line(&mut list, l[0], l[1]);
-                }
+                out.extend(lines.into_iter().map(PathEdge::Line));
             }
         }
         Some(clip) => {
-            let mut clipped = Vec::new();
-            let mut clipper = Clipper { clip: *clip, cull_right, out: &mut clipped };
+            let mut clipper = Clipper { clip: *clip, cull_right, out: &mut out };
             for e in &edges {
                 match e {
                     PathEdge::Line(l) => clipper.clip_line(l[0], l[1]),
@@ -557,42 +553,49 @@ pub fn build_edges(path: &Path, clip: Option<&Rect>, convex: bool) -> Option<Vec
                     PathEdge::Cubic(c) => clipper.clip_cubic(c),
                 }
             }
-            for e in clipped {
-                let finite = match &e {
-                    PathEdge::Line(p) => p.iter().all(|p| p.is_finite()),
-                    PathEdge::Quad(p) => p.iter().all(|p| p.is_finite()),
-                    PathEdge::Cubic(p) => p.iter().all(|p| p.is_finite()),
-                };
-                if !finite {
-                    return None;
-                }
-                match e {
-                    PathEdge::Line(p) => add_line(&mut list, p[0], p[1]),
-                    PathEdge::Quad(p) => list.extend(Edge::set_quadratic(&p)),
-                    PathEdge::Cubic(p) => list.extend(Edge::set_cubic(&p)),
-                }
+            let finite = |e: &PathEdge| match e {
+                PathEdge::Line(p) => p.iter().all(|p| p.is_finite()),
+                PathEdge::Quad(p) => p.iter().all(|p| p.is_finite()),
+                PathEdge::Cubic(p) => p.iter().all(|p| p.is_finite()),
+            };
+            if !out.iter().all(finite) {
+                return None;
             }
         }
         None => {
             for e in &edges {
                 match e {
-                    PathEdge::Line(l) => add_line(&mut list, l[0], l[1]),
+                    PathEdge::Line(l) => out.push(PathEdge::Line(*l)),
                     PathEdge::Quad(q) => {
                         let mut mono = [Point::zero(); 5];
                         let n = chop_quad_at_y_extrema(q, &mut mono);
                         for i in 0..=n {
-                            list.extend(Edge::set_quadratic(&[mono[i * 2], mono[i * 2 + 1], mono[i * 2 + 2]]));
+                            out.push(PathEdge::Quad([mono[i * 2], mono[i * 2 + 1], mono[i * 2 + 2]]));
                         }
                     }
                     PathEdge::Cubic(c) => {
                         let mut mono = [Point::zero(); 10];
                         let n = chop_cubic_at_y_extrema(c, &mut mono);
                         for i in 0..=n {
-                            list.extend(Edge::set_cubic(&[mono[i * 3], mono[i * 3 + 1], mono[i * 3 + 2], mono[i * 3 + 3]]));
+                            out.push(PathEdge::Cubic([mono[i * 3], mono[i * 3 + 1], mono[i * 3 + 2], mono[i * 3 + 3]]));
                         }
                     }
                 }
             }
+        }
+    }
+    Some(out)
+}
+
+/// `SkEdgeBuilder::buildEdges` for analytic edges: the path's edges, clipped to `clip` when given, or `None` when a
+/// clipped point is not finite.
+pub fn build_edges(path: &Path, clip: Option<&Rect>, convex: bool) -> Option<Vec<Edge>> {
+    let mut list = Vec::new();
+    for e in primitives(path, clip, convex)? {
+        match e {
+            PathEdge::Line(p) => add_line(&mut list, p[0], p[1]),
+            PathEdge::Quad(p) => list.extend(Edge::set_quadratic(&p)),
+            PathEdge::Cubic(p) => list.extend(Edge::set_cubic(&p)),
         }
     }
     Some(list)

@@ -107,7 +107,33 @@ fn path_fills_match_skiasharp() {
         if report && count > 0 {
             println!("{name}: max {max} in {count} pixels");
         }
+        if std::env::var("SCAN_CASE").is_ok_and(|c| &c == name) {
+            for (i, (a, b)) in mask.iter().zip(golden).enumerate() {
+                if a != b {
+                    println!("  ({}, {}): ours {a}, Skia {b}", i as u32 % w, i as u32 / w);
+                }
+            }
+        }
     }
     println!("{exact} of {} exact", cases.len());
     assert!(failures.is_empty(), "{} fills differ from SkiaSharp:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+#[ignore]
+fn dump_case() {
+    let Ok(want) = std::env::var("SCAN_CASE") else { return };
+    let cases = corpus();
+    let goldens = goldens();
+    for (case, (name, w, _, golden)) in cases.iter().zip(&goldens) {
+        if *name != want {
+            continue;
+        }
+        let mask = fill(case);
+        let (x0, y0) = std::env::var("SCAN_AT").ok().and_then(|s| s.split_once(',').map(|(a, b)| (a.parse::<i32>().unwrap(), b.parse::<i32>().unwrap()))).unwrap_or((0, 0));
+        for y in (y0 - 3).max(0)..y0 + 4 {
+            let row = |m: &[u8]| (x0 - 4..x0 + 5).filter(|x| *x >= 0 && *x < *w as i32).map(|x| format!("{:3}", m[(y * *w as i32 + x) as usize])).collect::<Vec<_>>().join(" ");
+            println!("y{y:3} ours {}  |  skia {}", row(&mask), row(golden));
+        }
+    }
 }

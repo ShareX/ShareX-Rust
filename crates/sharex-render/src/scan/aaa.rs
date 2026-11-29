@@ -514,7 +514,7 @@ fn edge_less(a: &Edge, b: &Edge) -> bool {
 
 /// `SkTQSort`: introsort, insertion sort under 33 items, heap sort when too deep. Not stable, so equal edges end up in
 /// Skia's order only through the same algorithm.
-fn tqsort(v: &mut [usize], less: &impl Fn(usize, usize) -> bool) {
+pub(super) fn tqsort(v: &mut [usize], less: &impl Fn(usize, usize) -> bool) {
     let n = v.len();
     if n <= 1 {
         return;
