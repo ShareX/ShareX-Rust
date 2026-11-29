@@ -19,34 +19,79 @@ pub struct ImageTile {
 /// Converts a straight RGBA image region to a GPUI image (BGRA).
 pub fn render_image(rgba: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> Arc<RenderImage> {
     let mut data = vec![0u8; (w * h * 4) as usize];
-    let stride = rgba.width() as usize * 4;
-    let raw = rgba.as_raw();
-    let row_len = w as usize * 4;
-    for (row, out) in (y..y + h).zip(data.chunks_exact_mut(row_len)) {
-        let start = row as usize * stride + x as usize * 4;
-        for (src, dst) in raw[start..start + row_len].chunks_exact(4).zip(out.chunks_exact_mut(4)) {
-            dst.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
-        }
-    }
+    to_bgra_rows(rgba, x, y, w, &mut data);
+    bgra_image(w, h, data)
+}
+
+fn bgra_image(w: u32, h: u32, data: Vec<u8>) -> Arc<RenderImage> {
     let buffer = RgbaImage::from_raw(w, h, data).unwrap();
     Arc::new(RenderImage::new([image::Frame::new(buffer)]))
 }
 
-/// Splits an image into GPU tiles.
+/// Writes the BGRA pixels of the `w` pixels wide rectangle of `rgba` whose top-left is `(x, y)` into `out`, as many
+/// rows as `out` holds.
+fn to_bgra_rows(rgba: &RgbaImage, x: u32, y: u32, w: u32, out: &mut [u8]) {
+    let stride = rgba.width() as usize * 4;
+    let raw = rgba.as_raw();
+    let row_len = w as usize * 4;
+    for (row, out) in (y as usize..).zip(out.chunks_exact_mut(row_len)) {
+        let start = row * stride + x as usize * 4;
+        for (src, dst) in raw[start..start + row_len].chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = src[3];
+        }
+    }
+}
+
+/// Rows converted by one piece of work in [`tiles`].
+const BAND_ROWS: u32 = 128;
+
+/// Splits an image into GPU tiles. The conversion to BGRA runs in bands of rows on several threads.
 pub fn tiles(image: &RgbaImage) -> Vec<ImageTile> {
-    let mut out = Vec::new();
+    tiles_of(image, TILE)
+}
+
+fn tiles_of(image: &RgbaImage, tile: u32) -> Vec<ImageTile> {
+    let mut rects = Vec::new();
     let mut y = 0;
     while y < image.height() {
-        let h = TILE.min(image.height() - y);
+        let h = tile.min(image.height() - y);
         let mut x = 0;
         while x < image.width() {
-            let w = TILE.min(image.width() - x);
-            out.push(ImageTile { x, y, width: w, height: h, image: render_image(image, x, y, w, h) });
+            let w = tile.min(image.width() - x);
+            rects.push((x, y, w, h));
             x += w;
         }
         y += h;
     }
-    out
+    let mut buffers: Vec<Vec<u8>> = rects.iter().map(|&(_, _, w, h)| vec![0u8; (w * h * 4) as usize]).collect();
+    // Every band of every tile is one piece of work: (source x, source y, width, the band's bytes).
+    let mut work: Vec<(u32, u32, u32, &mut [u8])> = Vec::new();
+    for (&(x, y, w, _), buffer) in rects.iter().zip(buffers.iter_mut()) {
+        for (i, band) in buffer.chunks_mut((w * 4 * BAND_ROWS) as usize).enumerate() {
+            work.push((x, y + i as u32 * BAND_ROWS, w, band));
+        }
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(work.len().max(1));
+    if threads <= 1 {
+        for (x, y, w, band) in work {
+            to_bgra_rows(image, x, y, w, band);
+        }
+    } else {
+        let per_thread = work.len().div_ceil(threads);
+        std::thread::scope(|s| {
+            for chunk in work.chunks_mut(per_thread) {
+                s.spawn(move || {
+                    for (x, y, w, band) in chunk.iter_mut() {
+                        to_bgra_rows(image, *x, *y, *w, band);
+                    }
+                });
+            }
+        });
+    }
+    rects.into_iter().zip(buffers).map(|((x, y, w, h), data)| ImageTile { x, y, width: w, height: h, image: bgra_image(w, h, data) }).collect()
 }
 
 /// A premultiplied tiny-skia pixmap to a GPUI image (straight BGRA).
@@ -141,6 +186,25 @@ mod tests {
         // A pixel in the first column.
         p.fill_rect(tiny_skia::Rect::from_xywh(0.0, 39.0, 1.0, 1.0).unwrap(), &paint, tiny_skia::Transform::identity(), None);
         assert_eq!(content_rect(&p), Some(PixelRect { x: 0, y: 5, width: 34, height: 35 }));
+    }
+
+    #[test]
+    fn tiles_cover_the_image_in_bgra() {
+        let image = RgbaImage::from_fn(300, 290, |x, y| image::Rgba([x as u8, y as u8, (x * 7 + y) as u8, (x ^ y) as u8]));
+        let tiles = tiles_of(&image, 256);
+        let rects: Vec<_> = tiles.iter().map(|t| (t.x, t.y, t.width, t.height)).collect();
+        assert_eq!(rects, [(0, 0, 256, 256), (256, 0, 44, 256), (0, 256, 256, 34), (256, 256, 44, 34)]);
+        for t in &tiles {
+            let bytes = t.image.as_bytes(0).unwrap();
+            assert_eq!(bytes.len(), (t.width * t.height * 4) as usize);
+            for (i, px) in bytes.chunks_exact(4).enumerate() {
+                let (x, y) = (t.x + i as u32 % t.width, t.y + i as u32 / t.width);
+                let [r, g, b, a] = image.get_pixel(x, y).0;
+                assert_eq!(px, [b, g, r, a], "pixel ({x}, {y})");
+            }
+            assert_eq!(bytes, render_image(&image, t.x, t.y, t.width, t.height).as_bytes(0).unwrap());
+        }
+        assert!(tiles_of(&RgbaImage::new(0, 0), 256).is_empty());
     }
 
     #[test]
