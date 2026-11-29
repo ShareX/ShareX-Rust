@@ -42,7 +42,7 @@ fn main() {
             }
             windows.push(WindowInfo { title: format!("Demo window {}", i + 1), app_name: "demo".into(), pid: 0, bounds: r, handle: 0 });
         }
-        let screenshot = Screenshot { image, origin: (bounds.x, bounds.y), monitors, windows };
+        let screenshot = Screenshot { image, origin: (bounds.x, bounds.y), monitors, windows, pointer: None };
         let mut options = sharex_region::RegionOptions { allow_multiple_regions: true, ..Default::default() };
         if has("multi") {
             options.multi_region_mode = true;

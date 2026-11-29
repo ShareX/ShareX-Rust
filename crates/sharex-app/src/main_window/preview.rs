@@ -299,7 +299,7 @@ impl MainWindow {
         let version = self.preview.version;
         self.preview.resampling = Some(target);
         // On premultiplied colours, so transparent pixels do not darken the edges over the checkered background.
-        let scale = cx.background_executor().spawn(async move { to_render_image(sharex_imaging::effects::resize_image(&still, target.0, target.1)) });
+        let scale = cx.background_executor().spawn(async move { to_render_image(sharex_imaging::effects::resize_smooth(&still, target.0, target.1)) });
         cx.spawn(async move |this, cx| {
             let image = scale.await;
             let _ = this.update(cx, |this, cx| {

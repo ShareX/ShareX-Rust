@@ -587,9 +587,11 @@ impl DirectoryIndexerWindow {
         cx.notify();
         let name = save_file_name(&self.folder, self.source_output);
         let dir = PathBuf::from(&self.folder);
-        let receiver = cx.prompt_for_new_path(&dir, Some(&name));
-        let bytes = saved_bytes(&self.source);
         let ext = extension(self.source_output);
+        // `FileTypeChoices`: "<EXT> file", then All.
+        let types = [sharex_ui::save_dialog::FileType::new(tr(s::DirectoryIndexerWindow_File_type).replace("{0}", &ext.to_uppercase()), &[ext]), sharex_ui::save_dialog::FileType::all("All")];
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx);
+        let bytes = saved_bytes(&self.source);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = receiver.await else {
                 let _ = this.update(cx, |this, cx| {

@@ -1145,7 +1145,13 @@ impl EditorView {
             None => {
                 let dir = self.file_path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| std::env::temp_dir());
                 let name = self.file_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image.png".into());
-                let receiver = cx.prompt_for_new_path(&dir, Some(&name));
+                // `FileTypeChoices`: PNG, JPEG and WebP.
+                let types = [
+                    sharex_ui::save_dialog::FileType::new("PNG", &["png"]),
+                    sharex_ui::save_dialog::FileType::new("JPEG", &["jpg", "jpeg"]),
+                    sharex_ui::save_dialog::FileType::new("WebP", &["webp"]),
+                ];
+                let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx);
                 cx.spawn_in(window, async move |this, cx| {
                     if let Ok(Ok(Some(path))) = receiver.await {
                         let _ = this.update_in(cx, |v, window, cx| {

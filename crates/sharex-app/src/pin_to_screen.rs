@@ -178,6 +178,8 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
             open.retain(|h| h.update(cx, |_, _, _| ()).is_ok());
             open.push(handle);
             cx.global_mut::<PinnedWindows>().0 = open;
+            // `TaskHelpers.PinToScreen` and the startup window's `ImagePinned`.
+            crate::sound::play(sharex_core::NotificationSound::ActionCompleted, task);
         }
         Err(e) => log::error!("pinning the image failed: {e:#}"),
     }
@@ -501,7 +503,11 @@ impl Render for PinnedImage {
         let border = border_pixels(&self.options, scaling);
         let shadow = shadow_pixels(&self.options, scaling);
         let (iw, ih) = self.shown_size;
-        let show_toolbar = toolbar_visible(self.hovered, f32::from(viewport.width), f32::from(viewport.height));
+        // `OnPointerExited`: GPUI sends no mouse event when the pointer leaves the window, so the window's own hover
+        // flag, which redraws it as it changes, hides the toolbar. The hover listener's state stays as it is: over the
+        // drag area the flag drops for a moment as the pointer comes in.
+        let pointer_inside = self.hovered && !sharex_ui::pointer_left_window(window);
+        let show_toolbar = toolbar_visible(pointer_inside, f32::from(viewport.width), f32::from(viewport.height));
         let opacity = if self.minimized { 1.0 } else { self.opacity as f32 / 100.0 };
         div()
             .id("pinned-image")

@@ -7,9 +7,9 @@ mod screen_recorder;
 use crate::destination_menu_model::{destinations_overridden, set_destinations_overridden};
 use crate::menus::{destination_entries, DestinationBinding, DestinationTarget};
 use crate::state::AppState;
-use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::input::{InputEvent, InputState};
 use gpui::{
-    deferred, div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Entity, FontWeight,
+    div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Entity, FontWeight,
     InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Window,
 };
@@ -20,13 +20,14 @@ use sharex_core::*;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, Key};
 use sharex_theme::Rgba8;
-use sharex_ui::controls::{button_frame, color_swatch, disabled_foreground};
+use sharex_ui::controls::disabled_foreground;
 use sharex_ui::code_menu;
 use sharex_ui::flyout::{FlyoutEntry, Toggle};
-use sharex_ui::form::{compact_button, frame_input, settings_text_box_for, text_box_frame_for};
+use sharex_ui::form::{compact_button, frame_input, settings_text_box_for};
+use sharex_ui::settings::{disabled_text, takes_no_pointer};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::settings::{Card, Page, Row};
-use sharex_ui::{accent_gradient, hsla, icon, Theme};
+use sharex_ui::{accent_gradient, hsla, Theme};
 use sharex_uploaders::UploaderService;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -241,7 +242,6 @@ impl Pages {
                     if let Some(ui) = &ui {
                         ui.update(cx, |u, _| {
                             u.inputs.clear();
-                            u.canvas_color_open = false;
                             u.screen_recorder.close_combo();
                         });
                     }
@@ -280,7 +280,9 @@ impl Pages {
         Card::new(s(m::TaskSettingsWindow_Destinations), rows)
     }
 
-    fn task_page(&self) -> Page {
+    /// `BuildTaskPage`. `accounts` are the FTP accounts' and custom uploaders' names (`ToString`), for the Uploader
+    /// accounts card.
+    fn task_page(&self, accounts: &UploaderAccounts) -> Page {
         let t = self.t;
         let mut cards = Vec::new();
         if t != Target::Default {
@@ -358,6 +360,7 @@ impl Pages {
             cards.push(Card::new(s(m::TaskSettingsWindow_AfterCaptureTasks), vec![flag_check(m::TaskSettingsWindow_OverrideAfterCaptureTasks, "UseDefaultAfterCaptureJob"), after_capture]));
             cards.push(Card::new(s(m::TaskSettingsWindow_AfterUploadTasks), vec![flag_check(m::TaskSettingsWindow_OverrideAfterUploadTasks, "UseDefaultAfterUploadJob"), after_upload]));
             cards.push(destinations);
+            cards.push(self.uploader_accounts_card(accounts));
             cards.push(Card::new(
                 s(m::TaskSettingsWindow_ScreenshotsFolder),
                 vec![
@@ -379,6 +382,46 @@ impl Pages {
             ));
         }
         Page { id: "task", level: 0, icon: i::KEYBOARD, title: s(m::TaskSettingsWindow_Task), cards }
+    }
+
+    /// The Uploader accounts card: "Override default FTP account" and the FTP account, when there are FTP accounts, and
+    /// "Override default custom uploader" and the custom uploader, when there are custom uploaders; each list is
+    /// enabled with its override. The list shows the index the task holds, or the first entry for one out of range
+    /// (`BetweenOrDefault(0, count - 1)`). With neither, the card is its title alone, as in C#.
+    fn uploader_accounts_card(&self, accounts: &UploaderAccounts) -> Card {
+        let t = self.t;
+        let mut rows = Vec::new();
+        if !accounts.ftp.is_empty() {
+            let count = accounts.ftp.len();
+            rows.push(Row::check(tr(m::TaskSettingsWindow_OverrideDefaultFTPAccount), move |cx| t.raw(cx).override_ftp, move |v, cx| {
+                t.update(cx, |task, _| task.override_ftp = v)
+            }));
+            rows.push(
+                Row::combo(
+                    tr(m::TaskSettingsWindow_FTPAccount),
+                    accounts.ftp.clone(),
+                    move |cx| index_or_first(t.raw(cx).ftp_index, count),
+                    move |i, cx| t.update(cx, |task, _| task.ftp_index = i as i32),
+                )
+                .enabled_when(move |cx| t.raw(cx).override_ftp),
+            );
+        }
+        if !accounts.custom.is_empty() {
+            let count = accounts.custom.len();
+            rows.push(Row::check(tr(m::TaskSettingsWindow_OverrideDefaultCustomUploader), move |cx| t.raw(cx).override_custom_uploader, move |v, cx| {
+                t.update(cx, |task, _| task.override_custom_uploader = v)
+            }));
+            rows.push(
+                Row::combo(
+                    tr(m::TaskSettingsWindow_CustomUploader),
+                    accounts.custom.clone(),
+                    move |cx| index_or_first(t.raw(cx).custom_uploader_index, count),
+                    move |i, cx| t.update(cx, |task, _| task.custom_uploader_index = i as i32),
+                )
+                .enabled_when(move |cx| t.raw(cx).override_custom_uploader),
+            );
+        }
+        Card::new(s(m::TaskSettingsWindow_UploaderAccounts), rows)
     }
 
     fn notifications_page(&self, ui: &Entity<TaskSettingsUiState>, buttons: &Entity<notification_buttons::NotificationButtonsState>) -> Page {
@@ -460,11 +503,11 @@ impl Pages {
                 window.refresh();
             })
             .my(px(0.0));
-            let text_box = settings_text_box_for(&focus, enabled, &p, &Theme::get(cx).density)
+            let text_box = takes_no_pointer(settings_text_box_for(&focus, enabled, &p, &Theme::get(cx).density), enabled)
                 .h(px(40.0))
                 .flex_1()
                 .min_w_0()
-                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&input), tr(label)).disabled(!enabled), &input));
+                .child(sharex_ui::text_menu::input(disabled_text(sharex_ui::a11y::text_input(frame_input(&input), tr(label)), enabled, &p), &input));
             let browse = compact_button(SharedString::from(format!("{file_path}-browse")), "...", enabled, &p, move |_, cx| browse_sound(t, file_path, cx));
             div()
                 .flex()
@@ -507,9 +550,9 @@ impl Pages {
                         move |cx| t.shown(cx).image().image_png_compression_level.clamp(0, 9) as usize,
                         move |idx, cx| t.set("ImageSettings.ImagePNGCompressionLevel", Value::from(idx.clamp(0, 9) as i64), cx),
                     )
-                    .enabled_when(move |cx| t.overrides("UseDefaultImageSettings", cx)),
+                    .enabled_when(move |cx| t.overrides("UseDefaultImageSettings", cx))
+                    .tooltip(tr(m::TaskSettingsWindow_PNGCompressionHint)),
                 );
-                quality_rows.push(Row::hint(tr(m::TaskSettingsWindow_PNGCompressionHint)));
 
                 let filter_options: Vec<SharedString> = PNG_FILTER_ENTRIES.iter().map(|(_, k)| s(*k)).collect();
                 quality_rows.push(
@@ -547,9 +590,9 @@ impl Pages {
                             }
                         },
                     )
-                    .enabled_when(move |cx| t.overrides("UseDefaultImageSettings", cx)),
+                    .enabled_when(move |cx| t.overrides("UseDefaultImageSettings", cx))
+                    .tooltip(tr(m::TaskSettingsWindow_JPEGSubsamplingHint)),
                 );
-                quality_rows.push(Row::hint(tr(m::TaskSettingsWindow_JPEGSubsamplingHint)));
             }
             ImageFormat::GIF => {
                 quality_rows.push(self.combo(
@@ -581,15 +624,17 @@ impl Pages {
                         move |cx| t.overrides("UseDefaultImageSettings", cx),
                     ));
                 } else {
-                    quality_rows.push(self.path_number_row(
-                        ui,
-                        m::TaskSettingsWindow_WebPCompressionEffort,
-                        "image-webp-effort",
-                        "ImageSettings.ImageWebPCompressionEffort",
-                        NumberSpec::int(0.0, 100.0),
-                        move |cx| t.overrides("UseDefaultImageSettings", cx),
-                    ));
-                    quality_rows.push(Row::hint(tr(m::TaskSettingsWindow_WebPCompressionEffortHint)));
+                    quality_rows.push(
+                        self.path_number_row(
+                            ui,
+                            m::TaskSettingsWindow_WebPCompressionEffort,
+                            "image-webp-effort",
+                            "ImageSettings.ImageWebPCompressionEffort",
+                            NumberSpec::int(0.0, 100.0),
+                            move |cx| t.overrides("UseDefaultImageSettings", cx),
+                        )
+                        .tooltip(tr(m::TaskSettingsWindow_WebPCompressionEffortHint)),
+                    );
                 }
             }
         }
@@ -698,7 +743,7 @@ impl Pages {
                     m::TaskSettingsWindow_ScreenshotDelaySeconds,
                     "capture-screenshot-delay",
                     "CaptureSettings.ScreenshotDelay",
-                    NumberSpec::float(0.0, 60.0, 0.1),
+                    NumberSpec::float(0.0, 60.0, 0.1).decimal(),
                     move |cx| t.overrides("UseDefaultCaptureSettings", cx),
                 ),
                 self.check(m::TaskSettingsWindow_CaptureWindowWithTransparency, "CaptureSettings.CaptureTransparent", g),
@@ -781,7 +826,6 @@ impl Pages {
                 )
                 .child(
                     div()
-                        .ml(px(8.0))
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
@@ -804,7 +848,9 @@ impl Pages {
             let enabled = t.overrides("UseDefaultCaptureSettings", cx);
             let p = Theme::get(cx).palette.clone();
             let ui_select = ui_select.clone();
+            // `Button.compact`'s margin (0,4).
             div()
+                .my(px(4.0))
                 .flex()
                 .child(compact_button(
                     "capture-select-region",
@@ -1113,10 +1159,10 @@ impl Pages {
             // The label keeps its colour while the box is disabled: an Avalonia `TextBlock` has no disabled look.
             let label_fg = p.text;
             sharex_ui::focus::skip_input(&input_state, !enabled, cx);
-            let control = settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), enabled, &p, &Theme::get(cx).density)
+            let control = takes_no_pointer(settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), enabled, &p, &Theme::get(cx).density), enabled)
                 .min_w(px(300.0))
                 .flex_1()
-                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&input_state), tr(m::TaskSettingsWindow_Extensions)).disabled(!enabled), &input_state))
+                .child(sharex_ui::text_menu::input(disabled_text(sharex_ui::a11y::text_input(frame_input(&input_state), tr(m::TaskSettingsWindow_Extensions)), enabled, &p), &input_state))
                 .into_any_element();
             div()
                 .flex()
@@ -1139,9 +1185,11 @@ impl Pages {
             let editor_upd = editor_upd.clone();
             let editor_rem = editor_rem.clone();
 
+            // `ButtonRow` (spacing 6) of `Button.compact`s (margin 0,4).
             div()
+                .my(px(4.0))
                 .flex()
-                .gap(px(8.0))
+                .gap(px(6.0))
                 .child(compact_button("filter-add", tr(m::TaskSettingsWindow_Add), enabled, &p, move |_, cx| {
                     let Some((service, extensions)) = read_editor_filter_inputs(&editor_add, cx) else { return };
                     let filter = build_uploader_filter(service, &extensions);
@@ -1404,140 +1452,20 @@ impl Pages {
         }
     }
 
-    fn image_editor_page(&self, ui: &Entity<TaskSettingsUiState>) -> Page {
+    fn image_editor_page(&self) -> Page {
         let t = self.t;
         let g = Some("UseDefaultToolsSettings");
-        let ui_color = ui.clone();
-        let canvas_fill_color = Row::Custom(Rc::new(move |window, cx| {
-            let enabled = t.overrides("UseDefaultToolsSettings", cx);
-            let open = enabled && ui_color.read(cx).canvas_color_open;
-            let color = t.shown(cx).image_editor_options().canvas_fill_color;
-            let hex = color.to_hex_argb();
-            let p = Theme::get(cx).palette.clone();
-            let fg = if enabled { p.text } else { disabled_foreground(&p) };
-
-            let ui_toggle = ui_color.clone();
-            let mut wrapper = div().relative().child(
-                sharex_ui::a11y::name(button_frame("canvas-fill-color-btn", &p, open, !enabled), tr(m::TaskSettingsWindow_CanvasFillColor))
-                    .min_w(px(130.0))
-                    .h(px(32.0))
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(color_swatch(color, 20.0, 4.0, false, &p))
-                    .child(div().flex_1().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(hex.clone()))
-                    .child(icon(i::CHEVRON_DOWN, 14.0, fg))
-                    .when(enabled, |d| {
-                        d.on_click(move |_, _, cx| {
-                            ui_toggle.update(cx, |u, cx| {
-                                u.canvas_color_open = !u.canvas_color_open;
-                                if !u.canvas_color_open {
-                                    u.inputs.remove("image-editor-canvas-hex");
-                                }
-                                cx.notify();
-                            });
-                            cx.refresh_windows();
-                        })
-                    }),
-            );
-
-            if open {
-                let ui_out = ui_color.clone();
-                let ui_swatch = ui_color.clone();
-                let hex_input = ensure_ui_input(
-                    &ui_color,
-                    "image-editor-canvas-hex",
-                    hex,
-                    move |val, cx| {
-                        let mut changed = false;
-                        t.update(cx, |task, defaults| {
-                            changed = set_canvas_fill_color_hex(task, defaults, &val);
-                        });
-                        if changed {
-                            cx.refresh_windows();
-                        }
-                    },
-                    window,
-                    cx,
-                );
-                let mut grid = div().flex().flex_wrap().w(px(6.0 * 28.0)).gap(px(4.0));
-                for (idx, c) in COLOR_PICKER_PALETTE.iter().enumerate() {
-                    let c = Rgba8::argb(*c);
-                    let ui_s = ui_swatch.clone();
-                    let hex_s = hex_input.clone();
-                    grid = grid.child(
-                        // Named after its color, as `ColorPickerPanel` names its swatches.
-                        sharex_ui::a11y::button(div().id(("canvas-swatch", idx)), c.to_hex_argb())
-                            .cursor_pointer()
-                            .child(color_swatch(c, 24.0, 4.0, false, &p))
-                            .on_click(move |_, window, cx| {
-                                let chosen_hex = c.to_hex_argb();
-                                t.update(cx, |task, defaults| {
-                                    set_canvas_fill_color_hex(task, defaults, &chosen_hex);
-                                });
-                                hex_s.update(cx, |s, cx| s.set_value(chosen_hex, window, cx));
-                                ui_s.update(cx, |u, cx| {
-                                    u.canvas_color_open = false;
-                                    u.inputs.remove("image-editor-canvas-hex");
-                                    cx.notify();
-                                });
-                                crate::main_window::refresh(cx);
-                                cx.refresh_windows();
-                            }),
-                    );
-                }
-                let popup = div()
-                    .id("canvas-fill-color-popup")
-                    .occlude()
-                    .bg(hsla(p.control_background))
-                    .border_1()
-                    .border_color(hsla(p.border))
-                    .rounded(px(4.0))
-                    .p(px(8.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .shadow(vec![gpui::BoxShadow {
-                        color: hsla(Rgba8::argb(0x40000000)),
-                        offset: gpui::point(px(0.0), px(4.0)),
-                        blur_radius: px(16.0),
-                        spread_radius: px(0.0),
-                        inset: false,
-                    }])
-                    .child(grid)
-                    .child(
-                        text_box_frame_for(&gpui::Focusable::focus_handle(&hex_input, cx), true, &p)
-                            .w(px(6.0 * 28.0))
-                            .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&hex_input).appearance(false), tr(m::TaskSettingsWindow_CanvasFillColor)), &hex_input)),
-                    );
-                // A `Popup` with light dismiss: a press outside it closes it and goes no further, its button's too. The
-                // layer comes first, so the popup at the same priority lies over it.
-                let close = sharex_ui::dismiss::window_layer("canvas-fill-color-dismiss", sharex_ui::dismiss::Kind::Popup, 2, window.viewport_size(), move |_, cx| {
-                    ui_out.update(cx, |u, cx| {
-                        u.canvas_color_open = false;
-                        u.inputs.remove("image-editor-canvas-hex");
-                        cx.notify();
-                    });
-                    cx.refresh_windows();
+        // `CanvasFillColorPicker`: a `ColorPickerDropdown` (the swatch and a chevron) whose changes apply live.
+        let canvas_fill_color = Row::color(
+            tr(m::TaskSettingsWindow_CanvasFillColor),
+            move |cx| t.shown(cx).image_editor_options().canvas_fill_color,
+            move |color, cx| {
+                t.update(cx, |task, defaults| {
+                    set_canvas_fill_color(task, defaults, color);
                 });
-                wrapper = wrapper.child(close).child(
-                    div()
-                        .absolute()
-                        .top(px(36.0))
-                        .left_0()
-                        .child(deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(popup)).with_priority(2)),
-                );
-            }
-
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().w(px(210.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text)).child(tr(m::TaskSettingsWindow_CanvasFillColor)))
-                .child(wrapper)
-                .into_any_element()
-        }));
+            },
+        )
+        .enabled_when(move |cx| t.overrides("UseDefaultToolsSettings", cx));
 
         Page {
             id: "tools-image-editor",
@@ -1557,7 +1485,7 @@ impl Pages {
                     self.check(m::TaskSettingsWindow_AutoCopyImageToClipboard, "ToolsSettings.ImageEditorOptions.AutoCopyImageToClipboard", g),
                     self.check(m::TaskSettingsWindow_ShowInsertImageDialog, "ToolsSettings.ImageEditorOptions.ShowInsertImageDialog", g),
                     self.check(m::TaskSettingsWindow_AutoExpandCanvas, "ToolsSettings.ImageEditorOptions.AutoExpandCanvas", g),
-                    canvas_fill_color.search_text([tr(m::TaskSettingsWindow_CanvasFillColor)]),
+                    canvas_fill_color,
                     self.check(m::TaskSettingsWindow_ShowNotifications, "ToolsSettings.ImageEditorOptions.ShowNotifications", g),
                     Row::button(s(m::TaskSettingsWindow_CustomizeToolbarWithEllipsis), move |_, cx| open_editor_toolbar_editor(t, cx))
                         .enabled_when(self.own("UseDefaultToolsSettings")),
@@ -1628,11 +1556,11 @@ impl Pages {
                 cx,
             );
             sharex_ui::focus::skip_input(&input_state, !is_enabled, cx);
-            let control = settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), is_enabled, &p, &Theme::get(cx).density)
+            let control = takes_no_pointer(settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), is_enabled, &p, &Theme::get(cx).density), is_enabled)
                 .min_w(px(300.0))
                 .flex_1()
                 .child({
-                    let input = sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&input_state), tr(label)).disabled(!is_enabled), &input_state);
+                    let input = sharex_ui::text_menu::input(disabled_text(sharex_ui::a11y::text_input(frame_input(&input_state), tr(label)), is_enabled, &p), &input_state);
                     match &code_menu {
                         Some(entries) => input.code_menu(entries.clone()),
                         None => input,
@@ -1666,12 +1594,6 @@ const JPEG_SUBSAMPLING_ENTRIES: &[(&str, Key)] = &[
     ("Downsample444", m::TaskSettingsWindow_JPEGSubsampling444),
 ];
 
-const COLOR_PICKER_PALETTE: [u32; 24] = [
-    0xFFFFFFFF, 0xFFC0C0C0, 0xFF808080, 0xFF404040, 0xFF000000, 0x00000000, 0xFFF23C3C, 0xFFFF8C00, 0xFFFFD700, 0xFF32CD32,
-    0xFF00CED1, 0xFF1E90FF, 0xFF8A2BE2, 0xFFFF69B4, 0xFF8B4513, 0xFFFFFF00, 0xFF00FF00, 0xFF00FFFF, 0xFF0000FF, 0xFFFF00FF,
-    0xFFFF0000, 0xFF800000, 0xFF008000, 0xFF000080,
-];
-
 fn png_filter_index(name: &str) -> usize {
     PNG_FILTER_ENTRIES.iter().position(|(n, _)| *n == name).unwrap_or(0)
 }
@@ -1702,15 +1624,11 @@ fn apply_custom_region_selection(task: &mut TaskSettings, defaults: &TaskSetting
     task.capture_settings.get_or_insert_with(Default::default).capture_custom_region = rect;
 }
 
-fn set_canvas_fill_color_hex(task: &mut TaskSettings, defaults: &TaskSettings, hex: &str) -> bool {
-    let Some(color) = Rgba8::parse(hex) else {
-        return false;
-    };
+fn set_canvas_fill_color(task: &mut TaskSettings, defaults: &TaskSettings, color: Rgba8) {
     task.ensure_section("ToolsSettings", defaults);
     let mut options = task.image_editor_options();
     options.canvas_fill_color = color;
     task.set_image_editor_options(&options);
-    true
 }
 
 fn select_custom_region(t: Target, ui: &Entity<TaskSettingsUiState>, cx: &mut App) {
@@ -1756,7 +1674,6 @@ struct TaskSettingsUiState {
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     /// The value of each number box (`NumericUpDown.Value`), by the key of its input, made with the input.
     numbers: HashMap<String, Rc<std::cell::RefCell<sharex_ui::numeric::NumberBox>>>,
-    canvas_color_open: bool,
     /// The Mouse highlighter page's settings, made the first time the page shows.
     mouse_highlighter: Option<Entity<crate::mouse_highlighter_settings::MouseHighlighterSettings>>,
     /// Cached capture devices and dropdown state for the Screen recorder page.
@@ -1770,7 +1687,6 @@ impl TaskSettingsUiState {
         Self {
             inputs: HashMap::new(),
             numbers: HashMap::new(),
-            canvas_color_open: false,
             mouse_highlighter: None,
             screen_recorder: screen_recorder::ScreenRecorderUiState::new(),
             settings_view: None,
@@ -1873,24 +1789,32 @@ struct NumberSpec {
     is_float: bool,
     /// The setting is a `float`, which the box takes as `(decimal)value` ([`sharex_ui::numeric::NumberBox::single`]).
     single: bool,
+    /// The setting is a `decimal` ([`sharex_ui::numeric::NumberBox::json_decimal`]).
+    json_decimal: bool,
     enabled: bool,
 }
 
 impl NumberSpec {
     const fn int(min: f64, max: f64) -> Self {
-        Self { min, max, step: 1.0, width: 130.0, is_float: false, single: false, enabled: true }
+        Self { min, max, step: 1.0, width: 130.0, is_float: false, single: false, json_decimal: false, enabled: true }
     }
 
     const fn int_step(min: f64, max: f64, step: f64) -> Self {
-        Self { min, max, step, width: 130.0, is_float: false, single: false, enabled: true }
+        Self { min, max, step, width: 130.0, is_float: false, single: false, json_decimal: false, enabled: true }
     }
 
     const fn float(min: f64, max: f64, step: f64) -> Self {
-        Self { min, max, step, width: 130.0, is_float: true, single: false, enabled: true }
+        Self { min, max, step, width: 130.0, is_float: true, single: false, json_decimal: false, enabled: true }
     }
 
     const fn single(mut self) -> Self {
         self.single = true;
+        self
+    }
+
+    /// A `decimal` setting (`ScreenshotDelay`), shown as the C# box shows it after reading the settings file.
+    const fn decimal(mut self) -> Self {
+        self.json_decimal = true;
         self
     }
 
@@ -1926,7 +1850,7 @@ fn number_control(
         ui.update(cx, |u, _| {
             let make = || {
                 let b = sharex_ui::numeric::NumberBox::new(stored, spec.min, spec.max);
-                Rc::new(std::cell::RefCell::new(if spec.single { b.single() } else { b }))
+                Rc::new(std::cell::RefCell::new(if spec.single { b.single() } else if spec.json_decimal { b.json_decimal() } else { b }))
             };
             if fresh {
                 u.numbers.insert(key.to_string(), make());
@@ -1996,7 +1920,7 @@ fn number_control(
     let spin = sharex_ui::a11y::RangeA11y::new(name, number.borrow().value().unwrap_or(stored), spec.min, spec.max, spec.step);
     let spin_dirs = (number.borrow().can_spin(true), number.borrow().can_spin(false));
     sharex_ui::focus::skip_input(&state, !enabled, cx);
-    let input = sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&state), name).text_center().disabled(!enabled), &state);
+    let input = sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&state), name).text_center().readonly(!enabled), &state);
     spin.apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step)
         .child(sharex_ui::form::number_box_spin(key, enabled, spin_dirs, spec.width, input, step_btn(true), step_btn(false), &p, &Theme::get(cx).density))
         .into_any_element()
@@ -2281,7 +2205,7 @@ fn pages(
     let parent = |id: &'static str, icon: &'static str, title: Key, card: Option<Card>| Page { id, level: 0, icon, title: s(title), cards: card.into_iter().collect() };
     let mut pages = Vec::new();
     if t != Target::Default {
-        pages.push(p.task_page());
+        pages.push(p.task_page(&UploaderAccounts::of(&AppState::get(cx).uploaders)));
     }
     pages.push(parent("general", i::SETTINGS, m::TaskSettingsWindow_General, p.override_card(m::TaskSettingsWindow_OverrideGeneralSettings, "UseDefaultGeneralSettings", None)));
     pages.push(child(p.notifications_page(ui, notification_buttons)));
@@ -2297,7 +2221,7 @@ fn pages(
     pages.push(child(p.clipboard_page()));
     pages.push(child(p.uploader_filters_page(filters_editor)));
     pages.push(p.tools_page(ui));
-    pages.push(child(p.image_editor_page(ui)));
+    pages.push(child(p.image_editor_page()));
     pages.push(child(p.mouse_highlighter_page(ui)));
     pages.push(p.actions_page(actions));
     pages.push(p.watch_folders_page(watch_folders));
@@ -2354,6 +2278,8 @@ fn open(t: Target, cx: &mut App) {
                     });
                 }));
                 view.section_title_top = 1.0;
+                view.compact_margin = 4.0;
+                view.button_spacing = 6.0;
                 // The default task's General and Upload have no settings of their own: picking one selects its first
                 // page (`TaskSettingsViewModel.SelectedNavigationItem`).
                 if t == Target::Default {
@@ -2385,6 +2311,27 @@ pub fn open_for_hotkey(index: usize, cx: &mut App) {
     open(Target::Hotkey(index), cx);
 }
 
+/// The names the Uploader accounts card lists (`FTPAccount.ToString` and `CustomUploaderItem.ToString`).
+#[derive(Default)]
+struct UploaderAccounts {
+    ftp: Vec<SharedString>,
+    custom: Vec<SharedString>,
+}
+
+impl UploaderAccounts {
+    fn of(config: &sharex_uploaders::UploadersConfig) -> Self {
+        Self {
+            ftp: config.ftp_account_list.iter().map(|a| SharedString::from(a.display_name())).collect(),
+            custom: config.custom_uploaders_list.iter().map(|u| SharedString::from(u.display_name())).collect(),
+        }
+    }
+}
+
+/// `index.BetweenOrDefault(0, count - 1)`: the index when it is in the list, else the first entry.
+fn index_or_first(index: i32, count: usize) -> usize {
+    if index >= 0 && (index as usize) < count { index as usize } else { 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2392,7 +2339,7 @@ mod tests {
 
     #[test]
     fn a_hotkeys_screenshots_folder_has_a_browse_button_enabled_with_its_override() {
-        let page = Pages { t: Target::Hotkey(0) }.task_page();
+        let page = Pages { t: Target::Hotkey(0) }.task_page(&UploaderAccounts::default());
         let card = page.cards.iter().find(|c| c.title.as_deref() == Some(tr(m::TaskSettingsWindow_ScreenshotsFolder))).expect("the Screenshots folder card");
         match &card.rows[1] {
             Row::TextButtons { buttons, spacing, height, enabled, .. } => {
@@ -2409,8 +2356,33 @@ mod tests {
         task.override_screenshots_folder = true;
         assert!(screenshots_folder_enabled(&task));
         // The default task settings have no Screenshots folder card.
-        let page = Pages { t: Target::Default }.task_page();
+        let page = Pages { t: Target::Default }.task_page(&UploaderAccounts::default());
         assert!(!page.cards.iter().any(|c| c.title.as_deref() == Some(tr(m::TaskSettingsWindow_ScreenshotsFolder))));
+    }
+
+    #[test]
+    fn the_uploader_accounts_card_lists_what_there_is() {
+        let accounts = UploaderAccounts { ftp: vec!["a (h:21)".into()], custom: vec!["One".into(), "Two".into()] };
+        let page = Pages { t: Target::Hotkey(0) }.task_page(&accounts);
+        let titles: Vec<&str> = page.cards.iter().filter_map(|c| c.title.as_deref()).collect();
+        let at = titles.iter().position(|t| *t == tr(m::TaskSettingsWindow_UploaderAccounts)).expect("the Uploader accounts card");
+        // Between Destinations and Screenshots folder, as `BuildTaskPage` lists the cards.
+        assert_eq!(titles[at - 1], tr(m::TaskSettingsWindow_Destinations));
+        assert_eq!(titles[at + 1], tr(m::TaskSettingsWindow_ScreenshotsFolder));
+        let card = &page.cards[at];
+        assert_eq!(card.rows.len(), 4);
+        match &card.rows[3] {
+            Row::Combo { options, enabled, .. } => {
+                assert_eq!(options.len(), 2);
+                assert!(enabled.is_some());
+            }
+            _ => panic!("the custom uploader row is a combo box"),
+        }
+        // Without accounts or uploaders, the card is its title alone.
+        let page = Pages { t: Target::Hotkey(0) }.task_page(&UploaderAccounts::default());
+        let card = page.cards.iter().find(|c| c.title.as_deref() == Some(tr(m::TaskSettingsWindow_UploaderAccounts))).unwrap();
+        assert!(card.rows.is_empty());
+        assert_eq!((index_or_first(1, 2), index_or_first(2, 2), index_or_first(-1, 2)), (1, 0, 0));
     }
 
     /// The text rows of `page` with a code menu: each row's label and its entries.
@@ -2808,8 +2780,7 @@ mod tests {
         let defaults = TaskSettings::default();
         let mut hotkey = TaskSettings::for_job(HotkeyType::RectangleRegion);
 
-        assert!(!set_canvas_fill_color_hex(&mut hotkey, &defaults, "not-a-color"));
-        assert!(set_canvas_fill_color_hex(&mut hotkey, &defaults, "#336699"));
+        set_canvas_fill_color(&mut hotkey, &defaults, Rgba8::argb(0xFF336699));
         assert_eq!(hotkey.image_editor_options().canvas_fill_color.to_hex_argb(), "#FF336699");
 
         hotkey.set_path("ToolsSettings.ScreenColorPickerOptions.Format", Value::String("$rgb".into()));

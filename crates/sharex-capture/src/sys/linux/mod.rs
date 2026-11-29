@@ -1,13 +1,15 @@
-//! Linux. Today every capture goes through xcap, which uses X11 on X11 sessions and the XDG desktop portal on
-//! Wayland. The modules below are where the native backends of R002 P3's capability ladder go, one file per rung.
-//! `sharex-session` decides the order for the running session (`sharex --diagnose` prints it), and a backend that
-//! turns out not to work hands over to the next rung.
+//! Linux. The monitor list comes from xcap, which uses X11 on X11 sessions and the XDG desktop portal on Wayland
+//! for the pixels too; on compositors with wlr-screencopy [`wayland::wlr_screencopy`] grabs the pixels directly
+//! instead ([`direct_capture`]). The modules below are where the native backends of R002 P3's capability ladder go,
+//! one file per rung. `sharex-session` decides the order for the running session (`sharex --diagnose` prints it),
+//! and a backend that turns out not to work hands over to the next rung.
 //!
 //! | Module | Rung | Sessions |
 //! |---|---|---|
 //! | [`x11`] | `xshm` (plus the EWMH window list), `xgetimage` | X11 |
 //! | [`wayland::ext_copy`] | `ext-image-copy-capture-v1` | any compositor that offers it |
 //! | [`wayland::wlr_screencopy`] | `wlr-screencopy-unstable-v1` | Sway, Hyprland, river, labwc, Wayfire |
+//! | [`wayland::hyprland_ipc`] | Hyprland's IPC socket, for the pointer position only | Hyprland |
 //! | [`wayland::kwin`] | `org.kde.KWin.ScreenShot2` | KDE Plasma, outside a sandbox |
 //! | [`wayland::portal`] | xdg-desktop-portal ScreenCast and Screenshot | every desktop, the universal fallback |
 //!
@@ -16,3 +18,119 @@
 
 pub(crate) mod wayland;
 pub(crate) mod x11;
+
+use crate::{DirectCapture, MonitorInfo};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// The monitors' pixels without xcap (wlr-screencopy), with the pointer read from Hyprland meanwhile. `None` when
+/// this session cannot (not Wayland, no screencopy, the outputs do not fit xcap's monitors, or
+/// `SHAREX_CAPTURE_DIRECT=0`), for the caller to capture through xcap.
+pub(crate) fn direct_capture(monitors: &[MonitorInfo]) -> Option<DirectCapture> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() || std::env::var("SHAREX_CAPTURE_DIRECT").is_ok_and(|v| v == "0") {
+        return None;
+    }
+    let pointer = std::thread::Builder::new().name("hyprland-cursorpos".into()).spawn(wayland::hyprland_ipc::cursor_position).ok();
+    let owned = monitors.to_vec();
+    let frames = match with_deadline(&GRAB_RUNNING, GRAB_DEADLINE, move || wayland::wlr_screencopy::capture(&owned)) {
+        Deadline::Done(Ok(frames)) => frames,
+        Deadline::Done(Err(e)) => {
+            log::debug!("direct Wayland capture unavailable, using xcap: {e:#}");
+            return None;
+        }
+        Deadline::TimedOut => {
+            log::warn!("direct Wayland capture took longer than {GRAB_DEADLINE:?}, using xcap");
+            return None;
+        }
+        Deadline::Busy => {
+            log::warn!("an earlier direct Wayland capture has not finished, using xcap");
+            return None;
+        }
+    };
+    let bounds: Vec<(i32, i32, u32, u32)> = monitors.iter().zip(&frames.images).map(|(m, i)| (m.bounds.x, m.bounds.y, i.width(), i.height())).collect();
+    let pointer = pointer.and_then(|h| h.join().ok()).flatten().and_then(|p| wayland::hyprland_ipc::logical_to_desktop(p, &frames.logical, &bounds));
+    Some(DirectCapture { images: frames.images, pointer })
+}
+
+/// How long the direct grab may take before xcap is used instead. libwayshot waits for the compositor without a
+/// timeout, and a frame that fails before it is described (an output turned off between listing and capture) would
+/// wait forever, on the UI thread.
+const GRAB_DEADLINE: Duration = Duration::from_millis(750);
+
+/// Set while a direct grab runs, so one that never returns keeps later captures on xcap instead of piling up threads.
+static GRAB_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// What [`with_deadline`] got.
+#[derive(Debug, PartialEq)]
+enum Deadline<T> {
+    Done(T),
+    /// `f` is still running on its thread; its result will be dropped.
+    TimedOut,
+    /// An earlier `f` is still running, so this one was not started.
+    Busy,
+}
+
+/// Runs `f` on its own thread and waits for it up to `deadline`. `running` is set from the start until `f` returns
+/// (or panics), and while it is set no other `f` starts. A thread left behind owns everything it uses and only drops
+/// its result.
+fn with_deadline<T: Send + 'static>(running: &'static AtomicBool, deadline: Duration, f: impl FnOnce() -> T + Send + 'static) -> Deadline<T> {
+    if running.swap(true, Ordering::AcqRel) {
+        return Deadline::Busy;
+    }
+    struct Clear(&'static AtomicBool);
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+    let (send, receive) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("wayland-grab".into()).spawn(move || {
+        let _clear = Clear(running);
+        let _ = send.send(f());
+    });
+    if spawned.is_err() {
+        running.store(false, Ordering::Release);
+        return Deadline::TimedOut;
+    }
+    match receive.recv_timeout(deadline) {
+        Ok(v) => Deadline::Done(v),
+        // Timeout, or the thread panicked (the sender dropped without a value).
+        Err(_) => Deadline::TimedOut,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_grab_falls_back_and_blocks_new_ones_until_it_ends() {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let (release, wait) = mpsc::channel::<()>();
+        let slow = with_deadline(&RUNNING, Duration::from_millis(20), move || {
+            let _ = wait.recv();
+            1
+        });
+        assert_eq!(slow, Deadline::TimedOut);
+        // The stuck grab still runs, so the next capture does not start another one.
+        assert_eq!(with_deadline(&RUNNING, Duration::from_secs(1), || 2), Deadline::Busy);
+        release.send(()).unwrap();
+        let start = std::time::Instant::now();
+        while RUNNING.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(5) {
+            std::thread::yield_now();
+        }
+        assert_eq!(with_deadline(&RUNNING, Duration::from_secs(1), || 3), Deadline::Done(3));
+    }
+
+    #[test]
+    fn a_panicking_grab_falls_back_and_frees_the_slot() {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        assert_eq!(with_deadline(&RUNNING, Duration::from_secs(1), || -> i32 { panic!("grab failed") }), Deadline::TimedOut);
+        let start = std::time::Instant::now();
+        while RUNNING.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(5) {
+            std::thread::yield_now();
+        }
+        assert_eq!(with_deadline(&RUNNING, Duration::from_secs(1), || 4), Deadline::Done(4));
+    }
+}

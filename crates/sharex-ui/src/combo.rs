@@ -533,7 +533,16 @@ pub fn place_drop_down(anchor: Bounds<Pixels>, size: gpui::Size<Pixels>, viewpor
 /// Adds a combo box's open `list` to `wrapper`, the element that holds the closed box as its first child: the list is
 /// placed as the reference places it ([`place_drop_down`]) from the box's bounds, and drawn over the window at
 /// `priority`. It is at least as wide as `wrapper` (Fluent binds the popup's `MinWidth` to the combo's width: keep the
-/// wrapper as wide as the box) and at most as tall as the window.
+/// wrapper as wide as the box) and at most as tall and as wide as the window (`ManagedPopupPositioner`'s `ResizeY` and
+/// `ResizeX`). A caller that wraps the scrolling list in an element of its own makes that wrapper a flex column that can
+/// shrink ([`shrinkable`]), so the list inside it is shortened too (#758).
+/// Makes an element that wraps a drop-down's scrolling list able to shrink to the window ([`with_drop_down`]): a flex
+/// column with no minimum height, so the list inside it (a scrolling element, whose minimum height is 0) takes what is
+/// left.
+pub fn shrinkable<E: gpui::Styled>(wrapper: E) -> E {
+    wrapper.flex().flex_col().min_h_0().min_w_0()
+}
+
 pub fn with_drop_down(wrapper: gpui::Div, list: impl IntoElement, priority: usize) -> gpui::Div {
     let anchor = Rc::new(std::cell::Cell::new(None));
     let seen = anchor.clone();
@@ -572,7 +581,18 @@ impl gpui::Element for DropDown {
     fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, gpui::LayoutId) {
         let list = self.list.take().unwrap_or_else(|| div().into_any_element());
         // A flex column, so the list (a scrolling element, whose automatic minimum height is 0) shrinks to the window.
-        let mut child = div().absolute().top_0().left_0().min_w(gpui::relative(1.0)).max_h(window.viewport_size().height).flex().flex_col().child(list).into_any_element();
+        let viewport = window.viewport_size();
+        let mut child = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .min_w(gpui::relative(1.0))
+            .max_w(viewport.width)
+            .max_h(viewport.height)
+            .flex()
+            .flex_col()
+            .child(list)
+            .into_any_element();
         let child_id = child.request_layout(window, cx);
         self.child = Some(child);
         let style = gpui::Style { position: gpui::Position::Absolute, inset: gpui::Edges::all(gpui::Length::Definite(px(0.0).into())), ..gpui::Style::default() };

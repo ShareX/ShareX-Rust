@@ -7,3 +7,12 @@ pub(crate) mod linux;
 pub(crate) mod macos;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows;
+
+/// [`linux::direct_capture`]; the other systems always capture through xcap.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn direct_capture(_monitors: &[crate::MonitorInfo]) -> Option<crate::DirectCapture> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::direct_capture;

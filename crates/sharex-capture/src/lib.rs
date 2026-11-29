@@ -1,6 +1,7 @@
 //! Screen capture: monitors, the virtual screen and top-level windows.
 //!
-//! Captures use xcap (Windows: DXGI/GDI, macOS: CoreGraphics, Linux: X11 or the XDG desktop portal on Wayland).
+//! Captures use xcap (Windows: DXGI/GDI, macOS: CoreGraphics, Linux: X11 or the XDG desktop portal on Wayland), and
+//! wlr-screencopy directly on Wayland compositors that have it.
 //! The virtual screen is composed in capture pixels, the physical pixels on Windows and Linux; on macOS monitor
 //! positions are in points and are scaled by the largest monitor scale.
 
@@ -9,6 +10,7 @@ use image::RgbaImage;
 
 pub mod hdr;
 pub mod input;
+pub mod profile;
 pub mod scrolling;
 pub mod transparent;
 mod sys;
@@ -92,9 +94,17 @@ pub struct Screenshot {
     pub monitors: Vec<MonitorInfo>,
     /// Top-level windows, topmost first, in desktop coordinates.
     pub windows: Vec<WindowInfo>,
+    /// The pointer in desktop pixels when the screen was captured, where the platform tells it at capture time but
+    /// not through [`cursor_position`] (Hyprland); `None` elsewhere. Prefer [`Screenshot::pointer`].
+    pub pointer: Option<(i32, i32)>,
 }
 
 impl Screenshot {
+    /// The pointer position: the one read at capture time, else [`cursor_position`] now.
+    pub fn pointer(&self) -> Option<(i32, i32)> {
+        self.pointer.or_else(cursor_position)
+    }
+
     /// The virtual screen in desktop coordinates.
     pub fn bounds(&self) -> PixelRect {
         PixelRect { x: self.origin.0, y: self.origin.1, width: self.image.width(), height: self.image.height() }
@@ -166,9 +176,13 @@ fn should_adopt_captured_size(os: &str, captured: (u32, u32)) -> bool {
 
 /// Lists the monitors.
 pub fn monitors() -> Result<Vec<MonitorInfo>> {
-    let list = xcap::Monitor::all().context("listing monitors")?;
+    monitor_infos(&xcap::Monitor::all().context("listing monitors")?)
+}
+
+/// [`MonitorInfo`] for each of xcap's monitors, in the same order.
+fn monitor_infos(list: &[xcap::Monitor]) -> Result<Vec<MonitorInfo>> {
     let max_scale = list.iter().filter_map(|m| m.scale_factor().ok()).fold(1.0f32, f32::max);
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(list.len());
     for m in list {
         let scale = m.scale_factor().unwrap_or(1.0);
         let raw = (m.x()?, m.y()?, m.width()?, m.height()?);
@@ -176,6 +190,13 @@ pub fn monitors() -> Result<Vec<MonitorInfo>> {
         out.push(MonitorInfo { name: m.name().unwrap_or_default(), primary: m.is_primary().unwrap_or(false), bounds, scale_factor: scale, logical });
     }
     Ok(out)
+}
+
+/// Monitor pixels captured without xcap ([`sys::direct_capture`]): one upright image per monitor, in the order of
+/// the monitor list, and the pointer when it was read meanwhile.
+pub(crate) struct DirectCapture {
+    pub images: Vec<RgbaImage>,
+    pub pointer: Option<(i32, i32)>,
 }
 
 /// Lists the rectangles Region Capture can select by hovering: visible top-level windows topmost first, with
@@ -228,29 +249,59 @@ fn xcap_windows() -> Vec<WindowInfo> {
 
 /// Captures every monitor and composes the virtual screen.
 pub fn capture_all() -> Result<Screenshot> {
+    profile::mark("capture: start");
     let windows = windows();
     let list = xcap::Monitor::all().context("listing monitors")?;
-    let mut infos = monitors()?;
-    let mut captures = Vec::new();
-    for (m, info) in list.iter().zip(infos.iter_mut()) {
-        let image = m.capture_image().with_context(|| format!("capturing {}", info.name))?;
-        if should_adopt_captured_size(std::env::consts::OS, image.dimensions()) {
-            info.bounds.width = image.width();
-            info.bounds.height = image.height();
+    let mut infos = monitor_infos(&list)?;
+    profile::mark("capture: windows and monitors listed");
+    let (shots, pointer) = match sys::direct_capture(&infos) {
+        Some(direct) => {
+            profile::mark("capture: monitors grabbed (direct)");
+            (direct.images, direct.pointer)
         }
-        captures.push((info.clone(), image));
+        None => {
+            let mut shots = Vec::with_capacity(list.len());
+            for (m, info) in list.iter().zip(&infos) {
+                shots.push(m.capture_image().with_context(|| format!("capturing {}", info.name))?);
+            }
+            profile::mark("capture: monitors grabbed (xcap)");
+            (shots, None)
+        }
+    };
+    for (info, shot) in infos.iter_mut().zip(&shots) {
+        if should_adopt_captured_size(std::env::consts::OS, shot.dimensions()) {
+            info.bounds.width = shot.width();
+            info.bounds.height = shot.height();
+        }
     }
     let bounds = infos.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b)).context("no monitors")?;
-    let mut image = RgbaImage::new(bounds.width, bounds.height);
-    for (info, shot) in &captures {
-        let shot = if shot.width() != info.bounds.width || shot.height() != info.bounds.height {
-            image::imageops::resize(shot, info.bounds.width, info.bounds.height, image::imageops::FilterType::Triangle)
-        } else {
-            shot.clone()
-        };
-        image::imageops::replace(&mut image, &shot, (info.bounds.x - bounds.x) as i64, (info.bounds.y - bounds.y) as i64);
+    let image = compose(bounds, &infos, shots);
+    profile::mark("capture: composed");
+    Ok(Screenshot { image, origin: (bounds.x, bounds.y), monitors: infos, windows, pointer })
+}
+
+/// The virtual screen `bounds` from one image per monitor (`shots[i]` for `infos[i]`), resized to its bounds where
+/// needed. A single monitor whose image already covers the whole virtual screen is moved in, not copied.
+fn compose(bounds: PixelRect, infos: &[MonitorInfo], mut shots: Vec<RgbaImage>) -> RgbaImage {
+    let fits = |info: &MonitorInfo, shot: &RgbaImage| shot.width() == info.bounds.width && shot.height() == info.bounds.height;
+    if let ([info], [shot]) = (infos, shots.as_slice())
+        && info.bounds == bounds
+        && fits(info, shot)
+        && let Some(only) = shots.pop()
+    {
+        return only;
     }
-    Ok(Screenshot { image, origin: (bounds.x, bounds.y), monitors: infos, windows })
+    let mut image = RgbaImage::new(bounds.width, bounds.height);
+    for (info, shot) in infos.iter().zip(&shots) {
+        let (x, y) = ((info.bounds.x - bounds.x) as i64, (info.bounds.y - bounds.y) as i64);
+        if fits(info, shot) {
+            image::imageops::replace(&mut image, shot, x, y);
+        } else {
+            let resized = image::imageops::resize(shot, info.bounds.width, info.bounds.height, image::imageops::FilterType::Triangle);
+            image::imageops::replace(&mut image, &resized, x, y);
+        }
+    }
+    image
 }
 
 /// Captures one desktop rectangle, without the cursor (`Screenshot.CaptureRectangle`). Parts outside every monitor
@@ -621,7 +672,7 @@ impl Screenshot {
     pub fn restrict_to(&self, monitor: usize) -> Option<Screenshot> {
         let m = self.monitors.get(monitor)?.clone();
         let image = self.crop(m.bounds)?;
-        Some(Screenshot { image, origin: (m.bounds.x, m.bounds.y), monitors: vec![m], windows: self.windows.clone() })
+        Some(Screenshot { image, origin: (m.bounds.x, m.bounds.y), monitors: vec![m], windows: self.windows.clone(), pointer: self.pointer })
     }
 }
 
