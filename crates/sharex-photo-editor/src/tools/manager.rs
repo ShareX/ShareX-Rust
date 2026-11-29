@@ -10,7 +10,7 @@ use super::{
     CloneStampKind, ContentAwareMoveTool, HealingBrushTool, HistoryBrushKind, MixerKind, PatchTool, PatternStampKind, RedEyeTool, SpotHealingTool, Painting, PencilTool, SharpenKind, SmudgeTool, SpongeTool,
     ColorSamplerTool, CountTool, EyedropperTool, GradientTool, HandTool, MagicEraserTool, PaintBucketTool, LassoTool, MagicWandTool, MagneticLassoTool, MarqueeTool, NoteTool, ObjectSelectionTool,
     PolygonalLassoTool, QuickSelectionTool, RotateViewTool, SelectionBrushTool, SingleLineMarqueeTool, ZoomTool, ArtboardTool, CropTool,
-    FrameTool, MoveTool, PerspectiveCropTool, RulerTool, SliceSelectTool, SliceTool,
+    FrameTool, MoveTool, PerspectiveCropTool, PenTool, FreeformPenTool, CurvaturePenTool, AnchorPointTool, PathSelectionTool, DirectSelectionTool, RulerTool, SliceSelectTool, SliceTool,
 };
 
 /// A toolbar slot: one or more tools sharing a flyout (`ToolGroup`).
@@ -131,6 +131,14 @@ fn create_all(host: &dyn EditorHost) -> Vec<Box<dyn Tool>> {
         Box::new(RulerTool::default()),
         Box::new(ArtboardTool::default()),
         Box::new(MoveTool::default()),
+        Box::new(PenTool::default()),
+        Box::new(FreeformPenTool::default()),
+        Box::new(CurvaturePenTool::default()),
+        Box::new(AnchorPointTool::new(ToolId::AddAnchorPoint)),
+        Box::new(AnchorPointTool::new(ToolId::DeleteAnchorPoint)),
+        Box::new(AnchorPointTool::new(ToolId::ConvertPoint)),
+        Box::new(PathSelectionTool::default()),
+        Box::new(DirectSelectionTool::default()),
         Box::new(TransformTool::default()),
         Box::new(EyedropperTool::default()),
         Box::new(GradientTool::default()),
