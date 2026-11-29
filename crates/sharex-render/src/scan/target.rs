@@ -12,7 +12,7 @@ pub struct Target {
 
 impl Target {
     pub fn new(width: i32, height: i32) -> Self {
-        Target { width, height, data: vec![0; (width.max(0) * height.max(0)) as usize] }
+        Target { width, height, data: vec![0; width.max(0) as usize * height.max(0) as usize] }
     }
 
     /// One pixel at coverage `c`: the opaque white source scaled to `c`, then Source Over in the 8-bit pipeline,
@@ -22,7 +22,7 @@ impl Target {
         if c == 0 || x < 0 || y < 0 || x >= self.width || y >= self.height {
             return;
         }
-        let d = &mut self.data[(y * self.width + x) as usize];
+        let d = &mut self.data[y as usize * self.width as usize + x as usize];
         // The 8-bit pipeline: coverage scales the opaque source to `c`, then `srcover` with `(v + 255) >> 8`.
         *d = (c as u32 + ((*d as u32 * (255 - c as u32) + 255) >> 8)) as u8;
     }

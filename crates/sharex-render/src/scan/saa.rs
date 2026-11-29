@@ -859,10 +859,16 @@ pub fn fill(path: &Path, rule: FillRule, inverse: bool, ir: IntRect, clip: IntRe
 /// `SkScan::FillPath`: the aliased fill, its bounds rounded out with Skia's conservative bias.
 pub fn fill_aliased(path: &Path, rule: FillRule, inverse: bool, clip: IntRect, target: &mut Target) {
     const BIAS: f64 = 0.5 + 1.5 / 64.0;
+    // Bounds past `SkRectPriv::MakeLargeS32` (2^29 each way) are cut to it.
     let b = path.bounds();
+    const LARGE: f32 = (1 << 29) as f32;
+    let (l, t, r, bt) = (b.left().max(-LARGE), b.top().max(-LARGE), b.right().min(LARGE), b.bottom().min(LARGE));
     let down = |v: f32| (v as f64 - BIAS).ceil() as i32;
     let up = |v: f32| (v as f64 + BIAS).floor() as i32;
-    let ir = IntRect::from_ltrb(down(b.left()), down(b.top()), up(b.right()), up(b.bottom())).filter(|r| r.width() > 0 && r.height() > 0);
+    let ir = (l < r && t < bt)
+        .then(|| IntRect::from_ltrb(down(l), down(t), up(r), up(bt)))
+        .flatten()
+        .filter(|r| r.width() > 0 && r.height() > 0);
     let Some(ir) = ir.filter(|r| r.intersect(&clip).is_some()) else {
         if inverse {
             target.blit_rect(clip.left(), clip.top(), clip.width() as i32, clip.height() as i32);

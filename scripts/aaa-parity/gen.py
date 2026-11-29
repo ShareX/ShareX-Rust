@@ -141,4 +141,20 @@ for i in range(240):
     fill = ['winding', 'evenodd', 'inverse-winding', 'inverse-evenodd'][int(rnd() * 4) if i % 5 == 0 else int(rnd() * 2)]
     case(f'random{i}', w, h, fill, cmds, aa='bw' if i % 17 == 0 else 'aa')
 
+# Large devices and coordinates: SkiaSharp draws in 8191-pixel tiles and clamps huge bounds.
+case('large_tri_x', 10000, 64, 'winding', poly([(9000, 5), (9500, 5), (9000, 55)]))
+case('large_tri_x_inv', 10000, 64, 'inverse-winding', poly([(9000, 5), (9500, 5), (9000, 55)]))
+case('large_tri_y', 64, 10000, 'winding', poly([(5, 9000), (55, 9000), (5, 9500)]))
+case('large_quad', 20001, 64, 'winding', [('M', 0, 0), ('Q', 20000, 30, 0, 60), ('Z',)])
+case('large_quad_bw', 20001, 64, 'winding', [('M', 0, 0), ('Q', 20000, 30, 0, 60), ('Z',)], aa='bw')
+case('large_cubic', 11001, 64, 'winding', [('M', 0, 0), ('C', 11000, 10, 0, 40, 11000, 60), ('L', 0, 60), ('Z',)])
+case('large_wide_small', 40000, 50, 'winding', regular_poly := poly(regular(40, 25, 22, 7, 0.3)))
+case('large_wide_small_inv', 40000, 50, 'inverse-evenodd', poly(regular(40, 25, 22, 7, 0.3)))
+case('large_span', 17000, 40, 'evenodd', poly([(100, 2), (16900, 10), (16800, 38), (8000, 20), (120, 36)]))
+case('huge_rect', 64, 64, 'winding', poly([(-1e10, -1e10), (1e10, -1e10), (1e10, 1e10), (-1e10, 1e10)]))
+case('huge_rect_inv', 64, 64, 'inverse-winding', poly([(-1e10, -1e10), (1e10, -1e10), (1e10, 1e10), (-1e10, 1e10)]))
+case('huge_half', 64, 64, 'winding', poly([(-3e9, 10), (50, 10), (50, 40), (-3e9, 40)]))
+case('huge_tri', 64, 64, 'winding', poly([(-1e12, -1e12), (1e12, 5), (30, 1e12)]))
+case('huge_rect_bw', 64, 64, 'winding', poly([(-1e10, -1e10), (1e10, -1e10), (1e10, 1e10), (-1e10, 1e10)]), aa='bw')
+
 print('\n'.join(out))

@@ -5018,3 +5018,99 @@ L -119.09179 126.88759
 Q 62.73493 90.63269 -38.298622 -95.68509
 Z
 end
+case large_tri_x 10000 64 winding aa
+M 9e+03 5
+L 9.5e+03 5
+L 9e+03 55
+Z
+end
+case large_tri_x_inv 10000 64 inverse-winding aa
+M 9e+03 5
+L 9.5e+03 5
+L 9e+03 55
+Z
+end
+case large_tri_y 64 10000 winding aa
+M 5 9e+03
+L 55 9e+03
+L 5 9.5e+03
+Z
+end
+case large_quad 20001 64 winding aa
+M 0 0
+Q 2e+04 3e+01 0 6e+01
+Z
+end
+case large_quad_bw 20001 64 winding bw
+M 0 0
+Q 2e+04 3e+01 0 6e+01
+Z
+end
+case large_cubic 11001 64 winding aa
+M 0 0
+C 1.1e+04 1e+01 0 4e+01 1.1e+04 6e+01
+L 0 6e+01
+Z
+end
+case large_wide_small 40000 50 winding aa
+M 61.017403 31.501444
+L 48.021103 45.485653
+L 28.984749 44.043747
+L 18.243103 28.26151
+L 23.884846 10.023292
+L 41.66163 3.06284
+L 58.187172 12.621517
+Z
+end
+case large_wide_small_inv 40000 50 inverse-evenodd aa
+M 61.017403 31.501444
+L 48.021103 45.485653
+L 28.984749 44.043747
+L 18.243103 28.26151
+L 23.884846 10.023292
+L 41.66163 3.06284
+L 58.187172 12.621517
+Z
+end
+case large_span 17000 40 evenodd aa
+M 1e+02 2
+L 1.69e+04 1e+01
+L 1.68e+04 38
+L 8e+03 2e+01
+L 1.2e+02 36
+Z
+end
+case huge_rect 64 64 winding aa
+M -1e+10 -1e+10
+L 1e+10 -1e+10
+L 1e+10 1e+10
+L -1e+10 1e+10
+Z
+end
+case huge_rect_inv 64 64 inverse-winding aa
+M -1e+10 -1e+10
+L 1e+10 -1e+10
+L 1e+10 1e+10
+L -1e+10 1e+10
+Z
+end
+case huge_half 64 64 winding aa
+M -3e+09 1e+01
+L 5e+01 1e+01
+L 5e+01 4e+01
+L -3e+09 4e+01
+Z
+end
+case huge_tri 64 64 winding aa
+M -1e+12 -1e+12
+L 1e+12 5
+L 3e+01 1e+12
+Z
+end
+case huge_rect_bw 64 64 winding bw
+M -1e+10 -1e+10
+L 1e+10 -1e+10
+L 1e+10 1e+10
+L -1e+10 1e+10
+Z
+end
