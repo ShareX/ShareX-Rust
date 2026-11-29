@@ -170,10 +170,12 @@ pub fn show(task: Option<TaskSettings>, cx: &mut App) {
 }
 
 impl Render for DragDropUploadWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
-        let active = self.hovered || self.drag_over;
+        // `PointerExited`: GPUI sends no mouse event when the pointer leaves the window, so the window's own hover flag
+        // (which redraws it as it changes) ends the hover look.
+        let active = (self.hovered && !sharex_ui::pointer_left_window(window)) || self.drag_over;
         let opacity = if active { self.cfg.hover_opacity } else { self.cfg.normal_opacity };
         let border_px = if self.drag_over { 3.0 } else { 2.0 };
 
