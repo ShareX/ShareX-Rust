@@ -6,6 +6,7 @@
 pub mod emoji;
 pub mod background;
 pub mod effects;
+pub mod scan;
 pub mod shapes;
 mod sys;
 pub mod text;
