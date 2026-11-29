@@ -20,7 +20,7 @@ effect/bloom/defaults 112 1212
 effect/bloom/alternate 143 1219
 effect/blur/defaults 21 1329
 effect/blur/alternate 29 1379
-effect/border/alternate 180 1752
+effect/border/alternate 1 519
 effect/brick_wall_border/alternate 1 50
 effect/celtic_knot_border/defaults 19 757
 effect/celtic_knot_border/alternate 15 6259
