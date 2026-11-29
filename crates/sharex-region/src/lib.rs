@@ -244,6 +244,8 @@ struct Slot {
     toolbar_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Counts this window's frames while `ShowFPS` is on.
     fps: fps::FpsCounter,
+    /// Whether this window's first frame was logged (`SHAREX_PROFILE_STARTUP`).
+    profiled: bool,
 }
 
 /// The state shared by all Region Capture windows.
@@ -1622,6 +1624,9 @@ impl Render for RegionCapture {
             let y = y.clamp(0.0, (f32::from(monitor_size.height) - h).max(0.0));
             hud = hud.child(div().absolute().left(px(x)).top(px(y)).child(info_panel(text, false, &p)));
         }
+        if sharex_capture::profile::enabled() {
+            self.profile_first_frame(window);
+        }
         if self.options.show_fps {
             // Redraws every frame, so the count is how fast Region Capture can draw, up to the display's rate.
             window.request_animation_frame();
@@ -1936,6 +1941,21 @@ impl RegionCapture {
     }
 }
 
+impl RegionCapture {
+    /// `SHAREX_PROFILE_STARTUP`: logs when this window first renders and when its next frame starts, which is after
+    /// the first one was drawn.
+    fn profile_first_frame(&mut self, window: &mut Window) {
+        let Some(slot) = self.slots.get_mut(&window.window_handle().window_id()) else { return };
+        if slot.profiled {
+            return;
+        }
+        slot.profiled = true;
+        let index = slot.monitor;
+        sharex_capture::profile::mark(&format!("region: overlay {index} first render"));
+        window.on_next_frame(move |_, _| sharex_capture::profile::frame_drawn(|| format!("region: overlay {index} first frame drawn")));
+    }
+}
+
 /// `ToolbarButtonSizeWheelStep` and the button size limits.
 const TOOLBAR_BUTTON_SIZE_STEP: i32 = 4;
 const TOOLBAR_BUTTON_SIZE_MIN: u32 = 16;
@@ -1988,8 +2008,11 @@ fn start_with(
     cx: &mut App,
     done: impl FnOnce(RegionResult, &RegionOptions, &mut App) + 'static,
 ) -> anyhow::Result<()> {
-    let Screenshot { image, origin, monitors, windows } = screenshot;
+    // The pointer as the capture read it (Hyprland), else as the platform tells it now; read once.
+    let pointer = screenshot.pointer();
+    let Screenshot { image, origin, monitors, windows, .. } = screenshot;
     let tiles = surface::tiles(&image);
+    sharex_capture::profile::mark("region: tiles");
     let mut editor = Editor::new(image, editor_options);
     editor.set_text_measure(Box::new(EngineMeasure));
     editor.set_cursor_images(Box::new(sharex_editor::cursors::cursor_image));
@@ -2007,8 +2030,8 @@ fn start_with(
     }
 
     let toolbar_layout = region_toolbar_layout(&options.toolbar_items, options.enable_annotations);
-    let cursor_monitor = cursor_monitor_index(&monitors).unwrap_or(0);
-    let cursor = sharex_capture::cursor_position().map(|(x, y)| ((x - origin.0) as f64, (y - origin.1) as f64));
+    let cursor_monitor = pointer.and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y))).unwrap_or(0);
+    let cursor = pointer.map(|(x, y)| ((x - origin.0) as f64, (y - origin.1) as f64));
     let state = cx.new(|cx| {
         let mut state = RegionCapture {
             origin,
@@ -2061,7 +2084,7 @@ fn start_with(
         if let Some(c) = cursor {
             state.update_hover(c);
         }
-        let pointer = sharex_capture::cursor_position().unwrap_or_else(|| {
+        let pointer = pointer.unwrap_or_else(|| {
             let b = state.monitors.get(cursor_monitor).map(|m| m.bounds).unwrap_or_default();
             (b.x, b.y)
         });
@@ -2136,9 +2159,11 @@ fn start_with(
         };
         let any: AnyWindowHandle = handle.into();
         state.update(cx, |s, _| {
-            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), toolbar_bounds: Default::default(), fps: Default::default() });
+            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), toolbar_bounds: Default::default(), fps: Default::default(), profiled: false });
         });
+        sharex_capture::profile::mark_with(|| format!("region: overlay {index} opened"));
     }
+    sharex_capture::profile::expect_frames(monitors.len());
     // A compositor can close one overlay by itself (layer surface `closed`: monitor unplugged, session locked).
     // That would strand the other overlays and never call `done`, so it cancels the whole capture. Registered after
     // the windows are open so that the cleanup above does not trigger it; `finish` takes `completion` first, so
@@ -2153,12 +2178,6 @@ fn start_with(
     });
     state.update(cx, |s, _| s.close_watch = Some(subscription));
     Ok(())
-}
-
-/// The monitor under the mouse pointer.
-fn cursor_monitor_index(monitors: &[MonitorInfo]) -> Option<usize> {
-    let (x, y) = sharex_capture::cursor_position()?;
-    monitors.iter().position(|m| m.bounds.contains(x, y))
 }
 
 /// `RegionCaptureTasks.ApplyRegionMask` for an image of `bounds` (desktop pixels): keeps only the pixels inside

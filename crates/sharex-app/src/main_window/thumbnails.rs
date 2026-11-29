@@ -798,7 +798,20 @@ impl MainWindow {
             .when(show_title && title_location == ThumbnailTitleLocation::Bottom, |d| d.child(title_row("title-bottom")))
             .when(keyboard_focused, |d| d.child(focus_adorner(&p)))
             .child(self.card_bounds_recorder(id))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                this.press_task(id, &e.modifiers, e.position, window, cx);
+                // `OnThumbnailDoubleTapped`: with the Select click action, the second press opens the file (Avalonia
+                // raises `DoubleTapped` on the press, #763); not with Ctrl or Shift held.
+                if e.click_count == 2
+                    && !this.selection.suppress_click
+                    && AppState::get(cx).config.thumbnail_click_action == ThumbnailViewClickAction::Select
+                {
+                    let task = AppState::get(cx).tasks.iter().find(|t| t.id == id).cloned();
+                    if let Some(command) = task.and_then(|t| click_command(ThumbnailViewClickAction::OpenFile, &t, Path::is_file)) {
+                        command.run(cx);
+                    }
+                }
+            }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
             .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.release_task_right(e.position, window, cx)))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
@@ -811,7 +824,7 @@ impl MainWindow {
                 let action = AppState::get(cx).config.thumbnail_click_action;
                 // The click action runs once per click, not again for the second click of a double-click.
                 let command = match (action, e.click_count()) {
-                    (ThumbnailViewClickAction::Select, 2) => click_command(ThumbnailViewClickAction::OpenFile, &task_for_click, Path::is_file),
+                    // Select opens the file on the second press instead (above).
                     (ThumbnailViewClickAction::Select, _) => None,
                     (action, 1) => click_command(action, &task_for_click, Path::is_file),
                     (action, _) if after_suppressed => click_command(action, &task_for_click, Path::is_file),

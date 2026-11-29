@@ -620,7 +620,7 @@ impl CustomUploaderSettings {
             return;
         }
         let dir = dirs::desktop_dir().unwrap_or_default();
-        let receiver = cx.prompt_for_new_path(&dir, Some(&item.file_name()));
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&item.file_name()), &[sharex_ui::save_dialog::FileType::new(tr(m::CustomUploaderSettingsWindow_CustomUploaderFileType), &["sxcu"])], cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(path))) = receiver.await {
                 let result = std::fs::write(&path, item.to_json());

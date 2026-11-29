@@ -482,7 +482,10 @@ impl VideoTrimmerWindow {
         self.export_cancel = Some(cancel.clone());
         cx.notify();
         let dir = input.parent().map(Path::to_path_buf).unwrap_or_default();
-        let receiver = cx.prompt_for_new_path(&dir, Some(&trimmer::suggested_name(&input, self.precise)));
+        let name = trimmer::suggested_name(&input, self.precise);
+        // `FileTypeChoices`: video files of the output's extension.
+        let ext = Path::new(&name).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &[sharex_ui::save_dialog::FileType::new(tr(t::VideoTrimmer_VideoFiles), &[ext.as_str()])], cx);
         let (start, end, duration, precise) = (self.start, self.end, self.duration, self.precise);
         cx.spawn_in(window, async move |this, cx| {
             let output = match receiver.await {

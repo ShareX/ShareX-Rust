@@ -531,7 +531,7 @@ fn device_combo_row(
                 &p,
                 move |idx, w, cx| select(idx, w, cx),
             );
-            let popup = div()
+            let popup = sharex_ui::combo::shrinkable(div())
                 .id(SharedString::from(format!("{}-popup", kind.key())))
                 .on_mouse_down_out(move |e, _, cx| {
                     sharex_ui::dismiss::closed_by_press(dismiss_key.clone(), e.position);
@@ -576,7 +576,9 @@ fn action_button_row(
         let theme = Theme::get(cx).clone();
         let on_click = on_click.clone();
         let pad = theme.density.settings_button_padding;
+        // `Button.compact`'s margin (0,4).
         div()
+            .my(px(4.0))
             .flex()
             .child(
                 compact_button(id, tr(label), is_enabled, &theme.palette, move |w, cx| {

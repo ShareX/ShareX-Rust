@@ -117,6 +117,11 @@ pub(crate) fn saves_over_source(source: Option<&Path>) -> bool {
     source.and_then(|p| p.extension()).and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png") || e.eq_ignore_ascii_case("webp"))
 }
 
+/// `SaveImageAsAsync`'s `FileTypeChoices`: PNG, then WebP.
+fn save_types() -> Vec<sharex_ui::save_dialog::FileType> {
+    vec![sharex_ui::save_dialog::FileType::new("PNG", &["png"]), sharex_ui::save_dialog::FileType::new("WebP", &["webp"])]
+}
+
 /// `SaveImageAsAsync`'s suggested name: "name-output.png", or "image-output.png" without a source.
 pub(crate) fn suggested_name(source: Option<&Path>) -> String {
     match source.and_then(|p| p.file_stem()) {
@@ -380,20 +385,21 @@ impl BackgroundRemoverWindow {
     /// `SaveImageAsAsync`.
     fn save_as_with(&mut self, icon: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self.image_path.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_else(|| AppState::get(cx).screenshots_folder());
-        let receiver = cx.prompt_for_new_path(&dir, Some(&suggested_name(self.image_path.as_deref())));
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&suggested_name(self.image_path.as_deref())), &save_types(), cx);
         self.saving = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let mut chosen = receiver.await.ok().and_then(|r| r.ok()).flatten();
-            // A name typed without an extension gets `.png` (`DefaultExtension`). When that file exists, the dialog
-            // opens again on it, so the system asks before replacing it, as the C# picker does.
+            // A name typed without an extension gets `.png` (`DefaultExtension`). Where the dialog doesn't add it
+            // itself (GPUI's prompt, without types) and that file exists, the dialog opens again on it, so the system
+            // asks before replacing it, as the C# picker does.
             if let Some(path) = chosen.clone().filter(|p| p.extension().is_none())
                 && path.with_extension("png").exists()
             {
                 let png = path.with_extension("png");
                 let dir = png.parent().map(Path::to_path_buf).unwrap_or_default();
                 let name = png.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let again = this.update(cx, |_, cx| cx.prompt_for_new_path(&dir, Some(&name)));
+                let again = this.update(cx, |_, cx| sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &save_types(), cx));
                 chosen = match again {
                     Ok(receiver) => receiver.await.ok().and_then(|r| r.ok()).flatten(),
                     Err(_) => None,

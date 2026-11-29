@@ -43,10 +43,16 @@ pub(crate) fn par_chunks_mut_with_work<T: Send>(items: &mut [T], chunk: usize, w
     run_chunks(items, chunk, work, f);
 }
 
+/// The CPU's threads, read once (on Linux `available_parallelism` reads the cgroup files on every call).
+pub(crate) fn cpu_threads() -> usize {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+}
+
 fn run_chunks<T: Send>(items: &mut [T], chunk: usize, work: usize, f: impl Fn(usize, &mut [T]) + Sync) {
     let chunk = chunk.max(1);
     let chunks = items.len().div_ceil(chunk);
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(chunks);
+    let threads = cpu_threads().min(chunks);
     if threads <= 1 || work < MIN_PARALLEL_WORK {
         for (i, c) in items.chunks_mut(chunk).enumerate() {
             f(i * chunk, c);
@@ -71,7 +77,7 @@ fn run_chunks<T: Send>(items: &mut [T], chunk: usize, work: usize, f: impl Fn(us
 /// many values one item touches (a column's height), which decides whether threads are worth starting.
 pub(crate) fn par_map<R: Send>(count: usize, cost: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
     let mut out: Vec<Option<R>> = (0..count).map(|_| None).collect();
-    let per_chunk = (count / (4 * std::thread::available_parallelism().map_or(1, |n| n.get()))).max(1);
+    let per_chunk = (count / (4 * cpu_threads())).max(1);
     run_chunks(&mut out, per_chunk, count.saturating_mul(cost), |start, chunk| {
         for (k, slot) in chunk.iter_mut().enumerate() {
             *slot = Some(f(start + k));

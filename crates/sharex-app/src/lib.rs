@@ -498,6 +498,9 @@ fn check_cli_hotkey(cmd: &CliCommand, cx: &mut App) -> bool {
     if job == HotkeyType::None {
         return true;
     }
+    // A forwarded `sharex -RectangleRegion` (a compositor key binding) starts here; the second process's own start
+    // is not counted.
+    sharex_capture::profile::start(&format!("command -{} received", cmd.command));
     match cli_hotkey_file(cmd.parameter.as_deref(), resolve_cli_file_path) {
         CliHotkeyFile::None => jobs::execute_job_with_file(job, None, None, cx),
         CliHotkeyFile::Found(path) => jobs::execute_job_with_file(job, None, Some(path), cx),

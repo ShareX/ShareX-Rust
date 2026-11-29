@@ -106,11 +106,14 @@ impl Display {
         compositor::render(doc, composite, dirty);
         self.revision += 1;
         if size_changed {
-            self.tiles = tile_rects(bounds).into_iter().map(|rect| Tile { rect, image: tile_image(composite, rect, options) }).collect();
+            let rects = tile_rects(bounds);
+            let images = tile_images(composite, &rects, options);
+            self.tiles = rects.into_iter().zip(images).map(|(rect, image)| Tile { rect, image }).collect();
         } else {
-            for tile in self.tiles.iter_mut().filter(|t| t.rect.intersects_with(dirty)) {
-                let image = tile_image(composite, tile.rect, options);
-                self.stale.push(std::mem::replace(&mut tile.image, image));
+            let touched: Vec<usize> = (0..self.tiles.len()).filter(|&i| self.tiles[i].rect.intersects_with(dirty)).collect();
+            let rects: Vec<RectI> = touched.iter().map(|&i| self.tiles[i].rect).collect();
+            for (i, image) in touched.into_iter().zip(tile_images(composite, &rects, options)) {
+                self.stale.push(std::mem::replace(&mut self.tiles[i].image, image));
             }
         }
         Some(dirty)
@@ -291,6 +294,20 @@ fn straight_bgra(p: u32) -> [u8; 4] {
         }
     };
     [b, g, r, a]
+}
+
+/// [`tile_image`] for each of `rects`, in order. A full redraw makes hundreds of tiles, each on its own, so they are
+/// spread over the CPU's threads; a brush dab's one or two stay on this thread.
+fn tile_images(composite: &Pixmap, rects: &[RectI], o: &DisplayOptions) -> Vec<Arc<RenderImage>> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(rects.len());
+    if threads <= 1 || rects.len() < 4 {
+        return rects.iter().map(|&r| tile_image(composite, r, o)).collect();
+    }
+    let per = rects.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = rects.chunks(per).map(|part| scope.spawn(move || part.iter().map(|&r| tile_image(composite, r, o)).collect::<Vec<_>>())).collect();
+        parts.into_iter().flat_map(|p| p.join().expect("a tile thread panicked")).collect()
+    })
 }
 
 /// One tile of the display as a GPU image: GPUI takes straight BGRA, so the premultiplied pixels are divided back.
