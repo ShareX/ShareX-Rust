@@ -57,11 +57,13 @@ pub enum Row {
     Menu { label: Option<SharedString>, icon: Get<&'static str>, text: Get<SharedString>, menu: Rc<dyn Fn(&App) -> Vec<crate::flyout::FlyoutEntry>>, min_width: f32, enabled: Option<Get<bool>> },
     /// A color (`ColorPickerDropdown`): a button with a swatch that opens the color picker under it. Changes apply
     /// live.
-    Color { label: Option<SharedString>, get: Get<Rgba8>, set: Set<Rgba8> },
+    Color { label: Option<SharedString>, get: Get<Rgba8>, set: Set<Rgba8>, enabled: Option<Get<bool>> },
     /// A row shown only while `visible` is true (`IsVisible` bindings).
     Visible { visible: Get<bool>, row: Box<Row> },
     /// A row with the text it shows that the settings search can't read from it ([`Row::search_text`]).
     Searched { texts: Vec<SharedString>, row: Box<Row> },
+    /// A row with a tooltip on its label and control (`Row(label, editor, tooltip)`: `ToolTip.SetTip` on both).
+    Tip { text: SharedString, row: Box<Row> },
     /// Anything else, built on render.
     Custom(Build),
     /// A label with anything built on render in the control column (`Row(label, control)` with a control the
@@ -174,7 +176,7 @@ impl Row {
     }
 
     pub fn color(label: impl Into<SharedString>, get: impl Fn(&App) -> Rgba8 + 'static, set: impl Fn(Rgba8, &mut App) + 'static) -> Self {
-        Row::Color { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set) }
+        Row::Color { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), enabled: None }
     }
 
     /// Shows the row only while `visible` is true (`IsVisible` bindings).
@@ -188,10 +190,15 @@ impl Row {
         Row::Searched { texts: texts.into_iter().map(Into::into).collect(), row: Box::new(self) }
     }
 
+    /// Shows `text` as the row's tooltip ([`Row::Tip`]).
+    pub fn tooltip(self, text: impl Into<SharedString>) -> Self {
+        Row::Tip { text: text.into(), row: Box::new(self) }
+    }
+
     fn is_visible(&self, cx: &App) -> bool {
         match self {
             Row::Visible { visible, row } => visible(cx) && row.is_visible(cx),
-            Row::Searched { row, .. } => row.is_visible(cx),
+            Row::Searched { row, .. } | Row::Tip { row, .. } => row.is_visible(cx),
             _ => true,
         }
     }
@@ -199,7 +206,7 @@ impl Row {
     /// Enables the row only while `enabled` is true (`IsEnabled` bindings, and `EnabledCard`, which disables a card's
     /// controls while a hotkey inherits its section). It replaces any condition the row had, so give the whole one.
     /// A disabled row keeps its label's colour: an Avalonia `TextBlock` has no disabled look. Rows built on render
-    /// ([`Row::Custom`], [`Row::LabeledCustom`], [`Row::Color`], [`Row::Hint`]) are left as they are.
+    /// ([`Row::Custom`], [`Row::LabeledCustom`], [`Row::Hint`]) are left as they are.
     pub fn enabled_when(self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
         self.with_enabled(Rc::new(enabled))
     }
@@ -214,9 +221,11 @@ impl Row {
             Row::TextArea { label, get, set, min_height, .. } => Row::TextArea { label, get, set, min_height, enabled: e },
             Row::Number { label, min, max, step, single, get, set, suffix, .. } => Row::Number { label, min, max, step, single, get, set, suffix, enabled: e },
             Row::Buttons { buttons, .. } => Row::Buttons { buttons, enabled: e },
+            Row::Color { label, get, set, .. } => Row::Color { label, get, set, enabled: e },
             Row::TextButtons { get, set, buttons, spacing, height, .. } => Row::TextButtons { get, set, buttons, spacing, height, enabled: e },
             Row::Visible { visible, row } => Row::Visible { visible, row: Box::new(row.with_enabled(enabled)) },
             Row::Searched { texts, row } => Row::Searched { texts, row: Box::new(row.with_enabled(enabled)) },
+            Row::Tip { text, row } => Row::Tip { text, row: Box::new(row.with_enabled(enabled)) },
             r => r,
         }
     }
@@ -243,7 +252,7 @@ impl Row {
         match self {
             Row::Check { label, .. } | Row::Number { label, .. } => label.clone(),
             Row::Combo { label, .. } | Row::Text { label, .. } | Row::TextArea { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.clone().unwrap_or_default(),
-            Row::Visible { row, .. } | Row::Searched { row, .. } => row.control_name(),
+            Row::Visible { row, .. } | Row::Searched { row, .. } | Row::Tip { row, .. } => row.control_name(),
             _ => SharedString::default(),
         }
     }
@@ -253,7 +262,7 @@ impl Row {
             Row::Check { label, .. } | Row::Number { label, .. } | Row::LabeledCustom { label, .. } => Some(label),
             Row::Combo { label, .. } | Row::Text { label, .. } | Row::TextArea { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.as_deref(),
             Row::Hint(t) => Some(t),
-            Row::Visible { row, .. } | Row::Searched { row, .. } => row.label(),
+            Row::Visible { row, .. } | Row::Searched { row, .. } | Row::Tip { row, .. } => row.label(),
             _ => None,
         }
     }
@@ -266,7 +275,7 @@ impl Row {
     /// only an availability container hides text from the search, and the pages leave those rows out instead.
     fn search_texts(&self, cx: Option<&App>, out: &mut Vec<String>) {
         match self {
-            Row::Visible { row, .. } => return row.search_texts(cx, out),
+            Row::Visible { row, .. } | Row::Tip { row, .. } => return row.search_texts(cx, out),
             Row::Searched { texts, row } => {
                 out.extend(texts.iter().map(|t| t.to_string()));
                 return row.search_texts(cx, out);
@@ -443,6 +452,11 @@ pub struct SettingsView {
     on_change: Rc<dyn Fn(&mut App)>,
     /// Top margin of section titles: 4 in Application settings, 1 in Task settings.
     pub section_title_top: f32,
+    /// The vertical margin of hints ([`Row::Hint`]) and of `Button.compact`s ([`Row::Buttons`]): 0 in Application
+    /// settings, 4 in Task settings, whose `TextBlock.hint` and `Button.compact` styles set `Margin="0,4"`.
+    pub compact_margin: f32,
+    /// The space between [`Row::Buttons`]: 8 in Application settings, 6 in Task settings (`ButtonRow`'s spacing).
+    pub button_spacing: f32,
     /// Runs when a page is picked in the navigation, with its id (`SelectedNavigationItem`'s setter).
     pub on_select: Option<OnSelect>,
     /// The page a pick of each page selects, when it isn't that page (`TaskSettingsViewModel.SelectedNavigationItem`
@@ -561,6 +575,8 @@ impl SettingsView {
             _search_subscription: sub,
             on_change: Rc::new(on_change),
             section_title_top: 4.0,
+            compact_margin: 0.0,
+            button_spacing: 8.0,
             on_select: None,
             redirect: None,
             search_pick: None,
@@ -869,12 +885,12 @@ impl SettingsView {
                 // A disabled box takes no input and no pointer, so neither its menu nor its variables open, and Tab
                 // passes it by.
                 crate::focus::skip_input(&state, !enabled, cx);
-                let input = crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).disabled(!enabled), &state);
+                let input = crate::text_menu::input(disabled_text(crate::a11y::text_input(frame_input(&state), row.control_name()), enabled, &p), &state);
                 let input = match code_menu {
                     Some(entries) => input.code_menu(entries.clone()),
                     None => input,
                 };
-                let control = settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
+                let control = takes_no_pointer(settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d), enabled).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
             Row::TextArea { label, get, set, min_height, enabled } => {
@@ -981,7 +997,7 @@ impl SettingsView {
                 let spin = crate::a11y::RangeA11y::new(row.control_name(), number.borrow().value().unwrap_or(value), min, max, increment.to_f64());
                 let spin_dirs = (number.borrow().can_spin(true), number.borrow().can_spin(false));
                 let input = div()
-                    .child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center().disabled(!enabled), &state))
+                    .child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center().readonly(!enabled), &state))
                     .child(reveal_input(&state, cx));
                 // `NumericUpDown.form-control`: width 130, height `NumberBoxHeight` (40), a spinner on the right.
                 let control = spin
@@ -996,7 +1012,7 @@ impl SettingsView {
             }
             Row::Buttons { buttons, enabled } => {
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
-                let mut row = div().flex().gap(px(8.0));
+                let mut row = div().my(px(self.compact_margin)).flex().gap(px(self.button_spacing));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
                     row = row.child(button(SharedString::from(format!("{key}-{i}")), label.clone(), enabled, &p, &d, move |w, cx| action(w, cx)));
@@ -1019,8 +1035,8 @@ impl SettingsView {
                 }
                 // A disabled box takes no input and no pointer, and Tab passes it by, as a disabled button does.
                 crate::focus::skip_input(&state, !enabled, cx);
-                let input = crate::text_menu::input(frame_input(&state).disabled(!enabled), &state);
-                let mut row = div().flex().items_center().gap(px(*spacing)).child(settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d).min_w(px(300.0)).flex_1().when_some(*height, |b, h| b.h(px(h))).child(input).child(reveal_input(&state, cx)));
+                let input = crate::text_menu::input(disabled_text(frame_input(&state), enabled, &p), &state);
+                let mut row = div().flex().items_center().gap(px(*spacing)).child(takes_no_pointer(settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d), enabled).min_w(px(300.0)).flex_1().when_some(*height, |b, h| b.h(px(h))).child(input).child(reveal_input(&state, cx)));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
                     row = row.child(button(SharedString::from(format!("{key}-{i}")), label.clone(), enabled, &p, &d, move |w, cx| action(w, cx)));
@@ -1084,9 +1100,15 @@ impl SettingsView {
                 }
                 labeled(label, wrapper.into_any_element())
             }
-            Row::Color { label, get, set } => {
+            Row::Color { label, get, set, enabled } => {
                 let color = get(cx);
-                let open = self.open_color.as_ref().is_some_and(|(k, _, _)| *k == key);
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
+                let mut open = self.open_color.as_ref().is_some_and(|(k, _, _)| *k == key);
+                // The row was disabled (a hotkey's override turned off) with its picker open: it closes.
+                if open && !enabled {
+                    self.close_color_picker(cx);
+                    open = false;
+                }
                 let k = key.clone();
                 let (get, set) = (get.clone(), set.clone());
                 // `ColorPickerDropdown`: a 24px swatch (radius 4, 6px gap) and a 10px chevron, 62 x 40 as the C# app
@@ -1094,6 +1116,7 @@ impl SettingsView {
                 let button = crate::controls::DropdownButton::new(SharedString::from(format!("{key}-color")), div().mr(px(6.0)).child(crate::controls::color_swatch(color, 24.0, 4.0, false, &p)))
                     .name(row.control_name())
                     .open(open)
+                    .disabled(!enabled)
                     .on_click(cx.listener(move |v, _: &gpui::ClickEvent, window, cx| {
                         if v.open_color.as_ref().is_some_and(|(open, _, _)| *open == k) {
                             v.close_color_picker(cx);
@@ -1148,11 +1171,32 @@ impl SettingsView {
                 labeled(label, wrapper.into_any_element())
             }
             Row::Visible { row, .. } | Row::Searched { row, .. } => self.row(key, row, label_width, window, cx),
-            Row::Hint(text) => hint(text.clone(), &p).into_any_element(),
+            Row::Tip { text, row } => {
+                let text = text.clone();
+                div()
+                    .id(SharedString::from(format!("{key}-tip")))
+                    .tooltip(move |window, cx| crate::tooltip::Tooltip::view(text.clone(), window, cx))
+                    .child(self.row(key, row, label_width, window, cx))
+                    .into_any_element()
+            }
+            Row::Hint(text) => hint(text.clone(), &p).my(px(self.compact_margin)).into_any_element(),
             Row::Custom(build) => build(window, cx),
             Row::LabeledCustom { label, build } => labeled(&Some(label.clone()), build(window, cx)),
         }
     }
+}
+
+/// A settings `TextBox`'s input while the box is `enabled` or not. A disabled `TextBox` shows its text in
+/// `Text.Secondary` (`TextBox:disabled /template/ TextPresenter`), where a disabled input draws its text at half
+/// opacity: so a disabled box's input is read-only in that colour, and the box takes no pointer
+/// ([`takes_no_pointer`]) and Tab passes it by ([`crate::focus::skip_input`]).
+pub fn disabled_text(input: gpui::component::input::Input, enabled: bool, p: &sharex_theme::Palette) -> gpui::component::input::Input {
+    if enabled { input } else { input.readonly(true).text_color(hsla(p.text_secondary)) }
+}
+
+/// A box that takes no press while it is disabled, so its input neither takes the focus nor opens its menus.
+pub fn takes_no_pointer(frame: gpui::Div, enabled: bool) -> gpui::Div {
+    frame.when(!enabled, |f| f.capture_any_mouse_down(|_, _, cx| cx.stop_propagation()))
 }
 
 /// A `Button.compact` in a settings window: height `ControlMinHeight` (32), padding `ButtonPadding` (10,4).
