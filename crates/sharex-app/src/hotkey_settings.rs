@@ -468,7 +468,7 @@ impl Render for HotkeySettingsWindow {
             let job = hk.task_settings.job;
             let customized = !hk.task_settings.is_using_default_settings();
             let hotkey_text = hotkey_texts[index].clone();
-            let status = crate::hotkeys::status(&hk.hotkey_info, cx);
+            let status = crate::hotkeys::status(&hk.hotkey_info, job, cx);
             let (status_icon, status_color, status_text) = match status {
                 crate::hotkeys::HotkeyStatus::Registered => (i::CIRCLE_CHECK, Rgba8::rgb(0x13DD9A), tr(m::HotkeySettingsWindow_Registered)),
                 crate::hotkeys::HotkeyStatus::Failed => (i::CIRCLE_X, Rgba8::rgb(0xEF4444), tr(m::HotkeySettingsWindow_RegistrationFailed)),
@@ -676,8 +676,8 @@ impl Render for HotkeySettingsWindow {
                                 // This window's `Button.compact` is 34 tall with padding 9,4 (the settings windows' is 32, 10,4).
                                 .child(
                                     sharex_ui::form::compact_button("enable-hotkeys", tr(m::HotkeySettingsWindow_EnableHotkeys), true, &p, |_, cx| {
-                                        AppState::get_mut(cx).config.disable_hotkeys = false;
-                                        cx.refresh_windows();
+                                        // `EnableHotkeys`: `TaskHelpers.ToggleHotkeys(false)`, which registers them again.
+                                        crate::hotkeys::set_disabled(false, cx);
                                     })
                                     .h(px(34.0))
                                     .px(px(9.0)),

@@ -209,9 +209,9 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             tasks::open_path(&folder);
         }
         HotkeyType::DisableHotkeys => {
-            let state = AppState::get_mut(cx);
-            state.config.disable_hotkeys = !state.config.disable_hotkeys;
-            let text = if state.config.disable_hotkeys { m::TaskHelpers_ToggleHotkeys_Hotkeys_disabled_ } else { m::TaskHelpers_ToggleHotkeys_Hotkeys_enabled_ };
+            let disabled = !AppState::get(cx).config.disable_hotkeys;
+            crate::hotkeys::set_disabled(disabled, cx);
+            let text = if disabled { m::TaskHelpers_ToggleHotkeys_Hotkeys_disabled_ } else { m::TaskHelpers_ToggleHotkeys_Hotkeys_enabled_ };
             crate::notification::show_task_tip(&task.general(), tr(text), "ShareX", None, cx);
         }
         HotkeyType::ExitShareX => crate::exit(cx),
