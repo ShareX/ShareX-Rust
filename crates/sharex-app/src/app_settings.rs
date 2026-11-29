@@ -713,6 +713,8 @@ pub fn open(cx: &mut App) {
             // `Reload` and opening the Integration page read the startup state again (`RefreshStartWithWindows`).
             crate::startup::refresh(cx);
             let _ = handle.update(cx, |view, window, cx| {
+                // `StatusMessage`: the banner above the pages.
+                view.status = Some(std::rc::Rc::new(backup::status));
                 view.on_select = Some(std::rc::Rc::new(|id, cx| {
                     if id == "integration" {
                         crate::startup::refresh(cx);

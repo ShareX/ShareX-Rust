@@ -473,6 +473,9 @@ pub struct SettingsView {
     pub button_spacing: f32,
     /// Runs when a page is picked in the navigation, with its id (`SelectedNavigationItem`'s setter).
     pub on_select: Option<OnSelect>,
+    /// The text of the status banner above the pages (`StatusMessage`, `IsVisible="{Binding HasStatusMessage}"`), shown
+    /// while it is not empty.
+    pub status: Option<Rc<dyn Fn(&App) -> String>>,
     /// The page a pick of each page selects, when it isn't that page (`TaskSettingsViewModel.SelectedNavigationItem`
     /// selects the default task's General and Upload's first child). The list's keyboard stays on the page picked.
     pub redirect: Option<Rc<dyn Fn(&'static str) -> &'static str>>,
@@ -592,6 +595,7 @@ impl SettingsView {
             compact_margin: 0.0,
             button_spacing: 8.0,
             on_select: None,
+            status: None,
             redirect: None,
             search_pick: None,
             collapsed: HashSet::new(),
@@ -1664,10 +1668,47 @@ impl Render for SettingsView {
                 }))
             })
             .child(sidebar)
-            .child(crate::focus::scroll_viewer(div(), &page_scroll).id("settings-page").flex_1().h_full().overflow_y_scroll().track_scroll(&page_scroll).child(content).map(|d| crate::scroll_bar::reserve(d, &page_scroll, cx)).child(page_bar))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .children(self.status.as_ref().map(|s| s(cx)).filter(|t| !t.trim().is_empty()).map(|text| status_banner(text, &p)))
+                    .child(
+                        crate::focus::scroll_viewer(div(), &page_scroll)
+                            .id("settings-page")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&page_scroll)
+                            .child(content)
+                            .map(|d| crate::scroll_bar::reserve(d, &page_scroll, cx))
+                            .child(page_bar),
+                    ),
+            )
             // A message box over the window, where the system does not disable it: the window takes no clicks.
             .children(crate::message_box::owner_blocker(window.window_handle(), cx))
     }
+}
+
+/// The status banner above a settings window's pages (`Border Margin="20,10,20,0" Padding="12,8"` in
+/// `Control.Background` with a 1px border and radius 5, its `TextBlock` Normal and wrapping).
+fn status_banner(text: String, p: &sharex_theme::Palette) -> AnyElement {
+    div()
+        .mx(px(20.0))
+        .mt(px(10.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .bg(hsla(p.control_background))
+        .border_1()
+        .border_color(hsla(p.border))
+        .rounded(px(5.0))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(p.text))
+        .child(text)
+        .into_any_element()
 }
 
 /// `MinHeight` of a settings window.
