@@ -402,9 +402,32 @@ pub(super) fn resize_size_for(source: &RgbaImage, v: &Values) -> (u32, u32) {
     resize_target_size(source.width(), source.height(), v.int("width"), v.int("height"), v.bool("maintain_aspect_ratio"), anchor)
 }
 
-/// Resizes with a Catmull-Rom filter (`SKCubicResampler.CatmullRom`), on premultiplied colors so transparent
-/// pixels do not bleed their color into the edges.
+/// Resizes with a Catmull-Rom filter (`SKBitmap.Resize` with `SKCubicResampler.CatmullRom`): Skia draws the
+/// premultiplied image onto the new size, each pixel the cubic of the 4 x 4 source pixels around its centre, with no
+/// prefilter when it shrinks (see [`resize_catmull_rom`]).
 pub fn resize_image(source: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    let (width, height) = (width.max(1), height.max(1));
+    if (width, height) == source.dimensions() {
+        return source.clone();
+    }
+    let (sw, sh) = (source.width() as usize, source.height() as usize);
+    if super::helpers::straight_store() {
+        // From one unpremultiplied bitmap to another, Skia resamples the bytes as they are (measured), colours not
+        // clamped to alpha.
+        let out = catmull_rom(Src::new(source).px, sw, sh, width as usize, height as usize, |acc, a| {
+            let ch = |v: f32| round_half_even(v.clamp(0.0, 1.0) * 255.0) as u8;
+            [ch(acc[0]), ch(acc[1]), ch(acc[2]), round_half_even(a * 255.0) as u8]
+        });
+        return from_pixels(width, height, out);
+    }
+    let out = resize_catmull_rom(&premultiplied(Src::new(source).px), sw, sh, width as usize, height as usize);
+    from_pixels(width, height, out.into_iter().map(unpremultiply).collect())
+}
+
+/// A smooth resize for showing an image smaller or larger (the image viewer, previews, thumbnails): Catmull-Rom on
+/// premultiplied colours, widened when it shrinks so detail is averaged instead of skipped. Not the editor's Resize
+/// image effect, which is Skia's unfiltered draw ([`resize_image`]).
+pub fn resize_smooth(source: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     let (width, height) = (width.max(1), height.max(1));
     if (width, height) == source.dimensions() {
         return source.clone();
@@ -981,7 +1004,8 @@ fn skew(source: &RgbaImage, horizontally: f32, vertically: f32, auto_resize: boo
     // Huge angles near 89 degrees make enormous canvases; keep within what a pixmap can hold.
     let (nw, nh) = (nw.min(32_767), nh.min(32_767));
     let mut target = filled_pixmap(nw, nh, TRANSPARENT);
-    draw(&mut target, &to_pixmap(source), Transform::from_row(1.0, ky, kx, 1.0, ox, oy));
+    // `canvas.Translate(offset)` then `PreConcat(skew)`: x' = x + kx y + ox, y' = ky x + y + oy, sampled nearest.
+    draw_affine_nearest(&mut target, &to_pixmap(source), [1.0, kx, ox, ky, 1.0, oy]);
     from_pixmap(&target)
 }
 
@@ -1010,8 +1034,8 @@ fn tile_repeat(source: &RgbaImage, columns: i32, rows: i32) -> RgbaImage {
     let (cols, rows) = (columns.max(1), rows.max(1));
     let (w, h) = (source.width() as f32, source.height() as f32);
     let (tile_w, tile_h) = (w / cols as f32, h / rows as f32);
-    let tile = to_pixmap(&resize_image(source, tile_w.round().max(1.0) as u32, tile_h.round().max(1.0) as u32));
-    let full = tiny_skia::Rect::from_xywh(0.0, 0.0, tile.width() as f32, tile.height() as f32).expect("non-empty");
+    let tile = to_pixmap(source);
+    let full = tiny_skia::Rect::from_xywh(0.0, 0.0, w, h).expect("non-empty");
     let mut target = filled_pixmap(source.width(), source.height(), TRANSPARENT);
     for r in 0..rows {
         for c in 0..cols {
@@ -1470,6 +1494,14 @@ fn unpremultiply(p: [u8; 4]) -> Px {
 /// destination pixel center maps back into the source, where Skia's bicubic stage weighs the 4 x 4 nearest pixels
 /// (edges clamped), clamps the premultiplied result to its alpha and rounds.
 fn resize_catmull_rom(src: &[[u8; 4]], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<[u8; 4]> {
+    catmull_rom(src, sw, sh, dw, dh, |acc, a| {
+        let ch = |v: f32| round_half_even(v.clamp(0.0, a) * 255.0) as u8;
+        [ch(acc[0]), ch(acc[1]), ch(acc[2]), round_half_even(a * 255.0) as u8]
+    })
+}
+
+/// [`resize_catmull_rom`], each pixel's weighted sum and its alpha (clamped to 0..1) stored by `store`.
+fn catmull_rom(src: &[[u8; 4]], sw: usize, sh: usize, dw: usize, dh: usize, store: impl Fn([f32; 4], f32) -> [u8; 4] + Sync) -> Vec<[u8; 4]> {
     let (scale_x, scale_y) = (sw as f32 / dw as f32, sh as f32 / dh as f32);
     // Catmull-Rom (B = 0, C = 1/2) weights of the four taps around a sample whose fraction is `t`.
     let weights = |t: f32| -> [f32; 4] {
@@ -1499,9 +1531,7 @@ fn resize_catmull_rom(src: &[[u8; 4]], sw: usize, sh: usize, dw: usize, dh: usiz
                     acc[c] += wy[j] * line[c];
                 }
             }
-            let a = acc[3].clamp(0.0, 1.0);
-            let ch = |v: f32| round_half_even(v.clamp(0.0, a) * 255.0) as u8;
-            *d = [ch(acc[0]), ch(acc[1]), ch(acc[2]), round_half_even(a * 255.0) as u8];
+            *d = store(acc, acc[3].clamp(0.0, 1.0));
         }
     });
     Src::new(&img).px.to_vec()
@@ -1766,6 +1796,15 @@ mod tests {
         assert_eq!(skew(&src, 45.0, 0.0, true).dimensions(), (150, 50));
         assert_eq!(skew(&src, 0.0, 45.0, true).dimensions(), (100, 150));
         assert_eq!(skew(&src, 45.0, 0.0, false).dimensions(), (100, 50));
+    }
+
+    #[test]
+    fn a_nearly_singular_skew_does_not_overflow() {
+        // tan(h) * tan(v) close to 1 makes the inverse matrix huge; the fixed-point steps must wrap, not panic.
+        let src = gradient(100, 100);
+        for (h, v) in [(-3.0, -87.0), (45.447_6, 44.552_4), (20.0, 70.0)] {
+            let _ = skew(&src, h, v, false);
+        }
     }
 
     #[test]

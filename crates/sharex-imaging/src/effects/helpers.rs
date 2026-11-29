@@ -7,6 +7,29 @@ pub type Px = [u8; 4];
 
 pub const TRANSPARENT: Px = [0, 0, 0, 0];
 
+thread_local! {
+    static STRAIGHT_STORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the effect running on this thread is handed an unpremultiplied bitmap, as the Photo editor's smart filters
+/// do (`SmartFilterFactory.LibraryFunc` converts with `ToUnpremul`): its raw bytes are then the straight colours, and
+/// `SKBitmap.Pixels` reads and writes them as they are. The Image Editor's bitmaps are premultiplied (the default).
+pub fn straight_store() -> bool {
+    STRAIGHT_STORE.with(|s| s.get())
+}
+
+/// Runs `f` with [`straight_store`] set to `straight` on this thread, restoring it afterwards.
+pub fn with_store<R>(straight: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STRAIGHT_STORE.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(STRAIGHT_STORE.with(|s| s.replace(straight)));
+    f()
+}
+
 pub fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
@@ -135,13 +158,16 @@ pub fn par_rows(w: usize, h: usize, f: impl Fn(usize, &mut [Px]) + Sync) -> Rgba
         }
     } else {
         let rows_per = h.div_ceil(threads);
+        let straight = straight_store();
         std::thread::scope(|s| {
             for (chunk_index, chunk) in out.chunks_mut(rows_per * w).enumerate() {
                 let f = &f;
                 s.spawn(move || {
-                    for (i, row) in chunk.chunks_mut(w).enumerate() {
-                        f(chunk_index * rows_per + i, row);
-                    }
+                    with_store(straight, || {
+                        for (i, row) in chunk.chunks_mut(w).enumerate() {
+                            f(chunk_index * rows_per + i, row);
+                        }
+                    })
                 });
             }
         });
@@ -194,23 +220,164 @@ pub fn draw(target: &mut Pixmap, src: &Pixmap, transform: tiny_skia::Transform) 
     target.draw_pixmap(0, 0, src.as_ref(), &paint, transform, None);
 }
 
-/// Draws the `src_rect` part of `src` stretched over `dst_rect`, source over (`DrawBitmap(src, srcRect, dstRect)`).
-/// Same-size copies use the nearest pixel so they stay sharp at fractional offsets.
+/// Draws the `src_rect` part of `src` stretched over `dst_rect`, source over (`DrawBitmap(src, srcRect, dstRect)`
+/// without a paint): SkiaSharp 3 samples it with `SKSamplingOptions.Default`, the nearest pixel, whatever the scale.
 pub fn draw_rect(target: &mut Pixmap, src: &Pixmap, src_rect: tiny_skia::Rect, dst_rect: tiny_skia::Rect) {
     if src_rect.width() <= 0.0 || src_rect.height() <= 0.0 {
         return;
     }
-    let sx = dst_rect.width() / src_rect.width();
-    let sy = dst_rect.height() / src_rect.height();
-    let transform = tiny_skia::Transform::from_row(sx, 0.0, 0.0, sy, dst_rect.left() - src_rect.left() * sx, dst_rect.top() - src_rect.top() * sy);
-    let quality = if (sx - 1.0).abs() < 1e-4 && (sy - 1.0).abs() < 1e-4 {
-        tiny_skia::FilterQuality::Nearest
-    } else {
-        tiny_skia::FilterQuality::Bilinear
+    // The rectangle is filled without antialiasing: the pixels from its rounded left and top edges to its rounded
+    // right and bottom ones (`SkScan::FillRect`). Each takes the source pixel under its centre through the inverse
+    // of `SkMatrix::RectToRect(src, dst)`, as Skia's nearest sampler steps it (`SkBitmapProcStateAutoMapper`): the
+    // row's first centre mapped in float, then fixed point (32.32 across, 16.16 down) biased one unit toward the
+    // top left, so a centre that maps exactly onto a pixel edge takes the pixel before it. SkiaSharp's build maps the
+    // row with a fused multiply-add and the first column without one (measured: either other way picks other pixels
+    // where a centre lands within a float step of a pixel edge).
+    let (tw, th) = (target.width() as i64, target.height() as i64);
+    let round = |v: f32| (v + 0.5).floor() as i64;
+    let (x0, x1) = (round(dst_rect.left()).max(0), round(dst_rect.right()).min(tw));
+    let (y0, y1) = (round(dst_rect.top()).max(0), round(dst_rect.bottom()).min(th));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    // `SkBitmapDevice::drawImageRect` first extracts the source rectangle rounded out, and maps into that subset.
+    let (sw, sh) = (src.width() as i64, src.height() as i64);
+    let (left, top) = (src_rect.left().floor().max(0.0), src_rect.top().floor().max(0.0));
+    let (right, bottom) = ((src_rect.right().ceil() as i64).min(sw), (src_rect.bottom().ceil() as i64).min(sh));
+    let (ox, oy) = (left as i64, top as i64);
+    if ox >= right || oy >= bottom {
+        return;
+    }
+    let (sub_w, sub_h) = (right - ox, bottom - oy);
+    let (src_l, src_t) = (src_rect.left() - left, src_rect.top() - top);
+    let sx = dst_rect.width() / (src_rect.right() - left - src_l);
+    let sy = dst_rect.height() / (src_rect.bottom() - top - src_t);
+    let tx = dst_rect.left() - src_l * sx;
+    let ty = dst_rect.top() - src_t * sy;
+    let (inv_x, inv_y) = (1.0 / sx, 1.0 / sy);
+    let (inv_tx, inv_ty) = (-tx * inv_x, -ty * inv_y);
+    let dx = (inv_x as f64 * 4_294_967_296.0) as i64;
+    let src_px = src.pixels();
+    let stride = target.width() as usize;
+    let dst_px = target.pixels_mut();
+    for y in y0..y1 {
+        let fy = ((y as f32 + 0.5).mul_add(inv_y, inv_ty) * 65536.0) as i64 - 1;
+        let sy = ((fy >> 16).clamp(0, sub_h - 1) + oy) as usize;
+        let fx = (((x0 as f32 + 0.5) * inv_x + inv_tx) as f64 * 4_294_967_296.0) as i64 - 65536;
+        for x in x0..x1 {
+            let u = (fx + (x - x0) * dx) >> 32;
+            let s = src_px[sy * sw as usize + (u.clamp(0, sub_w - 1) + ox) as usize];
+            let d = &mut dst_px[y as usize * stride + x as usize];
+            *d = src_over_premultiplied(s, *d);
+        }
+    }
+}
+
+/// Draws `src` through the affine matrix `m` (`[sx, kx, tx, ky, sy, ty]`, mapping source to target) with no paint
+/// (`DrawBitmap(src, 0, 0)` under a canvas matrix): SkiaSharp 3 samples the nearest pixel and fills the mapped
+/// rectangle without antialiasing. The rectangle's edges are walked as Skia's scan converter does (`SkEdge::setLine`
+/// in 26.6 fixed point, truncated; x at each row's centre in 16.16, spans from the rounded left to the rounded right), and each
+/// pixel takes the source pixel under its centre as `nofilter_affine` steps it (the row's first centre through the
+/// inverse matrix, then 32.32 fixed point biased one unit toward the top left).
+pub fn draw_affine_nearest(target: &mut Pixmap, src: &Pixmap, m: [f32; 6]) {
+    let [sx, kx, tx, ky, sy, ty] = m;
+    let (w, h) = (src.width() as f32, src.height() as f32);
+    // `Affine_vpts`: (x sx + y kx) + tx.
+    let map = |x: f32, y: f32| ((x * sx + y * kx) + tx, (x * ky + y * sy) + ty);
+    let corners = [map(0.0, 0.0), map(w, 0.0), map(w, h), map(0.0, h)];
+    // `SkMatrix::invert` of an affine matrix, in double.
+    let det = sx as f64 * sy as f64 - kx as f64 * ky as f64;
+    if det == 0.0 || !det.is_finite() {
+        return;
+    }
+    let inv_det = 1.0 / det;
+    let i_sx = (sy as f64 * inv_det) as f32;
+    let i_kx = (-(kx as f64) * inv_det) as f32;
+    let i_tx = ((kx as f64 * ty as f64 - sy as f64 * tx as f64) * inv_det) as f32;
+    let i_ky = (-(ky as f64) * inv_det) as f32;
+    let i_sy = (sx as f64 * inv_det) as f32;
+    let i_ty = ((ky as f64 * tx as f64 - sx as f64 * ty as f64) * inv_det) as f32;
+    let frac = |v: f32| (v as f64 * 4_294_967_296.0) as i64;
+    let (dx, dy) = (frac(i_sx), frac(i_ky));
+
+    // The edges in 26.6, as `SkEdge::setLine` keeps them: first and last row, x at the first row's centre, slope.
+    struct Edge {
+        first: i32,
+        last: i32,
+        x: i64,
+        dx: i64,
+    }
+    // `int(p.fX * 64)`, truncated (Skia is built without `SK_RASTERIZE_EVEN_ROUNDING`).
+    let fdot6 = |v: f32| (v * 64.0) as i32 as i64;
+    let mut edges = Vec::new();
+    for i in 0..4 {
+        let (p0, p1) = (corners[i], corners[(i + 1) % 4]);
+        let (mut x0, mut y0, mut x1, mut y1) = (fdot6(p0.0), fdot6(p0.1), fdot6(p1.0), fdot6(p1.1));
+        if y0 > y1 {
+            std::mem::swap(&mut x0, &mut x1);
+            std::mem::swap(&mut y0, &mut y1);
+        }
+        let (top, bot) = ((y0 + 32) >> 6, (y1 + 32) >> 6);
+        if top == bot {
+            continue;
+        }
+        let (ddx, ddy) = (x1 - x0, y1 - y0);
+        // `SkFDot6Div`.
+        let slope = if ddx == (ddx as i16) as i64 { (ddx << 16) / ddy } else { ((ddx << 16) / ddy).clamp(i32::MIN as i64, i32::MAX as i64) };
+        let d = ((top << 6) + 32) - y0;
+        let x = (x0 + ((slope * d) >> 16)) << 10;
+        edges.push(Edge { first: top as i32, last: bot as i32 - 1, x, dx: slope });
+    }
+    let (tw, th) = (target.width() as i64, target.height() as i64);
+    let (max_x, max_y) = (src.width() as i64 - 1, src.height() as i64 - 1);
+    let src_px = src.pixels();
+    let sw = src.width() as usize;
+    let stride = target.width() as usize;
+    let dst_px = target.pixels_mut();
+    let first = edges.iter().map(|e| e.first).min().unwrap_or(0).max(0);
+    let last = edges.iter().map(|e| e.last).max().unwrap_or(-1).min(th as i32 - 1);
+    let mut xs = Vec::with_capacity(4);
+    for y in first..=last {
+        xs.clear();
+        for e in &edges {
+            if (e.first..=e.last).contains(&y) {
+                xs.push((e.x + e.dx * (y - e.first) as i64 + 0x8000) >> 16);
+            }
+        }
+        xs.sort_unstable();
+        for span in xs.chunks_exact(2) {
+            let (l, r) = (span[0].max(0), span[1].min(tw));
+            if l >= r {
+                continue;
+            }
+            let (px, py) = (l as f32 + 0.5, y as f32 + 0.5);
+            // A skew close to singular makes the inverse huge; the fixed-point steps wrap as Skia's do instead of
+            // overflowing, and the clamp picks an edge texel.
+            let mut fx = frac(px * i_sx + (py * i_kx + i_tx)).wrapping_sub(65536);
+            let mut fy = frac(px * i_ky + (py * i_sy + i_ty)).wrapping_sub(65536);
+            for x in l..r {
+                let (u, v) = ((fx >> 32).clamp(0, max_x) as usize, (fy >> 32).clamp(0, max_y) as usize);
+                let d = &mut dst_px[y as usize * stride + x as usize];
+                *d = src_over_premultiplied(src_px[v * sw + u], *d);
+                fx = fx.wrapping_add(dx);
+                fy = fy.wrapping_add(dy);
+            }
+        }
+    }
+}
+
+/// Skia's source over of premultiplied 8-bit pixels: `s + d * (255 - sa) / 255`, rounded.
+fn src_over_premultiplied(s: PremultipliedColorU8, d: PremultipliedColorU8) -> PremultipliedColorU8 {
+    let sa = s.alpha();
+    if sa == 255 {
+        return s;
+    }
+    let inv = 255 - sa as u32;
+    let m = |sc: u8, dc: u8| {
+        let p = dc as u32 * inv + 128;
+        (sc as u32 + ((p + (p >> 8)) >> 8)).min(255) as u8
     };
-    let pattern = tiny_skia::Pattern::new(src.as_ref(), tiny_skia::SpreadMode::Pad, quality, 1.0, transform);
-    let paint = tiny_skia::Paint { shader: pattern, anti_alias: false, ..Default::default() };
-    target.fill_rect(dst_rect, &paint, tiny_skia::Transform::identity(), None);
+    PremultipliedColorU8::from_rgba(m(s.red(), d.red()), m(s.green(), d.green()), m(s.blue(), d.blue()), m(sa, d.alpha())).unwrap_or(s)
 }
 
 /// Source-over of a straight-alpha pixel onto another, both straight alpha.
@@ -238,6 +405,9 @@ pub fn over(dst: Px, src: Px) -> Px {
 
 /// `source.Pixels` of a premultiplied `SKBitmap`: the straight colors, with no color under zero alpha.
 pub fn skia_pixels(image: &RgbaImage) -> Vec<Px> {
+    if straight_store() {
+        return Src::new(image).px.to_vec();
+    }
     Src::new(image).px.iter().map(|&c| if c[3] == 0 { TRANSPARENT } else { c }).collect()
 }
 

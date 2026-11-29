@@ -109,7 +109,7 @@ fn resample(image: &RgbaImage, target: (u32, u32)) -> Arc<RenderImage> {
     if target == image.dimensions() {
         to_render_image(image.clone())
     } else {
-        to_render_image(sharex_imaging::effects::resize_image(image, target.0, target.1))
+        to_render_image(sharex_imaging::effects::resize_smooth(image, target.0, target.1))
     }
 }
 

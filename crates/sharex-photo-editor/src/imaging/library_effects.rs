@@ -314,9 +314,9 @@ pub fn apply(recipe: &SmartFilterRecipe, source: &Pixmap) -> Pixmap {
             values.bool("maintain_aspect_ratio"),
             effects::ResizeAnchor::LargestDimension,
         );
-        effects::resize_image(&straight, w, h)
+        effects::on_unpremultiplied_bitmap(|| effects::resize_image(&straight, w, h))
     } else {
-        definition.apply(&straight, &values)
+        definition.apply_unpremultiplied(&straight, &values)
     };
     premultiply(&result)
 }

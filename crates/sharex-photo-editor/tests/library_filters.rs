@@ -162,7 +162,7 @@ fn the_random_effects_are_the_known_ones() {
         let mut alt = def.defaults();
         alternate(&mut alt);
         let differs = [def.defaults(), alt].iter().any(|values| {
-            let run = || library_effects::premultiply(&def.apply(&library_effects::unpremultiply(&source), values));
+            let run = || library_effects::premultiply(&def.apply_unpremultiplied(&library_effects::unpremultiply(&source), values));
             let first = run();
             (0..4).any(|_| run().data() != first.data())
         });
@@ -221,7 +221,7 @@ fn effect_runs() -> (HashMap<String, Pixmap>, String) {
 }
 
 /// The measured difference of every effect run from C#'s, in `library_baseline.txt`: `name max channels`. The effects
-/// are `sharex-imaging`'s port of the Image Editor's (#198); 83 of them differ from C# even at their defaults on this
+/// are `sharex-imaging`'s port of the Image Editor's (#198); 57 of them differ from C# at their defaults on this
 /// image. The test fails when a run gets further from C# than its baseline; `PE_WRITE_BASELINE=1` rewrites it.
 fn baseline() -> HashMap<String, (u8, usize)> {
     read_text("library_baseline.txt")
@@ -311,7 +311,9 @@ fn resize_and_integer_sliders_follow_csharp() {
     let resized = library_effects::apply(&recipe(resize.full_name, &[("width", "m:100"), ("height", "m:100"), ("maintain_aspect_ratio", "b:1")]), &portrait);
     assert_eq!(format!("{}x{}", resized.width(), resized.height()), size_of("resize/portrait"));
     // The pixels are the shared resizer's at that size (it differs from Skia's, #198).
-    let expected = library_effects::premultiply(&sharex_imaging::effects::resize_image(&library_effects::unpremultiply(&portrait), 100, 120));
+    let expected = library_effects::premultiply(&sharex_imaging::effects::on_unpremultiplied_bitmap(|| {
+        sharex_imaging::effects::resize_image(&library_effects::unpremultiply(&portrait), 100, 120)
+    }));
     assert_eq!(resized.data(), expected.data());
     // Outline's size is an integer slider: 2.5 rounds to 2 and 3.5 to 4, as `Math.Round` does.
     let outline = LibraryType::by_id("outline").unwrap();
@@ -337,7 +339,7 @@ fn a_library_recipe_runs_its_effect_on_exactly_the_stored_values() {
         let mut values = def.defaults();
         alternate(&mut values);
         let recipe = library_effects::create_library(t, def.name, &values, 0).recipe.unwrap();
-        let direct = library_effects::premultiply(&def.apply(&library_effects::unpremultiply(&source), &values));
+        let direct = library_effects::premultiply(&def.apply_unpremultiplied(&library_effects::unpremultiply(&source), &values));
         assert_eq!(library_effects::apply(&recipe, &source).data(), direct.data(), "{}", t.id);
     }
 }
