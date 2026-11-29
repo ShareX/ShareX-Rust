@@ -59,7 +59,12 @@ pub fn menu_gesture(id: &str, settings: &EditorSettings) -> Option<Gesture> {
 /// `CommandRegistry.Match`: the first command, in registration order, one of whose gestures is the keystroke (GPUI's
 /// key name and exactly these modifiers).
 pub fn find(key: &str, ctrl: bool, shift: bool, alt: bool, meta: bool, settings: &EditorSettings) -> Option<&'static CommandDef> {
-    all().iter().find(|c| gesture_of(c.id, settings).is_some_and(|text| text.split(',').filter_map(parse).any(|g| matches(&g, key, ctrl, shift, alt, meta))))
+    find_by(settings, |g| matches(g, key, ctrl, shift, alt, meta))
+}
+
+/// [`find`] with the keystroke test given: the first command one of whose gestures passes `test`.
+pub fn find_by(settings: &EditorSettings, test: impl Fn(&Gesture) -> bool) -> Option<&'static CommandDef> {
+    all().iter().find(|c| gesture_of(c.id, settings).is_some_and(|text| text.split(',').filter_map(parse).any(|g| test(&g))))
 }
 
 /// What the commands' `CanExecute` and `IsChecked` read beyond the editor: the copied frames and whether ShareX can

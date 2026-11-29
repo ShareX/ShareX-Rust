@@ -4,6 +4,9 @@
 
 mod table;
 
+/// Matching a keystroke to a gesture, for the window's key dispatch (the Pixel editor uses it too).
+pub use crate::menu_bar::keystroke_matches;
+
 use sharex_l10n::{photo_editor as s, tr, Key};
 use sharex_photo_editor::text::TextAntiAlias;
 use sharex_photo_editor::AdjustmentKind;

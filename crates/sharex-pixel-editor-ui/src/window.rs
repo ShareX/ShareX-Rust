@@ -68,6 +68,7 @@ pub struct PixelEditorWindow {
     /// The options bar's number boxes and open lists.
     pub(crate) options_bar: crate::options_bar::OptionsBarState,
     pub(crate) toolbar: crate::toolbar::ToolbarState,
+    pub(crate) menu_bar: crate::menus::MenuBarState,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -218,6 +219,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             spring_return: None,
             options_bar: Default::default(),
             toolbar: Default::default(),
+            menu_bar: Default::default(),
         });
         view.update(cx, |v, cx| {
             v.track_placement(window);
@@ -360,50 +362,6 @@ impl PixelEditorWindow {
         cx.notify();
     }
 
-    /// Runs a menu, start screen or tool command (`Execute`). So far the view toggles of the options bar; the rest
-    /// come with the commands (#125, part 5).
-    pub(crate) fn execute(&mut self, command: &str, _window: &mut Window, cx: &mut Context<Self>) {
-        if crate::options_bar::run_view_toggle(&mut self.editor.settings, command) {
-            // `View` commands redraw the overlay; the onion skin composites again (`InvalidateCanvas`).
-            if command == "frame.onionSkin" {
-                self.editor.invalidate_canvas(None);
-            } else {
-                self.editor.invalidate_overlay();
-            }
-            cx.notify();
-            return;
-        }
-        match command {
-            "color.swap" => {
-                self.editor.swap_colors();
-                cx.notify();
-                return;
-            }
-            "color.default" => {
-                self.editor.set_foreground(sharex_pixel_editor::argb::BLACK);
-                self.editor.set_background(sharex_pixel_editor::argb::WHITE);
-                cx.notify();
-                return;
-            }
-            _ => {}
-        }
-        if command == "edit.defineBrush" {
-            self.define_brush(cx);
-            return;
-        }
-        log::warn!("Pixel editor: the {command} command is not ported yet");
-    }
-
-    /// `edit.defineBrush`: the selection becomes the brush in use and goes first in the library; the selection is
-    /// dropped and a tool that doesn't paint gives way to the Pencil.
-    fn define_brush(&mut self, cx: &mut Context<Self>) {
-        let Some(tip) = self.editor.sprite().and_then(sharex_pixel_editor::sprite_ops::selection_brush) else { return };
-        crate::brush_library::add(&mut self.editor.settings.brushes, &tip);
-        self.pick_brush(Some(tip));
-        self.editor.set_selection(None);
-        self.after_tool(cx);
-    }
-
     /// A start screen template: a new sprite of that size (`OpenSprite(sprite, History_New)`).
     pub(crate) fn open_template(&mut self, template: (i32, i32), _window: &mut Window, cx: &mut Context<Self>) {
         self.tools.open_sprite(&mut self.editor, crate::start::template_sprite(template), Some(tr(s::History_New)));
@@ -516,7 +474,7 @@ impl PixelEditorWindow {
                         None => div().size(px(m::TITLE_ICON_SIZE)).into_any_element(),
                     }),
             )
-            .child(menu_bar())
+            .child(self.menu_bar(cx))
             .child(drag().flex_1());
         let title = div()
             .flex_shrink(1.0)
@@ -571,27 +529,6 @@ impl PixelEditorWindow {
 
 /// The command palette's default shortcut (`R("help.commandPalette", ..., "Ctrl+Shift+P")`).
 const COMMAND_PALETTE_GESTURE: &str = "Ctrl+Shift+P";
-
-/// The top level menus of `EditorCommands.MainMenu`. Their items come with the commands (#125, part 5).
-pub(crate) const MENUS: [sharex_l10n::Key; 9] =
-    [s::Menu_File, s::Menu_Edit, s::Menu_Sprite, s::Menu_Layer, s::Menu_Frame, s::Menu_Select, s::Menu_Effects, s::Menu_View, s::Menu_Help];
-
-/// The menu headers (`Menu > MenuItem` of the Photo editor theme: 24 high, 9,3 padding, radius 3, the hover fill).
-fn menu_bar() -> impl IntoElement {
-    div().flex_none().h(px(m::MENU_HEIGHT)).px(px(m::MENU_PADDING_X)).flex().items_center().children(MENUS.into_iter().enumerate().map(|(i, key)| {
-        div()
-            .id(("px-menu", i))
-            .h(px(m::MENU_HEADER_HEIGHT))
-            .px(px(m::MENU_HEADER_PADDING_X))
-            .rounded(px(m::MENU_HEADER_RADIUS))
-            .flex()
-            .items_center()
-            .whitespace_nowrap()
-            .text_color(hsla(c::TEXT))
-            .hover(|s| s.bg(hsla(c::HOVER)))
-            .child(chrome::access_text(tr(key)).0)
-    }))
-}
 
 impl PixelEditorWindow {
     /// The status bar: the zoom box, the sprite's size and frame and the pointer's readout on the left, the status
@@ -698,6 +635,17 @@ impl PixelEditorWindow {
         if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
+        // An access key opens its menu (`_File`: Alt+F), not while the title bar with the menu isn't shown; an open
+        // menu has the other keys.
+        let full_screen = window.is_fullscreen();
+        let title_bar = layout::visibility(&self.editor.settings, self.panels_hidden, full_screen, self.editor.sprite().is_some()).title_bar;
+        if title_bar && self.menu_access_key(&e.keystroke, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.menu_open() {
+            return;
+        }
         // An open list or menu of the options bar closes on Escape.
         if e.keystroke.key == "escape" && (self.options_bar.open_combo.is_some() || self.options_bar.preset_menu.is_some()) {
             self.options_bar.open_combo = None;
@@ -718,7 +666,7 @@ impl PixelEditorWindow {
             cx.stop_propagation();
             return;
         }
-        if self.tool_key(&e.keystroke, cx) {
+        if self.tool_key(&e.keystroke, window, cx) {
             cx.stop_propagation();
         }
     }
@@ -866,6 +814,7 @@ impl Render for PixelEditorWindow {
             .child(body)
             .child(status_bar)
             .children(self.options_popup_layer(cx))
+            .children(self.menu_layer(cx))
             // Where the system can't disable the window under a dialog, a layer takes its clicks.
             .children(sharex_photo_editor_ui::dialogs::owner_blocker(window.window_handle(), cx));
         // The brush previews no longer drawn leave the GPU.
@@ -945,7 +894,7 @@ mod tests {
 
     #[test]
     fn menus_are_the_csharp_main_menu() {
-        let shown: Vec<String> = super::MENUS.iter().map(|&k| sharex_photo_editor_ui::chrome::access_text(sharex_l10n::tr(k)).0).collect();
+        let shown: Vec<String> = crate::commands::MENU_HEADERS.iter().map(|&k| sharex_photo_editor_ui::chrome::access_text(sharex_l10n::tr(k)).0).collect();
         assert_eq!(shown, ["File", "Edit", "Sprite", "Layer", "Frame", "Select", "Effects", "View", "Help"]);
     }
 }
