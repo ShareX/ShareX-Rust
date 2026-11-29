@@ -424,6 +424,31 @@ pub fn resize_image(source: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     from_pixels(width, height, out.into_iter().map(unpremultiply).collect())
 }
 
+/// A smooth resize for showing an image smaller or larger (the image viewer, previews, thumbnails): Catmull-Rom on
+/// premultiplied colours, widened when it shrinks so detail is averaged instead of skipped. Not the editor's Resize
+/// image effect, which is Skia's unfiltered draw ([`resize_image`]).
+pub fn resize_smooth(source: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    let (width, height) = (width.max(1), height.max(1));
+    if (width, height) == source.dimensions() {
+        return source.clone();
+    }
+    let premultiplied = image::Rgba32FImage::from_fn(source.width(), source.height(), |x, y| {
+        let [r, g, b, a] = source.get_pixel(x, y).0;
+        let a = a as f32 / 255.0;
+        image::Rgba([r as f32 / 255.0 * a, g as f32 / 255.0 * a, b as f32 / 255.0 * a, a])
+    });
+    let resized = image::imageops::resize(&premultiplied, width, height, image::imageops::FilterType::CatmullRom);
+    RgbaImage::from_fn(width, height, |x, y| {
+        let [r, g, b, a] = resized.get_pixel(x, y).0;
+        let a = a.clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return image::Rgba([0, 0, 0, 0]);
+        }
+        let c = |v: f32| ((v / a).clamp(0.0, 1.0) * 255.0).round() as u8;
+        image::Rgba([c(r), c(g), c(b), (a * 255.0).round() as u8])
+    })
+}
+
 // ----- image effects -----
 
 /// `ScaleImageEffect`: a percentage of 0 follows the other side.

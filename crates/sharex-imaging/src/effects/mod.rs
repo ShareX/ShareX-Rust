@@ -13,7 +13,7 @@ mod manipulations;
 pub mod skia;
 
 pub use manipulations::{
-    auto_crop, crop, flip, resize_canvas, resize_image, resize_target_size, rotate, rotate_180, rotate_90_clockwise,
+    auto_crop, crop, flip, resize_canvas, resize_image, resize_smooth, resize_target_size, rotate, rotate_180, rotate_90_clockwise,
     rotate_90_counter_clockwise, ResizeAnchor,
 };
 
