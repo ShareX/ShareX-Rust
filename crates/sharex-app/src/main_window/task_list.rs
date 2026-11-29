@@ -484,20 +484,19 @@ impl MainWindow {
             .children(self.task_list.pointer.as_ref().map(|pointer| sharex_ui::list_item::pointer_area(id.to_string().into(), pointer)))
             .child(line)
             .when(keyboard_focused, |d| d.child(row_focus_adorner(&p)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
-            .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.release_task_right(e.position, window, cx)))
-            // List rows select on click and open on double-click, like the ShareX 21 task list (`OnTaskRowDoubleTapped`).
-            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                // A press that became a drag opens nothing.
-                if e.click_count() != 2 || this.selection.suppress_click || this.selection.file_drag.passed() {
-                    return;
-                }
-                let command = AppState::get(cx).tasks.iter().find(|t| t.id == id).and_then(try_open_command);
-                if let Some(command) = command {
-                    command.run();
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                this.press_task(id, &e.modifiers, e.position, window, cx);
+                // `OnTaskRowDoubleTapped`: Avalonia raises `DoubleTapped` on the second press, so the row opens then,
+                // not on its release (#763); not with Ctrl or Shift held.
+                if e.click_count == 2 && !this.selection.suppress_click {
+                    let command = AppState::get(cx).tasks.iter().find(|t| t.id == id).and_then(try_open_command);
+                    if let Some(command) = command {
+                        command.run();
+                    }
                 }
             }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.release_task_right(e.position, window, cx)))
             .into_any_element()
     }
 }
