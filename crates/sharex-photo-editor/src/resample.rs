@@ -359,7 +359,9 @@ fn par_rows(dst: &mut Dst, y0: i32, y1: i32, width: i32, band: impl Fn(&mut Dst,
     if tests::SERIAL.with(|s| s.get()) {
         return band(dst, y0, y1);
     }
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(rows);
+    // Read once: on Linux `available_parallelism` reads the cgroup files on every call.
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let threads = (*THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))).min(rows);
     // Below about 64k pixels the threads cost more than they save.
     if threads <= 1 || rows * width.max(0) as usize <= 65_536 {
         return band(dst, y0, y1);
