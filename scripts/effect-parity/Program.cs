@@ -55,10 +55,21 @@ static class Program
         }
         using var src = SKBitmap.Decode(args[1]);
         using var bgra = src.Copy(SKColorType.Bgra8888);
-        using var outBmp = effect.Apply(bgra, new ImageEffectContext(false));
+        // STRAIGHT=1: hand the effect an unpremultiplied bitmap, as the Photo editor's smart filters do
+        // (SmartFilterFactory.ToUnpremul).
+        using var input = Environment.GetEnvironmentVariable("STRAIGHT") == "1" ? ToUnpremul(bgra) : bgra.Copy();
+        using var outBmp = effect.Apply(input, new ImageEffectContext(false));
         using var img = SKImage.FromBitmap(outBmp);
         using var data = img.Encode(SKEncodedImageFormat.Png, 100);
         File.WriteAllBytes(args[2], data.ToArray());
         return 0;
+    }
+
+    static SKBitmap ToUnpremul(SKBitmap source)
+    {
+        SKBitmap result = new(new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul));
+        using SKPixmap pixmap = source.PeekPixels();
+        pixmap.ReadPixels(result.Info, result.GetPixels(), result.RowBytes);
+        return result;
     }
 }

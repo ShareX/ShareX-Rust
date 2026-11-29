@@ -564,9 +564,10 @@ impl AfterUploadWindow {
                             let _ = view.update(cx, |this, cx| this.select(index, cx));
                         })
                     })
-                    // `OnFormatDoubleTapped` (on the second release here, #763).
-                    .on_click(cx.listener(move |this, e: &ClickEvent, _, _| {
-                        if e.click_count() == 2 {
+                    // `OnFormatDoubleTapped`, on the second press as Avalonia raises `DoubleTapped` (#763). The first press
+                    // already selected the row.
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &gpui::MouseDownEvent, _, _| {
+                        if e.click_count == 2 {
                             this.copy_selected();
                         }
                     })),

@@ -111,7 +111,7 @@ impl PackagerWindow {
         let current = PathBuf::from(self.package.read(cx).value().to_string());
         let start = current.parent().map(Path::to_path_buf).unwrap_or_else(|| self.effects_folder.clone());
         let name = current.file_name().map(|n| n.to_string_lossy().into_owned());
-        let receiver = cx.prompt_for_new_path(&start, name.as_deref());
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&start, name.as_deref(), &[sharex_ui::save_dialog::FileType::new(tr(s::ImageEffectPackagerWindow_File_type), &["sxie"])], cx);
         let state = self.package.clone();
         cx.spawn_in(window, async move |_, cx| {
             if let Ok(Ok(Some(mut path))) = receiver.await {

@@ -25,6 +25,8 @@ sharex-imaging.workspace = true
 rxing.workspace = true
 # Analyze image: the image in the providers' JSON requests (the same crate and version `sharex-uploaders` uses).
 base64 = "0.22"
+# Directory indexer: names sorted as .NET's culture comparison does (the ICU root collation), accents and non-Latin scripts included.
+icu_collator = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

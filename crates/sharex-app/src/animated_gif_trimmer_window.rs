@@ -597,7 +597,7 @@ impl GifTrimmerWindow {
             Some(Ok(request)) => request,
         };
         let dir = input.parent().map(Path::to_path_buf).unwrap_or_default();
-        let receiver = cx.prompt_for_new_path(&dir, Some(&gif::default_output_file_name(&input)));
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&gif::default_output_file_name(&input)), &[sharex_ui::save_dialog::FileType::new(tr(t::AnimatedGifTrimmer_GifFiles), &["gif"])], cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(output))) = receiver.await else { return };
             let cancel = Arc::new(AtomicBool::new(false));

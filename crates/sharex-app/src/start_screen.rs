@@ -232,6 +232,52 @@ pub fn mini_window_svg(choice: ThemeChoice, accent_start: Rgba8, accent_end: Rgb
 // The window that sizes to its content: shared with the icon pack question and the message box.
 pub(crate) use sharex_ui::size_to_content::{fit_window, measure, text_block, Fit, Placement};
 
+/// The flags drawn so far, by language index and scale in percent (they are the same in every window).
+type FlagCache = HashMap<(usize, u32), Option<Arc<RenderImage>>>;
+
+thread_local! {
+    static FLAGS: RefCell<FlagCache> = RefCell::new(HashMap::new());
+}
+
+/// A language's flag at 16x12 (`Border Width="16" Height="12"`, the image stretched to fill it); none for Automatic.
+fn flag(language: SupportedLanguage, window: &Window) -> Option<Arc<RenderImage>> {
+    let scale = window.scale_factor();
+    let key = (language.index(), (scale * 100.0).round() as u32);
+    FLAGS.with_borrow_mut(|flags| {
+        flags
+            .entry(key)
+            .or_insert_with(|| {
+                let svg = sharex_icons::flag(flag_country(language)?)?;
+                svg_image(svg, 16.0, 12.0, scale)
+            })
+            .clone()
+    })
+}
+
+/// The icon or flag before a language (`LanguageOption`'s `Grid Width="16" Height="16"`), in the Start screen and in
+/// Application settings: the language icon for Automatic, otherwise the 16x12 flag with radius 2 and a faint 1px border.
+pub(crate) fn language_mark(language: SupportedLanguage, p: &Palette, window: &Window) -> AnyElement {
+    let mark = div().size(px(16.0)).flex_none().flex().items_center().justify_center();
+    if language == SupportedLanguage::Automatic {
+        return mark.child(icon(i::LANGUAGE, 16.0, p.text)).into_any_element();
+    }
+    match flag(language, window) {
+        Some(image) => mark
+            .child(
+                div()
+                    .relative()
+                    .w(px(16.0))
+                    .h(px(12.0))
+                    .rounded(px(2.0))
+                    .overflow_hidden()
+                    .child(img(ImageSource::Render(image)).w(px(16.0)).h(px(12.0)))
+                    .child(div().absolute().inset_0().rounded(px(2.0)).border_1().border_color(hsla(Rgba8::argb(0x26000000)))),
+            )
+            .into_any_element(),
+        None => mark.into_any_element(),
+    }
+}
+
 /// An SVG drawn at `w` x `h` logical pixels at the window's scale, ready to paint.
 pub(crate) fn svg_image(svg: &[u8], w: f32, h: f32, scale: f32) -> Option<Arc<RenderImage>> {
     let bmp = sharex_icons::rasterize_svg(svg, (w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32)?;
@@ -327,7 +373,6 @@ pub struct StartScreen {
     on_closed: Rc<RefCell<Option<OnClosed>>>,
     logo: Option<(u32, Arc<RenderImage>)>,
     minis: HashMap<(u8, u32, u32, u32), Arc<RenderImage>>,
-    flags: HashMap<(usize, u32), Option<Arc<RenderImage>>>,
     glyph: Option<(f32, bool, Arc<RenderImage>)>,
     language_open: bool,
     picker: Option<(Entity<ColorPicker>, Subscription)>,
@@ -352,7 +397,6 @@ impl StartScreen {
             on_closed,
             logo: None,
             minis: HashMap::new(),
-            flags: HashMap::new(),
             glyph: None,
             language_open: false,
             picker: None,
@@ -458,18 +502,6 @@ impl StartScreen {
         Some(image)
     }
 
-    fn flag(&mut self, language: SupportedLanguage, window: &mut Window) -> Option<Arc<RenderImage>> {
-        let scale = window.scale_factor();
-        let key = (language.index(), (scale * 100.0).round() as u32);
-        self.flags
-            .entry(key)
-            .or_insert_with(|| {
-                let svg = sharex_icons::flag(flag_country(language)?)?;
-                // `Border Width="16" Height="12"`, the image stretched to fill it.
-                svg_image(svg, 16.0, 12.0, scale)
-            })
-            .clone()
-    }
 
     /// Fluent's `ComboBox` `DropDownGlyph`: a 12px wide chevron path in `ComboBoxDropDownGlyphForeground`
     /// (`TextFillColorSecondary`: white at 77% on dark, black at 62% on light).
@@ -787,28 +819,8 @@ impl StartScreen {
         self.choices(Choices::Spacing, "start-spacing", items, true, p, window, cx).gap(px(12.0)).into_any_element()
     }
 
-    /// The icon or flag before a language (`Grid Width="16" Height="16"`): the language icon for Automatic, otherwise
-    /// the 16x12 flag with radius 2 and a faint 1px border.
     fn language_mark(&mut self, language: SupportedLanguage, p: &Palette, window: &mut Window) -> AnyElement {
-        let mark = div().size(px(16.0)).flex_none().flex().items_center().justify_center();
-        if language == SupportedLanguage::Automatic {
-            return mark.child(icon(i::LANGUAGE, 16.0, p.text)).into_any_element();
-        }
-        match self.flag(language, window) {
-            Some(image) => mark
-                .child(
-                    div()
-                        .relative()
-                        .w(px(16.0))
-                        .h(px(12.0))
-                        .rounded(px(2.0))
-                        .overflow_hidden()
-                        .child(img(ImageSource::Render(image)).w(px(16.0)).h(px(12.0)))
-                        .child(div().absolute().inset_0().rounded(px(2.0)).border_1().border_color(hsla(Rgba8::argb(0x26000000)))),
-                )
-                .into_any_element(),
-            None => mark.into_any_element(),
-        }
+        language_mark(language, p, window)
     }
 
     fn language_row(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

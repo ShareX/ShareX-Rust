@@ -328,7 +328,7 @@ pub fn contact_sheet(frames: &[Thumbnail], info: Option<&str>, options: &Options
         let max = options.max_thumbnail_width;
         if max > 0 && image.width() > max {
             let h = (max as f32 / image.width() as f32 * image.height() as f32) as u32;
-            image = sharex_imaging::effects::resize_image(&image, max, h.max(1));
+            image = sharex_imaging::effects::resize_smooth(&image, max, h.max(1));
         }
         images.push(image);
     }
@@ -358,7 +358,7 @@ pub fn contact_sheet(frames: &[Thumbnail], info: Option<&str>, options: &Options
                 }
             }
             let frame = &images[index];
-            let frame = if frame.dimensions() != (tw, th) { sharex_imaging::effects::resize_image(frame, tw, th) } else { frame.clone() };
+            let frame = if frame.dimensions() != (tw, th) { sharex_imaging::effects::resize_smooth(frame, tw, th) } else { frame.clone() };
             blit(&mut pixmap, &frame, x, y);
             if options.draw_border {
                 // `DrawRectangleProper`: a 1px line on the frame's outermost pixels.

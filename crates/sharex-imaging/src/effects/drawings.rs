@@ -392,13 +392,26 @@ fn border(source: &RgbaImage, v: &Values) -> RgbaImage {
         _ => None,
     };
     let half = s / 2.0;
-    let rect = if outside {
-        tiny_skia::Rect::from_ltrb(half, half, nw as f32 - half, nh as f32 - half)
+    let (right, bottom) = if outside { (nw as f32 - half, nh as f32 - half) } else { (sw as f32 - half, sh as f32 - half) };
+    // A first dash as long as the whole rectangle leaves it closed, joined at its first corner as an undashed one is
+    // (measured against SkiaSharp; tiny-skia's dash would open it there).
+    let perimeter = 2.0 * ((right - half).abs() + (bottom - half).abs());
+    let intervals = intervals.filter(|i| i[0] < perimeter);
+    // An inside border wider than half the image inverts the rectangle. `DrawRect` sorts it, but a dashed one is
+    // stroked as the path of the rectangle as given (`SkPath::Rect`, from its left top corner clockwise), which puts
+    // the dash's open ends at the unsorted corner.
+    let path = if intervals.is_some() {
+        let mut pb = PathBuilder::new();
+        pb.move_to(half, half);
+        pb.line_to(right, half);
+        pb.line_to(right, bottom);
+        pb.line_to(half, bottom);
+        pb.close();
+        pb.finish()
     } else {
-        tiny_skia::Rect::from_ltrb(half, half, sw as f32 - half, sh as f32 - half)
+        tiny_skia::Rect::from_ltrb(half.min(right), half.min(bottom), half.max(right), half.max(bottom)).map(PathBuilder::from_rect)
     };
-    if let Some(rect) = rect {
-        let path = PathBuilder::from_rect(rect);
+    if let Some(path) = path {
         let stroke = tiny_skia::Stroke { width: s, dash: intervals.and_then(|i| tiny_skia::StrokeDash::new(i, 0.0)), ..Default::default() };
         canvas.stroke_path(&path, &paint(v.color("color")), &stroke, tiny_skia::Transform::identity(), None);
     }

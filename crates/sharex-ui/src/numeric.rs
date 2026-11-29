@@ -86,6 +86,17 @@ impl Decimal {
         Decimal::parse(&format!("{v}")).unwrap_or(Decimal::ZERO)
     }
 
+    /// The same number with at least `scale` digits after the point (`2` becomes `2.0` for 1), when it fits.
+    pub fn with_min_scale(self, scale: u32) -> Self {
+        if self.scale >= scale {
+            return self;
+        }
+        match self.widen(scale) {
+            Some(mantissa) if mantissa.abs() <= MAX_MANTISSA => Decimal { mantissa, scale },
+            _ => self,
+        }
+    }
+
     /// A `float` setting as the box's `Value` takes it (`(decimal)value`, which .NET 11 converts exactly): 0.3f is
     /// 0.300000011920928955078125, and a value with more than 28 digits after the point is rounded to 28.
     pub fn from_f32(v: f32) -> Self {
@@ -319,6 +330,8 @@ pub struct NumberBox {
     editing: bool,
     /// The setting is a `float` ([`NumberBox::single`]).
     single: bool,
+    /// The setting is a `decimal` read from the settings file ([`NumberBox::json_decimal`]).
+    json_decimal: bool,
     /// The setting's value as the box last knew it: what it opened with, what typing or the spinner stored, or a
     /// change it took from somewhere else.
     seen: f64,
@@ -328,7 +341,7 @@ impl NumberBox {
     /// A box over a setting that holds `stored`, for numbers `min..=max`.
     pub fn new(stored: f64, min: f64, max: f64) -> Self {
         let (min, max) = (Decimal::from_f64(min), Decimal::from_f64(max));
-        NumberBox { value: Some(Decimal::from_f64(stored)), min, max: max.max(min), refused: false, editing: false, single: false, seen: stored }
+        NumberBox { value: Some(Decimal::from_f64(stored)), min, max: max.max(min), refused: false, editing: false, single: false, json_decimal: false, seen: stored }
     }
 
     /// The setting is a `float`: its value is taken as `(decimal)value` ([`Decimal::from_f32`]), so a box over 0.3f
@@ -339,8 +352,22 @@ impl NumberBox {
         self
     }
 
+    /// The setting is a `decimal`, which the C# app reads from its settings file as Json.NET wrote it, with at least
+    /// one digit after the point (`0.0`, `2.0`): a `decimal` keeps those digits, so the box shows them.
+    pub fn json_decimal(mut self) -> Self {
+        self.json_decimal = true;
+        self.value = Some(self.decimal(self.seen));
+        self
+    }
+
     fn decimal(&self, stored: f64) -> Decimal {
-        if self.single { Decimal::from_f32(stored as f32) } else { Decimal::from_f64(stored) }
+        if self.single {
+            Decimal::from_f32(stored as f32)
+        } else if self.json_decimal {
+            Decimal::from_f64(stored).with_min_scale(1)
+        } else {
+            Decimal::from_f64(stored)
+        }
     }
 
     /// The box's value as a number, for screen readers.
@@ -634,5 +661,16 @@ mod tests {
         b.typed("9");
         assert_eq!(b.render(4.0, false).as_deref(), Some("4"));
         assert!(b.can_spin(true));
+        // A decimal setting shows what Json.NET wrote, at least one digit after the point, and steps from it; typed
+        // text shows as typed.
+        let mut b = NumberBox::new(0.0, 0.0, 60.0).json_decimal();
+        assert_eq!(b.text(), "0.0");
+        b.spin(true, d("0.1"));
+        assert_eq!(b.text(), "0.1");
+        assert_eq!(b.render(2.0, false).as_deref(), Some("2.0"));
+        assert_eq!(NumberBox::new(1.25, 0.0, 60.0).json_decimal().text(), "1.25");
+        b.render(2.0, true);
+        b.typed("3");
+        assert_eq!(b.text(), "3");
     }
 }
