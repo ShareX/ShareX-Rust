@@ -106,18 +106,17 @@ pub fn close(layout: &mut Vec<PanelGroupLayout>, id: &str) {
     layout.retain(|g| !g.panels.is_empty());
 }
 
-/// `MovePanel`: the panel into group `target` (by index before the move), or into a new group at the bottom.
+/// `MovePanel`: the panel into group `target` (its index when the menu opened), or into a new group at the bottom;
+/// the groups left empty go after it's in, as in the reference, so the index still names the group.
 pub fn move_to(layout: &mut Vec<PanelGroupLayout>, id: &str, target: Option<usize>) {
-    // The target by identity, as the groups before it may go once empty.
-    let marker = target.and_then(|t| layout.get(t)).map(|g| g.panels.clone());
     for group in layout.iter_mut() {
         group.panels.retain(|p| p != id);
         if group.selected.as_deref() == Some(id) {
             group.selected = group.panels.first().cloned();
         }
     }
-    let index = match marker.and_then(|m| layout.iter().position(|g| m.iter().filter(|p| *p != id).eq(g.panels.iter()))) {
-        Some(i) => i,
+    let index = match target.filter(|&t| t < layout.len()) {
+        Some(t) => t,
         None => {
             layout.push(PanelGroupLayout::default());
             layout.len() - 1
@@ -140,58 +139,35 @@ pub fn press_tab(group: &mut PanelGroupLayout, id: &str, double: bool) {
     }
 }
 
-/// The groups' heights in a dock `height` tall (`Grid` rows: a collapsed group is its 26px header; the others share
-/// the rest by their `Height` stars, at least 0.2, each at least 60), less the splitters between them.
-pub fn group_heights(layout: &[PanelGroupLayout], height: f32) -> Vec<f32> {
-    const HEADER: f32 = 26.0;
+/// A splitter between groups `above` and `above + 1` dragged by `dy` from where the rows were `heights` and their
+/// stars `stars` (`GridSplitter`): the two rows trade height, neither below its 60 minimum, and their stars follow;
+/// the other rows keep theirs.
+pub fn drag_stars(stars: &[f64], heights: &[f32], above: usize, dy: f32) -> Vec<f64> {
     const MIN: f32 = 60.0;
-    let splitters = SPLITTER * layout.len().saturating_sub(1) as f32;
-    let fixed: f32 = layout.iter().filter(|g| g.collapsed).count() as f32 * HEADER;
-    let room = (height - splitters - fixed).max(0.0);
-    let stars: f32 = layout.iter().filter(|g| !g.collapsed).map(|g| g.height.max(0.2) as f32).sum();
-    // Avalonia gives each star row its share, raises those under their minimum to it, and shares the rest again.
-    let mut sizes: Vec<Option<f32>> = layout.iter().map(|g| g.collapsed.then_some(HEADER)).collect();
-    let mut left = room;
-    let mut open_stars = stars;
-    loop {
-        let mut changed = false;
-        for (i, g) in layout.iter().enumerate() {
-            if sizes[i].is_some() {
-                continue;
-            }
-            let star = g.height.max(0.2) as f32;
-            if open_stars > 0.0 && left * star / open_stars < MIN {
-                sizes[i] = Some(MIN);
-                left -= MIN;
-                open_stars -= star;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    layout
-        .iter()
-        .enumerate()
-        .map(|(i, g)| sizes[i].unwrap_or_else(|| if open_stars > 0.0 { left.max(0.0) * g.height.max(0.2) as f32 / open_stars } else { 0.0 }))
-        .collect()
-}
-
-/// A splitter between groups `above` and `above + 1` dragged by `dy`: the two rows trade height, neither below its
-/// minimum, and their stars follow (`GridSplitter`); the other rows keep theirs.
-pub fn drag_splitter(layout: &mut [PanelGroupLayout], heights: &[f32], above: usize, dy: f32) {
-    const MIN: f32 = 60.0;
+    let mut out = stars.to_vec();
     let below = above + 1;
-    if below >= layout.len() || layout[above].collapsed || layout[below].collapsed {
-        return;
+    if below >= stars.len() || below >= heights.len() {
+        return out;
     }
     let total = heights[above] + heights[below];
+    if total <= 0.0 {
+        return out;
+    }
     let top = (heights[above] + dy).clamp(MIN.min(total / 2.0), (total - MIN).max(total / 2.0));
-    let stars = layout[above].height.max(0.2) + layout[below].height.max(0.2);
-    if total > 0.0 {
-        layout[above].height = stars * (top / total) as f64;
-        layout[below].height = stars * ((total - top) / total) as f64;
+    let pair = stars[above].max(0.2) + stars[below].max(0.2);
+    out[above] = pair * (top / total) as f64;
+    out[below] = pair * ((total - top) / total) as f64;
+    out
+}
+
+/// `SaveLayout`: each expanded group's height as the share of the dock it takes, times the number of groups (a
+/// collapsed group keeps its stars).
+pub fn saved_heights(layout: &mut [PanelGroupLayout], heights: &[f32], dock_height: f32) {
+    let count = layout.len() as f32;
+    for (group, h) in layout.iter_mut().zip(heights) {
+        if !group.collapsed && dock_height > 0.0 {
+            group.height = (h / dock_height * count) as f64;
+        }
     }
 }
 
@@ -246,18 +222,26 @@ mod tests {
     }
 
     #[test]
-    fn groups_share_the_dock_by_their_stars_and_a_collapsed_one_is_its_header() {
-        let l = default_layout();
-        let h = group_heights(&l, 4.8 + 18.0);
-        // 4.8 stars over 4.8px would be under the 60px minimum: every row gets 60.
-        assert!(h.iter().all(|&v| v == 60.0));
-        // The reference's dock at 1500 x 920: 824 high, groups 176, 210, 269 and 151 (rounded).
-        let h = group_heights(&l, 824.0);
-        assert_eq!(h.iter().map(|v| v.round()).collect::<Vec<_>>(), vec![176.0, 210.0, 269.0, 151.0]);
-        assert!((h[2] / h[3] - 1.6 / 0.9).abs() < 0.01);
-        let mut c = l.clone();
-        c[0].collapsed = true;
-        assert_eq!(group_heights(&c, 824.0)[0], 26.0);
+    fn a_splitter_trades_the_two_rows_and_saving_keeps_their_share() {
+        let stars = vec![1.0, 1.0, 1.0];
+        let moved = drag_stars(&stars, &[100.0, 100.0, 100.0], 0, 30.0);
+        assert!((moved[0] - 1.3).abs() < 1e-6 && (moved[1] - 0.7).abs() < 1e-6 && moved[2] == 1.0);
+        // Never under 60.
+        let clamped = drag_stars(&stars, &[100.0, 100.0, 100.0], 0, 90.0);
+        assert!((clamped[1] - 0.6).abs() < 1e-6);
+        let mut l = default_layout();
+        saved_heights(&mut l, &[176.0, 210.0, 269.0, 151.0], 824.0);
+        assert!((l[0].height - 176.0 / 824.0 * 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn moving_into_a_group_after_an_emptied_one_finds_it_by_index() {
+        let mut l = vec![
+            PanelGroupLayout { panels: vec!["color".into()], selected: Some("color".into()), ..Default::default() },
+            PanelGroupLayout { panels: vec!["layers".into()], selected: Some("layers".into()), ..Default::default() },
+        ];
+        move_to(&mut l, "color", Some(1));
+        assert_eq!(ids(&l), vec![vec!["layers", "color"]]);
     }
 
     #[test]

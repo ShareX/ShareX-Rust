@@ -330,6 +330,8 @@ impl PhotoEditorWindow {
     /// Opens the menu under header `index` (closing it when it is the one open); from the keyboard (an access key)
     /// with its first item selected, as `Open(item, selectFirst: true)`.
     fn open_menu_at(&mut self, index: usize, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A tab menu of the dock goes as a main menu opens (the access keys reach the window past it).
+        self.dock.menu = None;
         if self.open_menu.as_ref().is_some_and(|(i, _)| *i == index) {
             self.close_menu(cx);
             return;
@@ -448,7 +450,7 @@ impl PhotoEditorWindow {
             WindowBounds::Fullscreen(_) => layout::save_window_state(&mut self.settings, WindowShown::Other),
         }
         // `Panels.SaveLayout`.
-        self.settings.panels = self.dock.layout.clone();
+        self.settings.panels = self.dock.saved_layout();
         self.settings.save(self.services.settings_file_path.as_deref());
     }
 

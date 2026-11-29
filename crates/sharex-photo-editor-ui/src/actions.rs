@@ -292,10 +292,12 @@ impl PhotoEditorWindow {
                 self.settings.right_dock_visible = true;
                 self.settings.right_dock_width = 300.0;
                 self.dock.layout = crate::dock::default_layout();
+                self.dock.changed();
                 cx.notify();
             }
             _ if id.starts_with("window.panel.") => {
                 crate::dock::toggle(&mut self.dock.layout, &id["window.panel.".len()..]);
+                self.dock.changed();
                 cx.notify();
             }
             "window.workspace.save" => {
