@@ -192,6 +192,8 @@ impl PhotoEditorWindow {
         if let Some((get, set)) = toggle(id) {
             let on = get(&self.settings);
             set(&mut self.settings, !on);
+            // `Toggle` ends with `ApplyVisibility`.
+            self.apply_visibility();
             cx.notify();
             return;
         }

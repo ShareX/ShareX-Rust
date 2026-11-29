@@ -240,11 +240,13 @@ impl PhotoEditorWindow {
             return;
         }
         self.active = Some(index);
+        // `ActivateView` ends with `ApplyVisibility`.
+        self.apply_visibility();
         cx.notify();
     }
 
-    /// `CloseViewAsync`: closes a document, taking the task document's image first, and activates its neighbour.
-    /// (A document only gets unsaved changes once editing commands exist, which bring the save prompt with them.)
+    /// `CloseViewAsync` after its save prompt ([`Self::request_close`]): closes a document, taking the task
+    /// document's image first, and activates its neighbour (or applies visibility for the empty workspace).
     pub(crate) fn close_view(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.docs.len() {
             return;
@@ -267,6 +269,7 @@ impl PhotoEditorWindow {
             Some(a) if a > index => Some(a - 1),
             other => other,
         };
+        self.apply_visibility();
         if self.active.is_none() {
             self.refresh_start_screen();
             // The canvas isn't laid out while the start screen shows; the next document fits against its next layout.
@@ -275,7 +278,7 @@ impl PhotoEditorWindow {
         cx.notify();
     }
 
-    /// `ShowMessage`. The editor's own message dialog comes with its dialogs; until then ShareX's message box.
+    /// `ShowMessage`.
     pub(crate) fn show_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         // `DialogBuilder.ShowMessageAsync`, titled with the editor's name.
         crate::dialogs::message(window.window_handle(), tr(s::PhotoEditorWindow_PhotoEditor).to_string(), text, |_| {}, cx);
@@ -1097,7 +1100,10 @@ impl Render for PhotoEditorWindow {
             if vis.start_screen { d.child(start_screen::render(self, cx)) } else { d.flex().flex_col().child(self.canvas_area(vis.rulers, cx)) }
         });
         let tabs = self.tabs(cx);
+        let center_width = self.dock.center_width();
         let center = div()
+            .relative()
+            .child(gpui::canvas(move |b, _, _| center_width.set(f32::from(b.size.width)), |_, _, _, _| {}).absolute().inset_0())
             .flex_1()
             .min_w_0()
             .flex()
@@ -1114,7 +1120,7 @@ impl Render for PhotoEditorWindow {
         };
         let cursor_info = if self.active.is_some() { self.cursor_info.clone() } else { String::new() };
         let dock = self.dock_view(cx);
-        let gutter = self.dock_gutter(dock_width, self.canvas.get().width.max(0.0), cx);
+        let gutter = self.dock_gutter(dock_width, cx);
         let body = div()
             .flex_1()
             .min_h_0()
@@ -1139,6 +1145,10 @@ impl Render for PhotoEditorWindow {
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(c::TEXT))
             .on_key_down(cx.listener(Self::on_key_down))
+            // A tab's right press opens its menu on the release, wherever in the window that is; a release outside
+            // it forgets the press.
+            .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| v.right_release(e.position, window, cx)))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(|v, _: &gpui::MouseUpEvent, _, _| v.dock.forget_right_press()))
             // Tab is the window's focus action (`TogglePanels` in the reference, which takes it before focus moves).
             .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, _, cx| {
                 if v.open_menu.is_none() {

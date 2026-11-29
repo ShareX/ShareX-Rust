@@ -139,24 +139,64 @@ pub fn press_tab(group: &mut PanelGroupLayout, id: &str, double: bool) {
     }
 }
 
-/// A splitter between groups `above` and `above + 1` dragged by `dy` from where the rows were `heights` and their
-/// stars `stars` (`GridSplitter`): the two rows trade height, neither below its 60 minimum, and their stars follow;
-/// the other rows keep theirs.
-pub fn drag_stars(stars: &[f64], heights: &[f32], above: usize, dy: f32) -> Vec<f64> {
+/// A row of the dock's grid while splitters move it (`RowDefinition.Height`): a star row (its stars), a pixel row,
+/// or an automatic one (a collapsed group's header).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Row {
+    Star(f64),
+    Px(f32),
+    Auto,
+}
+
+/// The rows a splitter's move starts from (`GridSplitter.InitializeData`): each star row's stars become its drawn
+/// height, so moving pixels between two rows leaves the others where they are; a row a splitter already made a
+/// pixel row stays one; a collapsed group is automatic.
+pub fn start_rows(layout: &[PanelGroupLayout], heights: &[f32], live: Option<&[Row]>) -> Vec<Row> {
+    layout
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let h = heights.get(i).copied().unwrap_or(0.0);
+            match live.and_then(|l| l.get(i)) {
+                Some(Row::Px(px)) => Row::Px(*px),
+                Some(Row::Star(_)) => Row::Star(h as f64),
+                _ if g.collapsed => Row::Auto,
+                _ => Row::Star(h as f64),
+            }
+        })
+        .collect()
+}
+
+/// The splitter between rows `above` and `above + 1` moved by `d` from `start` (their drawn `heights`), as
+/// `GridSplitter` moves it: between two star rows the pixels go from one to the other, neither under its 60
+/// minimum; with one star row, the other becomes a pixel row of its height plus or minus the move (at least 0, and
+/// leaving the star row 60); with two automatic rows, the upper one becomes a pixel row taken from the star rows'
+/// room over their minimums.
+pub fn move_rows(start: &[Row], heights: &[f32], above: usize, d: f32) -> Vec<Row> {
     const MIN: f32 = 60.0;
-    let mut out = stars.to_vec();
+    let mut out = start.to_vec();
     let below = above + 1;
-    if below >= stars.len() || below >= heights.len() {
+    if below >= start.len() || below >= heights.len() {
         return out;
     }
-    let total = heights[above] + heights[below];
-    if total <= 0.0 {
-        return out;
+    let (ha, hb) = (heights[above], heights[below]);
+    let star = |r: Row| matches!(r, Row::Star(_));
+    match (star(start[above]), star(start[below])) {
+        (true, true) => {
+            let total = ha + hb;
+            if total >= 2.0 * MIN {
+                let a = (ha + d).clamp(MIN, total - MIN);
+                out[above] = Row::Star(a as f64);
+                out[below] = Row::Star((total - a) as f64);
+            }
+        }
+        (true, false) => out[below] = Row::Px((hb - d).clamp(0.0, hb + (ha - MIN).max(0.0))),
+        (false, true) => out[above] = Row::Px((ha + d).clamp(0.0, ha + (hb - MIN).max(0.0))),
+        (false, false) => {
+            let room: f32 = start.iter().zip(heights).filter(|(r, _)| star(**r)).map(|(_, h)| (h - MIN).max(0.0)).sum();
+            out[above] = Row::Px((ha + d).clamp(0.0, ha + room));
+        }
     }
-    let top = (heights[above] + dy).clamp(MIN.min(total / 2.0), (total - MIN).max(total / 2.0));
-    let pair = stars[above].max(0.2) + stars[below].max(0.2);
-    out[above] = pair * (top / total) as f64;
-    out[below] = pair * ((total - top) / total) as f64;
     out
 }
 
@@ -169,6 +209,12 @@ pub fn saved_heights(layout: &mut [PanelGroupLayout], heights: &[f32], dock_heig
             group.height = (h / dock_height * count) as f64;
         }
     }
+}
+
+/// The dock's width as its splitter moves it by `d` (left is negative): at least 200 (`MinWidth`) and at most the
+/// width it had and the centre column's (`budget`) together.
+pub fn dock_width(start: f32, d: f32, budget: f32) -> f32 {
+    (start - d).clamp(200.0, budget.max(200.0))
 }
 
 #[cfg(test)]
@@ -222,16 +268,49 @@ mod tests {
     }
 
     #[test]
-    fn a_splitter_trades_the_two_rows_and_saving_keeps_their_share() {
-        let stars = vec![1.0, 1.0, 1.0];
-        let moved = drag_stars(&stars, &[100.0, 100.0, 100.0], 0, 30.0);
-        assert!((moved[0] - 1.3).abs() < 1e-6 && (moved[1] - 0.7).abs() < 1e-6 && moved[2] == 1.0);
+    fn a_splitter_moves_pixels_between_its_two_rows_only() {
+        // Rows 60, 120, 120 (stars 0.2, 1, 1): the first splitter down 10 gives 70, 110, 120.
+        let l = vec![
+            PanelGroupLayout { panels: vec!["color".into()], height: 0.2, ..Default::default() },
+            PanelGroupLayout { panels: vec!["layers".into()], height: 1.0, ..Default::default() },
+            PanelGroupLayout { panels: vec!["history".into()], height: 1.0, ..Default::default() },
+        ];
+        let heights = [60.0, 120.0, 120.0];
+        let rows = move_rows(&start_rows(&l, &heights, None), &heights, 0, 10.0);
+        assert_eq!(rows, vec![Row::Star(70.0), Row::Star(110.0), Row::Star(120.0)]);
         // Never under 60.
-        let clamped = drag_stars(&stars, &[100.0, 100.0, 100.0], 0, 90.0);
-        assert!((clamped[1] - 0.6).abs() < 1e-6);
+        let rows = move_rows(&start_rows(&l, &heights, None), &heights, 0, 90.0);
+        assert_eq!(rows[1], Row::Star(60.0));
+    }
+
+    #[test]
+    fn a_collapsed_row_beside_a_splitter_becomes_a_pixel_row() {
+        let mut l = default_layout();
+        l[0].collapsed = true;
+        l[1].collapsed = true;
+        let heights = [26.0, 26.0, 400.0, 300.0];
+        let start = start_rows(&l, &heights, None);
+        assert_eq!(start[0], Row::Auto);
+        // Two collapsed rows: the upper one grows, the lower stays automatic.
+        let rows = move_rows(&start, &heights, 0, 20.0);
+        assert_eq!((rows[0], rows[1]), (Row::Px(46.0), Row::Auto));
+        // A collapsed row over a star row: it grows, leaving the star row 60.
+        let rows = move_rows(&start, &heights, 1, 1000.0);
+        assert_eq!(rows[1], Row::Px(26.0 + 340.0));
+    }
+
+    #[test]
+    fn saving_keeps_each_groups_share() {
         let mut l = default_layout();
         saved_heights(&mut l, &[176.0, 210.0, 269.0, 151.0], 824.0);
         assert!((l[0].height - 176.0 / 824.0 * 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_dock_width_stays_in_its_budget() {
+        assert_eq!(dock_width(300.0, -100.0, 1200.0), 400.0);
+        assert_eq!(dock_width(300.0, -2000.0, 1200.0), 1200.0);
+        assert_eq!(dock_width(300.0, 500.0, 1200.0), 200.0);
     }
 
     #[test]

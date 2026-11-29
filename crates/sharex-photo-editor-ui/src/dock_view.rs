@@ -31,21 +31,31 @@ impl DockState {
         DockState { layout: dock::from_settings(saved), ..Default::default() }
     }
 
-    /// `Rebuild`: after a change of the layout, the rows take their stars again (a splitter's drag doesn't last).
+    /// `Rebuild`: after a change of the layout, the rows take their stars again (a splitter's move doesn't last), and
+    /// a right press on a tab that may be gone is forgotten.
     pub fn changed(&mut self) {
         self.live = None;
-        self.live_px.clear();
+        self.right_press = None;
     }
 
-    /// `SaveLayout`: each expanded group's height becomes its share of the dock now, in the layout itself (so a
-    /// later rebuild keeps it), and that layout is what's saved.
+    /// `SaveLayout`: each expanded group's height becomes its share of the dock now, in the layout (for the next
+    /// rebuild), and that layout is what's saved; the rows drawn now stay as they are.
     pub fn saved_layout(&mut self) -> Vec<crate::settings::PanelGroupLayout> {
         let heights = self.heights.borrow().clone();
         if heights.len() == self.layout.len() {
             dock::saved_heights(&mut self.layout, &heights, self.dock_height.get());
-            self.live = None;
         }
         self.layout.clone()
+    }
+
+    /// A right release away from the window: the tab's press is over.
+    pub fn forget_right_press(&mut self) {
+        self.right_press = None;
+    }
+
+    /// The centre column's drawn width, the dock splitter's budget with the dock's own width.
+    pub fn center_width(&self) -> Rc<std::cell::Cell<f32>> {
+        self.center_width.clone()
     }
 }
 
@@ -58,22 +68,26 @@ pub struct DockState {
     heights: Rc<RefCell<Vec<f32>>>,
     /// The dock's drawn height.
     dock_height: Rc<std::cell::Cell<f32>>,
-    /// The stars a splitter's drag gave the rows, until the next change of the layout (`GridSplitter` moves the rows
-    /// without touching the groups' `Height`).
-    live: Option<Vec<f64>>,
-    /// A collapsed row a splitter's drag gave a height (an `Auto` row becomes a pixel one), until the next change.
-    live_px: std::collections::HashMap<usize, f32>,
+    /// The rows as splitters left them, until the next change of the layout (`GridSplitter` sets the row
+    /// definitions, not the groups' `Height`).
+    live: Option<Vec<dock::Row>>,
+    /// The centre column's drawn width.
+    center_width: Rc<std::cell::Cell<f32>>,
+    /// The splitters' focus (`GridSplitter` is focusable): the dock's own, then one per row splitter.
+    focus: Vec<gpui::FocusHandle>,
     /// The tab a right press went to: its release opens that tab's menu (the press captures the pointer).
     right_press: Option<(usize, String)>,
     /// The dock's own width while its splitter is dragged, until visibility is applied again (`ApplyVisibility`
     /// sets the column back to the clamped setting).
     pub live_width: Option<f32>,
-    /// The dock splitter being dragged: where the press was and the width then.
-    width_drag: Option<(f32, f32)>,
+    /// The dock splitter being dragged: where the press was, the width then and the budget (that width and the
+    /// centre column's), and the width to go back to on Escape.
+    width_drag: Option<(f32, f32, f32, Option<f32>)>,
     /// The History list's scroll position.
     history_scroll: gpui::ScrollHandle,
-    /// A splitter being dragged: which, where the press was, the heights and stars then.
-    drag: Option<(usize, f32, Vec<f32>, Vec<f64>)>,
+    /// A row splitter being dragged: which, where the press was, the heights and rows it started from, and the rows
+    /// to go back to on Escape.
+    drag: Option<(usize, f32, Vec<f32>, Vec<dock::Row>, Option<Vec<dock::Row>>)>,
     /// The tab menu open, where it opens.
     pub menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
 }
@@ -165,20 +179,38 @@ impl PhotoEditorWindow {
         column
     }
 
-    /// A splitter between group `above` and the next (`GridSplitter`, 6px, #1E1E1E): a drag trades their heights.
+    /// A splitter's focus handle (`index` 0 is the dock's own splitter, then the row splitters).
+    fn splitter_focus(&mut self, index: usize, cx: &mut Context<Self>) -> gpui::FocusHandle {
+        while self.dock.focus.len() <= index {
+            self.dock.focus.push(cx.focus_handle().tab_stop(true));
+        }
+        self.dock.focus[index].clone()
+    }
+
+    /// Starts moving the row splitter `above` (`InitializeData`).
+    fn begin_rows(&mut self, above: usize, at: f32) {
+        let heights = self.dock.heights.borrow().clone();
+        let start = dock::start_rows(&self.dock.layout, &heights, self.dock.live.as_deref());
+        self.dock.drag = Some((above, at, heights, start, self.dock.live.clone()));
+    }
+
+    /// A splitter between group `above` and the next (`GridSplitter`, 6px, #1E1E1E): a drag, or the Up and Down keys
+    /// by 10 (`KeyboardIncrement`), move the rows as [`dock::move_rows`] does; Escape during a drag puts them back.
     fn splitter(&mut self, above: usize, cx: &mut Context<Self>) -> AnyElement {
         let dragging = self.dock.drag.as_ref().is_some_and(|d| d.0 == above);
+        let focus = self.splitter_focus(above + 1, cx);
+        let to_focus = focus.clone();
         div()
             .id(("pe-dock-splitter", above))
+            .track_focus(&focus)
             .flex_none()
             .h(px(dock::SPLITTER))
             .bg(hsla(c::GUTTER))
             .cursor(gpui::CursorStyle::ResizeRow)
-            .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+            .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                let heights = v.dock.heights.borrow().clone();
-                let stars = v.dock.live.clone().unwrap_or_else(|| v.dock.layout.iter().map(|g| g.height).collect());
-                v.dock.drag = Some((above, f32::from(e.position.y), heights, stars));
+                window.focus(&to_focus, cx);
+                v.begin_rows(above, f32::from(e.position.y));
                 cx.notify();
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|v, _, _, cx| {
@@ -187,6 +219,24 @@ impl PhotoEditorWindow {
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|v, _, _, cx| {
                 v.dock.drag = None;
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, _, cx| {
+                match e.keystroke.key.as_str() {
+                    "escape" if v.dock.drag.is_some() => {
+                        if let Some((_, _, _, _, before)) = v.dock.drag.take() {
+                            v.dock.live = before;
+                        }
+                    }
+                    "up" | "down" if v.dock.drag.is_none() => {
+                        let d = if e.keystroke.key == "up" { -10.0 } else { 10.0 };
+                        let heights = v.dock.heights.borrow().clone();
+                        let start = dock::start_rows(&v.dock.layout, &heights, v.dock.live.as_deref());
+                        v.dock.live = Some(dock::move_rows(&start, &heights, above, d));
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
                 cx.notify();
             }))
             .when(dragging, |d| {
@@ -213,30 +263,13 @@ impl PhotoEditorWindow {
     }
 
     fn drag_splitter(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some((above, start, heights, stars)) = self.dock.drag.clone() else { return };
+        let Some((above, start, heights, rows, _)) = self.dock.drag.clone() else { return };
         if e.pressed_button != Some(MouseButton::Left) {
             self.dock.drag = None;
             cx.notify();
             return;
         }
-        let below = above + 1;
-        let collapsed = |i: usize| self.dock.layout.get(i).is_none_or(|g| g.collapsed);
-        let dy = f32::from(e.position.y) - start;
-        let (Some(&top), Some(&bottom)) = (heights.get(above), heights.get(below)) else { return };
-        match (collapsed(above), collapsed(below)) {
-            (false, false) => self.dock.live = Some(dock::drag_stars(&stars, &heights, above, dy)),
-            // `GridSplitter` beside an `Auto` row gives that row a pixel height; the star row next to it takes the
-            // rest (at least 60).
-            (true, false) => {
-                let h = (top + dy).clamp(26.0, (top + bottom - 60.0).max(26.0));
-                self.dock.live_px.insert(above, h);
-            }
-            (false, true) => {
-                let h = (bottom - dy).clamp(26.0, (top + bottom - 60.0).max(26.0));
-                self.dock.live_px.insert(below, h);
-            }
-            (true, true) => {}
-        }
+        self.dock.live = Some(dock::move_rows(&rows, &heights, above, f32::from(e.position.y) - start));
         cx.notify();
     }
 
@@ -258,23 +291,18 @@ impl PhotoEditorWindow {
                 .when(selected, |d| d.bg(hsla(c::CHROME)).text_color(hsla(c::WHITE)).font_weight(FontWeight::SEMIBOLD))
                 .when(!selected, |d| d.text_color(hsla(c::TAB_INACTIVE_TEXT)).hover(|s| s.bg(hsla(TAB_HOVER))))
                 .child(dock::title(id).map(tr).unwrap_or_default().to_string())
-                .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                // `PointerPressed`: every button but the right one selects or collapses; the right press opens the
+                // tab's menu on its release, wherever that is (the press captures the pointer, `ContextRequested`).
+                .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                    if e.button == MouseButton::Right {
+                        v.dock.right_press = Some((index, menu_id.clone()));
+                        return;
+                    }
                     if let Some(g) = v.dock.layout.get_mut(index) {
                         dock::press_tab(g, &pressed, e.click_count >= 2);
                     }
                     v.dock.changed();
                     cx.notify();
-                }))
-                // The context menu opens on the release (`ContextRequested`).
-                .on_mouse_down(MouseButton::Right, cx.listener({
-                    let id = menu_id.clone();
-                    move |v, _: &MouseDownEvent, _, _| v.dock.right_press = Some((index, id.clone()))
-                }))
-                .on_mouse_up(MouseButton::Right, cx.listener(move |v, e: &gpui::MouseUpEvent, window, cx| {
-                    // Only the tab the press went to.
-                    if v.dock.right_press.take().is_some_and(|(i, id)| i == index && id == menu_id) {
-                        v.open_dock_menu(index, menu_id.clone(), e.position, window, cx);
-                    }
                 }))
         });
         let menu_target = group.selected.clone();
@@ -297,44 +325,61 @@ impl PhotoEditorWindow {
         let header = div().flex_none().h(px(26.0)).bg(hsla(STRIP)).flex().items_center().child(div().flex_1().min_w_0().flex().overflow_hidden().children(tabs)).child(menu_button);
         let body = (!group.collapsed).then(|| group.selected.clone()).flatten().map(|id| self.panel_body(&id, cx));
         let mut d = div().relative().flex().flex_col().overflow_hidden().bg(hsla(c::CHROME)).child(header).children(body);
-        if group.collapsed {
-            d = d.flex_none();
-            if let Some(h) = self.dock.live_px.get(&index) {
-                d = d.h(px(*h));
+        match self.row(index) {
+            dock::Row::Auto => d = d.flex_none(),
+            dock::Row::Px(h) => d = d.flex_none().h(px(h)),
+            dock::Row::Star(star) => {
+                // `GridLength(Height, Star)` with `MinHeight = 60`. The star rows share all the room left (a flex
+                // factor sum under 1 would leave some), so the factors are scaled to sum to the number of star rows.
+                let stars: Vec<f64> = (0..self.dock.layout.len())
+                    .filter_map(|i| match self.row(i) {
+                        dock::Row::Star(v) => Some(v),
+                        _ => None,
+                    })
+                    .collect();
+                let sum: f64 = stars.iter().sum();
+                let factor = if sum > 0.0 { star / sum * stars.len() as f64 } else { 1.0 };
+                d.style().flex_grow = Some(factor as f32);
+                d = d.flex_basis(px(0.0)).min_h(px(60.0));
             }
-        } else {
-            // `GridLength(Height, Star)` with `MinHeight = 60`, or the stars a splitter's drag gave the row. The star
-            // rows share all the room left (a flex factor sum under 1 would leave some), so the factors are scaled
-            // to sum to the number of star rows.
-            let stars: Vec<f64> = self.dock.layout.iter().enumerate().filter(|(_, g)| !g.collapsed).map(|(i, g)| self.star(i, g)).collect();
-            let sum: f64 = stars.iter().sum();
-            let star = self.star(index, &group);
-            let factor = if sum > 0.0 { star / sum * stars.len() as f64 } else { 1.0 };
-            d.style().flex_grow = Some(factor as f32);
-            d = d.flex_basis(px(0.0)).min_h(px(60.0));
         }
         d
     }
 
-    /// A row's stars: the drag's while it lasts, else the group's `Height`, at least 0.2.
-    fn star(&self, index: usize, group: &crate::settings::PanelGroupLayout) -> f64 {
-        self.dock.live.as_ref().and_then(|l| l.get(index).copied()).unwrap_or(group.height).max(0.2)
+    /// A row as drawn: as a splitter left it, else from its group (`Height` stars, at least 0.2; collapsed:
+    /// automatic).
+    fn row(&self, index: usize) -> dock::Row {
+        if let Some(r) = self.dock.live.as_ref().and_then(|l| l.get(index)) {
+            return *r;
+        }
+        match self.dock.layout.get(index) {
+            Some(g) if g.collapsed => dock::Row::Auto,
+            Some(g) => dock::Row::Star(g.height.max(0.2)),
+            None => dock::Row::Auto,
+        }
     }
 
-    /// The splitter left of the dock (`_dockSplitter`, 6px #1E1E1E): a drag sets the dock's width, at least 200
-    /// (`MinWidth`) and leaving the canvas `room` wide at most.
-    pub(crate) fn dock_gutter(&mut self, width: f32, room: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// The splitter left of the dock (`_dockSplitter`, 6px #1E1E1E): a drag, or Left and Right by 10, set the dock's
+    /// width, at least 200 (`MinWidth`) and at most the width it had and the centre column's together; Escape during
+    /// a drag puts it back.
+    pub(crate) fn dock_gutter(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let dragging = self.dock.width_drag.is_some();
+        let focus = self.splitter_focus(0, cx);
+        let to_focus = focus.clone();
+        let center = self.dock.center_width.clone();
+        let key_center = center.clone();
         div()
             .id("pe-dock-gutter")
+            .track_focus(&focus)
             .flex_none()
             .w(px(sharex_theme::photo_editor::metrics::DOCK_SPLITTER_WIDTH))
             .h_full()
             .bg(hsla(c::GUTTER))
             .cursor(gpui::CursorStyle::ResizeColumn)
-            .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+            .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                v.dock.width_drag = Some((f32::from(e.position.x), width));
+                window.focus(&to_focus, cx);
+                v.dock.width_drag = Some((f32::from(e.position.x), width, width + center.get(), v.dock.live_width));
                 cx.notify();
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|v, _, _, cx| {
@@ -343,6 +388,22 @@ impl PhotoEditorWindow {
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|v, _, _, cx| {
                 v.dock.width_drag = None;
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, _, cx| {
+                match e.keystroke.key.as_str() {
+                    "escape" if v.dock.width_drag.is_some() => {
+                        if let Some((_, _, _, before)) = v.dock.width_drag.take() {
+                            v.dock.live_width = before;
+                        }
+                    }
+                    "left" | "right" if v.dock.width_drag.is_none() => {
+                        let d = if e.keystroke.key == "left" { -10.0 } else { 10.0 };
+                        v.dock.live_width = Some(dock::dock_width(width, d, width + key_center.get()));
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
                 cx.notify();
             }))
             .when(dragging, |d| {
@@ -357,12 +418,11 @@ impl PhotoEditorWindow {
                                     return;
                                 }
                                 let _ = view.update(cx, |v, cx| {
-                                    let Some((start, from)) = v.dock.width_drag else { return };
+                                    let Some((start, from, budget, _)) = v.dock.width_drag else { return };
                                     if e.pressed_button != Some(MouseButton::Left) {
                                         v.dock.width_drag = None;
                                     } else {
-                                        let max = (from + room).max(200.0);
-                                        v.dock.live_width = Some((from - (f32::from(e.position.x) - start)).clamp(200.0, max));
+                                        v.dock.live_width = Some(dock::dock_width(from, f32::from(e.position.x) - start, budget));
                                     }
                                     cx.notify();
                                 });
@@ -374,6 +434,15 @@ impl PhotoEditorWindow {
                 )
             })
             .into_any_element()
+    }
+
+    /// A right release anywhere (`ContextRequested` on the tab that took the press): that tab's menu.
+    pub(crate) fn right_release(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((index, id)) = self.dock.right_press.take() {
+            if self.dock.layout.get(index).is_some_and(|g| g.panels.contains(&id)) {
+                self.open_dock_menu(index, id, at, window, cx);
+            }
+        }
     }
 
     /// A panel's body; the panels other than History come with their parts of #122.
