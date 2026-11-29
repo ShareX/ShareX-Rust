@@ -487,10 +487,7 @@ impl PixelEditorWindow {
             .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(hsla(c::TEXT_DIM)).child(self.title_text()));
         // `CommandRegistry.GetGesture("help.commandPalette")`: a saved shortcut, none when it was taken away, else the
         // default.
-        let gesture = match self.editor.settings.shortcuts.iter().find(|(id, _)| id == "help.commandPalette") {
-            Some((_, custom)) => custom.clone().filter(|g| !g.trim().is_empty()),
-            None => Some(COMMAND_PALETTE_GESTURE.to_owned()),
-        };
+        let gesture = crate::commands::gesture_of("help.commandPalette", &self.editor.settings);
         let search_tip = match gesture {
             Some(g) => format!("{} ({g})", tr(s::Command_CommandPalette).replace("...", "")),
             None => tr(s::Command_CommandPalette).replace("...", ""),
@@ -527,8 +524,6 @@ impl PixelEditorWindow {
     }
 }
 
-/// The command palette's default shortcut (`R("help.commandPalette", ..., "Ctrl+Shift+P")`).
-const COMMAND_PALETTE_GESTURE: &str = "Ctrl+Shift+P";
 
 impl PixelEditorWindow {
     /// The status bar: the zoom box, the sprite's size and frame and the pointer's readout on the left, the status
