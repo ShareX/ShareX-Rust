@@ -11,7 +11,7 @@ use crate::scroll_bar::ScrollBarExt;
 use crate::code_menu::CodeEntry;
 use crate::numeric::NumberBox;
 use crate::settings_nav::{self, TreeKey};
-use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box_for, text_box_frame_for};
+use crate::form::{check_box, compact_button, frame_input, hint, section_title, settings_text_box_for, text_box_frame_for};
 use crate::{hsla, icon, Theme};
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -28,6 +28,8 @@ use std::rc::Rc;
 type Get<T> = Rc<dyn Fn(&App) -> T>;
 type Set<T> = Rc<dyn Fn(T, &mut App)>;
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+/// What a combo box draws before option `i` ([`Row::leading`]).
+pub type Leading = Rc<dyn Fn(usize, &mut Window, &mut App) -> Option<AnyElement>>;
 type OnSelect = Rc<dyn Fn(&'static str, &mut App)>;
 /// A row's content, built on render.
 type Build = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -36,7 +38,8 @@ type Build = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 pub enum Row {
     Check { label: SharedString, get: Get<bool>, set: Set<bool>, enabled: Option<Get<bool>> },
     /// `min_width` is `ComboBox.form-control`'s 250 unless the combo box sets its own `MinWidth`.
-    Combo { label: Option<SharedString>, options: Vec<SharedString>, get: Get<usize>, set: Set<usize>, enabled: Option<Get<bool>>, min_width: f32 },
+    /// `leading`: what an `ItemTemplate` draws before each option's text, 8px from it (the Language list's flags).
+    Combo { label: Option<SharedString>, options: Vec<SharedString>, get: Get<usize>, set: Set<usize>, enabled: Option<Get<bool>>, min_width: f32, leading: Option<Leading> },
     /// `code_menu`: the box's variables menu ([`Row::code_menu`]). Without a label the box takes the card's width
     /// (a `TextBox` straight in the card's `StackPanel`).
     Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool, code_menu: Option<Vec<CodeEntry>>, enabled: Option<Get<bool>> },
@@ -77,13 +80,24 @@ impl Row {
     }
 
     pub fn combo(label: impl Into<SharedString>, options: Vec<SharedString>, get: impl Fn(&App) -> usize + 'static, set: impl Fn(usize, &mut App) + 'static) -> Self {
-        Row::Combo { label: Some(label.into()), options, get: Rc::new(get), set: Rc::new(set), enabled: None, min_width: 250.0 }
+        Row::Combo { label: Some(label.into()), options, get: Rc::new(get), set: Rc::new(set), enabled: None, min_width: 250.0, leading: None }
     }
 
     /// A combo box's own `MinWidth` (130 on the Theme page) instead of the form's 250.
     pub fn min_width(self, width: f32) -> Self {
         match self {
-            Row::Combo { label, options, get, set, enabled, .. } => Row::Combo { label, options, get, set, enabled, min_width: width },
+            Row::Combo { label, options, get, set, enabled, leading, .. } => Row::Combo { label, options, get, set, enabled, min_width: width, leading },
+            r => r,
+        }
+    }
+
+    /// Draws `leading(i)` before each option of a combo box, in the box and in its list, 8px from the text (an
+    /// `ItemTemplate`'s `StackPanel Orientation="Horizontal" Spacing="8"`).
+    pub fn leading(self, leading: impl Fn(usize, &mut Window, &mut App) -> Option<AnyElement> + 'static) -> Self {
+        match self {
+            Row::Combo { label, options, get, set, enabled, min_width, .. } => {
+                Row::Combo { label, options, get, set, enabled, min_width, leading: Some(Rc::new(leading)) }
+            }
             r => r,
         }
     }
@@ -215,7 +229,7 @@ impl Row {
         let e = Some(enabled.clone());
         match self {
             Row::Check { label, get, set, .. } => Row::Check { label, get, set, enabled: e },
-            Row::Combo { label, options, get, set, min_width, .. } => Row::Combo { label, options, get, set, enabled: e, min_width },
+            Row::Combo { label, options, get, set, min_width, leading, .. } => Row::Combo { label, options, get, set, enabled: e, min_width, leading },
             Row::Menu { label, icon, text, menu, min_width, .. } => Row::Menu { label, icon, text, menu, min_width, enabled: e },
             Row::Text { label, get, set, password, code_menu, .. } => Row::Text { label, get, set, password, code_menu, enabled: e },
             Row::TextArea { label, get, set, min_height, .. } => Row::TextArea { label, get, set, min_height, enabled: e },
@@ -824,7 +838,7 @@ impl SettingsView {
                 .min_h(px(d.settings_check_box_min_height))
                 .into_any_element()
             }
-            Row::Combo { label, options, get, set, enabled, min_width } => {
+            Row::Combo { label, options, get, set, enabled, min_width, leading } => {
                 let selected = get(cx).min(options.len().saturating_sub(1));
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let open = self.open_combo.as_deref() == Some(key.as_str());
@@ -855,7 +869,8 @@ impl SettingsView {
                     move |i, w, cx| select(i, w, cx)
                 })
                 .enabled(enabled);
-                let trigger = combo_box(SharedString::from(format!("{key}-box")), text, *min_width, enabled, open, &p)
+                let shown = leading.as_ref().and_then(|l| l(selected, window, cx));
+                let trigger = crate::form::combo_box_with(SharedString::from(format!("{key}-box")), shown, text, *min_width, enabled, open, &p)
                     .map(|t| crate::a11y::name(t, row.control_name()))
                     .h(px(control_h))
                     .pl(px(d.settings_control_padding.left))
@@ -868,9 +883,17 @@ impl SettingsView {
                 });
                 let mut wrapper = div().relative().child(combo::keyboard(trigger, &nav, keys, &p, window, cx));
                 if open {
-                    let list = combo_list(SharedString::from(format!("{key}-list")), options.clone(), selected, *min_width, nav.read(cx).list(), &p, move |i, w, cx| {
-                        select(i, w, cx)
-                    });
+                    let marks: Option<Vec<Option<AnyElement>>> = leading.as_ref().map(|l| (0..options.len()).map(|i| l(i, window, cx)).collect());
+                    let list = crate::form::combo_list_with(
+                        SharedString::from(format!("{key}-list")),
+                        options.clone(),
+                        marks,
+                        selected,
+                        *min_width,
+                        nav.read(cx).list(),
+                        &p,
+                        move |i, w, cx| select(i, w, cx),
+                    );
                     wrapper = crate::combo::with_drop_down(wrapper, list, 2);
                 }
                 labeled(label, wrapper.into_any_element())

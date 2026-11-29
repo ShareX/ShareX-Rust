@@ -179,6 +179,19 @@ pub fn radio_button(
 /// The closed part of a `ComboBox.form-control`: min width 250, height 32, padding 8,4, the selected item in
 /// SemiBold and a chevron on the right.
 pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32, enabled: bool, open: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    combo_box_with(id, None, text, min_width, enabled, open, p)
+}
+
+/// [`combo_box`] with `leading` drawn before the text, 8px from it (an `ItemTemplate` with a flag or an icon).
+pub fn combo_box_with(
+    id: impl Into<ElementId>,
+    leading: Option<AnyElement>,
+    text: impl Into<SharedString>,
+    min_width: f32,
+    enabled: bool,
+    open: bool,
+    p: &Palette,
+) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
     div()
         .id(id)
@@ -196,6 +209,7 @@ pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_wi
         .when(enabled && !open, |d| d.hover(move |s| s.bg(hover)))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
+        .children(leading)
         .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(text.into()))
         .child(div().ml(px(16.0)).mr(px(4.0)).child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, p.text)))
 }
@@ -237,6 +251,22 @@ pub fn combo_list(
     combo_list_weighted(id, items, selected, min_width, keys, combo_item_weight(None), p, on_select)
 }
 
+/// [`combo_list`] with `leading[i]` drawn before item `i`'s text, 8px from it (an `ItemTemplate` with a flag or an
+/// icon).
+#[allow(clippy::too_many_arguments)]
+pub fn combo_list_with(
+    id: impl Into<ElementId>,
+    items: Vec<SharedString>,
+    leading: Option<Vec<Option<AnyElement>>>,
+    selected: usize,
+    min_width: f32,
+    keys: crate::combo::ListKeys,
+    p: &Palette,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    drop_down_list(id, items, leading, selected, min_width, keys, combo_item_weight(None), ListRows::ComboBox, p, on_select)
+}
+
 /// [`combo_list`] with the items in `weight`: `combo_item_weight(Some(FontWeight::NORMAL))` for a C# combo whose
 /// `ItemTemplate` sets `FontWeight="Normal"`.
 #[allow(clippy::too_many_arguments)]
@@ -250,7 +280,7 @@ pub fn combo_list_weighted(
     p: &Palette,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    drop_down_list(id, items, selected, min_width, keys, weight, ListRows::ComboBox, p, on_select)
+    drop_down_list(id, items, None, selected, min_width, keys, weight, ListRows::ComboBox, p, on_select)
 }
 
 /// The suggestions of an `AutoCompleteBox` (Fluent's template: a `ListBox` of `ListBoxItem`s in a bordered popup), as
@@ -265,7 +295,7 @@ pub fn suggestion_list(
     p: &Palette,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    drop_down_list(id, items, selected, min_width, keys, combo_item_weight(None), ListRows::ListBox, p, on_select)
+    drop_down_list(id, items, None, selected, min_width, keys, combo_item_weight(None), ListRows::ListBox, p, on_select)
 }
 
 /// The rows of a drop-down list.
@@ -329,6 +359,7 @@ const LIST_TEXT_SIZE: f32 = 13.0;
 fn drop_down_list(
     id: impl Into<ElementId>,
     items: Vec<SharedString>,
+    leading: Option<Vec<Option<AnyElement>>>,
     selected: usize,
     min_width: f32,
     keys: crate::combo::ListKeys,
@@ -353,7 +384,9 @@ fn drop_down_list(
         .track_scroll(&keys.scroll)
         .flex()
         .flex_col();
+    let mut leading = leading.map(|l| l.into_iter());
     for (i, item) in items.into_iter().enumerate() {
+        let mark = leading.as_mut().and_then(|l| l.next()).flatten();
         let f = on_select.clone();
         let is_selected = i == selected;
         let ring = keys.ring && keys.highlight == Some(i);
@@ -376,6 +409,7 @@ fn drop_down_list(
                 .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
                 .when(is_selected, |d| d.bg(accent_gradient(p)))
                 .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
+                .when_some(mark, |d, mark| d.flex().items_center().gap(px(8.0)).child(mark))
                 .child(item)
                 .when(ring, |d| d.child(crate::combo::focus_ring(p)))
                 .on_click(move |_, w, cx| f(i, w, cx)),
