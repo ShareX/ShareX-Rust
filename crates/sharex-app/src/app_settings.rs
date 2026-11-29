@@ -272,6 +272,11 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         Row::combo(tr(m::ApplicationSettingsWindow_LanguageLabel), language_names(), |cx| AppState::get(cx).config.language.index(), |i, cx| {
                             AppState::get_mut(cx).config.language = SupportedLanguage::ALL[i];
                             crate::apply_language(cx);
+                        })
+                        // `LanguageOption`'s template: the translate icon for Automatic, else the language's flag.
+                        .leading(|i, window, cx| {
+                            let p = sharex_ui::Theme::get(cx).palette.clone();
+                            SupportedLanguage::ALL.get(i).map(|&language| crate::start_screen::language_mark(language, &p, window))
                         }),
                         check!(m::ApplicationSettingsWindow_ShowTrayIcon, show_tray),
                         check!(m::ApplicationSettingsWindow_MinimizeToTrayOnStart, silent_run).enabled_when(|cx| AppState::get(cx).config.show_tray),
