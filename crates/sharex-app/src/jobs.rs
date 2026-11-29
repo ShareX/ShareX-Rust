@@ -574,7 +574,7 @@ fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
     options.last_regions = AppState::get(cx).last_regions.clone();
     // `ActiveMonitorMode`: only the monitor under the pointer, and the pointer stays on it.
     let screenshot = if options.active_monitor_mode {
-        let pointer = sharex_capture::cursor_position().unwrap_or(screenshot.origin);
+        let pointer = screenshot.pointer().unwrap_or(screenshot.origin);
         let monitor = screenshot.monitors.iter().position(|m| m.bounds.contains(pointer.0, pointer.1)).unwrap_or(0);
         screenshot.restrict_to(monitor).unwrap_or(screenshot)
     } else {

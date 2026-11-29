@@ -440,6 +440,7 @@ fn trigger_index(index: usize, cx: &mut App) {
         return;
     }
     state.last_trigger = Some((index, now));
+    sharex_capture::profile::start("hotkey received");
     let Some(hotkey) = AppState::get(cx).hotkeys.hotkeys.get(index).cloned() else { return };
     crate::jobs::execute_job(hotkey.task_settings.job, Some(hotkey.task_settings), cx);
 }
