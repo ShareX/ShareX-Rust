@@ -280,7 +280,9 @@ impl Pages {
         Card::new(s(m::TaskSettingsWindow_Destinations), rows)
     }
 
-    fn task_page(&self) -> Page {
+    /// `BuildTaskPage`. `accounts` are the FTP accounts' and custom uploaders' names (`ToString`), for the Uploader
+    /// accounts card.
+    fn task_page(&self, accounts: &UploaderAccounts) -> Page {
         let t = self.t;
         let mut cards = Vec::new();
         if t != Target::Default {
@@ -358,6 +360,7 @@ impl Pages {
             cards.push(Card::new(s(m::TaskSettingsWindow_AfterCaptureTasks), vec![flag_check(m::TaskSettingsWindow_OverrideAfterCaptureTasks, "UseDefaultAfterCaptureJob"), after_capture]));
             cards.push(Card::new(s(m::TaskSettingsWindow_AfterUploadTasks), vec![flag_check(m::TaskSettingsWindow_OverrideAfterUploadTasks, "UseDefaultAfterUploadJob"), after_upload]));
             cards.push(destinations);
+            cards.push(self.uploader_accounts_card(accounts));
             cards.push(Card::new(
                 s(m::TaskSettingsWindow_ScreenshotsFolder),
                 vec![
@@ -379,6 +382,46 @@ impl Pages {
             ));
         }
         Page { id: "task", level: 0, icon: i::KEYBOARD, title: s(m::TaskSettingsWindow_Task), cards }
+    }
+
+    /// The Uploader accounts card: "Override default FTP account" and the FTP account, when there are FTP accounts, and
+    /// "Override default custom uploader" and the custom uploader, when there are custom uploaders; each list is
+    /// enabled with its override. The list shows the index the task holds, or the first entry for one out of range
+    /// (`BetweenOrDefault(0, count - 1)`). With neither, the card is its title alone, as in C#.
+    fn uploader_accounts_card(&self, accounts: &UploaderAccounts) -> Card {
+        let t = self.t;
+        let mut rows = Vec::new();
+        if !accounts.ftp.is_empty() {
+            let count = accounts.ftp.len();
+            rows.push(Row::check(tr(m::TaskSettingsWindow_OverrideDefaultFTPAccount), move |cx| t.raw(cx).override_ftp, move |v, cx| {
+                t.update(cx, |task, _| task.override_ftp = v)
+            }));
+            rows.push(
+                Row::combo(
+                    tr(m::TaskSettingsWindow_FTPAccount),
+                    accounts.ftp.clone(),
+                    move |cx| index_or_first(t.raw(cx).ftp_index, count),
+                    move |i, cx| t.update(cx, |task, _| task.ftp_index = i as i32),
+                )
+                .enabled_when(move |cx| t.raw(cx).override_ftp),
+            );
+        }
+        if !accounts.custom.is_empty() {
+            let count = accounts.custom.len();
+            rows.push(Row::check(tr(m::TaskSettingsWindow_OverrideDefaultCustomUploader), move |cx| t.raw(cx).override_custom_uploader, move |v, cx| {
+                t.update(cx, |task, _| task.override_custom_uploader = v)
+            }));
+            rows.push(
+                Row::combo(
+                    tr(m::TaskSettingsWindow_CustomUploader),
+                    accounts.custom.clone(),
+                    move |cx| index_or_first(t.raw(cx).custom_uploader_index, count),
+                    move |i, cx| t.update(cx, |task, _| task.custom_uploader_index = i as i32),
+                )
+                .enabled_when(move |cx| t.raw(cx).override_custom_uploader),
+            );
+        }
+        Card::new(s(m::TaskSettingsWindow_UploaderAccounts), rows)
     }
 
     fn notifications_page(&self, ui: &Entity<TaskSettingsUiState>, buttons: &Entity<notification_buttons::NotificationButtonsState>) -> Page {
@@ -2162,7 +2205,7 @@ fn pages(
     let parent = |id: &'static str, icon: &'static str, title: Key, card: Option<Card>| Page { id, level: 0, icon, title: s(title), cards: card.into_iter().collect() };
     let mut pages = Vec::new();
     if t != Target::Default {
-        pages.push(p.task_page());
+        pages.push(p.task_page(&UploaderAccounts::of(&AppState::get(cx).uploaders)));
     }
     pages.push(parent("general", i::SETTINGS, m::TaskSettingsWindow_General, p.override_card(m::TaskSettingsWindow_OverrideGeneralSettings, "UseDefaultGeneralSettings", None)));
     pages.push(child(p.notifications_page(ui, notification_buttons)));
@@ -2268,6 +2311,27 @@ pub fn open_for_hotkey(index: usize, cx: &mut App) {
     open(Target::Hotkey(index), cx);
 }
 
+/// The names the Uploader accounts card lists (`FTPAccount.ToString` and `CustomUploaderItem.ToString`).
+#[derive(Default)]
+struct UploaderAccounts {
+    ftp: Vec<SharedString>,
+    custom: Vec<SharedString>,
+}
+
+impl UploaderAccounts {
+    fn of(config: &sharex_uploaders::UploadersConfig) -> Self {
+        Self {
+            ftp: config.ftp_account_list.iter().map(|a| SharedString::from(a.display_name())).collect(),
+            custom: config.custom_uploaders_list.iter().map(|u| SharedString::from(u.display_name())).collect(),
+        }
+    }
+}
+
+/// `index.BetweenOrDefault(0, count - 1)`: the index when it is in the list, else the first entry.
+fn index_or_first(index: i32, count: usize) -> usize {
+    if index >= 0 && (index as usize) < count { index as usize } else { 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2275,7 +2339,7 @@ mod tests {
 
     #[test]
     fn a_hotkeys_screenshots_folder_has_a_browse_button_enabled_with_its_override() {
-        let page = Pages { t: Target::Hotkey(0) }.task_page();
+        let page = Pages { t: Target::Hotkey(0) }.task_page(&UploaderAccounts::default());
         let card = page.cards.iter().find(|c| c.title.as_deref() == Some(tr(m::TaskSettingsWindow_ScreenshotsFolder))).expect("the Screenshots folder card");
         match &card.rows[1] {
             Row::TextButtons { buttons, spacing, height, enabled, .. } => {
@@ -2292,8 +2356,33 @@ mod tests {
         task.override_screenshots_folder = true;
         assert!(screenshots_folder_enabled(&task));
         // The default task settings have no Screenshots folder card.
-        let page = Pages { t: Target::Default }.task_page();
+        let page = Pages { t: Target::Default }.task_page(&UploaderAccounts::default());
         assert!(!page.cards.iter().any(|c| c.title.as_deref() == Some(tr(m::TaskSettingsWindow_ScreenshotsFolder))));
+    }
+
+    #[test]
+    fn the_uploader_accounts_card_lists_what_there_is() {
+        let accounts = UploaderAccounts { ftp: vec!["a (h:21)".into()], custom: vec!["One".into(), "Two".into()] };
+        let page = Pages { t: Target::Hotkey(0) }.task_page(&accounts);
+        let titles: Vec<&str> = page.cards.iter().filter_map(|c| c.title.as_deref()).collect();
+        let at = titles.iter().position(|t| *t == tr(m::TaskSettingsWindow_UploaderAccounts)).expect("the Uploader accounts card");
+        // Between Destinations and Screenshots folder, as `BuildTaskPage` lists the cards.
+        assert_eq!(titles[at - 1], tr(m::TaskSettingsWindow_Destinations));
+        assert_eq!(titles[at + 1], tr(m::TaskSettingsWindow_ScreenshotsFolder));
+        let card = &page.cards[at];
+        assert_eq!(card.rows.len(), 4);
+        match &card.rows[3] {
+            Row::Combo { options, enabled, .. } => {
+                assert_eq!(options.len(), 2);
+                assert!(enabled.is_some());
+            }
+            _ => panic!("the custom uploader row is a combo box"),
+        }
+        // Without accounts or uploaders, the card is its title alone.
+        let page = Pages { t: Target::Hotkey(0) }.task_page(&UploaderAccounts::default());
+        let card = page.cards.iter().find(|c| c.title.as_deref() == Some(tr(m::TaskSettingsWindow_UploaderAccounts))).unwrap();
+        assert!(card.rows.is_empty());
+        assert_eq!((index_or_first(1, 2), index_or_first(2, 2), index_or_first(-1, 2)), (1, 0, 0));
     }
 
     /// The text rows of `page` with a code menu: each row's label and its entries.
