@@ -34,16 +34,18 @@ impl DockState {
     /// `Rebuild`: after a change of the layout, the rows take their stars again (a splitter's drag doesn't last).
     pub fn changed(&mut self) {
         self.live = None;
+        self.live_px.clear();
     }
 
-    /// `SaveLayout`: the layout with each expanded group's height as its share of the dock now.
-    pub fn saved_layout(&self) -> Vec<crate::settings::PanelGroupLayout> {
-        let mut layout = self.layout.clone();
-        let heights = self.heights.borrow();
-        if heights.len() == layout.len() {
-            dock::saved_heights(&mut layout, &heights, self.dock_height.get());
+    /// `SaveLayout`: each expanded group's height becomes its share of the dock now, in the layout itself (so a
+    /// later rebuild keeps it), and that layout is what's saved.
+    pub fn saved_layout(&mut self) -> Vec<crate::settings::PanelGroupLayout> {
+        let heights = self.heights.borrow().clone();
+        if heights.len() == self.layout.len() {
+            dock::saved_heights(&mut self.layout, &heights, self.dock_height.get());
+            self.live = None;
         }
-        layout
+        self.layout.clone()
     }
 }
 
@@ -59,6 +61,15 @@ pub struct DockState {
     /// The stars a splitter's drag gave the rows, until the next change of the layout (`GridSplitter` moves the rows
     /// without touching the groups' `Height`).
     live: Option<Vec<f64>>,
+    /// A collapsed row a splitter's drag gave a height (an `Auto` row becomes a pixel one), until the next change.
+    live_px: std::collections::HashMap<usize, f32>,
+    /// The tab a right press went to: its release opens that tab's menu (the press captures the pointer).
+    right_press: Option<(usize, String)>,
+    /// The dock's own width while its splitter is dragged, until visibility is applied again (`ApplyVisibility`
+    /// sets the column back to the clamped setting).
+    pub live_width: Option<f32>,
+    /// The dock splitter being dragged: where the press was and the width then.
+    width_drag: Option<(f32, f32)>,
     /// The History list's scroll position.
     history_scroll: gpui::ScrollHandle,
     /// A splitter being dragged: which, where the press was, the heights and stars then.
@@ -208,11 +219,24 @@ impl PhotoEditorWindow {
             cx.notify();
             return;
         }
+        let below = above + 1;
         let collapsed = |i: usize| self.dock.layout.get(i).is_none_or(|g| g.collapsed);
-        if collapsed(above) || collapsed(above + 1) {
-            return;
+        let dy = f32::from(e.position.y) - start;
+        let (Some(&top), Some(&bottom)) = (heights.get(above), heights.get(below)) else { return };
+        match (collapsed(above), collapsed(below)) {
+            (false, false) => self.dock.live = Some(dock::drag_stars(&stars, &heights, above, dy)),
+            // `GridSplitter` beside an `Auto` row gives that row a pixel height; the star row next to it takes the
+            // rest (at least 60).
+            (true, false) => {
+                let h = (top + dy).clamp(26.0, (top + bottom - 60.0).max(26.0));
+                self.dock.live_px.insert(above, h);
+            }
+            (false, true) => {
+                let h = (bottom - dy).clamp(26.0, (top + bottom - 60.0).max(26.0));
+                self.dock.live_px.insert(below, h);
+            }
+            (true, true) => {}
         }
-        self.dock.live = Some(dock::drag_stars(&stars, &heights, above, f32::from(e.position.y) - start));
         cx.notify();
     }
 
@@ -242,8 +266,15 @@ impl PhotoEditorWindow {
                     cx.notify();
                 }))
                 // The context menu opens on the release (`ContextRequested`).
+                .on_mouse_down(MouseButton::Right, cx.listener({
+                    let id = menu_id.clone();
+                    move |v, _: &MouseDownEvent, _, _| v.dock.right_press = Some((index, id.clone()))
+                }))
                 .on_mouse_up(MouseButton::Right, cx.listener(move |v, e: &gpui::MouseUpEvent, window, cx| {
-                    v.open_dock_menu(index, menu_id.clone(), e.position, window, cx);
+                    // Only the tab the press went to.
+                    if v.dock.right_press.take().is_some_and(|(i, id)| i == index && id == menu_id) {
+                        v.open_dock_menu(index, menu_id.clone(), e.position, window, cx);
+                    }
                 }))
         });
         let menu_target = group.selected.clone();
@@ -268,13 +299,81 @@ impl PhotoEditorWindow {
         let mut d = div().relative().flex().flex_col().overflow_hidden().bg(hsla(c::CHROME)).child(header).children(body);
         if group.collapsed {
             d = d.flex_none();
+            if let Some(h) = self.dock.live_px.get(&index) {
+                d = d.h(px(*h));
+            }
         } else {
-            // `GridLength(Height, Star)` with `MinHeight = 60`, or the stars a splitter's drag gave the row.
-            let star = self.dock.live.as_ref().and_then(|l| l.get(index).copied()).unwrap_or(group.height);
-            d.style().flex_grow = Some(star.max(0.2) as f32);
+            // `GridLength(Height, Star)` with `MinHeight = 60`, or the stars a splitter's drag gave the row. The star
+            // rows share all the room left (a flex factor sum under 1 would leave some), so the factors are scaled
+            // to sum to the number of star rows.
+            let stars: Vec<f64> = self.dock.layout.iter().enumerate().filter(|(_, g)| !g.collapsed).map(|(i, g)| self.star(i, g)).collect();
+            let sum: f64 = stars.iter().sum();
+            let star = self.star(index, &group);
+            let factor = if sum > 0.0 { star / sum * stars.len() as f64 } else { 1.0 };
+            d.style().flex_grow = Some(factor as f32);
             d = d.flex_basis(px(0.0)).min_h(px(60.0));
         }
         d
+    }
+
+    /// A row's stars: the drag's while it lasts, else the group's `Height`, at least 0.2.
+    fn star(&self, index: usize, group: &crate::settings::PanelGroupLayout) -> f64 {
+        self.dock.live.as_ref().and_then(|l| l.get(index).copied()).unwrap_or(group.height).max(0.2)
+    }
+
+    /// The splitter left of the dock (`_dockSplitter`, 6px #1E1E1E): a drag sets the dock's width, at least 200
+    /// (`MinWidth`) and leaving the canvas `room` wide at most.
+    pub(crate) fn dock_gutter(&mut self, width: f32, room: f32, cx: &mut Context<Self>) -> AnyElement {
+        let dragging = self.dock.width_drag.is_some();
+        div()
+            .id("pe-dock-gutter")
+            .flex_none()
+            .w(px(sharex_theme::photo_editor::metrics::DOCK_SPLITTER_WIDTH))
+            .h_full()
+            .bg(hsla(c::GUTTER))
+            .cursor(gpui::CursorStyle::ResizeColumn)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                v.dock.width_drag = Some((f32::from(e.position.x), width));
+                cx.notify();
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|v, _, _, cx| {
+                v.dock.width_drag = None;
+                cx.notify();
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|v, _, _, cx| {
+                v.dock.width_drag = None;
+                cx.notify();
+            }))
+            .when(dragging, |d| {
+                let view = cx.entity().downgrade();
+                d.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            let view = view.clone();
+                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                                if phase != gpui::DispatchPhase::Bubble {
+                                    return;
+                                }
+                                let _ = view.update(cx, |v, cx| {
+                                    let Some((start, from)) = v.dock.width_drag else { return };
+                                    if e.pressed_button != Some(MouseButton::Left) {
+                                        v.dock.width_drag = None;
+                                    } else {
+                                        let max = (from + room).max(200.0);
+                                        v.dock.live_width = Some((from - (f32::from(e.position.x) - start)).clamp(200.0, max));
+                                    }
+                                    cx.notify();
+                                });
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
+            .into_any_element()
     }
 
     /// A panel's body; the panels other than History come with their parts of #122.
@@ -454,7 +553,8 @@ impl PhotoEditorWindow {
             .cursor_pointer()
             .when(is_source, |d| d.child(icon(icons::HISTORY_BRUSH, 16.0, c::TEXT)))
             .tooltip(crate::window::tooltip(tr(s::HistoryPanel_HistoryBrushSourceTip)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| {
+            // `PointerPressed` with any button, handled: the row under it doesn't hear it.
+            .on_any_mouse_down(cx.listener(move |v, _, _, cx| {
                 cx.stop_propagation();
                 if let Some(i) = v.active {
                     v.docs[i].doc.history_mut().set_source(Some(target.id()));

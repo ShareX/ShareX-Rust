@@ -271,6 +271,7 @@ impl PhotoEditorWindow {
             }
             "window.tools" => {
                 self.settings.toolbar_visible = !self.settings.toolbar_visible;
+                self.apply_visibility();
                 cx.notify();
             }
             "window.toolsTwoColumns" => {
@@ -279,10 +280,12 @@ impl PhotoEditorWindow {
             }
             "window.options" => {
                 self.settings.options_visible = !self.settings.options_visible;
+                self.apply_visibility();
                 cx.notify();
             }
             "window.dock" => {
                 self.settings.right_dock_visible = !self.settings.right_dock_visible;
+                self.apply_visibility();
                 cx.notify();
             }
             // `ResetEssentials`: the toolbar, options bar and dock shown, the dock 300 wide, the default panels.
@@ -293,6 +296,7 @@ impl PhotoEditorWindow {
                 self.settings.right_dock_width = 300.0;
                 self.dock.layout = crate::dock::default_layout();
                 self.dock.changed();
+                self.apply_visibility();
                 cx.notify();
             }
             _ if id.starts_with("window.panel.") => {
@@ -339,6 +343,7 @@ impl PhotoEditorWindow {
     /// `CycleScreenMode`: standard, maximized with the menu, full screen.
     pub(crate) fn cycle_screen_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.screen_mode = self.screen_mode.next();
+        self.apply_visibility();
         match self.screen_mode {
             ScreenMode::Full => window.toggle_fullscreen(),
             ScreenMode::FullWithMenu => {

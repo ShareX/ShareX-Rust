@@ -316,9 +316,16 @@ impl PhotoEditorWindow {
         cx.notify();
     }
 
+    /// `ApplyVisibility`'s dock column: back to the clamped setting, which only a save changes (a drag of its
+    /// splitter lasts until then).
+    pub(crate) fn apply_visibility(&mut self) {
+        self.dock.live_width = None;
+    }
+
     /// `TogglePanels` (Tab): the toolbar, options bar and dock hide and come back.
     pub(crate) fn toggle_panels(&mut self, cx: &mut Context<Self>) {
         self.panels_hidden = !self.panels_hidden;
+        self.apply_visibility();
         cx.notify();
     }
 
@@ -451,6 +458,11 @@ impl PhotoEditorWindow {
         }
         // `Panels.SaveLayout`.
         self.settings.panels = self.dock.saved_layout();
+        // `RightDockWidth = _dockColumn.ActualWidth` while the dock shows.
+        let vis = layout::visibility(self.screen_mode, self.panels_hidden, &self.settings, self.active.is_some());
+        if vis.dock {
+            self.settings.right_dock_width = self.dock.live_width.unwrap_or(self.settings.dock_width()) as f64;
+        }
         self.settings.save(self.services.settings_file_path.as_deref());
     }
 
@@ -1080,7 +1092,7 @@ impl Render for PhotoEditorWindow {
             // No headers to press or point at while the title bar is hidden.
             self.menu_headers.borrow_mut().clear();
         }
-        let dock_width = self.settings.dock_width();
+        let dock_width = self.dock.live_width.unwrap_or(self.settings.dock_width());
         let canvas_area = div().flex_1().min_h_0().relative().map(|d| {
             if vis.start_screen { d.child(start_screen::render(self, cx)) } else { d.flex().flex_col().child(self.canvas_area(vis.rulers, cx)) }
         });
@@ -1102,6 +1114,7 @@ impl Render for PhotoEditorWindow {
         };
         let cursor_info = if self.active.is_some() { self.cursor_info.clone() } else { String::new() };
         let dock = self.dock_view(cx);
+        let gutter = self.dock_gutter(dock_width, self.canvas.get().width.max(0.0), cx);
         let body = div()
             .flex_1()
             .min_h_0()
@@ -1109,7 +1122,7 @@ impl Render for PhotoEditorWindow {
             .when(vis.toolbar, |d| d.child(div().flex_none().w(px(toolbar_width(self.settings.toolbar_two_columns))).mr(px(m::TOOLBAR_MARGIN_RIGHT)).bg(hsla(c::CHROME))))
             .child(center)
             .when(vis.dock, |d| {
-                d.child(div().flex_none().w(px(m::DOCK_SPLITTER_WIDTH)).bg(hsla(c::GUTTER))).child(div().flex_none().w(px(dock_width)).h_full().child(dock))
+                d.child(gutter).child(div().flex_none().w(px(dock_width)).h_full().child(dock))
             });
         let menu_layer = self.menu_layer(cx);
         let dock_menu = self.dock_menu_layer(cx);
