@@ -427,6 +427,11 @@ impl ToolManager {
         self.with_tool(host, self.active, |t, h| t.key_up(h, key, modifiers)).unwrap_or(false)
     }
 
+    /// Call just before drawing the active tool's overlay ([`Tool::prepare_overlay`]).
+    pub fn prepare_overlay(&mut self, host: &mut dyn EditorHost) {
+        self.with_tool(host, self.active, |t, h| t.prepare_overlay(h));
+    }
+
     /// A change in the active tool's options bar.
     pub fn set_option(&mut self, host: &mut dyn EditorHost, id: &str, value: super::OptionValue) {
         self.with_tool(host, self.active, |t, h| t.set_option(h, id, value));

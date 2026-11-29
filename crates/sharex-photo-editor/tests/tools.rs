@@ -1495,7 +1495,7 @@ fn path_host() -> TestHost {
 }
 
 fn corner_path(points: &[(f32, f32)], closed: bool) -> SubPath {
-    SubPath { anchors: points.iter().map(|&(x, y)| PathAnchor::corner(Point::new(x, y))).collect(), closed }
+    SubPath::new(points.iter().map(|&(x, y)| PathAnchor::corner(Point::new(x, y))).collect(), closed)
 }
 
 fn screen_at(x: f32, y: f32) -> ToolInput {
@@ -1507,13 +1507,10 @@ fn screen_at(x: f32, y: f32) -> ToolInput {
 fn combine_closes_an_open_curve_with_a_line() {
     let mut host = path_host();
     let doc = host.document.as_mut().unwrap();
-    let curve = SubPath {
-        anchors: vec![
+    let curve = SubPath::new(vec![
             PathAnchor::new(Point::new(10.0, 10.0), Point::new(6.0, 20.0), Point::new(14.0, 20.0), true),
             PathAnchor::new(Point::new(26.0, 10.0), Point::new(22.0, 20.0), Point::new(30.0, 20.0), true),
-        ],
-        closed: false,
-    };
+        ], false);
     doc.work_path = Some(VectorPath { sub_paths: vec![curve, corner_path(&[(1.0, 1.0), (3.0, 1.0), (3.0, 3.0), (1.0, 3.0)], true)], ..VectorPath::default() });
     doc.active_path = Some(ActivePath::Work);
     let mut manager = ToolManager::new(&host);
@@ -1571,6 +1568,17 @@ fn the_pens_overlay_and_work_path_follow_csharp() {
     doc.work_path = Some(VectorPath { sub_paths: vec![corner_path(&[(2.0, 2.0), (20.0, 2.0)], false)], ..VectorPath::default() });
     let mut manager = ToolManager::new(&host);
     manager.select(&mut host, ToolId::Pen);
+    manager.prepare_overlay(&mut host);
+    assert_eq!(host.document.as_ref().unwrap().active_path, Some(ActivePath::Work));
+    // An undo that brings the work path back with nothing active: the next draw makes it active, as in C#.
+    let doc = host.document.as_mut().unwrap();
+    doc.commit("Work Path");
+    doc.work_path = None;
+    doc.active_path = None;
+    doc.commit("Delete Path");
+    doc.undo();
+    doc.active_path = None;
+    manager.prepare_overlay(&mut host);
     assert_eq!(host.document.as_ref().unwrap().active_path, Some(ActivePath::Work));
     // A shape layer active alongside the work path: Shape mode still overlays the work path.
     let shape = Layer::shape("Shape 1", sharex_photo_editor::shape::ShapeContent::new(VectorPath { sub_paths: vec![corner_path(&[(8.0, 8.0), (12.0, 12.0)], false)], ..VectorPath::default() }));
@@ -1583,4 +1591,50 @@ fn the_pens_overlay_and_work_path_follow_csharp() {
     manager.active().draw_overlay(&host, &mut overlay);
     let Some(OverlayItem::Path { figures, .. }) = overlay.items.first() else { panic!("{:?}", overlay.items.first()) };
     assert_eq!(figures[0].start, view.doc_to_screen(Point::new(2.0, 2.0)));
+}
+
+/// Held anchors and sub-paths are found by identity, not by value: a coincident corner or an edited copy doesn't
+/// take their place.
+#[test]
+fn path_selections_hold_their_own_items() {
+    let mut host = path_host();
+    let doc = host.document.as_mut().unwrap();
+    // Two contours sharing a corner at (10, 4).
+    doc.work_path = Some(VectorPath {
+        sub_paths: vec![corner_path(&[(4.0, 4.0), (10.0, 4.0), (10.0, 10.0)], true), corner_path(&[(10.0, 4.0), (16.0, 4.0), (16.0, 10.0)], true)],
+        ..VectorPath::default()
+    });
+    doc.active_path = Some(ActivePath::Work);
+    let mut manager = ToolManager::new(&host);
+    let point = |h: &TestHost, s: usize, i: usize| h.document.as_ref().unwrap().work_path.as_ref().unwrap().sub_paths[s].anchors[i].point;
+    // Direct Selection takes the first contour's corner at (10, 4).
+    manager.select(&mut host, ToolId::DirectSelection);
+    manager.pointer_down(&mut host, &screen_at(10.0, 4.0));
+    manager.pointer_up(&mut host, &screen_at(10.0, 4.0));
+    // Path Selection moves that first contour away.
+    manager.select(&mut host, ToolId::PathSelection);
+    manager.pointer_down(&mut host, &screen_at(5.0, 5.0));
+    manager.pointer_move(&mut host, &screen_at(5.0, 7.0));
+    manager.pointer_up(&mut host, &screen_at(5.0, 7.0));
+    assert_eq!(point(&host, 0, 1), Point::new(10.0, 6.0));
+    // Back in Direct Selection, Right moves the corner it took, not the other contour's at (10, 4).
+    manager.select(&mut host, ToolId::DirectSelection);
+    manager.key_down(&mut host, Key::Right, Modifiers::default());
+    assert_eq!(point(&host, 0, 1), Point::new(11.0, 6.0));
+    assert_eq!(point(&host, 1, 0), Point::new(10.0, 4.0));
+    // Path Selection Alt-copies the second contour (selecting the copy), an anchor of the copy is deleted, and
+    // Delete removes the copy, not the original.
+    manager.select(&mut host, ToolId::PathSelection);
+    manager.pointer_down(&mut host, &screen_at(15.0, 5.0));
+    let alt = ToolInput { modifiers: Modifiers { alt: true, ..Modifiers::default() }, ..screen_at(15.0, 5.0) };
+    manager.pointer_down(&mut host, &alt);
+    manager.pointer_up(&mut host, &alt);
+    let doc = host.document.as_mut().unwrap();
+    let path = doc.work_path.as_mut().unwrap();
+    assert_eq!(path.sub_paths.len(), 3);
+    path.sub_paths[2].anchors.remove(2);
+    manager.key_down(&mut host, Key::Delete, Modifiers::default());
+    let path = host.document.as_ref().unwrap().work_path.as_ref().unwrap();
+    assert_eq!(path.sub_paths.len(), 2);
+    assert_eq!(path.sub_paths[1].anchors.len(), 3, "the original contour stays");
 }

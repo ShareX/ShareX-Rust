@@ -724,6 +724,9 @@ pub trait Tool: Any {
     }
     fn commit(&mut self, _host: &mut dyn EditorHost) {}
     fn cancel(&mut self, _host: &mut dyn EditorHost) {}
+    /// What a tool changes in the document as it draws (C#'s path tools make the work path active in `DrawOverlay`).
+    /// The window calls it, through [`ToolManager::prepare_overlay`], just before [`Self::draw_overlay`].
+    fn prepare_overlay(&mut self, _host: &mut dyn EditorHost) {}
     fn draw_overlay(&self, _host: &dyn EditorHost, _overlay: &mut Overlay) {}
     /// The options bar (`BuildOptions`).
     fn options(&self, _host: &dyn EditorHost) -> Vec<ToolOption> {

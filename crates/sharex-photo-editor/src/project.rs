@@ -953,7 +953,7 @@ fn path_value(p: &Json) -> Result<VectorPath, ProjectError> {
                 anchors.push(PathAnchor::new(Point::new(v[0], v[1]), Point::new(v[2], v[3]), Point::new(v[4], v[5]), v[6] > 0.0));
             }
         }
-        sub_paths.push(SubPath { closed: boolean(sp, "Closed", false)?, anchors });
+        sub_paths.push(SubPath::new(anchors, boolean(sp, "Closed", false)?));
     }
     Ok(VectorPath { sub_paths, fill_type })
 }

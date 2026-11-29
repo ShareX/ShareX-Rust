@@ -320,7 +320,7 @@ fn main() {
                     PathAnchor::new(p, Point::new(p.x + s * k, p.y - c * k), Point::new(p.x - s * k, p.y + c * k), true)
                 })
                 .collect();
-            SubPath { anchors, closed: true }
+            SubPath::new(anchors, true)
         };
         let doc = h.document_mut().unwrap();
         doc.work_path = Some(VectorPath { sub_paths: vec![circle(800.0, 540.0, 300.0), circle(1100.0, 540.0, 300.0)], ..VectorPath::default() });

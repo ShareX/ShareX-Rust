@@ -90,7 +90,7 @@ impl Tool for PenTool {
     fn has_pending_operation(&self, _host: &dyn EditorHost) -> bool {
         self.active.is_some()
     }
-    fn activate(&mut self, host: &mut dyn EditorHost) {
+    fn prepare_overlay(&mut self, host: &mut dyn EditorHost) {
         activate_work_path(host);
     }
 
@@ -132,13 +132,13 @@ impl Tool for PenTool {
             && let (Some(t), Some(hit)) = (t, path.as_ref().and_then(|p| p.hit_anchor(input.doc, tol)))
         {
             let mut held = HeldAnchor::new(host.document().unwrap(), t, hit.sub_path, hit.index).unwrap();
-            if held.anchor.has_in() || held.anchor.has_out() {
+            let a = held.get(host.document().unwrap()).unwrap();
+            if a.has_in() || a.has_out() {
                 held.edit(host, |a| {
                     a.r#in = a.point;
                     a.out = a.point;
                     a.smooth = false;
                 });
-                self.sync_active(host);
                 path_changed(host);
                 push_history(host, tr(s::PathEditTools_ConvertPoint));
                 return;
@@ -217,7 +217,6 @@ impl Tool for PenTool {
         {
             let (part, alt) = (self.direct_part, input.alt());
             held.edit(host, |a| move_part(a, part, input.doc, alt));
-            self.sync_active(host);
             self.changed = true;
             path_changed(host);
             return;
@@ -231,7 +230,6 @@ impl Tool for PenTool {
                 a.r#in = a.point - (input.doc - a.point);
                 a.smooth = true;
             });
-            self.sync_active(host);
             path_changed(host);
             return;
         }
@@ -269,7 +267,7 @@ impl Tool for PenTool {
         if self.rubber_band
             && let Some(last) = self.active_sub(host).and_then(|s| s.anchors.last())
         {
-            let preview = VectorPath { sub_paths: vec![SubPath { anchors: vec![*last, PathAnchor::corner(self.hover)], closed: false }], ..VectorPath::default() };
+            let preview = VectorPath { sub_paths: vec![SubPath::new(vec![*last, PathAnchor::corner(self.hover)], false)], ..VectorPath::default() };
             overlay.path(&preview, OverlayPen::Accent, None);
         }
     }
@@ -303,18 +301,6 @@ impl Tool for PenTool {
     }
 }
 
-impl PenTool {
-    /// Keeps the held sub-path's copy in step after an edit to one of its anchors.
-    fn sync_active(&mut self, host: &dyn EditorHost) {
-        if let Some(active) = &mut self.active
-            && let Some(doc) = host.document()
-            && let Some(s) = path_of(doc, active.target).and_then(|p| p.sub_paths.get(active.sub))
-        {
-            active.copy = s.clone();
-        }
-    }
-}
-
 /// The Freeform Pen (`FreeformPenTool`): a free-hand drag fitted with curves; Magnetic follows edges.
 pub struct FreeformPenTool {
     points: Vec<Point>,
@@ -344,7 +330,7 @@ impl Tool for FreeformPenTool {
     fn cursor(&self) -> ToolCursor {
         ToolCursor::Pen
     }
-    fn activate(&mut self, host: &mut dyn EditorHost) {
+    fn prepare_overlay(&mut self, host: &mut dyn EditorHost) {
         activate_work_path(host);
     }
 
@@ -486,7 +472,7 @@ impl Tool for CurvaturePenTool {
     fn has_pending_operation(&self, _host: &dyn EditorHost) -> bool {
         self.active.is_some()
     }
-    fn activate(&mut self, host: &mut dyn EditorHost) {
+    fn prepare_overlay(&mut self, host: &mut dyn EditorHost) {
         activate_work_path(host);
     }
 

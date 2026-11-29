@@ -111,7 +111,7 @@ impl Tool for AnchorPointTool {
     fn cursor(&self) -> ToolCursor {
         ToolCursor::Pen
     }
-    fn activate(&mut self, host: &mut dyn EditorHost) {
+    fn prepare_overlay(&mut self, host: &mut dyn EditorHost) {
         activate_work_path(host);
     }
 
@@ -150,7 +150,8 @@ impl Tool for AnchorPointTool {
                 }
                 if let Some(hit) = path.hit_anchor(input.doc, tol) {
                     let mut held = HeldAnchor::new(host.document().unwrap(), t, hit.sub_path, hit.index).unwrap();
-                    if held.anchor.has_in() || held.anchor.has_out() {
+                    let a = held.get(host.document().unwrap()).unwrap();
+                    if a.has_in() || a.has_out() {
                         held.edit(host, |a| {
                             a.r#in = a.point;
                             a.out = a.point;
@@ -250,13 +251,13 @@ fn from_bez(path: &kurbo::BezPath, fill_type: FillType) -> VectorPath {
     for el in path.elements() {
         match *el {
             kurbo::PathEl::MoveTo(p) => {
-                result.sub_paths.push(SubPath { anchors: vec![PathAnchor::corner(pt(p))], closed: false });
+                result.sub_paths.push(SubPath::new(vec![PathAnchor::corner(pt(p))], false));
                 current = Some(result.sub_paths.len() - 1);
                 last = pt(p);
             }
             kurbo::PathEl::LineTo(p) => {
                 let c = *current.get_or_insert_with(|| {
-                    result.sub_paths.push(SubPath { anchors: vec![PathAnchor::corner(last)], closed: false });
+                    result.sub_paths.push(SubPath::new(vec![PathAnchor::corner(last)], false));
                     result.sub_paths.len() - 1
                 });
                 result.sub_paths[c].anchors.push(PathAnchor::corner(pt(p)));
@@ -264,7 +265,7 @@ fn from_bez(path: &kurbo::BezPath, fill_type: FillType) -> VectorPath {
             }
             kurbo::PathEl::QuadTo(q, p) => {
                 let c = *current.get_or_insert_with(|| {
-                    result.sub_paths.push(SubPath { anchors: vec![PathAnchor::corner(last)], closed: false });
+                    result.sub_paths.push(SubPath::new(vec![PathAnchor::corner(last)], false));
                     result.sub_paths.len() - 1
                 });
                 let (q, p) = (pt(q), pt(p));
@@ -276,7 +277,7 @@ fn from_bez(path: &kurbo::BezPath, fill_type: FillType) -> VectorPath {
             }
             kurbo::PathEl::CurveTo(c0, c1, p) => {
                 let c = *current.get_or_insert_with(|| {
-                    result.sub_paths.push(SubPath { anchors: vec![PathAnchor::corner(last)], closed: false });
+                    result.sub_paths.push(SubPath::new(vec![PathAnchor::corner(last)], false));
                     result.sub_paths.len() - 1
                 });
                 result.sub_paths[c].anchors.last_mut().unwrap().out = pt(c0);
@@ -378,7 +379,7 @@ impl Tool for PathSelectionTool {
     fn cursor(&self) -> ToolCursor {
         ToolCursor::Arrow
     }
-    fn activate(&mut self, host: &mut dyn EditorHost) {
+    fn prepare_overlay(&mut self, host: &mut dyn EditorHost) {
         activate_work_path(host);
     }
 
@@ -406,7 +407,8 @@ impl Tool for PathSelectionTool {
         if let (Some(t), Some(mut sub)) = (t, sub) {
             if input.alt() {
                 let p = path_mut(host, t).unwrap();
-                let copy = p.sub_paths[sub].clone();
+                // `SubPath.Clone()`: new objects, so new ids.
+                let copy = p.sub_paths[sub].duplicate();
                 p.sub_paths.push(copy);
                 sub = p.sub_paths.len() - 1;
             }
@@ -552,8 +554,7 @@ impl DirectSelectionTool {
         self.selected.iter().map(|(h, _)| h.locate(doc).map(|(s, i)| (h.target, s, i))).collect()
     }
 
-    /// Moves every selected part by `delta`, the same anchor as often as the list holds it (as C# does), then keeps
-    /// the copies.
+    /// Moves every selected part by `delta`, the same anchor as often as the list holds it (as C# does).
     fn move_selected(&mut self, host: &mut dyn EditorHost, delta: Point, break_smooth: bool) {
         let places = self.places(host.document().unwrap());
         for (place, &(_, part)) in places.iter().zip(&self.selected) {
@@ -561,14 +562,6 @@ impl DirectSelectionTool {
             if let Some(a) = path_mut(host, t).and_then(|p| p.sub_paths.get_mut(s)?.anchors.get_mut(i)) {
                 let position = Self::part_position(a, part) + delta;
                 move_part(a, part, position, break_smooth);
-            }
-        }
-        let doc = host.document().unwrap();
-        for (place, (held, _)) in places.into_iter().zip(&mut self.selected) {
-            if let Some((t, s, i)) = place
-                && let Some(new) = HeldAnchor::new(doc, t, s, i)
-            {
-                *held = new;
             }
         }
     }
@@ -587,7 +580,7 @@ impl Tool for DirectSelectionTool {
     fn cursor(&self) -> ToolCursor {
         ToolCursor::Arrow
     }
-    fn activate(&mut self, host: &mut dyn EditorHost) {
+    fn prepare_overlay(&mut self, host: &mut dyn EditorHost) {
         activate_work_path(host);
     }
 

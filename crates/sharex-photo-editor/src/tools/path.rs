@@ -62,63 +62,68 @@ impl Freshness {
     }
 }
 
-/// An anchor a tool holds (C# holds the `PathAnchor` object): its place, and the anchor as the tool last left it.
-/// An edit elsewhere in the path that shifts the places (an anchor deleted before it, say) finds it again by that
-/// copy; an anchor no longer there is gone.
+/// An anchor a tool holds (C# holds the `PathAnchor` object): its path, its last known place and its id, by which
+/// it is found again when other edits move it in the path. An anchor no longer in the path is gone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HeldAnchor {
     pub target: PathTarget,
     pub sub: usize,
     pub index: usize,
-    pub anchor: PathAnchor,
+    pub id: u64,
 }
 
 impl HeldAnchor {
     pub(crate) fn new(doc: &PhotoDocument, target: PathTarget, sub: usize, index: usize) -> Option<Self> {
-        let anchor = *path_of(doc, target)?.sub_paths.get(sub)?.anchors.get(index)?;
-        Some(Self { target, sub, index, anchor })
+        let id = path_of(doc, target)?.sub_paths.get(sub)?.anchors.get(index)?.id();
+        Some(Self { target, sub, index, id })
     }
 
-    /// Where the anchor is now: its place when it is still there, else the first anchor like it.
+    /// Where the anchor is now.
     pub(crate) fn locate(&self, doc: &PhotoDocument) -> Option<(usize, usize)> {
         let path = path_of(doc, self.target)?;
-        if path.sub_paths.get(self.sub).and_then(|s| s.anchors.get(self.index)) == Some(&self.anchor) {
+        if path.sub_paths.get(self.sub).and_then(|s| s.anchors.get(self.index)).is_some_and(|a| a.id() == self.id) {
             return Some((self.sub, self.index));
         }
-        path.sub_paths.iter().enumerate().find_map(|(si, s)| s.anchors.iter().position(|a| *a == self.anchor).map(|ai| (si, ai)))
+        path.sub_paths.iter().enumerate().find_map(|(si, s)| s.anchors.iter().position(|a| a.id() == self.id).map(|ai| (si, ai)))
     }
 
-    /// Changes the anchor where it is now and keeps the copy; false when it is gone.
+    /// The anchor as it is now.
+    pub(crate) fn get(&self, doc: &PhotoDocument) -> Option<PathAnchor> {
+        let (sub, index) = self.locate(doc)?;
+        Some(path_of(doc, self.target)?.sub_paths[sub].anchors[index])
+    }
+
+    /// Changes the anchor where it is now; false when it is gone.
     pub(crate) fn edit(&mut self, host: &mut dyn EditorHost, f: impl FnOnce(&mut PathAnchor)) -> bool {
         let Some((sub, index)) = host.document().and_then(|d| self.locate(d)) else { return false };
         let Some(a) = path_mut(host, self.target).and_then(|p| p.sub_paths.get_mut(sub)?.anchors.get_mut(index)) else { return false };
         f(a);
-        (self.sub, self.index, self.anchor) = (sub, index, *a);
+        (self.sub, self.index) = (sub, index);
         true
     }
 }
 
-/// A sub-path a tool holds (C# holds the `SubPath` object), found again as [`HeldAnchor`] is.
-#[derive(Clone, Debug, PartialEq)]
+/// A sub-path a tool holds (C# holds the `SubPath` object), found again by its id as [`HeldAnchor`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HeldSub {
     pub target: PathTarget,
     pub sub: usize,
-    pub copy: SubPath,
+    pub id: u64,
 }
 
 impl HeldSub {
     pub(crate) fn new(doc: &PhotoDocument, target: PathTarget, sub: usize) -> Option<Self> {
-        let copy = path_of(doc, target)?.sub_paths.get(sub)?.clone();
-        Some(Self { target, sub, copy })
+        let id = path_of(doc, target)?.sub_paths.get(sub)?.id();
+        Some(Self { target, sub, id })
     }
 
     /// Where the sub-path is now.
     pub(crate) fn locate(&self, doc: &PhotoDocument) -> Option<usize> {
         let path = path_of(doc, self.target)?;
-        if path.sub_paths.get(self.sub) == Some(&self.copy) {
+        if path.sub_paths.get(self.sub).is_some_and(|s| s.id() == self.id) {
             return Some(self.sub);
         }
-        path.sub_paths.iter().position(|s| *s == self.copy)
+        path.sub_paths.iter().position(|s| s.id() == self.id)
     }
 
     /// The sub-path where it is now.
@@ -126,12 +131,12 @@ impl HeldSub {
         path_of(doc, self.target)?.sub_paths.get(self.locate(doc)?)
     }
 
-    /// Changes the sub-path where it is now and keeps the copy; false when it is gone.
+    /// Changes the sub-path where it is now; false when it is gone.
     pub(crate) fn edit(&mut self, host: &mut dyn EditorHost, f: impl FnOnce(&mut SubPath)) -> bool {
         let Some(sub) = host.document().and_then(|d| self.locate(d)) else { return false };
         let Some(s) = path_mut(host, self.target).and_then(|p| p.sub_paths.get_mut(sub)) else { return false };
         f(s);
-        (self.sub, self.copy) = (sub, s.clone());
+        self.sub = sub;
         true
     }
 }
@@ -252,9 +257,9 @@ pub(crate) fn draw_path(host: &dyn EditorHost, overlay: &mut Overlay, selected: 
     overlay.path_anchors(path, &|s, i| selected == Some((s, i)), true);
 }
 
-/// C#'s path tools make the work path active the first time they draw (`GetTargetPath(false)` in `DrawOverlay`),
-/// so the canvas then shows it with any tool. Rust's overlays can't change the document, so a path tool does it
-/// when it is chosen, just before its first draw.
+/// C#'s path tools make the work path active whenever they draw (`GetTargetPath(false)` in `DrawOverlay`), so the
+/// canvas then shows it with any tool. Rust's overlays can't change the document, so the path tools do it in
+/// [`super::Tool::prepare_overlay`], which the window calls just before it draws the overlay.
 pub(crate) fn activate_work_path(host: &mut dyn EditorHost) {
     target(host, false, PathToolMode::Path);
 }
