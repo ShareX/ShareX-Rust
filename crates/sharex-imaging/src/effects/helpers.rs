@@ -351,14 +351,16 @@ pub fn draw_affine_nearest(target: &mut Pixmap, src: &Pixmap, m: [f32; 6]) {
                 continue;
             }
             let (px, py) = (l as f32 + 0.5, y as f32 + 0.5);
-            let mut fx = frac(px * i_sx + (py * i_kx + i_tx)) - 65536;
-            let mut fy = frac(px * i_ky + (py * i_sy + i_ty)) - 65536;
+            // A skew close to singular makes the inverse huge; the fixed-point steps wrap as Skia's do instead of
+            // overflowing, and the clamp picks an edge texel.
+            let mut fx = frac(px * i_sx + (py * i_kx + i_tx)).wrapping_sub(65536);
+            let mut fy = frac(px * i_ky + (py * i_sy + i_ty)).wrapping_sub(65536);
             for x in l..r {
                 let (u, v) = ((fx >> 32).clamp(0, max_x) as usize, (fy >> 32).clamp(0, max_y) as usize);
                 let d = &mut dst_px[y as usize * stride + x as usize];
                 *d = src_over_premultiplied(src_px[v * sw + u], *d);
-                fx += dx;
-                fy += dy;
+                fx = fx.wrapping_add(dx);
+                fy = fy.wrapping_add(dy);
             }
         }
     }

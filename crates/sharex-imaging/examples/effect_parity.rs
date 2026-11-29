@@ -130,7 +130,7 @@ fn pattern(w: u32, h: u32) -> RgbaImage {
     RgbaImage::from_fn(w, h, |x, y| {
         let (x, y, w, h) = (x as i32, y as i32, w as i32, h as i32);
         let a = [255, 255, 200, 128, 64, 0][((x / 3 + y / 5) % 6) as usize];
-        let (r, g, b) = (x * 255 / (w - 1), y * 255 / (h - 1), ((x ^ y) * 16) & 255);
+        let (r, g, b) = (x * 255 / (w - 1).max(1), y * 255 / (h - 1).max(1), ((x ^ y) * 16) & 255);
         let pm = |c: i32| (c * a + 127) / 255;
         let un = |p: i32| if a == 0 { 0 } else { ((p * 255 + a / 2) / a).min(255) as u8 };
         Rgba([un(pm(r)), un(pm(g)), un(pm(b)), a as u8])

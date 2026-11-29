@@ -1799,6 +1799,15 @@ mod tests {
     }
 
     #[test]
+    fn a_nearly_singular_skew_does_not_overflow() {
+        // tan(h) * tan(v) close to 1 makes the inverse matrix huge; the fixed-point steps must wrap, not panic.
+        let src = gradient(100, 100);
+        for (h, v) in [(-3.0, -87.0), (45.447_6, 44.552_4), (20.0, 70.0)] {
+            let _ = skew(&src, h, v, false);
+        }
+    }
+
+    #[test]
     fn wave_distortion_clears_what_moves_in_from_outside() {
         let src = RgbaImage::from_pixel(50, 50, Rgba([9, 9, 9, 255]));
         let out = run("wave_distortion", &src, &[("wavelength", Value::Number(40.0))]);
