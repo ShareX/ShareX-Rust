@@ -630,15 +630,15 @@ impl PixelEditorWindow {
         if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
-        // An access key opens its menu (`_File`: Alt+F), not while the title bar with the menu isn't shown; an open
-        // menu has the other keys.
+        // An access key opens its menu (`_File`: Alt+F) when nothing else took the key (`AccessKeyHandler` gets what the
+        // window's own handler leaves), not while the title bar with the menu isn't shown. An open menu has the other
+        // keys; its access keys switch menus.
         let full_screen = window.is_fullscreen();
         let title_bar = layout::visibility(&self.editor.settings, self.panels_hidden, full_screen, self.editor.sprite().is_some()).title_bar;
-        if title_bar && self.menu_access_key(&e.keystroke, window, cx) {
-            cx.stop_propagation();
-            return;
-        }
         if self.menu_open() {
+            if title_bar && self.menu_access_key(&e.keystroke, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         // An open list or menu of the options bar closes on Escape.
@@ -661,7 +661,7 @@ impl PixelEditorWindow {
             cx.stop_propagation();
             return;
         }
-        if self.tool_key(&e.keystroke, window, cx) {
+        if self.tool_key(&e.keystroke, window, cx) || (title_bar && self.menu_access_key(&e.keystroke, window, cx)) {
             cx.stop_propagation();
         }
     }

@@ -333,6 +333,10 @@ mod tests {
         assert_eq!(find("z", true, true, false, false, &set).map(|c| c.id), Some("edit.redo"));
         assert_eq!(find("[", false, false, false, false, &set).map(|c| c.id), Some("tool.brushSmaller"));
         assert!(find("z", true, false, true, false, &set).is_none());
+        // "Ctrl+OemPlus,Ctrl+Add": the keypad's key as Windows ("+") and X11 or Wayland ("add") name it.
+        assert_eq!(find("+", true, false, false, false, &set).map(|c| c.id), Some("view.zoomIn"));
+        assert_eq!(find("add", true, false, false, false, &set).map(|c| c.id), Some("view.zoomIn"));
+        assert_eq!(find("subtract", true, false, false, false, &set).map(|c| c.id), Some("view.zoomOut"));
         set.shortcuts.push(("edit.undo".into(), Some(String::new())));
         set.shortcuts.push(("file.new".into(), Some("Ctrl+Z".into())));
         assert_eq!(find("z", true, false, false, false, &set).map(|c| c.id), Some("file.new"));
