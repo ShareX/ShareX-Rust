@@ -41,6 +41,7 @@ workspace `Cargo.toml`.
 | `dirs`, `chrono` | Default folders and file names. | |
 | `chrono-tz` | The custom time zone of the file naming patterns (`%y`, `%mo`, ... in the zone `TaskSettingsUpload.CustomTimeZone` names). | Embeds the IANA database, so the same zone ids resolve on Windows, macOS and Linux without system tz files; Windows ids from C#-written settings map through the CLDR table vendored in `crates/sharex-core/src/windows_time_zones.txt`. |
 | `log`, `env_logger`, `anyhow` | Logging and error context. | |
+| `icu_collator` (`sharex-tools`) | The Directory indexer's name order (TL-25, #162): files and folders sorted as .NET's culture `String.CompareTo` sorts them, so `ä` sorts with `a`, `café` before `cafz` and Cyrillic and CJK names in their own order instead of last by code point. | ICU4X, the same collation .NET uses on Linux and macOS (ICU) and the Unicode root collation behind its Windows results for these names; the `icu_*` 2.4 crates it builds on are already in the tree (through `url`'s IDNA), so it adds only `icu_collator`, its compiled data `icu_collator_data` and two tiny helpers (`utf16_iter`, `write16`). The alternative, Windows' `CompareStringEx`, covers one platform only. Unicode-3.0. |
 
 Rejected or deferred:
 
