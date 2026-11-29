@@ -7,6 +7,29 @@ pub type Px = [u8; 4];
 
 pub const TRANSPARENT: Px = [0, 0, 0, 0];
 
+thread_local! {
+    static STRAIGHT_STORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the effect running on this thread is handed an unpremultiplied bitmap, as the Photo editor's smart filters
+/// do (`SmartFilterFactory.LibraryFunc` converts with `ToUnpremul`): its raw bytes are then the straight colours, and
+/// `SKBitmap.Pixels` reads and writes them as they are. The Image Editor's bitmaps are premultiplied (the default).
+pub fn straight_store() -> bool {
+    STRAIGHT_STORE.with(|s| s.get())
+}
+
+/// Runs `f` with [`straight_store`] set to `straight` on this thread, restoring it afterwards.
+pub fn with_store<R>(straight: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STRAIGHT_STORE.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(STRAIGHT_STORE.with(|s| s.replace(straight)));
+    f()
+}
+
 pub fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
@@ -135,13 +158,16 @@ pub fn par_rows(w: usize, h: usize, f: impl Fn(usize, &mut [Px]) + Sync) -> Rgba
         }
     } else {
         let rows_per = h.div_ceil(threads);
+        let straight = straight_store();
         std::thread::scope(|s| {
             for (chunk_index, chunk) in out.chunks_mut(rows_per * w).enumerate() {
                 let f = &f;
                 s.spawn(move || {
-                    for (i, row) in chunk.chunks_mut(w).enumerate() {
-                        f(chunk_index * rows_per + i, row);
-                    }
+                    with_store(straight, || {
+                        for (i, row) in chunk.chunks_mut(w).enumerate() {
+                            f(chunk_index * rows_per + i, row);
+                        }
+                    })
                 });
             }
         });
@@ -238,6 +264,9 @@ pub fn over(dst: Px, src: Px) -> Px {
 
 /// `source.Pixels` of a premultiplied `SKBitmap`: the straight colors, with no color under zero alpha.
 pub fn skia_pixels(image: &RgbaImage) -> Vec<Px> {
+    if straight_store() {
+        return Src::new(image).px.to_vec();
+    }
     Src::new(image).px.iter().map(|&c| if c[3] == 0 { TRANSPARENT } else { c }).collect()
 }
 

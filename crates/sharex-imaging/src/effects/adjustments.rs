@@ -566,8 +566,17 @@ fn pixel_op(src: &RgbaImage, op: impl Fn(Px) -> Px + Sync) -> RgbaImage {
     map_pixels(src, |c| from_raw(op(to_raw(c))))
 }
 
+/// Whether raw pixels are straight on this thread (`helpers::straight_store`, which `map_pixels` carries to its
+/// threads): then [`to_raw`] and [`from_raw`] keep the pixel as it is.
+fn straight() -> bool {
+    super::helpers::straight_store()
+}
+
 /// The raw (premultiplied) pixel Skia stores for a straight one (`SkPremultiplyARGBInline`, `SkMulDiv255Round`).
 fn to_raw(c: Px) -> Px {
+    if straight() {
+        return c;
+    }
     match c[3] {
         255 => c,
         0 => TRANSPARENT,
@@ -583,6 +592,9 @@ fn to_raw(c: Px) -> Px {
 
 /// A raw pixel read back straight, as encoding the bitmap does; a color above its alpha saturates.
 fn from_raw(p: Px) -> Px {
+    if straight() {
+        return p;
+    }
     match p[3] {
         255 => p,
         0 => TRANSPARENT,
@@ -695,14 +707,26 @@ fn dn_max(a: f32, b: f32) -> f32 {
     if a.is_nan() || b.is_nan() { f32::NAN } else { a.max(b) }
 }
 
-/// A raw (premultiplied) pixel as Skia's float pipeline loads it.
+/// A raw pixel as Skia's float pipeline loads it, premultiplied: a premultiplied bitmap's bytes as they are, an
+/// unpremultiplied one's ([`straight`]) multiplied by alpha in float (the pipeline's `premul` stage).
 fn raw_f(c: Px) -> [f32; 4] {
+    if straight() {
+        let a = c[3] as f32 / 255.0;
+        return [c[0] as f32 / 255.0 * a, c[1] as f32 / 255.0 * a, c[2] as f32 / 255.0 * a, a];
+    }
     let p = to_raw(c);
     p.map(|v| v as f32 / 255.0)
 }
 
-/// Skia's store of a float premultiplied pixel, read back straight.
+/// Skia's store of a float premultiplied pixel, read back straight. Into an unpremultiplied bitmap the pipeline
+/// divides by alpha first (`unpremul`) and stores the straight colour.
 fn store_f(o: [f32; 4]) -> Px {
+    if straight() {
+        let a = o[3].clamp(0.0, 1.0);
+        let scale = if a > 0.0 { 1.0 / a } else { 0.0 };
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        return [q(o[0] * scale), q(o[1] * scale), q(o[2] * scale), q(a)];
+    }
     from_raw(o.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8))
 }
 

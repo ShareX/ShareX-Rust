@@ -10887,6 +10887,9 @@ fn pixels(src: &RgbaImage) -> Vec<Px> {
 
 /// A straight pixel stored premultiplied by Skia (`SkMulDiv255Round`) and read back straight.
 fn skia_round_trip(c: Px) -> Px {
+    if super::helpers::straight_store() {
+        return c;
+    }
     let a = c[3];
     match a {
         0 => TRANSPARENT,

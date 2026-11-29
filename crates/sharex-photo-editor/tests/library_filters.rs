@@ -162,7 +162,7 @@ fn the_random_effects_are_the_known_ones() {
         let mut alt = def.defaults();
         alternate(&mut alt);
         let differs = [def.defaults(), alt].iter().any(|values| {
-            let run = || library_effects::premultiply(&def.apply(&library_effects::unpremultiply(&source), values));
+            let run = || library_effects::premultiply(&def.apply_unpremultiplied(&library_effects::unpremultiply(&source), values));
             let first = run();
             (0..4).any(|_| run().data() != first.data())
         });
@@ -337,7 +337,7 @@ fn a_library_recipe_runs_its_effect_on_exactly_the_stored_values() {
         let mut values = def.defaults();
         alternate(&mut values);
         let recipe = library_effects::create_library(t, def.name, &values, 0).recipe.unwrap();
-        let direct = library_effects::premultiply(&def.apply(&library_effects::unpremultiply(&source), &values));
+        let direct = library_effects::premultiply(&def.apply_unpremultiplied(&library_effects::unpremultiply(&source), &values));
         assert_eq!(library_effects::apply(&recipe, &source).data(), direct.data(), "{}", t.id);
     }
 }

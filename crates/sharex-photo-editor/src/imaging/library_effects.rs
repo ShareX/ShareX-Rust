@@ -316,7 +316,7 @@ pub fn apply(recipe: &SmartFilterRecipe, source: &Pixmap) -> Pixmap {
         );
         effects::resize_image(&straight, w, h)
     } else {
-        definition.apply(&straight, &values)
+        definition.apply_unpremultiplied(&straight, &values)
     };
     premultiply(&result)
 }

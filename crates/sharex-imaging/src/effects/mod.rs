@@ -387,6 +387,13 @@ impl EffectDefinition {
         (self.apply)(source, values)
     }
 
+    /// Runs the effect as the Photo editor's smart filters do (`SmartFilterFactory.LibraryFunc`): on an
+    /// unpremultiplied bitmap, so the effects that read or write raw pixels see the straight colours instead of the
+    /// premultiplied ones the Image Editor's bitmaps hold. The two differ only on translucent pixels.
+    pub fn apply_unpremultiplied(&self, source: &RgbaImage, values: &Values) -> RgbaImage {
+        helpers::with_store(true, || self.apply(source, values))
+    }
+
     /// Opens a panel (`ExecutionMode.Previewable`): the browser adds "..." to its name.
     pub fn opens_panel(&self) -> bool {
         !self.immediate
