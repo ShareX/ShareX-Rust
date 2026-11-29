@@ -885,12 +885,12 @@ impl SettingsView {
                 // A disabled box takes no input and no pointer, so neither its menu nor its variables open, and Tab
                 // passes it by.
                 crate::focus::skip_input(&state, !enabled, cx);
-                let input = crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).disabled(!enabled), &state);
+                let input = crate::text_menu::input(disabled_text(crate::a11y::text_input(frame_input(&state), row.control_name()), enabled, &p), &state);
                 let input = match code_menu {
                     Some(entries) => input.code_menu(entries.clone()),
                     None => input,
                 };
-                let control = settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
+                let control = takes_no_pointer(settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d), enabled).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element())
             }
             Row::TextArea { label, get, set, min_height, enabled } => {
@@ -1035,8 +1035,8 @@ impl SettingsView {
                 }
                 // A disabled box takes no input and no pointer, and Tab passes it by, as a disabled button does.
                 crate::focus::skip_input(&state, !enabled, cx);
-                let input = crate::text_menu::input(frame_input(&state).disabled(!enabled), &state);
-                let mut row = div().flex().items_center().gap(px(*spacing)).child(settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d).min_w(px(300.0)).flex_1().when_some(*height, |b, h| b.h(px(h))).child(input).child(reveal_input(&state, cx)));
+                let input = crate::text_menu::input(disabled_text(frame_input(&state), enabled, &p), &state);
+                let mut row = div().flex().items_center().gap(px(*spacing)).child(takes_no_pointer(settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d), enabled).min_w(px(300.0)).flex_1().when_some(*height, |b, h| b.h(px(h))).child(input).child(reveal_input(&state, cx)));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
                     row = row.child(button(SharedString::from(format!("{key}-{i}")), label.clone(), enabled, &p, &d, move |w, cx| action(w, cx)));
@@ -1184,6 +1184,19 @@ impl SettingsView {
             Row::LabeledCustom { label, build } => labeled(&Some(label.clone()), build(window, cx)),
         }
     }
+}
+
+/// A settings `TextBox`'s input while the box is `enabled` or not. A disabled `TextBox` shows its text in
+/// `Text.Secondary` (`TextBox:disabled /template/ TextPresenter`), where a disabled input draws its text at half
+/// opacity: so a disabled box's input is read-only in that colour, and the box takes no pointer
+/// ([`takes_no_pointer`]) and Tab passes it by ([`crate::focus::skip_input`]).
+pub fn disabled_text(input: gpui::component::input::Input, enabled: bool, p: &sharex_theme::Palette) -> gpui::component::input::Input {
+    if enabled { input } else { input.readonly(true).text_color(hsla(p.text_secondary)) }
+}
+
+/// A box that takes no press while it is disabled, so its input neither takes the focus nor opens its menus.
+pub fn takes_no_pointer(frame: gpui::Div, enabled: bool) -> gpui::Div {
+    frame.when(!enabled, |f| f.capture_any_mouse_down(|_, _, cx| cx.stop_propagation()))
 }
 
 /// A `Button.compact` in a settings window: height `ControlMinHeight` (32), padding `ButtonPadding` (10,4).

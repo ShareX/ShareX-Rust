@@ -24,6 +24,7 @@ use sharex_ui::controls::disabled_foreground;
 use sharex_ui::code_menu;
 use sharex_ui::flyout::{FlyoutEntry, Toggle};
 use sharex_ui::form::{compact_button, frame_input, settings_text_box_for};
+use sharex_ui::settings::{disabled_text, takes_no_pointer};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::settings::{Card, Page, Row};
 use sharex_ui::{accent_gradient, hsla, Theme};
@@ -459,11 +460,11 @@ impl Pages {
                 window.refresh();
             })
             .my(px(0.0));
-            let text_box = settings_text_box_for(&focus, enabled, &p, &Theme::get(cx).density)
+            let text_box = takes_no_pointer(settings_text_box_for(&focus, enabled, &p, &Theme::get(cx).density), enabled)
                 .h(px(40.0))
                 .flex_1()
                 .min_w_0()
-                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&input), tr(label)).disabled(!enabled), &input));
+                .child(sharex_ui::text_menu::input(disabled_text(sharex_ui::a11y::text_input(frame_input(&input), tr(label)), enabled, &p), &input));
             let browse = compact_button(SharedString::from(format!("{file_path}-browse")), "...", enabled, &p, move |_, cx| browse_sound(t, file_path, cx));
             div()
                 .flex()
@@ -1115,10 +1116,10 @@ impl Pages {
             // The label keeps its colour while the box is disabled: an Avalonia `TextBlock` has no disabled look.
             let label_fg = p.text;
             sharex_ui::focus::skip_input(&input_state, !enabled, cx);
-            let control = settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), enabled, &p, &Theme::get(cx).density)
+            let control = takes_no_pointer(settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), enabled, &p, &Theme::get(cx).density), enabled)
                 .min_w(px(300.0))
                 .flex_1()
-                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&input_state), tr(m::TaskSettingsWindow_Extensions)).disabled(!enabled), &input_state))
+                .child(sharex_ui::text_menu::input(disabled_text(sharex_ui::a11y::text_input(frame_input(&input_state), tr(m::TaskSettingsWindow_Extensions)), enabled, &p), &input_state))
                 .into_any_element();
             div()
                 .flex()
@@ -1512,11 +1513,11 @@ impl Pages {
                 cx,
             );
             sharex_ui::focus::skip_input(&input_state, !is_enabled, cx);
-            let control = settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), is_enabled, &p, &Theme::get(cx).density)
+            let control = takes_no_pointer(settings_text_box_for(&gpui::Focusable::focus_handle(&input_state, cx), is_enabled, &p, &Theme::get(cx).density), is_enabled)
                 .min_w(px(300.0))
                 .flex_1()
                 .child({
-                    let input = sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&input_state), tr(label)).disabled(!is_enabled), &input_state);
+                    let input = sharex_ui::text_menu::input(disabled_text(sharex_ui::a11y::text_input(frame_input(&input_state), tr(label)), is_enabled, &p), &input_state);
                     match &code_menu {
                         Some(entries) => input.code_menu(entries.clone()),
                         None => input,
