@@ -44,6 +44,12 @@ impl DockState {
         self.measured.set(false);
     }
 
+    /// The splitters' drags end, keeping what they did.
+    pub fn end_drags(&mut self) {
+        self.drag = None;
+        self.width_drag = None;
+    }
+
     /// Whether the keyboard was on a row splitter a rebuild replaced; those are forgotten.
     pub fn focus_on_retired_splitter(&mut self, window: &Window) -> bool {
         let focused = self.retired.iter().any(|f| f.is_focused(window));

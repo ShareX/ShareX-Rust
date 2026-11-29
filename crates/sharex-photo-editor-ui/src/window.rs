@@ -1131,7 +1131,11 @@ impl Render for PhotoEditorWindow {
             None => (String::new(), String::new()),
         };
         let cursor_info = if self.active.is_some() { self.cursor_info.clone() } else { String::new() };
-        // Built only while shown, so a hidden dock measures nothing.
+        // Built only while shown, so a hidden dock measures nothing; hiding it ends a splitter's drag where it got to
+        // (the splitter loses the pointer, `DragCompleted`).
+        if !vis.dock {
+            self.dock.end_drags();
+        }
         let dock = vis.dock.then(|| (self.dock_gutter(dock_width, cx), self.dock_view(cx)));
         let body = div()
             .flex_1()
