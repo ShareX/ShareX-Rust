@@ -41,7 +41,12 @@ fn set_status(text: String, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The Export and import card.
+/// The window's status banner text (`StatusMessage`): the result of the last export, import or reset.
+pub fn status(cx: &App) -> String {
+    cx.try_global::<Status>().map(|s| s.0.clone()).unwrap_or_default()
+}
+
+/// The Export and import card (`StackPanel Spacing="6"`).
 pub fn card() -> Card {
     Card::new(
         tr(m::ApplicationSettingsWindow_ExportAndImport),
@@ -66,30 +71,24 @@ pub fn card() -> Card {
                     .into_any_element()
             }))
             .search_text([tr(m::ApplicationSettingsWindow_Settings), tr(m::ApplicationSettingsWindow_History)]),
-            // Export is enabled while there is something to export (`CanExport`: Settings or History ticked).
+            // Export is enabled while there is something to export (`CanExport`: Settings or History ticked). The
+            // buttons' `StackPanel Spacing="5"`.
             Row::Custom(Rc::new(|_window: &mut Window, cx: &mut App| {
                 let theme = sharex_ui::Theme::get(cx);
                 let (p, d) = (theme.palette.clone(), theme.density.clone());
                 let (settings, history) = options(cx);
                 div()
                     .flex()
-                    .gap(px(8.0))
+                    .gap(px(5.0))
                     .child(settings_button_with("backup-export", tr(m::ApplicationSettingsWindow_Export), settings || history, &p, &d, |_, cx| export(cx)))
                     .child(settings_button_with("backup-import", tr(m::ApplicationSettingsWindow_Import), true, &p, &d, |_, cx| import(cx)))
                     .child(settings_button_with("backup-reset", tr(m::ApplicationSettingsWindow_ResetSettings), true, &p, &d, reset))
                     .into_any_element()
             }))
             .search_text([tr(m::ApplicationSettingsWindow_Export), tr(m::ApplicationSettingsWindow_Import), tr(m::ApplicationSettingsWindow_ResetSettings)]),
-            Row::Custom(Rc::new(|_window: &mut Window, cx: &mut App| {
-                let p = sharex_ui::Theme::get(cx).palette.clone();
-                let text = cx.try_global::<Status>().map(|s| s.0.clone()).unwrap_or_default();
-                if text.is_empty() {
-                    return div().into_any_element();
-                }
-                sharex_ui::form::hint(text, &p).into_any_element()
-            })),
         ],
     )
+    .spacing(6.0)
 }
 
 /// An error box over the active window, as `MessageBox.Show(..., SettingManager_ErrorTitle, OK, Error)`.
