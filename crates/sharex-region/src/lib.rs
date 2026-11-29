@@ -2126,12 +2126,14 @@ fn start_with(
         let open = |style: OverlayStyle, cx: &mut App| -> anyhow::Result<WindowHandle<RegionCapture>> {
             let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, focus, single_monitor);
             let state_for_window = state.clone();
-            cx.open_window(options, move |window, cx| {
-                if focus {
-                    let focus = state_for_window.read(cx).focus.clone();
-                    window.focus(&focus, cx);
-                }
-                state_for_window.clone()
+            sharex_capture::without_open_animation(|| {
+                cx.open_window(options, move |window, cx| {
+                    if focus {
+                        let focus = state_for_window.read(cx).focus.clone();
+                        window.focus(&focus, cx);
+                    }
+                    state_for_window.clone()
+                })
             })
         };
         let opened = match open(style, cx) {
