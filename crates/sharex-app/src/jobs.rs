@@ -413,6 +413,7 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
         Ok(s) => s,
         Err(e) => {
             log::error!("capture failed: {e:#}");
+            sharex_capture::profile::finish("capture failed");
             return;
         }
     };
@@ -422,6 +423,10 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
     let interactive = kind == CaptureKind::Region || (kind == CaptureKind::LastRegion && AppState::get(cx).last_region.is_none());
     if task.capture().show_cursor && !interactive {
         draw_cursor(&mut screenshot);
+    }
+    if !interactive {
+        // No overlay follows: the measured part ends here.
+        sharex_capture::profile::finish("capture done (no overlay)");
     }
     let finish = |image: Option<image::RgbaImage>, meta: TaskMetadata, task: TaskSettings, cx: &mut App| {
         if let Some(image) = image {
@@ -635,6 +640,7 @@ fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
     });
     if let Err(e) = result {
         log::error!("region capture failed: {e:#}");
+        sharex_capture::profile::finish("region capture failed");
     }
 }
 
@@ -946,6 +952,7 @@ pub fn select_region(task: &TaskSettings, done: Box<dyn FnOnce(Option<(image::Rg
     });
     if let Err(e) = result {
         log::error!("region capture failed: {e:#}");
+        sharex_capture::profile::finish("region capture failed");
         // The caller still hears that nothing was captured (a window hidden for the capture comes back).
         let done = done.borrow_mut().take();
         if let Some(done) = done {

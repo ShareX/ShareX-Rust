@@ -362,7 +362,8 @@ fn forwarded_box(needs_window: bool, claim: impl FnOnce() -> std::io::Result<Opt
 ///
 /// `libwayshot-xcap` (the Wayland screen grabber behind `xcap`) logs "Ignoring a wl_output with version < 4." at error
 /// level for every registry global that is not a `wl_output`, so each Wayland capture added dozens of false errors
-/// (thousands during one recording). That line is dropped.
+/// (thousands during one recording). That line is dropped. So is "No suitable frame format found", which it logs at
+/// error level for every capture of a 10-bit output that `sharex-capture` then captures another way.
 fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String> {
     if target.starts_with("suppaftp") && level > log::Level::Info {
         return None;
@@ -375,7 +376,7 @@ fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String
         && matches!(level, log::Level::Error | log::Level::Warn)
         && matches!(
             message,
-            "Ignoring a wl_output with version < 4." | "Ignoring a wl_output with version < 4"
+            "Ignoring a wl_output with version < 4." | "Ignoring a wl_output with version < 4" | "No suitable frame format found"
         )
     {
         return None;
@@ -515,6 +516,8 @@ mod tests {
         assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Error, "Ignoring a wl_output with version < 4."), None);
         assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Warn, "Ignoring a wl_output with version < 4."), None);
         assert_eq!(guard_record("libwayshot::dispatch", Level::Error, "Ignoring a wl_output with version < 4."), None);
+        assert_eq!(guard_record("libwayshot_xcap", Level::Error, "No suitable frame format found"), None);
+        assert_eq!(guard_record("sharex_capture", Level::Error, "No suitable frame format found").as_deref(), Some("No suitable frame format found"));
         assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Error, "real failure").as_deref(), Some("real failure"));
         assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Warn, "real warning").as_deref(), Some("real warning"));
         assert_eq!(

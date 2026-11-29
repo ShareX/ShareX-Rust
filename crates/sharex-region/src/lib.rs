@@ -1952,7 +1952,7 @@ impl RegionCapture {
         slot.profiled = true;
         let index = slot.monitor;
         sharex_capture::profile::mark(&format!("region: overlay {index} first render"));
-        window.on_next_frame(move |_, _| sharex_capture::profile::mark(&format!("region: overlay {index} first frame drawn")));
+        window.on_next_frame(move |_, _| sharex_capture::profile::frame_drawn(|| format!("region: overlay {index} first frame drawn")));
     }
 }
 
@@ -2161,8 +2161,9 @@ fn start_with(
         state.update(cx, |s, _| {
             s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), toolbar_bounds: Default::default(), fps: Default::default(), profiled: false });
         });
-        sharex_capture::profile::mark(&format!("region: overlay {index} opened"));
+        sharex_capture::profile::mark_with(|| format!("region: overlay {index} opened"));
     }
+    sharex_capture::profile::expect_frames(monitors.len());
     // A compositor can close one overlay by itself (layer surface `closed`: monitor unplugged, session locked).
     // That would strand the other overlays and never call `done`, so it cancels the whole capture. Registered after
     // the windows are open so that the cleanup above does not trigger it; `finish` takes `completion` first, so

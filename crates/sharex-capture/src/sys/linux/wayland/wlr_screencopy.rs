@@ -9,6 +9,11 @@
 //! missing, an unmatched output, a padded stride, a flipped 90/270 transform) returns an error and the caller takes
 //! the xcap path, so this rung can only make a capture faster, never different.
 //!
+//! Known gap: libwayshot ignores the frame's `flags` event, so a compositor that sends the frame upside down
+//! (`y_invert`) would give an upside-down screenshot. xcap's own wlroots rung has the same gap; the wlroots compositors
+//! and Hyprland send shared memory frames upright. libwayshot also waits for the compositor without a timeout, so
+//! [`super::super::direct_capture`] runs this on a thread with a deadline.
+//!
 //! The connection is not kept between captures: connecting takes under a millisecond, and a new one per capture
 //! needs no hotplug or threading handling.
 
