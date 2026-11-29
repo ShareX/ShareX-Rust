@@ -221,7 +221,7 @@ fn effect_runs() -> (HashMap<String, Pixmap>, String) {
 }
 
 /// The measured difference of every effect run from C#'s, in `library_baseline.txt`: `name max channels`. The effects
-/// are `sharex-imaging`'s port of the Image Editor's (#198); 83 of them differ from C# even at their defaults on this
+/// are `sharex-imaging`'s port of the Image Editor's (#198); 57 of them differ from C# at their defaults on this
 /// image. The test fails when a run gets further from C# than its baseline; `PE_WRITE_BASELINE=1` rewrites it.
 fn baseline() -> HashMap<String, (u8, usize)> {
     read_text("library_baseline.txt")
