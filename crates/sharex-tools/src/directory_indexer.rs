@@ -51,8 +51,9 @@
 //!   not read is still an empty node, like legacy's `catch (UnauthorizedAccessException)`.
 //! - A symlinked folder that points back at a folder already being scanned is listed but not
 //!   descended into; legacy follows every symlink, so such a loop ends in a stack overflow.
-//! - XML control characters other than tab and newline are dropped: XML 1.0 does not allow them
-//!   at all, not even as character references, and .NET's `XmlWriter` refuses them.
+//! - Characters XML 1.0 does not allow (control characters other than tab and line breaks, and
+//!   U+FFFE and U+FFFF) are dropped: .NET's `XmlWriter` refuses them, which ends the whole index
+//!   in an error.
 
 use std::cmp::Ordering;
 use std::fs;
@@ -1034,24 +1035,34 @@ fn html_encode(text: &str) -> String {
 }
 
 /// .NET `XmlWriter` text escaping with its default `NewLineHandling.Replace`: `&`, `<`, `>`
-/// escaped, CR and CRLF normalized to LF, tab and LF written as themselves. The other control
-/// characters are dropped: XML 1.0 does not allow them at all, not even as character
-/// references, and .NET's writer refuses the write (see the module docs).
+/// escaped, and each line break (CRLF, CR or LF) written as one CRLF, the writer's `NewLineChars`
+/// (measured on .NET 11: `a\r\nb` is written `a\r\nb`, not two breaks). Tab is written as itself.
+/// The characters XML 1.0 does not allow are dropped ([`xml_allowed`]).
 fn xml_escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
-            '\r' => out.push('\n'),
-            '\n' | '\t' => out.push(c),
-            // Not allowed in XML 1.0, even as a character reference: dropped.
-            c if (c as u32) < 0x20 => {}
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                out.push_str("\r\n");
+            }
+            '\n' => out.push_str("\r\n"),
+            c if !xml_allowed(c) => {}
             c => out.push(c),
         }
     }
     out
+}
+
+/// Whether XML 1.0 allows `c` (tab, line breaks and the rest of `Char` but U+FFFE and U+FFFF).
+/// .NET's writer refuses a name with any other character, which ends the whole index in an error;
+/// the port drops the character instead (see the module docs).
+fn xml_allowed(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r') || ((c as u32) >= 0x20 && c != '\u{FFFE}' && c != '\u{FFFF}')
 }
 
 /// .NET `XmlWriter` attribute escaping: `&`, `<`, `>`, `"` escaped and the three whitespace
@@ -1068,8 +1079,7 @@ fn xml_escape_attribute(text: &str) -> String {
             '\n' => out.push_str("&#xA;"),
             '\r' => out.push_str("&#xD;"),
             '\t' => out.push_str("&#x9;"),
-            // Not allowed in XML 1.0, even as a character reference: dropped.
-            c if (c as u32) < 0x20 => {}
+            c if !xml_allowed(c) => {}
             c => out.push(c),
         }
     }
@@ -1955,7 +1965,15 @@ mod tests {
         assert_eq!(xml_escape_attribute("a<b>&\"c"), "a&lt;b&gt;&amp;&quot;c");
         assert_eq!(xml_escape_attribute("a\nb"), "a&#xA;b");
         assert_eq!(xml_escape_text("a<b>&c"), "a&lt;b&gt;&amp;c");
-        assert_eq!(xml_escape_text("a\nb"), "a\nb");
+        // What .NET 11's `XmlWriter` wrote for these names (29 Nov 2026): every line break in text is one CRLF, and
+        // attributes keep them as character references.
+        assert_eq!(xml_escape_text("a\nb"), "a\r\nb");
+        assert_eq!(xml_escape_text("a\rb"), "a\r\nb");
+        assert_eq!(xml_escape_text("a\r\nb"), "a\r\nb");
+        assert_eq!(xml_escape_attribute("a\r\nb"), "a&#xD;&#xA;b");
+        // .NET refuses these; the port drops them.
+        assert_eq!(xml_escape_text("a\u{FFFE}b\u{FFFF}c"), "abc");
+        assert_eq!(xml_escape_attribute("a\u{FFFE}b"), "ab");
         // XML 1.0 does not allow other control characters, even as references: dropped.
         assert_eq!(xml_escape_attribute("a\u{1}b"), "ab");
         assert_eq!(xml_escape_text("a\u{1}b"), "ab");
