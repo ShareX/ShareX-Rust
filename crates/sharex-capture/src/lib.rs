@@ -199,6 +199,16 @@ pub fn without_open_animation<R>(open: impl FnOnce() -> R) -> R {
     sys::without_open_animation(open)
 }
 
+/// One xcap image per monitor (`list[i]` for `infos[i]`), in order; the first monitor that fails, in that order, fails
+/// the whole grab.
+fn grab_monitors_in_turn(list: &[xcap::Monitor], infos: &[MonitorInfo]) -> Result<Vec<RgbaImage>> {
+    list.iter().zip(infos).map(|(m, info)| grab_monitor(m, info)).collect()
+}
+
+fn grab_monitor(monitor: &xcap::Monitor, info: &MonitorInfo) -> Result<RgbaImage> {
+    monitor.capture_image().with_context(|| format!("capturing {}", info.name))
+}
+
 /// Monitor pixels captured without xcap ([`sys::direct_capture`]): one upright image per monitor, in the order of
 /// the monitor list, and the pointer when it was read meanwhile.
 pub(crate) struct DirectCapture {
@@ -267,10 +277,7 @@ pub fn capture_all() -> Result<Screenshot> {
             (direct.images, direct.pointer)
         }
         None => {
-            let mut shots = Vec::with_capacity(list.len());
-            for (m, info) in list.iter().zip(&infos) {
-                shots.push(m.capture_image().with_context(|| format!("capturing {}", info.name))?);
-            }
+            let shots = sys::grab_monitors(&list, &infos)?;
             profile::mark("capture: monitors grabbed (xcap)");
             (shots, None)
         }

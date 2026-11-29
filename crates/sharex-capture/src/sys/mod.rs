@@ -17,6 +17,15 @@ pub(crate) fn direct_capture(_monitors: &[crate::MonitorInfo]) -> Option<crate::
 #[cfg(target_os = "linux")]
 pub(crate) use linux::direct_capture;
 
+/// [`windows::grab_monitors`]; elsewhere xcap grabs one monitor after another.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn grab_monitors(list: &[xcap::Monitor], infos: &[crate::MonitorInfo]) -> anyhow::Result<Vec<image::RgbaImage>> {
+    crate::grab_monitors_in_turn(list, infos)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) use windows::grab_monitors;
+
 /// [`windows::without_open_animation`]; the other systems have no open animation to turn off here.
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn without_open_animation<R>(open: impl FnOnce() -> R) -> R {
