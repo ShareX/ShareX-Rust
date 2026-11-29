@@ -10,6 +10,8 @@ mod windows_drag;
 mod windows_drop;
 #[cfg(windows)]
 mod windows_keypad;
+#[cfg(windows)]
+mod windows_save;
 pub mod native;
 
 /// The numeric keypad's +, -, * or / (Avalonia's `Key.Add`, `Key.Subtract`, `Key.Multiply`, `Key.Divide`) as GPUI names
@@ -28,6 +30,26 @@ pub(crate) fn keypad_operator(key: &str) -> Option<&'static str> {
     {
         let _ = key;
         None
+    }
+}
+
+/// A save dialog listing `types` ([`crate::save_dialog`]): the system's `IFileSaveDialog` on Windows. Linux and macOS
+/// use GPUI's prompt, without the types, for now (#852).
+pub(crate) fn prompt_for_new_path(
+    directory: &std::path::Path,
+    suggested_name: Option<&str>,
+    types: &[crate::save_dialog::FileType],
+    cx: &gpui::App,
+) -> crate::save_dialog::SaveReceiver {
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        windows_save::prompt_for_new_path(directory, suggested_name, types)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = types;
+        cx.prompt_for_new_path(directory, suggested_name)
     }
 }
 
