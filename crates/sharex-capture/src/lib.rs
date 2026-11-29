@@ -192,6 +192,23 @@ fn monitor_infos(list: &[xcap::Monitor]) -> Result<Vec<MonitorInfo>> {
     Ok(out)
 }
 
+/// Runs `open`, which opens windows on this thread, so that they appear without the system's open animation (Windows:
+/// `DWMWA_TRANSITIONS_FORCEDISABLED`, set before each window is first shown, like ShareX's Region Capture window).
+/// Elsewhere it just runs `open`.
+pub fn without_open_animation<R>(open: impl FnOnce() -> R) -> R {
+    sys::without_open_animation(open)
+}
+
+/// One xcap image per monitor (`list[i]` for `infos[i]`), in order; the first monitor that fails, in that order, fails
+/// the whole grab.
+fn grab_monitors_in_turn(list: &[xcap::Monitor], infos: &[MonitorInfo]) -> Result<Vec<RgbaImage>> {
+    list.iter().zip(infos).map(|(m, info)| grab_monitor(m, info)).collect()
+}
+
+fn grab_monitor(monitor: &xcap::Monitor, info: &MonitorInfo) -> Result<RgbaImage> {
+    monitor.capture_image().with_context(|| format!("capturing {}", info.name))
+}
+
 /// Monitor pixels captured without xcap ([`sys::direct_capture`]): one upright image per monitor, in the order of
 /// the monitor list, and the pointer when it was read meanwhile.
 pub(crate) struct DirectCapture {
@@ -260,10 +277,7 @@ pub fn capture_all() -> Result<Screenshot> {
             (direct.images, direct.pointer)
         }
         None => {
-            let mut shots = Vec::with_capacity(list.len());
-            for (m, info) in list.iter().zip(&infos) {
-                shots.push(m.capture_image().with_context(|| format!("capturing {}", info.name))?);
-            }
+            let shots = sys::grab_monitors(&list, &infos)?;
             profile::mark("capture: monitors grabbed (xcap)");
             (shots, None)
         }
@@ -291,17 +305,69 @@ fn compose(bounds: PixelRect, infos: &[MonitorInfo], mut shots: Vec<RgbaImage>) 
     {
         return only;
     }
+    let resized: Vec<Option<RgbaImage>> = infos
+        .iter()
+        .zip(&shots)
+        .map(|(info, shot)| {
+            (!fits(info, shot)).then(|| image::imageops::resize(shot, info.bounds.width, info.bounds.height, image::imageops::FilterType::Triangle))
+        })
+        .collect();
+    let parts: Vec<(&RgbaImage, i64, i64)> = infos
+        .iter()
+        .zip(shots.iter().zip(&resized))
+        .map(|(info, (shot, resized))| (resized.as_ref().unwrap_or(shot), (info.bounds.x - bounds.x) as i64, (info.bounds.y - bounds.y) as i64))
+        .collect();
     let mut image = RgbaImage::new(bounds.width, bounds.height);
-    for (info, shot) in infos.iter().zip(&shots) {
-        let (x, y) = ((info.bounds.x - bounds.x) as i64, (info.bounds.y - bounds.y) as i64);
-        if fits(info, shot) {
-            image::imageops::replace(&mut image, shot, x, y);
-        } else {
-            let resized = image::imageops::resize(shot, info.bounds.width, info.bounds.height, image::imageops::FilterType::Triangle);
-            image::imageops::replace(&mut image, &resized, x, y);
-        }
-    }
+    paste_all(&mut image, &parts);
     image
+}
+
+/// Pastes each `(image, x, y)` of `parts` into `canvas` in order, like `image::imageops::replace` one after another
+/// (later parts cover earlier ones, pixels outside the canvas are dropped), but a row at a time and in horizontal
+/// bands of the canvas on several threads.
+fn paste_all(canvas: &mut RgbaImage, parts: &[(&RgbaImage, i64, i64)]) {
+    let (width, height) = (canvas.width() as usize, canvas.height() as usize);
+    if width == 0 || height == 0 {
+        return;
+    }
+    let stride = width * 4;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(height);
+    let band_rows = height.div_ceil(threads);
+    let paste_band = |band: &mut [u8], top: usize| {
+        for &(part, x, y) in parts {
+            paste_rows(band, top as i64, width as i64, part, x, y);
+        }
+    };
+    let raw: &mut [u8] = canvas;
+    if threads == 1 {
+        paste_band(raw, 0);
+        return;
+    }
+    std::thread::scope(|s| {
+        for (i, band) in raw.chunks_mut(band_rows * stride).enumerate() {
+            s.spawn(move || paste_band(band, i * band_rows));
+        }
+    });
+}
+
+/// Copies the rows of `part` placed at `(x, y)` that fall in `band`: the canvas rows from `top`, `width` pixels wide.
+fn paste_rows(band: &mut [u8], top: i64, width: i64, part: &RgbaImage, x: i64, y: i64) {
+    let stride = width as usize * 4;
+    let rows = (band.len() / stride) as i64;
+    let (part_w, part_h) = (part.width() as i64, part.height() as i64);
+    let (x0, x1) = (x.max(0), (x + part_w).min(width));
+    let (y0, y1) = (y.max(top), (y + part_h).min(top + rows));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let len = (x1 - x0) as usize * 4;
+    let src = part.as_raw();
+    let src_stride = part_w as usize * 4;
+    for row in y0..y1 {
+        let from = (row - y) as usize * src_stride + (x0 - x) as usize * 4;
+        let to = (row - top) as usize * stride + x0 as usize * 4;
+        band[to..to + len].copy_from_slice(&src[from..from + len]);
+    }
 }
 
 /// Captures one desktop rectangle, without the cursor (`Screenshot.CaptureRectangle`). Parts outside every monitor
@@ -332,6 +398,44 @@ pub fn capture_rect(rect: PixelRect) -> Result<RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn noise(width: u32, height: u32, seed: u32) -> RgbaImage {
+        let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
+        RgbaImage::from_fn(width, height, |_, _| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            image::Rgba(state.to_le_bytes())
+        })
+    }
+
+    #[test]
+    fn paste_all_matches_imageops_replace() {
+        let parts = [(noise(40, 30, 1), 0, 0), (noise(25, 50, 2), 30, -10), (noise(17, 9, 3), -5, 25), (noise(8, 8, 4), 100, 100), (noise(64, 3, 5), -12, 71)];
+        let mut expected = noise(53, 77, 9);
+        for (part, x, y) in &parts {
+            image::imageops::replace(&mut expected, part, *x, *y);
+        }
+        let mut canvas = noise(53, 77, 9);
+        let refs: Vec<(&RgbaImage, i64, i64)> = parts.iter().map(|(p, x, y)| (p, *x, *y)).collect();
+        paste_all(&mut canvas, &refs);
+        assert_eq!(canvas, expected);
+    }
+
+    #[test]
+    fn compose_places_and_resizes_monitors() {
+        let infos = [
+            MonitorInfo { name: "a".into(), primary: true, bounds: PixelRect { x: -20, y: 0, width: 20, height: 10 }, scale_factor: 1.0, logical: (0.0, 0.0, 0.0, 0.0) },
+            MonitorInfo { name: "b".into(), primary: false, bounds: PixelRect { x: 0, y: -4, width: 16, height: 12 }, scale_factor: 1.0, logical: (0.0, 0.0, 0.0, 0.0) },
+        ];
+        let shots = vec![noise(20, 10, 1), noise(8, 6, 2)];
+        let bounds = infos[0].bounds.union(&infos[1].bounds);
+        let mut expected = RgbaImage::new(bounds.width, bounds.height);
+        image::imageops::replace(&mut expected, &shots[0], 0, 4);
+        let resized = image::imageops::resize(&shots[1], 16, 12, image::imageops::FilterType::Triangle);
+        image::imageops::replace(&mut expected, &resized, 20, 0);
+        assert_eq!(compose(bounds, &infos, shots), expected);
+    }
 
     #[test]
     fn rect_math() {
