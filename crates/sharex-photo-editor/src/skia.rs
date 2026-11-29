@@ -52,21 +52,35 @@ pub fn draw(target: &mut Pixmap, source: &Pixmap, dx: i32, dy: i32, mode: SkBlen
         return;
     }
     let src = source.data();
-    let dst = target.data_mut();
     let pixel: fn([u8; 4], [u8; 4], SkBlend, u8) -> [u8; 4] = match mode {
         SkBlend::SrcOver => sprite_src_over,
         m if is_lowp(m) => lowp,
         _ => highp,
     };
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let si = (((y - dy) * sw + (x - dx)) * 4) as usize;
-            let di = ((y * tw + x) * 4) as usize;
-            let s: [u8; 4] = src[si..si + 4].try_into().expect("pixel");
-            let d: [u8; 4] = dst[di..di + 4].try_into().expect("pixel");
-            dst[di..di + 4].copy_from_slice(&pixel(s, d, mode, alpha));
+    // Source Over of a transparent pixel leaves the target as it is (at any paint alpha the destination scale is
+    // 256), so those are skipped: an empty layer costs a read of it.
+    let skip_clear = mode == SkBlend::SrcOver;
+    // Every pixel is blended on its own, so the rows are split over the CPU's threads with the same results.
+    let row = tw as usize * 4;
+    let rows = &mut target.data_mut()[y0 as usize * row..y1 as usize * row];
+    let work = (x1 - x0) as usize * (y1 - y0) as usize;
+    crate::imaging::par_chunks_mut_with_work(rows, row * 16, work, |start, chunk| {
+        let first = y0 + (start / row) as i32;
+        for (k, line) in chunk.chunks_exact_mut(row).enumerate() {
+            let y = first + k as i32;
+            let srow = &src[((y - dy) * sw) as usize * 4..];
+            for x in x0..x1 {
+                let si = (x - dx) as usize * 4;
+                let s: [u8; 4] = srow[si..si + 4].try_into().expect("pixel");
+                if skip_clear && s == [0; 4] {
+                    continue;
+                }
+                let di = x as usize * 4;
+                let d: [u8; 4] = line[di..di + 4].try_into().expect("pixel");
+                line[di..di + 4].copy_from_slice(&pixel(s, d, mode, alpha));
+            }
         }
-    }
+    });
 }
 
 fn is_lowp(mode: SkBlend) -> bool {
@@ -288,6 +302,51 @@ fn non_separable(mode: SkBlend, s: [f32; 4], d: [f32; 4]) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_draw_on_threads_blends_every_pixel_as_one_by_one() {
+        // Over the threshold for threads, with transparent, translucent and opaque source pixels, offset and clipped.
+        let premul = |w: u32, h: u32, seed: u32| {
+            let mut p = Pixmap::new(w, h).unwrap();
+            for (i, px) in p.data_mut().chunks_exact_mut(4).enumerate() {
+                let i = i as u32 * 2_654_435_761u32.wrapping_add(seed);
+                let a = [0u32, 0, 37, 128, 255, 255][(i >> 7) as usize % 6];
+                let c = |k: u32| (((i >> k) & 255) * a / 255) as u8;
+                px.copy_from_slice(&[c(3), c(11), c(19), a as u8]);
+            }
+            p
+        };
+        let (target, source) = (premul(640, 420, 1), premul(600, 400, 7));
+        let modes = [SkBlend::SrcOver, SkBlend::DstIn, SkBlend::DstOut, SkBlend::Multiply, SkBlend::Screen, SkBlend::Overlay, SkBlend::SoftLight, SkBlend::Hue];
+        for mode in modes {
+            for alpha in [255u8, 200, 1] {
+                let (dx, dy) = (70, -15);
+                let mut drawn = target.clone();
+                draw(&mut drawn, &source, dx, dy, mode, alpha);
+                let pixel: fn([u8; 4], [u8; 4], SkBlend, u8) -> [u8; 4] = match mode {
+                    SkBlend::SrcOver => sprite_src_over,
+                    m if is_lowp(m) => lowp,
+                    _ => highp,
+                };
+                let mut expected = target.clone();
+                let tw = target.width() as i32;
+                for y in 0..target.height() as i32 {
+                    for x in 0..tw {
+                        let (sx, sy) = (x - dx, y - dy);
+                        if sx < 0 || sy < 0 || sx >= source.width() as i32 || sy >= source.height() as i32 {
+                            continue;
+                        }
+                        let si = ((sy * source.width() as i32 + sx) * 4) as usize;
+                        let di = ((y * tw + x) * 4) as usize;
+                        let s: [u8; 4] = source.data()[si..si + 4].try_into().unwrap();
+                        let d: [u8; 4] = expected.data()[di..di + 4].try_into().unwrap();
+                        expected.data_mut()[di..di + 4].copy_from_slice(&pixel(s, d, mode, alpha));
+                    }
+                }
+                assert!(drawn.data() == expected.data(), "{mode:?} alpha {alpha}");
+            }
+        }
+    }
 
     fn one(rgba: [u8; 4]) -> Pixmap {
         let mut p = Pixmap::new(1, 1).unwrap();
