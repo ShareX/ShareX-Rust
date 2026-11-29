@@ -309,7 +309,7 @@ mod tests {
         let premul = |w: u32, h: u32, seed: u32| {
             let mut p = Pixmap::new(w, h).unwrap();
             for (i, px) in p.data_mut().chunks_exact_mut(4).enumerate() {
-                let i = i as u32 * 2_654_435_761u32.wrapping_add(seed);
+                let i = (i as u32).wrapping_mul(2_654_435_761u32.wrapping_add(seed));
                 let a = [0u32, 0, 37, 128, 255, 255][(i >> 7) as usize % 6];
                 let c = |k: u32| (((i >> k) & 255) * a / 255) as u8;
                 px.copy_from_slice(&[c(3), c(11), c(19), a as u8]);

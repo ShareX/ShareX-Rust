@@ -296,7 +296,6 @@ fn straight_bgra(p: u32) -> [u8; 4] {
     [b, g, r, a]
 }
 
-/// One tile of the display as a GPU image: GPUI takes straight BGRA, so the premultiplied pixels are divided back.
 /// [`tile_image`] for each of `rects`, in order. A full redraw makes hundreds of tiles, each on its own, so they are
 /// spread over the CPU's threads; a brush dab's one or two stay on this thread.
 fn tile_images(composite: &Pixmap, rects: &[RectI], o: &DisplayOptions) -> Vec<Arc<RenderImage>> {
@@ -311,6 +310,7 @@ fn tile_images(composite: &Pixmap, rects: &[RectI], o: &DisplayOptions) -> Vec<A
     })
 }
 
+/// One tile of the display as a GPU image: GPUI takes straight BGRA, so the premultiplied pixels are divided back.
 fn tile_image(composite: &Pixmap, rect: RectI, o: &DisplayOptions) -> Arc<RenderImage> {
     let (w, h) = (rect.width() as u32, rect.height() as u32);
     let stride = composite.width() as usize * 4;
