@@ -1210,6 +1210,18 @@ pub fn settings_button(
     button(id, label, true, p, d, on_click)
 }
 
+/// [`settings_button`], enabled or not (a `Button.compact` with an `IsEnabled` binding of its own).
+pub fn settings_button_with(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    p: &sharex_theme::Palette,
+    d: &sharex_theme::Density,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    button(id, label, enabled, p, d, on_click)
+}
+
 /// [`settings_button`], enabled or not.
 fn button(
     id: impl Into<gpui::ElementId>,
