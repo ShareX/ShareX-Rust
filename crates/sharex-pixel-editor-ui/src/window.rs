@@ -67,6 +67,7 @@ pub struct PixelEditorWindow {
     pub(crate) spring_return: Option<sharex_pixel_editor::tools::ToolId>,
     /// The options bar's number boxes and open lists.
     pub(crate) options_bar: crate::options_bar::OptionsBarState,
+    pub(crate) toolbar: crate::toolbar::ToolbarState,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -216,6 +217,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             ruler_drag: None,
             spring_return: None,
             options_bar: Default::default(),
+            toolbar: Default::default(),
         });
         view.update(cx, |v, cx| {
             v.track_placement(window);
@@ -371,7 +373,21 @@ impl PixelEditorWindow {
             cx.notify();
             return;
         }
+        if command == "edit.defineBrush" {
+            self.define_brush(cx);
+            return;
+        }
         log::warn!("Pixel editor: the {command} command is not ported yet");
+    }
+
+    /// `edit.defineBrush`: the selection becomes the brush in use and goes first in the library; the selection is
+    /// dropped and a tool that doesn't paint gives way to the Pencil.
+    fn define_brush(&mut self, cx: &mut Context<Self>) {
+        let Some(tip) = self.editor.sprite().and_then(sharex_pixel_editor::sprite_ops::selection_brush) else { return };
+        crate::brush_library::add(&mut self.editor.settings.brushes, &tip);
+        self.pick_brush(Some(tip));
+        self.editor.set_selection(None);
+        self.after_tool(cx);
     }
 
     /// A start screen template: a new sprite of that size (`OpenSprite(sprite, History_New)`).
@@ -803,19 +819,18 @@ impl Render for PixelEditorWindow {
             .when(vis.timeline, |d| {
                 d.child(div().flex_none().h(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().h(px(vis.timeline_height as f32)).bg(hsla(c::CHROME)))
             });
+        let toolbar = vis.toolbar.then(|| self.toolbar(cx));
         let body = div()
             .flex_1()
             .min_h_0()
             .flex()
-            .when(vis.toolbar, |d| {
-                d.child(div().flex_none().w(px(toolbar_width(self.editor.settings.toolbar_two_columns))).mr(px(m::TOOLBAR_MARGIN_RIGHT)).bg(hsla(c::CHROME)))
-            })
+            .children(toolbar.map(|t| div().flex_none().h_full().mr(px(m::TOOLBAR_MARGIN_RIGHT)).child(t)))
             .child(center)
             .when(vis.dock, |d| {
                 d.child(div().flex_none().w(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().w(px(vis.dock_width as f32)).bg(hsla(c::CHROME)))
             });
         let status_bar = self.status_bar(window, cx);
-        div()
+        let root = div()
             .id("pixel-editor")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
@@ -838,7 +853,10 @@ impl Render for PixelEditorWindow {
             .child(status_bar)
             .children(self.options_popup_layer(cx))
             // Where the system can't disable the window under a dialog, a layer takes its clicks.
-            .children(sharex_photo_editor_ui::dialogs::owner_blocker(window.window_handle(), cx))
+            .children(sharex_photo_editor_ui::dialogs::owner_blocker(window.window_handle(), cx));
+        // The brush previews no longer drawn leave the GPU.
+        self.options_bar.previews.end_frame(window);
+        root
     }
 }
 
