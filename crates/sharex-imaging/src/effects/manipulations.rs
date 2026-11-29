@@ -1004,7 +1004,8 @@ fn skew(source: &RgbaImage, horizontally: f32, vertically: f32, auto_resize: boo
     // Huge angles near 89 degrees make enormous canvases; keep within what a pixmap can hold.
     let (nw, nh) = (nw.min(32_767), nh.min(32_767));
     let mut target = filled_pixmap(nw, nh, TRANSPARENT);
-    draw(&mut target, &to_pixmap(source), Transform::from_row(1.0, ky, kx, 1.0, ox, oy));
+    // `canvas.Translate(offset)` then `PreConcat(skew)`: x' = x + kx y + ox, y' = ky x + y + oy, sampled nearest.
+    draw_affine_nearest(&mut target, &to_pixmap(source), [1.0, kx, ox, ky, 1.0, oy]);
     from_pixmap(&target)
 }
 
