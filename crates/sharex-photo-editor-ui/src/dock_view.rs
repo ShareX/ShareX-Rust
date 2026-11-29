@@ -41,6 +41,7 @@ impl DockState {
         self.drag = None;
         self.retired.extend(self.focus.drain(1..));
         self.heights.borrow_mut().clear();
+        self.measured.set(false);
     }
 
     /// Whether the keyboard was on a row splitter a rebuild replaced; those are forgotten.
@@ -54,7 +55,8 @@ impl DockState {
     /// and that layout is what's saved; the row definitions drawn now stay as they are until then.
     pub fn saved_layout(&mut self) -> Vec<crate::settings::PanelGroupLayout> {
         let heights = self.heights.borrow().clone();
-        if heights.len() == self.layout.len() {
+        // Only rows laid out since the last rebuild have heights (`ActualHeight`).
+        if self.measured.get() && heights.len() == self.layout.len() {
             let rows = dock::start_rows(&self.layout, self.live.as_deref());
             dock::saved_heights(&mut self.layout, &rows, &heights, self.dock_height.get());
             self.live = Some(rows);
@@ -88,6 +90,8 @@ pub struct DockState {
     heights: Rc<RefCell<Vec<f32>>>,
     /// The dock's drawn height.
     dock_height: Rc<std::cell::Cell<f32>>,
+    /// Whether the rows were laid out since the last rebuild, so `heights` are theirs.
+    measured: Rc<std::cell::Cell<bool>>,
     /// The rows as splitters left them, until the next change of the layout (`GridSplitter` sets the row
     /// definitions, not the groups' `Height`).
     live: Option<Vec<dock::Row>>,
@@ -174,9 +178,18 @@ impl PhotoEditorWindow {
             let mut h = heights.borrow_mut();
             h.resize(count, 0.0);
         }
-        let dock_height = self.dock.dock_height.clone();
+        let (dock_height, measured) = (self.dock.dock_height.clone(), self.dock.measured.clone());
+        // The rows' own measuring canvases run in the same frame.
         let mut column = div().relative().flex().flex_col().size_full().bg(hsla(c::CHROME)).child(
-            canvas(move |b, _, _| dock_height.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().inset_0(),
+            canvas(
+                move |b, _, _| {
+                    dock_height.set(f32::from(b.size.height));
+                    measured.set(true);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
         );
         for i in 0..count {
             if i > 0 {

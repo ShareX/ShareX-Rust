@@ -1131,17 +1131,15 @@ impl Render for PhotoEditorWindow {
             None => (String::new(), String::new()),
         };
         let cursor_info = if self.active.is_some() { self.cursor_info.clone() } else { String::new() };
-        let dock = self.dock_view(cx);
-        let gutter = self.dock_gutter(dock_width, cx);
+        // Built only while shown, so a hidden dock measures nothing.
+        let dock = vis.dock.then(|| (self.dock_gutter(dock_width, cx), self.dock_view(cx)));
         let body = div()
             .flex_1()
             .min_h_0()
             .flex()
             .when(vis.toolbar, |d| d.child(div().flex_none().w(px(toolbar_width(self.settings.toolbar_two_columns))).mr(px(m::TOOLBAR_MARGIN_RIGHT)).bg(hsla(c::CHROME))))
             .child(center)
-            .when(vis.dock, |d| {
-                d.child(gutter).child(div().flex_none().w(px(dock_width)).h_full().child(dock))
-            });
+            .when_some(dock, |d, (gutter, dock)| d.child(gutter).child(div().flex_none().w(px(dock_width)).h_full().child(dock)));
         let menu_layer = self.menu_layer(cx);
         let dock_menu = self.dock_menu_layer(cx);
         div()
