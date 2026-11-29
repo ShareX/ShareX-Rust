@@ -16,3 +16,12 @@ pub(crate) fn direct_capture(_monitors: &[crate::MonitorInfo]) -> Option<crate::
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux::direct_capture;
+
+/// [`windows::without_open_animation`]; the other systems have no open animation to turn off here.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn without_open_animation<R>(open: impl FnOnce() -> R) -> R {
+    open()
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) use windows::without_open_animation;

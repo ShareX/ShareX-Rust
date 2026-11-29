@@ -192,6 +192,13 @@ fn monitor_infos(list: &[xcap::Monitor]) -> Result<Vec<MonitorInfo>> {
     Ok(out)
 }
 
+/// Runs `open`, which opens windows on this thread, so that they appear without the system's open animation (Windows:
+/// `DWMWA_TRANSITIONS_FORCEDISABLED`, set before each window is first shown, like ShareX's Region Capture window).
+/// Elsewhere it just runs `open`.
+pub fn without_open_animation<R>(open: impl FnOnce() -> R) -> R {
+    sys::without_open_animation(open)
+}
+
 /// Monitor pixels captured without xcap ([`sys::direct_capture`]): one upright image per monitor, in the order of
 /// the monitor list, and the pointer when it was read meanwhile.
 pub(crate) struct DirectCapture {
