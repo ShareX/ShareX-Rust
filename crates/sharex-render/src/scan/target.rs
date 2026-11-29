@@ -1,6 +1,6 @@
 //! The A8 bitmap the scan converters blit into, with what Skia's raster pipeline blitter does there for an opaque
-//! white paint: each covered pixel source-over with its coverage, `d = c + (d * (255 - c) + 255) / 256`, and every
-//! write clipped to the bitmap (`SkRectClipBlitter` on the device bounds).
+//! white paint in Source Over (an A8 device is not a legacy blitter in m119), every write clipped to the bitmap
+//! (`SkRectClipBlitter` on the device bounds).
 
 use tiny_skia::{IntRect, Rect};
 
@@ -15,13 +15,16 @@ impl Target {
         Target { width, height, data: vec![0; (width.max(0) * height.max(0)) as usize] }
     }
 
+    /// One pixel at coverage `c`: the opaque white source scaled to `c`, then Source Over in the 8-bit pipeline,
+    /// `d = c + (d * (255 - c) + 255) >> 8` (its `div255`).
     #[inline]
     fn over(&mut self, x: i32, y: i32, c: u8) {
         if c == 0 || x < 0 || y < 0 || x >= self.width || y >= self.height {
             return;
         }
         let d = &mut self.data[(y * self.width + x) as usize];
-        *d = if c == 255 { 255 } else { (c as u32 + ((*d as u32 * (255 - c as u32) + 255) >> 8)) as u8 };
+        // The 8-bit pipeline: coverage scales the opaque source to `c`, then `srcover` with `(v + 255) >> 8`.
+        *d = (c as u32 + ((*d as u32 * (255 - c as u32) + 255) >> 8)) as u8;
     }
 
     pub fn blit_h(&mut self, x: i32, y: i32, width: i32) {

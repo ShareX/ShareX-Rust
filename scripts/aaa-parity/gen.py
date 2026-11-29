@@ -118,4 +118,27 @@ for i in range(6):
 for i in range(4):
     case(f'bw{i}', 64, 64, 'winding', circle(-3 + i * 20, 32, 20), aa='bw')
 
+# Random paths: mixed lines, quads and cubics, several contours, every fill rule, on a larger canvas and across its
+# edges, at sizes from a few pixels to more than the canvas.
+for i in range(240):
+    w, h = (96, 80) if i % 3 else (200, 150)
+    size = [4, 10, 24, 60, 140, 260][i % 6] * (0.7 + rnd() * 0.6)
+    cx, cy = rnd() * w * 1.2 - w * 0.1, rnd() * h * 1.2 - h * 0.1
+    cmds = []
+    for c in range(1 + (i % 4 == 0) + (i % 7 == 0)):
+        q = lambda: (cx + (rnd() - 0.5) * size, cy + (rnd() - 0.5) * size)
+        cmds.append(('M', *q()))
+        for k in range(3 + int(rnd() * 6)):
+            kind = int(rnd() * 3)
+            if kind == 0:
+                cmds.append(('L', *q()))
+            elif kind == 1:
+                cmds.append(('Q', *q(), *q()))
+            else:
+                cmds.append(('C', *q(), *q(), *q()))
+        if rnd() < 0.8:
+            cmds.append(('Z',))
+    fill = ['winding', 'evenodd', 'inverse-winding', 'inverse-evenodd'][int(rnd() * 4) if i % 5 == 0 else int(rnd() * 2)]
+    case(f'random{i}', w, h, fill, cmds, aa='bw' if i % 17 == 0 else 'aa')
+
 print('\n'.join(out))

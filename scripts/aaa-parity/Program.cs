@@ -4,7 +4,7 @@
 // paths.txt: "case <name> <width> <height> <winding|evenodd|inverse-winding|inverse-evenodd> <aa|bw>", then one
 // command a line (M x y, L x y, Q x1 y1 x y, C x1 y1 x2 y2 x y, Z), then "end". Numbers parse to the same f32 in C# and
 // Rust. masks.bin: per case, the name as a u16 length and UTF-8 bytes, then width and height as i32, then the mask's
-// width * height bytes, rows top to bottom.
+// width * height bytes, rows top to bottom, run-length encoded as (u16 count, u8 value) pairs.
 using System.Globalization;
 using System.Text;
 using SkiaSharp;
@@ -58,9 +58,19 @@ foreach (string raw in File.ReadLines(args[0]))
             output.Write(bytes);
             output.Write(width);
             output.Write(height);
+            // Run-length encoded: (count as u16, value) pairs, rows top to bottom.
+            byte[] pixels = new byte[width * height];
             for (int y = 0; y < height; y++)
                 for (int x = 0; x < width; x++)
-                    output.Write(mask.GetAddress(x, y) is var p ? System.Runtime.InteropServices.Marshal.ReadByte(p) : (byte)0);
+                    pixels[y * width + x] = System.Runtime.InteropServices.Marshal.ReadByte(mask.GetAddress(x, y));
+            for (int i = 0; i < pixels.Length;)
+            {
+                int run = 1;
+                while (i + run < pixels.Length && run < ushort.MaxValue && pixels[i + run] == pixels[i]) run++;
+                output.Write((ushort)run);
+                output.Write(pixels[i]);
+                i += run;
+            }
             path.Dispose();
             break;
         }

@@ -1,6 +1,6 @@
 //! Path filling as Skia m119 does it (`SkScan::AntiFillPath`), so masks and shapes match SkiaSharp's pixel for pixel:
 //! the analytic rasterizer (`SkScan_AAAPath`) for paths with few points against their size and Skia's 4x supersampling
-//! (`SkScan_SAAPath`) for the rest, both ported here, and tiny-skia's aliased fill without antialiasing.
+//! (`SkScan_SAAPath`) for the rest, both ported here, and its aliased fill without antialiasing (`SkScan::FillPath`).
 //!
 //! Ported from Skia (BSD-3-Clause, Copyright Google Inc. and The Android Open Source Project): `SkScan_AAAPath.cpp`,
 //! `SkAnalyticEdge.cpp`, `SkScan_SAAPath.cpp`, `SkScan_Path.cpp`, `SkEdge.cpp`, `SkEdgeBuilder.cpp`, `SkEdgeClipper.cpp`, `SkLineClipper.cpp`, `SkGeometry.cpp`,
@@ -73,13 +73,9 @@ pub fn fill_path_mask(path: Option<&Path>, rule: FillRule, inverse: bool, anti_a
         return if inverse { full() } else { vec![0; (w * h) as usize] };
     };
     if !anti_alias {
-        let mut mask = tiny_skia::Mask::new(w as u32, h as u32).expect("mask size");
-        mask.fill_path(path, rule, false, tiny_skia::Transform::identity());
-        let mut data = mask.data().to_vec();
-        if inverse {
-            data.iter_mut().for_each(|v| *v = 255 - *v);
-        }
-        return data;
+        let mut t = target::Target::new(w, h);
+        saa::fill_aliased(path, rule, inverse, IntRect::from_xywh(0, 0, w as u32, h as u32).expect("clip"), &mut t);
+        return t.data;
     }
     let b = path.bounds();
     let clip = IntRect::from_xywh(0, 0, w as u32, h as u32).expect("clip");

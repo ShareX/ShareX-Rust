@@ -333,12 +333,12 @@ fn combine_vertical(edge: &Edge, last: &mut Edge) -> Combine {
     Combine::No
 }
 
-fn build_edges(path: &Path, clip: Option<&Rect>, convex: bool) -> Vec<Edge> {
+fn build_edges(path: &Path, clip: Option<&Rect>, convex: bool, shift: u32) -> Vec<Edge> {
     let mut list: Vec<Edge> = Vec::new();
     for e in builder::primitives(path, clip, convex).unwrap_or_default() {
         match e {
             PathEdge::Line(p) => {
-                let Some(edge) = Edge::set_line(p[0], p[1], SHIFT) else { continue };
+                let Some(edge) = Edge::set_line(p[0], p[1], shift) else { continue };
                 let combine =
                     if edge.dx == 0 && !list.is_empty() { combine_vertical(&edge, list.last_mut().unwrap()) } else { Combine::No };
                 match combine {
@@ -349,8 +349,8 @@ fn build_edges(path: &Path, clip: Option<&Rect>, convex: bool) -> Vec<Edge> {
                     Combine::No => list.push(edge),
                 }
             }
-            PathEdge::Quad(p) => list.extend(Edge::set_quadratic(&p, SHIFT)),
-            PathEdge::Cubic(p) => list.extend(Edge::set_cubic(&p, SHIFT)),
+            PathEdge::Quad(p) => list.extend(Edge::set_quadratic(&p, shift)),
+            PathEdge::Cubic(p) => list.extend(Edge::set_cubic(&p, shift)),
         }
     }
     list
@@ -404,6 +404,8 @@ enum Super {
     Mask { left: i32, top: i32, width: i32, height: i32, clip: IntRect, storage: Vec<u8> },
     /// `SuperBlitter`.
     Rle { curr_iy: i32, curr_y: i32, runs: Runs },
+    /// The target itself, for the aliased fill (`SkScan::FillPath`).
+    Direct,
 }
 
 struct Blitter<'a> {
@@ -430,6 +432,7 @@ impl Blitter<'_> {
 
     fn blit_h(&mut self, x: i32, y: i32, width: i32) {
         match &mut self.kind {
+            Super::Direct => self.target.blit_h(x, y, width),
             Super::Mask { left, top, width: mw, storage, .. } => {
                 let iy = (y >> SHIFT) - *top;
                 if iy < 0 {
@@ -496,6 +499,10 @@ impl Blitter<'_> {
     }
 
     fn blit_rect(&mut self, x: i32, mut y: i32, width: i32, mut height: i32) {
+        if matches!(self.kind, Super::Direct) {
+            self.target.blit_rect(x, y, width, height);
+            return;
+        }
         if matches!(self.kind, Super::Mask { .. }) {
             // `SkBlitter::blitRect`: a row of spans at a time.
             for _ in 0..height {
@@ -561,6 +568,7 @@ impl Blitter<'_> {
                 self.target.blit_mask(storage, *left, *top, *width, *height, *clip);
             }
             Super::Rle { .. } => self.flush(),
+            Super::Direct => {}
         }
     }
 }
@@ -844,32 +852,63 @@ pub fn fill(path: &Path, rule: FillRule, inverse: bool, ir: IntRect, clip: IntRe
     }
     let _ = blitter.width;
 
+    sk_fill_path(path, rule, inverse, convex, ir, clip, contained, SHIFT, &mut blitter);
+    blitter.finish();
+}
+
+/// `SkScan::FillPath`: the aliased fill, its bounds rounded out with Skia's conservative bias.
+pub fn fill_aliased(path: &Path, rule: FillRule, inverse: bool, clip: IntRect, target: &mut Target) {
+    const BIAS: f64 = 0.5 + 1.5 / 64.0;
+    let b = path.bounds();
+    let down = |v: f32| (v as f64 - BIAS).ceil() as i32;
+    let up = |v: f32| (v as f64 + BIAS).floor() as i32;
+    let ir = IntRect::from_ltrb(down(b.left()), down(b.top()), up(b.right()), up(b.bottom())).filter(|r| r.width() > 0 && r.height() > 0);
+    let Some(ir) = ir.filter(|r| r.intersect(&clip).is_some()) else {
+        if inverse {
+            target.blit_rect(clip.left(), clip.top(), clip.width() as i32, clip.height() as i32);
+        }
+        return;
+    };
+    let contained = clip.left() <= ir.left() && clip.top() <= ir.top() && clip.right() >= ir.right() && clip.bottom() >= ir.bottom();
+    if inverse && ir.top() > clip.top() {
+        target.blit_rect(clip.left(), clip.top(), clip.width() as i32, ir.top() - clip.top());
+    }
+    let convex = path_info::is_convex(path);
+    let mut blitter = Blitter { target, kind: Super::Direct, left: 0, super_left: 0, width: 0, top: 0 };
+    sk_fill_path(path, rule, inverse, convex, ir, clip, contained, 0, &mut blitter);
+    if inverse && ir.bottom() < clip.bottom() {
+        blitter.target.blit_rect(clip.left(), ir.bottom(), clip.width() as i32, clip.bottom() - ir.bottom());
+    }
+}
+
+/// `sk_fill_path` with the edges shifted up by `shift`.
+#[allow(clippy::too_many_arguments)]
+fn sk_fill_path(path: &Path, rule: FillRule, inverse: bool, convex: bool, ir: IntRect, clip: IntRect, contained: bool, shift: u32, blitter: &mut Blitter) {
     // sk_fill_path.
     let shifted = IntRect::from_ltrb(
-        left_shift(clip.left(), SHIFT),
-        left_shift(clip.top(), SHIFT),
-        left_shift(clip.right(), SHIFT),
-        left_shift(clip.bottom(), SHIFT),
+        left_shift(clip.left(), shift),
+        left_shift(clip.top(), shift),
+        left_shift(clip.right(), shift),
+        left_shift(clip.bottom(), shift),
     )
     .expect("clip");
     let clip_rect = Rect::from_ltrb(clip.left() as f32, clip.top() as f32, clip.right() as f32, clip.bottom() as f32).expect("clip");
-    let edges = build_edges(path, (!contained).then_some(&clip_rect), convex);
+    let edges = build_edges(path, (!contained).then_some(&clip_rect), convex, shift);
     let count = edges.len();
-    let mut spans = Spans { inner: &mut blitter, inverse: None };
+    let mut spans = Spans { inner: blitter, inverse: None };
     if count == 0 {
         if inverse {
             let (t, bt) = (clip.top().max(ir.top()), clip.bottom().min(ir.bottom()));
             if t < bt {
                 spans.inner.blit_rect(
-                    left_shift(clip.left(), SHIFT),
-                    left_shift(t, SHIFT),
-                    left_shift(clip.width() as i32, SHIFT),
-                    left_shift(bt - t, SHIFT),
+                    left_shift(clip.left(), shift),
+                    left_shift(t, shift),
+                    left_shift(clip.width() as i32, shift),
+                    left_shift(bt - t, shift),
                 );
             }
         }
-        blitter.finish();
-        return;
+            return;
     }
     let mut e = Vec::with_capacity(count + 2);
     e.push(Edge { first_y: i32::MIN + 1, x: MIN_S32, ..Edge::default() });
@@ -887,8 +926,8 @@ pub fn fill(path: &Path, rule: FillRule, inverse: bool, ir: IntRect, clip: IntRe
     e[TAIL].prev = last;
     e[last].next = TAIL;
     let mut l = List { e };
-    let mut start_y = left_shift(ir.top(), SHIFT);
-    let mut stop_y = left_shift(ir.bottom(), SHIFT);
+    let mut start_y = left_shift(ir.top(), shift);
+    let mut stop_y = left_shift(ir.bottom(), shift);
     if !contained && start_y < shifted.top() {
         start_y = shifted.top();
     }
@@ -903,5 +942,4 @@ pub fn fill(path: &Path, rule: FillRule, inverse: bool, ir: IntRect, clip: IntRe
     } else {
         walk_edges(&mut l, rule, &mut spans, start_y, stop_y, shifted.right());
     }
-    blitter.finish();
 }
