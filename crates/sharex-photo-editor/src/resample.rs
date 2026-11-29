@@ -514,20 +514,27 @@ fn build_mips(src: Src) -> Vec<Level> {
         let shift = (total(tx) * total(ty)).trailing_zeros();
         let (nw, nh) = ((w >> 1).max(1), (h >> 1).max(1));
         let mut data = vec![0u8; (nw * nh) as usize * ch];
-        for y in 0..nh {
-            for x in 0..nw {
-                for k in 0..ch {
-                    let mut sum = 0u16;
-                    for j in 0..ty {
-                        for i in 0..tx {
-                            let (sx, sy) = ((2 * x) as usize + i, (2 * y) as usize + j);
-                            sum += weight(i, tx) * weight(j, ty) * prev[(sy * w as usize + sx) * ch + k] as u16;
+        // Each pixel of a level is made on its own from the level above, so its rows run on the CPU's threads.
+        let row = nw as usize * ch;
+        let work = data.len() * tx * ty;
+        crate::imaging::par_chunks_mut_with_work(&mut data, row * 16, work, |start, chunk| {
+            let first = (start / row) as i32;
+            for (r, line) in chunk.chunks_exact_mut(row).enumerate() {
+                let y = first + r as i32;
+                for x in 0..nw {
+                    for k in 0..ch {
+                        let mut sum = 0u16;
+                        for j in 0..ty {
+                            for i in 0..tx {
+                                let (sx, sy) = ((2 * x) as usize + i, (2 * y) as usize + j);
+                                sum += weight(i, tx) * weight(j, ty) * prev[(sy * w as usize + sx) * ch + k] as u16;
+                            }
                         }
+                        line[x as usize * ch + k] = (sum >> shift) as u8;
                     }
-                    data[(y * nw + x) as usize * ch + k] = (sum >> shift) as u8;
                 }
             }
-        }
+        });
         levels.push(Level { w: nw, h: nh, data });
         (w, h) = (nw, nh);
     }
