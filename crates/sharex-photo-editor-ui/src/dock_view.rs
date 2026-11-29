@@ -36,6 +36,18 @@ impl DockState {
     pub fn changed(&mut self) {
         self.live = None;
         self.right_press = None;
+        // The rows are new: a splitter's drag ends with the splitter it was on, which takes the keyboard with it, and
+        // the old rows' measurements aren't the new ones' (a new row has none until it is laid out).
+        self.drag = None;
+        self.retired.extend(self.focus.drain(1..));
+        self.heights.borrow_mut().clear();
+    }
+
+    /// Whether the keyboard was on a row splitter a rebuild replaced; those are forgotten.
+    pub fn focus_on_retired_splitter(&mut self, window: &Window) -> bool {
+        let focused = self.retired.iter().any(|f| f.is_focused(window));
+        self.retired.clear();
+        focused
     }
 
     /// `SaveLayout`: each group in a star row gets its share of the dock now, in the layout (for the next rebuild),
@@ -83,6 +95,8 @@ pub struct DockState {
     center_width: Rc<std::cell::Cell<f32>>,
     /// The splitters' focus (`GridSplitter` is focusable): the dock's own, then one per row splitter.
     focus: Vec<gpui::FocusHandle>,
+    /// The row splitters' focus a rebuild replaced, until the next frame gives the window the keyboard if one had it.
+    retired: Vec<gpui::FocusHandle>,
     /// The tab a right press went to: its release opens that tab's menu (the press captures the pointer).
     right_press: Option<(usize, String)>,
     /// The dock's own width while its splitter is dragged, until visibility is applied again (`ApplyVisibility`

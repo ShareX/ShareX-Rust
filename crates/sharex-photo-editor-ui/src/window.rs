@@ -1104,7 +1104,7 @@ impl Render for PhotoEditorWindow {
         // window takes it back, as Avalonia's does when the focused control goes (Tab hiding the dock, a group
         // closed). The dock's own splitter and one between each two groups are drawn with the dock.
         let drawn = if vis.dock { self.dock.layout.len().max(1) } else { 0 };
-        if self.dock.focus_on_hidden_splitter(drawn, window) {
+        if self.dock.focus_on_retired_splitter(window) | self.dock.focus_on_hidden_splitter(drawn, window) {
             cx.defer_in(window, |v, window, cx| window.focus(&v.focus, cx));
         }
         let dock_width = self.dock.live_width.unwrap_or(self.settings.dock_width());

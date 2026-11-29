@@ -158,10 +158,10 @@ pub fn start_rows(layout: &[PanelGroupLayout], live: Option<&[Row]>) -> Vec<Row>
 }
 
 /// The splitter between rows `above` and `above + 1` moved by `d` from `start` (their drawn `heights`), as
-/// `GridSplitter` moves it (`GetDeltaConstraints`, `SetLengths`). Two star rows split their pixels, neither under
-/// its 60 minimum, and every star row's stars become its drawn height. Otherwise only one row changes, to a pixel
-/// height with no upper limit: the upper one unless it is the only star row (`Resize1`), else the lower one
-/// (`Resize2`); an automatic row's minimum is 0.
+/// `GridSplitter` moves it (`GetDeltaConstraints`, `MoveSplitter`, `SetLengths`): the move is kept so that neither
+/// row goes under its minimum (60 for a star row, 0 for an automatic or pixel one). Two star rows then split their
+/// pixels, and every star row's stars become its drawn height. Otherwise only one row changes, to a pixel height:
+/// the upper one unless it is the only star row (`Resize1`), else the lower one (`Resize2`).
 pub fn move_rows(start: &[Row], heights: &[f32], above: usize, d: f32) -> Vec<Row> {
     const MIN: f32 = 60.0;
     let mut out = start.to_vec();
@@ -171,10 +171,10 @@ pub fn move_rows(start: &[Row], heights: &[f32], above: usize, d: f32) -> Vec<Ro
     }
     let (ha, hb) = (heights[above], heights[below]);
     let min = |r: Row| if matches!(r, Row::Star(_)) { MIN } else { 0.0 };
+    // `delta = Min(Max(delta, -(len1 - min1)), len2 - min2)`, the maximums being unset.
+    let delta = d.max(-(ha - min(start[above]))).min(hb - min(start[below]));
     match (start[above], start[below]) {
         (Row::Star(_), Row::Star(_)) => {
-            // `delta = Min(Max(delta, minDelta), maxDelta)`.
-            let delta = d.max(MIN - ha).min(hb - MIN);
             for (row, h) in out.iter_mut().zip(heights) {
                 if matches!(row, Row::Star(_)) {
                     *row = Row::Star(*h as f64);
@@ -183,8 +183,8 @@ pub fn move_rows(start: &[Row], heights: &[f32], above: usize, d: f32) -> Vec<Ro
             out[above] = Row::Star((ha + delta) as f64);
             out[below] = Row::Star((hb - delta) as f64);
         }
-        (Row::Star(_), lower) => out[below] = Row::Px((hb - d).max(min(lower))),
-        (upper, _) => out[above] = Row::Px((ha + d).max(min(upper))),
+        (Row::Star(_), _) => out[below] = Row::Px(hb - delta),
+        _ => out[above] = Row::Px(ha + delta),
     }
     out
 }
@@ -275,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn beside_a_pixel_or_automatic_row_only_that_row_changes() {
+    fn beside_a_pixel_or_automatic_row_only_that_row_changes_within_both_minimums() {
         let mut l = default_layout();
         l[0].collapsed = true;
         l[1].collapsed = true;
@@ -285,10 +285,12 @@ mod tests {
         // Two automatic rows: the upper one grows, with no limit, and the star rows keep their stars.
         let rows = move_rows(&start, &heights, 0, 10.0);
         assert_eq!(rows, vec![Row::Px(36.0), Row::Auto, Row::Star(1.6), Row::Star(0.9)]);
-        // An automatic row over a star row grows past what the star row has.
+        // An automatic row over a star row grows until the star row is at its 60.
         let rows = move_rows(&start, &heights, 1, 1000.0);
-        assert_eq!(rows[1], Row::Px(1026.0));
+        assert_eq!(rows[1], Row::Px(366.0));
         assert_eq!(rows[2], Row::Star(1.6));
+        // And shrinks to 0 at most.
+        assert_eq!(move_rows(&start, &heights, 1, -100.0)[1], Row::Px(0.0));
         // A star row over an automatic one: the lower one changes, at least 0.
         let mut l = default_layout();
         l[3].collapsed = true;
