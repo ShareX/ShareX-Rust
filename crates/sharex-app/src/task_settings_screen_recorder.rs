@@ -531,7 +531,7 @@ fn device_combo_row(
                 &p,
                 move |idx, w, cx| select(idx, w, cx),
             );
-            let popup = div()
+            let popup = sharex_ui::combo::shrinkable(div())
                 .id(SharedString::from(format!("{}-popup", kind.key())))
                 .on_mouse_down_out(move |e, _, cx| {
                     sharex_ui::dismiss::closed_by_press(dismiss_key.clone(), e.position);

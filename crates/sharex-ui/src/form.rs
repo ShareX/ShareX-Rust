@@ -421,6 +421,8 @@ fn drop_down_list(
         .min_w(px(min_width))
         .max_h(px(g.max_height))
         .overflow_y_scroll()
+        // A row wider than the window, where the popup is narrowed to it, is clipped at the popup's edge.
+        .overflow_x_hidden()
         .py(px(g.padding_y))
         .bg(hsla(p.background_menu))
         .border_1()
