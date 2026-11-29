@@ -18,7 +18,7 @@ use sharex_photo_editor::items::AlphaChannel;
 use sharex_photo_editor::commands::LayerAlignment;
 use sharex_photo_editor::items::Guide;
 use sharex_photo_editor::document::ActivePath;
-use sharex_photo_editor::vector::VectorPath;
+use sharex_photo_editor::vector::{PathAnchor, SubPath, VectorPath};
 use sharex_photo_editor::{BrushPreset, Layer, LayerContent, Matrix, PhotoDocument, Point, PointI, RectI, compositor};
 
 fn d(v: f64) -> String {
@@ -1484,4 +1484,103 @@ fn the_path_tools_make_through_the_window_and_survive_an_undo() {
     manager.pointer_move(&mut host, &at(22.0, 12.0));
     manager.pointer_up(&mut host, &at(22.0, 12.0));
     manager.commit(&mut host);
+}
+
+fn path_host() -> TestHost {
+    let mut host = one_layer_host();
+    let mut view = DocumentView::new(32, 24);
+    (view.viewport_width, view.viewport_height, view.zoom) = (320.0, 240.0, 4.0);
+    host.view = Some(view);
+    host
+}
+
+fn corner_path(points: &[(f32, f32)], closed: bool) -> SubPath {
+    SubPath { anchors: points.iter().map(|&(x, y)| PathAnchor::corner(Point::new(x, y))).collect(), closed }
+}
+
+fn screen_at(x: f32, y: f32) -> ToolInput {
+    ToolInput { doc: Point::new(x, y), screen: ScreenPoint::new(96.0 + 4.0 * x as f64, 72.0 + 4.0 * y as f64), left_button: true, is_pressed: true, ..ToolInput::default() }
+}
+
+/// Combine closes an open sub-path with a straight edge, as Skia fills it, not with a curve through its end handles.
+#[test]
+fn combine_closes_an_open_curve_with_a_line() {
+    let mut host = path_host();
+    let doc = host.document.as_mut().unwrap();
+    let curve = SubPath {
+        anchors: vec![
+            PathAnchor::new(Point::new(10.0, 10.0), Point::new(6.0, 20.0), Point::new(14.0, 20.0), true),
+            PathAnchor::new(Point::new(26.0, 10.0), Point::new(22.0, 20.0), Point::new(30.0, 20.0), true),
+        ],
+        closed: false,
+    };
+    doc.work_path = Some(VectorPath { sub_paths: vec![curve, corner_path(&[(1.0, 1.0), (3.0, 1.0), (3.0, 3.0), (1.0, 3.0)], true)], ..VectorPath::default() });
+    doc.active_path = Some(ActivePath::Work);
+    let mut manager = ToolManager::new(&host);
+    manager.select(&mut host, ToolId::PathSelection);
+    manager.set_option(&mut host, "combine", OptionValue::Click);
+    let doc = host.document.as_ref().unwrap();
+    let path = doc.work_path.as_ref().unwrap();
+    assert!(path.contains(Point::new(18.0, 14.0)), "between the curve and the closing line");
+    assert!(!path.contains(Point::new(28.0, 16.0)), "no lobe through the end handles");
+}
+
+/// Direct Selection keeps its anchor when another tool deletes one before it, as C# keeps the anchor object; and it
+/// doesn't reach into another document the window shows, nor show a selection an undo replaced.
+#[test]
+fn direct_selection_follows_its_anchor() {
+    let mut host = path_host();
+    let doc = host.document.as_mut().unwrap();
+    doc.work_path = Some(VectorPath { sub_paths: vec![corner_path(&[(4.0, 4.0), (10.0, 4.0), (16.0, 4.0), (22.0, 4.0)], false)], ..VectorPath::default() });
+    doc.active_path = Some(ActivePath::Work);
+    doc.commit("Path");
+    let mut manager = ToolManager::new(&host);
+    let anchors = |h: &TestHost| h.document.as_ref().unwrap().work_path.as_ref().unwrap().sub_paths[0].anchors.iter().map(|a| a.point.x).collect::<Vec<_>>();
+    manager.select(&mut host, ToolId::DirectSelection);
+    manager.pointer_down(&mut host, &screen_at(10.0, 4.0));
+    manager.pointer_up(&mut host, &screen_at(10.0, 4.0));
+    manager.select(&mut host, ToolId::DeleteAnchorPoint);
+    manager.pointer_down(&mut host, &screen_at(4.0, 4.0));
+    manager.pointer_up(&mut host, &screen_at(4.0, 4.0));
+    manager.select(&mut host, ToolId::DirectSelection);
+    manager.key_down(&mut host, Key::Right, Modifiers::default());
+    assert_eq!(anchors(&host), vec![11.0, 16.0, 22.0], "the anchor selected before moves");
+    // Another document at the same history generation: the selection isn't its.
+    let mut other = PhotoDocument::with_options(32, 24, 72.0, false, None);
+    other.work_path = Some(VectorPath { sub_paths: vec![corner_path(&[(11.0, 4.0), (16.0, 4.0)], false)], ..VectorPath::default() });
+    other.active_path = Some(ActivePath::Work);
+    let first = host.document.replace(other).unwrap();
+    assert!(!manager.key_down(&mut host, Key::Right, Modifiers::default()));
+    assert_eq!(anchors(&host), vec![11.0, 16.0]);
+    host.document = Some(first);
+    // After an undo the restored anchor isn't drawn selected.
+    manager.key_down(&mut host, Key::Right, Modifiers::default());
+    host.document.as_mut().unwrap().undo();
+    let view = host.view.clone().unwrap();
+    let mut overlay = Overlay::new(&view);
+    manager.active().draw_overlay(&host, &mut overlay);
+    assert!(overlay.items.iter().all(|i| !matches!(i, OverlayItem::Handle { filled: true, .. })));
+}
+
+/// The pens draw the path Path mode picks whatever their mode, as C#'s `DrawOverlay` does, and choosing a path tool
+/// makes a work path that nothing has made active the active one, as C#'s first draw does.
+#[test]
+fn the_pens_overlay_and_work_path_follow_csharp() {
+    let mut host = path_host();
+    let doc = host.document.as_mut().unwrap();
+    doc.work_path = Some(VectorPath { sub_paths: vec![corner_path(&[(2.0, 2.0), (20.0, 2.0)], false)], ..VectorPath::default() });
+    let mut manager = ToolManager::new(&host);
+    manager.select(&mut host, ToolId::Pen);
+    assert_eq!(host.document.as_ref().unwrap().active_path, Some(ActivePath::Work));
+    // A shape layer active alongside the work path: Shape mode still overlays the work path.
+    let shape = Layer::shape("Shape 1", sharex_photo_editor::shape::ShapeContent::new(VectorPath { sub_paths: vec![corner_path(&[(8.0, 8.0), (12.0, 12.0)], false)], ..VectorPath::default() }));
+    let doc = host.document.as_mut().unwrap();
+    doc.add_layer(shape, None);
+    doc.active_path = Some(ActivePath::Work);
+    manager.set_option(&mut host, "mode", OptionValue::Index(0));
+    let view = host.view.clone().unwrap();
+    let mut overlay = Overlay::new(&view);
+    manager.active().draw_overlay(&host, &mut overlay);
+    let Some(OverlayItem::Path { figures, .. }) = overlay.items.first() else { panic!("{:?}", overlay.items.first()) };
+    assert_eq!(figures[0].start, view.doc_to_screen(Point::new(2.0, 2.0)));
 }

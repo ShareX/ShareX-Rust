@@ -6,8 +6,8 @@ use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
 
 use super::path::{
-    AnchorRef, Freshness, PathTarget, PathToolMode, anchor_mut, draw_path, mode_combo, path_changed, path_mut, path_of, path_operation, path_operation_buttons,
-    start_target, target, tolerance,
+    Freshness, HeldAnchor, HeldSub, PathToolMode, activate_work_path, draw_path, mode_combo, path_changed, path_mut, path_of, path_operation,
+    path_operation_buttons, start_target, target, tolerance,
 };
 use super::path_edit::move_part;
 use super::{EditorHost, OptionValue, Overlay, OverlayPen, Tool, ToolCursor, ToolId, ToolInput, ToolOption, constrain_45, push_history};
@@ -23,11 +23,11 @@ fn mode_from(i: usize) -> Option<PathToolMode> {
 /// anchors and handles; Alt converts an anchor; with Auto Add/Delete a click on the path adds or removes an anchor.
 pub struct PenTool {
     /// The sub-path being drawn.
-    active: Option<(PathTarget, usize)>,
-    drag_anchor: Option<AnchorRef>,
+    active: Option<HeldSub>,
+    drag_anchor: Option<HeldAnchor>,
     hover: Point,
     direct_drag: bool,
-    direct_anchor: Option<AnchorRef>,
+    direct_anchor: Option<HeldAnchor>,
     direct_part: i32,
     changed: bool,
     fresh: Freshness,
@@ -55,7 +55,7 @@ impl Default for PenTool {
 }
 
 impl PenTool {
-    /// Lets go of a sub-path and anchors an undo took away (see [`Freshness`]).
+    /// Lets go of what another document or a restored state took away (see [`Freshness`]).
     fn drop_stale(&mut self, host: &dyn EditorHost) {
         if self.fresh.is_stale(host) {
             self.active = None;
@@ -65,9 +65,12 @@ impl PenTool {
         }
     }
 
+    /// The sub-path being drawn, while it is still in the document.
     fn active_sub<'a>(&self, host: &'a dyn EditorHost) -> Option<&'a SubPath> {
-        let (t, sub) = self.active?;
-        path_of(host.document()?, t)?.sub_paths.get(sub)
+        if self.fresh.is_stale(host) {
+            return None;
+        }
+        self.active.as_ref()?.get(host.document()?)
     }
 }
 
@@ -86,6 +89,9 @@ impl Tool for PenTool {
     }
     fn has_pending_operation(&self, _host: &dyn EditorHost) -> bool {
         self.active.is_some()
+    }
+    fn activate(&mut self, host: &mut dyn EditorHost) {
+        activate_work_path(host);
     }
 
     fn pointer_down(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
@@ -114,7 +120,7 @@ impl Tool for PenTool {
                         continue;
                     };
                     self.direct_drag = true;
-                    self.direct_anchor = Some((t, si, ai));
+                    self.direct_anchor = HeldAnchor::new(host.document().unwrap(), t, si, ai);
                     self.direct_part = part;
                     return;
                 }
@@ -125,29 +131,29 @@ impl Tool for PenTool {
         if input.alt()
             && let (Some(t), Some(hit)) = (t, path.as_ref().and_then(|p| p.hit_anchor(input.doc, tol)))
         {
-            let a = anchor_mut(host, (t, hit.sub_path, hit.index)).unwrap();
-            if a.has_in() || a.has_out() {
-                a.r#in = a.point;
-                a.out = a.point;
-                a.smooth = false;
+            let mut held = HeldAnchor::new(host.document().unwrap(), t, hit.sub_path, hit.index).unwrap();
+            if held.anchor.has_in() || held.anchor.has_out() {
+                held.edit(host, |a| {
+                    a.r#in = a.point;
+                    a.out = a.point;
+                    a.smooth = false;
+                });
+                self.sync_active(host);
                 path_changed(host);
                 push_history(host, tr(s::PathEditTools_ConvertPoint));
                 return;
             }
-            self.drag_anchor = Some((t, hit.sub_path, hit.index));
+            self.drag_anchor = Some(held);
             self.changed = true;
             return;
         }
 
-        if let Some((at, sub)) = self.active
-            && let Some(first) = self.active_sub(host).filter(|s| s.anchors.len() > 1).map(|s| s.anchors[0].point)
+        if let Some(first) = self.active_sub(host).filter(|s| s.anchors.len() > 1).map(|s| s.anchors[0].point)
             && Point::distance(first, input.doc) < tol
         {
-            if let Some(s) = path_mut(host, at).and_then(|p| p.sub_paths.get_mut(sub)) {
-                s.closed = true;
-            }
-            self.drag_anchor = Some((at, sub, 0));
-            self.active = None;
+            let mut active = self.active.take().unwrap();
+            active.edit(host, |s| s.closed = true);
+            self.drag_anchor = HeldAnchor::new(host.document().unwrap(), active.target, active.sub, 0);
             self.changed = true;
             path_changed(host);
             return;
@@ -175,6 +181,11 @@ impl Tool for PenTool {
             }
         }
 
+        // The sub-path being drawn, when another edit has taken it away, is let go of as C#'s detached one would
+        // show nothing more.
+        if self.active.is_some() && self.active_sub(host).is_none() {
+            self.active = None;
+        }
         let last = self.active_sub(host).and_then(|s| s.anchors.last()).map(|a| a.point);
         let point = match last {
             Some(last) if input.shift() => constrain_45(last, input.doc),
@@ -184,15 +195,16 @@ impl Tool for PenTool {
             let t = start_target(host, self.mode);
             let p = path_mut(host, t).unwrap();
             p.sub_paths.push(SubPath::default());
-            self.active = Some((t, p.sub_paths.len() - 1));
+            let sub = p.sub_paths.len() - 1;
+            self.active = HeldSub::new(host.document().unwrap(), t, sub);
         }
-        let (t, sub) = self.active.unwrap();
-        let Some(s) = path_mut(host, t).and_then(|p| p.sub_paths.get_mut(sub)) else {
-            self.active = None;
-            return;
-        };
-        s.anchors.push(PathAnchor::corner(point));
-        self.drag_anchor = Some((t, sub, s.anchors.len() - 1));
+        let active = self.active.as_mut().unwrap();
+        let mut index = 0;
+        active.edit(host, |s| {
+            s.anchors.push(PathAnchor::corner(point));
+            index = s.anchors.len() - 1;
+        });
+        self.drag_anchor = HeldAnchor::new(host.document().unwrap(), active.target, active.sub, index);
         self.changed = true;
         path_changed(host);
     }
@@ -201,24 +213,25 @@ impl Tool for PenTool {
         self.hover = input.doc;
         self.drop_stale(host);
         if self.direct_drag
-            && let Some(r) = self.direct_anchor
+            && let Some(held) = &mut self.direct_anchor
         {
-            if let Some(a) = anchor_mut(host, r) {
-                move_part(a, self.direct_part, input.doc, input.alt());
-            }
+            let (part, alt) = (self.direct_part, input.alt());
+            held.edit(host, |a| move_part(a, part, input.doc, alt));
+            self.sync_active(host);
             self.changed = true;
             path_changed(host);
             return;
         }
-        if let Some(r) = self.drag_anchor
+        if let Some(held) = &mut self.drag_anchor
             && input.is_pressed
         {
             // Dragging pulls out symmetric smooth handles.
-            if let Some(a) = anchor_mut(host, r) {
+            held.edit(host, |a| {
                 a.out = input.doc;
                 a.r#in = a.point - (input.doc - a.point);
                 a.smooth = true;
-            }
+            });
+            self.sync_active(host);
             path_changed(host);
             return;
         }
@@ -248,8 +261,11 @@ impl Tool for PenTool {
     }
 
     fn draw_overlay(&self, host: &dyn EditorHost, overlay: &mut Overlay) {
-        let selected = self.active.zip(self.active_sub(host)).and_then(|((_, sub), s)| s.anchors.len().checked_sub(1).map(|i| (sub, i)));
-        draw_path(host, overlay, self.mode, selected);
+        let last = self.active.as_ref().zip(self.active_sub(host)).and_then(|(held, s)| {
+            let doc = host.document()?;
+            HeldAnchor::new(doc, held.target, held.locate(doc)?, s.anchors.len().checked_sub(1)?)
+        });
+        draw_path(host, overlay, last.as_ref(), &self.fresh);
         if self.rubber_band
             && let Some(last) = self.active_sub(host).and_then(|s| s.anchors.last())
         {
@@ -287,6 +303,18 @@ impl Tool for PenTool {
     }
 }
 
+impl PenTool {
+    /// Keeps the held sub-path's copy in step after an edit to one of its anchors.
+    fn sync_active(&mut self, host: &dyn EditorHost) {
+        if let Some(active) = &mut self.active
+            && let Some(doc) = host.document()
+            && let Some(s) = path_of(doc, active.target).and_then(|p| p.sub_paths.get(active.sub))
+        {
+            active.copy = s.clone();
+        }
+    }
+}
+
 /// The Freeform Pen (`FreeformPenTool`): a free-hand drag fitted with curves; Magnetic follows edges.
 pub struct FreeformPenTool {
     points: Vec<Point>,
@@ -315,6 +343,9 @@ impl Tool for FreeformPenTool {
     }
     fn cursor(&self) -> ToolCursor {
         ToolCursor::Pen
+    }
+    fn activate(&mut self, host: &mut dyn EditorHost) {
+        activate_work_path(host);
     }
 
     fn pointer_down(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
@@ -365,7 +396,7 @@ impl Tool for FreeformPenTool {
     }
 
     fn draw_overlay(&self, host: &dyn EditorHost, overlay: &mut Overlay) {
-        draw_path(host, overlay, self.mode, None);
+        draw_path(host, overlay, None, &Freshness::default());
         if self.drawing {
             overlay.polygon(&self.points, false, OverlayPen::Accent);
         }
@@ -405,14 +436,14 @@ impl Tool for FreeformPenTool {
 #[derive(Default)]
 pub struct CurvaturePenTool {
     points: Vec<Point>,
-    active: Option<(PathTarget, usize)>,
+    active: Option<HeldSub>,
     hover: Point,
     fresh: Freshness,
     pub mode: PathToolMode,
 }
 
 impl CurvaturePenTool {
-    /// Lets go of a sub-path an undo took away (see [`Freshness`]).
+    /// Lets go of a sub-path another document or a restored state took away (see [`Freshness`]).
     fn drop_stale(&mut self, host: &dyn EditorHost) {
         if self.fresh.is_stale(host) {
             self.active = None;
@@ -422,12 +453,12 @@ impl CurvaturePenTool {
 
     /// `Rebuild`: the sub-path through the points.
     fn rebuild(&mut self, host: &mut dyn EditorHost, closed: bool) {
-        let Some((t, sub)) = self.active else { return };
+        let Some(active) = &mut self.active else { return };
         let rebuilt = VectorPath::from_curvature_points(&self.points, closed);
-        if let Some(s) = path_mut(host, t).and_then(|p| p.sub_paths.get_mut(sub)) {
+        active.edit(host, |s| {
             s.anchors = rebuilt.anchors;
             s.closed = closed;
-        }
+        });
         path_changed(host);
     }
 
@@ -455,6 +486,9 @@ impl Tool for CurvaturePenTool {
     fn has_pending_operation(&self, _host: &dyn EditorHost) -> bool {
         self.active.is_some()
     }
+    fn activate(&mut self, host: &mut dyn EditorHost) {
+        activate_work_path(host);
+    }
 
     fn pointer_down(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
         if host.document().is_none() || !input.left_button {
@@ -462,6 +496,11 @@ impl Tool for CurvaturePenTool {
         }
         self.drop_stale(host);
         self.fresh.mark(host);
+        // A sub-path another edit took away is let go of, as C#'s detached one would show nothing more.
+        if self.active.as_ref().is_some_and(|a| a.get(host.document().unwrap()).is_none()) {
+            self.active = None;
+            self.points.clear();
+        }
         if self.active.is_some() && self.points.len() > 2 && Point::distance(self.points[0], input.doc) < tolerance(host) {
             self.rebuild(host, true);
             self.finish(host);
@@ -471,7 +510,8 @@ impl Tool for CurvaturePenTool {
             let t = start_target(host, self.mode);
             let p = path_mut(host, t).unwrap();
             p.sub_paths.push(SubPath::default());
-            self.active = Some((t, p.sub_paths.len() - 1));
+            let sub = p.sub_paths.len() - 1;
+            self.active = HeldSub::new(host.document().unwrap(), t, sub);
             self.points.clear();
         }
         self.points.push(input.doc);
@@ -502,8 +542,8 @@ impl Tool for CurvaturePenTool {
     }
 
     fn draw_overlay(&self, host: &dyn EditorHost, overlay: &mut Overlay) {
-        draw_path(host, overlay, self.mode, None);
-        if self.active.is_none() || self.points.is_empty() {
+        draw_path(host, overlay, None, &self.fresh);
+        if self.active.is_none() || self.points.is_empty() || self.fresh.is_stale(host) {
             return;
         }
         let mut points = self.points.clone();

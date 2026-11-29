@@ -5,8 +5,12 @@ use std::any::Any;
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
 
-use super::path::{AnchorRef, Freshness, PathTarget, PathToolMode, anchor_mut, draw_path, path_changed, path_mut, path_of, path_operation, path_operation_buttons, target, tolerance};
+use super::path::{
+    Freshness, HeldAnchor, HeldSub, PathTarget, PathToolMode, activate_work_path, draw_path, path_changed, path_mut, path_of, path_operation,
+    path_operation_buttons, peek_target, target, tolerance,
+};
 use super::{EditorHost, Key, Modifiers, OptionValue, Overlay, OverlayPen, Tool, ToolCursor, ToolId, ToolInput, ToolOption, base_key_down, drag_rect, push_history};
+use crate::document::PhotoDocument;
 use crate::geometry::Point;
 use crate::layer::{LayerContent, LayerId};
 use crate::vector::{FillType, PathAnchor, SubPath, VectorPath};
@@ -74,7 +78,7 @@ fn shape_under(host: &dyn EditorHost, p: Point, tol: f32, visible_only: bool) ->
 /// The Add Anchor Point, Delete Anchor Point and Convert Point tools (`AnchorPointTool`).
 pub struct AnchorPointTool {
     id: ToolId,
-    converting: Option<AnchorRef>,
+    converting: Option<HeldAnchor>,
     part: i32,
     changed: bool,
     fresh: Freshness,
@@ -107,6 +111,9 @@ impl Tool for AnchorPointTool {
     fn cursor(&self) -> ToolCursor {
         ToolCursor::Pen
     }
+    fn activate(&mut self, host: &mut dyn EditorHost) {
+        activate_work_path(host);
+    }
 
     fn pointer_down(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
         let Some(t) = target(host, false, PathToolMode::Path) else { return };
@@ -137,20 +144,22 @@ impl Tool for AnchorPointTool {
             }
             _ => {
                 if let Some((si, ai, part)) = hit_part(&path, input.doc, tol, false) {
-                    self.converting = Some((t, si, ai));
+                    self.converting = HeldAnchor::new(host.document().unwrap(), t, si, ai);
                     self.part = part;
                     return;
                 }
                 if let Some(hit) = path.hit_anchor(input.doc, tol) {
-                    let a = anchor_mut(host, (t, hit.sub_path, hit.index)).unwrap();
-                    if a.has_in() || a.has_out() {
-                        a.r#in = a.point;
-                        a.out = a.point;
-                        a.smooth = false;
+                    let mut held = HeldAnchor::new(host.document().unwrap(), t, hit.sub_path, hit.index).unwrap();
+                    if held.anchor.has_in() || held.anchor.has_out() {
+                        held.edit(host, |a| {
+                            a.r#in = a.point;
+                            a.out = a.point;
+                            a.smooth = false;
+                        });
                         path_changed(host);
                         push_history(host, tr(s::PathEditTools_ConvertPoint));
                     } else {
-                        self.converting = Some((t, hit.sub_path, hit.index));
+                        self.converting = Some(held);
                         self.part = 0;
                     }
                 }
@@ -162,22 +171,23 @@ impl Tool for AnchorPointTool {
         if self.fresh.is_stale(host) {
             self.converting = None;
         }
-        let Some(r) = self.converting else { return };
-        if let Some(a) = anchor_mut(host, r) {
-            if self.part == 0 {
+        let Some(held) = &mut self.converting else { return };
+        let part = self.part;
+        held.edit(host, |a| {
+            if part == 0 {
                 a.out = input.doc;
                 a.r#in = a.point - (input.doc - a.point);
                 a.smooth = true;
             } else {
                 // Dragging a handle with the convert tool breaks the smooth link.
                 a.smooth = false;
-                if self.part == 1 {
+                if part == 1 {
                     a.r#in = input.doc;
                 } else {
                     a.out = input.doc;
                 }
             }
-        }
+        });
         self.changed = true;
         path_changed(host);
     }
@@ -190,7 +200,7 @@ impl Tool for AnchorPointTool {
     }
 
     fn draw_overlay(&self, host: &dyn EditorHost, overlay: &mut Overlay) {
-        draw_path(host, overlay, PathToolMode::Path, None);
+        draw_path(host, overlay, None, &self.fresh);
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -210,17 +220,16 @@ pub enum PathOp {
     Xor,
 }
 
-/// A sub-path as `VectorPath.ToSKPath` writes it, closed: linesweeper takes closed contours only, and Skia's
-/// PathOps fills an open one as closed.
+/// A sub-path as `VectorPath.ToSKPath` writes it (a line where neither end has a handle), then closed with a straight
+/// edge: linesweeper takes closed contours only, and Skia's PathOps fills an open one as closed with a line.
 fn to_bez(sub: &SubPath) -> kurbo::BezPath {
     let mut path = kurbo::BezPath::new();
     let p = |p: Point| kurbo::Point::new(p.x as f64, p.y as f64);
     let Some(first) = sub.anchors.first() else { return path };
     path.move_to(p(first.point));
-    let closed = SubPath { anchors: sub.anchors.clone(), closed: true };
-    for i in 0..closed.segment_count() {
-        let (_, c0, c1, p1) = closed.segment(i);
-        let (a, b) = (closed.anchors[i], closed.anchors[(i + 1) % closed.anchors.len()]);
+    for i in 0..sub.segment_count() {
+        let (_, c0, c1, p1) = sub.segment(i);
+        let (a, b) = (sub.anchors[i], sub.anchors[(i + 1) % sub.anchors.len()]);
         if !a.has_out() && !b.has_in() {
             path.line_to(p(p1));
         } else {
@@ -312,7 +321,7 @@ fn path_op(a: &kurbo::BezPath, b: &kurbo::BezPath, op: PathOp) -> Option<kurbo::
 /// delete them, and combines the sub-paths of the path.
 #[derive(Default)]
 pub struct PathSelectionTool {
-    selected: Vec<(PathTarget, usize)>,
+    selected: Vec<HeldSub>,
     last: Point,
     dragging: bool,
     moved: bool,
@@ -320,7 +329,7 @@ pub struct PathSelectionTool {
 }
 
 impl PathSelectionTool {
-    /// Lets go of sub-paths an undo took away (see [`Freshness`]).
+    /// Lets go of sub-paths another document or a restored state took away (see [`Freshness`]).
     fn drop_stale(&mut self, host: &dyn EditorHost) {
         if self.fresh.is_stale(host) {
             self.selected.clear();
@@ -369,6 +378,9 @@ impl Tool for PathSelectionTool {
     fn cursor(&self) -> ToolCursor {
         ToolCursor::Arrow
     }
+    fn activate(&mut self, host: &mut dyn EditorHost) {
+        activate_work_path(host);
+    }
 
     fn pointer_down(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
         if host.document().is_none() || !input.left_button {
@@ -398,8 +410,10 @@ impl Tool for PathSelectionTool {
                 p.sub_paths.push(copy);
                 sub = p.sub_paths.len() - 1;
             }
-            if !self.selected.contains(&(t, sub)) {
-                self.selected.push((t, sub));
+            let doc = host.document().unwrap();
+            let already = self.selected.iter().any(|h| h.target == t && h.locate(doc) == Some(sub));
+            if !already && let Some(held) = HeldSub::new(doc, t, sub) {
+                self.selected.push(held);
             }
             self.dragging = true;
             self.last = input.doc;
@@ -414,12 +428,12 @@ impl Tool for PathSelectionTool {
         }
         let delta = input.doc - self.last;
         self.last = input.doc;
-        for &(t, sub) in &self.selected {
-            if let Some(s) = path_mut(host, t).and_then(|p| p.sub_paths.get_mut(sub)) {
+        for held in &mut self.selected {
+            held.edit(host, |s| {
                 for a in &mut s.anchors {
                     a.offset(delta);
                 }
-            }
+            });
         }
         self.moved = true;
         path_changed(host);
@@ -438,14 +452,13 @@ impl Tool for PathSelectionTool {
             && !self.selected.is_empty()
             && let Some(t) = target(host, false, PathToolMode::Path)
         {
-            let mut doomed: Vec<usize> = self.selected.iter().filter(|(st, _)| *st == t).map(|&(_, sub)| sub).collect();
+            let doc = host.document().unwrap();
+            let mut doomed: Vec<usize> = self.selected.iter().filter(|h| h.target == t).filter_map(|h| h.locate(doc)).collect();
             doomed.sort_unstable();
             doomed.dedup();
             if let Some(p) = path_mut(host, t) {
                 for sub in doomed.into_iter().rev() {
-                    if sub < p.sub_paths.len() {
-                        p.sub_paths.remove(sub);
-                    }
+                    p.sub_paths.remove(sub);
                 }
             }
             self.selected.clear();
@@ -458,10 +471,13 @@ impl Tool for PathSelectionTool {
 
     fn draw_overlay(&self, host: &dyn EditorHost, overlay: &mut Overlay) {
         let Some(doc) = host.document() else { return };
-        let Some(path) = super::path::peek_target(doc, PathToolMode::Path).and_then(|t| path_of(doc, t)) else { return };
+        let Some(path) = peek_target(doc, PathToolMode::Path).and_then(|t| path_of(doc, t)) else { return };
         overlay.path(path, OverlayPen::Accent, None);
-        for &(t, sub) in &self.selected {
-            if let Some(s) = path_of(doc, t).and_then(|p| p.sub_paths.get(sub)) {
+        if self.fresh.is_stale(host) {
+            return;
+        }
+        for held in &self.selected {
+            if let Some(s) = held.get(doc) {
                 for a in &s.anchors {
                     overlay.handle(a.point, true, 6.0);
                 }
@@ -505,7 +521,7 @@ impl Tool for PathSelectionTool {
 #[derive(Default)]
 pub struct DirectSelectionTool {
     /// Anchors and the part of each (0 the anchor, 1 in, 2 out); C#'s list can hold one twice.
-    selected: Vec<(AnchorRef, i32)>,
+    selected: Vec<(HeldAnchor, i32)>,
     last: Point,
     dragging: bool,
     moved: bool,
@@ -515,7 +531,7 @@ pub struct DirectSelectionTool {
 }
 
 impl DirectSelectionTool {
-    /// Lets go of anchors an undo took away (see [`Freshness`]).
+    /// Lets go of anchors another document or a restored state took away (see [`Freshness`]).
     fn drop_stale(&mut self, host: &dyn EditorHost) {
         if self.fresh.is_stale(host) {
             self.selected.clear();
@@ -531,11 +547,28 @@ impl DirectSelectionTool {
         }
     }
 
-    fn move_selected(&self, host: &mut dyn EditorHost, delta: Point, break_smooth: bool) {
-        for &(r, part) in &self.selected {
-            if let Some(a) = anchor_mut(host, r) {
+    /// Where each selected anchor is now, in the target path (`None` for one that is gone).
+    fn places(&self, doc: &PhotoDocument) -> Vec<Option<(PathTarget, usize, usize)>> {
+        self.selected.iter().map(|(h, _)| h.locate(doc).map(|(s, i)| (h.target, s, i))).collect()
+    }
+
+    /// Moves every selected part by `delta`, the same anchor as often as the list holds it (as C# does), then keeps
+    /// the copies.
+    fn move_selected(&mut self, host: &mut dyn EditorHost, delta: Point, break_smooth: bool) {
+        let places = self.places(host.document().unwrap());
+        for (place, &(_, part)) in places.iter().zip(&self.selected) {
+            let Some((t, s, i)) = *place else { continue };
+            if let Some(a) = path_mut(host, t).and_then(|p| p.sub_paths.get_mut(s)?.anchors.get_mut(i)) {
                 let position = Self::part_position(a, part) + delta;
                 move_part(a, part, position, break_smooth);
+            }
+        }
+        let doc = host.document().unwrap();
+        for (place, (held, _)) in places.into_iter().zip(&mut self.selected) {
+            if let Some((t, s, i)) = place
+                && let Some(new) = HeldAnchor::new(doc, t, s, i)
+            {
+                *held = new;
             }
         }
     }
@@ -553,6 +586,9 @@ impl Tool for DirectSelectionTool {
     }
     fn cursor(&self) -> ToolCursor {
         ToolCursor::Arrow
+    }
+    fn activate(&mut self, host: &mut dyn EditorHost) {
+        activate_work_path(host);
     }
 
     fn pointer_down(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
@@ -572,17 +608,23 @@ impl Tool for DirectSelectionTool {
                 PathTarget::Shape(hit)
             }
         };
-        let Some(path) = path_of(host.document().unwrap(), t) else { return };
+        let doc = host.document().unwrap();
+        let Some(path) = path_of(doc, t) else { return };
         if let Some((si, ai, part)) = hit_part(path, input.doc, tol, true) {
-            let r = (t, si, ai);
-            if !input.shift() && !self.selected.iter().any(|(a, _)| *a == r) {
+            let places = self.places(doc);
+            let same = |p: &Option<(PathTarget, usize, usize)>| *p == Some((t, si, ai));
+            if !input.shift() && !places.iter().any(same) {
                 self.selected.clear();
             }
             if part != 0 {
-                self.selected.retain(|(a, _)| *a != r);
+                let places = self.places(doc);
+                let mut keep = places.iter().map(|p| !same(p));
+                self.selected.retain(|_| keep.next().unwrap());
             }
-            if !self.selected.contains(&(r, part)) {
-                self.selected.push((r, part));
+            let places = self.places(doc);
+            let present = places.iter().zip(&self.selected).any(|(p, (_, pp))| same(p) && *pp == part);
+            if !present && let Some(held) = HeldAnchor::new(doc, t, si, ai) {
+                self.selected.push((held, part));
             }
             self.dragging = true;
             self.last = input.doc;
@@ -619,10 +661,13 @@ impl Tool for DirectSelectionTool {
             if let Some(t) = target(host, false, PathToolMode::Path)
                 && let Some(path) = path_of(host.document().unwrap(), t)
             {
+                let doc = host.document().unwrap();
                 for (si, sub) in path.sub_paths.iter().enumerate() {
                     for (ai, a) in sub.anchors.iter().enumerate() {
-                        if rect.contains(a.point) {
-                            self.selected.push(((t, si, ai), 0));
+                        if rect.contains(a.point)
+                            && let Some(held) = HeldAnchor::new(doc, t, si, ai)
+                        {
+                            self.selected.push((held, 0));
                         }
                     }
                 }
@@ -644,8 +689,12 @@ impl Tool for DirectSelectionTool {
             && let Some(t) = t
             && path_mut(host, t).is_some()
         {
-            let doomed: Vec<(usize, usize)> =
-                self.selected.iter().filter(|((st, _, _), part)| *st == t && *part == 0).map(|&((_, si, ai), _)| (si, ai)).collect();
+            let places = self.places(host.document().unwrap());
+            let doomed: Vec<(usize, usize)> = places
+                .iter()
+                .zip(&self.selected)
+                .filter_map(|(p, (_, part))| p.filter(|(pt, _, _)| *pt == t && *part == 0).map(|(_, s, i)| (s, i)))
+                .collect();
             let p = path_mut(host, t).unwrap();
             for (si, sub) in p.sub_paths.iter_mut().enumerate() {
                 let mut i = 0;
@@ -680,11 +729,12 @@ impl Tool for DirectSelectionTool {
 
     fn draw_overlay(&self, host: &dyn EditorHost, overlay: &mut Overlay) {
         if let Some(doc) = host.document()
-            && let Some(t) = super::path::peek_target(doc, PathToolMode::Path)
+            && let Some(t) = peek_target(doc, PathToolMode::Path)
             && let Some(path) = path_of(doc, t)
         {
             overlay.path(path, OverlayPen::Accent, None);
-            let selected = |si: usize, ai: usize| self.selected.iter().any(|(r, _)| *r == (t, si, ai));
+            let places = if self.fresh.is_stale(host) { Vec::new() } else { self.places(doc) };
+            let selected = |si: usize, ai: usize| places.contains(&Some((t, si, ai)));
             overlay.path_anchors(path, &selected, true);
         }
         if let Some(start) = self.marquee_start {

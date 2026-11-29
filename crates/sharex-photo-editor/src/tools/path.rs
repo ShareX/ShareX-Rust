@@ -8,7 +8,7 @@ use super::{EditorCommand, EditorHost, Overlay, OverlayPen, ToolOption};
 use crate::document::{ActivePath, PhotoDocument, format1};
 use crate::layer::{Layer, LayerContent, LayerId};
 use crate::shape::ShapeContent;
-use crate::vector::{PathAnchor, VectorPath};
+use crate::vector::{PathAnchor, SubPath, VectorPath};
 
 /// Whether a pen draws a new shape layer or a path (`PathToolMode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,24 +37,102 @@ pub(crate) enum PathTarget {
     Active(ActivePath),
 }
 
-/// An anchor of a target path: sub-path and index (C# holds the `PathAnchor`).
-pub(crate) type AnchorRef = (PathTarget, usize, usize);
-
-/// Tracks whether the anchors and sub-paths a tool holds are still the document's. C#'s tools hold the objects,
-/// which an undo or redo takes out of the document, so the rest of an interaction changes nothing visible; Rust's
-/// hold indices, which would then point at whatever the restored path has there, so the tool lets go of them.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Freshness(u64);
+/// Which document, and which of its states, the anchors and sub-paths a tool holds belong to. C#'s tools hold the
+/// objects: an undo or redo takes them out of the document, and another document has others, so the rest of an
+/// interaction changes nothing visible. Rust's tools hold places, so they let go of them when this changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Freshness {
+    document: u64,
+    generation: u64,
+}
 
 impl Freshness {
-    /// Notes the document's state as the one the held references belong to.
-    pub(crate) fn mark(&mut self, host: &dyn EditorHost) {
-        self.0 = host.document().map_or(0, |d| d.state_generation());
+    fn of(host: &dyn EditorHost) -> Self {
+        host.document().map_or_else(Self::default, |d| Self { document: d.id(), generation: d.state_generation() })
     }
 
-    /// Whether a restored state replaced the document's since [`Self::mark`].
+    /// Notes the document and its state as the ones the held references belong to.
+    pub(crate) fn mark(&mut self, host: &dyn EditorHost) {
+        *self = Self::of(host);
+    }
+
+    /// Whether another document, or a restored state, is there since [`Self::mark`].
     pub(crate) fn is_stale(&self, host: &dyn EditorHost) -> bool {
-        host.document().is_none_or(|d| d.state_generation() != self.0)
+        host.document().is_none() || *self != Self::of(host)
+    }
+}
+
+/// An anchor a tool holds (C# holds the `PathAnchor` object): its place, and the anchor as the tool last left it.
+/// An edit elsewhere in the path that shifts the places (an anchor deleted before it, say) finds it again by that
+/// copy; an anchor no longer there is gone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HeldAnchor {
+    pub target: PathTarget,
+    pub sub: usize,
+    pub index: usize,
+    pub anchor: PathAnchor,
+}
+
+impl HeldAnchor {
+    pub(crate) fn new(doc: &PhotoDocument, target: PathTarget, sub: usize, index: usize) -> Option<Self> {
+        let anchor = *path_of(doc, target)?.sub_paths.get(sub)?.anchors.get(index)?;
+        Some(Self { target, sub, index, anchor })
+    }
+
+    /// Where the anchor is now: its place when it is still there, else the first anchor like it.
+    pub(crate) fn locate(&self, doc: &PhotoDocument) -> Option<(usize, usize)> {
+        let path = path_of(doc, self.target)?;
+        if path.sub_paths.get(self.sub).and_then(|s| s.anchors.get(self.index)) == Some(&self.anchor) {
+            return Some((self.sub, self.index));
+        }
+        path.sub_paths.iter().enumerate().find_map(|(si, s)| s.anchors.iter().position(|a| *a == self.anchor).map(|ai| (si, ai)))
+    }
+
+    /// Changes the anchor where it is now and keeps the copy; false when it is gone.
+    pub(crate) fn edit(&mut self, host: &mut dyn EditorHost, f: impl FnOnce(&mut PathAnchor)) -> bool {
+        let Some((sub, index)) = host.document().and_then(|d| self.locate(d)) else { return false };
+        let Some(a) = path_mut(host, self.target).and_then(|p| p.sub_paths.get_mut(sub)?.anchors.get_mut(index)) else { return false };
+        f(a);
+        (self.sub, self.index, self.anchor) = (sub, index, *a);
+        true
+    }
+}
+
+/// A sub-path a tool holds (C# holds the `SubPath` object), found again as [`HeldAnchor`] is.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HeldSub {
+    pub target: PathTarget,
+    pub sub: usize,
+    pub copy: SubPath,
+}
+
+impl HeldSub {
+    pub(crate) fn new(doc: &PhotoDocument, target: PathTarget, sub: usize) -> Option<Self> {
+        let copy = path_of(doc, target)?.sub_paths.get(sub)?.clone();
+        Some(Self { target, sub, copy })
+    }
+
+    /// Where the sub-path is now.
+    pub(crate) fn locate(&self, doc: &PhotoDocument) -> Option<usize> {
+        let path = path_of(doc, self.target)?;
+        if path.sub_paths.get(self.sub) == Some(&self.copy) {
+            return Some(self.sub);
+        }
+        path.sub_paths.iter().position(|s| *s == self.copy)
+    }
+
+    /// The sub-path where it is now.
+    pub(crate) fn get<'a>(&self, doc: &'a PhotoDocument) -> Option<&'a SubPath> {
+        path_of(doc, self.target)?.sub_paths.get(self.locate(doc)?)
+    }
+
+    /// Changes the sub-path where it is now and keeps the copy; false when it is gone.
+    pub(crate) fn edit(&mut self, host: &mut dyn EditorHost, f: impl FnOnce(&mut SubPath)) -> bool {
+        let Some(sub) = host.document().and_then(|d| self.locate(d)) else { return false };
+        let Some(s) = path_mut(host, self.target).and_then(|p| p.sub_paths.get_mut(sub)) else { return false };
+        f(s);
+        (self.sub, self.copy) = (sub, s.clone());
+        true
     }
 }
 
@@ -127,11 +205,6 @@ pub(crate) fn path_mut(host: &mut dyn EditorHost, target: PathTarget) -> Option<
     path_of_mut(host.document_mut()?, target)
 }
 
-/// An anchor of a target path, if it is still there.
-pub(crate) fn anchor_mut(host: &mut dyn EditorHost, (target, sub, index): AnchorRef) -> Option<&mut PathAnchor> {
-    path_mut(host, target)?.sub_paths.get_mut(sub)?.anchors.get_mut(index)
-}
-
 /// `PathChanged`: a shape layer's path redraws the canvas, any other path the overlay.
 pub(crate) fn path_changed(host: &mut dyn EditorHost) {
     if host.document().and_then(|d| d.active()).is_some_and(|l| matches!(l.content, LayerContent::Shape(_))) {
@@ -165,15 +238,25 @@ pub(crate) fn start_target(host: &mut dyn EditorHost, mode: PathToolMode) -> Pat
     }
 }
 
-/// `PathToolBase.DrawOverlay`: the target path and its anchors.
-pub(crate) fn draw_path(host: &dyn EditorHost, overlay: &mut Overlay, mode: PathToolMode, selected: Option<(usize, usize)>) {
+/// `PathToolBase.DrawOverlay`: the target path, in Path mode whatever the tool's mode (`GetTargetPath(false)`), and
+/// its anchors, with `selected` filled when it is still on that path.
+pub(crate) fn draw_path(host: &dyn EditorHost, overlay: &mut Overlay, selected: Option<&HeldAnchor>, fresh: &Freshness) {
     let Some(doc) = host.document() else { return };
-    let Some(path) = peek_target(doc, mode).and_then(|t| path_of(doc, t)) else { return };
+    let Some(target) = peek_target(doc, PathToolMode::Path) else { return };
+    let Some(path) = path_of(doc, target) else { return };
     if path.is_empty() {
         return;
     }
+    let selected = selected.filter(|h| h.target == target && !fresh.is_stale(host)).and_then(|h| h.locate(doc));
     overlay.path(path, OverlayPen::Accent, None);
     overlay.path_anchors(path, &|s, i| selected == Some((s, i)), true);
+}
+
+/// C#'s path tools make the work path active the first time they draw (`GetTargetPath(false)` in `DrawOverlay`),
+/// so the canvas then shows it with any tool. Rust's overlays can't change the document, so a path tool does it
+/// when it is chosen, just before its first draw.
+pub(crate) fn activate_work_path(host: &mut dyn EditorHost) {
+    target(host, false, PathToolMode::Path);
 }
 
 /// The mode combo the pens show (`EnumCombo(Strings.EditorCommands_ModeColon, ...)`).
