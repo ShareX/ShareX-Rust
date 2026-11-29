@@ -39,7 +39,10 @@ impl DockState {
         // The rows are new: a splitter's drag ends with the splitter it was on, which takes the keyboard with it, and
         // the old rows' measurements aren't the new ones' (a new row has none until it is laid out).
         self.drag = None;
-        self.retired.extend(self.focus.drain(1..));
+        // Before the dock's first frame there are no splitters yet.
+        if self.focus.len() > 1 {
+            self.retired.extend(self.focus.drain(1..));
+        }
         self.heights.borrow_mut().clear();
         self.measured.set(false);
     }
@@ -726,6 +729,14 @@ impl HistoryTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rebuild_before_the_dock_was_drawn_has_no_splitters_to_drop() {
+        let mut dock = DockState::new(&[]);
+        dock.changed();
+        assert!(dock.retired.is_empty());
+        assert_eq!(dock.saved_layout().len(), dock.layout.len());
+    }
 
     #[test]
     fn history_icons_follow_the_operation() {
