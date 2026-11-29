@@ -121,6 +121,4 @@ effect/rounded_corners/defaults 32 170
 effect/rounded_corners/alternate 32 170
 effect/scale/alternate 47 1329
 effect/skew/alternate 126 785
-effect/tile_repeat/defaults 255 1791
-effect/tile_repeat/alternate 255 1885
-effect/tile_shuffle/alternate 236 165
+effect/tile_shuffle/alternate 1 27

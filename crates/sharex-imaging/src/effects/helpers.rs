@@ -220,23 +220,71 @@ pub fn draw(target: &mut Pixmap, src: &Pixmap, transform: tiny_skia::Transform) 
     target.draw_pixmap(0, 0, src.as_ref(), &paint, transform, None);
 }
 
-/// Draws the `src_rect` part of `src` stretched over `dst_rect`, source over (`DrawBitmap(src, srcRect, dstRect)`).
-/// Same-size copies use the nearest pixel so they stay sharp at fractional offsets.
+/// Draws the `src_rect` part of `src` stretched over `dst_rect`, source over (`DrawBitmap(src, srcRect, dstRect)`
+/// without a paint): SkiaSharp 3 samples it with `SKSamplingOptions.Default`, the nearest pixel, whatever the scale.
 pub fn draw_rect(target: &mut Pixmap, src: &Pixmap, src_rect: tiny_skia::Rect, dst_rect: tiny_skia::Rect) {
     if src_rect.width() <= 0.0 || src_rect.height() <= 0.0 {
         return;
     }
-    let sx = dst_rect.width() / src_rect.width();
-    let sy = dst_rect.height() / src_rect.height();
-    let transform = tiny_skia::Transform::from_row(sx, 0.0, 0.0, sy, dst_rect.left() - src_rect.left() * sx, dst_rect.top() - src_rect.top() * sy);
-    let quality = if (sx - 1.0).abs() < 1e-4 && (sy - 1.0).abs() < 1e-4 {
-        tiny_skia::FilterQuality::Nearest
-    } else {
-        tiny_skia::FilterQuality::Bilinear
+    // The rectangle is filled without antialiasing: the pixels from its rounded left and top edges to its rounded
+    // right and bottom ones (`SkScan::FillRect`). Each takes the source pixel under its centre through the inverse
+    // of `SkMatrix::RectToRect(src, dst)`, as Skia's nearest sampler steps it (`SkBitmapProcStateAutoMapper`): the
+    // row's first centre mapped in float, then fixed point (32.32 across, 16.16 down) biased one unit toward the
+    // top left, so a centre that maps exactly onto a pixel edge takes the pixel before it. SkiaSharp's build maps the
+    // row with a fused multiply-add and the first column without one (measured: either other way picks other pixels
+    // where a centre lands within a float step of a pixel edge).
+    let (tw, th) = (target.width() as i64, target.height() as i64);
+    let round = |v: f32| (v + 0.5).floor() as i64;
+    let (x0, x1) = (round(dst_rect.left()).max(0), round(dst_rect.right()).min(tw));
+    let (y0, y1) = (round(dst_rect.top()).max(0), round(dst_rect.bottom()).min(th));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    // `SkBitmapDevice::drawImageRect` first extracts the source rectangle rounded out, and maps into that subset.
+    let (sw, sh) = (src.width() as i64, src.height() as i64);
+    let (left, top) = (src_rect.left().floor().max(0.0), src_rect.top().floor().max(0.0));
+    let (right, bottom) = ((src_rect.right().ceil() as i64).min(sw), (src_rect.bottom().ceil() as i64).min(sh));
+    let (ox, oy) = (left as i64, top as i64);
+    if ox >= right || oy >= bottom {
+        return;
+    }
+    let (sub_w, sub_h) = (right - ox, bottom - oy);
+    let (src_l, src_t) = (src_rect.left() - left, src_rect.top() - top);
+    let sx = dst_rect.width() / (src_rect.right() - left - src_l);
+    let sy = dst_rect.height() / (src_rect.bottom() - top - src_t);
+    let tx = dst_rect.left() - src_l * sx;
+    let ty = dst_rect.top() - src_t * sy;
+    let (inv_x, inv_y) = (1.0 / sx, 1.0 / sy);
+    let (inv_tx, inv_ty) = (-tx * inv_x, -ty * inv_y);
+    let dx = (inv_x as f64 * 4_294_967_296.0) as i64;
+    let src_px = src.pixels();
+    let stride = target.width() as usize;
+    let dst_px = target.pixels_mut();
+    for y in y0..y1 {
+        let fy = ((y as f32 + 0.5).mul_add(inv_y, inv_ty) * 65536.0) as i64 - 1;
+        let sy = ((fy >> 16).clamp(0, sub_h - 1) + oy) as usize;
+        let fx = (((x0 as f32 + 0.5) * inv_x + inv_tx) as f64 * 4_294_967_296.0) as i64 - 65536;
+        for x in x0..x1 {
+            let u = (fx + (x - x0) * dx) >> 32;
+            let s = src_px[sy * sw as usize + (u.clamp(0, sub_w - 1) + ox) as usize];
+            let d = &mut dst_px[y as usize * stride + x as usize];
+            *d = src_over_premultiplied(s, *d);
+        }
+    }
+}
+
+/// Skia's source over of premultiplied 8-bit pixels: `s + d * (255 - sa) / 255`, rounded.
+fn src_over_premultiplied(s: PremultipliedColorU8, d: PremultipliedColorU8) -> PremultipliedColorU8 {
+    let sa = s.alpha();
+    if sa == 255 {
+        return s;
+    }
+    let inv = 255 - sa as u32;
+    let m = |sc: u8, dc: u8| {
+        let p = dc as u32 * inv + 128;
+        (sc as u32 + ((p + (p >> 8)) >> 8)).min(255) as u8
     };
-    let pattern = tiny_skia::Pattern::new(src.as_ref(), tiny_skia::SpreadMode::Pad, quality, 1.0, transform);
-    let paint = tiny_skia::Paint { shader: pattern, anti_alias: false, ..Default::default() };
-    target.fill_rect(dst_rect, &paint, tiny_skia::Transform::identity(), None);
+    PremultipliedColorU8::from_rgba(m(s.red(), d.red()), m(s.green(), d.green()), m(s.blue(), d.blue()), m(sa, d.alpha())).unwrap_or(s)
 }
 
 /// Source-over of a straight-alpha pixel onto another, both straight alpha.

@@ -1010,8 +1010,8 @@ fn tile_repeat(source: &RgbaImage, columns: i32, rows: i32) -> RgbaImage {
     let (cols, rows) = (columns.max(1), rows.max(1));
     let (w, h) = (source.width() as f32, source.height() as f32);
     let (tile_w, tile_h) = (w / cols as f32, h / rows as f32);
-    let tile = to_pixmap(&resize_image(source, tile_w.round().max(1.0) as u32, tile_h.round().max(1.0) as u32));
-    let full = tiny_skia::Rect::from_xywh(0.0, 0.0, tile.width() as f32, tile.height() as f32).expect("non-empty");
+    let tile = to_pixmap(source);
+    let full = tiny_skia::Rect::from_xywh(0.0, 0.0, w, h).expect("non-empty");
     let mut target = filled_pixmap(source.width(), source.height(), TRANSPARENT);
     for r in 0..rows {
         for c in 0..cols {
