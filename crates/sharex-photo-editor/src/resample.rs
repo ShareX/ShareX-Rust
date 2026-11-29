@@ -332,19 +332,57 @@ fn draw(dst: &mut Dst, src: Src, m: &Matrix, sampling: Sampling, aa: bool, mipma
     }
 }
 
-/// Runs a shader and a store over every covered pixel.
-fn for_each<T>(dst: &mut Dst, cov: &Coverage, mut shade: impl FnMut(i32, i32) -> T, store: fn(&mut Dst, usize, T, u8, bool)) {
-    for y in cov.y0..cov.y0 + cov.h {
-        for x in cov.x0..cov.x0 + cov.w {
-            let c = cov.get(x, y);
-            if c == 0 {
-                continue;
+/// Runs a shader and a store over every covered pixel. Each pixel is computed on its own, so the rows are split
+/// over the CPU's threads ([`par_rows`]) with the same results.
+fn for_each<T>(dst: &mut Dst, cov: &Coverage, shade: impl Fn(i32, i32) -> T + Sync, store: fn(&mut Dst, usize, T, u8, bool)) {
+    par_rows(dst, cov.y0, cov.y0 + cov.h, cov.w, |dst, y0, y1| {
+        for y in y0..y1 {
+            for x in cov.x0..cov.x0 + cov.w {
+                let c = cov.get(x, y);
+                if c == 0 {
+                    continue;
+                }
+                let color = shade(x, y);
+                let i = dst.index(x, y);
+                store(dst, i, color, c, c == 255 && dst.ch == 4 && cov.fused_at(x, y));
             }
-            let color = shade(x, y);
-            let i = dst.index(x, y);
-            store(dst, i, color, c, c == 255 && dst.ch == 4 && cov.fused_at(x, y));
         }
+    });
+}
+
+/// Runs `band(dst, y0, y1)` over the target rows `y0..y1` (`width` pixels of each drawn), split into one band of rows
+/// a thread when there are enough pixels to pay for the threads. Each band gets a `Dst` over its own rows only, with
+/// the same coordinates, so bands never touch each other's pixels.
+fn par_rows(dst: &mut Dst, y0: i32, y1: i32, width: i32, band: impl Fn(&mut Dst, i32, i32) + Sync) {
+    let rows = (y1 - y0).max(0) as usize;
+    #[cfg(test)]
+    if tests::SERIAL.with(|s| s.get()) {
+        return band(dst, y0, y1);
     }
+    // Read once: on Linux `available_parallelism` reads the cgroup files on every call.
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let threads = (*THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))).min(rows);
+    // Below about 64k pixels the threads cost more than they save.
+    if threads <= 1 || rows * width.max(0) as usize <= 65_536 {
+        return band(dst, y0, y1);
+    }
+    let per = rows.div_ceil(threads) as i32;
+    let (w, h, stride, ox, ch) = (dst.w, dst.h, dst.stride, dst.ox, dst.ch);
+    let row_bytes = stride as usize * ch;
+    let mut rest = &mut dst.data[(y0 + dst.oy) as usize * row_bytes..];
+    std::thread::scope(|scope| {
+        let mut y = y0;
+        while y < y1 {
+            let end = (y + per).min(y1);
+            let len = ((end - y) as usize * row_bytes).min(rest.len());
+            let (rows, tail) = std::mem::take(&mut rest).split_at_mut(len);
+            rest = tail;
+            let band = &band;
+            // `oy` puts row `y` at the start of the band's slice.
+            scope.spawn(move || band(&mut Dst { w, h, stride, ox, oy: -y, ch, data: rows }, y, end));
+            y = end;
+        }
+    });
 }
 
 // --- Coordinates and texel fetches -------------------------------------------------------------------------------
@@ -591,7 +629,7 @@ fn legacy_nearest(dst: &mut Dst, src: Src, inv: &Matrix, cov: &Coverage) {
     const BIAS: i64 = 1 << 16;
     let dx = fractional(v[0]);
     let (maxx, maxy) = (src.w as i64 - 1, src.h as i64 - 1);
-    for y in cov.y0..cov.y0 + cov.h {
+    par_rows(dst, cov.y0, cov.y0 + cov.h, cov.w, |dst, y0, y1| for y in y0..y1 {
         let mut fx = 0i64;
         let mut row = 0i32;
         let mut in_span = false;
@@ -613,7 +651,7 @@ fn legacy_nearest(dst: &mut Dst, src: Src, inv: &Matrix, cov: &Coverage) {
             let d = [dst.data[i], dst.data[i + 1], dst.data[i + 2], dst.data[i + 3]];
             dst.data[i..i + 4].copy_from_slice(&skia::sprite_src_over(s, d, skia::SkBlend::SrcOver, c));
         }
-    }
+    });
 }
 
 /// The 8-bit pipeline: coverage as `scale_1_float`, then Source Over with the exact division by 255; a fully covered
@@ -1036,6 +1074,57 @@ fn supersample_fill(poly: &[(f64, f64)], tw: i32, th: i32) -> Option<Coverage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Draws on the calling thread in one band, to compare with the threaded bands.
+        pub(super) static SERIAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn serial<R>(f: impl FnOnce() -> R) -> R {
+        SERIAL.with(|s| s.set(true));
+        let r = f();
+        SERIAL.with(|s| s.set(false));
+        r
+    }
+
+    #[test]
+    fn threaded_bands_draw_the_same_pixels_as_one() {
+        // Big enough for several bands, with every sampling path: the legacy nearest sampler, the 8-bit and float
+        // pipelines, mipmaps, antialiased and aliased edges, colour and masks, and a target taller than its draw.
+        let (w, h) = (700u32, 500u32);
+        let mut source = Pixmap::new(w, h).unwrap();
+        for (i, px) in source.data_mut().chunks_exact_mut(4).enumerate() {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            let a = [255u32, 200, 128, 64, 0][((x / 3 + y / 5) % 5) as usize];
+            let c = |v: u32| ((v & 255) * a / 255) as u8;
+            px.copy_from_slice(&[c(x), c(y), c(x ^ y), a as u8]);
+        }
+        let mask_src = crate::surface::Mask::from_data(w as i32, h as i32, source.data().chunks_exact(4).map(|p| p[0]).collect());
+        let matrices = [
+            Matrix::scale(0.37, 0.41),
+            Matrix::scale(1.9, 2.3),
+            Matrix::concat(&Matrix::translation(120.5, -30.25), &Matrix::rotation_degrees(17.0)),
+            Matrix::new([1.0, 0.0, 3.0, 0.0, 1.0, -2.0, 0.0, 0.0, 1.0]),
+            Matrix::new([0.9, 0.2, 10.0, -0.1, 1.1, 5.0, 0.0002, 0.0001, 1.0]),
+        ];
+        let samplings = [Sampling::Nearest, Sampling::Linear, Sampling::LinearMipmap, Sampling::Cubic { b: 0.0, c: 0.5 }];
+        for m in &matrices {
+            for &sampling in &samplings {
+                for aa in [false, true] {
+                    let draw = || {
+                        let mut target = Pixmap::new(900, 1200).unwrap();
+                        target.data_mut().iter_mut().enumerate().for_each(|(i, v)| *v = (i % 7) as u8 * 9);
+                        draw_image(&mut target, &source, m, sampling, aa);
+                        let mut mask = crate::surface::Mask::new(900, 1200, 30);
+                        draw_mask(mask.make_mut(), mask_src.as_data(), m, sampling, aa);
+                        (target.data().to_vec(), mask.as_data().data().to_vec())
+                    };
+                    let one = serial(draw);
+                    assert!(one == draw(), "{m:?} {sampling:?} aa {aa}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn mipmap_levels_halve_down_to_one_pixel() {
