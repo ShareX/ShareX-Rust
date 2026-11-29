@@ -37,11 +37,13 @@
 //!   from stable Rust without platform code (R003 §6 rule 4), so on Windows the port skips
 //!   dot-named files that legacy would list and lists attribute-hidden files that legacy would
 //!   skip, until a `sys/` helper exposes the attribute.
-//! - Name sorting. Legacy sorts with the process culture's `String.CompareTo`; the port follows
-//!   the invariant culture (the ICU root collation) for ASCII: whole names compare
+//! - Name sorting. Legacy sorts with the process culture's `String.CompareTo`; the port sorts
+//!   with the ICU root collation, which .NET's culture comparison uses: whole names compare
 //!   case-insensitively, whitespace and punctuation sort before digits before letters (so `_a`
-//!   and `~x` sort before `1`), a name that is a pure case variant of another sorts its
-//!   lowercase first, and other scripts compare by code point.
+//!   and `~x` sort before `1`), accented letters sort with their base letter, other scripts in
+//!   their own order, and a name that is a pure case variant of another sorts its lowercase
+//!   first. A culture whose collation differs from the root (Swedish `ä` after `z`, for one) is
+//!   not followed.
 //! - Count grouping and the footer timestamps use the invariant culture's comma and the exact
 //!   `yyyy-MM-dd 'at' HH:mm:ss 'UTC'` shape, whatever the process locale is.
 //! - An entry that cannot be stat'ed while scanning (a broken symlink, a file deleted between
@@ -1104,69 +1106,17 @@ fn is_hidden_name(name: &str) -> bool {
     name.starts_with('.')
 }
 
-/// .NET's invariant culture (the ICU root collation) orders ASCII as whitespace first, then
-/// punctuation and symbols, then digits, then letters. This table is that punctuation and symbol
-/// order for the characters that can appear in a name; unlisted ASCII punctuation falls in after
-/// it, and non-ASCII compares by code point after everything ASCII.
-const PUNCTUATION_ORDER: [char; 32] = [
-    '_', '-', ',', ';', ':', '!', '?', '.', '\'', '"', '(', ')', '[', ']', '{', '}', '@', '*', '/',
-    '\\', '&', '#', '%', '`', '^', '+', '<', '=', '>', '|', '~', '$',
-];
-
-/// The primary sort weight of one character: the collation class first (controls and
-/// whitespace, punctuation, digits, letters, non-ASCII) and the position inside the class
-/// second.
-fn primary_weight(c: char) -> (u8, u32) {
-    if !c.is_ascii() {
-        (4, c as u32)
-    } else if (c as u32) < 0x20 || c == '\u{7f}' {
-        // Control characters sort before everything, as in the root collation.
-        (0, c as u32)
-    } else if c.is_ascii_whitespace() {
-        (0, c as u32)
-    } else if let Some(rank) = PUNCTUATION_ORDER.iter().position(|&listed| listed == c) {
-        (1, rank as u32)
-    } else if c.is_ascii_punctuation() {
-        // ASCII punctuation or symbol the table does not list: after the table's order.
-        (1, 0x100 + c as u32)
-    } else if c.is_ascii_digit() {
-        (2, c as u32)
-    } else {
-        (3, c.to_ascii_lowercase() as u32)
-    }
-}
-
-/// Legacy's culture `String.CompareTo` for names, as the sort comparison for files and folders.
-/// The culture compares whole names case-insensitively first (the primary pass over
-/// [`primary_weight`]: `Apple` before `apricot`, `data` before `Documents`, and punctuation
-/// before digits, so `_a` before `~x` before `1`), and only a name that is a pure case variant of
-/// another is decided by case, the lowercase one first.
+/// Legacy's culture `String.CompareTo` for names, as the sort comparison for files and folders: the ICU root collation,
+/// which .NET uses for its culture comparisons (ICU on Linux and macOS, and on Windows since .NET 5). It compares whole
+/// names case-insensitively first (`Apple` before `apricot`, `data` before `Documents`, punctuation before digits before
+/// letters, so `_a` before `~x` before `1`), puts accented letters with their base letter (`café` before `cafz`, `ä`
+/// right after `a`), sorts other scripts in their own order rather than after every Latin name, and decides a name that
+/// is a pure case variant of another by case, the lowercase one first (#162).
 fn compare_dotnet(a: &str, b: &str) -> Ordering {
-    // Primary pass: whole names, case-insensitively.
-    for (x, y) in a.chars().zip(b.chars()) {
-        let weight_x = primary_weight(x);
-        let weight_y = primary_weight(y);
-        if weight_x != weight_y {
-            return weight_x.cmp(&weight_y);
-        }
-    }
-    // One name being a prefix of the other, case-insensitively, sorts first.
-    match a.chars().count().cmp(&b.chars().count()) {
-        Ordering::Equal => {}
-        order => return order,
-    }
-    // The names differ only in case: the culture puts the lowercase one first, decided at the
-    // first differing character.
-    for (x, y) in a.chars().zip(b.chars()) {
-        if x != y {
-            return if x.is_ascii_lowercase() {
-                Ordering::Less
-            } else {
-                Ordering::Greater
-            };
-        }
-    }
-    Ordering::Equal
+    use icu_collator::{Collator, CollatorBorrowed};
+    static COLLATOR: std::sync::LazyLock<CollatorBorrowed<'static>> =
+        std::sync::LazyLock::new(|| Collator::try_new(Default::default(), Default::default()).expect("the root collation is compiled in"));
+    COLLATOR.compare(a, b)
 }
 
 /// `Path.GetFileName`: everything after the last directory separator, or the whole string when
@@ -1414,6 +1364,19 @@ mod tests {
         assert_eq!(compare_dotnet("abc", "abcd"), Ordering::Less);
         assert_eq!(compare_dotnet("abc", "abc"), Ordering::Equal);
         assert_eq!(compare_dotnet("", "a"), Ordering::Less);
+        // Accents sort with their base letter and other scripts in their own order, as .NET sorts them (#162).
+        let mut names = vec!["cafz", "café", "Éclair", "eclair", "ä", "b", "a", "Яблоко", "Арбуз", "日本", "zebra"];
+        names.sort_by(|a, b| compare_dotnet(a, b));
+        assert_eq!(names, ["a", "ä", "b", "café", "cafz", "eclair", "Éclair", "zebra", "Арбуз", "Яблоко", "日本"]);
+        // The order .NET 11 printed for these names with `String.CompareTo` in en-US (29 Nov 2026).
+        let mut names = vec![
+            "cafz", "café", "Éclair", "eclair", "ä", "b", "a", "Яблоко", "Арбуз", "日本", "zebra", "_a", "~x", "1", "A.txt", "a.txt", "Documents", "data",
+        ];
+        names.sort_by(|a, b| compare_dotnet(a, b));
+        assert_eq!(
+            names,
+            ["_a", "~x", "1", "a", "ä", "a.txt", "A.txt", "b", "café", "cafz", "data", "Documents", "eclair", "Éclair", "zebra", "Арбуз", "Яблоко", "日本"]
+        );
     }
 
     /// Path.GetFileName's edge cases, as .NET behaves on Unix.
