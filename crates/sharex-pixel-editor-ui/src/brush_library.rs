@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use gpui::RenderImage;
 use sharex_pixel_editor::PointI;
+use sharex_pixel_editor::sprite::Sprite;
 
 /// At most this many brushes are kept (`MaxBrushes`).
 pub const MAX_BRUSHES: usize = 32;
@@ -15,13 +16,19 @@ pub fn encode(tip: &[PointI]) -> String {
     tip.iter().map(|p| format!("{},{}", p.x, p.y)).collect::<Vec<_>>().join(" ")
 }
 
-/// `Decode`: the points, or `None` when a pair isn't two integers or there are none.
+/// `Decode`: the points, or `None` when a pair isn't two integers or there are none. A brush is cut from a sprite, so
+/// one reaching further from its middle than a sprite is big (a hand-edited setting) is refused too, which keeps the
+/// sums on its bounds small.
 pub fn decode(text: &str) -> Option<Vec<PointI>> {
     let mut points = Vec::new();
     for part in text.split(' ').filter(|p| !p.is_empty()) {
         let mut xy = part.split(',');
         let (Some(x), Some(y), None) = (xy.next(), xy.next(), xy.next()) else { return None };
-        points.push(PointI::new(parse_int(x)?, parse_int(y)?));
+        let (x, y) = (parse_int(x)?, parse_int(y)?);
+        if x.unsigned_abs() > Sprite::MAX_SIZE as u32 || y.unsigned_abs() > Sprite::MAX_SIZE as u32 {
+            return None;
+        }
+        points.push(PointI::new(x, y));
     }
     (!points.is_empty()).then_some(points)
 }
@@ -48,7 +55,7 @@ pub fn add(brushes: &mut Vec<String>, tip: &[PointI]) {
 /// `Bounds`: the tip's bounding box (left, top, right, bottom, exclusive).
 pub fn bounds(tip: &[PointI]) -> (i32, i32, i32, i32) {
     let (l, t) = (tip.iter().map(|p| p.x).min().unwrap_or(0), tip.iter().map(|p| p.y).min().unwrap_or(0));
-    let (r, b) = (tip.iter().map(|p| p.x).max().unwrap_or(0).saturating_add(1), tip.iter().map(|p| p.y).max().unwrap_or(0).saturating_add(1));
+    let (r, b) = (tip.iter().map(|p| p.x).max().unwrap_or(0) + 1, tip.iter().map(|p| p.y).max().unwrap_or(0) + 1);
     (l, t, r, b)
 }
 
@@ -57,9 +64,8 @@ pub fn bounds(tip: &[PointI]) -> (i32, i32, i32, i32) {
 /// square at `scale` device pixels per logical one, so it is drawn at `shown` by `shown` without stretching.
 pub fn preview(tip: &[PointI], size: f32, shown: f32, scale: f32) -> Option<Arc<RenderImage>> {
     let (l, t, r, b) = bounds(tip);
-    let (w, h) = (r.wrapping_sub(l), b.wrapping_sub(t));
-    // A brush is cut from a sprite; a hand-edited one wider than any sprite isn't drawn.
-    if w <= 0 || h <= 0 || w > sharex_pixel_editor::sprite::Sprite::MAX_SIZE || h > sharex_pixel_editor::sprite::Sprite::MAX_SIZE {
+    let (w, h) = (r - l, b - t);
+    if w <= 0 || h <= 0 {
         return None;
     }
     let mut fit = (size / w as f32).min(size / h as f32);
@@ -146,6 +152,8 @@ mod tests {
         assert_eq!(decode("1,2,3"), None);
         assert_eq!(decode("a,1"), None);
         assert_eq!(decode(""), None);
+        assert_eq!(decode("2147483646,0 2147483647,0"), None);
+        assert_eq!(decode("-2147483648,0"), None);
     }
 
     #[test]
