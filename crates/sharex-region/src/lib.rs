@@ -2109,11 +2109,7 @@ fn start_with(
     let matched = match_displays(&monitor_rects, &display_rects);
     let mut style = overlay_style(std::env::consts::OS, session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()));
     let single_monitor = monitors.len() == 1;
-    // The pointer's monitor last: it is then above the other overlays, and Windows hands out the first paint to the
-    // topmost window, so its first frame comes first.
-    let pointer_monitor = pointer.and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y)));
-    for (opened, index) in open_order(monitors.len(), pointer_monitor).into_iter().enumerate() {
-        let monitor = &monitors[index];
+    for (index, monitor) in monitors.iter().enumerate() {
         let display = matched[index].map(|i| &displays[i]);
         let bounds = display.map(|d| d.bounds()).unwrap_or_else(|| {
             let (x, y, w, h) = monitor.logical;
@@ -2141,7 +2137,7 @@ fn start_with(
             })
         };
         let opened = match open(style, cx) {
-            Err(e) if style == OverlayStyle::LayerShell && opened == 0 && layer_shell_unsupported(&e) => {
+            Err(e) if style == OverlayStyle::LayerShell && index == 0 && layer_shell_unsupported(&e) => {
                 // A compositor without wlr-layer-shell (GNOME): every overlay becomes a normal window, so the
                 // capture is never half layer-shell and half toplevel.
                 eprintln!("layer-shell overlay unavailable ({e}); falling back to normal windows");
@@ -2184,13 +2180,6 @@ fn start_with(
     });
     state.update(cx, |s, _| s.close_watch = Some(subscription));
     Ok(())
-}
-
-/// The order to open the overlays of `count` monitors in: monitor order, with the pointer's monitor `last` when it is
-/// known.
-fn open_order(count: usize, last: Option<usize>) -> Vec<usize> {
-    let last = last.filter(|&i| i < count);
-    (0..count).filter(|&i| Some(i) != last).chain(last).collect()
 }
 
 /// `RegionCaptureTasks.ApplyRegionMask` for an image of `bounds` (desktop pixels): keeps only the pixels inside
@@ -2307,20 +2296,5 @@ impl RegionCapture {
             })
             .into_any_element(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::open_order;
-
-    #[test]
-    fn overlays_open_on_the_pointers_monitor_last() {
-        assert_eq!(open_order(3, Some(0)), [1, 2, 0]);
-        assert_eq!(open_order(3, Some(1)), [0, 2, 1]);
-        assert_eq!(open_order(3, Some(2)), [0, 1, 2]);
-        assert_eq!(open_order(3, None), [0, 1, 2]);
-        assert_eq!(open_order(2, Some(5)), [0, 1]);
-        assert!(open_order(0, Some(0)).is_empty());
     }
 }
