@@ -1,0 +1,113 @@
+//! Path fills against SkiaSharp's: the corpus `golden/aaa_paths.txt` (written by `scripts/aaa-parity/gen.py`), filled
+//! into A8 masks by `scripts/aaa-parity` (`golden/aaa_masks.bin`), against `sharex_render::scan`.
+//!
+//! `SCAN_REPORT=1 cargo test -p sharex-render --test scan_parity -- --nocapture` prints every case's difference.
+
+use tiny_skia::{FillRule, Path, PathBuilder};
+
+struct Case {
+    name: String,
+    width: u32,
+    height: u32,
+    rule: FillRule,
+    inverse: bool,
+    anti_alias: bool,
+    path: Option<Path>,
+}
+
+fn corpus() -> Vec<Case> {
+    let text = include_str!("golden/aaa_paths.txt");
+    let mut cases = Vec::new();
+    let mut current: Option<(Case, PathBuilder)> = None;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let t: Vec<&str> = line.split_whitespace().collect();
+        let f = |i: usize| t[i].parse::<f32>().expect("a number");
+        match t[0] {
+            "case" => {
+                let (rule, inverse) = match t[4] {
+                    "evenodd" => (FillRule::EvenOdd, false),
+                    "inverse-winding" => (FillRule::Winding, true),
+                    "inverse-evenodd" => (FillRule::EvenOdd, true),
+                    _ => (FillRule::Winding, false),
+                };
+                let case = Case {
+                    name: t[1].into(),
+                    width: t[2].parse().unwrap(),
+                    height: t[3].parse().unwrap(),
+                    rule,
+                    inverse,
+                    anti_alias: t[5] == "aa",
+                    path: None,
+                };
+                current = Some((case, PathBuilder::new()));
+            }
+            "M" => current.as_mut().unwrap().1.move_to(f(1), f(2)),
+            "L" => current.as_mut().unwrap().1.line_to(f(1), f(2)),
+            "Q" => current.as_mut().unwrap().1.quad_to(f(1), f(2), f(3), f(4)),
+            "C" => current.as_mut().unwrap().1.cubic_to(f(1), f(2), f(3), f(4), f(5), f(6)),
+            "Z" => current.as_mut().unwrap().1.close(),
+            "end" => {
+                let (mut case, pb) = current.take().unwrap();
+                case.path = pb.finish();
+                cases.push(case);
+            }
+            other => panic!("unknown command {other}"),
+        }
+    }
+    cases
+}
+
+fn goldens() -> Vec<(String, u32, u32, Vec<u8>)> {
+    let data = include_bytes!("golden/aaa_masks.bin");
+    let mut out = Vec::new();
+    let mut i = 0;
+    let u16_at = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]) as usize;
+    let i32_at = |i: usize| i32::from_le_bytes(data[i..i + 4].try_into().unwrap()) as u32;
+    while i < data.len() {
+        let n = u16_at(i);
+        let name = String::from_utf8(data[i + 2..i + 2 + n].to_vec()).unwrap();
+        i += 2 + n;
+        let (w, h) = (i32_at(i), i32_at(i + 4));
+        i += 8;
+        let len = (w * h) as usize;
+        out.push((name, w, h, data[i..i + len].to_vec()));
+        i += len;
+    }
+    out
+}
+
+fn fill(case: &Case) -> Vec<u8> {
+    sharex_render::scan::fill_path_mask(case.path.as_ref(), case.rule, case.inverse, case.anti_alias, case.width, case.height)
+}
+
+#[test]
+fn path_fills_match_skiasharp() {
+    let cases = corpus();
+    let goldens = goldens();
+    assert_eq!(cases.len(), goldens.len());
+    let report = std::env::var("SCAN_REPORT").is_ok();
+    let mut failures = Vec::new();
+    let mut exact = 0;
+    for (case, (name, w, h, golden)) in cases.iter().zip(&goldens) {
+        assert_eq!((&case.name, case.width, case.height), (name, *w, *h));
+        let mask = fill(case);
+        let (mut max, mut count) = (0u8, 0usize);
+        for (a, b) in mask.iter().zip(golden) {
+            let d = a.abs_diff(*b);
+            if d > 0 {
+                count += 1;
+                max = max.max(d);
+            }
+        }
+        if count == 0 {
+            exact += 1;
+        } else {
+            failures.push(format!("{name}: max {max} in {count} pixels"));
+        }
+        if report && count > 0 {
+            println!("{name}: max {max} in {count} pixels");
+        }
+    }
+    println!("{exact} of {} exact", cases.len());
+    assert!(failures.is_empty(), "{} fills differ from SkiaSharp:\n{}", failures.len(), failures.join("\n"));
+}
