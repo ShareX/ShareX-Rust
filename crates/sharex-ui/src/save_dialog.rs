@@ -9,29 +9,51 @@ use std::path::{Path, PathBuf};
 /// dialog was cancelled.
 pub type SaveReceiver = futures_channel::oneshot::Receiver<anyhow::Result<Option<PathBuf>>>;
 
-/// One entry of "Save as type" (`FilePickerFileType`): its name and its extensions without the dot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One entry of "Save as type" (`FilePickerFileType`): its name and its extensions without the dot; `*` is every file
+/// (`FilePickerFileTypes.All`, `*.*`).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileType {
-    pub name: &'static str,
-    pub extensions: &'static [&'static str],
+    pub name: String,
+    pub extensions: Vec<String>,
 }
 
 impl FileType {
-    pub const fn new(name: &'static str, extensions: &'static [&'static str]) -> Self {
-        Self { name, extensions }
+    pub fn new(name: impl Into<String>, extensions: &[&str]) -> Self {
+        Self { name: name.into(), extensions: extensions.iter().map(|e| e.to_string()).collect() }
     }
 
-    /// The dialog's pattern for the type (`*.png;*.webp`).
+    /// Every file (`FilePickerFileTypes.All`, or a filter's `*.*`).
+    pub fn all(name: impl Into<String>) -> Self {
+        Self::new(name, &["*"])
+    }
+
+    /// The dialog's pattern for the type (`*.png;*.webp`, or `*.*`).
     pub fn pattern(&self) -> String {
-        self.extensions.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";")
+        self.extensions.iter().map(|e| if e == "*" { "*.*".to_owned() } else { format!("*.{e}") }).collect::<Vec<_>>().join(";")
+    }
+
+    /// The extension a name typed without one gets with this type: its first, unless that is every file.
+    pub fn default_extension(&self) -> Option<&str> {
+        self.extensions.first().map(String::as_str).filter(|e| *e != "*")
     }
 }
 
+/// `SkiaImageHelpers.SaveImageFilter`: the image formats ShareX saves, PNG first.
+pub fn image_types() -> Vec<FileType> {
+    vec![
+        FileType::new("PNG (*.png)", &["png"]),
+        FileType::new("JPEG (*.jpg, *.jpeg, *.jpe, *.jfif)", &["jpg", "jpeg", "jpe", "jfif"]),
+        FileType::new("WebP (*.webp)", &["webp"]),
+        FileType::new("GIF (*.gif)", &["gif"]),
+        FileType::new("BMP (*.bmp)", &["bmp"]),
+    ]
+}
+
 /// The type the dialog starts on for `suggested_name`: the first type that has the name's extension, else the first
-/// type (0-based).
+/// type (0-based). Every-file types are skipped, as `GetSaveImageFilterIndex` picks the format's own.
 pub fn initial_type(types: &[FileType], suggested_name: Option<&str>) -> usize {
     let ext = suggested_name.and_then(|n| Path::new(n).extension()).map(|e| e.to_string_lossy().to_lowercase());
-    ext.and_then(|ext| types.iter().position(|t| t.extensions.iter().any(|e| e.eq_ignore_ascii_case(&ext)))).unwrap_or(0)
+    ext.and_then(|ext| types.iter().position(|t| t.extensions.iter().any(|e| e != "*" && e.eq_ignore_ascii_case(&ext)))).unwrap_or(0)
 }
 
 /// Asks where to save, starting in `directory` with `suggested_name`, listing `types` under "Save as type"; a name
@@ -47,14 +69,16 @@ pub fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>, types
 mod tests {
     use super::*;
 
-    const IMAGE: [FileType; 2] = [FileType::new("PNG", &["png"]), FileType::new("WebP", &["webp"])];
-
     #[test]
     fn the_dialog_starts_on_the_suggested_names_type() {
-        assert_eq!(initial_type(&IMAGE, Some("photo-output.png")), 0);
-        assert_eq!(initial_type(&IMAGE, Some("photo.WEBP")), 1);
-        assert_eq!(initial_type(&IMAGE, Some("photo.jpg")), 0);
-        assert_eq!(initial_type(&IMAGE, None), 0);
+        let image = [FileType::new("PNG", &["png"]), FileType::new("WebP", &["webp"]), FileType::all("All files")];
+        assert_eq!(initial_type(&image, Some("photo-output.png")), 0);
+        assert_eq!(initial_type(&image, Some("photo.WEBP")), 1);
+        assert_eq!(initial_type(&image, Some("photo.jpg")), 0);
+        assert_eq!(initial_type(&image, None), 0);
+        assert_eq!(initial_type(&image_types(), Some("shot.jfif")), 1);
         assert_eq!(FileType::new("Images", &["png", "jpg"]).pattern(), "*.png;*.jpg");
+        assert_eq!(FileType::all("All").pattern(), "*.*");
+        assert_eq!((FileType::all("All").default_extension(), image[1].default_extension()), (None, Some("webp")));
     }
 }

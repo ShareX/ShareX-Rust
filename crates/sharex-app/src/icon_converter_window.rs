@@ -280,7 +280,8 @@ impl IconConverterWindow {
                     return finish(&this, status_with(s::IconConverterViewModel_Failed_create_icon, &format!("{e:#}")), cx);
                 }
             };
-            let Ok(receiver) = this.update(cx, |_, cx| cx.prompt_for_new_path(&folder, Some(&name))) else { return };
+            let types = [sharex_ui::save_dialog::FileType::new(tr(s::IconConverterWindow_Icon_file), &["ico"])];
+            let Ok(receiver) = this.update(cx, |_, cx| sharex_ui::save_dialog::prompt_for_new_path(&folder, Some(&name), &types, cx)) else { return };
             let path = match receiver.await {
                 Ok(Ok(Some(path))) => path,
                 Ok(Err(e)) => {

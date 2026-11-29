@@ -118,8 +118,9 @@ pub(crate) fn saves_over_source(source: Option<&Path>) -> bool {
 }
 
 /// `SaveImageAsAsync`'s `FileTypeChoices`: PNG, then WebP.
-const SAVE_TYPES: [sharex_ui::save_dialog::FileType; 2] =
-    [sharex_ui::save_dialog::FileType::new("PNG", &["png"]), sharex_ui::save_dialog::FileType::new("WebP", &["webp"])];
+fn save_types() -> Vec<sharex_ui::save_dialog::FileType> {
+    vec![sharex_ui::save_dialog::FileType::new("PNG", &["png"]), sharex_ui::save_dialog::FileType::new("WebP", &["webp"])]
+}
 
 /// `SaveImageAsAsync`'s suggested name: "name-output.png", or "image-output.png" without a source.
 pub(crate) fn suggested_name(source: Option<&Path>) -> String {
@@ -384,7 +385,7 @@ impl BackgroundRemoverWindow {
     /// `SaveImageAsAsync`.
     fn save_as_with(&mut self, icon: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self.image_path.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_else(|| AppState::get(cx).screenshots_folder());
-        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&suggested_name(self.image_path.as_deref())), &SAVE_TYPES, cx);
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&suggested_name(self.image_path.as_deref())), &save_types(), cx);
         self.saving = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -398,7 +399,7 @@ impl BackgroundRemoverWindow {
                 let png = path.with_extension("png");
                 let dir = png.parent().map(Path::to_path_buf).unwrap_or_default();
                 let name = png.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let again = this.update(cx, |_, cx| sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &SAVE_TYPES, cx));
+                let again = this.update(cx, |_, cx| sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &save_types(), cx));
                 chosen = match again {
                     Ok(receiver) => receiver.await.ok().and_then(|r| r.ok()).flatten(),
                     Err(_) => None,

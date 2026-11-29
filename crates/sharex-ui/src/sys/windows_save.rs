@@ -68,7 +68,7 @@ fn show(directory: &Path, suggested_name: Option<&str>, types: &[FileType], owne
         unsafe { dialog.SetFileName(&HSTRING::from(name))? };
     }
     // The strings stay alive until `SetFileTypes` has copied them.
-    let names: Vec<HSTRING> = types.iter().map(|t| HSTRING::from(t.name)).collect();
+    let names: Vec<HSTRING> = types.iter().map(|t| HSTRING::from(t.name.as_str())).collect();
     let patterns: Vec<HSTRING> = types.iter().map(|t| HSTRING::from(t.pattern())).collect();
     let specs: Vec<COMDLG_FILTERSPEC> =
         names.iter().zip(&patterns).map(|(n, p)| COMDLG_FILTERSPEC { pszName: PCWSTR(n.as_ptr()), pszSpec: PCWSTR(p.as_ptr()) }).collect();
@@ -78,8 +78,8 @@ fn show(directory: &Path, suggested_name: Option<&str>, types: &[FileType], owne
         // 1-based.
         dialog.SetFileTypeIndex(start as u32 + 1)?;
         // With a default extension set, a name typed without one gets the chosen type's.
-        if let Some(ext) = types.get(start).and_then(|t| t.extensions.first()) {
-            dialog.SetDefaultExtension(&HSTRING::from(*ext))?;
+        if let Some(ext) = types.get(start).and_then(FileType::default_extension) {
+            dialog.SetDefaultExtension(&HSTRING::from(ext))?;
         }
     }
     if let Err(e) = unsafe { dialog.Show(Some(HWND(owner as *mut _))) } {

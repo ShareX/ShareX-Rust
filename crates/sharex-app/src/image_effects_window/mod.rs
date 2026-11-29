@@ -691,7 +691,8 @@ impl ImageEffectsWindow {
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let start = Path::new(&self.file_path).parent().map(Path::to_path_buf).unwrap_or_else(|| AppState::get(cx).screenshots_folder());
         let name = Path::new(&self.file_path).file_name().map(|n| n.to_string_lossy().into_owned());
-        let receiver = cx.prompt_for_new_path(&start, name.as_deref());
+        // `SaveImageFileDialog`: the image formats (`SaveImageFilter`).
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&start, name.as_deref(), &sharex_ui::save_dialog::image_types(), cx);
         let result = self.apply_selected(cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut path))) = receiver.await else { return };

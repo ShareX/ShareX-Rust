@@ -304,7 +304,11 @@ fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded
         cx.spawn(async move |cx| {
             let bytes = encoded.as_ref().map(|e| e.bytes.as_slice()).unwrap_or_default();
             let ask = || {
-                let receiver = cx.update(|cx| cx.prompt_for_new_path(&dir, Some(&name)));
+                // Every image format, then All files, starting on the image's own (`SaveImageFilter` and
+                // `GetSaveImageFilterIndex`).
+                let mut types = sharex_ui::save_dialog::image_types();
+                types.push(sharex_ui::save_dialog::FileType::all(tr(m::WorkerTask_AllFilesFilter)));
+                let receiver = cx.update(|cx| sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx));
                 async move { receiver.await.ok().and_then(Result::ok).flatten() }
             };
             // The legacy's error message box; a notification, so it shows with the main window hidden too.
