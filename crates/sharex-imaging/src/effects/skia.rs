@@ -14,7 +14,15 @@ use tiny_skia::{Pixmap, PremultipliedColorU8};
 
 /// `SKImageFilter.CreateBlur(sigma_x, sigma_y)` drawn onto a canvas of the source's size: pixels outside the image
 /// count as transparent (Skia's default `Decal` tile mode), and the result keeps the source size.
+///
+/// On an unpremultiplied bitmap ([`straight_store`]) Skia's raster blur still treats the bytes as premultiplied and
+/// writes its result back as they come (measured), so the straight colours are blurred as they are.
 pub fn blur(src: &RgbaImage, sigma_x: f32, sigma_y: f32) -> RgbaImage {
+    if straight_store() {
+        let mut px = Src::new(src).px.to_vec();
+        gauss(&mut px, src.width() as usize, src.height() as usize, sigma_x, sigma_y, false);
+        return from_pixels(src.width(), src.height(), px);
+    }
     let mut pixmap = to_pixmap(src);
     blur_pixmap(&mut pixmap, sigma_x, sigma_y);
     from_pixmap(&pixmap)
@@ -98,17 +106,23 @@ pub fn crop_rect(src: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> RgbaImage {
 /// describes; a window of one (sigma below about 0.8) leaves the image as it is. Measured against SkiaSharp: the
 /// impulse responses match exactly. Pixels outside are transparent.
 pub fn blur_premultiplied(px: &mut [[u8; 4]], w: usize, h: usize, sigma_x: f32, sigma_y: f32) {
+    gauss(px, w, h, sigma_x, sigma_y, true);
+}
+
+/// [`blur_premultiplied`], with each colour kept at or below its alpha when `premultiplied`; Skia does not clamp,
+/// which shows only where the bytes are straight colours ([`blur`] on an unpremultiplied bitmap).
+fn gauss(px: &mut [[u8; 4]], w: usize, h: usize, sigma_x: f32, sigma_y: f32, premultiplied: bool) {
     if w == 0 || h == 0 {
         return;
     }
     let mut tmp = vec![[0u8; 4]; w * h];
     if box_window(sigma_x) > 1 {
-        horizontal(px, &mut tmp, w, h, sigma_x);
+        horizontal(px, &mut tmp, w, h, sigma_x, premultiplied);
     }
     if box_window(sigma_y) > 1 {
         let mut t = transpose(px, w, h);
         let mut t2 = vec![[0u8; 4]; w * h];
-        horizontal(&mut t, &mut t2, h, w, sigma_y);
+        horizontal(&mut t, &mut t2, h, w, sigma_y, premultiplied);
         px.copy_from_slice(&transpose(&t, h, w));
     }
 }
@@ -121,7 +135,7 @@ fn box_window(sigma: f32) -> usize {
     ((sigma as f64 * 3.0 * (2.0 * std::f64::consts::PI).sqrt() / 4.0 + 0.5).floor() as usize).max(1)
 }
 
-fn horizontal(px: &mut [[u8; 4]], tmp: &mut [[u8; 4]], w: usize, h: usize, sigma: f32) {
+fn horizontal(px: &mut [[u8; 4]], tmp: &mut [[u8; 4]], w: usize, h: usize, sigma: f32, premultiplied: bool) {
     let d = box_window(sigma);
     let r = d / 2;
     let passes: [(usize, usize); 3] = if d % 2 == 1 {
@@ -130,12 +144,12 @@ fn horizontal(px: &mut [[u8; 4]], tmp: &mut [[u8; 4]], w: usize, h: usize, sigma
         // Two boxes of d, one shifted left and one right, then one of d + 1 centered.
         [(r, r - 1), (r - 1, r), (r, r)]
     };
-    par_bands(px, tmp, w, h, |src, dst| gauss_row(src, dst, &passes));
+    par_bands(px, tmp, w, h, |src, dst| gauss_row(src, dst, &passes, premultiplied));
     px.copy_from_slice(tmp);
 }
 
 /// The three box passes over one row as one exact convolution, divided and rounded once, as `GaussPass` does.
-fn gauss_row(src: &[[u8; 4]], dst: &mut [[u8; 4]], passes: &[(usize, usize); 3]) {
+fn gauss_row(src: &[[u8; 4]], dst: &mut [[u8; 4]], passes: &[(usize, usize); 3], premultiplied: bool) {
     let w = src.len();
     let left: usize = passes.iter().map(|p| p.0).sum();
     let right: usize = passes.iter().map(|p| p.1).sum();
@@ -173,7 +187,8 @@ fn gauss_row(src: &[[u8; 4]], dst: &mut [[u8; 4]], passes: &[(usize, usize); 3])
     for (x, d) in dst.iter_mut().enumerate() {
         let v = a[left + x];
         let alpha = ((v[3] + half) / divisor).min(255) as u8;
-        let ch = |c: usize| (((v[c] + half) / divisor).min(255) as u8).min(alpha);
+        let limit = if premultiplied { alpha } else { 255 };
+        let ch = |c: usize| (((v[c] + half) / divisor).min(255) as u8).min(limit);
         *d = [ch(0), ch(1), ch(2), alpha];
     }
 }
