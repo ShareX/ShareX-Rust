@@ -38,14 +38,22 @@ impl DockState {
         self.right_press = None;
     }
 
-    /// `SaveLayout`: each expanded group's height becomes its share of the dock now, in the layout (for the next
-    /// rebuild), and that layout is what's saved; the rows drawn now stay as they are.
+    /// `SaveLayout`: each group in a star row gets its share of the dock now, in the layout (for the next rebuild),
+    /// and that layout is what's saved; the row definitions drawn now stay as they are until then.
     pub fn saved_layout(&mut self) -> Vec<crate::settings::PanelGroupLayout> {
         let heights = self.heights.borrow().clone();
         if heights.len() == self.layout.len() {
-            dock::saved_heights(&mut self.layout, &heights, self.dock_height.get());
+            let rows = dock::start_rows(&self.layout, self.live.as_deref());
+            dock::saved_heights(&mut self.layout, &rows, &heights, self.dock_height.get());
+            self.live = Some(rows);
         }
         self.layout.clone()
+    }
+
+    /// Whether the keyboard is on a splitter that isn't drawn: of the dock's own and its row splitters, the first
+    /// `drawn` are.
+    pub fn focus_on_hidden_splitter(&self, drawn: usize, window: &Window) -> bool {
+        self.focus.iter().skip(drawn).any(|f| f.is_focused(window))
     }
 
     /// A right release away from the window: the tab's press is over.
@@ -190,7 +198,7 @@ impl PhotoEditorWindow {
     /// Starts moving the row splitter `above` (`InitializeData`).
     fn begin_rows(&mut self, above: usize, at: f32) {
         let heights = self.dock.heights.borrow().clone();
-        let start = dock::start_rows(&self.dock.layout, &heights, self.dock.live.as_deref());
+        let start = dock::start_rows(&self.dock.layout, self.dock.live.as_deref());
         self.dock.drag = Some((above, at, heights, start, self.dock.live.clone()));
     }
 
@@ -231,7 +239,7 @@ impl PhotoEditorWindow {
                     "up" | "down" if v.dock.drag.is_none() => {
                         let d = if e.keystroke.key == "up" { -10.0 } else { 10.0 };
                         let heights = v.dock.heights.borrow().clone();
-                        let start = dock::start_rows(&v.dock.layout, &heights, v.dock.live.as_deref());
+                        let start = dock::start_rows(&v.dock.layout, v.dock.live.as_deref());
                         v.dock.live = Some(dock::move_rows(&start, &heights, above, d));
                     }
                     _ => return,

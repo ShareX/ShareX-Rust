@@ -264,12 +264,17 @@ impl PhotoEditorWindow {
         if let Some((_, _, image)) = self.zoomed.take_if(|(k, _, _)| k.doc == entry.id) {
             let _ = window.drop_image(image);
         }
+        let was_active = self.active == Some(index);
         self.active = match self.active {
             Some(a) if a == index => documents::next_after_close(index, self.docs.len()),
             Some(a) if a > index => Some(a - 1),
             other => other,
         };
-        self.apply_visibility();
+        // Another document becomes the active one (`ActivateDocument` applies visibility); closing one in the
+        // background leaves the dock as it is.
+        if was_active {
+            self.apply_visibility();
+        }
         if self.active.is_none() {
             self.refresh_start_screen();
             // The canvas isn't laid out while the start screen shows; the next document fits against its next layout.
@@ -1094,6 +1099,13 @@ impl Render for PhotoEditorWindow {
         if !vis.title_bar {
             // No headers to press or point at while the title bar is hidden.
             self.menu_headers.borrow_mut().clear();
+        }
+        // A splitter that isn't drawn can't keep the keyboard, or the keys would go past the editor's handlers: the
+        // window takes it back, as Avalonia's does when the focused control goes (Tab hiding the dock, a group
+        // closed). The dock's own splitter and one between each two groups are drawn with the dock.
+        let drawn = if vis.dock { self.dock.layout.len().max(1) } else { 0 };
+        if self.dock.focus_on_hidden_splitter(drawn, window) {
+            cx.defer_in(window, |v, window, cx| window.focus(&v.focus, cx));
         }
         let dock_width = self.dock.live_width.unwrap_or(self.settings.dock_width());
         let canvas_area = div().flex_1().min_h_0().relative().map(|d| {

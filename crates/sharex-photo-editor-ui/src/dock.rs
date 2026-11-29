@@ -148,30 +148,20 @@ pub enum Row {
     Auto,
 }
 
-/// The rows a splitter's move starts from (`GridSplitter.InitializeData`): each star row's stars become its drawn
-/// height, so moving pixels between two rows leaves the others where they are; a row a splitter already made a
-/// pixel row stays one; a collapsed group is automatic.
-pub fn start_rows(layout: &[PanelGroupLayout], heights: &[f32], live: Option<&[Row]>) -> Vec<Row> {
-    layout
-        .iter()
-        .enumerate()
-        .map(|(i, g)| {
-            let h = heights.get(i).copied().unwrap_or(0.0);
-            match live.and_then(|l| l.get(i)) {
-                Some(Row::Px(px)) => Row::Px(*px),
-                Some(Row::Star(_)) => Row::Star(h as f64),
-                _ if g.collapsed => Row::Auto,
-                _ => Row::Star(h as f64),
-            }
-        })
-        .collect()
+/// The row definitions now: as a splitter left them, else each group's (`Rebuild`: a collapsed group is automatic, an
+/// expanded one has its `Height` in stars, at least 0.2).
+pub fn start_rows(layout: &[PanelGroupLayout], live: Option<&[Row]>) -> Vec<Row> {
+    match live {
+        Some(rows) if rows.len() == layout.len() => rows.to_vec(),
+        _ => layout.iter().map(|g| if g.collapsed { Row::Auto } else { Row::Star(g.height.max(0.2)) }).collect(),
+    }
 }
 
 /// The splitter between rows `above` and `above + 1` moved by `d` from `start` (their drawn `heights`), as
-/// `GridSplitter` moves it: between two star rows the pixels go from one to the other, neither under its 60
-/// minimum; with one star row, the other becomes a pixel row of its height plus or minus the move (at least 0, and
-/// leaving the star row 60); with two automatic rows, the upper one becomes a pixel row taken from the star rows'
-/// room over their minimums.
+/// `GridSplitter` moves it (`GetDeltaConstraints`, `SetLengths`). Two star rows split their pixels, neither under
+/// its 60 minimum, and every star row's stars become its drawn height. Otherwise only one row changes, to a pixel
+/// height with no upper limit: the upper one unless it is the only star row (`Resize1`), else the lower one
+/// (`Resize2`); an automatic row's minimum is 0.
 pub fn move_rows(start: &[Row], heights: &[f32], above: usize, d: f32) -> Vec<Row> {
     const MIN: f32 = 60.0;
     let mut out = start.to_vec();
@@ -180,33 +170,32 @@ pub fn move_rows(start: &[Row], heights: &[f32], above: usize, d: f32) -> Vec<Ro
         return out;
     }
     let (ha, hb) = (heights[above], heights[below]);
-    let star = |r: Row| matches!(r, Row::Star(_));
-    match (star(start[above]), star(start[below])) {
-        (true, true) => {
-            let total = ha + hb;
-            if total >= 2.0 * MIN {
-                let a = (ha + d).clamp(MIN, total - MIN);
-                out[above] = Row::Star(a as f64);
-                out[below] = Row::Star((total - a) as f64);
+    let min = |r: Row| if matches!(r, Row::Star(_)) { MIN } else { 0.0 };
+    match (start[above], start[below]) {
+        (Row::Star(_), Row::Star(_)) => {
+            // `delta = Min(Max(delta, minDelta), maxDelta)`.
+            let delta = d.max(MIN - ha).min(hb - MIN);
+            for (row, h) in out.iter_mut().zip(heights) {
+                if matches!(row, Row::Star(_)) {
+                    *row = Row::Star(*h as f64);
+                }
             }
+            out[above] = Row::Star((ha + delta) as f64);
+            out[below] = Row::Star((hb - delta) as f64);
         }
-        (true, false) => out[below] = Row::Px((hb - d).clamp(0.0, hb + (ha - MIN).max(0.0))),
-        (false, true) => out[above] = Row::Px((ha + d).clamp(0.0, ha + (hb - MIN).max(0.0))),
-        (false, false) => {
-            let room: f32 = start.iter().zip(heights).filter(|(r, _)| star(**r)).map(|(_, h)| (h - MIN).max(0.0)).sum();
-            out[above] = Row::Px((ha + d).clamp(0.0, ha + room));
-        }
+        (Row::Star(_), lower) => out[below] = Row::Px((hb - d).max(min(lower))),
+        (upper, _) => out[above] = Row::Px((ha + d).max(min(upper))),
     }
     out
 }
 
-/// `SaveLayout`: each expanded group's height as the share of the dock it takes, times the number of groups (a
-/// collapsed group keeps its stars).
-pub fn saved_heights(layout: &mut [PanelGroupLayout], heights: &[f32], dock_height: f32) {
+/// `SaveLayout`: each group whose row is in stars now gets the share of the dock its row takes, times the number of
+/// groups; a pixel or automatic row keeps the group's `Height`.
+pub fn saved_heights(layout: &mut [PanelGroupLayout], rows: &[Row], heights: &[f32], dock_height: f32) {
     let count = layout.len() as f32;
-    for (group, h) in layout.iter_mut().zip(heights) {
-        if !group.collapsed && dock_height > 0.0 {
-            group.height = (h / dock_height * count) as f64;
+    for ((group, row), h) in layout.iter_mut().zip(rows).zip(heights) {
+        if matches!(row, Row::Star(_)) && dock_height > 0.0 {
+            group.height = (h / dock_height.max(1.0) * count) as f64;
         }
     }
 }
@@ -276,34 +265,52 @@ mod tests {
             PanelGroupLayout { panels: vec!["history".into()], height: 1.0, ..Default::default() },
         ];
         let heights = [60.0, 120.0, 120.0];
-        let rows = move_rows(&start_rows(&l, &heights, None), &heights, 0, 10.0);
+        let rows = move_rows(&start_rows(&l, None), &heights, 0, 10.0);
         assert_eq!(rows, vec![Row::Star(70.0), Row::Star(110.0), Row::Star(120.0)]);
         // Never under 60.
-        let rows = move_rows(&start_rows(&l, &heights, None), &heights, 0, 90.0);
+        let rows = move_rows(&start_rows(&l, None), &heights, 0, 90.0);
         assert_eq!(rows[1], Row::Star(60.0));
+        let rows = move_rows(&start_rows(&l, None), &heights, 0, -30.0);
+        assert_eq!(rows[0], Row::Star(60.0));
     }
 
     #[test]
-    fn a_collapsed_row_beside_a_splitter_becomes_a_pixel_row() {
+    fn beside_a_pixel_or_automatic_row_only_that_row_changes() {
         let mut l = default_layout();
         l[0].collapsed = true;
         l[1].collapsed = true;
         let heights = [26.0, 26.0, 400.0, 300.0];
-        let start = start_rows(&l, &heights, None);
-        assert_eq!(start[0], Row::Auto);
-        // Two collapsed rows: the upper one grows, the lower stays automatic.
-        let rows = move_rows(&start, &heights, 0, 20.0);
-        assert_eq!((rows[0], rows[1]), (Row::Px(46.0), Row::Auto));
-        // A collapsed row over a star row: it grows, leaving the star row 60.
+        let start = start_rows(&l, None);
+        assert_eq!(start, vec![Row::Auto, Row::Auto, Row::Star(1.6), Row::Star(0.9)]);
+        // Two automatic rows: the upper one grows, with no limit, and the star rows keep their stars.
+        let rows = move_rows(&start, &heights, 0, 10.0);
+        assert_eq!(rows, vec![Row::Px(36.0), Row::Auto, Row::Star(1.6), Row::Star(0.9)]);
+        // An automatic row over a star row grows past what the star row has.
         let rows = move_rows(&start, &heights, 1, 1000.0);
-        assert_eq!(rows[1], Row::Px(26.0 + 340.0));
+        assert_eq!(rows[1], Row::Px(1026.0));
+        assert_eq!(rows[2], Row::Star(1.6));
+        // A star row over an automatic one: the lower one changes, at least 0.
+        let mut l = default_layout();
+        l[3].collapsed = true;
+        let heights = [200.0, 200.0, 200.0, 26.0];
+        let rows = move_rows(&start_rows(&l, None), &heights, 2, 100.0);
+        assert_eq!(rows[3], Row::Px(0.0));
+        assert_eq!(rows[2], Row::Star(1.6));
+        // Every group collapsed: Down on the first splitter makes the first row 36.
+        let mut l = default_layout();
+        l.iter_mut().for_each(|g| g.collapsed = true);
+        let rows = move_rows(&start_rows(&l, None), &[26.0; 4], 0, 10.0);
+        assert_eq!(rows[0], Row::Px(36.0));
     }
 
     #[test]
-    fn saving_keeps_each_groups_share() {
+    fn saving_keeps_each_star_rows_share() {
         let mut l = default_layout();
-        saved_heights(&mut l, &[176.0, 210.0, 269.0, 151.0], 824.0);
+        let rows = [Row::Star(1.0), Row::Px(210.0), Row::Star(1.0), Row::Star(1.0)];
+        saved_heights(&mut l, &rows, &[176.0, 210.0, 269.0, 151.0], 824.0);
         assert!((l[0].height - 176.0 / 824.0 * 4.0).abs() < 1e-6);
+        // The pixel row keeps the group's stars.
+        assert_eq!(l[1].height, default_layout()[1].height);
     }
 
     #[test]
