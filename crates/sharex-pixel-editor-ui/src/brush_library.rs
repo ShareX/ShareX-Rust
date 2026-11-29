@@ -48,7 +48,7 @@ pub fn add(brushes: &mut Vec<String>, tip: &[PointI]) {
 /// `Bounds`: the tip's bounding box (left, top, right, bottom, exclusive).
 pub fn bounds(tip: &[PointI]) -> (i32, i32, i32, i32) {
     let (l, t) = (tip.iter().map(|p| p.x).min().unwrap_or(0), tip.iter().map(|p| p.y).min().unwrap_or(0));
-    let (r, b) = (tip.iter().map(|p| p.x).max().unwrap_or(0) + 1, tip.iter().map(|p| p.y).max().unwrap_or(0) + 1);
+    let (r, b) = (tip.iter().map(|p| p.x).max().unwrap_or(0).saturating_add(1), tip.iter().map(|p| p.y).max().unwrap_or(0).saturating_add(1));
     (l, t, r, b)
 }
 
@@ -57,8 +57,9 @@ pub fn bounds(tip: &[PointI]) -> (i32, i32, i32, i32) {
 /// square at `scale` device pixels per logical one, so it is drawn at `shown` by `shown` without stretching.
 pub fn preview(tip: &[PointI], size: f32, shown: f32, scale: f32) -> Option<Arc<RenderImage>> {
     let (l, t, r, b) = bounds(tip);
-    let (w, h) = (r - l, b - t);
-    if w <= 0 || h <= 0 {
+    let (w, h) = (r.wrapping_sub(l), b.wrapping_sub(t));
+    // A brush is cut from a sprite; a hand-edited one wider than any sprite isn't drawn.
+    if w <= 0 || h <= 0 || w > sharex_pixel_editor::sprite::Sprite::MAX_SIZE || h > sharex_pixel_editor::sprite::Sprite::MAX_SIZE {
         return None;
     }
     let mut fit = (size / w as f32).min(size / h as f32);

@@ -137,7 +137,13 @@ impl PixelEditorWindow {
         }));
         let height = self.toolbar.height.clone();
         let measure = canvas(
-            move |bounds, _, _| height.set(f32::from(bounds.size.height)),
+            move |bounds, window, _| {
+                // `SizeChanged`: the fit is made again on the next frame for the new height.
+                let new = f32::from(bounds.size.height);
+                if height.replace(new) != new {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
             |_, _, _, _| {},
         )
         .absolute()
@@ -207,21 +213,20 @@ impl PixelEditorWindow {
                     v.after_tool(cx);
                 }
             }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, window, cx| {
-                v.open_tool_flyout(index, window, cx);
+            .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, _, cx| {
+                v.open_tool_flyout(index, cx);
                 cx.stop_propagation();
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
+            .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| {
                 // `holdTimer`: held 450 ms, the flyout opens.
-                let handle = window.window_handle();
                 v.toolbar.hold = Some(cx.spawn(async move |w, cx| {
                     cx.background_executor().timer(Duration::from_millis(450)).await;
-                    let _ = handle.update(cx, |_, window, cx| {
-                        let _ = w.update(cx, |v, cx| v.open_tool_flyout(index, window, cx));
-                    });
+                    let _ = w.update(cx, |v, cx| v.open_tool_flyout(index, cx));
                 }));
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|v, _, _, _| v.toolbar.hold = None))
+            // The button has the pointer from the press on (C# captures it), so a release anywhere stops the hold.
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|v, _, _, _| v.toolbar.hold = None))
             .child(icon(tool_icon(current), 20.0, c::TEXT))
             .children(mark);
         div()
@@ -240,7 +245,7 @@ impl PixelEditorWindow {
     }
 
     /// `ShowFlyout`: the group's tools with their icons and shortcuts, the current one marked.
-    fn open_tool_flyout(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_tool_flyout(&mut self, index: usize, cx: &mut Context<Self>) {
         self.toolbar.hold = None;
         let Some((tools, current)) = self.tools.groups().get(index).map(|g| (g.tools.clone(), g.current)) else { return };
         if tools.len() < 2 {
@@ -249,7 +254,6 @@ impl PixelEditorWindow {
         let weak = cx.entity().downgrade();
         let close = weak.clone();
         let look = chrome::menu_look(cx);
-        let handle = window.window_handle();
         let menu = cx.new(move |_| {
             sharex_ui::flyout::FlyoutMenu::new(
                 "px-tool-flyout",
@@ -259,7 +263,9 @@ impl PixelEditorWindow {
                         .map(|&tool| {
                             let weak = weak.clone();
                             sharex_ui::flyout::FlyoutEntry::item(tr(tool.title()), tool_icon(tool), move |cx| {
-                                let _ = handle.update(cx, |_, _, cx| {
+                                // The menu's window is being updated while the item runs.
+                                let weak = weak.clone();
+                                cx.defer(move |cx| {
                                     let _ = weak.update(cx, |v, cx| {
                                         v.toolbar.flyout = None;
                                         v.tools.select(&mut v.editor, tool);

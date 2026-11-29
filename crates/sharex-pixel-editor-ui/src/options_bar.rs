@@ -42,7 +42,7 @@ pub(crate) struct OptionsBarState {
 }
 
 /// Runs a step on the window from a menu item.
-type RunOnWindow = Rc<dyn Fn(&mut gpui::App, &dyn Fn(&mut PixelEditorWindow, &mut Window, &mut Context<PixelEditorWindow>))>;
+type RunOnWindow = Rc<dyn Fn(&mut gpui::App, Rc<dyn Fn(&mut PixelEditorWindow, &mut Window, &mut Context<PixelEditorWindow>)>)>;
 
 struct NumberInput {
     state: Entity<InputState>,
@@ -225,7 +225,7 @@ impl PixelEditorWindow {
                     .tooltip(chrome::tooltip(tr(tool.title()).to_owned()))
                     .child(icon(icons::CHEVRON_DOWN, 10.0, c::TEXT))
                     .gap(px(3.0))
-                    .on_click(cx.listener(|v, _, window, cx| v.open_preset_menu(window, cx))),
+                    .on_click(cx.listener(|v, _, _, cx| v.open_preset_menu(cx))),
             )
             .when_some(self.options_bar.preset_menu.clone(), |d, menu| {
                 d.child(div().absolute().top(px(30.0)).left_0().child(deferred(anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
@@ -314,14 +314,16 @@ impl PixelEditorWindow {
         let removable = current.clone().filter(|c| self.editor.settings.brushes.contains(c));
         let weak = cx.entity().downgrade();
         let handle = window.window_handle();
-        // Runs `f` on the window from a menu item, the menu closed.
+        // Runs `f` on the window from a menu item, after the menu's own update of the window.
         let run: RunOnWindow = Rc::new(move |cx, f| {
             let weak = weak.clone();
-            let _ = handle.update(cx, |_, window, cx| {
-                let _ = weak.update(cx, |v, cx| {
-                    v.close_brush_menu();
-                    f(v, window, cx);
-                    cx.notify();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |v, cx| {
+                        v.close_brush_menu();
+                        f(v, window, cx);
+                        cx.notify();
+                    });
                 });
             });
         });
@@ -329,7 +331,10 @@ impl PixelEditorWindow {
             use sharex_ui::flyout::{FlyoutEntry, Toggle};
             let pick = |tip: Option<Vec<PointI>>| {
                 let run = run.clone();
-                move |cx: &mut gpui::App| run(cx, &|v, _, _| v.pick_brush(tip.clone()))
+                move |cx: &mut gpui::App| {
+                    let tip = tip.clone();
+                    run(cx, Rc::new(move |v, _, _| v.pick_brush(tip.clone())))
+                }
             };
             let with_image = |entry: FlyoutEntry, image: &Option<Arc<gpui::RenderImage>>| match image {
                 Some(image) => entry.image_icon(image.clone()),
@@ -344,18 +349,18 @@ impl PixelEditorWindow {
             }
             out.push(FlyoutEntry::Separator);
             let define = run.clone();
-            out.push(FlyoutEntry::item(tr(s::Command_DefineBrush), "", move |cx| define(cx, &|v, window, cx| v.execute("edit.defineBrush", window, cx))).enabled(can_define));
+            out.push(FlyoutEntry::item(tr(s::Command_DefineBrush), "", move |cx| define(cx, Rc::new(|v, window, cx| v.execute("edit.defineBrush", window, cx)))).enabled(can_define));
             let remove = run.clone();
             let code = removable.clone();
             out.push(
                 FlyoutEntry::item(tr(s::Options_RemoveBrush), "", move |cx| {
                     let code = code.clone();
-                    remove(cx, &move |v, _, _| {
+                    remove(cx, Rc::new(move |v, _, _| {
                         if let Some(code) = &code {
                             v.editor.settings.brushes.retain(|b| b != code);
                         }
                         v.pick_brush(None);
-                    })
+                    }))
                 })
                 .enabled(removable.is_some()),
             );
@@ -568,7 +573,9 @@ impl PixelEditorWindow {
             return None;
         }
         let view = cx.entity().downgrade();
-        Some(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
+        // The brush menu is a `ContextMenu`, which passes the press that closes it on; the others are popups.
+        let kind = if self.options_bar.brush_menu.is_some() { sharex_ui::dismiss::Kind::ContextMenu } else { sharex_ui::dismiss::Kind::Popup };
+        Some(sharex_ui::flyout::dismiss_layer(kind, move |_, cx| {
             let _ = view.update(cx, |v, cx| {
                 v.options_bar.preset_menu = None;
                 v.options_bar.open_combo = None;
@@ -580,7 +587,7 @@ impl PixelEditorWindow {
     }
 
     /// The preset button's menu: the tools of the active tool's group (`MenuFlyout` of `Tools.GroupOf(tool).Tools`).
-    fn open_preset_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_preset_menu(&mut self, cx: &mut Context<Self>) {
         if self.options_bar.preset_menu.take().is_some() {
             cx.notify();
             return;
@@ -589,7 +596,6 @@ impl PixelEditorWindow {
         let weak = cx.entity().downgrade();
         let close = weak.clone();
         let look = chrome::menu_look(cx);
-        let handle = window.window_handle();
         let menu = cx.new(move |_| {
             sharex_ui::flyout::FlyoutMenu::new(
                 "px-preset-menu",
@@ -599,7 +605,9 @@ impl PixelEditorWindow {
                         .map(|&tool| {
                             let weak = weak.clone();
                             sharex_ui::flyout::FlyoutEntry::item(tr(tool.title()), tool_icon(tool), move |cx| {
-                                let _ = handle.update(cx, |_, _, cx| {
+                                // The menu's window is being updated while the item runs.
+                                let weak = weak.clone();
+                                cx.defer(move |cx| {
                                     let _ = weak.update(cx, |v, cx| {
                                         v.options_bar.preset_menu = None;
                                         v.tools.select(&mut v.editor, tool);

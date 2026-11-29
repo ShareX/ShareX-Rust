@@ -373,6 +373,20 @@ impl PixelEditorWindow {
             cx.notify();
             return;
         }
+        match command {
+            "color.swap" => {
+                self.editor.swap_colors();
+                cx.notify();
+                return;
+            }
+            "color.default" => {
+                self.editor.set_foreground(sharex_pixel_editor::argb::BLACK);
+                self.editor.set_background(sharex_pixel_editor::argb::WHITE);
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
         if command == "edit.defineBrush" {
             self.define_brush(cx);
             return;
