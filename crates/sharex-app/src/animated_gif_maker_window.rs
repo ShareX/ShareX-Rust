@@ -315,7 +315,8 @@ impl AnimatedGifMakerWindow {
         }
         let first = self.list.images[0].clone();
         let dir = first.parent().map(Path::to_path_buf).unwrap_or_default();
-        let receiver = cx.prompt_for_new_path(&dir, Some(&suggested_name(&first)));
+        // `FileTypeChoices`: GIF images.
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&suggested_name(&first)), &[sharex_ui::save_dialog::FileType::new(tr(s::AnimatedGifMakerWindow_GIF_images), &["gif"])], cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = receiver.await else { return };
             let output = path.with_extension("gif");

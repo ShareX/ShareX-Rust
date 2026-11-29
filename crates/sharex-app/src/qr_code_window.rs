@@ -248,7 +248,13 @@ impl QrCodeWindow {
         }
         let size = self.effective_size();
         let dir = AppState::get(cx).screenshots_folder();
-        let receiver = cx.prompt_for_new_path(&dir, Some(&suggested_file_name(&text)));
+        let types = [
+            sharex_ui::save_dialog::FileType::new(tr(t::QRCodeWindow_PNG_image), &["png"]),
+            sharex_ui::save_dialog::FileType::new(tr(t::QRCodeWindow_JPEG_image), &["jpg", "jpeg"]),
+            sharex_ui::save_dialog::FileType::new(tr(t::QRCodeWindow_Bitmap_image), &["bmp"]),
+            sharex_ui::save_dialog::FileType::new(tr(t::QRCodeWindow_SVG_image), &["svg"]),
+        ];
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&suggested_file_name(&text)), &types, cx);
         cx.spawn_in(window, async move |_, cx| {
             let Ok(Ok(Some(path))) = receiver.await else { return };
             let work = cx.background_executor().spawn(async move { save_qr(&text, size, &path) });

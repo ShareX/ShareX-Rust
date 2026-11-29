@@ -118,7 +118,7 @@ impl DisplayDiagnosticsWindow {
         }
         let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default();
         let name = dd::suggested_file_name(&chrono::Local::now());
-        let receiver = cx.prompt_for_new_path(&dir, Some(&name));
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &[sharex_ui::save_dialog::FileType::new(tr(m::DisplayDiagnosticsWindow_TextFile), &["txt"])], cx);
         let text = self.report.text.clone();
         cx.spawn_in(window, async move |this, cx| {
             let path: PathBuf = match receiver.await {
