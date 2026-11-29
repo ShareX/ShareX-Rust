@@ -6,7 +6,7 @@ use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
 
 use super::path::{
-    AnchorRef, PathTarget, PathToolMode, anchor_mut, draw_path, mode_combo, path_changed, path_mut, path_of, path_operation, path_operation_buttons,
+    AnchorRef, Freshness, PathTarget, PathToolMode, anchor_mut, draw_path, mode_combo, path_changed, path_mut, path_of, path_operation, path_operation_buttons,
     start_target, target, tolerance,
 };
 use super::path_edit::move_part;
@@ -30,6 +30,7 @@ pub struct PenTool {
     direct_anchor: Option<AnchorRef>,
     direct_part: i32,
     changed: bool,
+    fresh: Freshness,
     pub mode: PathToolMode,
     pub auto_add_delete: bool,
     pub rubber_band: bool,
@@ -45,6 +46,7 @@ impl Default for PenTool {
             direct_anchor: None,
             direct_part: 0,
             changed: false,
+            fresh: Freshness::default(),
             mode: PathToolMode::Path,
             auto_add_delete: true,
             rubber_band: true,
@@ -53,6 +55,16 @@ impl Default for PenTool {
 }
 
 impl PenTool {
+    /// Lets go of a sub-path and anchors an undo took away (see [`Freshness`]).
+    fn drop_stale(&mut self, host: &dyn EditorHost) {
+        if self.fresh.is_stale(host) {
+            self.active = None;
+            self.drag_anchor = None;
+            self.direct_drag = false;
+            self.direct_anchor = None;
+        }
+    }
+
     fn active_sub<'a>(&self, host: &'a dyn EditorHost) -> Option<&'a SubPath> {
         let (t, sub) = self.active?;
         path_of(host.document()?, t)?.sub_paths.get(sub)
@@ -80,6 +92,8 @@ impl Tool for PenTool {
         if host.document().is_none() || !input.left_button {
             return;
         }
+        self.drop_stale(host);
+        self.fresh.mark(host);
         let tol = tolerance(host);
         let t = target(host, false, self.mode);
         let path = t.and_then(|t| path_of(host.document().unwrap(), t)).cloned();
@@ -185,6 +199,7 @@ impl Tool for PenTool {
 
     fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
         self.hover = input.doc;
+        self.drop_stale(host);
         if self.direct_drag
             && let Some(r) = self.direct_anchor
         {
@@ -392,10 +407,19 @@ pub struct CurvaturePenTool {
     points: Vec<Point>,
     active: Option<(PathTarget, usize)>,
     hover: Point,
+    fresh: Freshness,
     pub mode: PathToolMode,
 }
 
 impl CurvaturePenTool {
+    /// Lets go of a sub-path an undo took away (see [`Freshness`]).
+    fn drop_stale(&mut self, host: &dyn EditorHost) {
+        if self.fresh.is_stale(host) {
+            self.active = None;
+            self.points.clear();
+        }
+    }
+
     /// `Rebuild`: the sub-path through the points.
     fn rebuild(&mut self, host: &mut dyn EditorHost, closed: bool) {
         let Some((t, sub)) = self.active else { return };
@@ -436,6 +460,8 @@ impl Tool for CurvaturePenTool {
         if host.document().is_none() || !input.left_button {
             return;
         }
+        self.drop_stale(host);
+        self.fresh.mark(host);
         if self.active.is_some() && self.points.len() > 2 && Point::distance(self.points[0], input.doc) < tolerance(host) {
             self.rebuild(host, true);
             self.finish(host);
@@ -465,6 +491,7 @@ impl Tool for CurvaturePenTool {
     }
 
     fn commit(&mut self, host: &mut dyn EditorHost) {
+        self.drop_stale(host);
         if self.active.is_some() {
             self.finish(host);
         }

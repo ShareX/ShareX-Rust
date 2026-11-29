@@ -794,6 +794,50 @@ static class Part13Bench
             ((NumericUpDown)Part13.FlattenOptions(builder.Root)[13].Control).Value = 10;
             ft.Commit();
         });
+        Tool("freeform pen, 500 points", ToolId.FreeformPen, (t, at) =>
+        {
+            t.PointerDown(at(960, 240, 0));
+            for (int i = 1; i <= 500; i++)
+            {
+                float a = i / 500f * MathF.Tau;
+                t.PointerMove(at(960 + MathF.Sin(a) * 300, 540 - MathF.Cos(a) * 300, 0));
+            }
+            t.PointerUp(at(960, 240, 0));
+        });
+        Tool("magnetic freeform pen, 200 points", ToolId.FreeformPen, (t, at) =>
+        {
+            ((FreeformPenTool)t).Magnetic = true;
+            t.PointerDown(at(960, 240, 0));
+            for (int i = 1; i <= 200; i++)
+            {
+                float a = i / 200f * MathF.Tau;
+                t.PointerMove(at(960 + MathF.Sin(a) * 300, 540 - MathF.Cos(a) * 300, 0));
+            }
+            t.PointerUp(at(960, 240, 0));
+        });
+        Tool("combine two 32-anchor circles", ToolId.PathSelection, (t, at) =>
+        {
+            static SubPath Circle(float cx, float cy, float r)
+            {
+                const int n = 32;
+                float k = 4f / 3f * MathF.Tan(MathF.PI / (2 * n)) * r;
+                SubPath sub = new() { Closed = true };
+                for (int i = 0; i < n; i++)
+                {
+                    float a = i / (float)n * MathF.Tau;
+                    (float s, float c) = MathF.SinCos(a);
+                    SKPoint p = new(cx + c * r, cy + s * r);
+                    sub.Anchors.Add(new PathAnchor(p, new SKPoint(p.X + s * k, p.Y - c * k), new SKPoint(p.X - s * k, p.Y + c * k), true));
+                }
+                return sub;
+            }
+            PhotoDocument d = t.Host().Document!;
+            d.WorkPath = new VectorPath();
+            d.WorkPath.SubPaths.Add(Circle(800, 540, 300));
+            d.WorkPath.SubPaths.Add(Circle(1100, 540, 300));
+            d.ActivePath = new NamedPath(ShareX.PhotoEditor.Localization.Strings.PathNames_WorkPath, d.WorkPath);
+            typeof(PathSelectionTool).GetMethod("Combine", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(t, [SKPathOp.Union]);
+        });
         Tool("artboard around the layer", ToolId.Artboard, (t, at) =>
         {
             t.PointerDown(at(0, 0, 0)); t.PointerMove(at(1920, 1080, 0)); t.PointerUp(at(1920, 1080, 0));

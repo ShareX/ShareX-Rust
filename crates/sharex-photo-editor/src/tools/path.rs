@@ -40,6 +40,24 @@ pub(crate) enum PathTarget {
 /// An anchor of a target path: sub-path and index (C# holds the `PathAnchor`).
 pub(crate) type AnchorRef = (PathTarget, usize, usize);
 
+/// Tracks whether the anchors and sub-paths a tool holds are still the document's. C#'s tools hold the objects,
+/// which an undo or redo takes out of the document, so the rest of an interaction changes nothing visible; Rust's
+/// hold indices, which would then point at whatever the restored path has there, so the tool lets go of them.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Freshness(u64);
+
+impl Freshness {
+    /// Notes the document's state as the one the held references belong to.
+    pub(crate) fn mark(&mut self, host: &dyn EditorHost) {
+        self.0 = host.document().map_or(0, |d| d.state_generation());
+    }
+
+    /// Whether a restored state replaced the document's since [`Self::mark`].
+    pub(crate) fn is_stale(&self, host: &dyn EditorHost) -> bool {
+        host.document().is_none_or(|d| d.state_generation() != self.0)
+    }
+}
+
 /// `Tolerance`: 6 screen pixels in document pixels.
 pub(crate) fn tolerance(host: &dyn EditorHost) -> f32 {
     6.0 / host.view().map_or(1.0, |v| v.zoom) as f32

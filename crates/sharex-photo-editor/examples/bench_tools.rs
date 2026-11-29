@@ -6,6 +6,8 @@ use std::time::Instant;
 use sharex_photo_editor::imaging::{image_ops, mask_ops};
 use sharex_photo_editor::tiny_skia::Pixmap;
 use sharex_photo_editor::tools::*;
+use sharex_photo_editor::document::ActivePath;
+use sharex_photo_editor::vector::{PathAnchor, SubPath, VectorPath};
 use sharex_photo_editor::{Color, Layer, PhotoDocument, Point, PointI, RectI, Surface, color, compositor};
 
 /// A host that does nothing but hold the document and its view.
@@ -286,6 +288,45 @@ fn main() {
         let _ = m.active().options(h);
         m.set_option(h, "angle", OptionValue::Number(10.0));
         m.commit(h);
+    });
+    managed(&image, "freeform pen, 500 points", 3, &|m, h| {
+        m.select(h, ToolId::FreeformPen);
+        m.pointer_down(h, &at(960.0, 240.0));
+        for i in 1..=500 {
+            let a = i as f32 / 500.0 * std::f32::consts::TAU;
+            m.pointer_move(h, &at(960.0 + a.sin() * 300.0, 540.0 - a.cos() * 300.0));
+        }
+        m.pointer_up(h, &at(960.0, 240.0));
+    });
+    managed(&image, "magnetic freeform pen, 200 points", 3, &|m, h| {
+        m.select(h, ToolId::FreeformPen);
+        m.set_option(h, "magnetic", OptionValue::Bool(true));
+        m.pointer_down(h, &at(960.0, 240.0));
+        for i in 1..=200 {
+            let a = i as f32 / 200.0 * std::f32::consts::TAU;
+            m.pointer_move(h, &at(960.0 + a.sin() * 300.0, 540.0 - a.cos() * 300.0));
+        }
+        m.pointer_up(h, &at(960.0, 240.0));
+    });
+    managed(&image, "combine two 32-anchor circles", 3, &|m, h| {
+        let circle = |cx: f32, cy: f32, r: f32| {
+            let n = 32;
+            let k = 4.0 / 3.0 * (std::f32::consts::PI / (2.0 * n as f32)).tan() * r;
+            let anchors = (0..n)
+                .map(|i| {
+                    let a = i as f32 / n as f32 * std::f32::consts::TAU;
+                    let (s, c) = a.sin_cos();
+                    let p = Point::new(cx + c * r, cy + s * r);
+                    PathAnchor::new(p, Point::new(p.x + s * k, p.y - c * k), Point::new(p.x - s * k, p.y + c * k), true)
+                })
+                .collect();
+            SubPath { anchors, closed: true }
+        };
+        let doc = h.document_mut().unwrap();
+        doc.work_path = Some(VectorPath { sub_paths: vec![circle(800.0, 540.0, 300.0), circle(1100.0, 540.0, 300.0)], ..VectorPath::default() });
+        doc.active_path = Some(ActivePath::Work);
+        m.select(h, ToolId::PathSelection);
+        m.set_option(h, "combine", OptionValue::Click);
     });
     tool(&image, "artboard around the layer", ToolId::Artboard, 3, &|t, h| {
         t.pointer_down(h, &at(0.0, 0.0));

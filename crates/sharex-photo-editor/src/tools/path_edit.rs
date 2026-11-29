@@ -5,7 +5,7 @@ use std::any::Any;
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
 
-use super::path::{AnchorRef, PathTarget, PathToolMode, anchor_mut, draw_path, path_changed, path_mut, path_of, path_operation, path_operation_buttons, target, tolerance};
+use super::path::{AnchorRef, Freshness, PathTarget, PathToolMode, anchor_mut, draw_path, path_changed, path_mut, path_of, path_operation, path_operation_buttons, target, tolerance};
 use super::{EditorHost, Key, Modifiers, OptionValue, Overlay, OverlayPen, Tool, ToolCursor, ToolId, ToolInput, ToolOption, base_key_down, drag_rect, push_history};
 use crate::geometry::Point;
 use crate::layer::{LayerContent, LayerId};
@@ -77,11 +77,12 @@ pub struct AnchorPointTool {
     converting: Option<AnchorRef>,
     part: i32,
     changed: bool,
+    fresh: Freshness,
 }
 
 impl AnchorPointTool {
     pub fn new(id: ToolId) -> Self {
-        Self { id, converting: None, part: 0, changed: false }
+        Self { id, converting: None, part: 0, changed: false, fresh: Freshness::default() }
     }
 }
 
@@ -112,6 +113,7 @@ impl Tool for AnchorPointTool {
         if !input.left_button {
             return;
         }
+        self.fresh.mark(host);
         let tol = tolerance(host);
         let Some(path) = path_of(host.document().unwrap(), t).cloned() else { return };
         match self.id {
@@ -157,6 +159,9 @@ impl Tool for AnchorPointTool {
     }
 
     fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
+        if self.fresh.is_stale(host) {
+            self.converting = None;
+        }
         let Some(r) = self.converting else { return };
         if let Some(a) = anchor_mut(host, r) {
             if self.part == 0 {
@@ -311,9 +316,18 @@ pub struct PathSelectionTool {
     last: Point,
     dragging: bool,
     moved: bool,
+    fresh: Freshness,
 }
 
 impl PathSelectionTool {
+    /// Lets go of sub-paths an undo took away (see [`Freshness`]).
+    fn drop_stale(&mut self, host: &dyn EditorHost) {
+        if self.fresh.is_stale(host) {
+            self.selected.clear();
+            self.dragging = false;
+        }
+    }
+
     /// `Combine`: the sub-paths folded into one with an operation, in order.
     pub fn combine(&mut self, host: &mut dyn EditorHost, op: PathOp) {
         let Some(t) = target(host, false, PathToolMode::Path) else { return };
@@ -360,6 +374,8 @@ impl Tool for PathSelectionTool {
         if host.document().is_none() || !input.left_button {
             return;
         }
+        self.drop_stale(host);
+        self.fresh.mark(host);
         let tol = tolerance(host);
         let mut t = target(host, false, PathToolMode::Path);
         let on_path = t.and_then(|t| path_of(host.document().unwrap(), t)).and_then(|p| p.hit_sub_path(input.doc, tol)).is_some();
@@ -392,6 +408,7 @@ impl Tool for PathSelectionTool {
     }
 
     fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
+        self.drop_stale(host);
         if !self.dragging {
             return;
         }
@@ -416,6 +433,7 @@ impl Tool for PathSelectionTool {
     }
 
     fn key_down(&mut self, host: &mut dyn EditorHost, key: Key, _modifiers: Modifiers) -> bool {
+        self.drop_stale(host);
         if matches!(key, Key::Delete | Key::Back)
             && !self.selected.is_empty()
             && let Some(t) = target(host, false, PathToolMode::Path)
@@ -493,9 +511,18 @@ pub struct DirectSelectionTool {
     moved: bool,
     marquee_start: Option<Point>,
     marquee_end: Point,
+    fresh: Freshness,
 }
 
 impl DirectSelectionTool {
+    /// Lets go of anchors an undo took away (see [`Freshness`]).
+    fn drop_stale(&mut self, host: &dyn EditorHost) {
+        if self.fresh.is_stale(host) {
+            self.selected.clear();
+            self.dragging = false;
+        }
+    }
+
     fn part_position(a: &PathAnchor, part: i32) -> Point {
         match part {
             0 => a.point,
@@ -533,6 +560,8 @@ impl Tool for DirectSelectionTool {
         if host.document().is_none() || !input.left_button {
             return;
         }
+        self.drop_stale(host);
+        self.fresh.mark(host);
         let tol = tolerance(host);
         let t = match t {
             Some(t) => t,
@@ -573,6 +602,7 @@ impl Tool for DirectSelectionTool {
             host.invalidate_overlay();
             return;
         }
+        self.drop_stale(host);
         if !self.dragging {
             return;
         }
@@ -607,6 +637,7 @@ impl Tool for DirectSelectionTool {
     }
 
     fn key_down(&mut self, host: &mut dyn EditorHost, key: Key, modifiers: Modifiers) -> bool {
+        self.drop_stale(host);
         let t = target(host, false, PathToolMode::Path);
         if matches!(key, Key::Delete | Key::Back)
             && !self.selected.is_empty()
