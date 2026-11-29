@@ -65,7 +65,8 @@ pub fn bounds(tip: &[PointI]) -> (i32, i32, i32, i32) {
 pub fn preview(tip: &[PointI], size: f32, shown: f32, scale: f32) -> Option<Arc<RenderImage>> {
     let (l, t, r, b) = bounds(tip);
     let (w, h) = (r - l, b - t);
-    if w <= 0 || h <= 0 {
+    // No brush cut from a sprite is bigger than the sprite.
+    if w <= 0 || h <= 0 || w > Sprite::MAX_SIZE || h > Sprite::MAX_SIZE {
         return None;
     }
     let mut fit = (size / w as f32).min(size / h as f32);
@@ -176,5 +177,7 @@ mod tests {
         assert!(lit(0, 3) && lit(4, 3) && !lit(5, 3) && !lit(0, 2) && lit(14, 12) && !lit(15, 12) && !lit(0, 8) && !lit(14, 13));
         // A 24px preview drawn in 16 at 150%: 24 device pixels.
         assert_eq!(preview(&[PointI::new(0, 0)], 24.0, 16.0, 1.5).unwrap().size(0).width.0, 24);
+        // Wider than a sprite: not drawn.
+        assert!(preview(&[PointI::new(-8192, -8192), PointI::new(8192, 8192)], 16.0, 16.0, 1.0).is_none());
     }
 }
