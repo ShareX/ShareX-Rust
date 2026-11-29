@@ -17,6 +17,8 @@ use sharex_photo_editor::resources::{FOREGROUND_TO_BACKGROUND, GradientDefinitio
 use sharex_photo_editor::items::AlphaChannel;
 use sharex_photo_editor::commands::LayerAlignment;
 use sharex_photo_editor::items::Guide;
+use sharex_photo_editor::document::ActivePath;
+use sharex_photo_editor::vector::VectorPath;
 use sharex_photo_editor::{BrushPreset, Layer, LayerContent, Matrix, PhotoDocument, Point, PointI, RectI, compositor};
 
 fn d(v: f64) -> String {
@@ -519,6 +521,33 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                 doc.add_to_group(group_id, layer, None);
                 continue;
             }
+            "dumppath" => {
+                let doc = host.document.as_ref().unwrap();
+                let active = match doc.active_path {
+                    None => "-".to_string(),
+                    Some(ActivePath::Work) => "Work".to_string(),
+                    Some(ActivePath::Saved(i)) => format!("Saved{i}"),
+                };
+                let shape = doc.active().and_then(|l| match &l.content {
+                    LayerContent::Shape(s) => Some(&s.path),
+                    _ => None,
+                });
+                extra = Some(format!(
+                    "paths work={} active={active} saved={} shape={}",
+                    describe_path(doc.work_path.as_ref()),
+                    doc.paths.len(),
+                    describe_path(shape)
+                ));
+            }
+            "dumpcombine" => {
+                // The combined path's anchors come from another library than C#'s PathOps, so the area they fill is
+                // compared instead, as a mask.
+                let doc = host.document.as_ref().unwrap();
+                let path = doc.active_vector_path().or(doc.work_path.as_ref()).unwrap();
+                let mask = mask_ops::from_path(path.to_path().as_ref(), path.fill_type, doc.width(), doc.height(), true);
+                masks.insert(format!("combine/{n}.{step}"), mask.data().to_vec());
+                extra = Some(format!("combine fill={}", path.fill_type.id()));
+            }
             "guide" => {
                 host.document.as_mut().unwrap().guides.push(Guide { horizontal: a[1] == "h", position: a[2].parse().unwrap() });
                 continue;
@@ -671,6 +700,27 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
         }
         out.push('\n');
     }
+}
+
+/// A vector path for `dumppath`: its fill type, then each sub-path (c closed, o open) as its anchors' point, in and
+/// out handles and smooth flag.
+fn describe_path(path: Option<&VectorPath>) -> String {
+    let Some(path) = path else { return "-".to_string() };
+    let subs: Vec<String> = path
+        .sub_paths
+        .iter()
+        .map(|s| {
+            let anchors: Vec<String> = s
+                .anchors
+                .iter()
+                .map(|a| {
+                    format!("{},{},{},{}", bits_all(&[a.point.x, a.point.y]), bits_all(&[a.r#in.x, a.r#in.y]), bits_all(&[a.out.x, a.out.y]), a.smooth as i32)
+                })
+                .collect();
+            format!("{}{}", if s.closed { "c" } else { "o" }, anchors.join(";"))
+        })
+        .collect();
+    format!("{}:{}", path.fill_type.id(), subs.join("|"))
 }
 
 /// The layer tree for `dumpdoc`: each layer's name and kind, with what the geometry tools change.
