@@ -730,6 +730,10 @@ impl Render for PixelEditorWindow {
         let (font, line_height) = (theme.font_family, theme.line_height);
         let full_screen = window.is_fullscreen();
         let vis = layout::visibility(&self.editor.settings, self.panels_hidden, full_screen, self.editor.sprite().is_some());
+        // A menu can't stay open without its header: it closes with the title bar (full screen, the panels hidden).
+        if !vis.title_bar {
+            self.drop_menu();
+        }
         let scale = window.scale_factor();
         let accent = sharex_theme::photo_editor::palette(&theme.palette).accent_border;
         // Windows sends no pointer exit when the pointer leaves the window from over the canvas.
@@ -803,6 +807,13 @@ impl Render for PixelEditorWindow {
             .id("pixel-editor")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key_down_capture))
+            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
+                // Tab with a menu open toggles the panels, as `OnKeyDownTunnel` has it before the menu.
+                if v.menu_open() && !sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
+                    v.toggle_panels(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))

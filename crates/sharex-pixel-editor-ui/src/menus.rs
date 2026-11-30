@@ -192,6 +192,11 @@ impl PixelEditorWindow {
         }
     }
 
+    /// Closes the menu while the window is being drawn (which draws it without the menu anyway).
+    pub(crate) fn drop_menu(&mut self) {
+        self.menu_bar.open = None;
+    }
+
     pub(crate) fn menu_open(&self) -> bool {
         self.menu_bar.open.is_some()
     }
