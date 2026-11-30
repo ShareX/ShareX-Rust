@@ -11,6 +11,7 @@ use sharex_photo_editor::items::ChannelView;
 
 /// The commands this part runs. A command not listed shows disabled until its part is ported.
 pub const PORTED: &[&str] = &[
+    "edit.preferences",
     "file.open",
     "file.newFromClipboard",
     "file.newFromRegion",
@@ -273,6 +274,10 @@ impl PhotoEditorWindow {
             }
             return;
         }
+        // Menu commands act on committed content; undo and redo discard the pending edit themselves.
+        if !matches!(id, "edit.undo" | "edit.redo" | "edit.stepBackward" | "edit.stepForward") {
+            self.end_text_editing_now(true, window, cx);
+        }
         if let Some((get, set)) = toggle(id) {
             let on = get(&self.settings);
             set(&mut self.settings, !on);
@@ -309,6 +314,7 @@ impl PhotoEditorWindow {
         }
         match id {
             "file.open" => self.open_dialog(window, cx),
+            "edit.preferences" => self.preferences(window, cx),
             "file.new" => self.new_document(window, cx),
             "file.exportAs" => self.export_as(window, cx),
             "file.exportLayers" => self.export_layers(window, cx),
@@ -488,6 +494,8 @@ impl PhotoEditorWindow {
         }
         let bounds = entry.doc.bounds();
         entry.display.mark_dirty(None, bounds);
+        // `AfterHistoryChange`: an editing in progress is dropped.
+        self.finish_text_editing(false, cx);
         cx.notify();
     }
 

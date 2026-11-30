@@ -61,6 +61,8 @@ pub struct PhotoEditorWindow {
     pub(crate) properties: crate::properties_panel::PropertiesPanel,
     /// The live preview of an adjustment or filter dialog, while one is open (`PreviewSession`).
     pub(crate) preview_session: Option<crate::preview_session::PreviewSession>,
+    /// The type layer being edited on the canvas, and its text box (`IsTextEditing`).
+    pub(crate) text_editing: Option<crate::text_editing::TextEditor>,
     /// What Filter > Last Filter runs again (`RepeatLastFilter`).
     pub(crate) last_filter: Option<crate::filter_commands::LastFilter>,
     /// `BrushPresets`: the built-in presets and the ones New Brush Preset added.
@@ -222,6 +224,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             properties: Default::default(),
             preview_session: None,
             last_filter: None,
+            text_editing: None,
             brush_presets: sharex_photo_editor::resources::BrushPreset::defaults(),
             foreground: sharex_photo_editor::color::Color::parse_hex(&settings_foreground).unwrap_or(sharex_photo_editor::color::Color::BLACK),
             background: sharex_photo_editor::color::Color::parse_hex(&settings_background).unwrap_or(sharex_photo_editor::color::Color::WHITE),
@@ -312,6 +315,8 @@ impl PhotoEditorWindow {
 
     /// `ActivateView`.
     pub(crate) fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+        // `if (IsTextEditing) EndTextEditing(true)`, first.
+        self.finish_text_editing(true, cx);
         if self.active == Some(index) || index >= self.docs.len() {
             return;
         }
@@ -326,6 +331,10 @@ impl PhotoEditorWindow {
     pub(crate) fn close_view(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.docs.len() {
             return;
+        }
+        // Closing the active document ends the editing as `ActivateView` does; another one leaves it.
+        if self.active == Some(index) {
+            self.finish_text_editing(true, cx);
         }
         let mut entry = self.docs.remove(index);
         self.release_properties_for(entry.id, window, cx);
@@ -1016,7 +1025,9 @@ impl PhotoEditorWindow {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_press))
             .on_mouse_move(cx.listener(Self::on_canvas_move))
             .when(self.pan_last.is_none(), |d| d.cursor(cursor))
-            .child(canvas::element(frame, self.canvas.clone()));
+            .relative()
+            .child(canvas::element(frame, self.canvas.clone()))
+            .children(self.text_box_element(window, cx));
         let (h, v) = (ruler(true), ruler(false));
         let size = px(crate::ruler::SIZE);
         div()
@@ -1208,6 +1219,10 @@ impl PhotoEditorWindow {
         if self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.layers.blend_open() || self.options_typing(window, cx) || self.properties_typing(window, cx) {
             return;
         }
+        // `if (IsTextEditing) { ...; return; }`: while a type layer is edited, keys are the text box's.
+        if self.text_editing.is_some() {
+            return;
+        }
         if self.run_shortcut(e, window, cx) {
             cx.stop_propagation();
         }
@@ -1240,6 +1255,10 @@ impl PhotoEditorWindow {
         // `IsBusy`: no keys while a tool's slow work runs.
         if self.tools.busy {
             return true;
+        }
+        // `OnKeyDownTunnel` returns while `IsTextEditing`: no shortcut runs, wherever the keyboard is.
+        if self.text_editing.is_some() {
+            return false;
         }
         // While a stroke or drag is on, only modifier keys, Space, Escape and Enter reach the tool; commands wait.
         if self.tools.pointer_down && !matches!(e.keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "space" | "escape" | "enter") {
@@ -1404,6 +1423,20 @@ impl Render for PhotoEditorWindow {
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(c::TEXT))
             .on_key_down(cx.listener(Self::on_key_down))
+            // `OnKeyDownTunnel` while `IsTextEditing`, wherever the keyboard is: Escape cancels, Ctrl+Enter commits.
+            .capture_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| {
+                if v.text_editing.is_none() || Self::dialog_open(window, cx) {
+                    return;
+                }
+                let k = &e.keystroke;
+                if k.key == "escape" {
+                    cx.stop_propagation();
+                    v.end_text_editing_now(false, window, cx);
+                } else if k.key == "enter" && k.modifiers.control {
+                    cx.stop_propagation();
+                    v.end_text_editing_now(true, window, cx);
+                }
+            }))
             // A tab's right press opens its menu on the release, wherever in the window that is; a release outside
             // it forgets the press.
             .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| crate::dock_view::right_release(v, e.position, window, cx)))
@@ -1415,7 +1448,8 @@ impl Render for PhotoEditorWindow {
                     return;
                 }
                 // In a text box Tab moves the keyboard on (`IsTextInput`).
-                if v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) || v.properties_text_focused(window, cx) || v.properties_form_focused(window, cx) {
+                // While a type layer is edited, Tab is the keyboard's, not `TogglePanels` (the tunnel returns first).
+                if v.text_editing.is_some() || v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) || v.properties_text_focused(window, cx) || v.properties_form_focused(window, cx) {
                     window.focus_next(cx);
                     sharex_ui::focus::moved_by_keyboard(window, cx);
                 } else if v.open_menu.is_none() {
