@@ -115,7 +115,8 @@ fn finish_mask(host: &mut dyn EditorHost, layer: LayerId, left: Option<Departure
 /// How the edited layer left the document while its text box was open; C#'s layer object then still exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Departure {
-    /// Removed from its group (Delete Layer): C#'s object has no parent any more.
+    /// Taken out itself ([`crate::document::PhotoDocument::remove_layer`], as Delete Layer does): C#'s object has no
+    /// parent any more.
     Removed,
     /// Removed with a group above it: C#'s object is still in that group, which is no longer the document's.
     WithGroup,
@@ -379,8 +380,6 @@ pub struct TextEditing {
     generation: u64,
     /// The layer as last seen in the document, with the box's text: what C#'s object holds once the layer is gone.
     live: TextContent,
-    /// The group holding the layer when last seen.
-    parent: LayerId,
     /// How the layer left the document, once it has.
     left: Option<Departure>,
 }
@@ -392,10 +391,9 @@ impl TextEditing {
     pub fn begin(host: &mut dyn EditorHost, layer: LayerId, is_new: bool) -> Option<TextEditing> {
         let doc = host.document_mut()?;
         let (document, generation) = (doc.id(), doc.layers_generation());
-        let parent = doc.parent_of(layer)?;
         let l = doc.find_layer_mut(layer)?;
         let LayerContent::Text(text) = &l.content else { return None };
-        let editing = TextEditing { layer, is_new, original: text.clone(), was_visible: l.visible, document, generation, live: text.clone(), parent, left: None };
+        let editing = TextEditing { layer, is_new, original: text.clone(), was_visible: l.visible, document, generation, live: text.clone(), left: None };
         if Self::is_inline(text) {
             l.visible = false;
         }
@@ -451,19 +449,21 @@ impl TextEditing {
     pub fn sync(&mut self, host: &mut dyn EditorHost) {
         if let Some(t) = self.attached(host) {
             self.live = t.clone();
-            let doc = host.document().unwrap();
-            self.parent = doc.parent_of(self.layer).unwrap_or(self.parent);
             return;
         }
         if self.left.is_some() {
             return;
         }
         let Some(doc) = host.document() else { return };
-        self.left = Some(if doc.id() != self.document || doc.layers_generation() != self.generation {
+        self.left = Some(if doc.id() != self.document {
             Departure::Replaced
-        } else if self.parent == doc.root().id() || doc.find_layer(self.parent).is_some() {
+        } else if doc.removed_in(self.layer) == Some(self.generation) {
+            // Delete Layer took it out itself (before or after a group above it, as C#'s loop does).
             Departure::Removed
+        } else if doc.layers_generation() != self.generation {
+            Departure::Replaced
         } else {
+            // Gone in the same tree without being removed itself: a group above it was.
             Departure::WithGroup
         });
     }
