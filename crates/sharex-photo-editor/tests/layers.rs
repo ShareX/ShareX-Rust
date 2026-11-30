@@ -379,6 +379,20 @@ fn text_renders_close_to_csharp() {
         let (ab, ai) = ink(&alpha, 128, 128);
         let (eb, ei) = ink(&golden.rgba, 128, 128);
         let d = diff(&alpha, &golden.rgba);
+        if std::env::var("PE_TEXT_PAIRS").is_ok() {
+            let mut pairs: std::collections::BTreeMap<(u8, u8), u32> = Default::default();
+            for (a, e) in alpha.iter().zip(&golden.rgba) {
+                if a != e {
+                    *pairs.entry((*a, *e)).or_default() += 1;
+                }
+            }
+            println!("  pairs (rust, c#): {pairs:?}");
+            let mut all: std::collections::BTreeMap<u8, std::collections::BTreeSet<u8>> = Default::default();
+            for (a, e) in alpha.iter().zip(&golden.rgba) {
+                all.entry(*a).or_default().insert(*e);
+            }
+            println!("  map: {all:?}");
+        }
         let ratio = if ei == 0 { if ai == 0 { 1.0 } else { f64::INFINITY } } else { ai as f64 / ei as f64 };
         let box_off = match (ab, eb) {
             (Some(a), Some(e)) => [a.0.abs_diff(e.0), a.1.abs_diff(e.1), a.2.abs_diff(e.2), a.3.abs_diff(e.3)].into_iter().max().unwrap_or(0),

@@ -4,17 +4,25 @@
 //! (`onLegacyMakeTypeface`). The collection groups faces into weight-width-slope families, takes in fonts installed by
 //! app packages, and lists a variable font's named instances.
 
+use std::mem::ManuallyDrop;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWriteCreateFactory, IDWriteFactory, IDWriteFactory3, IDWriteFont, IDWriteFontCollection, IDWriteFontFace,
-    IDWriteFontFace5, IDWriteFontFile, IDWriteLocalFontFileLoader, IDWriteLocalizedStrings,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_IMAGE_FORMATS_COLR, DWRITE_GLYPH_IMAGE_FORMATS_JPEG, DWRITE_GLYPH_IMAGE_FORMATS_PNG,
+    DWRITE_GLYPH_IMAGE_FORMATS_PREMULTIPLIED_B8G8R8A8, DWRITE_GLYPH_IMAGE_FORMATS_SVG, DWRITE_GLYPH_IMAGE_FORMATS_TIFF, DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN,
+    DWRITE_GRID_FIT_MODE, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MATRIX, DWRITE_MEASURING_MODE, DWRITE_MEASURING_MODE_GDI_CLASSIC,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE, DWRITE_RENDERING_MODE_ALIASED, DWRITE_RENDERING_MODE_NATURAL, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+    DWRITE_TEXT_ANTIALIAS_MODE, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_ALIASED_1x1,
+    DWRITE_TEXTURE_CLEARTYPE_3x1, DWRITE_TEXTURE_TYPE, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFactory3, IDWriteFont,
+    IDWriteFontCollection, IDWriteFontFace, IDWriteFontFace2, IDWriteFontFace4, IDWriteFontFace5, IDWriteFontFile, IDWriteLocalFontFileLoader,
+    IDWriteLocalizedStrings,
 };
 use windows::core::{BOOL, Interface, PCWSTR};
 
-use super::SystemFace;
+use super::{GlyphFace, GlyphImage, StrikeSpec, SystemFace};
 
 /// The system font collection, made once per call (DirectWrite caches it itself).
 fn collection() -> Option<IDWriteFontCollection> {
@@ -99,9 +107,234 @@ fn system_face(font: &IDWriteFont) -> Option<SystemFace> {
                 axes = values.iter().map(|v| (v.axisTag.0.to_le_bytes(), v.value)).collect();
             }
         }
-        Some(SystemFace { path, index, axes })
+        Some(SystemFace { path, index, axes, glyphs: Some(register(face)) })
     }
 }
+
+/// The font faces glyphs are drawn with, by `GlyphFace` number: the faces `match_face` found, as Skia's typeface keeps
+/// the face `CreateFontFace` made from the matched font (with its simulations).
+struct Faces(Vec<IDWriteFontFace>);
+
+// DirectWrite's font faces may be used from any thread (Skia locks only on Windows 8, for an old bug).
+unsafe impl Send for Faces {}
+
+fn faces() -> &'static Mutex<Faces> {
+    static FACES: OnceLock<Mutex<Faces>> = OnceLock::new();
+    FACES.get_or_init(|| Mutex::new(Faces(Vec::new())))
+}
+
+fn register(face: IDWriteFontFace) -> GlyphFace {
+    let mut faces = faces().lock().unwrap();
+    if let Some(i) = faces.0.iter().position(|f| *f == face) {
+        return GlyphFace(i as u32);
+    }
+    faces.0.push(face);
+    GlyphFace(faces.0.len() as u32 - 1)
+}
+
+/// A font table's bytes (`AutoDWriteTable`), copied.
+fn table(face: &IDWriteFontFace, tag: &[u8; 4]) -> Option<Vec<u8>> {
+    unsafe {
+        let (mut data, mut size, mut context, mut exists) = (std::ptr::null_mut(), 0u32, std::ptr::null_mut(), BOOL(0));
+        face.TryGetFontTable(u32::from_le_bytes(*tag), &mut data, &mut size, &mut context, &mut exists).ok()?;
+        if !exists.as_bool() {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(data as *const u8, size as usize).to_vec();
+        face.ReleaseFontTable(context);
+        Some(bytes)
+    }
+}
+
+/// A `gasp` range holding a pixel size: its version and behaviour flags (`get_gasp_range`).
+fn gasp_range(face: &IDWriteFontFace, size: i32) -> Option<(u16, u16)> {
+    let t = table(face, b"gasp")?;
+    let u16_at = |i: usize| Some(u16::from_be_bytes([*t.get(i)?, *t.get(i + 1)?]));
+    let version = u16_at(0)?;
+    if version > 1 || t.len() < 4 {
+        return None;
+    }
+    let ranges = u16_at(2)? as usize;
+    if ranges > 1024 || t.len() < 4 + 4 * ranges {
+        return None;
+    }
+    let mut min = -1i32;
+    for r in 0..ranges {
+        let max = u16_at(4 + 4 * r)? as i32;
+        if min < size && size <= max {
+            return Some((version, u16_at(6 + 4 * r)?));
+        }
+        min = max;
+    }
+    None
+}
+
+/// Whether the font has TrueType hinting instructions (`is_hinted`: `maxp` version 1.0 with instructions).
+fn is_hinted(face: &IDWriteFontFace) -> bool {
+    table(face, b"maxp").is_some_and(|t| t.len() >= 32 && t[0..4] == [0, 1, 0, 0] && u16::from_be_bytes([t[26], t[27]]) != 0)
+}
+
+/// `SkScalarRoundToScalar`: floor(x + 0.5).
+fn round(x: f32) -> f32 {
+    (x + 0.5).floor()
+}
+
+/// Skia's DirectWrite scaler context for a strike (`SkScalerContext_DW`): the rendering and measuring modes, grid fit,
+/// anti-aliasing mode, texture type and size it draws glyphs with, chosen as its constructor chooses them for the text
+/// layer's fonts (embedded bitmaps off, hinting normal: `onFilterRec` turns slight and full hinting into normal).
+pub(crate) struct Strike {
+    face: IDWriteFontFace,
+    factory: IDWriteFactory,
+    factory2: Option<IDWriteFactory2>,
+    color: Option<IDWriteFontFace4>,
+    xform: [f32; 4],
+    render_size: f32,
+    rendering: DWRITE_RENDERING_MODE,
+    measuring: DWRITE_MEASURING_MODE,
+    grid_fit: DWRITE_GRID_FIT_MODE,
+    antialias: DWRITE_TEXT_ANTIALIAS_MODE,
+    texture: DWRITE_TEXTURE_TYPE,
+    glyph_count: u16,
+}
+
+impl Strike {
+    pub(crate) fn new(face: GlyphFace, spec: &StrikeSpec) -> Option<Strike> {
+        let face = faces().lock().unwrap().0.get(face.0 as usize)?.clone();
+        let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()? };
+        let factory2 = factory.cast::<IDWriteFactory2>().ok();
+        let face2 = face.cast::<IDWriteFontFace2>().ok();
+        let real = spec.real_size;
+        let mut gdi = round(real * 64.0) / 64.0;
+        if gdi == 0.0 {
+            gdi = 1.0;
+        }
+        let (render_size, rendering, mut texture, mut measuring);
+        if spec.aliased {
+            (render_size, rendering, texture, measuring) = (gdi, DWRITE_RENDERING_MODE_ALIASED, DWRITE_TEXTURE_ALIASED_1x1, DWRITE_MEASURING_MODE_GDI_CLASSIC);
+        } else if let Some((version, flags)) = gasp_range(&face, round(gdi) as i32)
+            && version >= 1
+        {
+            const SYMMETRIC_SMOOTHING: u16 = 0x0008;
+            let mode = if flags & SYMMETRIC_SMOOTHING != 0 { DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC } else { DWRITE_RENDERING_MODE_NATURAL };
+            (render_size, rendering, texture, measuring) = (real, mode, DWRITE_TEXTURE_CLEARTYPE_3x1, DWRITE_MEASURING_MODE_NATURAL);
+        } else if real > 20.0 || !is_hinted(&face) {
+            (render_size, rendering, texture, measuring) = (real, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_TEXTURE_CLEARTYPE_3x1, DWRITE_MEASURING_MODE_NATURAL);
+        } else {
+            (render_size, rendering, texture, measuring) = (gdi, DWRITE_RENDERING_MODE_NATURAL, DWRITE_TEXTURE_CLEARTYPE_3x1, DWRITE_MEASURING_MODE_NATURAL);
+        }
+        let mut antialias = DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE;
+        if factory2.is_some() && face2.is_some() && !spec.aliased {
+            texture = DWRITE_TEXTURE_ALIASED_1x1;
+            antialias = DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE;
+        }
+        // The GDI measuring modes don't work well with CBDT fonts, Skia notes.
+        if measuring != DWRITE_MEASURING_MODE_NATURAL && table(&face, b"CBDT").is_some() {
+            measuring = DWRITE_MEASURING_MODE_NATURAL;
+        }
+        // `fIsColorFont`: colour glyphs come as ARGB images, not masks.
+        let color = (factory2.is_some() && face2.as_ref().is_some_and(|f| unsafe { f.IsColorFont() }.as_bool())).then(|| face.cast::<IDWriteFontFace4>().ok()).flatten();
+        let glyph_count = unsafe { face.GetGlyphCount() };
+        Some(Strike {
+            face,
+            factory,
+            factory2,
+            color,
+            xform: spec.xform,
+            render_size,
+            rendering,
+            measuring,
+            grid_fit: DWRITE_GRID_FIT_MODE_ENABLED,
+            antialias,
+            texture,
+            glyph_count,
+        })
+    }
+
+    pub(crate) fn render_size(&self) -> f32 {
+        self.render_size
+    }
+
+    /// A glyph's image (`generateMetrics`, then `generateImage`): DirectWrite's mask in the strike's mode; when
+    /// DirectWrite gives no bounds, an aliased mask; when that fails too, the outline.
+    pub(crate) fn image(&self, glyph: u16, sub_x: f32, sub_y: f32) -> GlyphImage {
+        if glyph >= self.glyph_count {
+            return GlyphImage::Empty;
+        }
+        if let Some(face4) = &self.color {
+            const COLOR_FORMATS: i32 = DWRITE_GLYPH_IMAGE_FORMATS_COLR.0
+                | DWRITE_GLYPH_IMAGE_FORMATS_SVG.0
+                | DWRITE_GLYPH_IMAGE_FORMATS_PNG.0
+                | DWRITE_GLYPH_IMAGE_FORMATS_JPEG.0
+                | DWRITE_GLYPH_IMAGE_FORMATS_TIFF.0
+                | DWRITE_GLYPH_IMAGE_FORMATS_PREMULTIPLIED_B8G8R8A8.0;
+            if unsafe { face4.GetGlyphImageFormats(glyph, 0, u32::MAX) }.is_ok_and(|f| f.0 & COLOR_FORMATS != 0) {
+                return GlyphImage::Color;
+            }
+        }
+        if let Some(image) = self.mask(glyph, sub_x, sub_y, self.rendering, self.texture) {
+            return image;
+        }
+        if self.texture != DWRITE_TEXTURE_ALIASED_1x1 || self.antialias == DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE {
+            if let Some(image) = self.mask(glyph, sub_x, sub_y, DWRITE_RENDERING_MODE_ALIASED, DWRITE_TEXTURE_ALIASED_1x1) {
+                return image;
+            }
+        }
+        GlyphImage::Outline
+    }
+
+    /// `generateDWMetrics` and `getDWMaskBits` with one glyph run analysis, and the mask as Skia converts it:
+    /// aliased bits to BW, grey levels as they are, ClearType's three values averaged. `None` when the bounds are
+    /// empty.
+    fn mask(&self, glyph: u16, sub_x: f32, sub_y: f32, rendering: DWRITE_RENDERING_MODE, texture: DWRITE_TEXTURE_TYPE) -> Option<GlyphImage> {
+        let x = &self.xform;
+        let xform = DWRITE_MATRIX { m11: x[0], m12: x[1], m21: x[2], m22: x[3], dx: sub_x, dy: sub_y };
+        let advance = 0f32;
+        let offset = DWRITE_GLYPH_OFFSET { advanceOffset: 0.0, ascenderOffset: 0.0 };
+        let run = DWRITE_GLYPH_RUN {
+            fontFace: ManuallyDrop::new(Some(self.face.clone())),
+            fontEmSize: self.render_size,
+            glyphCount: 1,
+            glyphIndices: &glyph,
+            glyphAdvances: &advance,
+            glyphOffsets: &offset,
+            isSideways: BOOL(0),
+            bidiLevel: 0,
+        };
+        let analysis = unsafe {
+            match &self.factory2 {
+                // `IDWriteFactory2::CreateGlyphRunAnalysis` is very bad at aliased glyphs, Skia notes, so it is only
+                // used for grey levels or without grid fitting.
+                Some(f2) if self.grid_fit == DWRITE_GRID_FIT_MODE_DISABLED || self.antialias == DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE => {
+                    f2.CreateGlyphRunAnalysis(&run, Some(&xform), rendering, self.measuring, self.grid_fit, self.antialias, 0.0, 0.0)
+                }
+                _ => self.factory.CreateGlyphRunAnalysis(&run, 1.0, Some(&xform), rendering, self.measuring, 0.0, 0.0),
+            }
+        };
+        drop(ManuallyDrop::into_inner(run.fontFace));
+        let analysis = analysis.ok()?;
+        let bounds = unsafe { analysis.GetAlphaTextureBounds(texture) }.ok()?;
+        if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+            return None;
+        }
+        let (width, height) = ((bounds.right - bounds.left) as u32, (bounds.bottom - bounds.top) as u32);
+        let cleartype = texture == DWRITE_TEXTURE_CLEARTYPE_3x1;
+        let mut bits = vec![0u8; (width * height) as usize * if cleartype { 3 } else { 1 }];
+        unsafe { analysis.CreateAlphaTexture(texture, &bounds, &mut bits) }.ok()?;
+        let bw = rendering == DWRITE_RENDERING_MODE_ALIASED;
+        let coverage = if bw {
+            // `BilevelToBW` keeps each byte's top bit.
+            bits.iter().map(|&b| if b & 0x80 != 0 { 255 } else { 0 }).collect()
+        } else if cleartype {
+            bits.chunks_exact(3).map(|p| ((p[0] as u32 + p[1] as u32 + p[2] as u32) / 3) as u8).collect()
+        } else {
+            bits
+        };
+        Some(GlyphImage::Mask { left: bounds.left, top: bounds.top, width, height, bw, coverage })
+    }
+}
+
+// Strikes are kept in a cache shared between threads; their DirectWrite objects may be used from any thread.
+unsafe impl Send for Strike {}
 
 /// The files of every system font (fonts installed by app packages too), each once, from the system font set: the
 /// same fonts as the collection, without making a face of each.

@@ -10,13 +10,78 @@ mod directwrite;
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
 mod fontconfig;
 
-/// A face as the system font manager names it: its file, the face in a collection, and a variable font's axis values
-/// for a named instance (OpenType tag bytes, value).
+/// A face as the system font manager names it: its file, the face in a collection, a variable font's axis values
+/// for a named instance (OpenType tag bytes, value), and the system's own face where Skia draws glyphs through it
+/// (DirectWrite on Windows).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SystemFace {
     pub path: PathBuf,
     pub index: u32,
     pub axes: Vec<([u8; 4], f32)>,
+    pub glyphs: Option<GlyphFace>,
+}
+
+/// A system font face Skia's scaler context draws glyph masks with (an `IDWriteFontFace` on Windows), by number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct GlyphFace(pub(crate) u32);
+
+/// What the system scaler context needs to know about a strike (`SkScalerContextRec` after `computeMatrices` with
+/// `kVertical`): the text size on the device, the rest of the matrix with that size taken out (`fSkXform`: scale x,
+/// skew y, skew x, scale y, as `DWRITE_MATRIX` holds them), and whether the mask is BW (aliased) or A8.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StrikeSpec {
+    pub real_size: f32,
+    pub xform: [f32; 4],
+    pub aliased: bool,
+}
+
+/// A glyph's image from the system scaler context, with its bounds relative to the glyph's whole-pixel origin.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum GlyphImage {
+    /// Coverage, one byte a pixel, row by row; `bw` masks hold only 0 and 255 and get no pre-blend.
+    Mask { left: i32, top: i32, width: u32, height: u32, bw: bool, coverage: Vec<u8> },
+    /// Skia makes this glyph's image from its outline (`ScalerContextBits::PATH`).
+    Outline,
+    /// A colour glyph (COLR, SVG or bitmap), which Skia draws in colour; drawn from the outline here.
+    Color,
+    /// Nothing to draw.
+    Empty,
+}
+
+/// The system scaler context for a strike, where Skia draws glyph masks through the system (`SkScalerContext_DW` on
+/// Windows); `None` elsewhere, where the core fills the outlines.
+pub(crate) fn strike(face: GlyphFace, spec: &StrikeSpec) -> Option<SystemStrike> {
+    #[cfg(windows)]
+    return directwrite::Strike::new(face, spec).map(SystemStrike);
+    #[cfg(not(windows))]
+    {
+        let _ = (face, spec);
+        None
+    }
+}
+
+/// A strike of the system scaler context.
+pub(crate) struct SystemStrike(#[cfg(windows)] directwrite::Strike, #[cfg(not(windows))] ());
+
+impl SystemStrike {
+    /// The size the glyphs are drawn at (`fTextSizeRender`), which their outlines are built at too.
+    pub(crate) fn render_size(&self) -> f32 {
+        #[cfg(windows)]
+        return self.0.render_size();
+        #[cfg(not(windows))]
+        0.0
+    }
+
+    /// A glyph's image at a subpixel offset (quarters of a pixel).
+    pub(crate) fn image(&self, glyph: u16, sub_x: f32, sub_y: f32) -> GlyphImage {
+        #[cfg(windows)]
+        return self.0.image(glyph, sub_x, sub_y);
+        #[cfg(not(windows))]
+        {
+            let _ = (glyph, sub_x, sub_y);
+            GlyphImage::Outline
+        }
+    }
 }
 
 /// The families `SKFontManager.Default.FontFamilies` lists, in the font manager's order; `None` where the font

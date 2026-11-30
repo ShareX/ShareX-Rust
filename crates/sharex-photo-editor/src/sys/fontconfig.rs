@@ -71,7 +71,7 @@ pub(crate) fn default_face(bold: bool, italic: bool) -> Option<SystemFace> {
         let face = (index & 0xFFFF) as u32;
         let instance = (index >> 16) as usize;
         let axes = if instance > 0 { named_instance(&path, face, instance - 1).unwrap_or_default() } else { Vec::new() };
-        Some(SystemFace { path, index: face, axes })
+        Some(SystemFace { path, index: face, axes, glyphs: None })
     }
 }
 
