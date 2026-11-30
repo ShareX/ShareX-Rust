@@ -164,7 +164,7 @@ pub(crate) fn layout_guides(count: i32, size: i32, gutter: f64, margin: f64, hor
 }
 
 impl PhotoEditorWindow {
-    fn active_doc_id(&self) -> Option<u64> {
+    pub(crate) fn active_doc_id(&self) -> Option<u64> {
         self.active.map(|i| self.docs[i].id)
     }
 

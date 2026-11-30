@@ -43,6 +43,7 @@ impl DockHost for PhotoEditorWindow {
             "swatches" => self.swatches_panel(window, cx),
             "adjustments" => self.adjustments_panel(cx),
             "brushes" => self.brushes_panel_view(window, cx),
+            "properties" => self.properties_panel(window, cx),
             _ => div().flex_1().into_any_element(),
         }
     }
