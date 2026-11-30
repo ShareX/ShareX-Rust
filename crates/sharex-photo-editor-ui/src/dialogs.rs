@@ -193,8 +193,9 @@ pub fn prompt_with(
 struct PromptForm {
     label: String,
     input: gpui::Entity<gpui::component::input::InputState>,
-    /// The multi-line box, when the prompt takes new lines.
+    /// The multi-line box, when the prompt takes new lines, and where it was drawn last.
     area: Option<gpui::Entity<gpui::component::input::TextareaState>>,
+    area_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     focused: bool,
     _change: gpui::Subscription,
 }
@@ -218,7 +219,7 @@ impl PromptForm {
                     }
                 }),
             };
-            PromptForm { label, input, area, focused: false, _change: change }
+            PromptForm { label, input, area, area_bounds: Default::default(), focused: false, _change: change }
         })
     }
 }
@@ -251,11 +252,23 @@ impl Render for PromptForm {
                 .flex()
                 .items_center()
                 .map(|d| if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)).py(px(1.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)).py(px(2.0)) })
-                // A press anywhere in the box (above or below the lines too) gives it the keyboard.
+                // A press in the box above or below the lines gives it the keyboard with the caret at the nearest end
+                // of the text (the lines' own presses are the text area's).
                 .id("pe-prompt-area")
-                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|v, _, window, cx| {
+                .relative()
+                .child({
+                    let bounds = self.area_bounds.clone();
+                    gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().inset_0()
+                })
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|v, e: &gpui::MouseDownEvent, window, cx| {
+                    let b = v.area_bounds.get();
+                    let above = e.position.y < b.origin.y + b.size.height / 2.0;
                     if let Some(area) = &v.area {
-                        area.update(cx, |s, cx| s.focus(window, cx));
+                        area.update(cx, |s, cx| {
+                            s.focus(window, cx);
+                            let at = if above { 0 } else { s.value().len() };
+                            s.set_selected_range(at..at, cx);
+                        });
                     }
                 }))
                 .child(div().w_full().child(sharex_ui::text_menu::textarea(

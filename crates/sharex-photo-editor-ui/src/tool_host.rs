@@ -659,11 +659,12 @@ impl PhotoEditorWindow {
     /// `RunBusyAsync`'s start: the window takes no input, and the overlay shows `message` over a progress bar at 0,
     /// redrawn as the returned cell (0..1 as `f32` bits, written from the work's thread) moves, until [`end_busy`].
     pub(crate) fn begin_busy(&mut self, message: &str, window: &mut Window, cx: &mut Context<Self>) -> std::sync::Arc<std::sync::atomic::AtomicU32> {
-        let progress: std::sync::Arc<std::sync::atomic::AtomicU32> = Default::default();
+        // One bar for every job, as C#'s `_busyProgress`: each start resets it, and any job's report moves it.
+        let progress = self.tools.busy_progress.clone();
+        progress.store(0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
         self.tools.busy_jobs += 1;
         self.tools.busy = true;
         self.tools.busy_message = message.to_string();
-        self.tools.busy_progress = progress.clone();
         // One redraw loop while anything is busy: a new one when the first job starts, ending an older one.
         if self.tools.busy_jobs == 1 {
             self.tools.busy_loop += 1;

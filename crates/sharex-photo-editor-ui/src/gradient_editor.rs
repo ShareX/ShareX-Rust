@@ -82,6 +82,16 @@ impl GradientEditorView {
         })
     }
 
+    /// `RebuildStops`: new rows. A drag under way on an old row's slider ends first, as its window listener stays
+    /// until the next frame.
+    fn rebuild_stops(&mut self) {
+        for (slider, _) in &self.sliders {
+            slider.end_drag();
+        }
+        self.sliders.clear();
+        self.stop_focus.clear();
+    }
+
     /// A preset chosen (`SelectionChanged`): it becomes the gradient, its name in the box.
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected == Some(index) {
@@ -93,8 +103,7 @@ impl GradientEditorView {
         let text = preset.name.clone();
         *self.gradient.borrow_mut() = preset;
         // `RebuildStops`: new rows, so a drag under way on an old row's slider ends with it.
-        self.sliders.clear();
-        self.stop_focus.clear();
+        self.rebuild_stops();
         self.name_form.update(cx, |form, cx| form.set_text(0, text, window, cx));
         cx.notify();
     }
@@ -217,9 +226,7 @@ impl GradientEditorView {
             let delete = if can_delete {
                 let button = controls::button(id, tr(s::EditorCommands_Delete), None).track_focus(&delete_focus).on_click(cx.listener(move |v, _, _, cx| {
                     gradient.borrow_mut().stops.remove(i);
-                    // `RebuildStops`.
-                    v.sliders.clear();
-                    v.stop_focus.clear();
+                    v.rebuild_stops();
                     cx.notify();
                 }));
                 sharex_ui::focus::tab_stop(button, true, &palette)
@@ -263,6 +270,13 @@ impl Render for GradientEditorView {
             .flex()
             .flex_col()
             .gap(px(10.0))
+            // While a dialog of this one is open (a stop's colour picker), no key reaches the editor: on Windows the
+            // system disables this window, elsewhere this does.
+            .capture_key_down(|_, window, cx| {
+                if crate::dialogs::blocks(window.window_handle(), cx) {
+                    cx.stop_propagation();
+                }
+            })
             .child(tr(s::GradientEditorDialog_Presets))
             .child(list)
             .child(self.name_form.clone())
