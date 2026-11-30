@@ -313,8 +313,15 @@ impl PixelEditorWindow {
             .my(px(4.0))
             .w(px(COLOR_WIDGET.0))
             .h(px(COLOR_WIDGET.1))
-            .child(swatch("px-bg-swatch", bg, tr(s::Toolbar_BackgroundColor).to_owned()).absolute().left(px(17.0)).top(px(17.0)))
-            .child(swatch("px-fg-swatch", fg, tr(s::Toolbar_ForegroundColor).to_owned()).absolute().left(px(2.0)).top(px(1.0)))
+            // A press on a swatch (any button) opens the picker for its colour.
+            .child(swatch("px-bg-swatch", bg, tr(s::Toolbar_BackgroundColor).to_owned()).absolute().left(px(17.0)).top(px(17.0)).on_any_mouse_down(cx.listener(move |v, _, window, cx| {
+                cx.stop_propagation();
+                v.pick_color(bg, tr(s::Toolbar_BackgroundColor), |v, c, _, _| v.editor.set_background(c), window, cx);
+            })))
+            .child(swatch("px-fg-swatch", fg, tr(s::Toolbar_ForegroundColor).to_owned()).absolute().left(px(2.0)).top(px(1.0)).on_any_mouse_down(cx.listener(move |v, _, window, cx| {
+                cx.stop_propagation();
+                v.pick_color(fg, tr(s::Toolbar_ForegroundColor), |v, c, _, _| v.editor.set_foreground(c), window, cx);
+            })))
             .child(
                 widget_button("px-swap-colors", tr(s::Toolbar_SwitchColors).to_owned(), (11.0, 11.0), swap_icon())
                     .absolute()

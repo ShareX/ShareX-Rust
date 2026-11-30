@@ -22,7 +22,7 @@ pub(crate) type OnInt = Rc<dyn Fn(&mut PixelEditorWindow, i32, &mut Window, &mut
 pub(crate) type OnBool = Rc<dyn Fn(&mut PixelEditorWindow, bool, &mut Window, &mut Cx)>;
 pub(crate) type OnClick = Rc<dyn Fn(&mut PixelEditorWindow, &mut Window, &mut Cx)>;
 /// A change of a setting of type `T`.
-type OnValue<T> = Rc<dyn Fn(&mut PixelEditorWindow, T, &mut Window, &mut Cx)>;
+pub(crate) type OnValue<T> = Rc<dyn Fn(&mut PixelEditorWindow, T, &mut Window, &mut Cx)>;
 
 /// One control of the options bar.
 pub(crate) enum Item {
@@ -43,7 +43,7 @@ pub(crate) enum Item {
     /// A small icon button (`IconButton`).
     IconButton { icon: &'static str, tip: String, click: OnClick },
     /// A label and a colour swatch that opens the colour picker (`ColorButton`).
-    ColorButton { label: String, color: u32 },
+    ColorButton { label: String, color: u32, set: OnValue<u32> },
     /// The brush library's picker (`BrushLibrary.CreatePicker`).
     BrushPicker,
 }
@@ -60,7 +60,7 @@ pub(crate) fn describe(item: &Item) -> String {
         Item::Choice { items, selected, .. } => format!("choice {}", items[*selected].1),
         Item::Button { text, primary, .. } => format!("button {text}{}", if *primary { " (primary)" } else { "" }),
         Item::IconButton { tip, .. } => format!("icon {tip}"),
-        Item::ColorButton { label, color } => format!("color {label} #{color:08X}"),
+        Item::ColorButton { label, color, .. } => format!("color {label} #{color:08X}"),
         Item::BrushPicker => "brushes".into(),
     }
 }
@@ -452,7 +452,23 @@ fn slice_options(editor: &Editor, tools: &ToolManager, out: &mut Vec<Item>) {
     out.push(slice_number(tr(s::Options_Width).into(), 1, b.width(), index, |b, v| RectI::from_xywh(b.left, b.top, v, b.height())));
     out.push(slice_number(tr(s::Options_Height).into(), 1, b.height(), index, |b, v| RectI::from_xywh(b.left, b.top, b.width(), v)));
     out.push(Item::Separator);
-    out.push(Item::ColorButton { label: tr(s::Dialog_Color).into(), color: slice.color });
+    // The slice the colour is for: the picker's answer only applies while that sprite and its slice list are the same
+    // (C# keeps the slice object).
+    let view_id = editor.view().map(|v| v.id());
+    let list = editor.sprite().map(|s| s.slice_list_id());
+    out.push(Item::ColorButton {
+        label: tr(s::Dialog_Color).into(),
+        color: slice.color,
+        set: Rc::new(move |w, c, _, cx| {
+            if w.editor.view().map(|v| v.id()) != view_id || w.editor.sprite().map(|s| s.slice_list_id()) != list {
+                return;
+            }
+            let Some(slice) = w.editor.sprite_mut().and_then(|s| s.slices.get_mut(index)) else { return };
+            slice.color = c;
+            w.editor.commit(tr(s::History_RenameSlice));
+            cx.notify();
+        }),
+    });
     out.push(Item::Button {
         text: tr(s::Slice_Properties).into(),
         primary: false,

@@ -459,20 +459,30 @@ impl PixelEditorWindow {
                 .tooltip(chrome::tooltip(tip))
                 .on_click(cx.listener(move |v, _, window, cx| click(v, window, cx)))
                 .into_any_element(),
-            Item::ColorButton { label, color } => div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(div().whitespace_nowrap().child(label))
-                .child(
-                    div()
-                        .size(px(18.0))
-                        .border_1()
-                        .border_color(hsla(c::GUTTER))
-                        .bg(hsla(crate::overlays::rgba(color)))
-                        .cursor_pointer(),
-                )
-                .into_any_element(),
+            Item::ColorButton { label, color, set } => {
+                let title = label.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(div().whitespace_nowrap().child(label))
+                    .child(
+                        div()
+                            .id(("px-option-color", i))
+                            .size(px(18.0))
+                            .border_1()
+                            .border_color(hsla(c::GUTTER))
+                            .bg(hsla(crate::overlays::rgba(color)))
+                            .cursor_pointer()
+                            // `PointerPressed`: any button opens the picker.
+                            .on_any_mouse_down(cx.listener(move |v, _, window, cx| {
+                                cx.stop_propagation();
+                                let set = set.clone();
+                                v.pick_color(color, &title, move |v, c, window, cx| set(v, c, window, cx), window, cx);
+                            })),
+                    )
+                    .into_any_element()
+            }
             Item::BrushPicker => self.brush_picker(window, cx),
         }
     }

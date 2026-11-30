@@ -45,6 +45,7 @@ pub(crate) fn proportional(value: i32, to: i32, from: i32) -> i32 {
 
 impl PixelEditorWindow {
     /// Opens a form dialog over this window and runs `done` on the window when OK is pressed.
+    #[allow(clippy::too_many_arguments)]
     fn form_dialog(
         &mut self,
         title: String,
@@ -284,6 +285,47 @@ fn anchors(anchor: &Rc<Cell<(i32, i32)>>, cx: &mut Context<FormView>) -> AnyElem
         }))
     });
     div().flex().flex_col().children(rows).into_any_element()
+}
+
+impl PixelEditorWindow {
+    /// `Ui.PickColorAsync`: the Photo editor's colour picker (`ColorPickerDialog`) over this window, titled with
+    /// `title`; `then` runs on the window with the colour when OK is pressed.
+    pub(crate) fn pick_color(
+        &mut self,
+        initial: u32,
+        title: &str,
+        then: impl FnOnce(&mut PixelEditorWindow, u32, &mut Window, &mut Context<PixelEditorWindow>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = window.window_handle();
+        let view = cx.entity().downgrade();
+        let color = sharex_photo_editor_ui::color_picker::Color::rgba((initial >> 16) as u8, (initial >> 8) as u8, initial as u8, (initial >> 24) as u8);
+        sharex_photo_editor_ui::color_picker::pick_color(owner, color, title, move |picked, cx| {
+            let Some(c) = picked else { return };
+            let argb = (c.a as u32) << 24 | (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32;
+            let _ = owner.update(cx, |_, window, cx| {
+                let _ = view.update(cx, |v, cx| {
+                    then(v, argb, window, cx);
+                    cx.notify();
+                });
+            });
+        }, cx);
+    }
+
+    /// `EditPaletteColor`: the picker for palette colour `index`; the colour it gives recolours the pixels that used it
+    /// (`ReplacePaletteColor`), on the sprite it was opened for.
+    pub(crate) fn edit_palette_color(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sprite) = self.editor.sprite() else { return };
+        let Some(&color) = sprite.palette.get(index) else { return };
+        let view_id = self.editor.view().map(|v| v.id());
+        self.pick_color(color, &title(s::Palette_EditColor), move |v, picked, _, _| {
+            if v.editor.view().map(|v| v.id()) != view_id || v.editor.sprite().is_none_or(|s| index >= s.palette.len()) {
+                return;
+            }
+            sharex_pixel_editor::commands::replace_palette_color(&mut v.editor, index, picked);
+        }, window, cx);
+    }
 }
 
 #[cfg(test)]
