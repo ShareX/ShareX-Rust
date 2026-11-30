@@ -33,6 +33,7 @@ impl PixelEditorWindow {
             "history" => Some(self.history_panel(cx)),
             "tiles" => Some(self.tiles_panel(window, cx)),
             "layers" => Some(self.layers_panel(window, cx)),
+            "preview" => Some(self.preview_panel(window, cx)),
             _ => None,
         }
     }
