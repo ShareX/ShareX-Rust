@@ -72,8 +72,8 @@ pub(crate) fn bounds_text(bounds: Option<(i32, i32, i32, i32)>) -> String {
 }
 
 fn header(text: impl Into<SharedString>) -> AnyElement {
-    // `Text(text, 13, true)`.
-    div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(text.into()).into_any_element()
+    // `Text(text, 13, true)`: Avalonia's 13 px line is 18 high (17.3 rounded up).
+    div().text_size(px(13.0)).line_height(px(18.0)).font_weight(FontWeight::SEMIBOLD).child(text.into()).into_any_element()
 }
 
 fn text(t: impl Into<SharedString>) -> AnyElement {
@@ -85,9 +85,9 @@ fn row(children: Vec<AnyElement>) -> AnyElement {
     div().flex().items_center().gap(px(6.0)).children(children).into_any_element()
 }
 
-/// Fluent's `Separator` in a stack: a 1 px line with 4 above and below.
+/// Fluent's `Separator` in the stack: a 1 px line, the stack's spacing around it (measured on the reference).
 fn separator() -> AnyElement {
-    div().my(px(4.0)).h(px(1.0)).bg(hsla(sharex_theme::photo_editor::colors::DIVIDER)).into_any_element()
+    div().h(px(1.0)).bg(hsla(sharex_theme::photo_editor::colors::DIVIDER)).into_any_element()
 }
 
 impl PhotoEditorWindow {
@@ -246,8 +246,9 @@ impl PhotoEditorWindow {
                         _ => self.document_properties(&mut items, cx),
                     }
                 }
-                // Layer Style... under every layer's but an adjustment layer's.
-                if kind.is_some_and(|k| k != 4) {
+                // Layer Style... under every layer's but an adjustment layer's, and not under the mask's (`BuildMask`
+                // returns before it).
+                if !editing_mask && kind.is_some_and(|k| k != 4) {
                     items.push(separator());
                     items.push(div().flex().child(self.property_button("pe-prop-style", tr(s::EditorCommands_LayerStyleEllipsis), |v, window, cx| v.layer_style(window, cx), cx)).into_any_element());
                 }
@@ -476,6 +477,19 @@ impl PhotoEditorWindow {
             }
             FillKind::Pattern => {
                 let patterns: Vec<_> = self.patterns().to_vec();
+                // `fill.Pattern ??= Editor.Patterns[0]` when the panel is built: after the step that chose the kind,
+                // so the canvas shows the first pattern and the step keeps none.
+                if fill.pattern.is_none()
+                    && let (Some(first), Some(i)) = (patterns.first().cloned(), self.active)
+                {
+                    let doc = &mut self.docs[i].doc;
+                    if let Some(LayerContent::Fill(f)) = doc.active_mut().map(|l| &mut l.content) {
+                        f.pattern = Some(first);
+                    }
+                    // This frame took the document's changes already: the canvas shows it on the next.
+                    doc.invalidate(None);
+                    cx.notify();
+                }
                 // `fill.Pattern ?? Editor.Patterns[0]`.
                 let current = fill.pattern.as_ref().and_then(|p| patterns.iter().position(|q| q.name == p.name)).unwrap_or(0);
                 let names: Vec<SharedString> = patterns.iter().map(|p| p.name.clone().into()).collect();
