@@ -275,7 +275,10 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
         let view = cx.new(|cx| DialogView::new(body, owner_handle, owner_rect, on_closed, cx));
         view.update(cx, |v, cx| v.root = Some(sharex_ui::focus::initial_focus(window, cx)));
         let weak = view.downgrade();
-        window.on_window_should_close(cx, move |_, cx| weak.update(cx, |v, cx| v.closing(cx)).unwrap_or(true));
+        window.on_window_should_close(cx, move |window, cx| {
+            let front = in_front(window);
+            weak.update(cx, |v, cx| v.closing(front, cx)).unwrap_or(true)
+        });
         view
     });
     let handle = match opened {
@@ -340,15 +343,16 @@ impl DialogView {
     /// only taken down later.
     fn answer(&mut self, answer: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(on_closed) = self.on_closed.take() else { return };
-        self.hand_back(on_closed, answer, cx);
+        let front = in_front(window);
+        self.hand_back(on_closed, answer, front, cx);
         window.remove_window();
     }
 
-    fn hand_back(&mut self, on_closed: OnClosed, answer: Option<bool>, cx: &mut Context<Self>) {
+    fn hand_back(&mut self, on_closed: OnClosed, answer: Option<bool>, front: bool, cx: &mut Context<Self>) {
         self.release_owner();
         // The owner takes the foreground only from the dialog itself, as Windows gives it back when a modal dialog
         // closes; a dialog closed while another program is in front leaves it there.
-        let was_active = self.window.is_some_and(|d| cx.active_window() == Some(d));
+        let was_active = front;
         if let Some(dialog) = self.window.take() {
             forget(dialog, cx);
         }
@@ -360,9 +364,9 @@ impl DialogView {
     }
 
     /// The window's close button: as Cancel (`ConfirmAsync` and `ShowAsync` give no answer then).
-    fn closing(&mut self, cx: &mut Context<Self>) -> bool {
+    fn closing(&mut self, front: bool, cx: &mut Context<Self>) -> bool {
         if let Some(on_closed) = self.on_closed.take() {
-            self.hand_back(on_closed, None, cx);
+            self.hand_back(on_closed, None, front, cx);
         }
         true
     }
@@ -496,6 +500,12 @@ impl Render for DialogView {
                     ),
             )
     }
+}
+
+/// Whether the dialog is the window in front: the system's foreground window where that is known (Windows), else the
+/// window GPUI takes as active. Only then does closing it give the foreground to its owner.
+fn in_front(window: &Window) -> bool {
+    native::is_foreground(native::native_handle(window)).unwrap_or_else(|| window.is_window_active())
 }
 
 #[cfg(test)]
