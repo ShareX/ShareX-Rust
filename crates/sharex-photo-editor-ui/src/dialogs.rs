@@ -71,11 +71,14 @@ enum Body {
     Form { content: AnyView, ok: String, extra: Vec<ExtraButton> },
 }
 
+/// What an extra button does, in the dialog's window.
+pub type ExtraAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// One of `ShowAsync`'s `extraButtons`: a secondary button before OK, with what it does.
 #[derive(Clone)]
 pub struct ExtraButton {
     pub text: String,
-    pub on_click: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_click: ExtraAction,
 }
 
 /// A dialog's body before its window is open (a form is made in that window).
