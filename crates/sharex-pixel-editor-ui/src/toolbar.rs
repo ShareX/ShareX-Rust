@@ -253,7 +253,7 @@ impl PixelEditorWindow {
         }
         let weak = cx.entity().downgrade();
         let close = weak.clone();
-        let look = chrome::menu_look(cx);
+        let look = tool_flyout_look(cx);
         let menu = cx.new(move |_| {
             sharex_ui::flyout::FlyoutMenu::new(
                 "px-tool-flyout",
@@ -287,6 +287,8 @@ impl PixelEditorWindow {
             )
             .look(look)
             .priority(4)
+            // `ShowAt` focuses the flyout's first item, which shows highlighted (measured on the C# flyout).
+            .focused(0)
         });
         self.toolbar.flyout = Some((index, menu));
         cx.notify();
@@ -330,14 +332,36 @@ impl PixelEditorWindow {
     }
 }
 
+/// The tool flyout's look (`ShowFlyout`: a `MenuFlyout` whose items are a grid of a 10 wide column for the current
+/// tool's 5px dot, a 22 wide one for its 16px icon, the name 6 after it and the shortcut 16 after that, at least 200
+/// across, in 28 high rows with the presenter's 6,2 margins). Measured on the C# flyout: 258 wide.
+fn tool_flyout_look(cx: &gpui::App) -> std::rc::Rc<sharex_ui::flyout::MenuLook> {
+    let mut look = (*chrome::menu_look(cx)).clone();
+    look.item_height = 28.0;
+    look.item_margin = (6.0, 2.0);
+    look.check_column = 10.0;
+    look.check_gap = 0.0;
+    look.radio_dot = 5.0;
+    look.icon_column = 22.0;
+    look.icon_size = 16.0;
+    look.icon_gap = 6.0;
+    look.gesture_margin = 16.0;
+    look.min_width = 258.0;
+    look.trailing_space = 24.0;
+    // A `MenuFlyout`'s presenter has no padding of its own: the rows start after the 4px scroller margin.
+    look.padding_y = 0.0;
+    std::rc::Rc::new(look)
+}
+
 /// `CreateSwatch`: the colour (22 square) over a 4px checker, in a white 1px border inside a dark 1px outline.
 fn swatch(id: &'static str, color: u32, tip: String) -> gpui::Stateful<gpui::Div> {
     let checker = canvas(
         |_, _, _| (),
         |bounds, _, window, _| {
-            let o = bounds.origin;
-            for y in 0..6 {
-                for x in 0..6 {
+            // The checker is the white-bordered box's background in C#, so its tiles start under the 1px border.
+            let o = bounds.origin - point(px(1.0), px(1.0));
+            for y in 0..7 {
+                for x in 0..7 {
                     let c = if (x + y) % 2 == 0 { Rgba8::rgb(0xFFFFFF) } else { Rgba8::rgb(0xC8C8C8) };
                     let b = Bounds::new(point(o.x + px(x as f32 * 4.0), o.y + px(y as f32 * 4.0)), size(px(4.0), px(4.0)));
                     window.paint_quad(fill(b.intersect(&bounds), hsla(c)));

@@ -85,10 +85,11 @@ pub fn preview(tip: &[PointI], size: f32, shown: f32, scale: f32) -> Option<Arc<
         mask[((p.y - t) * w + p.x - l) as usize] = true;
     }
     let mut bgra = vec![0u8; (side * side * 4) as usize];
+    // Nearest pixels sampled at each device pixel's centre, as Avalonia draws a bitmap with `BitmapInterpolationMode.None`.
     for y in 0..dh {
-        let sy = (y as i64 * h as i64 / dh as i64) as i32;
+        let sy = ((2 * y as i64 + 1) * h as i64 / (2 * dh as i64)) as i32;
         for x in 0..dw {
-            let sx = (x as i64 * w as i64 / dw as i64) as i32;
+            let sx = ((2 * x as i64 + 1) * w as i64 / (2 * dw as i64)) as i32;
             if mask[(sy * w + sx) as usize] {
                 let i = (((oy + y) * side + ox + x) * 4) as usize;
                 bgra[i..i + 4].copy_from_slice(&[0xE0, 0xE0, 0xE0, 0xFF]);
@@ -175,6 +176,12 @@ mod tests {
         let lit = |x: usize, y: usize| frame[(y * 16 + x) * 4 + 3] != 0;
         assert_eq!(image.size(0).width.0, 16);
         assert!(lit(0, 3) && lit(4, 3) && !lit(5, 3) && !lit(0, 2) && lit(14, 12) && !lit(15, 12) && !lit(0, 8) && !lit(14, 13));
+        // A 3 by 3 ring in 24 drawn in 16: its rows and columns split 5, 6, 5 (centre sampling), as in C#.
+        let ring: Vec<PointI> = (0..3).flat_map(|y| (0..3).map(move |x| PointI::new(x, y))).filter(|p| *p != PointI::new(1, 1)).collect();
+        let image = preview(&ring, 24.0, 16.0, 1.0).unwrap();
+        let frame = image.as_bytes(0).unwrap();
+        let lit = |x: usize, y: usize| frame[(y * 16 + x) * 4 + 3] != 0;
+        assert!(lit(4, 7) && !lit(5, 7) && !lit(10, 7) && lit(11, 7) && lit(7, 4) && !lit(7, 5) && !lit(7, 10) && lit(7, 11));
         // A 24px preview drawn in 16 at 150%: 24 device pixels.
         assert_eq!(preview(&[PointI::new(0, 0)], 24.0, 16.0, 1.5).unwrap().size(0).width.0, 24);
         // Wider than a sprite: not drawn.

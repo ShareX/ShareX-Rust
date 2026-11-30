@@ -85,7 +85,11 @@ pub struct PhotoDocument {
     changes: Changes,
     state_generation: u64,
     layers_generation: u64,
+    id: u64,
 }
+
+/// The source of [`PhotoDocument::id`].
+static NEXT_DOCUMENT: AtomicU64 = AtomicU64::new(1);
 
 impl PhotoDocument {
     /// A document with a white Background layer (`new PhotoDocument(width, height)`).
@@ -130,6 +134,7 @@ impl PhotoDocument {
             changes: Changes::default(),
             state_generation: 0,
             layers_generation: 0,
+            id: NEXT_DOCUMENT.fetch_add(1, Ordering::Relaxed),
         };
         if create_background {
             let fill = background.unwrap_or(Color::WHITE);
@@ -387,6 +392,12 @@ impl PhotoDocument {
         }
         walk(&self.root, 0, &mut result);
         result
+    }
+
+    /// A number no other document in this process has: what a tool keeps to tell its document from another one the
+    /// window shows (C#'s tools hold the objects themselves).
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// Goes up whenever a captured state replaces the document's: an undo, redo, history jump or snapshot restore

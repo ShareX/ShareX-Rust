@@ -21,6 +21,8 @@ pub struct DocumentEntry {
     pub task: bool,
     /// The marching ants' dash phase (`DocumentView.AntsPhase`), stepped every 150ms while they show.
     pub ants_phase: u8,
+    /// The Layers panel's thumbnails of this document.
+    pub thumbs: crate::thumbnails::ThumbCache,
 }
 
 impl DocumentEntry {
@@ -34,7 +36,7 @@ impl DocumentEntry {
         display.mark_dirty(None, doc.bounds());
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        DocumentEntry { id, doc, view, display, task: false, ants_phase: 0 }
+        DocumentEntry { id, doc, view, display, task: false, ants_phase: 0, thumbs: Default::default() }
     }
 
     /// Takes the document's pending changes into the display (`Document.Invalidated` → `MarkDirty`, inflated by 2px as
