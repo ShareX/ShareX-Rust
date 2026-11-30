@@ -51,6 +51,9 @@ impl PixelEditorWindow {
         let Some(view_id) = self.editor.view().map(|v| v.id()) else { return };
         let scope = cell(if sprite.range_to() > sprite.range_from() { 1 } else { 0 });
         let changed = cell(false);
+        // The first preview runs here, on the window being updated; later ones come from the form's changes.
+        let first = scopes()[scope.get()].1;
+        changed.set(sharex_pixel_editor::commands::preview_effect(&mut self.editor, view_id, first, |b, m| effect(b, m)));
         let owner = cx.entity().downgrade();
         let preview = {
             let (scope, changed) = (scope.clone(), changed.clone());
@@ -63,7 +66,6 @@ impl PixelEditorWindow {
                 });
             })
         };
-        preview(cx);
         let build = {
             let (scope, preview) = (scope.clone(), preview.clone());
             move |form: &mut FormView, window: &mut Window, cx: &mut Context<FormView>| {
