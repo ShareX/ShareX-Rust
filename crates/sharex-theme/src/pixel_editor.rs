@@ -38,6 +38,11 @@ pub mod colors {
     pub const RULER_MARKER: Rgba8 = Rgba8::rgb(0xFFFFFF);
     /// A slice's name label text (`Brushes.White`).
     pub const SLICE_LABEL_TEXT: Rgba8 = Rgba8::rgb(0xFFFFFF);
+    /// The command palette (`CommandPalette`): the dimmed window behind it, the selected row, the box's shadow
+    /// (`0 10 28 0 #90000000`).
+    pub const PALETTE_BACKDROP: Rgba8 = Rgba8 { r: 0, g: 0, b: 0, a: 60 };
+    pub const PALETTE_SELECTED: Rgba8 = Rgba8::rgb(0x2F5D8C);
+    pub const PALETTE_SHADOW: Rgba8 = Rgba8 { r: 0, g: 0, b: 0, a: 0x90 };
 }
 
 /// Sizes in DIPs.
@@ -47,6 +52,10 @@ pub mod metrics {
     pub const WINDOW_HEIGHT: f32 = 880.0;
     pub const WINDOW_MIN_WIDTH: f32 = 900.0;
     pub const WINDOW_MIN_HEIGHT: f32 = 600.0;
+    /// The command palette's box: its width, its distance from the top, and the most its list grows before it scrolls.
+    pub const PALETTE_WIDTH: f32 = 580.0;
+    pub const PALETTE_TOP: f32 = 64.0;
+    pub const PALETTE_LIST_MAX_HEIGHT: f32 = 400.0;
     /// The title bar's command palette button: a 14px icon, 6 right of it (`Ui.IconButton(..., 14)`).
     pub const SEARCH_ICON_SIZE: f32 = 14.0;
     pub const SEARCH_MARGIN_RIGHT: f32 = 6.0;

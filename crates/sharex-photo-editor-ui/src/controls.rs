@@ -195,8 +195,14 @@ pub fn vsep() -> gpui::Div {
 /// `Button`: flat, a thin outline, radius 4, padding 10,2, at least 24 high, 12px text; the hover fill with a lighter
 /// outline, the pressed fill. A primary button's outline is the accent's border colour.
 pub fn button(id: impl Into<ElementId>, text: impl Into<SharedString>, accent_border: Option<Rgba8>) -> gpui::Stateful<gpui::Div> {
+    let text = text.into();
+    button_frame(id, text.clone(), accent_border).child(text)
+}
+
+/// [`button`] without its text, for a button that shows something else (named `name` for screen readers).
+pub fn button_frame(id: impl Into<ElementId>, name: impl Into<SharedString>, accent_border: Option<Rgba8>) -> gpui::Stateful<gpui::Div> {
     let border = accent_border.unwrap_or(BUTTON_BORDER);
-    sharex_ui::a11y::button(div().id(id), text.into())
+    sharex_ui::a11y::button(div().id(id), name.into())
         .flex_none()
         .min_h(px(24.0))
         .px(px(10.0))

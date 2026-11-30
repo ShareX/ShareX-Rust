@@ -8,6 +8,7 @@ mod common;
 use common::{GoldenFile, Rng, buffer, colors, hex, ops_dump};
 use serde_json::{Value, json};
 use sharex_l10n::{pixel_editor as text, tr};
+use sharex_pixel_editor::commands;
 use sharex_pixel_editor::editor::Editor;
 use sharex_pixel_editor::painter::{BrushPattern, DitherMode, Ink, SymmetryMode};
 use sharex_pixel_editor::selection::SelectionMode;
@@ -247,6 +248,19 @@ fn run(fixture: &str, steps: &[Value]) -> Value {
             "commitFloating" => e.commit_floating(),
             "frame" => e.go_to_frame(step["frame"].as_i64().unwrap() as i32, false),
             "snap" => snaps.push(snapshot(e, &tools)),
+            "range" => {
+                let n = |k: &str| step[k].as_i64().unwrap() as i32;
+                e.sprite_mut().unwrap().set_range(n("from"), n("to"), n("active"));
+            }
+            "command" => {
+                // `Execute`: a command that can't run now does nothing; the C# side wrote whether it could.
+                if step["can"].as_bool().unwrap() {
+                    let flag = |name: &str| step[name].as_bool().unwrap();
+                    commands::prepare(e, &mut tools, flag("keepsFloating"), flag("stopsPlayback"));
+                    let id = step["id"].as_str().unwrap();
+                    assert!(commands::run(e, &mut tools, id), "{id} is not a core command");
+                }
+            }
             other => panic!("step {other}"),
         }
     }

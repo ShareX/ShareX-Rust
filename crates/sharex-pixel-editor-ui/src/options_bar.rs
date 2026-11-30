@@ -17,6 +17,14 @@ use sharex_pixel_editor::settings::{EditorSettings, TiledMode};
 use sharex_theme::photo_editor::{colors as c, metrics as m};
 use sharex_ui::{hsla, icon};
 
+use std::rc::Rc;
+use std::sync::Arc;
+
+use sharex_pixel_editor::raster;
+use sharex_pixel_editor::tools::ToolId;
+use sharex_pixel_editor::PointI;
+
+use crate::brush_library;
 use crate::options::{self, Item, OnInt};
 use crate::window::PixelEditorWindow;
 
@@ -28,7 +36,13 @@ pub(crate) struct OptionsBarState {
     inputs: Vec<Option<NumberInput>>,
     pub(crate) open_combo: Option<usize>,
     pub(crate) preset_menu: Option<Entity<sharex_ui::flyout::FlyoutMenu>>,
+    /// The brush library's menu and where it opened (`ContextMenu.Open`: at the pointer).
+    pub(crate) brush_menu: Option<(gpui::Point<gpui::Pixels>, Entity<sharex_ui::flyout::FlyoutMenu>)>,
+    pub(crate) previews: crate::brush_library::PreviewCache,
 }
+
+/// Runs a step on the window from a menu item.
+type RunOnWindow = Rc<dyn Fn(&mut gpui::App, Rc<dyn Fn(&mut PixelEditorWindow, &mut Window, &mut Context<PixelEditorWindow>)>)>;
 
 struct NumberInput {
     state: Entity<InputState>,
@@ -211,7 +225,7 @@ impl PixelEditorWindow {
                     .tooltip(chrome::tooltip(tr(tool.title()).to_owned()))
                     .child(icon(icons::CHEVRON_DOWN, 10.0, c::TEXT))
                     .gap(px(3.0))
-                    .on_click(cx.listener(|v, _, window, cx| v.open_preset_menu(window, cx))),
+                    .on_click(cx.listener(|v, _, _, cx| v.open_preset_menu(cx))),
             )
             .when_some(self.options_bar.preset_menu.clone(), |d, menu| {
                 d.child(div().absolute().top(px(30.0)).left_0().child(deferred(anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
@@ -246,6 +260,135 @@ impl PixelEditorWindow {
             .items_center()
             .child(left)
             .child(div().flex_none().ml(px(12.0)).flex().items_center().gap(px(6.0)).children(toggles))
+            .when_some(self.options_bar.brush_menu.clone(), |d, (at, menu)| {
+                d.child(div().absolute().top_0().left_0().child(deferred(anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
+            })
+    }
+
+    /// `BrushLibrary.CreatePicker`: the brush in use (16 square, the standard brush at most 16 big) and a chevron in a
+    /// `Button` with padding 5,3; a click opens the library's menu.
+    fn brush_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let set = &self.editor.settings;
+        let tip = self.editor.custom_tip.clone().unwrap_or_else(|| raster::brush_tip(set.brush_size.min(16), set.brush_round));
+        let (_, image) = self.options_bar.previews.get(&tip, 16.0, 16.0, window.scale_factor());
+        let name = tr(s::Options_Brushes).to_owned();
+        controls::button_frame("px-brush-picker", name.clone(), None)
+            .px(px(5.0))
+            .py(px(3.0))
+            .gap(px(4.0))
+            .tooltip(chrome::tooltip(name))
+            .child(div().size(px(16.0)).children(image.map(|i| gpui::img(gpui::ImageSource::Render(i)).size(px(16.0)))))
+            .child(icon(icons::CHEVRON_DOWN, 10.0, c::TEXT))
+            .on_click(cx.listener(|v, _, window, cx| v.open_brush_menu(window, cx)))
+            .into_any_element()
+    }
+
+    pub(crate) fn close_brush_menu(&mut self) {
+        self.options_bar.brush_menu = None;
+        self.options_bar.previews.pinned.clear();
+    }
+
+    /// `BrushLibrary.BuildMenu`: the standard brush, the library's brushes (`W x H`, the one in use checked), Define
+    /// brush (with a selection) and Remove brush (when the one in use is in the library).
+    fn open_brush_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.options_bar.brush_menu.is_some() {
+            self.close_brush_menu();
+            cx.notify();
+            return;
+        }
+        let scale = window.scale_factor();
+        let previews = &mut self.options_bar.previews;
+        let (key, standard) = previews.get(&raster::brush_tip(5, self.editor.settings.brush_round), 16.0, 16.0, scale);
+        let mut pinned = vec![key];
+        let current = self.editor.custom_tip.as_deref().map(brush_library::encode);
+        let mut brushes = Vec::new();
+        for code in &self.editor.settings.brushes {
+            let Some(tip) = brush_library::decode(code) else { continue };
+            let (l, t, r, b) = brush_library::bounds(&tip);
+            let (key, image) = previews.get(&tip, 24.0, 16.0, scale);
+            pinned.push(key);
+            brushes.push((Some(code) == current.as_ref(), format!("{} \u{d7} {}", r - l, b - t), tip, image));
+        }
+        previews.pinned = pinned;
+        let can_define = self.editor.sprite().is_some_and(|s| s.selection.is_some());
+        let removable = current.clone().filter(|c| self.editor.settings.brushes.contains(c));
+        let weak = cx.entity().downgrade();
+        let handle = window.window_handle();
+        // Runs `f` on the window from a menu item, after the menu's own update of the window.
+        let run: RunOnWindow = Rc::new(move |cx, f| {
+            let weak = weak.clone();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |v, cx| {
+                        v.close_brush_menu();
+                        f(v, window, cx);
+                        cx.notify();
+                    });
+                });
+            });
+        });
+        let entries = move |_: &gpui::App| {
+            use sharex_ui::flyout::{FlyoutEntry, Toggle};
+            let pick = |tip: Option<Vec<PointI>>| {
+                let run = run.clone();
+                move |cx: &mut gpui::App| {
+                    let tip = tip.clone();
+                    run(cx, Rc::new(move |v, _, _| v.pick_brush(tip.clone())))
+                }
+            };
+            let with_image = |entry: FlyoutEntry, image: &Option<Arc<gpui::RenderImage>>| match image {
+                Some(image) => entry.image_icon(image.clone()),
+                None => entry,
+            };
+            let mut out = vec![with_image(FlyoutEntry::item(tr(s::Options_StandardBrush), "", pick(None)), &standard)];
+            if !brushes.is_empty() {
+                out.push(FlyoutEntry::Separator);
+            }
+            for (checked, label, tip, image) in &brushes {
+                out.push(with_image(FlyoutEntry::item(label.clone(), "", pick(Some(tip.clone()))), image).toggle(Toggle::Radio(*checked)));
+            }
+            out.push(FlyoutEntry::Separator);
+            let define = run.clone();
+            out.push(FlyoutEntry::item(tr(s::Command_DefineBrush), "", move |cx| define(cx, Rc::new(|v, window, cx| v.execute("edit.defineBrush", window, cx)))).enabled(can_define));
+            let remove = run.clone();
+            let code = removable.clone();
+            out.push(
+                FlyoutEntry::item(tr(s::Options_RemoveBrush), "", move |cx| {
+                    let code = code.clone();
+                    remove(cx, Rc::new(move |v, _, _| {
+                        if let Some(code) = &code {
+                            v.editor.settings.brushes.retain(|b| b != code);
+                        }
+                        v.pick_brush(None);
+                    }))
+                })
+                .enabled(removable.is_some()),
+            );
+            out
+        };
+        let close = cx.entity().downgrade();
+        let look = brush_menu_look(cx);
+        let menu = cx.new(move |_| {
+            sharex_ui::flyout::FlyoutMenu::new("px-brush-menu", entries, move |_, cx| {
+                let _ = close.update(cx, |v, cx| {
+                    v.close_brush_menu();
+                    cx.notify();
+                });
+            })
+            .look(look)
+            .priority(4)
+        });
+        self.options_bar.brush_menu = Some((window.mouse_position(), menu));
+        cx.notify();
+    }
+
+    /// `Pick`: the brush in use (`None` for the standard one); a tool that doesn't paint gives way to the Pencil.
+    pub(crate) fn pick_brush(&mut self, tip: Option<Vec<PointI>>) {
+        self.editor.custom_tip = tip;
+        if !self.tools.active_id().is_paint() {
+            self.tools.select(&mut self.editor, ToolId::Pencil);
+        }
+        self.editor.invalidate_overlay();
     }
 
     /// One option.
@@ -330,8 +473,7 @@ impl PixelEditorWindow {
                         .cursor_pointer(),
                 )
                 .into_any_element(),
-            // The brush library comes with the toolbar (#125, part 4c).
-            Item::BrushPicker => div().into_any_element(),
+            Item::BrushPicker => self.brush_picker(window, cx),
         }
     }
 
@@ -402,6 +544,7 @@ impl PixelEditorWindow {
     /// Whether a text box of the window has the keyboard (`IsTextInput`): the zoom box or a number box of the bar.
     pub(crate) fn typing_in_text_box(&self, window: &Window, cx: &gpui::App) -> bool {
         self.zoom_box.read(cx).focus_handle(cx).is_focused(window)
+            || self.palette_has_keyboard(window, cx)
             || self.options_bar.inputs.iter().flatten().any(|n| n.state.read(cx).focus_handle(cx).is_focused(window))
     }
 
@@ -427,21 +570,25 @@ impl PixelEditorWindow {
 
     /// A press outside the open preset menu or combo list closes it and goes no further (`Popup` light dismiss).
     pub(crate) fn options_popup_layer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.options_bar.preset_menu.is_none() && self.options_bar.open_combo.is_none() {
+        if self.options_bar.preset_menu.is_none() && self.options_bar.open_combo.is_none() && self.options_bar.brush_menu.is_none() && !self.toolbar_flyout_open() {
             return None;
         }
         let view = cx.entity().downgrade();
-        Some(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
+        // The brush menu is a `ContextMenu`, which passes the press that closes it on; the others are popups.
+        let kind = if self.options_bar.brush_menu.is_some() { sharex_ui::dismiss::Kind::ContextMenu } else { sharex_ui::dismiss::Kind::Popup };
+        Some(sharex_ui::flyout::dismiss_layer(kind, move |_, cx| {
             let _ = view.update(cx, |v, cx| {
                 v.options_bar.preset_menu = None;
                 v.options_bar.open_combo = None;
+                v.close_brush_menu();
+                v.close_toolbar_flyout();
                 cx.notify();
             });
         }))
     }
 
     /// The preset button's menu: the tools of the active tool's group (`MenuFlyout` of `Tools.GroupOf(tool).Tools`).
-    fn open_preset_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_preset_menu(&mut self, cx: &mut Context<Self>) {
         if self.options_bar.preset_menu.take().is_some() {
             cx.notify();
             return;
@@ -450,7 +597,6 @@ impl PixelEditorWindow {
         let weak = cx.entity().downgrade();
         let close = weak.clone();
         let look = chrome::menu_look(cx);
-        let handle = window.window_handle();
         let menu = cx.new(move |_| {
             sharex_ui::flyout::FlyoutMenu::new(
                 "px-preset-menu",
@@ -460,7 +606,9 @@ impl PixelEditorWindow {
                         .map(|&tool| {
                             let weak = weak.clone();
                             sharex_ui::flyout::FlyoutEntry::item(tr(tool.title()), tool_icon(tool), move |cx| {
-                                let _ = handle.update(cx, |_, _, cx| {
+                                // The menu's window is being updated while the item runs.
+                                let weak = weak.clone();
+                                cx.defer(move |cx| {
                                     let _ = weak.update(cx, |v, cx| {
                                         v.options_bar.preset_menu = None;
                                         v.tools.select(&mut v.editor, tool);
@@ -484,6 +632,20 @@ impl PixelEditorWindow {
         self.options_bar.preset_menu = Some(menu);
         cx.notify();
     }
+}
+
+/// The brush menu's look: a `ContextMenu` of the editor's theme, measured on the C# brush menu. Its text is 13px, its
+/// radio column (16, then 12) shows only once a brush is checked, and the 16px previews have a column of their own,
+/// 12 before the text.
+fn brush_menu_look(cx: &gpui::App) -> std::rc::Rc<sharex_ui::flyout::MenuLook> {
+    let mut look = (*chrome::menu_look(cx)).clone();
+    look.text_size = 13.0;
+    look.check_gap = 12.0;
+    look.check_column_when_checked = true;
+    look.icon_column = 16.0;
+    look.icon_size = 16.0;
+    look.icon_gap = 12.0;
+    std::rc::Rc::new(look)
 }
 
 #[cfg(test)]

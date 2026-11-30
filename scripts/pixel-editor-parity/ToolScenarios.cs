@@ -9,6 +9,7 @@ using ShareX.PixelEditor.Core;
 using ShareX.PixelEditor.Integration;
 using ShareX.PixelEditor.Tools;
 using ShareX.PixelEditor.UI;
+using ShareX.PixelEditor.UI.Commands;
 using SkiaSharp;
 using static PixelEditorRef.Golden;
 
@@ -76,6 +77,10 @@ public static class ToolScenarios
         public Script CommitFloating() => Add("commitFloating");
         public Script Frame(int frame) => Add("frame", new JsonObject { ["frame"] = frame });
         public Script Snap() => Add("snap");
+        /// <summary>A menu or keyboard command, as the window runs it (`Execute`).</summary>
+        public Script Command(string id) => Add("command", new JsonObject { ["id"] = id });
+        /// <summary>Selects frames `from` to `to` in the timeline with `active` the active one.</summary>
+        public Script Range(int from, int to, int active) => Add("range", new JsonObject { ["from"] = from, ["to"] = to, ["active"] = active });
     }
 
     // ------------------------------------------------------------------ fixtures
@@ -240,6 +245,47 @@ public static class ToolScenarios
         yield return ("hand_zoom", "blocks", S().Tool(ToolId.Zoom).Down(4.5, 4.5).Up(4.5, 4.5).Down(4.5, 4.5).Up(4.5, 4.5).Snap().Down(2.5, 2.5, "A").Up(2.5, 2.5, "A").Snap()
             .Down(1, 1, "", true).Tool(ToolId.Hand).Down(3, 3).Drag(5.5, 4.25).Drag(-80, -90).Up(-80, -90));
         yield return ("shortcuts", "blank", S().Shortcut("U").Shortcut("U", "S").Shortcut("U").Shortcut("U").Snap().Shortcut("M", "C").Shortcut("X").Shortcut("V"));
+
+        // Commands that change only the document (`EditorCommands`)
+        yield return ("commands_fill_clear", "blocks", S().Fg(0xFF3080C0).SelectRect(2, 3, 9, 11).Command("edit.fill").Snap().Fg(0xFFE04020).Command("edit.stroke").Snap()
+            .Command("select.inverse").Command("edit.clear").Snap().Command("select.none").Command("edit.fill").Snap().Command("edit.clear").Snap().Command("edit.undo")
+            .Command("edit.undo").Command("edit.redo").Snap());
+        yield return ("commands_transform", "blocks", S().Command("edit.flipHorizontal").Snap().Command("edit.rotate180").Snap().Command("edit.rotateCW").Snap()
+            .SelectRect(1, 1, 7, 5).Command("edit.flipVertical").Snap().SelectRect(3, 2, 12, 9).Command("edit.rotateCCW").Snap().Paste(2, 2, 5, 3, 7)
+            .Command("edit.flipHorizontal").Command("edit.rotateCW").Snap().Command("edit.transform").Snap().CommitFloating().Command("edit.transform").Snap());
+        yield return ("commands_shift", "blocks", S().Command("edit.shiftLeft").Command("edit.shiftUp").Snap().SelectRect(4, 4, 11, 9).Command("edit.shiftRight")
+            .Command("edit.shiftRight").Command("edit.shiftDown").Snap().Layer("Top").Command("edit.shiftLeft").Snap());
+        yield return ("commands_select", "blocks", S().Command("select.all").Snap().Command("select.inverse").Snap().Command("select.none").Command("select.inverse").Snap()
+            .Fg(0xFFFFFFFF).Command("select.byColor").Snap().Command("select.celContent").Snap().Layer("Top").Command("select.celContent").Snap().Command("select.none")
+            .Fg(0xFF123456).Command("select.byColor").Snap());
+        yield return ("commands_misc", "blocks", S().Fg(0xFF102030).Bg(0xFF405060).Command("color.swap").Snap().Command("color.default").Snap().Command("tool.brushLarger")
+            .Command("tool.brushLarger").Tool(ToolId.Eraser).Command("tool.brushSmaller").Command("tool.brushLarger").Command("tool.brushLarger").Snap()
+            .Set("BrushSize", 64).Tool(ToolId.Pencil).Command("tool.brushLarger").Set("EraserSize", 1).Tool(ToolId.Eraser).Command("tool.brushSmaller").Snap()
+            .Command("layer.above").Snap().Command("layer.above").Command("layer.below").Snap().Command("layer.below").Command("layer.below").Snap()
+            .Command("frame.next").Snap().Command("frame.next").Snap().Command("frame.previous").Command("frame.previous").Snap().Command("frame.last").Command("frame.first").Snap());
+        yield return ("commands_sprite", "blocks", S().SelectRect(3, 2, 13, 11).Command("sprite.crop").Snap().Command("edit.undo").Command("sprite.trim").Snap()
+            .Command("sprite.rotateCW").Snap().Command("sprite.rotate180").Command("sprite.flipHorizontal").Command("sprite.flipVertical").Snap().Command("sprite.rotateCCW").Snap());
+        yield return ("commands_layers", "blocks", S().Command("layer.new").Command("layer.new").Snap().Command("layer.newGroup").Snap().Command("layer.moveUp").Snap()
+            .Command("layer.moveDown").Command("layer.moveDown").Snap().Command("layer.moveToTop").Snap().Command("layer.moveToBottom").Snap().Layer("Top").Command("layer.moveDown")
+            .Command("layer.moveDown").Snap().Command("layer.duplicate").Snap().Command("layer.visible").Command("layer.lock").Command("layer.reference").Snap()
+            .Command("layer.lock").Command("layer.mergeDown").Snap().Command("layer.delete").Snap().Command("layer.flatten").Snap());
+        yield return ("commands_layers_selection", "blocks", S().SelectRect(2, 2, 9, 7).Command("layer.viaCopy").Snap().Layer("Layer 1").Command("layer.viaCut").Snap()
+            .Command("layer.newGroup").Command("layer.mergeDown").Snap().Command("layer.mergeDown").Snap());
+        yield return ("commands_frames", "blocks", S().Command("frame.new").Snap().Command("frame.newEmpty").Snap().Command("frame.newLinked").Snap().Command("cel.unlink").Snap()
+            .Command("frame.moveLeft").Snap().Command("frame.moveRight").Command("frame.moveRight").Snap().Command("cel.clear").Snap().Frame(1).Command("frame.delete").Snap()
+            .Command("frame.reverse").Command("frame.removeTag").Snap());
+        yield return ("commands_palette", "blocks", S().Fg(0xFF123456).Command("palette.addForeground").Command("palette.addForeground").Snap().Command("palette.sortHue").Snap()
+            .Command("palette.sortBrightness").Snap().Command("palette.sortSaturation").Command("palette.reverse").Snap().Command("palette.removeForeground").Snap()
+            .Command("palette.fromSprite").Snap().Command("palette.addForeground").Command("palette.removeUnused").Snap());
+        yield return ("commands_effects", "blocks", S().Command("fx.invert").Snap().SelectRect(4, 4, 12, 12).Command("fx.grayscale").Snap().Layer("Top").Command("fx.invert").Snap());
+        yield return ("commands_tiles", "tiles", S().Layer("Map").Command("tiles.removeUnused").Snap().Command("layer.convertToPixels").Snap().Command("tiles.removeUnused").Snap());
+        yield return ("commands_range", "blocks", S().Command("frame.new").Range(0, 1, 0).Command("cel.link").Snap().Command("cel.unlink").Snap().Command("frame.moveRight").Snap()
+            .Command("frame.reverse").Snap().Command("fx.invert").Command("edit.shiftLeft").Snap().Command("cel.clear").Snap().Command("frame.delete").Snap());
+        yield return ("commands_copy_frames", "blocks", S().Range(0, 1, 1).Command("frame.copy").Snap().Command("frame.paste").Snap().Frame(0).Command("frame.paste").Snap()
+            .Command("layer.new").Command("frame.copy").Command("frame.paste").Snap());
+        yield return ("commands_copy_frames_tilemap", "tiles", S().Command("frame.copy").Layer("Map").Command("frame.paste").Snap());
+        yield return ("commands_pending", "blocks", S().Tool(ToolId.Curve).Stroke((1.5, 1.5), (12.5, 12.5)).Command("color.swap").Snap().Command("edit.fill").Snap()
+            .SelectRect(2, 2, 6, 6).Paste(8, 8, 3, 3, 5).Command("edit.fill").Snap().Command("select.none").Command("edit.stroke").Snap());
     }
 
     // ------------------------------------------------------------------ running
@@ -370,6 +416,15 @@ public static class ToolScenarios
                 case "commitFloating": w.CommitFloating(); break;
                 case "frame": w.GoToFrame((int)step["frame"]!); break;
                 case "snap": snaps.Add(Snapshot(w)); break;
+                case "range": w.Sprite!.SetRange((int)step["from"]!, (int)step["to"]!, (int)step["active"]!); break;
+                case "command":
+                    // What the Rust core needs to run it as `Execute` does: the command's flags and whether it can run.
+                    EditorCommand command = CommandRegistry.Get((string)step["id"]!)!;
+                    step["keepsFloating"] = command.KeepsFloating;
+                    step["stopsPlayback"] = command.StopsPlayback;
+                    step["can"] = command.CanExecute?.Invoke(w) ?? true;
+                    w.Execute(command.Id);
+                    break;
                 default: throw new InvalidOperationException($"Unknown step {step["op"]}");
             }
         }
