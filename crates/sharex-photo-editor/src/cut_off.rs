@@ -153,7 +153,7 @@ fn bmp_header(bytes: &[u8]) -> Header {
 /// Whether a BMP's header asks for more than the decode limit (at four bytes a pixel).
 pub(crate) fn bmp_over_limit(bytes: &[u8]) -> bool {
     let (w, h) = match le32(bytes, 14) {
-        Some(12) => (le16(bytes, 18).map(|v| v as u64), le16(bytes, 20).map(|v| v as u64)),
+        Some(12..=15) => (le16(bytes, 18).map(|v| v as u64), le16(bytes, 20).map(|v| v as u64)),
         Some(_) => (le32(bytes, 18).map(|v| (v as i32).unsigned_abs() as u64), le32(bytes, 22).map(|v| (v as i32).unsigned_abs() as u64)),
         None => (None, None),
     };
@@ -358,18 +358,28 @@ pub(crate) fn decode_gif(bytes: &[u8]) -> Option<Result<Pixmap, String>> {
             Some(0x21) => {
                 let Some(&label) = bytes.get(at + 1) else { return Some(Err(CUT.into())) };
                 at += 2;
-                let mut first = true;
+                if label == 0xF9 {
+                    // Wuffs takes exactly one 4-byte block and its terminator, and refuses anything else.
+                    let Some(block) = bytes.get(at..(at + 6).min(bytes.len())) else { return Some(Err(CUT.into())) };
+                    if block.first().is_some_and(|&n| n != 4) || block.get(5).is_some_and(|&t| t != 0) {
+                        return None;
+                    }
+                    if block.len() < 6 {
+                        return Some(Err(CUT.into()));
+                    }
+                    transparent = (block[1] & 1 != 0).then_some(block[4]);
+                    at += 6;
+                    continue;
+                }
                 loop {
                     let Some(&n) = bytes.get(at) else { return Some(Err(CUT.into())) };
                     at += 1;
                     if n == 0 {
                         break;
                     }
-                    let Some(block) = bytes.get(at..at + n as usize) else { return Some(Err(CUT.into())) };
-                    if first && label == 0xF9 && n >= 4 {
-                        transparent = (block[0] & 1 != 0).then_some(block[3]);
+                    if bytes.len() < at + n as usize {
+                        return Some(Err(CUT.into()));
                     }
-                    first = false;
                     at += n as usize;
                 }
             }
@@ -383,23 +393,19 @@ pub(crate) fn decode_gif(bytes: &[u8]) -> Option<Result<Pixmap, String>> {
     };
     let (fx, fy, fw, fh) = (fx as usize, fy as usize, fw as usize, fh as usize);
     let (w, h) = ((screen_w as usize).max(fx + fw), (screen_h as usize).max(fy + fh));
-    let mut pixmap = match canvas(w as u32, h as u32) {
-        Ok(pixmap) => pixmap,
-        Err(e) => return Some(Err(e)),
-    };
+    let transparent_image = || Some(canvas(w as u32, h as u32));
     at += 9;
     // The frame's flags, its colour table and the LZW code size; the image stays transparent until they are all there.
-    let Some(&frame_flags) = bytes.get(at) else { return Some(Ok(pixmap)) };
+    let Some(&frame_flags) = bytes.get(at) else { return transparent_image() };
     at += 1;
     let mut table = global;
     if frame_flags & 0x80 != 0 {
         let n = 3 << ((frame_flags & 7) + 1);
-        let Some(local) = bytes.get(at..at + n) else { return Some(Ok(pixmap)) };
+        let Some(local) = bytes.get(at..at + n) else { return transparent_image() };
         table = Some(local);
         at += n;
     }
-    let table = table?;
-    let Some(&literal_width) = bytes.get(at) else { return Some(Ok(pixmap)) };
+    let Some(&literal_width) = bytes.get(at) else { return transparent_image() };
     at += 1;
     // The data sub-blocks as far as they go.
     let mut data = Vec::new();
@@ -412,8 +418,13 @@ pub(crate) fn decode_gif(bytes: &[u8]) -> Option<Result<Pixmap, String>> {
         data.extend_from_slice(&bytes[at + 1..end]);
         at = end;
     }
+    let mut pixmap = match canvas(w as u32, h as u32) {
+        Ok(pixmap) => pixmap,
+        Err(e) => return Some(Err(e)),
+    };
+    // Without a colour table Wuffs' palette is opaque black.
     let mut palette = [[0u8, 0, 0, 255]; 256];
-    for (entry, rgb) in palette.iter_mut().zip(table.as_chunks::<3>().0) {
+    for (entry, rgb) in palette.iter_mut().zip(table.unwrap_or_default().as_chunks::<3>().0) {
         *entry = [rgb[0], rgb[1], rgb[2], 255];
     }
     if let Some(t) = transparent {
@@ -433,6 +444,9 @@ pub(crate) fn decode_gif(bytes: &[u8]) -> Option<Result<Pixmap, String>> {
         replicate: interlaced && transparent.is_none(),
         palette: &palette,
     };
+    if literal_width > 8 {
+        return Some(Err("bad LZW literal width".into()));
+    }
     if fw == 0 || fh == 0 {
         return Some(Ok(pixmap));
     }
@@ -483,7 +497,8 @@ impl FrameWriter<'_> {
         self.y += INTERLACE_DELTA[self.interlace];
         while self.interlace > 0 && self.y >= self.y1 {
             self.interlace -= 1;
-            self.y = self.y0 + INTERLACE_START[self.interlace];
+            // Past the last pass Wuffs' saturating add leaves the row past the frame, so later data is ignored.
+            self.y = self.y0.saturating_add(INTERLACE_START[self.interlace]);
         }
         true
     }
@@ -545,15 +560,17 @@ fn lzw(literal_width: u8, data: &[u8], mut put: impl FnMut(u8) -> bool) -> Resul
             // The previous string and its own first byte.
             stack.insert(0, head);
         }
+        // Wuffs counts a dummy entry for the first code after a clear, so the width can grow there too (at literal
+        // widths below 2).
         if let Some(p) = previous
             && next < 4096
         {
             prefix[next] = p as u16;
             suffix[next] = head;
             next += 1;
-            if next == 1 << width && width < 12 {
-                width += 1;
-            }
+        }
+        if next >= 1 << width && width < 12 {
+            width += 1;
         }
         previous = Some(code);
         for &index in stack.iter().rev() {

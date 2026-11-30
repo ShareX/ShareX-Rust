@@ -276,6 +276,7 @@ static class Part15
             ("animated.gif", Gif(6, 4, 8,
                 new GifFrame(0, 0, 6, 4, (x, y) => (x + y) % 8),
                 new GifFrame(1, 1, 3, 2, (x, y) => 7 - x, LocalTable: GifTable(4, 50)))),
+            ("interlaced_offset.gif", Gif(7, 13, 8, new GifFrame(1, 2, 5, 9, (x, y) => (x * 2 + y) % 8, Interlaced: true))),
             ("interlaced_transparent.gif", Gif(5, 11, 8, new GifFrame(0, 0, 5, 11, (x, y) => (x + y) % 8, Transparent: 3, Interlaced: true))),
             ("gdi.gif", GdiImage(9, 6, System.Drawing.Imaging.ImageFormat.Gif)),
         ];

@@ -207,6 +207,25 @@ cut animated.gif 84-84: opened
 cut animated.gif 85-85: opened
 cut animated.gif 86-86: opened
 cut animated.gif 87-125: opened
+cut interlaced_offset.gif 1-53: Could not open "interlaced_offset.gif" because it is not a supported image or the file is damaged.
+cut interlaced_offset.gif 54-57: opened
+cut interlaced_offset.gif 58-58: opened
+cut interlaced_offset.gif 59-59: opened
+cut interlaced_offset.gif 60-60: opened
+cut interlaced_offset.gif 61-61: opened
+cut interlaced_offset.gif 62-62: opened
+cut interlaced_offset.gif 63-63: opened
+cut interlaced_offset.gif 64-64: opened
+cut interlaced_offset.gif 65-65: opened
+cut interlaced_offset.gif 66-66: opened
+cut interlaced_offset.gif 67-67: opened
+cut interlaced_offset.gif 68-68: opened
+cut interlaced_offset.gif 69-69: opened
+cut interlaced_offset.gif 70-70: opened
+cut interlaced_offset.gif 71-71: opened
+cut interlaced_offset.gif 72-72: opened
+cut interlaced_offset.gif 73-73: opened
+cut interlaced_offset.gif 74-76: opened
 cut interlaced_transparent.gif 1-53: Could not open "interlaced_transparent.gif" because it is not a supported image or the file is damaged.
 cut interlaced_transparent.gif 54-57: opened
 cut interlaced_transparent.gif 58-58: opened
