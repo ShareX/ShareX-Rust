@@ -10,6 +10,7 @@ use sharex_pixel_editor::export::{self, ExportOptions};
 use sharex_pixel_editor::layers::{BlendMode, LayerKind};
 use sharex_pixel_editor::project::{self, PROJECT_EXTENSION};
 use sharex_pixel_editor::Sprite;
+use sharex_ui::save_dialog::{self, FileType};
 
 use crate::window::PixelEditorWindow;
 
@@ -77,25 +78,39 @@ impl PixelEditorWindow {
             return;
         }
         let name = suggested_name(sprite, overwrite);
-        let default_extension = Path::new(&name).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-        let dir = sprite
-            .file_path
-            .as_deref()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .or_else(|| self.services.default_folder.clone())
-            .unwrap_or_else(std::env::temp_dir);
-        let receiver = cx.prompt_for_new_path(&dir, Some(&name));
+        self.pick_save_path(&name, Vec::new(), window, cx, move |v, chosen, window, cx| {
+            let saved = match chosen {
+                Some(path) => v.save_to(view_id, path, window, cx),
+                None => false,
+            };
+            then(v, saved, window, cx);
+        });
+    }
+
+    /// `PickSaveFileAsync`: the system's save dialog in the active sprite's folder (else the default folder),
+    /// suggesting `name` and listing `types` under Save as type (none: GPUI's own dialog, All files); `then` gets the
+    /// path chosen, or `None` when the dialog was cancelled.
+    pub(crate) fn pick_save_path(
+        &self,
+        name: &str,
+        types: Vec<FileType>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Option<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let default_extension = Path::new(name).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        let dir = self.start_folder();
+        let receiver = save_dialog::prompt_for_new_path(&dir, Some(name), &types, cx);
         cx.spawn_in(window, async move |this, cx| {
             let mut chosen = receiver.await.ok().and_then(|r| r.ok()).flatten();
             // A name typed without an extension gets the suggested one (`DefaultExtension`); when that file exists, the
             // picker opens again on it so the system asks before replacing it.
-            if let Some(path) = chosen.clone().filter(|p| p.extension().is_none()) {
+            if let Some(path) = chosen.clone().filter(|p| p.extension().is_none() && !default_extension.is_empty()) {
                 let with = path.with_extension(&default_extension);
                 if with.exists() {
                     let dir = with.parent().map(Path::to_path_buf).unwrap_or_default();
                     let name = with.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    chosen = match this.update(cx, |_, cx| cx.prompt_for_new_path(&dir, Some(&name))) {
+                    chosen = match this.update(cx, |_, cx| save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx)) {
                         Ok(receiver) => receiver.await.ok().and_then(|r| r.ok()).flatten(),
                         Err(_) => None,
                     };
@@ -103,15 +118,20 @@ impl PixelEditorWindow {
                     chosen = Some(with);
                 }
             }
-            let _ = this.update_in(cx, |v, window, cx| {
-                let saved = match chosen {
-                    Some(path) => v.save_to(view_id, path, window, cx),
-                    None => false,
-                };
-                then(v, saved, window, cx);
-            });
+            let _ = this.update_in(cx, |v, window, cx| then(v, chosen, window, cx));
         })
         .detach();
+    }
+
+    /// `StartFolderAsync`: the active sprite's folder, else the default folder (else the temporary folder).
+    pub(crate) fn start_folder(&self) -> PathBuf {
+        self.editor
+            .sprite()
+            .and_then(|s| s.file_path.as_deref())
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or_else(|| self.services.default_folder.clone())
+            .unwrap_or_else(std::env::temp_dir)
     }
 
     /// The rest of `SaveAsync`: writes the view's sprite, then marks it saved under that path and remembers it.

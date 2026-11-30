@@ -693,6 +693,50 @@ pub fn toggle_layer_visible(editor: &mut Editor, layer: LayerId, solo: bool) {
     editor.commit(tr(if visible { text::History_ShowLayer } else { text::History_HideLayer }));
 }
 
+/// `TilemapDialogs.NewLayerAsync`'s change: a tilemap layer of `tile_width` x `tile_height` tiles (named "Tilemap n")
+/// above the active layer, made active; the grid takes the tile size and the empty tile is the one to paint with.
+pub fn new_tilemap_layer(editor: &mut Editor, tile_width: i32, tile_height: i32, history_name: &str) {
+    editor.commit_floating();
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let mut layer = sprite.create_pixel_layer(&unique_layer_name(sprite, tr(text::Layer_TilemapName)));
+    let new = layer.id;
+    if let Some(pixel) = layer.as_pixel_mut() {
+        pixel.tileset = Some(crate::layers::Tileset::new(tile_width, tile_height));
+    }
+    let active = sprite.active_layer();
+    sprite.add_layer(layer, active);
+    sprite.set_active_layer(Some(new));
+    editor.settings.grid_width = tile_width;
+    editor.settings.grid_height = tile_height;
+    editor.set_selected_tile(0);
+    editor.commit(history_name);
+}
+
+/// `TilemapDialogs.ConvertAsync`'s change: the active pixel layer becomes a tilemap layer of `tile_width` x
+/// `tile_height` tiles, cut from its pixels as the change is recorded; the grid takes the tile size and the first tile
+/// is the one to paint with. Returns how many tiles were made, or `None` when the active layer is not a plain pixel
+/// layer.
+pub fn convert_to_tilemap(editor: &mut Editor, tile_width: i32, tile_height: i32, history_name: &str) -> Option<usize> {
+    let sprite = editor.sprite()?;
+    let layer = sprite.active_layer().filter(|&l| sprite.pixel_layer(l).is_some_and(|p| p.tileset.is_none()))?;
+    editor.commit_floating();
+    let sprite = editor.sprite_mut()?;
+    let images: Vec<CelImageId> = sprite.pixel_layer(layer)?.cels.iter().flatten().map(|c| c.image).collect();
+    sprite.pixel_layer_mut(layer)?.tileset = Some(crate::layers::Tileset::new(tile_width, tile_height));
+    for image in images {
+        if let Some(image) = sprite.image_mut(image) {
+            image.map = None;
+            image.rendered = None;
+        }
+    }
+    editor.settings.grid_width = tile_width;
+    editor.settings.grid_height = tile_height;
+    editor.commit(history_name);
+    let tiles = editor.sprite().and_then(|s| s.pixel_layer(layer)).and_then(|p| p.tileset.as_ref()).map_or(1, |t| t.tiles.len());
+    editor.set_selected_tile(1.min(tiles as i32 - 1));
+    Some(tiles - 1)
+}
+
 /// `UniqueLayerName`: the base name with the lowest number no layer has (`Layer 3`).
 fn unique_layer_name(sprite: &Sprite, base: &str) -> String {
     let names: HashSet<String> = sprite.all_layers().iter().map(|l| l.name.clone()).collect();
@@ -1164,5 +1208,49 @@ mod tests {
         toggle_layer_visible(&mut editor, b, false);
         assert_eq!(visible(&editor), [true, false, true]);
         assert_eq!(editor.sprite().unwrap().history().names().last(), Some(tr(text::History_HideLayer)));
+    }
+
+    /// A 4 x 2 sprite: red on the left half, blue on the right.
+    fn two_colour_sprite() -> (Editor, ToolManager) {
+        let mut buffer = crate::PixelBuffer::new(4, 2);
+        for y in 0..2 {
+            for x in 0..4 {
+                buffer.set(x, y, if x < 2 { 0xFFFF_0000 } else { 0xFF00_00FF });
+            }
+        }
+        let mut editor = Editor::new(crate::settings::EditorSettings::default());
+        let mut tools = ToolManager::new();
+        tools.open_sprite(&mut editor, Sprite::from_buffer(buffer, "s", "A"), None);
+        (editor, tools)
+    }
+
+    #[test]
+    fn a_new_tilemap_layer_goes_above_the_active_one_with_the_grid_its_size() {
+        let (mut editor, _tools) = two_colour_sprite();
+        new_tilemap_layer(&mut editor, 8, 6, "New Tilemap Layer");
+        let sprite = editor.sprite().unwrap();
+        let active = sprite.active_layer().unwrap();
+        let layer = sprite.pixel_layer(active).unwrap();
+        let set = layer.tileset.as_ref().unwrap();
+        assert_eq!((set.tile_width, set.tile_height, set.tiles.len()), (8, 6, 1));
+        assert_eq!(names(&editor), [format!("{} 1", tr(text::Layer_TilemapName)), "A".to_owned()]);
+        assert_eq!((editor.settings.grid_width, editor.settings.grid_height, editor.selected_tile()), (8, 6, 0));
+        assert_eq!(editor.sprite().unwrap().history().names().last(), Some("New Tilemap Layer"));
+    }
+
+    #[test]
+    fn converting_cuts_the_layer_into_tiles_and_picks_the_first() {
+        let (mut editor, _tools) = two_colour_sprite();
+        assert_eq!(convert_to_tilemap(&mut editor, 2, 2, "Convert"), Some(2));
+        let sprite = editor.sprite().unwrap();
+        let layer = sprite.active_layer().unwrap();
+        let set = sprite.pixel_layer(layer).unwrap().tileset.as_ref().unwrap();
+        assert_eq!(set.tiles.len(), 3);
+        assert_eq!((editor.settings.grid_width, editor.settings.grid_height, editor.selected_tile()), (2, 2, 1));
+        // The pixels stay as they were, now drawn from the tiles.
+        let buffer = sprite.get_buffer(layer, 0).unwrap();
+        assert_eq!((buffer.get(0, 0), buffer.get(3, 1)), (0xFFFF_0000, 0xFF00_00FF));
+        // A tilemap layer isn't converted again.
+        assert_eq!(convert_to_tilemap(&mut editor, 2, 2, "Convert"), None);
     }
 }

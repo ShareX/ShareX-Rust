@@ -406,7 +406,8 @@ impl FormView {
                     ))
                     .into_any_element()
             }
-            Control::Note(text) => div().max_w(px(380.0)).text_color(hsla(c::TEXT_DIM)).child(text.clone()).into_any_element(),
+            // The grid cell holds it to the form's width, where it wraps (`MaxWidth = 380` within the cell).
+            Control::Note(text) => div().min_w_0().max_w(px(380.0)).text_color(hsla(c::TEXT_DIM)).child(text.clone()).into_any_element(),
             Control::Color { value, title } => {
                 let argb = value.get();
                 let fill = Rgba8 { r: (argb >> 16) as u8, g: (argb >> 8) as u8, b: argb as u8, a: (argb >> 24) as u8 };

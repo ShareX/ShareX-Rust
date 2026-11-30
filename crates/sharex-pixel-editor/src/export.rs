@@ -73,7 +73,7 @@ impl Default for ExportOptions<'_> {
 
 /// The file name of `path` split as .NET splits it: `GetFileNameWithoutExtension` and `GetExtension`. The extension
 /// runs from the last dot, with the dot, so `.png` is all extension; a name ending in a dot has none and loses the dot.
-fn split_name(path: &Path) -> (String, String) {
+pub fn split_name(path: &Path) -> (String, String) {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     match name.rfind('.') {
         Some(i) if i + 1 == name.len() => (name[..i].to_owned(), String::new()),

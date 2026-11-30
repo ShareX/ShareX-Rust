@@ -13,6 +13,9 @@
 //! tabs and the status bar ([`documents`]).
 
 mod brush_library;
+mod busy;
+mod export_dialogs;
+mod file_pickers;
 mod canvas;
 mod clipboard;
 mod color_panel;
