@@ -78,10 +78,11 @@ pub(crate) struct PropertiesPanel {
     shown_for: Option<(u64, Option<sharex_photo_editor::layer::LayerId>, bool)>,
     /// An adjustment layer's editor, made for the layer shown, and the settings it edits.
     adjustment_form: Option<(gpui::Entity<crate::form::FormView>, Rc<std::cell::RefCell<sharex_photo_editor::adjustment::AdjustmentSettings>>)>,
-    /// The document's history step and whether it had a selection when Match Color's editor was made: another step
-    /// (a selection made or changed, the panel's own change recorded) makes it again, as C#'s `Commit` refreshes the
-    /// panels.
-    adjustment_revision: Option<(u64, bool)>,
+    /// What Match Color's editor was made for ([`match_key`]): another history step (a command, an undo, a selection
+    /// changed), a selection made or dropped, or another name (Save As) makes it again, as C#'s `Commit`,
+    /// `AfterHistoryChange` and saving refresh the panels. The panel's own recorded change doesn't
+    /// (`RefreshPanelsExcept(this)`).
+    adjustment_revision: Option<MatchKey>,
     /// The text layer's content box and its change subscription, made for the layer shown.
     text_area: Option<(gpui::Entity<gpui::component::input::TextareaState>, gpui::Subscription)>,
     /// `_pendingHistory`, recorded once no change came for [`SETTLE_MS`].
@@ -108,18 +109,29 @@ impl PropertiesPanel {
         self.drawn = false;
     }
 
-    /// A panel not drawn this frame ends its sliders' drags and closes its list, and hands back an adjustment editor
-    /// to drop: shown again, it is made anew, as C#'s panel refreshes when its tab shows.
-    pub(crate) fn end_frame(&mut self) -> Option<gpui::Entity<crate::form::FormView>> {
+    /// A panel not drawn this frame ends its sliders' drags and closes its list. Behind another tab of a dock that
+    /// shows (`dock_shown`), it hands back its adjustment editor to drop: shown again, it is made anew, as C#'s panel
+    /// refreshes when its tab is selected. The whole dock hidden keeps it, as C# keeps the panel.
+    pub(crate) fn end_frame(&mut self, dock_shown: bool) -> Option<gpui::Entity<crate::form::FormView>> {
         if !self.drawn {
             for (slider, _) in self.sliders.values() {
                 slider.end_drag();
             }
             self.open_combo = None;
-            return self.adjustment_form.take().map(|(form, _)| form);
+            if dock_shown {
+                return self.adjustment_form.take().map(|(form, _)| form);
+            }
         }
         None
     }
+}
+
+/// When the Properties panel's Match Color editor is made again: the document's current history step, whether it
+/// has a selection, and its name.
+type MatchKey = (Option<sharex_photo_editor::EntryId>, bool, String);
+
+fn match_key(doc: &sharex_photo_editor::PhotoDocument) -> MatchKey {
+    (doc.history().current().map(|e| e.id()), doc.has_selection(), doc.display_name())
 }
 
 /// The text of a resolution (`{0:0} ppi`).
@@ -169,9 +181,13 @@ impl PhotoEditorWindow {
                 if v.properties.generation != generation {
                     return;
                 }
-                // `Doc.History.Push`: on the document active then.
+                // `Doc.History.Push`: on the document active then, and `RefreshPanelsExcept(this)`: the panel's own
+                // editor stays as it is.
                 if let (Some(name), Some(i)) = (v.properties.pending.take(), v.active) {
                     v.docs[i].doc.commit(&name);
+                    if v.properties.adjustment_revision.is_some() {
+                        v.properties.adjustment_revision = Some(match_key(&v.docs[i].doc));
+                    }
                 }
                 cx.notify();
             });
@@ -391,7 +407,7 @@ impl PhotoEditorWindow {
         if crate::adjustment_editor::PORTED_KINDS.contains(&kind) {
             // Settings changed elsewhere (an undo, the History panel): the editor is made again from the layer's, as
             // `Refresh` builds it. Not while the panel's own change waits to be recorded.
-            let revision = Some((self.docs[i].doc.history().revision(), self.docs[i].doc.has_selection()));
+            let revision = Some(match_key(&self.docs[i].doc));
             let stale_settings = self.properties.pending.is_none() && self.properties.adjustment_form.as_ref().is_some_and(|(_, shared)| *shared.borrow() != settings);
             // Match Color's editor reads the selection (Use Selection in Target and its measure).
             let stale_selection = kind == sharex_photo_editor::adjustment::AdjustmentKind::MatchColor && revision != self.properties.adjustment_revision;
