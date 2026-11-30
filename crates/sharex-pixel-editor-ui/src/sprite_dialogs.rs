@@ -46,7 +46,7 @@ pub(crate) fn proportional(value: i32, to: i32, from: i32) -> i32 {
 impl PixelEditorWindow {
     /// Opens a form dialog over this window and runs `done` on the window when OK is pressed.
     #[allow(clippy::too_many_arguments)]
-    fn form_dialog(
+    pub(crate) fn form_dialog(
         &mut self,
         title: String,
         width: f32,

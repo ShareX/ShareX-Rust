@@ -104,6 +104,13 @@ impl PixelEditorWindow {
         cx.notify();
     }
 
+    /// `ShowPanel`: the panel's group shows it, open; a panel in no group goes at the end of the last one.
+    pub(crate) fn show_panel(&mut self, id: &str, cx: &mut Context<Self>) {
+        dock::show(&mut self.dock.layout, id);
+        self.dock.changed();
+        cx.notify();
+    }
+
     /// `ResetLayout`.
     pub(crate) fn reset_panels(&mut self) {
         self.dock.layout = default_layout();
