@@ -517,6 +517,48 @@ pub fn remove_palette_color(editor: &mut Editor, index: usize) {
     editor.commit(tr(text::Palette_RemoveColor));
 }
 
+/// `ReplacePaletteColor`: palette colour `index` becomes `color`, and the pixels of unlocked layers that used it
+/// (matched without alpha) take it too, keeping their own alpha unless the new colour is translucent; the foreground
+/// and background follow.
+pub fn replace_palette_color(editor: &mut Editor, index: usize, color: u32) {
+    if editor.sprite().is_none_or(|s| index >= s.palette.len() || s.palette[index] == color) {
+        return;
+    }
+    editor.commit_floating();
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let old = sprite.palette[index];
+    sprite.palette[index] = color;
+    let mut done = HashSet::new();
+    for layer in sprite.pixel_layer_ids() {
+        if sprite.is_effectively_locked(layer) {
+            continue;
+        }
+        for frame in 0..sprite.frame_count() {
+            let Some(cel) = sprite.get_cel(layer, frame) else { continue };
+            if !done.insert(cel.image) {
+                continue;
+            }
+            let uses = sprite.get_buffer(layer, frame).is_some_and(|b| b.pixels().iter().any(|&p| p >> 24 != 0 && (p & 0xFF_FFFF) == (old & 0xFF_FFFF)));
+            if !uses {
+                continue;
+            }
+            let target = sprite.get_writable(layer, frame);
+            for p in target.pixels_mut() {
+                if *p >> 24 != 0 && (*p & 0xFF_FFFF) == (old & 0xFF_FFFF) {
+                    *p = if color >> 24 == 255 { (color & 0xFF_FFFF) | (*p & 0xFF00_0000) } else { color };
+                }
+            }
+        }
+    }
+    if editor.foreground() == old {
+        editor.set_foreground(color);
+    }
+    if editor.background() == old {
+        editor.set_background(color);
+    }
+    editor.commit(tr(text::History_EditPaletteColor));
+}
+
 fn sort_palette(editor: &mut Editor, by: SortBy, name: &str) {
     let Some(sprite) = editor.sprite() else { return };
     let sorted = palettes::sort(&sprite.palette, by);

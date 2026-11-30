@@ -79,6 +79,8 @@ public static class ToolScenarios
         public Script Snap() => Add("snap");
         /// <summary>A menu or keyboard command, as the window runs it (`Execute`).</summary>
         public Script Command(string id) => Add("command", new JsonObject { ["id"] = id });
+        /// <summary>`EditorCommands.ReplacePaletteColor`, as the Palette panel's swatch menu runs it.</summary>
+        public Script ReplacePalette(int index, uint color) => Add("replacePalette", new JsonObject { ["index"] = index, ["color"] = Hex(color) });
         /// <summary>Selects frames `from` to `to` in the timeline with `active` the active one.</summary>
         public Script Range(int from, int to, int active) => Add("range", new JsonObject { ["from"] = from, ["to"] = to, ["active"] = active });
     }
@@ -284,6 +286,8 @@ public static class ToolScenarios
         yield return ("commands_copy_frames", "blocks", S().Range(0, 1, 1).Command("frame.copy").Snap().Command("frame.paste").Snap().Frame(0).Command("frame.paste").Snap()
             .Command("layer.new").Command("frame.copy").Command("frame.paste").Snap());
         yield return ("commands_copy_frames_tilemap", "tiles", S().Command("frame.copy").Layer("Map").Command("frame.paste").Snap());
+        yield return ("palette_replace", "blocks", S().Fg(0xFF808080).Command("palette.addForeground").Command("palette.fromSprite").Snap().ReplacePalette(0, 0xFF20C040).Snap()
+            .LayerFlags("Top", true, true).ReplacePalette(1, 0x8010A0F0).Snap().ReplacePalette(1, 0x8010A0F0).Snap());
         yield return ("commands_pending", "blocks", S().Tool(ToolId.Curve).Stroke((1.5, 1.5), (12.5, 12.5)).Command("color.swap").Snap().Command("edit.fill").Snap()
             .SelectRect(2, 2, 6, 6).Paste(8, 8, 3, 3, 5).Command("edit.fill").Snap().Command("select.none").Command("edit.stroke").Snap());
     }
@@ -417,6 +421,7 @@ public static class ToolScenarios
                 case "frame": w.GoToFrame((int)step["frame"]!); break;
                 case "snap": snaps.Add(Snapshot(w)); break;
                 case "range": w.Sprite!.SetRange((int)step["from"]!, (int)step["to"]!, (int)step["active"]!); break;
+                case "replacePalette": EditorCommands.ReplacePaletteColor(w, (int)step["index"]!, uint.Parse((string)step["color"]!, NumberStyles.HexNumber)); break;
                 case "command":
                     // What the Rust core needs to run it as `Execute` does: the command's flags and whether it can run.
                     EditorCommand command = CommandRegistry.Get((string)step["id"]!)!;
