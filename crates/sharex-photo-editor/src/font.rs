@@ -200,6 +200,16 @@ impl Font {
         resolve(family, false, false).is_some()
     }
 
+    /// The revision of the font file this font draws with (`head.fontRevision`, 16.16 fixed point), to tell versions of
+    /// a font apart; `None` without a face or a readable `head` table.
+    pub fn revision(&self) -> Option<u32> {
+        self.with_face(|face| {
+            let head = face.raw_face().table(Tag::from_bytes(b"head"))?;
+            Some(u32::from_be_bytes(head.get(4..8)?.try_into().ok()?))
+        })
+        .flatten()
+    }
+
     pub(crate) fn with_face<R>(&self, f: impl FnOnce(&Face) -> R) -> Option<R> {
         let id = self.face?;
         database()

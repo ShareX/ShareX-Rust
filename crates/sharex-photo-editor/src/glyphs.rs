@@ -119,7 +119,8 @@ struct CachedStrike {
     system: SystemStrike,
     glyphs: Mutex<HashMap<GlyphKey, Option<Arc<GlyphMask>>>>,
     advances: Mutex<HashMap<u16, f32>>,
-    metrics: OnceLock<Option<SystemMetrics>>,    outlines: Mutex<HashMap<u16, Option<Arc<Outline>>>>,
+    metrics: OnceLock<Option<SystemMetrics>>,
+    outlines: Mutex<HashMap<u16, Option<Arc<Outline>>>>,
 }
 
 /// A glyph outline from the system scaler context, and whether it fills even-odd.
@@ -176,7 +177,8 @@ fn outline_path(outline: &Outline, m: [f32; 4], offset: (f32, f32)) -> Option<ti
 /// A character's glyph as the system font manager maps it (`SkTypeface::unicharsToGlyphs`), cached; `None` where the
 /// core reads the font's `cmap` itself.
 pub(crate) fn glyph_index(face: GlyphFace, c: char) -> Option<u16> {
-    static GLYPHS: OnceLock<Mutex<HashMap<(GlyphFace, char), Option<u16>>>> = OnceLock::new();
+    type Glyphs = Mutex<HashMap<(GlyphFace, char), Option<u16>>>;
+    static GLYPHS: OnceLock<Glyphs> = OnceLock::new();
     let cache = GLYPHS.get_or_init(Default::default);
     if let Some(&found) = cache.lock().unwrap().get(&(face, c)) {
         return found;
@@ -219,7 +221,6 @@ impl PathStrike {
         })
     }
 }
-
 
 /// The cached strike for a face and rec, made when it isn't cached.
 fn cached_strike(face: GlyphFace, real_size: f32, xform: [f32; 4], aliased: bool) -> Option<Arc<CachedStrike>> {

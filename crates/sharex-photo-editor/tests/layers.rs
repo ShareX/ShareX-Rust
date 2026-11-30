@@ -635,4 +635,3 @@ fn vector_sample() -> VectorPath {
 fn paths_follow_history_as_in_csharp() {
     assert_eq!(produce_paths(), read_text("paths.txt"));
 }
-

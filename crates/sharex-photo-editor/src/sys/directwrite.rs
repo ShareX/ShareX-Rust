@@ -120,7 +120,8 @@ fn system_face(font: &IDWriteFont) -> Option<SystemFace> {
 /// The font faces glyphs are drawn with, by `GlyphFace` number: the faces `match_face` found, as Skia's typeface keeps
 /// the face `CreateFontFace` made from the matched font (with its simulations), each made again in an isolated factory
 /// (see [`isolated`]), with what makes it that face: its file, index, simulations and axis values.
-struct Faces(Vec<(FaceKey, IDWriteFontFace)>);
+/// Each face is kept with whether it was made in the isolated factory, whose glyph run analyses it then needs.
+struct Faces(Vec<(FaceKey, IDWriteFontFace, bool)>);
 
 type FaceKey = (PathBuf, u32, i32, Vec<([u8; 4], u32)>);
 
@@ -137,6 +138,7 @@ fn isolated() -> Option<&'static IDWriteFactory6> {
 /// fails.
 fn isolated_face(face: &IDWriteFontFace, path: &std::path::Path, index: u32, axes: &[([u8; 4], f32)]) -> Option<IDWriteFontFace> {
     let factory = isolated()?;
+    let _lock = dw_lock();
     let name: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         let file = factory.CreateFontFileReference(PCWSTR(name.as_ptr()), None).ok()?;
@@ -173,11 +175,14 @@ fn dw_lock() -> std::sync::MutexGuard<'static, ()> {
 fn register(face: IDWriteFontFace, path: &std::path::Path, index: u32, axes: &[([u8; 4], f32)]) -> GlyphFace {
     let key: FaceKey = (path.to_path_buf(), index, unsafe { face.GetSimulations() }.0, axes.iter().map(|(t, v)| (*t, v.to_bits())).collect());
     let mut faces = faces().lock().unwrap();
-    if let Some(i) = faces.0.iter().position(|(k, _)| *k == key) {
+    if let Some(i) = faces.0.iter().position(|(k, _, _)| *k == key) {
         return GlyphFace(i as u32);
     }
-    let face = isolated_face(&face, path, index, axes).unwrap_or(face);
-    faces.0.push((key, face));
+    let (face, isolated) = match isolated_face(&face, path, index, axes) {
+        Some(made) => (made, true),
+        None => (face, false),
+    };
+    faces.0.push((key, face, isolated));
     GlyphFace(faces.0.len() as u32 - 1)
 }
 
@@ -250,9 +255,9 @@ pub(crate) struct Strike {
 
 impl Strike {
     pub(crate) fn new(face: GlyphFace, spec: &StrikeSpec) -> Option<Strike> {
-        let face = faces().lock().unwrap().0.get(face.0 as usize)?.1.clone();
+        let (face, in_isolated) = faces().lock().unwrap().0.get(face.0 as usize).map(|(_, f, i)| (f.clone(), *i))?;
         let _lock = dw_lock();
-        let factory: IDWriteFactory = match isolated() {
+        let factory: IDWriteFactory = match isolated().filter(|_| in_isolated) {
             Some(f) => f.cast().ok()?,
             None => unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()? },
         };
@@ -372,10 +377,10 @@ impl Strike {
         if let Some(image) = self.mask(glyph, sub_x, sub_y, self.rendering, self.texture) {
             return image;
         }
-        if self.texture != DWRITE_TEXTURE_ALIASED_1x1 || self.antialias == DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE {
-            if let Some(image) = self.mask(glyph, sub_x, sub_y, DWRITE_RENDERING_MODE_ALIASED, DWRITE_TEXTURE_ALIASED_1x1) {
-                return image;
-            }
+        if (self.texture != DWRITE_TEXTURE_ALIASED_1x1 || self.antialias == DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE)
+            && let Some(image) = self.mask(glyph, sub_x, sub_y, DWRITE_RENDERING_MODE_ALIASED, DWRITE_TEXTURE_ALIASED_1x1)
+        {
+            return image;
         }
         GlyphImage::Outline
     }
