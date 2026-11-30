@@ -1,0 +1,301 @@
+//! Edit > Keyboard Shortcuts (`ShortcutsDialog`): every command with its gesture, searchable, each gesture box taking
+//! the key combination pressed in it; a gesture moves away from any other command that had it; Use Defaults; OK
+//! keeps the gestures that differ from the defaults.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+
+use gpui::component::input::{InputEvent, InputState};
+use gpui::prelude::*;
+use gpui::{App, Context, Entity, FocusHandle, KeyDownEvent, SharedString, Subscription, WeakEntity, Window, div, px};
+use sharex_l10n::{photo_editor as s, tr};
+use sharex_theme::photo_editor::colors as c;
+use sharex_ui::hsla;
+
+use crate::commands::{self, Command, Gesture};
+use crate::window::PhotoEditorWindow;
+
+/// The gestures being edited, by command id (`edits`): an entry overrides the default; an empty one removes it.
+pub(crate) type Edits = BTreeMap<String, String>;
+
+/// A command's gesture text as the box shows it: its edit, else its default.
+pub(crate) fn current<'a>(edits: &'a Edits, command: &'a Command) -> &'a str {
+    edits.get(&command.id).map(String::as_str).unwrap_or_else(|| command.gesture.as_deref().unwrap_or(""))
+}
+
+/// `CommandRegistry.Commands.Values.OrderBy(c => c.Id)`: the culture's order, which for these ids is the letters'
+/// order ignoring case, then lower case first.
+pub(crate) fn ordered() -> Vec<&'static Command> {
+    let mut all: Vec<&'static Command> = commands::all().iter().collect();
+    all.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()).then_with(|| b.id.cmp(&a.id)));
+    all
+}
+
+/// Whether a command shows for the search text: its text or its id contains it, ignoring case.
+pub(crate) fn shown(command: &Command, term: &str) -> bool {
+    let term = term.to_lowercase();
+    term.is_empty() || command.text.to_lowercase().contains(&term) || command.id.to_lowercase().contains(&term)
+}
+
+/// The Avalonia `Key` name of a GPUI key (what the box records), or `None` for a key it doesn't record.
+pub(crate) fn avalonia_key(key: &str) -> Option<String> {
+    let named = match key {
+        "=" | "+" => "OemPlus",
+        "-" | "_" => "OemMinus",
+        "," | "<" => "OemComma",
+        "." | ">" => "OemPeriod",
+        "/" | "?" => "OemQuestion",
+        ";" | ":" => "OemSemicolon",
+        "'" | "\"" => "OemQuotes",
+        "[" | "{" => "OemOpenBrackets",
+        "]" | "}" => "OemCloseBrackets",
+        "\\" | "|" => "OemPipe",
+        "`" | "~" => "OemTilde",
+        "backspace" => "Back",
+        "enter" => "Enter",
+        "escape" => "Escape",
+        "space" => "Space",
+        "delete" => "Delete",
+        "insert" => "Insert",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "PageUp",
+        "pagedown" => "PageDown",
+        "up" => "Up",
+        "down" => "Down",
+        "left" => "Left",
+        "right" => "Right",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return Some(named.to_string());
+    }
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphabetic() => Some(c.to_ascii_uppercase().to_string()),
+        (Some(c), None) if c.is_ascii_digit() => Some(format!("D{c}")),
+        _ if key.len() > 1 && key.starts_with('f') && key[1..].chars().all(|c| c.is_ascii_digit()) => Some(key.to_uppercase()),
+        _ => None,
+    }
+}
+
+/// What a key press in a gesture box does (`gesture.KeyDown`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Press {
+    /// Tab: the keyboard moves on.
+    Pass,
+    /// Backspace alone: no gesture.
+    Clear,
+    /// The combination, recorded.
+    Record(Gesture),
+    /// A key the box doesn't record.
+    Ignore,
+}
+
+pub(crate) fn press(key: &str, ctrl: bool, shift: bool, alt: bool, meta: bool) -> Press {
+    let plain = !(ctrl || shift || alt || meta);
+    if key == "backspace" && plain {
+        return Press::Clear;
+    }
+    if key == "tab" {
+        return Press::Pass;
+    }
+    match avalonia_key(key) {
+        Some(k) => Press::Record(Gesture { ctrl, shift, alt, meta, key: k }),
+        None => Press::Ignore,
+    }
+}
+
+/// Records `gesture` for `id`, and takes it away from every other command whose gestures had it (a gesture runs one
+/// command). Returns whether one moved.
+pub(crate) fn record(edits: &mut Edits, id: &str, gesture: &Gesture) -> bool {
+    edits.insert(id.to_string(), commands::display(gesture));
+    let mut moved = false;
+    for other in commands::all() {
+        if other.id == id {
+            continue;
+        }
+        let text = current(edits, other).to_string();
+        let parts: Vec<String> = text.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+        let kept: Vec<String> = parts.iter().filter(|p| !commands::parse(p).is_some_and(|g| g.key == gesture.key && g.ctrl == gesture.ctrl && g.shift == gesture.shift && g.alt == gesture.alt && g.meta == gesture.meta)).cloned().collect();
+        if kept.len() == parts.len() {
+            continue;
+        }
+        edits.insert(other.id.clone(), kept.join(", "));
+        moved = true;
+    }
+    moved
+}
+
+/// OK: the edits that differ from the defaults.
+pub(crate) fn changed_only(edits: &Edits) -> Edits {
+    edits.iter().filter(|(id, v)| commands::get(id).map(|c| c.gesture.as_deref().unwrap_or("")) != Some(v.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+/// The dialog's body: the search box, then the commands.
+pub(crate) struct ShortcutsView {
+    edits: Rc<RefCell<Edits>>,
+    filter: Entity<InputState>,
+    focus: HashMap<String, FocusHandle>,
+    scroll: gpui::ScrollHandle,
+    _subscription: Subscription,
+}
+
+impl ShortcutsView {
+    fn new(edits: Rc<RefCell<Edits>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr(s::ShortcutsDialog_SearchCommands)));
+        let subscription = cx.subscribe_in(&filter, window, |_, _, e: &InputEvent, _, cx| {
+            if let InputEvent::Change = e {
+                cx.notify();
+            }
+        });
+        filter.update(cx, |s, cx| s.focus(window, cx));
+        ShortcutsView { edits, filter, focus: HashMap::new(), scroll: gpui::ScrollHandle::new(), _subscription: subscription }
+    }
+
+    fn key_down(&mut self, id: &str, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        let m = &e.keystroke.modifiers;
+        match press(&e.keystroke.key, m.control, m.shift, m.alt, m.platform) {
+            Press::Pass | Press::Ignore => {}
+            Press::Clear => {
+                self.edits.borrow_mut().insert(id.to_string(), String::new());
+                cx.stop_propagation();
+                cx.notify();
+            }
+            Press::Record(g) => {
+                record(&mut self.edits.borrow_mut(), id, &g);
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }
+    }
+}
+
+impl Render for ShortcutsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+        let term = self.filter.read(cx).value().to_string();
+        let filter_focused = gpui::Focusable::focus_handle(self.filter.read(cx), cx).is_focused(window);
+        let field = |focused: bool| {
+            div().h(px(22.0)).rounded(px(2.0)).bg(hsla(c::FIELD)).text_color(hsla(c::TEXT)).flex().items_center().map(move |d| {
+                if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)) }
+            })
+        };
+        let search = field(filter_focused).w_full().flex_none().child(sharex_ui::text_menu::input(
+            gpui::component::Sizable::with_size(sharex_ui::fields::input(&self.filter), gpui::component::Size::XSmall).h(px(16.0)),
+            &self.filter,
+        ));
+        let edits = self.edits.borrow().clone();
+        let mut rows = Vec::new();
+        for command in ordered().into_iter().filter(|c| shown(c, &term)) {
+            let focus = self.focus.entry(command.id.clone()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
+            let focused = focus.is_focused(window);
+            let text = current(&edits, command).to_string();
+            let id = command.id.clone();
+            // `TextBox { Width = 200, PlaceholderText = "none" }`, taking the keys pressed in it.
+            let gesture = field(focused)
+                .id(SharedString::from(format!("pe-shortcut-{}", command.id)))
+                .track_focus(&focus)
+                .flex_none()
+                .w(px(200.0))
+                .cursor_text()
+                .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| v.key_down(&id, e, cx)))
+                .child(if text.is_empty() { div().text_color(hsla(sharex_theme::Rgba8::rgb(0x676767))).child("none") } else { div().whitespace_nowrap().overflow_hidden().child(text) });
+            let name = format!("{}  ({})", command.text.replace("...", ""), command.id);
+            rows.push(div().flex().items_center().gap(px(0.0)).child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(name)).child(gesture).into_any_element());
+        }
+        let list = div().id("pe-shortcuts-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(div().flex().flex_col().gap(px(2.0)).children(rows));
+        // `DockPanel { Height = 520 }`: the search box, then the list 8 below it.
+        div()
+            .h(px(520.0))
+            .flex()
+            .flex_col()
+            .child(search)
+            .child(sharex_ui::scroll_bar::ScrollBarExt::vertical_scroll_bar(div().relative().mt(px(8.0)).flex_1().min_h_0().flex().child(list), &self.scroll, cx))
+    }
+}
+
+impl PhotoEditorWindow {
+    /// Edit > Keyboard Shortcuts... (`ShortcutsDialog.ShowAsync`).
+    pub(crate) fn keyboard_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let edits = Rc::new(RefCell::new(self.settings.shortcuts.clone()));
+        let view: Rc<RefCell<Option<WeakEntity<ShortcutsView>>>> = Rc::default();
+        let (for_view, for_reset, for_close) = (edits.clone(), edits.clone(), edits.clone());
+        let (set_view, reset_view) = (view.clone(), view.clone());
+        // `Use Defaults`: every gesture back to its default.
+        let reset = crate::dialogs::ExtraButton {
+            text: tr(s::ShortcutsDialog_UseDefaults).to_string(),
+            on_click: Rc::new(move |_: &mut Window, cx: &mut App| {
+                for_reset.borrow_mut().clear();
+                if let Some(v) = reset_view.borrow().as_ref() {
+                    let _ = v.update(cx, |_, cx| cx.notify());
+                }
+            }),
+        };
+        crate::dialogs::show_with(
+            handle.into(),
+            tr(s::ShortcutsDialog_Title).to_string(),
+            move |window, cx| {
+                let entity = cx.new(|cx| ShortcutsView::new(for_view, window, cx));
+                *set_view.borrow_mut() = Some(entity.downgrade());
+                entity.into()
+            },
+            640.0,
+            Some(tr(s::DialogBuilder_OK).to_string()),
+            vec![reset],
+            move |ok, cx| {
+                if !ok {
+                    return;
+                }
+                let kept = changed_only(&for_close.borrow());
+                let _ = handle.update(cx, |v, window, cx| {
+                    v.settings.shortcuts = kept;
+                    v.save_settings(window);
+                    // `RebuildMenu`: the menus read the gestures as they open.
+                    cx.notify();
+                });
+            },
+            cx,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_record_as_avalonia_names_them() {
+        assert_eq!(avalonia_key("a"), Some("A".into()));
+        assert_eq!(avalonia_key("7"), Some("D7".into()));
+        assert_eq!(avalonia_key("f11"), Some("F11".into()));
+        assert_eq!(avalonia_key("="), Some("OemPlus".into()));
+        assert_eq!(avalonia_key("pagedown"), Some("PageDown".into()));
+        assert_eq!(avalonia_key("shift"), None);
+        assert_eq!(press("backspace", false, false, false, false), Press::Clear);
+        assert_eq!(press("backspace", true, false, false, false), Press::Record(Gesture { ctrl: true, shift: false, alt: false, meta: false, key: "Back".into() }));
+        assert_eq!(press("tab", false, false, false, false), Press::Pass);
+    }
+
+    #[test]
+    fn a_recorded_gesture_moves_away_from_other_commands() {
+        let undo = commands::get("edit.undo").unwrap();
+        let default = undo.gesture.clone().unwrap();
+        let g = commands::first(&default).unwrap();
+        let mut edits = Edits::new();
+        assert!(record(&mut edits, "edit.preferences", &g));
+        assert_eq!(edits.get("edit.preferences").map(String::as_str), Some(commands::display(&g).as_str()));
+        // Undo loses the gesture it had.
+        assert!(!current(&edits, undo).split(',').any(|p| commands::parse(p).is_some_and(|p| p == g)));
+        // Only what differs from the defaults is kept.
+        let mut same = Edits::new();
+        same.insert("edit.undo".into(), default);
+        assert!(changed_only(&same).is_empty());
+        // The list is sorted by id ignoring case, and the search matches text or id.
+        let ids: Vec<String> = ordered().iter().map(|c| c.id.to_lowercase()).collect();
+        assert!(ids.windows(2).all(|w| w[0] <= w[1]));
+        assert!(shown(undo, "EDIT.UND") && shown(undo, "") && !shown(undo, "zzz-nothing"));
+    }
+}

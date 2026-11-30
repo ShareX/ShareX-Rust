@@ -663,7 +663,8 @@ impl Render for DialogView {
                 .enumerate()
                 .map(|(i, b)| {
                     let on_click = b.on_click.clone();
-                    let button = pill_button(("pe-dialog-extra", i), b.text.clone(), false, cx).on_click(move |_, window, cx| on_click(window, cx));
+                    // A plain `Button` (the editor's: 24 high, its border, radius 4; measured), not OK's and Cancel's.
+                    let button = crate::controls::button(SharedString::from(format!("pe-dialog-extra-{i}")), b.text.clone(), None).self_center().on_click(move |_, window, cx| on_click(window, cx));
                     sharex_ui::focus::tab_stop(button, true, &p).into_any_element()
                 })
                 .collect(),
