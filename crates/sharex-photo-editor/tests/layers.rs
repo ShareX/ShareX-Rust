@@ -481,7 +481,9 @@ fn glyphs_render_as_csharp() {
         let font = case.text.font();
         let m = font.metrics();
         let measure = font.measure_text(&case.text.text);
-        if (m.ascent.to_bits(), m.descent.to_bits(), measure.to_bits()) != (case.ascent, case.descent, case.measure) {
+        // Measured through the system scaler context where C#'s Skia measures through it, so to the bit; the font
+        // tables elsewhere, whose layout `text_layout_matches_csharp` checks.
+        if glyph_masks_available() && (m.ascent.to_bits(), m.descent.to_bits(), measure.to_bits()) != (case.ascent, case.descent, case.measure) {
             failures.push(format!(
                 "{}: metrics {},{} width {}, C# {},{} {}",
                 case.name,

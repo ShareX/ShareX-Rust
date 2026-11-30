@@ -182,8 +182,8 @@ impl MeasureStrike {
     }
 }
 
-/// A glyph, its subpixel steps and whether it is emboldened.
-type GlyphKey = (u16, u8, u8, Option<u32>);
+/// A glyph, its subpixel steps, and with fake bold the frame width and the device matrix it is stroked under.
+type GlyphKey = (u16, u8, u8, Option<(u32, [u32; 4])>);
 
 /// Strikes by face, size, matrix and whether they are aliased.
 type StrikeKey = (GlyphFace, u32, [u32; 4], bool);
@@ -255,7 +255,7 @@ impl Strike {
     /// A glyph's mask at a subpixel step, from the strike's cache or made now: from the outline with fake bold
     /// (Skia's frame width makes the scaler context draw from paths), otherwise the system scaler context's.
     fn image(&self, face: &Face, glyph: GlyphId, sub: (u8, u8)) -> Option<Arc<GlyphMask>> {
-        let key = (glyph.0, sub.0, sub.1, self.frame.map(f32::to_bits));
+        let key = (glyph.0, sub.0, sub.1, self.frame.map(|w| (w.to_bits(), self.post.map(f32::to_bits))));
         if let Some(found) = self.cached.glyphs.lock().unwrap().get(&key) {
             return found.clone();
         }
@@ -284,7 +284,11 @@ impl Strike {
     /// rounded-out bounds, anti-aliased unless the text is aliased.
     fn outline_mask(&self, face: &Face, glyph: GlyphId, sub: (f32, f32)) -> Option<GlyphMask> {
         let mut pb = PathBuilder::new();
-        if let Some(verbs) = self.cached.system.outline(glyph.0) {
+        let mut rule = FillRule::Winding;
+        if let Some((verbs, even_odd)) = self.cached.system.outline(glyph.0) {
+            if even_odd {
+                rule = FillRule::EvenOdd;
+            }
             let m = self.xform;
             let identity = m == [1.0, 0.0, 0.0, 1.0];
             // `path->transform(fSkXform)`, then `path.offset(subpixel)`.
@@ -320,6 +324,8 @@ impl Strike {
         }
         let mut path = pb.finish()?;
         if let Some(width) = self.frame {
+            // The stroke-and-fill outline winds as one shape (`SkStroke` makes a winding path).
+            rule = FillRule::Winding;
             let p = self.post;
             let device = Matrix::new([p[0], p[1], 0.0, p[2], p[3], 0.0, 0.0, 0.0, 1.0]);
             path = if device.is_identity() {
@@ -337,7 +343,7 @@ impl Strike {
         let (width, height) = ((right - left) as u32, (bottom - top) as u32);
         // Drawn into the mask with Skia's own scan converters (`sharex_render::scan`), as `SkDraw::drawPath` does.
         let moved = path.transform(Transform::from_translate(-left as f32, -top as f32))?;
-        let mut coverage = sharex_render::scan::fill_path_mask(Some(&moved), FillRule::Winding, false, !self.aliased, width, height);
+        let mut coverage = sharex_render::scan::fill_path_mask(Some(&moved), rule, false, !self.aliased, width, height);
         if self.aliased {
             // `packA8ToA1` keeps each value's top bit.
             coverage.iter_mut().for_each(|a| *a = if *a >> 7 != 0 { 255 } else { 0 });

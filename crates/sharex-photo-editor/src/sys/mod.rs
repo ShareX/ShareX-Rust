@@ -29,6 +29,7 @@ pub(crate) struct GlyphFace(pub(crate) u32);
 /// `kVertical`): the text size on the device, the rest of the matrix with that size taken out (`fSkXform`: scale x,
 /// skew y, skew x, scale y, as `DWRITE_MATRIX` holds them), and whether the mask is BW (aliased) or A8.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct StrikeSpec {
     pub real_size: f32,
     pub xform: [f32; 4],
@@ -37,6 +38,7 @@ pub(crate) struct StrikeSpec {
 
 /// A glyph's image from the system scaler context, with its bounds relative to the glyph's whole-pixel origin.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum GlyphImage {
     /// Coverage, one byte a pixel, row by row; `bw` masks hold only 0 and 255 and get no pre-blend.
     Mask { left: i32, top: i32, width: u32, height: u32, bw: bool, coverage: Vec<u8> },
@@ -62,6 +64,7 @@ pub(crate) fn strike(face: GlyphFace, spec: &StrikeSpec) -> Option<SystemStrike>
 
 /// A path verb of a glyph outline from the system scaler context, in pixels, y down.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum OutlineVerb {
     Move(f32, f32),
     Line(f32, f32),
@@ -110,8 +113,9 @@ impl SystemStrike {
     }
 
     /// A glyph's outline at the render size, y down, as the system scaler context builds it (`generatePath` before
-    /// `fSkXform`); `None` for a glyph the font doesn't have, or where the core reads outlines from the font.
-    pub(crate) fn outline(&self, glyph: u16) -> Option<Vec<OutlineVerb>> {
+    /// `fSkXform`), and whether it fills even-odd; `None` for a glyph the font doesn't have, or where the core reads
+    /// outlines from the font.
+    pub(crate) fn outline(&self, glyph: u16) -> Option<(Vec<OutlineVerb>, bool)> {
         #[cfg(windows)]
         return self.0.outline(glyph);
         #[cfg(not(windows))]

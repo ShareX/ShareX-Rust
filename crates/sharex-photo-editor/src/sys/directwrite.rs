@@ -11,8 +11,8 @@ use std::sync::{Mutex, OnceLock};
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_METRICS, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_IMAGE_FORMATS_COLR, DWRITE_GLYPH_IMAGE_FORMATS_JPEG, DWRITE_GLYPH_IMAGE_FORMATS_PNG,
-    DWRITE_GLYPH_IMAGE_FORMATS_PREMULTIPLIED_B8G8R8A8, DWRITE_GLYPH_IMAGE_FORMATS_SVG, DWRITE_GLYPH_IMAGE_FORMATS_TIFF, DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN,
+    DWRITE_FONT_METRICS, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_IMAGE_FORMATS_COLR, DWRITE_GLYPH_IMAGE_FORMATS_PNG,
+    DWRITE_GLYPH_IMAGE_FORMATS_SVG, DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN,
     DWRITE_GRID_FIT_MODE, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MATRIX, DWRITE_MEASURING_MODE, DWRITE_MEASURING_MODE_GDI_CLASSIC,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE, DWRITE_RENDERING_MODE_ALIASED, DWRITE_RENDERING_MODE_NATURAL, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
     DWRITE_TEXT_ANTIALIAS_MODE, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_ALIASED_1x1,
@@ -21,7 +21,7 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteLocalizedStrings,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN, D2D1_FIGURE_END, D2D1_FILL_MODE, D2D1_PATH_SEGMENT, ID2D1SimplifiedGeometrySink,
+    D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN, D2D1_FIGURE_END, D2D1_FILL_MODE, D2D1_FILL_MODE_ALTERNATE, D2D1_PATH_SEGMENT, ID2D1SimplifiedGeometrySink,
     ID2D1SimplifiedGeometrySink_Impl,
 };
 use windows::core::{AsImpl, BOOL, Interface, PCWSTR, implement};
@@ -120,8 +120,6 @@ fn system_face(font: &IDWriteFont) -> Option<SystemFace> {
 /// the face `CreateFontFace` made from the matched font (with its simulations).
 struct Faces(Vec<IDWriteFontFace>);
 
-// DirectWrite's font faces may be used from any thread (Skia locks only on Windows 8, for an old bug).
-unsafe impl Send for Faces {}
 
 fn faces() -> &'static Mutex<Faces> {
     static FACES: OnceLock<Mutex<Faces>> = OnceLock::new();
@@ -145,7 +143,7 @@ fn table(face: &IDWriteFontFace, tag: &[u8; 4]) -> Option<Vec<u8>> {
         if !exists.as_bool() {
             return None;
         }
-        let bytes = std::slice::from_raw_parts(data as *const u8, size as usize).to_vec();
+        let bytes = if size == 0 || data.is_null() { Vec::new() } else { std::slice::from_raw_parts(data as *const u8, size as usize).to_vec() };
         face.ReleaseFontTable(context);
         Some(bytes)
     }
@@ -312,12 +310,8 @@ impl Strike {
             return GlyphImage::Empty;
         }
         if let Some(face4) = &self.color {
-            const COLOR_FORMATS: i32 = DWRITE_GLYPH_IMAGE_FORMATS_COLR.0
-                | DWRITE_GLYPH_IMAGE_FORMATS_SVG.0
-                | DWRITE_GLYPH_IMAGE_FORMATS_PNG.0
-                | DWRITE_GLYPH_IMAGE_FORMATS_JPEG.0
-                | DWRITE_GLYPH_IMAGE_FORMATS_TIFF.0
-                | DWRITE_GLYPH_IMAGE_FORMATS_PREMULTIPLIED_B8G8R8A8.0;
+            // The colour images Skia draws (`generateColorMetrics`, `generateSVGMetrics`, `generatePngMetrics`).
+            const COLOR_FORMATS: i32 = DWRITE_GLYPH_IMAGE_FORMATS_COLR.0 | DWRITE_GLYPH_IMAGE_FORMATS_SVG.0 | DWRITE_GLYPH_IMAGE_FORMATS_PNG.0;
             if unsafe { face4.GetGlyphImageFormats(glyph, 0, u32::MAX) }.is_ok_and(|f| f.0 & COLOR_FORMATS != 0) {
                 return GlyphImage::Color;
             }
@@ -387,14 +381,15 @@ impl Strike {
 impl Strike {
     /// A glyph's outline at the render size, y down, as DirectWrite's `GetGlyphRunOutline` gives it to Skia's
     /// geometry sink (`generatePath`, before `fSkXform`); `None` for a glyph the font doesn't have.
-    pub(crate) fn outline(&self, glyph: u16) -> Option<Vec<OutlineVerb>> {
+    pub(crate) fn outline(&self, glyph: u16) -> Option<(Vec<OutlineVerb>, bool)> {
         if glyph >= self.glyph_count {
             return None;
         }
         let sink: ID2D1SimplifiedGeometrySink = GeometrySink::default().into();
         unsafe {
             self.face.GetGlyphRunOutline(self.render_size, &glyph, None, None, 1, false, false, &sink).ok()?;
-            Some(std::mem::take(&mut *AsImpl::<GeometrySink>::as_impl(&sink).verbs.borrow_mut()))
+            let sink = AsImpl::<GeometrySink>::as_impl(&sink);
+            Some((std::mem::take(&mut *sink.verbs.borrow_mut()), sink.even_odd.get()))
         }
     }
 }
@@ -405,6 +400,7 @@ impl Strike {
 #[derive(Default)]
 struct GeometrySink {
     verbs: std::cell::RefCell<Vec<OutlineVerb>>,
+    even_odd: std::cell::Cell<bool>,
     started: std::cell::Cell<bool>,
     current: std::cell::Cell<(f32, f32)>,
 }
@@ -455,7 +451,9 @@ fn check_quadratic(c: &[(f32, f32); 4]) -> Option<(f32, f32)> {
 }
 
 impl ID2D1SimplifiedGeometrySink_Impl for GeometrySink_Impl {
-    fn SetFillMode(&self, _: D2D1_FILL_MODE) {}
+    fn SetFillMode(&self, mode: D2D1_FILL_MODE) {
+        self.even_odd.set(mode == D2D1_FILL_MODE_ALTERNATE);
+    }
 
     fn SetSegmentFlags(&self, _: D2D1_PATH_SEGMENT) {}
 
@@ -465,6 +463,9 @@ impl ID2D1SimplifiedGeometrySink_Impl for GeometrySink_Impl {
     }
 
     fn AddLines(&self, points: *const Vector2, count: u32) {
+        if count == 0 || points.is_null() {
+            return;
+        }
         let points = unsafe { std::slice::from_raw_parts(points, count as usize) };
         for p in points {
             if self.current_is_not(p) {
@@ -475,6 +476,9 @@ impl ID2D1SimplifiedGeometrySink_Impl for GeometrySink_Impl {
     }
 
     fn AddBeziers(&self, beziers: *const D2D1_BEZIER_SEGMENT, count: u32) {
+        if count == 0 || beziers.is_null() {
+            return;
+        }
         let beziers = unsafe { std::slice::from_raw_parts(beziers, count as usize) };
         for b in beziers {
             if self.current_is_not(&b.point1) || self.current_is_not(&b.point2) || self.current_is_not(&b.point3) {
@@ -501,8 +505,7 @@ impl ID2D1SimplifiedGeometrySink_Impl for GeometrySink_Impl {
     }
 }
 
-// Strikes are kept in a cache shared between threads; their DirectWrite objects may be used from any thread.
-unsafe impl Send for Strike {}
+
 
 /// The files of every system font (fonts installed by app packages too), each once, from the system font set: the
 /// same fonts as the collection, without making a face of each.
