@@ -188,16 +188,11 @@ impl Font {
         .unwrap_or(0.0)
     }
 
-    /// Adds the outlines of `text` with its baseline origin at `origin` to `pb`, as `DrawText` draws them: with the
-    /// fake italic skew, and with fake bold each glyph grown on its own by [`Self::embolden_width`], as Skia's scaler
-    /// context grows each glyph path ([`embolden`]).
-    pub fn append_text_path(&self, pb: &mut PathBuilder, text: &str, origin: Point) {
-        self.append_glyphs(pb, text, origin, self.embolden_width());
-    }
-
-    /// The outlines as `SKFont.GetTextPath` returns them. Skia builds text paths at 64 px and scales them
-    /// (`setupForAsPaths`), so fake bold grows each glyph by the width for 64 px scaled back: a 32nd of the size,
-    /// whatever the size.
+    /// Adds the outlines of `text` with its baseline origin at `origin` to `pb`, as `SKFont.GetTextPath` returns them:
+    /// with the fake italic skew, and with fake bold each glyph grown on its own ([`embolden`]). Skia builds text paths
+    /// at 64 px and scales them (`setupForAsPaths`), so fake bold grows each glyph by the width for 64 px scaled back:
+    /// a 32nd of the size, whatever the size. Drawing goes glyph by glyph through [`Self::for_each_glyph_path`], with
+    /// [`Self::embolden_width`].
     pub fn append_text_path_as_path(&self, pb: &mut PathBuilder, text: &str, origin: Point) {
         self.append_glyphs(pb, text, origin, self.path_embolden_width());
     }
