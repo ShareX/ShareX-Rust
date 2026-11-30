@@ -8,9 +8,10 @@
 //! An open hand over an area that drags the window (`WindowControlArea::Drag`, Pin to screen) closes while Windows
 //! moves the window, as `PinToScreenWindow.UpdateCursor` does while `_dragging`.
 //!
-//! Two styles ShareX never uses for their own meaning stand for system cursors GPUI cannot name: [`SYSTEM_CROSSHAIR`]
-//! (`StandardCursorType.Cross`, the Ruler and the Inspect window picker) and [`SIZE_ALL`] (`StandardCursorType.SizeAll`,
-//! the toolbar drag handles).
+//! Three styles ShareX never uses for their own meaning stand for cursors GPUI cannot name: [`SYSTEM_CROSSHAIR`]
+//! (`StandardCursorType.Cross`, the Ruler and the Inspect window picker), [`SIZE_ALL`] (`StandardCursorType.SizeAll`,
+//! the toolbar drag handles) and [`HIDDEN`] (`StandardCursorType.None`, the Photo editor's canvas while it draws the
+//! brush outline instead).
 
 use crate::cursor::{CursorImage, CustomCursor};
 use futures_channel::oneshot;
@@ -54,6 +55,8 @@ pub fn application() -> gpui::Application {
 pub const SYSTEM_CROSSHAIR: CursorStyle = CursorStyle::ContextualMenu;
 /// `StandardCursorType.SizeAll`: the four-way move arrow.
 pub const SIZE_ALL: CursorStyle = CursorStyle::DragCopy;
+/// `StandardCursorType.None`: no cursor.
+pub const HIDDEN: CursorStyle = CursorStyle::DragLink;
 
 const SUBCLASS_ID: usize = 0x5348_4152; // "SHAR"
 
@@ -62,6 +65,7 @@ const SUBCLASS_ID: usize = 0x5348_4152; // "SHAR"
 enum Shown {
     ShareX(CustomCursor),
     SizeAll,
+    Hidden,
 }
 
 /// The style to give GPUI for a style a view asked for, and the cursor to show over it.
@@ -69,6 +73,7 @@ fn translate(style: CursorStyle) -> (CursorStyle, Option<Shown>) {
     match style {
         SYSTEM_CROSSHAIR => (CursorStyle::Crosshair, None),
         SIZE_ALL => (CursorStyle::Arrow, Some(Shown::SizeAll)),
+        HIDDEN => (CursorStyle::Arrow, Some(Shown::Hidden)),
         s => (s, CustomCursor::for_style(s).map(Shown::ShareX)),
     }
 }
@@ -104,6 +109,8 @@ fn cursor_for(shown: Shown, hwnd: usize) -> Option<HCURSOR> {
     match shown {
         Shown::ShareX(kind) => sharex_cursor(kind, hwnd),
         Shown::SizeAll => Some(unsafe { LoadCursorW(std::ptr::null_mut(), IDC_SIZEALL) }),
+        // `SetCursor(NULL)` hides it.
+        Shown::Hidden => Some(std::ptr::null_mut()),
     }
 }
 
@@ -164,7 +171,7 @@ fn system_cursor(style: CursorStyle) -> HCURSOR {
     let id = match style {
         CursorStyle::IBeam | CursorStyle::IBeamCursorForVerticalLayout => IDC_IBEAM,
         CursorStyle::Crosshair => IDC_CROSS,
-        CursorStyle::PointingHand | CursorStyle::DragLink => IDC_HAND,
+        CursorStyle::PointingHand => IDC_HAND,
         CursorStyle::ResizeLeft | CursorStyle::ResizeRight | CursorStyle::ResizeLeftRight | CursorStyle::ResizeColumn => {
             IDC_SIZEWE
         }
@@ -201,8 +208,8 @@ fn style_changed(style: CursorStyle, shown: Option<Shown>, cursor_visible: bool)
 /// Shows the cursor over `hwnd` if one is wanted; `false` leaves the cursor to GPUI.
 fn apply(hwnd: HWND) -> bool {
     let Some(shown) = effective() else { return false };
-    // A cursor GPUI hid while typing stays hidden until the mouse moves.
-    if unsafe { GetCursor() }.is_null() {
+    // A cursor GPUI hid while typing stays hidden until the mouse moves (ours is hidden on purpose).
+    if shown != Shown::Hidden && unsafe { GetCursor() }.is_null() {
         return false;
     }
     match cursor_for(shown, hwnd as usize) {
@@ -616,6 +623,7 @@ mod tests {
         assert_eq!(translate(CursorStyle::ClosedHand), (CursorStyle::ClosedHand, Some(Shown::ShareX(CustomCursor::ClosedHand))));
         assert_eq!(translate(SYSTEM_CROSSHAIR), (CursorStyle::Crosshair, None));
         assert_eq!(translate(SIZE_ALL), (CursorStyle::Arrow, Some(Shown::SizeAll)));
+        assert_eq!(translate(HIDDEN), (CursorStyle::Arrow, Some(Shown::Hidden)));
         assert_eq!(translate(CursorStyle::PointingHand), (CursorStyle::PointingHand, None));
     }
 }

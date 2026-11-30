@@ -171,7 +171,7 @@ impl PhotoEditorWindow {
     /// `Execute`: runs the command when it can run; one that fails (a bitmap too big to make, say) is reported with
     /// its text and why (`PhotoEditorWindow_CouldNotComplete`), as the reference's try/catch does.
     pub(crate) fn execute(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if Self::dialog_open(window, cx) {
+        if Self::dialog_open(window, cx) || self.tools.busy {
             return;
         }
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute_command(id, window, cx)));
