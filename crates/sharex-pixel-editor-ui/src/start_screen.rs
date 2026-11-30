@@ -55,7 +55,7 @@ fn modified(path: &Path) -> String {
 }
 
 /// A thumbnail as an image GPUI draws (BGRA).
-fn render_image(buffer: &PixelBuffer) -> Option<Arc<RenderImage>> {
+pub(crate) fn render_image(buffer: &PixelBuffer) -> Option<Arc<RenderImage>> {
     let (w, h) = (buffer.width() as u32, buffer.height() as u32);
     let mut bgra = Vec::with_capacity((w * h * 4) as usize);
     for &p in buffer.pixels() {

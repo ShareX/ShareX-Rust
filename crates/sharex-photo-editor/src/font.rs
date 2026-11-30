@@ -158,6 +158,29 @@ impl Font {
         .unwrap_or(FontMetrics { ascent: -self.size, descent: 0.0 })
     }
 
+    /// `SKFontMetrics.Leading` in pixels: DirectWrite's line gap, the font's `hhea` line spacing beyond its Windows
+    /// ascent and descent (the `hhea` line gap itself when they agree, as in most fonts), never negative. Aliased text
+    /// has it in whole pixels at the GDI pixel size, held in design units and scaled back, as [`Self::metrics`] does.
+    pub fn leading(&self) -> f32 {
+        self.with_face(|face| {
+            let hhea = face.tables().hhea;
+            let line = hhea.ascender as f32 - hhea.descender as f32 + hhea.line_gap as f32;
+            let windows = match face.tables().os2 {
+                Some(os2) => os2.windows_ascender() as f32 + (os2.windows_descender() as f32).abs(),
+                None => hhea.ascender as f32 - hhea.descender as f32,
+            };
+            let gap = (line - windows).max(0.0);
+            let s = self.scale(face);
+            if self.aliased {
+                let upem = face.units_per_em() as f32;
+                let px = (gap * self.gdi_ppem() as f32 / upem).round();
+                return (px * upem / self.size).round() * s;
+            }
+            gap * s
+        })
+        .unwrap_or(0.0)
+    }
+
     fn glyph(face: &Face, c: char) -> GlyphId {
         face.glyph_index(c).unwrap_or(GlyphId(0))
     }

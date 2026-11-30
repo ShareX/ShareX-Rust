@@ -16,6 +16,10 @@ chrono.workspace = true
 sharex-pixel-editor.workspace = true
 # The window applies the Photo editor's theme and title bar look, as the C# window does (ShareX.PhotoEditor).
 sharex-photo-editor-ui.workspace = true
+# The Text tool's dialog draws system fonts as the Photo editor's text layers do: its `font::Font` (SKFont's
+# metrics, advances and outlines) filled by tiny-skia.
+sharex-photo-editor.workspace = true
+tiny-skia.workspace = true
 sharex-l10n.workspace = true
 serde.workspace = true
 serde_json.workspace = true
