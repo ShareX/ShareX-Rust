@@ -463,8 +463,6 @@ impl PhotoEditorWindow {
                 square: b.tip.shape == sharex_photo_editor::resources::BrushTipShape::Square,
                 pressure_size: b.tip.pressure_size,
                 pressure_opacity: b.tip.pressure_opacity,
-                tip_name: b.tip.name.clone(),
-                size: b.size,
             })
         });
         view
