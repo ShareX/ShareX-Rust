@@ -144,6 +144,14 @@ pub fn slider(
                     if !dragging.get() {
                         return;
                     }
+                    // The release ends it wherever it comes (the slider's own `on_mouse_up` only hears it over the
+                    // slider), so a later press elsewhere doesn't drag it.
+                    let released = dragging.clone();
+                    window.on_mouse_event(move |e: &gpui::MouseUpEvent, phase, _, _| {
+                        if phase == gpui::DispatchPhase::Capture && e.button == MouseButton::Left {
+                            released.set(false);
+                        }
+                    });
                     let (dragging, set_at) = (dragging.clone(), set_at.clone());
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Bubble || !dragging.get() {

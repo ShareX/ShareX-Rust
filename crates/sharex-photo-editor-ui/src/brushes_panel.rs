@@ -180,7 +180,7 @@ impl PhotoEditorWindow {
             .on_click(cx.listener(|v, _, window, cx| v.new_brush_preset(window, cx)));
         let presets = self.brush_preset_list(true, cx);
         let scroll = self.colors.brushes_scroll();
-        let content = div()
+        let content = sharex_ui::focus::scroll_viewer(div(), &scroll)
             .id("pe-brushes")
             .flex_1()
             .min_h_0()
@@ -227,6 +227,10 @@ impl PhotoEditorWindow {
                 .when(selectable && active_row != Some(n), |d| d.hover(|s| s.bg(hsla(c::HOVER))))
                 .when(selectable, |d| {
                     d.on_click(cx.listener(move |v, _, window, cx| {
+                        // The busy overlay is modal: no row is taken.
+                        if v.tools.busy {
+                            return;
+                        }
                         v.brushes.list_row = Some(n);
                         v.put_preset(n, window, cx);
                     }))
@@ -253,14 +257,39 @@ impl PhotoEditorWindow {
                     .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, window, cx| {
                         let Some(next) = sharex_ui::focus::list_step(e.keystroke.key.as_str(), false, count, v.brushes.list_row) else { return };
                         cx.stop_propagation();
+                        // Only a move to another row is a selection (Up on the first row changes nothing), and none
+                        // while busy.
+                        if v.tools.busy || v.brushes.list_row == Some(next) {
+                            return;
+                        }
                         v.brushes.list_row = Some(next);
-                        v.brushes.list_scroll.scroll_to_item(next);
+                        v.reveal_preset_row(next, window);
                         v.put_preset(next, window, cx);
                     }))
                     .into_any_element()
             }
             _ => list.into_any_element(),
         }
+    }
+
+    /// Brings preset row `row` into view: in the list, then (once that is laid out) the list's row in the panel.
+    fn reveal_preset_row(&mut self, row: usize, window: &mut Window) {
+        self.brushes.list_scroll.scroll_to_item(row);
+        let (list, panel) = (self.brushes.list_scroll.clone(), self.colors.brushes_scroll());
+        window.on_next_frame(move |window, _| {
+            let Some(b) = list.bounds_for_item(row) else { return };
+            let view = panel.bounds();
+            let mut offset = panel.offset();
+            if b.top() < view.top() {
+                offset.y += view.top() - b.top();
+            } else if b.bottom() > view.bottom() {
+                offset.y -= b.bottom() - view.bottom();
+            } else {
+                return;
+            }
+            panel.set_offset(offset);
+            window.refresh();
+        });
     }
 
     /// `tool.Tip = preset.Clone(); tool.Size = preset.Size`.
