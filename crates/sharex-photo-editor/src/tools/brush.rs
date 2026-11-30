@@ -500,6 +500,52 @@ pub(crate) fn check(id: &'static str, key: sharex_l10n::Key, value: bool) -> Too
     ToolOption::Check { id, text: tr(key).into(), value, tooltip: None }
 }
 
+/// `EditorCommands.StrokePath`: `brush`'s tip at its size, opacity and flow, in `color`, stamped along every contour
+/// of `path` a pixel apart (`SKPathMeasure.GetPosition`) on raster `layer`, grown to cover the document first. The
+/// layer's transparency lock and the selection hold. Returns the painted area in document coordinates (`None`: not
+/// a raster layer, or nothing painted); the caller commits.
+pub fn stroke_path(doc: &mut crate::document::PhotoDocument, layer: LayerId, path: &crate::vector::VectorPath, brush: &BrushBase, color: Color) -> Option<RectI> {
+    let outline = path.to_path()?;
+    let contours = crate::path_measure::contours(&outline);
+    let selection = doc.selection().cloned();
+    let lock_transparency = doc.find_layer(layer)?.lock_transparency;
+    let bounds = doc.bounds();
+    let raster = doc.raster_mut(layer)?;
+    raster.ensure_covers(bounds);
+    let offset = raster.offset;
+    let mut target = StrokeTarget::Color(raster.surface.make_mut());
+    let mut stroke = BrushStroke::new(&target, offset, brush.tip.clone(), StrokeMode::Accumulate);
+    stroke.size = brush.size;
+    stroke.opacity = brush.opacity;
+    stroke.flow = brush.flow;
+    stroke.color = color;
+    stroke.lock_transparency = lock_transparency;
+    stroke.selection = selection;
+    for contour in &contours {
+        let length = contour.length();
+        let mut first = true;
+        // `for (float d = 0; d <= length; d += 1)`, in floats as C# counts.
+        let mut d = 0.0f32;
+        while d <= length {
+            if let Some(p) = contour.position(d) {
+                if first {
+                    stroke.begin(&mut target, p, 1.0);
+                    first = false;
+                } else {
+                    stroke.line_to(&mut target, p, 1.0);
+                }
+            }
+            d += 1.0;
+        }
+    }
+    let dirty = stroke.dirty();
+    if dirty.is_empty() {
+        return None;
+    }
+    doc.invalidate(Some(dirty));
+    Some(dirty)
+}
+
 /// A painting tool: the brush base and what its strokes do.
 pub struct Painting<K: BrushKind> {
     pub base: BrushBase,

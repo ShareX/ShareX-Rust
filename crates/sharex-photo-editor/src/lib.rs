@@ -39,6 +39,7 @@ mod codec;
 pub mod kinds;
 pub mod layer;
 pub mod layer_ops;
+pub mod path_measure;
 pub mod project;
 pub mod resample;
 pub mod resources;
