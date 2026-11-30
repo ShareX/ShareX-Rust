@@ -75,6 +75,14 @@ impl HexEdit {
         self.skip_blur = false;
     }
 
+    /// The text changed: typed while the box has the keyboard. A change without it (a paste from the box's menu,
+    /// which hands the keyboard back at once) is no typing; as in the reference, the next refresh shows the colour.
+    pub fn changed(&mut self, focused: bool) {
+        if focused {
+            self.typed();
+        }
+    }
+
     /// Whether there is typed text a press outside the box applies.
     pub fn pending(&self) -> bool {
         self.typed
@@ -143,8 +151,11 @@ impl ColorPanels {
                 })
             })
             .collect();
-        subscriptions.push(cx.subscribe_in(&hex, window, |v, _, e: &InputEvent, _, cx| match e {
-            InputEvent::Change => v.colors.hex_edit.typed(),
+        subscriptions.push(cx.subscribe_in(&hex, window, |v, _, e: &InputEvent, window, cx| match e {
+            InputEvent::Change => {
+                let focused = v.colors.hex.read(cx).focus_handle(cx).is_focused(window);
+                v.colors.hex_edit.changed(focused);
+            }
             InputEvent::PressEnter { .. } => {
                 if v.colors.hex_edit.enter() {
                     v.color_from_hex(cx);
@@ -673,6 +684,11 @@ mod tests {
         edit.typed();
         assert!(edit.enter());
         assert!(edit.blur());
+        // A change without the keyboard (a paste from the box's menu) is no typing.
+        let mut edit = HexEdit::default();
+        edit.changed(false);
+        assert!(!edit.pending());
+        assert!(edit.resync(false));
         // Typed, then Tab: the box keeps the typed text until its blur applies it.
         edit.typed();
         assert!(!edit.resync(false));
