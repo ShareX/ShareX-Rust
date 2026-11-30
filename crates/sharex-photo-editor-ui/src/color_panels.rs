@@ -58,6 +58,49 @@ pub fn adjustment_icon(kind: AdjustmentKind) -> &'static str {
     }
 }
 
+/// When the hex box's text becomes the colour (`FromHex`, on Enter and when the box loses the keyboard). GPUI gives
+/// the keyboard to the window on any press, after the press has acted, so text typed and not yet applied would land on
+/// the colour after the press and throw its pick away: it is applied before a press outside the box instead, and the
+/// blur that follows that press changes nothing (D084).
+#[derive(Debug, Default)]
+pub struct HexEdit {
+    typed: bool,
+    skip_blur: bool,
+}
+
+impl HexEdit {
+    /// The text changed by typing.
+    pub fn typed(&mut self) {
+        self.typed = true;
+        self.skip_blur = false;
+    }
+
+    /// Whether there is typed text a press outside the box applies.
+    pub fn pending(&self) -> bool {
+        self.typed
+    }
+
+    /// A press outside the box while it has the keyboard: whether to apply the text now.
+    pub fn press_outside(&mut self) -> bool {
+        let apply = std::mem::take(&mut self.typed);
+        self.skip_blur = apply;
+        apply
+    }
+
+    /// Enter: the text applies.
+    pub fn enter(&mut self) -> bool {
+        self.typed = false;
+        self.skip_blur = false;
+        true
+    }
+
+    /// The box lost the keyboard: the text applies, unless a press just applied it.
+    pub fn blur(&mut self) -> bool {
+        self.typed = false;
+        !std::mem::take(&mut self.skip_blur)
+    }
+}
+
 /// The colour picker's state (`ColorPanel`): hue, saturation and brightness as last picked (the hue is kept where a
 /// grey can't tell it), which colour it edits, and its number and hex boxes.
 pub(crate) struct ColorPanels {
@@ -73,8 +116,8 @@ pub(crate) struct ColorPanels {
     /// The adjustment under the pointer, named in the Adjustments panel's hint.
     hovered_adjustment: Option<AdjustmentKind>,
     brushes_scroll: gpui::ScrollHandle,
-    /// Text typed in the hex box that isn't the colour yet, and the box as drawn.
-    hex_typed: bool,
+    /// When the hex box's text applies, and the box as drawn.
+    hex_edit: HexEdit,
     hex_box: Rc<Cell<Bounds<Pixels>>>,
 }
 
@@ -94,9 +137,17 @@ impl ColorPanels {
             })
             .collect();
         subscriptions.push(cx.subscribe_in(&hex, window, |v, _, e: &InputEvent, _, cx| match e {
-            InputEvent::Change => v.colors.hex_typed = true,
-            // `FromHex` on Enter and when the box loses the keyboard.
-            InputEvent::PressEnter { .. } | InputEvent::Blur => v.color_from_hex(cx),
+            InputEvent::Change => v.colors.hex_edit.typed(),
+            InputEvent::PressEnter { .. } => {
+                if v.colors.hex_edit.enter() {
+                    v.color_from_hex(cx);
+                }
+            }
+            InputEvent::Blur => {
+                if v.colors.hex_edit.blur() {
+                    v.color_from_hex(cx);
+                }
+            }
             _ => {}
         }));
         ColorPanels {
@@ -110,7 +161,7 @@ impl ColorPanels {
             dragging: None,
             hovered_adjustment: None,
             brushes_scroll: gpui::ScrollHandle::new(),
-            hex_typed: false,
+            hex_edit: HexEdit::default(),
             hex_box: Default::default(),
         }
     }
@@ -122,7 +173,7 @@ impl ColorPanels {
 }
 
 /// `"#" + ColorMath.ToHex(color)`, as the settings keep a colour.
-fn setting_hex(color: Color) -> String {
+pub(crate) fn setting_hex(color: Color) -> String {
     format!("#{}", color_math::to_hex(color, false))
 }
 
@@ -152,12 +203,8 @@ impl PhotoEditorWindow {
         }
     }
 
-    /// `FromHex`, once for what was typed: Avalonia moves the keyboard (and so applies the box) before a press elsewhere
-    /// acts, so a press applies it first and the box's later blur finds nothing to do.
+    /// `FromHex`: the box's text, when it is a colour.
     fn color_from_hex(&mut self, cx: &mut Context<Self>) {
-        if !std::mem::replace(&mut self.colors.hex_typed, false) {
-            return;
-        }
         if let Some(color) = color_math::try_parse_hex(self.colors.hex.read(cx).value().as_ref()) {
             self.set_panel_color(color, cx);
             // Setting the colour refreshes the panel (`Refresh`), so a press that follows picks in its hue.
@@ -380,7 +427,7 @@ impl PhotoEditorWindow {
                     .size_0(),
                 )
             });
-        let hex_pending = self.colors.hex_typed && self.colors.hex.read(cx).focus_handle(cx).is_focused(window);
+        let hex_pending = self.colors.hex_edit.pending() && self.colors.hex.read(cx).focus_handle(cx).is_focused(window);
         let hex_box = self.colors.hex_box.clone();
         let picker = picker.when(hex_pending, |d| {
             let view = cx.entity().downgrade();
@@ -392,7 +439,11 @@ impl PhotoEditorWindow {
                         window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
                             // A press in the box itself leaves the keyboard there.
                             if phase == gpui::DispatchPhase::Capture && !hex_box.get().contains(&e.position) {
-                                let _ = view.update(cx, |v, cx| v.color_from_hex(cx));
+                                let _ = view.update(cx, |v, cx| {
+                                    if v.colors.hex_edit.press_outside() {
+                                        v.color_from_hex(cx);
+                                    }
+                                });
                             }
                         });
                     },
@@ -458,7 +509,8 @@ impl PhotoEditorWindow {
                     .flex_none()
                     .size(px(18.0))
                     .m(px(1.0))
-                    .bg(hsla(Rgba8::rgb(((color.r as u32) << 16) | ((color.g as u32) << 8) | color.b as u32)))
+                    // `DialogBuilder.ToBrush`: with the colour's alpha.
+                    .bg(gpui::rgba(((color.r as u32) << 24) | ((color.g as u32) << 16) | ((color.b as u32) << 8) | color.a as u32))
                     .border(px(edge))
                     .border_color(gpui::black())
                     .cursor_pointer()
@@ -591,6 +643,23 @@ mod tests {
                 assert_ne!(adjustment_icon(*kind), icons::ADJUSTMENT, "{}", kind.id());
             }
         }
+    }
+
+    #[test]
+    fn a_typed_hex_applies_before_a_press_elsewhere_and_once() {
+        let mut edit = HexEdit::default();
+        // Nothing typed: a press doesn't apply the box, losing the keyboard does (`FromHex` on `LostFocus`).
+        assert!(!edit.press_outside());
+        assert!(edit.blur());
+        // Typed, then a press elsewhere: applied before the press acts, and the blur after it does nothing.
+        edit.typed();
+        assert!(edit.pending());
+        assert!(edit.press_outside());
+        assert!(!edit.blur());
+        // Typed, then Enter: applied; a later blur applies again, as the reference's does.
+        edit.typed();
+        assert!(edit.enter());
+        assert!(edit.blur());
     }
 
     #[test]

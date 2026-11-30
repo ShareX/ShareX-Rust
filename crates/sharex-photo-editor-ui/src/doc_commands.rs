@@ -289,13 +289,13 @@ impl PhotoEditorWindow {
     /// `Foreground = value`: the colour with its alpha, and `"#" + ColorMath.ToHex(value)` in the settings.
     pub(crate) fn set_foreground(&mut self, color: Color) {
         self.foreground = color;
-        self.settings.foreground = format!("#{}", sharex_photo_editor::imaging::color_math::to_hex(color, false));
+        self.settings.foreground = crate::color_panels::setting_hex(color);
     }
 
     /// `Background = value`.
     pub(crate) fn set_background(&mut self, color: Color) {
         self.background = color;
-        self.settings.background = format!("#{}", sharex_photo_editor::imaging::color_math::to_hex(color, false));
+        self.settings.background = crate::color_panels::setting_hex(color);
     }
 
     /// What a command of the core did: a message shown, or the canvas redrawn after the recorded history state, as
