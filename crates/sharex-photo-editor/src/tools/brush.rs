@@ -520,6 +520,12 @@ impl<K: BrushKind> Tool for Painting<K> {
     fn id(&self) -> ToolId {
         self.kind.id()
     }
+    fn brush(&self) -> Option<&BrushBase> {
+        Some(&self.base)
+    }
+    fn brush_mut(&mut self) -> Option<&mut BrushBase> {
+        Some(&mut self.base)
+    }
     fn name(&self) -> &'static str {
         self.kind.name()
     }

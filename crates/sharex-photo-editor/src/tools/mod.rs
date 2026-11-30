@@ -741,6 +741,16 @@ pub trait Tool: Any {
     fn brush_outline_size(&self, _host: &dyn EditorHost) -> f32 {
         0.0
     }
+    /// The painting tools' brush (`BrushToolBase`: its size and tip), which the Brushes panel edits; `None` for the
+    /// other tools.
+    fn brush(&self) -> Option<&BrushBase> {
+        None
+    }
+
+    fn brush_mut(&mut self) -> Option<&mut BrushBase> {
+        None
+    }
+
     /// Whether an interaction is under way that Enter or Escape finishes.
     fn has_pending_operation(&self, _host: &dyn EditorHost) -> bool {
         false

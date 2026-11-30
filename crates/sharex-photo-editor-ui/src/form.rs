@@ -339,7 +339,10 @@ impl FormView {
                 let slider = controls::slider(id("slider"), focus, slider, value, min, max, move |v, window, cx| {
                     let _ = view.update(cx, |form, cx| form.take_number(index, v.round() as i64, true, window, cx));
                 }, cx);
+                // `SliderNumber`'s grid is in the form's `*` column: it stretches to the row's width (a dock panel
+                // wider than the dialog's content).
                 div()
+                    .flex_1()
                     .flex()
                     .items_center()
                     .gap(px(8.0))

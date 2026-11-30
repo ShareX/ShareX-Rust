@@ -221,7 +221,7 @@ impl PhotoEditorWindow {
     /// presets 52 apart in a scroller at most 240 high, 8 between them.
     fn brush_flyout(&mut self, preset: &BrushPreset, size: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.brush_rows(cx);
-        while self.options.brush.presets_focus.len() < BrushPreset::defaults().len() {
+        while self.options.brush.presets_focus.len() < self.brush_presets.len() {
             let handle = cx.focus_handle().tab_stop(true);
             self.options.brush.presets_focus.push(handle);
         }
@@ -236,7 +236,7 @@ impl PhotoEditorWindow {
         }
         let scale = window.scale_factor();
         let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
-        let presets: Vec<BrushPreset> = BrushPreset::defaults();
+        let presets: Vec<BrushPreset> = self.brush_presets.clone();
         let cells: Vec<AnyElement> = presets
             .into_iter()
             .enumerate()
