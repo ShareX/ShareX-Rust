@@ -53,9 +53,11 @@ const ALIGNMENTS: [(TextAlignment, Key); 4] = [
 const STROKE_POSITIONS: [(StrokePosition, Key); 3] =
     [(StrokePosition::Outside, s::Enum_StrokePosition_Outside), (StrokePosition::Inside, s::Enum_StrokePosition_Inside), (StrokePosition::Center, s::Enum_StrokePosition_Center)];
 
-/// A float in .NET's `0.#`.
+/// A float in .NET's `0.#`: rounded as .NET rounds a float (7 significant digits first), the `.0` of a whole number
+/// left out.
 fn one_decimal(v: f32) -> String {
-    crate::options_bar::format_number(v as f64, "0.#")
+    let text = dotnet_fixed(v, 1);
+    text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
 }
 
 /// A shape's path bounds as the panel shows them (`{0:0.#}`).
@@ -653,6 +655,17 @@ fn form(rows: Vec<(Option<&str>, AnyElement)>, window: &mut Window, cx: &gpui::A
 }
 
 impl PhotoEditorWindow {
+    /// Whether the text layer's content box has the keyboard.
+    pub(crate) fn properties_text_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.properties.text_area.as_ref().is_some_and(|(state, _)| gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window))
+    }
+
+    /// `IsTextInput` for the panel: keys typed in its content box, or in its open combo list, are theirs (the number
+    /// boxes are the options bar's own, `options_typing`).
+    pub(crate) fn properties_typing(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.properties.open_combo.is_some() || self.properties_text_focused(window, cx)
+    }
+
     /// A check box of the panel; `toggle` gets the new state.
     fn property_check(&self, id: &'static str, label: &str, on: bool, toggle: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
@@ -883,5 +896,7 @@ mod tests {
         assert_eq!(bounds_text(None), tr(s::PropertiesPanel_EmptyLayer));
         // `{0:0.#}`: one decimal at most, none for a whole number.
         assert_eq!(shape_bounds_text(10.25, 4.0, 120.5, 30.04), "W: 120.5 px   H: 30 px\nX: 10.3 px   Y: 4 px");
+        // A float rounds at 7 significant digits first, as .NET does: 0.35f (0.3499999940...) is 0.4, and 10.45f 10.5.
+        assert_eq!(shape_bounds_text(0.35, 10.45, 1.0, 1.0), "W: 1 px   H: 1 px\nX: 0.4 px   Y: 10.5 px");
     }
 }
