@@ -317,6 +317,14 @@ impl FormView {
         self.rows.len() - 1
     }
 
+    /// Sets text row `row`'s box (`box.Text = text`) without a change event; the caller keeps its own copy.
+    pub fn set_text(&mut self, row: usize, text: String, window: &mut Window, cx: &mut Context<FormView>) {
+        if let Some(Control::Text { input, .. }) = self.rows.get(row).map(|r| &r.control) {
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+            cx.notify();
+        }
+    }
+
     /// Shows or hides row `row` (`IsVisible`); a hidden row takes no room.
     pub fn set_visible(&mut self, row: usize, visible: bool, cx: &mut Context<FormView>) {
         if let Some(r) = self.rows.get_mut(row)

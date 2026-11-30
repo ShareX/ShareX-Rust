@@ -367,6 +367,7 @@ impl PhotoEditorWindow {
 
     /// `EditorCommands.OpenAsync`: the files picked in the system's dialog, one after another.
     pub(crate) fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::dialogs::system_dialog_opened();
         let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
@@ -742,6 +743,41 @@ impl PhotoEditorWindow {
 
 /// The status bar: the zoom box, the document's size and the pointer's position on the left, the status text
 /// filling the rest (`RefreshStatus`). The tool's hint comes with the tools, and typing a zoom with the commands.
+impl PhotoEditorWindow {
+    /// `_busy`: over the whole window (it takes every press), black at 120 of 255, with the message (white, 14px) 10
+    /// above a 260 wide progress bar, centred. Fluent's `ProgressBar`: 4 high, the track base-low (white at 0x33),
+    /// the done part the accent, the control corner radius.
+    fn busy_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent;
+        let progress = f32::from_bits(self.tools.busy_progress.load(std::sync::atomic::Ordering::Relaxed)).clamp(0.0, 1.0);
+        div()
+            .id("pe-busy-blocker")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(gpui::rgba(0x0000_0078))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    // 14px Segoe UI's line (18.6) rounded up by layout to 19.
+                    .child(div().h(px(19.0)).text_size(px(14.0)).text_color(gpui::white()).child(self.tools.busy_message.clone()))
+                    .child(
+                        div()
+                            .w(px(260.0))
+                            .h(px(4.0))
+                            .rounded(px(2.0))
+                            .bg(gpui::rgba(0xFFFF_FF33))
+                            .child(div().h_full().w(px(260.0 * progress)).rounded(px(2.0)).bg(hsla(accent))),
+                    ),
+            )
+    }
+}
+
 fn status_bar(zoom: String, doc_info: String, cursor_info: String, status: String, line_height: f32) -> impl IntoElement {
     div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(m::STATUS_HEIGHT)).bg(hsla(c::CHROME)).child(
         div()
@@ -1456,7 +1492,7 @@ impl Render for PhotoEditorWindow {
             // While a dialog is open, a press anywhere brings it to the front.
             // `RunBusyAsync`'s overlay takes every press while slow work runs (its look and progress come with the
             // busy overlay, #122 part 7c): nothing may change the document under the work.
-            .when(self.tools.busy, |d| d.child(div().id("pe-busy-blocker").absolute().inset_0().occlude()))
+            .when(self.tools.busy, |d| d.child(self.busy_overlay(cx)))
             .children(crate::dialogs::owner_blocker(window.window_handle(), cx))
             .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
     }

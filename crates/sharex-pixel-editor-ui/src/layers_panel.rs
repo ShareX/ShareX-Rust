@@ -54,6 +54,12 @@ pub(crate) const BLEND_NAMES: [Key; 19] = [
 pub(crate) struct LayersState {
     slider: SliderState,
     pub(crate) slider_focus: Option<gpui::FocusHandle>,
+    /// `_opacity.LostFocus`: records a pending opacity change when the slider's focus goes (the Command Palette's
+    /// search box, another window).
+    slider_blur: Option<gpui::Subscription>,
+    /// Whether a dialog or message box was open over the window at the last frame: the frame it opens records a
+    /// pending opacity change, once.
+    pub(crate) owner_blocked: bool,
     opacity_changed: bool,
     drag: Option<RowDrag>,
     list_top: Rc<Cell<f32>>,
@@ -80,7 +86,14 @@ fn percent(opacity: i32) -> String {
 
 impl PixelEditorWindow {
     /// `CommitOpacity`: one history state per opacity drag.
-    fn commit_opacity(&mut self) {
+    /// Ends an opacity drag and records its change before the sprite changes or goes: later moves change nothing.
+    pub(crate) fn commit_opacity(&mut self) {
+        self.layers_panel.slider.end_drag();
+        self.record_opacity();
+    }
+
+    /// Records the opacity change as a history step (a release, a key, a command), leaving a drag under way going.
+    pub(crate) fn record_opacity(&mut self) {
         if std::mem::take(&mut self.layers_panel.opacity_changed) {
             self.editor.commit(tr(s::History_Opacity));
         }
@@ -231,12 +244,20 @@ impl PixelEditorWindow {
             .when_some(active, |d, (current, _)| d.on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| v.open_blend_list(e.position(), current, window, cx))));
         let opacity = active.map_or(255, |(_, o)| o);
         let focus = self.layers_panel.slider_focus.get_or_insert_with(|| cx.focus_handle()).clone();
+        if self.layers_panel.slider_blur.is_none() {
+            self.layers_panel.slider_blur = Some(cx.on_blur(&focus, window, |v, _, _| v.record_opacity()));
+        }
         let view = cx.entity().downgrade();
         let slider = controls::slider("px-layers-opacity", &focus, &self.layers_panel.slider, opacity as f32, 0.0, 255.0, move |value, _, cx| {
             let _ = view.update(cx, |v, cx| {
                 let Some(sprite) = v.editor.sprite_mut() else { return };
                 let Some(layer) = sprite.active_layer().and_then(|l| sprite.find_layer_mut(l)) else { return };
-                layer.opacity = value.round() as i32;
+                // `ValueChanged`: only a new value counts (a drag on past the end changes nothing).
+                let opacity = value.round() as i32;
+                if layer.opacity == opacity {
+                    return;
+                }
+                layer.opacity = opacity;
                 sprite.touch();
                 v.layers_panel.opacity_changed = true;
                 v.editor.invalidate_canvas(None);
@@ -436,7 +457,7 @@ impl PixelEditorWindow {
                         if phase == gpui::DispatchPhase::Bubble {
                             let _ = ups.update(cx, |v, cx| {
                                 v.release_layer_row(cx);
-                                v.commit_opacity();
+                                v.record_opacity();
                             });
                         }
                     });
@@ -450,7 +471,7 @@ impl PixelEditorWindow {
             .relative()
             .flex()
             .flex_col()
-            .on_key_up(cx.listener(|v, _, _, _| v.commit_opacity()))
+            .on_key_up(cx.listener(|v, _, _, _| v.record_opacity()))
             .child(top)
             .child(list)
             .child(bar)

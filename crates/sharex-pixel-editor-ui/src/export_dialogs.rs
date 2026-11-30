@@ -541,7 +541,7 @@ impl PixelEditorWindow {
 
     /// Opens a sprite made from files as a new, changed document (`OpenSprite`, `MarkModified`, `RefreshPanels`).
     pub(crate) fn open_new_sprite(&mut self, sprite: Sprite, cx: &mut Context<Self>) {
-        self.tools.open_sprite(&mut self.editor, sprite, None);
+        self.open_sprite(sprite, None);
         if let Some(sprite) = self.editor.sprite_mut() {
             sprite.history_mut().mark_modified();
         }

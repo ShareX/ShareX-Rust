@@ -271,13 +271,13 @@ impl PhotoEditorWindow {
                 }
                 let _ = handle.update(cx, |v, window, cx| {
                     let Some(selection) = v.doc_if(id).and_then(|d| d.selection().cloned()) else { return };
-                    v.tools.busy = true;
-                    cx.notify();
+                    // `RunBusyAsync(name + "...")`, without progress.
+                    v.begin_busy(&format!("{}...", tr(name)), window, cx);
                     let task = cx.background_executor().spawn(async move { modify.apply(&selection, value) });
                     cx.spawn_in(window, async move |this, cx| {
                         let result = task.await;
                         let _ = this.update_in(cx, |v, _, cx| {
-                            v.tools.busy = false;
+                            v.end_busy(cx);
                             if let Some(i) = v.docs.iter().position(|e| e.id == id) {
                                 let doc = &mut v.docs[i].doc;
                                 // `SetSelectionLive`, then `SetSelection(doc.Selection)`: an empty result clears it,
