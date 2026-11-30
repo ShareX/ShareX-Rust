@@ -97,6 +97,9 @@ pub const PORTED: &[&str] = &[
     "select.colorRange",
     "view.newGuide",
     "view.newGuideLayout",
+    "layer.style",
+    "layer.fill.solid",
+    "layer.fill.pattern",
 ];
 
 /// A View menu toggle of the settings (`Toggle`): what it reads and what it sets.
@@ -165,6 +168,8 @@ impl PhotoEditorWindow {
             "select.selectAndMask" | "select.transform" => doc.is_some_and(|d| d.selection().is_some()),
             _ if id.starts_with("select.modify.") => doc.is_some_and(|d| d.selection().is_some()),
             "select.colorRange" | "view.newGuide" | "view.newGuideLayout" => has_doc,
+            "layer.style" => doc.is_some_and(|d| d.active().is_some()),
+            "layer.fill.solid" | "layer.fill.pattern" => has_doc,
             "file.revert" => doc.is_some_and(|d| d.file_path.is_some()),
             "file.upload" => has_doc && self.services.upload_image.is_some(),
             "file.runTasks" => has_doc && self.services.run_image_task.is_some(),
@@ -270,6 +275,9 @@ impl PhotoEditorWindow {
             "select.colorRange" => self.color_range(window, cx),
             "view.newGuide" => self.new_guide(window, cx),
             "view.newGuideLayout" => self.new_guide_layout(window, cx),
+            "layer.style" => self.layer_style(window, cx),
+            "layer.fill.solid" => self.new_fill_layer(sharex_photo_editor::kinds::FillKind::SolidColor, window, cx),
+            "layer.fill.pattern" => self.new_fill_layer(sharex_photo_editor::kinds::FillKind::Pattern, window, cx),
             _ if crate::select_dialogs::Modify::from_id(id).is_some() => {
                 if let Some(modify) = crate::select_dialogs::Modify::from_id(id) {
                     self.modify_selection(modify, window, cx);

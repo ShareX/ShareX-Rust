@@ -21,6 +21,7 @@ mod history_panel;
 mod image_dialogs;
 mod edit_dialogs;
 mod select_dialogs;
+mod layer_style;
 mod layers_panel;
 mod panel_commands;
 mod side_panels;

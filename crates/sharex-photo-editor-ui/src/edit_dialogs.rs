@@ -88,12 +88,20 @@ fn layer_on_canvas(raster: &RasterContent, width: i32, height: i32) -> Pixmap {
 
 /// A colour button (`Button` holding a 40 by 16 `Border` of the colour). Its picker is the editor's, with Add to
 /// Swatches adding to the editor's swatches (`editor`, C#'s `host`).
-fn color_button(id: &'static str, color: Rc<Cell<Color>>, title: SharedString, editor: gpui::WindowHandle<PhotoEditorWindow>, cx: &mut Context<FormView>) -> AnyElement {
+/// `changed` runs after a colour is picked (Layer Style's `Changed`).
+pub(crate) fn color_button(
+    id: &'static str,
+    color: Rc<Cell<Color>>,
+    title: SharedString,
+    editor: gpui::WindowHandle<PhotoEditorWindow>,
+    changed: Option<Rc<dyn Fn(&mut gpui::App)>>,
+    cx: &mut Context<FormView>,
+) -> AnyElement {
     let c = color.get();
     crate::controls::button_frame(id, title.clone(), None)
         .child(div().w(px(40.0)).h(px(16.0)).bg(hsla(sharex_theme::Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a })))
         .on_click(cx.listener(move |_, _, window, cx| {
-            let (owner, view, color) = (window.window_handle(), cx.entity().downgrade(), color.clone());
+            let (owner, view, color, changed) = (window.window_handle(), cx.entity().downgrade(), color.clone(), changed.clone());
             let add: Rc<dyn Fn(Color, &mut gpui::App)> = Rc::new(move |c, cx| {
                 let _ = editor.update(cx, |v, _, cx| {
                     v.settings.swatches.push(crate::color_panels::setting_hex(c));
@@ -104,6 +112,9 @@ fn color_button(id: &'static str, color: Rc<Cell<Color>>, title: SharedString, e
                 if let Some(c) = picked {
                     color.set(c);
                     let _ = view.update(cx, |_, cx| cx.notify());
+                    if let Some(changed) = &changed {
+                        changed(cx);
+                    }
                 }
             }, cx);
         }))
@@ -302,7 +313,7 @@ impl PhotoEditorWindow {
                 FormView::build(window, cx, move |form, window, cx| {
                     form.slider_decimal(tr(s::EditorCommands_WidthColon), 1.0, 250.0, width, 1.0, "0", window, cx);
                     let title: SharedString = tr(s::EditorCommands_StrokeColor).into();
-                    form.row(tr(s::EditorCommands_ColorColon), move |_, _, cx| div().flex().child(color_button("pe-stroke-color", color.clone(), title.clone(), handle, cx)).into_any_element());
+                    form.row(tr(s::EditorCommands_ColorColon), move |_, _, cx| div().flex().child(color_button("pe-stroke-color", color.clone(), title.clone(), handle, None, cx)).into_any_element());
                     let locations = [s::EditorCommands_Inside, s::EditorCommands_Center, s::EditorCommands_Outside];
                     form.combo(tr(s::EditorCommands_LocationColon), locations.iter().map(|k| tr(*k).into()).collect(), position);
                     form.slider_decimal(tr(s::EditorCommands_OpacityColon), 1.0, 100.0, opacity, 1.0, "0", window, cx);
