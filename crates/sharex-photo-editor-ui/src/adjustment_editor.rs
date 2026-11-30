@@ -959,8 +959,9 @@ fn replace_mask(image: &tiny_skia::Pixmap, settings: &AdjustmentSettings) -> tin
 /// The colour under a press at `(x, y)` in a `width` x `height` frame showing `source` (`GetPixel(...).WithAlpha(255)`).
 fn sample_at(source: &tiny_skia::Pixmap, x: f32, y: f32, width: f32, height: f32) -> Color {
     let (sw, sh) = (source.width() as i32, source.height() as i32);
-    let px = ((x / width * sw as f32) as i32).clamp(0, sw - 1);
-    let py = ((y / height * sh as f32) as i32).clamp(0, sh - 1);
+    // In doubles, as Avalonia's `Point` is: in floats a whole-number product can land a column short.
+    let px = ((x as f64 / width as f64 * sw as f64) as i32).clamp(0, sw - 1);
+    let py = ((y as f64 / height as f64 * sh as f64) as i32).clamp(0, sh - 1);
     // `SKBitmap.GetPixel`: Skia's own unpremultiply table, which rounds differently from tiny-skia's `demultiply`.
     let i = (py as usize * source.width() as usize + px as usize) * 4;
     let c = sharex_photo_editor::imaging::filter_ops::skia_unpremultiply(sharex_photo_editor::color::load(&source.data()[i..i + 4]));
@@ -1560,6 +1561,10 @@ mod tests {
         let mut faint = tiny_skia::Pixmap::new(1, 1).unwrap();
         faint.pixels_mut()[0] = tiny_skia::PremultipliedColorU8::from_rgba(11, 11, 11, 22).unwrap();
         assert_eq!(sample_at(&faint, 0.0, 0.0, 1.0, 1.0), Color::rgb(127, 127, 127));
+        // 63 of 240 over 480 columns is column 126 in doubles (125 in floats).
+        let mut wide = tiny_skia::Pixmap::new(480, 1).unwrap();
+        wide.pixels_mut()[126] = tiny_skia::PremultipliedColorU8::from_rgba(255, 255, 255, 255).unwrap();
+        assert_eq!(sample_at(&wide, 63.0, 0.0, 240.0, 1.0), Color::rgb(255, 255, 255));
         assert_eq!(replace_preview_size(640, 400), (240, 150));
         assert_eq!(replace_preview_size(100, 50), (100, 50));
     }
