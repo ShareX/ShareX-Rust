@@ -102,8 +102,14 @@ fn dynamic_items(dynamic: Dynamic, editor: &PixelEditorWindow, view: &WeakEntity
                 FlyoutEntry::item(path.clone(), "", on(view, window, Rc::new(move |v, window, cx| v.open_file(&open, window, cx))))
             })
             .collect(),
-        // The dock's panels come with the panels (#125, part 6).
-        Dynamic::Panels => Vec::new(),
+        // `PanelItems`: each panel, checked while a group holds it; choosing it shows or closes it (`TogglePanel`).
+        Dynamic::Panels => crate::panels::PANELS
+            .iter()
+            .map(|&(id, _)| {
+                let visible = sharex_photo_editor_ui::dock::is_visible(&editor.dock.layout, id);
+                FlyoutEntry::item(crate::panels::title(id), "", on(view, window, Rc::new(move |v, _, cx| v.toggle_panel(id, cx)))).toggle(Toggle::CheckBox(visible))
+            })
+            .collect(),
     }
 }
 
@@ -157,6 +163,8 @@ impl PixelEditorWindow {
     /// Opens the menu under header `index` (closing it when it is the one open); from the keyboard (an access key)
     /// with its first enabled item selected.
     pub(crate) fn open_menu_at(&mut self, index: usize, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A tab menu of the dock goes as a main menu opens (the access keys reach the window past it).
+        self.dock.menu = None;
         if self.menu_bar.open.as_ref().is_some_and(|(i, _)| *i == index) {
             self.close_menu(cx);
             return;

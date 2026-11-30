@@ -8,6 +8,14 @@ use std::sync::Arc;
 use gpui::{RenderImage, Window};
 use sharex_pixel_editor::PixelBuffer;
 
+/// A cache key from the values a picture depends on.
+pub(crate) fn key_of(value: &impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish()
+}
+
 /// A picture: the buffer, its device size, and the sprite's version (a buffer can change in place).
 type Key = (usize, i32, i32, u64);
 
