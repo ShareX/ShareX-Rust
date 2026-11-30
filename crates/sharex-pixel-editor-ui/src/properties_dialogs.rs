@@ -157,14 +157,16 @@ impl PixelEditorWindow {
             });
         };
         let name = title(s::Command_CelProperties);
+        // On the sprite the dialog was opened for, even when another is active by now: the preview is recorded on
+        // OK and taken back on Cancel.
         self.properties_dialog(name.clone(), 360.0, build, move |v, _, cx| {
-            if v.editor.view().map(|v| v.id()) == view_id {
-                v.editor.commit(&name);
+            if let Some(id) = view_id {
+                v.editor.commit_in(id, &name);
                 v.after_tool(cx);
             }
         }, move |v, _, cx| {
-            if v.editor.view().map(|v| v.id()) == view_id {
-                v.editor.revert_edit();
+            if let Some(id) = view_id {
+                v.editor.revert_in(id);
                 v.after_tool(cx);
             }
         }, window, cx);

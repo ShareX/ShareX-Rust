@@ -432,6 +432,7 @@ impl Render for DialogView {
                     .flex_col()
                     .child(measure(self.height.clone()))
                     .child(content)
+                    .children(owner_blocker(window.window_handle(), cx))
                     .child(
                         gpui::canvas(
                             move |_, window, _| {
