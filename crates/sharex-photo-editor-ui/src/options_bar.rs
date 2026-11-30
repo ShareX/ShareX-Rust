@@ -21,10 +21,15 @@ use sharex_ui::{hsla, icon};
 use crate::controls;
 use crate::window::{tooltip, PhotoEditorWindow};
 
-/// A number box: its text and its format.
+/// A number box: its text, its format and its range, and the value it holds (`Value`), which only a change of
+/// passes to the tool (`ValueChanged`).
 struct NumberBox {
     state: Entity<InputState>,
     format: &'static str,
+    min: f64,
+    max: f64,
+    increment: f64,
+    value: Rc<Cell<f64>>,
     _subscription: Subscription,
 }
 
@@ -75,11 +80,7 @@ pub(crate) fn format_number(value: f64, format: &str) -> String {
         None => (0, 0),
     };
     let decimals = required + optional;
-    let scale = 10f64.powi(decimals as i32);
-    // Rounded on the decimal digits of the value (`decimal` holds them exactly), half away from zero.
-    let scaled: f64 = format!("{:.*}", decimals + 3, value * scale).parse().unwrap_or(value * scale);
-    let rounded = scaled.round() / scale;
-    let mut text = format!("{:.*}", decimals, rounded);
+    let mut text = decimal_fixed(value, decimals);
     if optional > 0 {
         let keep = text.len() - optional;
         while text.len() > keep && text.ends_with('0') {
@@ -93,6 +94,33 @@ pub(crate) fn format_number(value: f64, format: &str) -> String {
         text = text.trim_start_matches('-').to_owned();
     }
     text
+}
+
+/// `(decimal)value` (15 significant digits) rounded to `decimals` places half away from zero, as `decimal.ToString`
+/// does, in fixed notation.
+fn decimal_fixed(value: f64, decimals: usize) -> String {
+    if !value.is_finite() {
+        return "0".to_owned();
+    }
+    // The 15 significant digits as an integer `n`, worth n x 10^(exponent - 14).
+    let sci = format!("{:.14e}", value.abs());
+    let (mantissa, exponent) = sci.split_once('e').unwrap_or(("0", "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let n: u128 = mantissa.replace('.', "").parse().unwrap_or(0);
+    let p = exponent - 14 + decimals as i32;
+    let q: u128 = if p >= 0 {
+        n.saturating_mul(10u128.saturating_pow(p as u32))
+    } else if -p > 38 {
+        0
+    } else {
+        let div = 10u128.pow((-p) as u32);
+        let (q, r) = (n / div, n % div);
+        if r * 2 >= div { q + 1 } else { q }
+    };
+    let scale = 10u128.pow(decimals as u32);
+    let (int, frac) = (q / scale, q % scale);
+    let sign = if value < 0.0 && q != 0 { "-" } else { "" };
+    if decimals == 0 { format!("{sign}{int}") } else { format!("{sign}{int}.{frac:0decimals$}") }
 }
 
 /// .NET's `Math.Round`: halves go to the even neighbour.
@@ -124,16 +152,21 @@ impl PhotoEditorWindow {
         }
     }
 
-    /// Closes the bar's open popup.
+    /// Closes the bar's open popup and ends a label's drag.
     pub(crate) fn close_options_popup(&mut self) {
         self.options.popup = None;
+        self.options.scrub = None;
+    }
+
+    /// Whether a number or text box of the bar has the keyboard.
+    pub(crate) fn options_box_focused(&self, window: &Window, cx: &App) -> bool {
+        self.options.numbers.values().any(|b| b.state.read(cx).focus_handle(cx).is_focused(window))
+            || self.options.texts.values().any(|b| b.state.read(cx).focus_handle(cx).is_focused(window))
     }
 
     /// Whether a number or text box of the bar has the keyboard, or a combo's list is open (`IsTextInput`).
     pub(crate) fn options_typing(&self, window: &Window, cx: &App) -> bool {
-        matches!(self.options.popup, Some(Popup::Combo(_)))
-            || self.options.numbers.values().any(|b| b.state.read(cx).focus_handle(cx).is_focused(window))
-            || self.options.texts.values().any(|b| b.state.read(cx).focus_handle(cx).is_focused(window))
+        matches!(self.options.popup, Some(Popup::Combo(_))) || self.options_box_focused(window, cx)
     }
 
     /// The layer under the bar's open preset menu or slider flyout: a press outside closes it and goes no further
@@ -170,6 +203,8 @@ impl PhotoEditorWindow {
             .gap(px(4.0))
             .h_full()
             .overflow_x_scroll()
+            // `VerticalScrollBarVisibility = Disabled`: the wheel doesn't scroll the bar sideways.
+            .restrict_scroll_to_axis()
             .children(row)
             .when(scrubbing, |d| d.child(self.scrub_listener(cx)))
     }
@@ -184,7 +219,15 @@ impl PhotoEditorWindow {
                 let (moved, released) = (view.clone(), view.clone());
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                     if phase == gpui::DispatchPhase::Capture {
-                        let _ = moved.update(cx, |v, cx| v.scrub_to(f32::from(e.position.x), e.modifiers.shift, window, cx));
+                        let _ = moved.update(cx, |v, cx| {
+                            // A release heard before this listener was in place (a quick tap) ends the drag here.
+                            if e.pressed_button != Some(MouseButton::Left) {
+                                v.options.scrub = None;
+                                cx.notify();
+                                return;
+                            }
+                            v.scrub_to(f32::from(e.position.x), e.modifiers.shift, window, cx);
+                        });
                     }
                 });
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
@@ -209,14 +252,27 @@ impl PhotoEditorWindow {
 
     /// `box.Value = value`: the box shows it, and a change is the tool's.
     fn set_number(&mut self, id: &'static str, value: f64, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(b) = self.options.numbers.get(id) {
-            let state = b.state.clone();
-            let text = format_number(value, b.format);
-            if state.read(cx).value().trim() != text {
-                state.update(cx, |s, cx| s.set_value(text, window, cx));
-            }
+        if self.tools.busy {
+            return;
         }
-        self.set_tool_option(id, OptionValue::Number(value), window, cx);
+        let Some(b) = self.options.numbers.get(id) else { return };
+        let (state, held) = (b.state.clone(), b.value.clone());
+        let value = value.clamp(b.min, b.max);
+        let text = format_number(value, b.format);
+        if state.read(cx).value().trim() != text {
+            state.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        // `ValueChanged` only when the value changes.
+        if held.replace(value) != value {
+            self.set_tool_option(id, OptionValue::Number(value), window, cx);
+        }
+    }
+
+    /// Up, Down or a wheel notch: the held value one increment on (`Spin`).
+    fn spin_number(&mut self, id: &'static str, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = self.options.numbers.get(id) else { return };
+        let next = b.value.get() + if up { b.increment } else { -b.increment };
+        self.set_number(id, next, window, cx);
     }
 
     /// The preset button (`Button.icon`, padding 5,3): the tool's icon and a small chevron; with more tools in the
@@ -238,7 +294,13 @@ impl PhotoEditorWindow {
             .gap(px(3.0))
             .hover(|s| s.bg(hsla(c::HOVER)))
             .tooltip(tooltip(name))
-            .when(several, |d| d.on_click(cx.listener(move |v, _, window, cx| v.open_preset_menu(group.clone(), window, cx))))
+            .when(several, |d| {
+                d.on_click(cx.listener(move |v, _, window, cx| {
+                    if !v.tools.busy {
+                        v.open_preset_menu(group.clone(), window, cx);
+                    }
+                }))
+            })
             .child(icon(crate::toolbar::tool_icon(tool), 20.0, c::TEXT))
             .child(icon(icons::CHEVRON_DOWN, 10.0, c::TEXT))
             .when_some(open, |d, menu| {
@@ -280,6 +342,7 @@ impl PhotoEditorWindow {
                                         let _ = weak.update(cx, |v, cx| {
                                             v.options.popup = None;
                                             v.select_tool(tool, window, cx);
+                                            cx.notify();
                                         });
                                     });
                                 });
@@ -440,7 +503,11 @@ impl PhotoEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let state = self.number_state(id, min, max, format, window, cx);
+        let state = self.number_state(id, min, max, increment, format, value, window, cx);
+        // The tool's value is the box's (`Value = get()` when the bar is built).
+        if let Some(b) = self.options.numbers.get(id) {
+            b.value.set(value);
+        }
         let text = format_number(value, format);
         let focus = state.read(cx).focus_handle(cx);
         if !focus.is_focused(window) && state.read(cx).value().trim() != text {
@@ -454,8 +521,7 @@ impl PhotoEditorWindow {
                 _ => return,
             };
             cx.stop_propagation();
-            let next = (value + if up { increment } else { -increment }).clamp(min, max);
-            v.set_number(id, next, window, cx);
+            v.spin_number(id, up, window, cx);
         });
         let field = controls::field(&focus, window, cx)
             .id(ElementId::Name(format!("pe-opt-{id}").into()))
@@ -476,8 +542,7 @@ impl PhotoEditorWindow {
                 let (_, dy) = sharex_ui::wheel::notches(e.delta, e.modifiers.shift);
                 if dy != 0.0 {
                     cx.stop_propagation();
-                    let next = (value + if dy > 0.0 { increment } else { -increment }).clamp(min, max);
-                    v.set_number(id, next, window, cx);
+                    v.spin_number(id, dy > 0.0, window, cx);
                 }
             }))
             .when_some(tip, |d, t| d.tooltip(tooltip(t)))
@@ -498,25 +563,39 @@ impl PhotoEditorWindow {
     }
 
     /// The number box's state, made with the subscription that hands typed numbers in the range to the tool.
-    fn number_state(&mut self, id: &'static str, min: f64, max: f64, format: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    #[allow(clippy::too_many_arguments)]
+    fn number_state(&mut self, id: &'static str, min: f64, max: f64, increment: f64, format: &'static str, value: f64, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         if let Some(b) = self.options.numbers.get(id) {
             return b.state.clone();
         }
         let state = cx.new(|cx| InputState::new(window, cx));
-        let subscription = cx.subscribe_in(&state, window, move |v, state, e: &InputEvent, window, cx| match e {
-            // `NumericUpDown`: text that is a number in the range is the value at once.
-            InputEvent::Change => {
-                if let Ok(n) = state.read(cx).value().trim().parse::<f64>()
-                    && (min..=max).contains(&n)
-                {
-                    v.set_tool_option(id, OptionValue::Number(n), window, cx);
+        let held = Rc::new(Cell::new(value));
+        let subscription = cx.subscribe_in(&state, window, {
+            let held = held.clone();
+            move |v, state, e: &InputEvent, window, cx| match e {
+                // `NumericUpDown`: text that is a number in the range is the value at once, a change passed on.
+                InputEvent::Change => {
+                    if let Ok(n) = state.read(cx).value().trim().parse::<f64>()
+                        && (min..=max).contains(&n)
+                        && !v.tools.busy
+                        && held.replace(n) != n
+                    {
+                        v.set_tool_option(id, OptionValue::Number(n), window, cx);
+                    }
                 }
+                // Enter commits the text (`CommitInput`): the box shows its value in its format.
+                InputEvent::PressEnter { .. } => {
+                    let text = format_number(held.get(), format);
+                    if state.read(cx).value().trim() != text {
+                        state.update(cx, |s, cx| s.set_value(text, window, cx));
+                    }
+                }
+                // Losing the keyboard shows the value again.
+                InputEvent::Blur => cx.notify(),
+                _ => {}
             }
-            // Losing the keyboard shows the value again.
-            InputEvent::Blur => cx.notify(),
-            _ => {}
         });
-        self.options.numbers.insert(id, NumberBox { state: state.clone(), format, _subscription: subscription });
+        self.options.numbers.insert(id, NumberBox { state: state.clone(), format, min, max, increment, value: held, _subscription: subscription });
         state
     }
 
@@ -575,8 +654,10 @@ impl PhotoEditorWindow {
             .hover(|s| s.bg(hsla(c::HOVER)))
             // While open, the bar's dismiss layer is over the chevron: a press on it closes the flyout.
             .on_click(cx.listener(move |v, _, _, cx| {
-                v.options.popup = Some(Popup::Slider(id));
-                cx.notify();
+                if !v.tools.busy {
+                    v.options.popup = Some(Popup::Slider(id));
+                    cx.notify();
+                }
             }))
             .child(icon(icons::CHEVRON_DOWN, 10.0, c::TEXT))
             .children(flyout)
@@ -590,6 +671,9 @@ impl PhotoEditorWindow {
         let names: Vec<SharedString> = items.iter().map(|i| SharedString::from(i.clone())).collect();
         let text = names.get(selected).cloned().unwrap_or_default();
         let set_open = sharex_ui::fields::by_value(cx, move |v: &mut Self, open: bool, _, cx| {
+            if open && v.tools.busy {
+                return;
+            }
             v.options.popup = open.then_some(Popup::Combo(id));
             cx.notify();
         });
@@ -739,6 +823,12 @@ mod tests {
         assert_eq!(format_number(1.0, "0.00"), "1.00");
         assert_eq!(format_number(0.1, "0.0"), "0.1");
         assert_eq!(format_number(-0.2, "0"), "0");
+        // One rounding, on the value's 15 digits: 12.4996 is under the half.
+        assert_eq!(format_number(12.4996, "0"), "12");
+        assert_eq!(format_number(12.5, "0"), "13");
+        assert_eq!(format_number(-12.5, "0"), "-13");
+        assert_eq!(format_number(0.125, "0.##"), "0.13");
+        assert_eq!(format_number(2500.0, "0"), "2500");
     }
 
     #[test]

@@ -1309,7 +1309,7 @@ impl Render for PhotoEditorWindow {
                     return;
                 }
                 // In a text box Tab moves the keyboard on (`IsTextInput`).
-                if v.layers.typing(window, cx) || v.colors.typing(window, cx) {
+                if v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) {
                     window.focus_next(cx);
                 } else if v.open_menu.is_none() {
                     v.toggle_panels(cx);
