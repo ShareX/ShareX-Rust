@@ -86,9 +86,14 @@ impl PhotoEditorWindow {
             }
         });
         let end = value.len();
-        input.update(cx, |s, cx| {
-            s.set_selected_range(end..end, cx);
-            s.focus(window, cx);
+        input.update(cx, |s, cx| s.set_selected_range(end..end, cx));
+        // The keyboard goes to the box once the event that opened it is over (`Dispatcher.UIThread.Post(...,
+        // Loaded)`): a press that opened it would take it back for the window as it ends.
+        let for_focus = input.clone();
+        cx.defer_in(window, move |v, window, cx| {
+            if v.text_editing.as_ref().and_then(|e| e.input.as_ref()).is_some_and(|i| *i == for_focus) {
+                for_focus.update(cx, |s, cx| s.focus(window, cx));
+            }
         });
         if let Some(editor) = self.text_editing.as_mut() {
             editor.input = Some(input);

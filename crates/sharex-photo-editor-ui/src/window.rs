@@ -332,7 +332,10 @@ impl PhotoEditorWindow {
         if index >= self.docs.len() {
             return;
         }
-        self.finish_text_editing(true, cx);
+        // Closing the active document ends the editing as `ActivateView` does; another one leaves it.
+        if self.active == Some(index) {
+            self.finish_text_editing(true, cx);
+        }
         let mut entry = self.docs.remove(index);
         self.release_properties_for(entry.id, window, cx);
         // The traced selection goes with its document (the start screen draws no canvas to drop it).
