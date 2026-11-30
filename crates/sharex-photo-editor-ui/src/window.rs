@@ -325,6 +325,7 @@ impl PhotoEditorWindow {
             return;
         }
         let mut entry = self.docs.remove(index);
+        self.release_properties_for(entry.id, window, cx);
         // The traced selection goes with its document (the start screen draws no canvas to drop it).
         self.outline = None;
         self.ants.borrow_mut().clear();
@@ -1360,7 +1361,9 @@ impl Render for PhotoEditorWindow {
         let dock = vis.dock.then(|| (crate::dock_view::dock_gutter(self, dock_width, cx), crate::dock_view::dock_view(self, window, cx)));
         // A drag on a Brushes panel that isn't drawn this frame (hidden, another tab) ends there.
         self.brushes.end_frame();
-        self.properties.end_frame();
+        if let Some(form) = self.properties.end_frame(vis.dock, cx) {
+            form.read(cx).release_images(window);
+        }
         if !self.layers.drawn {
             self.layers.hidden();
         }
@@ -1409,7 +1412,7 @@ impl Render for PhotoEditorWindow {
                     return;
                 }
                 // In a text box Tab moves the keyboard on (`IsTextInput`).
-                if v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) || v.properties_text_focused(window, cx) {
+                if v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) || v.properties_text_focused(window, cx) || v.properties_form_focused(window, cx) {
                     window.focus_next(cx);
                     sharex_ui::focus::moved_by_keyboard(window, cx);
                 } else if v.open_menu.is_none() {
