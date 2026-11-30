@@ -18,7 +18,7 @@ use sharex_photo_editor::items::AlphaChannel;
 use sharex_photo_editor::commands::LayerAlignment;
 use sharex_photo_editor::items::Guide;
 use sharex_photo_editor::document::ActivePath;
-use sharex_photo_editor::vector::{PathAnchor, SubPath, VectorPath};
+use sharex_photo_editor::vector::{NamedPath, PathAnchor, SubPath, VectorPath};
 use sharex_photo_editor::{BrushPreset, Layer, LayerContent, Matrix, PhotoDocument, Point, PointI, RectI, compositor};
 
 fn d(v: f64) -> String {
@@ -1578,7 +1578,9 @@ fn the_pens_overlay_and_work_path_follow_csharp() {
     doc.commit("Delete Path");
     doc.undo();
     doc.active_path = None;
-    manager.prepare_overlay(&mut host);
+    // The window draws through the manager, which prepares the overlay first.
+    let items = manager.draw_overlay(&mut host);
+    assert!(matches!(items.first(), Some(OverlayItem::Path { .. })));
     assert_eq!(host.document.as_ref().unwrap().active_path, Some(ActivePath::Work));
     // A shape layer active alongside the work path: Shape mode still overlays the work path.
     let shape = Layer::shape("Shape 1", sharex_photo_editor::shape::ShapeContent::new(VectorPath { sub_paths: vec![corner_path(&[(8.0, 8.0), (12.0, 12.0)], false)], ..VectorPath::default() }));
@@ -1637,4 +1639,32 @@ fn path_selections_hold_their_own_items() {
     let path = host.document.as_ref().unwrap().work_path.as_ref().unwrap();
     assert_eq!(path.sub_paths.len(), 2);
     assert_eq!(path.sub_paths[1].anchors.len(), 3, "the original contour stays");
+}
+
+/// A held anchor follows its path when the path moves to another place in the document: the work path saved as a
+/// path, an earlier saved path deleted (C#'s tools hold the objects).
+#[test]
+fn a_held_anchor_follows_its_path_to_another_slot() {
+    let mut host = path_host();
+    let doc = host.document.as_mut().unwrap();
+    doc.work_path = Some(VectorPath { sub_paths: vec![corner_path(&[(4.0, 4.0), (10.0, 4.0)], false)], ..VectorPath::default() });
+    doc.active_path = Some(ActivePath::Work);
+    let mut manager = ToolManager::new(&host);
+    manager.select(&mut host, ToolId::DirectSelection);
+    manager.pointer_down(&mut host, &screen_at(10.0, 4.0));
+    manager.pointer_up(&mut host, &screen_at(10.0, 4.0));
+    // Save the work path behind another saved path, as Paths > Save Path does with the same path.
+    let doc = host.document.as_mut().unwrap();
+    let work = doc.work_path.take().unwrap();
+    doc.paths.push(NamedPath { name: "Other".into(), path: VectorPath { sub_paths: vec![corner_path(&[(20.0, 20.0), (24.0, 20.0)], false)], ..VectorPath::default() } });
+    doc.paths.push(NamedPath { name: "Path 1".into(), path: work });
+    doc.active_path = Some(ActivePath::Saved(1));
+    assert!(manager.key_down(&mut host, Key::Right, Modifiers::default()));
+    assert_eq!(host.document.as_ref().unwrap().paths[1].path.sub_paths[0].anchors[1].point, Point::new(11.0, 4.0));
+    // Delete the earlier saved path: the one held moves to index 0.
+    let doc = host.document.as_mut().unwrap();
+    doc.paths.remove(0);
+    doc.active_path = Some(ActivePath::Saved(0));
+    assert!(manager.key_down(&mut host, Key::Right, Modifiers::default()));
+    assert_eq!(host.document.as_ref().unwrap().paths[0].path.sub_paths[0].anchors[1].point, Point::new(12.0, 4.0));
 }

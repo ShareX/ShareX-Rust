@@ -432,6 +432,16 @@ impl ToolManager {
         self.with_tool(host, self.active, |t, h| t.prepare_overlay(h));
     }
 
+    /// The active tool's overlay for this frame (`DrawOverlay`): [`Self::prepare_overlay`], then
+    /// [`Tool::draw_overlay`] over the host's view. The window draws with this.
+    pub fn draw_overlay(&mut self, host: &mut dyn EditorHost) -> Vec<super::OverlayItem> {
+        self.prepare_overlay(host);
+        let Some(view) = host.view().cloned() else { return Vec::new() };
+        let mut overlay = super::Overlay::new(&view);
+        self.active().draw_overlay(host, &mut overlay);
+        overlay.items
+    }
+
     /// A change in the active tool's options bar.
     pub fn set_option(&mut self, host: &mut dyn EditorHost, id: &str, value: super::OptionValue) {
         self.with_tool(host, self.active, |t, h| t.set_option(h, id, value));

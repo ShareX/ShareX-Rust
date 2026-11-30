@@ -413,7 +413,7 @@ impl Tool for PathSelectionTool {
                 sub = p.sub_paths.len() - 1;
             }
             let doc = host.document().unwrap();
-            let already = self.selected.iter().any(|h| h.target == t && h.locate(doc) == Some(sub));
+            let already = self.selected.iter().any(|h| h.locate(doc) == Some((t, sub)));
             if !already && let Some(held) = HeldSub::new(doc, t, sub) {
                 self.selected.push(held);
             }
@@ -455,7 +455,7 @@ impl Tool for PathSelectionTool {
             && let Some(t) = target(host, false, PathToolMode::Path)
         {
             let doc = host.document().unwrap();
-            let mut doomed: Vec<usize> = self.selected.iter().filter(|h| h.target == t).filter_map(|h| h.locate(doc)).collect();
+            let mut doomed: Vec<usize> = self.selected.iter().filter_map(|h| h.locate(doc)).filter(|(ht, _)| *ht == t).map(|(_, s)| s).collect();
             doomed.sort_unstable();
             doomed.dedup();
             if let Some(p) = path_mut(host, t) {
@@ -551,7 +551,7 @@ impl DirectSelectionTool {
 
     /// Where each selected anchor is now, in the target path (`None` for one that is gone).
     fn places(&self, doc: &PhotoDocument) -> Vec<Option<(PathTarget, usize, usize)>> {
-        self.selected.iter().map(|(h, _)| h.locate(doc).map(|(s, i)| (h.target, s, i))).collect()
+        self.selected.iter().map(|(h, _)| h.locate(doc)).collect()
     }
 
     /// Moves every selected part by `delta`, the same anchor as often as the list holds it (as C# does).

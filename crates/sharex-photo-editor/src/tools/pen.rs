@@ -261,7 +261,8 @@ impl Tool for PenTool {
     fn draw_overlay(&self, host: &dyn EditorHost, overlay: &mut Overlay) {
         let last = self.active.as_ref().zip(self.active_sub(host)).and_then(|(held, s)| {
             let doc = host.document()?;
-            HeldAnchor::new(doc, held.target, held.locate(doc)?, s.anchors.len().checked_sub(1)?)
+            let (t, sub) = held.locate(doc)?;
+            HeldAnchor::new(doc, t, sub, s.anchors.len().checked_sub(1)?)
         });
         draw_path(host, overlay, last.as_ref(), &self.fresh);
         if self.rubber_band

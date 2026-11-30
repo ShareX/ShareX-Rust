@@ -62,8 +62,24 @@ impl Freshness {
     }
 }
 
-/// An anchor a tool holds (C# holds the `PathAnchor` object): its path, its last known place and its id, by which
-/// it is found again when other edits move it in the path. An anchor no longer in the path is gone.
+/// Every path of the document and its target: the work path, the saved paths, the shape layers' paths.
+fn all_paths(doc: &PhotoDocument) -> Vec<(PathTarget, &VectorPath)> {
+    let mut paths: Vec<(PathTarget, &VectorPath)> = Vec::new();
+    if let Some(p) = &doc.work_path {
+        paths.push((PathTarget::Active(ActivePath::Work), p));
+    }
+    paths.extend(doc.paths.iter().enumerate().map(|(i, p)| (PathTarget::Active(ActivePath::Saved(i)), &p.path)));
+    for layer in doc.all_layers() {
+        if let LayerContent::Shape(shape) = &layer.content {
+            paths.push((PathTarget::Shape(layer.id()), &shape.path));
+        }
+    }
+    paths
+}
+
+/// An anchor a tool holds (C# holds the `PathAnchor` object): its last known path and place, and its id, by which
+/// it is found again when other edits move it, in its path or to another one (the work path saved, an earlier
+/// saved path deleted). An anchor no longer in the document is gone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HeldAnchor {
     pub target: PathTarget,
@@ -78,27 +94,34 @@ impl HeldAnchor {
         Some(Self { target, sub, index, id })
     }
 
-    /// Where the anchor is now.
-    pub(crate) fn locate(&self, doc: &PhotoDocument) -> Option<(usize, usize)> {
-        let path = path_of(doc, self.target)?;
-        if path.sub_paths.get(self.sub).and_then(|s| s.anchors.get(self.index)).is_some_and(|a| a.id() == self.id) {
-            return Some((self.sub, self.index));
+    /// Where the anchor is now: its path, sub-path and index.
+    pub(crate) fn locate(&self, doc: &PhotoDocument) -> Option<(PathTarget, usize, usize)> {
+        let find = |path: &VectorPath| {
+            path.sub_paths.iter().enumerate().find_map(|(si, s)| s.anchors.iter().position(|a| a.id() == self.id).map(|ai| (si, ai)))
+        };
+        if let Some(path) = path_of(doc, self.target) {
+            if path.sub_paths.get(self.sub).and_then(|s| s.anchors.get(self.index)).is_some_and(|a| a.id() == self.id) {
+                return Some((self.target, self.sub, self.index));
+            }
+            if let Some((s, i)) = find(path) {
+                return Some((self.target, s, i));
+            }
         }
-        path.sub_paths.iter().enumerate().find_map(|(si, s)| s.anchors.iter().position(|a| a.id() == self.id).map(|ai| (si, ai)))
+        all_paths(doc).into_iter().find_map(|(t, p)| find(p).map(|(s, i)| (t, s, i)))
     }
 
     /// The anchor as it is now.
     pub(crate) fn get(&self, doc: &PhotoDocument) -> Option<PathAnchor> {
-        let (sub, index) = self.locate(doc)?;
-        Some(path_of(doc, self.target)?.sub_paths[sub].anchors[index])
+        let (t, sub, index) = self.locate(doc)?;
+        Some(path_of(doc, t)?.sub_paths[sub].anchors[index])
     }
 
     /// Changes the anchor where it is now; false when it is gone.
     pub(crate) fn edit(&mut self, host: &mut dyn EditorHost, f: impl FnOnce(&mut PathAnchor)) -> bool {
-        let Some((sub, index)) = host.document().and_then(|d| self.locate(d)) else { return false };
-        let Some(a) = path_mut(host, self.target).and_then(|p| p.sub_paths.get_mut(sub)?.anchors.get_mut(index)) else { return false };
+        let Some((t, sub, index)) = host.document().and_then(|d| self.locate(d)) else { return false };
+        let Some(a) = path_mut(host, t).and_then(|p| p.sub_paths.get_mut(sub)?.anchors.get_mut(index)) else { return false };
         f(a);
-        (self.sub, self.index) = (sub, index);
+        (self.target, self.sub, self.index) = (t, sub, index);
         true
     }
 }
@@ -117,26 +140,32 @@ impl HeldSub {
         Some(Self { target, sub, id })
     }
 
-    /// Where the sub-path is now.
-    pub(crate) fn locate(&self, doc: &PhotoDocument) -> Option<usize> {
-        let path = path_of(doc, self.target)?;
-        if path.sub_paths.get(self.sub).is_some_and(|s| s.id() == self.id) {
-            return Some(self.sub);
+    /// Where the sub-path is now: its path and index.
+    pub(crate) fn locate(&self, doc: &PhotoDocument) -> Option<(PathTarget, usize)> {
+        let find = |path: &VectorPath| path.sub_paths.iter().position(|s| s.id() == self.id);
+        if let Some(path) = path_of(doc, self.target) {
+            if path.sub_paths.get(self.sub).is_some_and(|s| s.id() == self.id) {
+                return Some((self.target, self.sub));
+            }
+            if let Some(s) = find(path) {
+                return Some((self.target, s));
+            }
         }
-        path.sub_paths.iter().position(|s| s.id() == self.id)
+        all_paths(doc).into_iter().find_map(|(t, p)| find(p).map(|s| (t, s)))
     }
 
     /// The sub-path where it is now.
     pub(crate) fn get<'a>(&self, doc: &'a PhotoDocument) -> Option<&'a SubPath> {
-        path_of(doc, self.target)?.sub_paths.get(self.locate(doc)?)
+        let (t, sub) = self.locate(doc)?;
+        path_of(doc, t)?.sub_paths.get(sub)
     }
 
     /// Changes the sub-path where it is now; false when it is gone.
     pub(crate) fn edit(&mut self, host: &mut dyn EditorHost, f: impl FnOnce(&mut SubPath)) -> bool {
-        let Some(sub) = host.document().and_then(|d| self.locate(d)) else { return false };
-        let Some(s) = path_mut(host, self.target).and_then(|p| p.sub_paths.get_mut(sub)) else { return false };
+        let Some((t, sub)) = host.document().and_then(|d| self.locate(d)) else { return false };
+        let Some(s) = path_mut(host, t).and_then(|p| p.sub_paths.get_mut(sub)) else { return false };
         f(s);
-        self.sub = sub;
+        (self.target, self.sub) = (t, sub);
         true
     }
 }
@@ -252,7 +281,11 @@ pub(crate) fn draw_path(host: &dyn EditorHost, overlay: &mut Overlay, selected: 
     if path.is_empty() {
         return;
     }
-    let selected = selected.filter(|h| h.target == target && !fresh.is_stale(host)).and_then(|h| h.locate(doc));
+    let selected = selected
+        .filter(|_| !fresh.is_stale(host))
+        .and_then(|h| h.locate(doc))
+        .filter(|(t, _, _)| *t == target)
+        .map(|(_, s, i)| (s, i));
     overlay.path(path, OverlayPen::Accent, None);
     overlay.path_anchors(path, &|s, i| selected == Some((s, i)), true);
 }
