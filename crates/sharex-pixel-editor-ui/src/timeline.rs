@@ -155,6 +155,8 @@ pub(crate) struct TimelineState {
     /// Cel pictures made for the thumbnails (`_thumbs`), by buffer and size, and the history state they were made in.
     shrunk: HashMap<(usize, i32, i32), Arc<PixelBuffer>>,
     shrunk_state: Option<(u64, u64)>,
+    /// Counts the prunes: a picture made after one may reuse a freed buffer's address, so it is in the GPU image's key.
+    shrunk_generation: u64,
     /// `FitInfo`'s measures: the bar's buttons, the frame count and the whole top row, and whether the count shows.
     bar_width: Rc<Cell<f32>>,
     info_width: Rc<Cell<f32>>,
@@ -266,16 +268,26 @@ impl PixelEditorWindow {
         self.timeline.duration.as_ref().is_some_and(|(state, _)| state.read(cx).focus_handle(cx).is_focused(window))
     }
 
-    /// The duration box's spin (Up and Down while it has the keyboard): by 10, within 1 to 65535.
+    /// The duration box's spin (Up and Down while it has the keyboard): by 10, within 1 to 65535, from the typed
+    /// number when it is one in the range, else from the box's value (the active frame's duration, as Avalonia keeps
+    /// the last valid `Value`); an empty box goes to the minimum going up and the maximum going down.
     pub(crate) fn spin_duration(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.typing_duration(window, cx) {
             return false;
         }
         let Some((state, _)) = self.timeline.duration.as_ref() else { return false };
         let state = state.clone();
-        let next = match state.read(cx).value().trim().parse::<f64>() {
-            Ok(v) => (v.trunc() as i64 + if up { 10 } else { -10 }).clamp(1, 65535) as i32,
-            Err(_) => if up { 1 } else { 65535 },
+        let text = state.read(cx).value().trim().to_string();
+        let current = text.parse::<f64>().ok().filter(|v| (1.0..=65535.0).contains(v)).map(|v| v.trunc() as i64).or_else(|| {
+            if text.is_empty() {
+                None
+            } else {
+                self.editor.sprite().map(|s| s.frames[s.active_frame() as usize].duration as i64)
+            }
+        });
+        let next = match current {
+            Some(v) => (v + if up { 10 } else { -10 }).clamp(1, 65535) as i32,
+            None => if up { 1 } else { 65535 },
         };
         state.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
         self.set_frame_duration(next, cx);
@@ -389,9 +401,10 @@ impl PixelEditorWindow {
         // `FitInfo`: the count shows while the row has room for the buttons and it; once hidden, only with 160 to spare.
         let (bar_width, info_width, top_width, shown) = (self.timeline.bar_width.clone(), self.timeline.info_width.clone(), self.timeline.top_width.clone(), self.timeline.info_shown.clone());
         let fits = {
-            let needed = bar_width.get();
+            // `bar.Margin` (4 each side) and the count's `Margin(8, 0)` in its `DesiredSize`.
+            let needed = bar_width.get() + 8.0;
             let width = top_width.get();
-            width >= needed + info_width.get() + 4.0 || !shown.get() && width >= needed + 160.0
+            width >= needed + info_width.get() + 16.0 + 4.0 || !shown.get() && width >= needed + 160.0
         };
         if fits != shown.get() {
             shown.set(fits);
@@ -472,7 +485,14 @@ impl PixelEditorWindow {
             if thumbnails && (self.timeline.shrunk_state != Some(state) || self.timeline.shrunk.len() >= 2000) {
                 self.timeline.shrunk.clear();
                 self.timeline.shrunk_state = Some(state);
+                self.timeline.shrunk_generation += 1;
+            } else if !thumbnails && !self.timeline.shrunk.is_empty() {
+                // No thumbnails drawn: their pictures go.
+                self.timeline.shrunk.clear();
+                self.timeline.shrunk_state = None;
+                self.timeline.shrunk_generation += 1;
             }
+            let picture_key = crate::thumbs::key_of(&(state, self.timeline.shrunk_generation));
             let sprite = self.editor.sprite().expect("a sprite");
             for (r, &id) in rows.iter().enumerate() {
                 let y = r as f32 * cell - sy;
@@ -501,7 +521,7 @@ impl PixelEditorWindow {
                                     let side = (cell - 7.0).max(0.0);
                                     marks.push(div().absolute().left(px(3.0)).top(px(3.0)).size(px(side)).bg(hsla(THUMB_BACKGROUND)).into_any_element());
                                     if let Some(buffer) = sprite.get_buffer(id, f).cloned()
-                                        && let Some(thumb) = timeline_thumb(&mut self.timeline.shrunk, &mut self.thumbs, &buffer, (sprite.width(), sprite.height()), side as i32, scale, state.1)
+                                        && let Some(thumb) = timeline_thumb(&mut self.timeline.shrunk, &mut self.thumbs, &buffer, (sprite.width(), sprite.height()), side as i32, scale, picture_key)
                                     {
                                         let (tw, th) = thumb.size;
                                         marks.push(
