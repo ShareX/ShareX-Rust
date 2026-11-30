@@ -693,6 +693,31 @@ pub fn toggle_layer_visible(editor: &mut Editor, layer: LayerId, solo: bool) {
     editor.commit(tr(if visible { text::History_ShowLayer } else { text::History_HideLayer }));
 }
 
+/// `RunEffect`'s preview: view `view`'s sprite goes back to its last recorded state and `effect` runs over the cels of
+/// `scope`. Returns whether anything changed; OK records it ([`Editor::commit_in`]), Cancel takes it back
+/// ([`Editor::revert_in`]).
+pub fn preview_effect(editor: &mut Editor, view: u64, scope: CelScope, effect: impl FnMut(&crate::PixelBuffer, Option<&[bool]>) -> crate::PixelBuffer) -> bool {
+    let Some(v) = editor.view_by_id_mut(view) else { return false };
+    v.sprite.revert();
+    let changed = sprite_ops::apply(&mut v.sprite, scope, effect);
+    v.mark_dirty(None);
+    editor.invalidate_canvas(None);
+    changed
+}
+
+/// `palette.ramp`'s change: the colours of a `steps` ramp from the foreground to the background that the palette
+/// hasn't got go on its end, recorded as `history_name`.
+pub fn add_ramp(editor: &mut Editor, steps: i32, history_name: &str) {
+    let (from, to) = (editor.foreground(), editor.background());
+    let Some(sprite) = editor.sprite_mut() else { return };
+    for color in palettes::ramp(from, to, steps) {
+        if !sprite.palette.contains(&color) {
+            sprite.palette.push(color);
+        }
+    }
+    editor.commit(history_name);
+}
+
 /// `TilemapDialogs.NewLayerAsync`'s change: a tilemap layer of `tile_width` x `tile_height` tiles (named "Tilemap n")
 /// above the active layer, made active; the grid takes the tile size and the empty tile is the one to paint with.
 pub fn new_tilemap_layer(editor: &mut Editor, tile_width: i32, tile_height: i32, history_name: &str) {
@@ -1252,5 +1277,40 @@ mod tests {
         assert_eq!((buffer.get(0, 0), buffer.get(3, 1)), (0xFFFF_0000, 0xFF00_00FF));
         // A tilemap layer isn't converted again.
         assert_eq!(convert_to_tilemap(&mut editor, 2, 2, "Convert"), None);
+    }
+
+    #[test]
+    fn an_effect_preview_starts_from_the_recorded_state_each_time_and_cancel_puts_it_back() {
+        let (mut editor, _tools) = two_colour_sprite();
+        let view = editor.view().unwrap().id();
+        let before = editor.sprite().unwrap().history().index();
+        let invert = |b: &crate::PixelBuffer, m: Option<&[bool]>| crate::effects::map(b, m, crate::effects::invert);
+        assert!(preview_effect(&mut editor, view, CelScope::Cel, invert));
+        // A second preview starts again from the recorded pixels, not from the first preview's.
+        assert!(preview_effect(&mut editor, view, CelScope::Cel, invert));
+        let layer = editor.sprite().unwrap().active_layer().unwrap();
+        assert_eq!(editor.sprite().unwrap().get_buffer(layer, 0).unwrap().get(0, 0), crate::effects::invert(0xFFFF_0000));
+        // An effect that changes nothing says so.
+        assert!(!preview_effect(&mut editor, view, CelScope::Cel, |b, _| b.clone()));
+        editor.revert_in(view);
+        assert_eq!(editor.sprite().unwrap().get_buffer(layer, 0).unwrap().get(0, 0), 0xFFFF_0000);
+        assert_eq!(editor.sprite().unwrap().history().index(), before);
+        preview_effect(&mut editor, view, CelScope::Cel, invert);
+        editor.commit_in(view, "Invert");
+        assert_eq!(editor.sprite().unwrap().history().names().last(), Some("Invert"));
+    }
+
+    #[test]
+    fn a_ramp_adds_only_the_colours_the_palette_hasnt_got() {
+        let (mut editor, _tools) = two_colour_sprite();
+        editor.set_foreground(0xFF00_0000);
+        editor.set_background(0xFFFF_FFFF);
+        editor.sprite_mut().unwrap().palette = vec![0xFFFF_FFFF];
+        add_ramp(&mut editor, 3, "Ramp");
+        let palette = editor.sprite().unwrap().palette.clone();
+        let ramp = palettes::ramp(0xFF00_0000, 0xFFFF_FFFF, 3);
+        assert_eq!(palette.len(), 1 + ramp.iter().filter(|&&c| c != 0xFFFF_FFFF).count());
+        assert_eq!(palette[0], 0xFFFF_FFFF);
+        assert_eq!(editor.sprite().unwrap().history().names().last(), Some("Ramp"));
     }
 }

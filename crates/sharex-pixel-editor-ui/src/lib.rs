@@ -14,6 +14,7 @@
 
 mod brush_library;
 mod busy;
+mod effect_dialogs;
 mod export_dialogs;
 mod file_pickers;
 mod canvas;

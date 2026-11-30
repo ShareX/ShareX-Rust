@@ -62,6 +62,36 @@ pub fn posterize(c: u32, levels: i32) -> u32 {
     argb::make(argb::a(c), step(argb::r(c)), step(argb::g(c)), step(argb::b(c)))
 }
 
+/// `fx.gradientMap`'s colours, dark to light: the palette's visible colours made opaque, without repeats, by luma (in
+/// palette order where equal), or `steps` colours from `dark` to `light` (both made opaque); reversed when asked.
+pub fn gradient_ramp(palette: &[u32], use_palette: bool, dark: u32, light: u32, steps: i32, reverse: bool) -> Vec<u32> {
+    let mut ramp: Vec<u32> = if use_palette {
+        let mut seen = std::collections::HashSet::new();
+        let mut colors: Vec<u32> = palette.iter().filter(|&&c| c >> 24 != 0).map(|&c| argb::opaque(c)).filter(|c| seen.insert(*c)).collect();
+        colors.sort_by_key(|&c| argb::luma(c));
+        colors
+    } else {
+        (0..steps).map(|i| argb::lerp(argb::opaque(dark), argb::opaque(light), i as f32 / (steps - 1) as f32)).collect()
+    };
+    if reverse {
+        ramp.reverse();
+    }
+    ramp
+}
+
+/// `fx.gradientMap`: each pixel takes the ramp's colour at its luma (rounded half to even), keeping its alpha. An
+/// empty ramp leaves the pixels as they are.
+pub fn gradient_map(source: &PixelBuffer, mask: Option<&[bool]>, ramp: &[u32]) -> PixelBuffer {
+    if ramp.is_empty() {
+        return source.clone();
+    }
+    let last = ramp.len() as i32 - 1;
+    map(source, mask, |c| {
+        let i = ((argb::luma(c) as f64 / 255.0 * last as f64).round_ties_even() as i32).clamp(0, last);
+        argb::with_alpha(ramp[i as usize], argb::a(c))
+    })
+}
+
 /// Replaces colours within the tolerance of `from` by `to` (transparent when `to` is).
 pub fn replace_color(source: &PixelBuffer, mask: Option<&[bool]>, from: u32, to: u32, tolerance: i32) -> PixelBuffer {
     let mut result = source.clone();
@@ -311,4 +341,36 @@ pub fn upscale_for_rotation(source: &PixelBuffer, mask: Option<&[bool]>) -> (Pix
         }
     }
     (image, Some(scaled))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gradient_ramp_runs_dark_to_light_or_through_the_palette_by_luma() {
+        let ramp = gradient_ramp(&[], false, 0x0000_0000, 0x00FF_FFFF, 3, false);
+        assert_eq!(ramp, [0xFF00_0000, argb::lerp(0xFF00_0000, 0xFFFF_FFFF, 0.5), 0xFFFF_FFFF]);
+        assert_eq!(gradient_ramp(&[], false, 0xFF00_0000, 0xFFFF_FFFF, 2, true), [0xFFFF_FFFF, 0xFF00_0000]);
+        // Visible colours only, made opaque, once each, darkest first.
+        let palette = [0xFFFF_FFFF, 0x0012_3456, 0x80FF_0000, 0xFFFF_0000, 0xFF00_0000];
+        assert_eq!(gradient_ramp(&palette, true, 0, 0, 6, false), [0xFF00_0000, 0xFFFF_0000, 0xFFFF_FFFF]);
+        assert!(gradient_ramp(&[0x0000_0000], true, 0, 0, 6, false).is_empty());
+    }
+
+    #[test]
+    fn a_gradient_map_keeps_alpha_and_picks_the_colour_at_each_luma() {
+        let mut source = PixelBuffer::new(3, 1);
+        source.set(0, 0, 0x80FF_FFFF);
+        source.set(1, 0, 0xFF00_0000);
+        // Luma 128 of 255 on a three colour ramp is at 1.004, so the middle colour.
+        source.set(2, 0, argb::make(255, 128, 128, 128));
+        let ramp = [0xFF11_1111, 0xFF22_2222, 0xFF33_3333];
+        let out = gradient_map(&source, None, &ramp);
+        assert_eq!((out.get(0, 0), out.get(1, 0), out.get(2, 0)), (0x8033_3333, 0xFF11_1111, 0xFF22_2222));
+        // The mask keeps unselected pixels; an empty ramp keeps all.
+        let masked = gradient_map(&source, Some(&[false, true, false]), &ramp);
+        assert_eq!((masked.get(0, 0), masked.get(1, 0)), (0x80FF_FFFF, 0xFF11_1111));
+        assert_eq!(gradient_map(&source, None, &[]), source);
+    }
 }
