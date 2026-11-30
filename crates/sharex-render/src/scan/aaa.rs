@@ -285,7 +285,7 @@ impl Blit<'_> {
     }
     fn real_blit_anti_h2(&mut self, x: i32, y: i32, a0: u8, a1: u8) {
         // Only reached outside mask mode.
-        self.target.blit_anti_h(x, y, &[a0, a1]);
+        self.target.blit_anti_h2(x, y, a0, a1);
     }
     fn real_blit_anti_h_runs(&mut self, x: i32, y: i32, alphas: &[u8]) {
         self.target.blit_anti_h(x, y, alphas);

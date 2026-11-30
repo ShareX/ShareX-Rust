@@ -173,6 +173,33 @@ static class Part4
             SKPoint[] warp = [new(1, 2), new(60, 0), new(52, 45), new(6, 40)];
             using SKBitmap persp = ImageOps.Transform(big, ImageOps.RectToQuad(SKRect.Create(40, 40), warp), 64, 48, ResampleMethod.Bicubic);
             w.Add("large/perspective", persp);
+            // The same warp leaving the target on every side, so Skia clips its edges (and wraps its blitter in a
+            // clip), with the bilinear sampler of the window's view.
+            SKPoint[] wide = [new(-9, -6), new(58, 4), new(70, 52), new(3, 41)];
+            using SKBitmap clipped = ImageOps.Transform(big, ImageOps.RectToQuad(SKRect.Create(40, 40), wide), 56, 44, ResampleMethod.Bilinear);
+            w.Add("large/perspective_clipped", clipped);
+            // A rotation cut by the target's left and bottom edges only.
+            using SKBitmap left = ImageOps.Transform(big, SKMatrix.CreateRotationDegrees(33, 20, 20).PostConcat(SKMatrix.CreateTranslation(-8, 9)), 48, 44, ResampleMethod.Bilinear);
+            w.Add("large/rotate_clipped", left);
+        }
+        // Bounds just past 28 pixels but at most 32 wide: Skia's analytic rasterizer with its small mask blitter.
+        using (SKBitmap mid = Surface(1, 26, 12).Bitmap)
+        {
+            using SKBitmap t = ImageOps.Transform(mid, SKMatrix.CreateRotationDegrees(15, 13, 6).PostConcat(SKMatrix.CreateTranslation(3.3f, 5.6f)), 36, 28, ResampleMethod.Bicubic);
+            w.Add("large/mid_rotate", t);
+        }
+        // A small perspective draw: through perspective Skia's path has a fifth point (an explicit closing line), so it
+        // still supersamples at 30 px.
+        using (SKBitmap small = Surface(2, 30, 10).Bitmap)
+        {
+            using SKBitmap t = ImageOps.Transform(small, new SKMatrix(1, 0.25f, 4, 0.1f, 1, 4, 0.004f, 0, 1), 48, 30, ResampleMethod.Bicubic);
+            w.Add("large/perspective_small", t);
+        }
+        // A rotated mask leaving the canvas on the right.
+        using (PixelSurface large = Mask(0, 64, 44))
+        {
+            using PixelSurface t = MaskOps.Transform(large, SKMatrix.CreateRotationDegrees(-25, 32, 22).PostConcat(SKMatrix.CreateTranslation(14.5f, 0.25f)), 64, 44);
+            w.Add("large/mask_clipped", t.Width, t.Height, MaskBytes(t));
         }
         Case(w, sb, "rotate/90/translucent", d => DocumentTransforms.Rotate(d, 90, new SKColor(200, 100, 50, 128)));
         Case(w, sb, "in_place/horizon", d => DocumentTransforms.TransformLayerInPlace(d.Root.Children[1], new SKMatrix(1, 0, 0, 0, 1, 0, -0.08f, 0, 1), d.Width, d.Height, ResampleMethod.Bicubic));
