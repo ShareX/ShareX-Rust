@@ -12,6 +12,8 @@ mod windows_drop;
 mod windows_keypad;
 #[cfg(windows)]
 mod windows_save;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod linux_save;
 pub mod native;
 
 /// The numeric keypad's +, -, * or / (Avalonia's `Key.Add`, `Key.Subtract`, `Key.Multiply`, `Key.Divide`) as GPUI names
@@ -33,8 +35,8 @@ pub(crate) fn keypad_operator(key: &str) -> Option<&'static str> {
     }
 }
 
-/// A save dialog listing `types` ([`crate::save_dialog`]): the system's `IFileSaveDialog` on Windows. Linux and macOS
-/// use GPUI's prompt, without the types, for now (#852).
+/// A save dialog listing `types` ([`crate::save_dialog`]): the system's `IFileSaveDialog` on Windows, the XDG desktop
+/// portal's FileChooser with a filter for each type on Linux. macOS uses GPUI's prompt, without the types, for now (#852).
 pub(crate) fn prompt_for_new_path(
     directory: &std::path::Path,
     suggested_name: Option<&str>,
@@ -46,7 +48,11 @@ pub(crate) fn prompt_for_new_path(
         let _ = cx;
         windows_save::prompt_for_new_path(directory, suggested_name, types)
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        linux_save::prompt_for_new_path(directory, suggested_name, types, cx)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
     {
         let _ = types;
         cx.prompt_for_new_path(directory, suggested_name)
