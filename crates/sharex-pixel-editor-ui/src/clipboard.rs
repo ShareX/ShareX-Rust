@@ -23,17 +23,24 @@ fn signature(image: &PixelBuffer) -> (i32, i32, u32) {
     (image.width(), image.height(), image.get(image.width() / 2, image.height() / 2))
 }
 
-/// The image on the system clipboard, as straight ARGB (`ClipboardHelpers.TryGetImage`); `None` without one.
+/// The image on the system clipboard, as straight ARGB (`ClipboardHelpers.TryGetImage`): its bitmap, read through the
+/// backend `sharex_core::clipboard` writes with, or else the first image file of its file list; `None` without either.
 fn system_image(cx: &gpui::App) -> Option<PixelBuffer> {
+    let bitmap = arboard::Clipboard::new().ok().and_then(|mut c| c.get_image().ok());
+    if let Some(i) = bitmap {
+        return image::RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()).map(|i| from_rgba(&i));
+    }
     let item = cx.read_from_clipboard()?;
-    item.entries().iter().find_map(|e| match e {
-        ClipboardEntry::Image(image) => image::load_from_memory(&image.bytes).ok().map(|i| from_rgba(&i.to_rgba8())),
+    let file = item.entries().iter().find_map(|e| match e {
+        ClipboardEntry::ExternalPaths(paths) => paths.paths().iter().find(|p| sharex_core::files::is_image_file(p)).cloned(),
         _ => None,
-    })
+    })?;
+    image::open(&file).ok().map(|i| from_rgba(&i.to_rgba8()))
 }
 
+/// Straight ARGB from RGBA; a fully transparent pixel has no colour (it came through a premultiplied bitmap in C#).
 fn from_rgba(image: &image::RgbaImage) -> PixelBuffer {
-    let pixels = image.as_raw().chunks_exact(4).map(|p| u32::from_be_bytes([p[3], p[0], p[1], p[2]])).collect();
+    let pixels = image.as_raw().chunks_exact(4).map(|p| if p[3] == 0 { 0 } else { u32::from_be_bytes([p[3], p[0], p[1], p[2]]) }).collect();
     PixelBuffer::from_pixels(image.width() as i32, image.height() as i32, pixels)
 }
 
@@ -117,7 +124,7 @@ impl PixelEditorWindow {
             self.tools.open_sprite(&mut self.editor, sprite, None);
             return;
         }
-        sharex_pixel_editor::commands::paste_floating(&mut self.editor, image, origin, new_layer);
+        sharex_pixel_editor::commands::paste_floating(&mut self.editor, &mut self.tools, image, origin, new_layer);
         self.after_tool(cx);
     }
 
@@ -184,10 +191,13 @@ mod tests {
         let mut buffer = PixelBuffer::new(3, 2);
         buffer.set(0, 0, 0xFF10_2030);
         buffer.set(1, 1, 0x8040_5060);
-        let rgba = to_rgba(&buffer);
+        let mut rgba = to_rgba(&buffer);
         assert_eq!(&rgba.as_raw()[0..4], &[0x10, 0x20, 0x30, 0xFF]);
         let back = from_rgba(&rgba);
         assert_eq!(back.pixels(), buffer.pixels());
+        // A transparent pixel that kept a colour loses it.
+        rgba.put_pixel(2, 0, image::Rgba([9, 9, 9, 0]));
+        assert_eq!(from_rgba(&rgba).get(2, 0), 0);
         // The middle pixel of a 3 by 2 image is (1, 1).
         assert_eq!(signature(&back), (3, 2, 0x8040_5060));
     }

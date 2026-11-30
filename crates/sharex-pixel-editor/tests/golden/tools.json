@@ -36348,7 +36348,7 @@
       }
     },
     {
-      "name": "commands_copy_frames_other_sprite",
+      "name": "commands_copy_frames_tilemap",
       "value": {
         "fixture": "tiles",
         "steps": [

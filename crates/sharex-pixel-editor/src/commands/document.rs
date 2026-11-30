@@ -247,7 +247,7 @@ pub(super) fn run(editor: &mut Editor, id: &str) -> bool {
 
 /// `Paste`'s end: the image as moved pixels on the active layer, or on a new layer (`new_layer`, or when the active
 /// layer isn't a pixel layer), back at `origin` when it fits there, else centred.
-pub fn paste_floating(editor: &mut Editor, image: crate::PixelBuffer, origin: Option<crate::PointI>, new_layer: bool) {
+pub fn paste_floating(editor: &mut Editor, tools: &mut crate::tools::ToolManager, image: crate::PixelBuffer, origin: Option<crate::PointI>, new_layer: bool) {
     let Some(sprite) = editor.sprite_mut() else { return };
     if new_layer || sprite.active_pixel_layer().is_none() {
         let layer = sprite.create_pixel_layer(&unique_layer_name(sprite, tr(text::Layer_DefaultName)));
@@ -263,7 +263,7 @@ pub fn paste_floating(editor: &mut Editor, image: crate::PixelBuffer, origin: Op
     let (w, h) = (image.width(), image.height());
     let fits = origin.filter(|o| o.x >= 0 && o.y >= 0 && o.x + w <= sprite.width() && o.y + h <= sprite.height());
     let (x, y) = fits.map_or(((sprite.width() - w) / 2, (sprite.height() - h) / 2), |o| (o.x, o.y));
-    editor.paste_floating_image(image, x, y, tr(text::Command_Paste));
+    tools.paste_floating(editor, image, x, y, tr(text::Command_Paste));
 }
 
 /// What `frame.copy` took: the frames and, for each pixel layer by name, its cels in them (a snapshot of each
