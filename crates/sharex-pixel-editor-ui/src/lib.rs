@@ -18,6 +18,7 @@ mod clipboard;
 mod color_panel;
 mod palette_panel;
 mod panels;
+mod tiles_panel;
 mod command_palette;
 mod command_run;
 pub mod commands;
