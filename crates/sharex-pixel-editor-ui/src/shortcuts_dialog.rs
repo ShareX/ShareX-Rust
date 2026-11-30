@@ -187,14 +187,15 @@ impl Render for ShortcutsView {
     }
 }
 
-/// A row: the text (trimmed with an ellipsis) and its value 150 wide, 8 apart (`ColumnDefinitions("*,150")`).
+/// A row: the text (trimmed with an ellipsis) and its value 150 wide on one line, clipped (a `TextBlock` without
+/// wrapping), 8 apart (`ColumnDefinitions("*,150")`).
 fn line(text: &str, value: AnyElement) -> AnyElement {
     div()
         .flex()
         .items_center()
         .gap(px(8.0))
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(text.to_owned()))
-        .child(div().flex_none().w(px(150.0)).child(value))
+        .child(div().flex_none().w(px(150.0)).whitespace_nowrap().overflow_hidden().child(value))
         .into_any_element()
 }
 
