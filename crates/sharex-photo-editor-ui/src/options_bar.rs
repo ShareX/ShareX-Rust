@@ -19,7 +19,7 @@ use sharex_theme::Rgba8;
 use sharex_ui::{hsla, icon};
 
 use crate::controls;
-use crate::window::{tooltip, PhotoEditorWindow};
+use crate::window::PhotoEditorWindow;
 
 /// A number box: its text, its format and its range, and the value it holds (`Value`), which only a change of
 /// passes to the tool (`ValueChanged`).
@@ -157,9 +157,9 @@ impl PhotoEditorWindow {
             // The tip pictures stay: they are the GPU's, and a picture made again would be a new one there. An open
             // brush flyout closes first, so the window can take the keyboard back from it.
             self.close_brush_picker();
-            let (pictures, closed_focus) = self.options.brush.take_pictures();
+            let pictures = self.options.brush.take_pictures();
             self.options = OptionsBar { tool: Some(tool), ..Default::default() };
-            self.options.brush.put_pictures(pictures, closed_focus);
+            self.options.brush.put_pictures(pictures);
         }
     }
 
@@ -168,6 +168,11 @@ impl PhotoEditorWindow {
         self.options.popup = None;
         self.options.scrub = None;
         self.close_brush_picker();
+    }
+
+    /// Whether one of the bar's popups is open (a menu, a list, a flyout).
+    pub(crate) fn options_popup_open(&self) -> bool {
+        self.options.popup.is_some() || self.options.brush.open
     }
 
     /// Whether a number or text box of the bar has the keyboard.
@@ -205,6 +210,15 @@ impl PhotoEditorWindow {
         if !matches!(self.options.popup, Some(Popup::Preset(_) | Popup::Slider(_))) && !self.options.brush.open {
             return None;
         }
+        // The brush flyout gives the window the keyboard back as it closes.
+        let view = cx.entity().downgrade();
+        let close = move |window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |v, cx| {
+                v.close_brush_picker_in(window, cx);
+                v.close_options_popup();
+                cx.notify();
+            });
+        };
         Some(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, close).into_any_element())
     }
 
@@ -361,7 +375,7 @@ impl PhotoEditorWindow {
             .items_center()
             .gap(px(3.0))
             .hover(|s| s.bg(hsla(c::HOVER)))
-            .tooltip(tooltip(name))
+            .tooltip(crate::window::bar_tooltip(name))
             .when(several, |d| {
                 d.on_click(cx.listener(move |v, _, window, cx| {
                     if !v.tools.busy {
@@ -463,19 +477,19 @@ impl PhotoEditorWindow {
                     });
                 })
                 .ml(px(4.0))
-                .when_some(tip, |d, t| d.tooltip(tooltip(t)));
+                .when_some(tip, |d, t| d.tooltip(crate::window::bar_tooltip(t)));
                 out.push(check.into_any_element());
             }
             ToolOption::Button { id, text, tooltip: tip } => {
                 let button = controls::button(ElementId::Name(format!("pe-opt-{id}").into()), text, None)
                     .mx(px(2.0))
-                    .when_some(tip, |d, t| d.tooltip(tooltip(t)))
+                    .when_some(tip, |d, t| d.tooltip(crate::window::bar_tooltip(t)))
                     .on_click(cx.listener(move |v, _, window, cx| v.set_tool_option(id, OptionValue::Click, window, cx)));
                 out.push(button.into_any_element());
             }
             ToolOption::IconButton { id, icon: key, tooltip: tip, active } => {
                 let button = controls::icon_button(ElementId::Name(format!("pe-opt-{id}").into()), tip.clone(), key, 16.0, (26.0, 24.0), active)
-                    .tooltip(tooltip(tip))
+                    .tooltip(crate::window::bar_tooltip(tip))
                     .on_click(cx.listener(move |v, _, window, cx| v.set_tool_option(id, OptionValue::Click, window, cx)));
                 out.push(button.into_any_element());
             }
@@ -498,7 +512,7 @@ impl PhotoEditorWindow {
                     .p(px(2.0))
                     .rounded(px(3.0))
                     .hover(|s| s.bg(hsla(c::HOVER)))
-                    .tooltip(tooltip(tip.clone()))
+                    .tooltip(crate::window::bar_tooltip(tip.clone()))
                     // `ColorPickerDialog.ShowAsync(get(), tooltip)`; the chosen colour is `set`.
                     .on_click(cx.listener(move |v, _, window, cx| {
                         v.pick_color(value, &tip, move |v, color, window, cx| v.set_tool_option(id, OptionValue::Color(Some(color)), window, cx), window, cx);
@@ -516,7 +530,12 @@ impl PhotoEditorWindow {
                                 v.open_color_menu(id, e.position, window, cx);
                             }
                         }))
-                        .on_mouse_up_out(MouseButton::Right, cx.listener(|v, _: &gpui::MouseUpEvent, _, _| v.options.color_press = None))
+                        // A release elsewhere forgets this swatch's press only (another swatch's release is its own).
+                        .on_mouse_up_out(MouseButton::Right, cx.listener(move |v, _: &gpui::MouseUpEvent, _, _| {
+                            if v.options.color_press == Some(id) {
+                                v.options.color_press = None;
+                            }
+                        }))
                     })
                     .child(swatch);
                 out.push(button.into_any_element());
@@ -530,7 +549,7 @@ impl PhotoEditorWindow {
                 ];
                 let buttons = modes.into_iter().enumerate().map(|(n, (mode, key, tip))| {
                     controls::icon_button(ElementId::named_usize(format!("pe-opt-{id}"), n), tr(tip), key, 16.0, (26.0, 24.0), mode == value)
-                        .tooltip(tooltip(tr(tip)))
+                        .tooltip(crate::window::bar_tooltip(tr(tip)))
                         .on_click(cx.listener(move |v, _, window, cx| v.set_tool_option(id, OptionValue::Selection(mode), window, cx)))
                 });
                 out.push(div().flex_none().flex().items_center().children(buttons).into_any_element());
@@ -574,7 +593,7 @@ impl PhotoEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let field = self.number_box(id, min, max, value, format, increment, width, enabled, "", window, cx).when_some(tip, |d, t| d.tooltip(tooltip(t)));
+        let field = self.number_box(id, min, max, value, format, increment, width, enabled, "", window, cx).when_some(tip, |d, t| d.tooltip(crate::window::bar_tooltip(t)));
         let slider = (max - min <= 5000.0).then(|| self.slider_drop(id, min, max, value, increment, window, cx));
         div()
             .flex_none()
@@ -803,7 +822,7 @@ impl PhotoEditorWindow {
             .flex_none()
             .w(px(width as f32))
             .child(combo)
-            .when_some(tip, |d, t| d.tooltip(tooltip(t)))
+            .when_some(tip, |d, t| d.tooltip(crate::window::bar_tooltip(t)))
             .into_any_element()
     }
 
@@ -872,7 +891,7 @@ fn label(text: String, tip: Option<String>) -> gpui::Stateful<gpui::Div> {
         .ml(px(4.0))
         .whitespace_nowrap()
         .child(text)
-        .when_some(tip, |d, t| d.tooltip(tooltip(t)))
+        .when_some(tip, |d, t| d.tooltip(crate::window::bar_tooltip(t)))
 }
 
 /// The "no colour" look: a `LinearGradientBrush` from the bottom left to the top right, white to red at the middle

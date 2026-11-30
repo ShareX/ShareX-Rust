@@ -116,6 +116,25 @@ pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) 
     move |window, cx| sharex_ui::tooltip::Tooltip::view_styled(text.clone(), tooltip_style(), window, cx)
 }
 
+/// The editor windows with one of their popups open (the options bar's or the toolbar's flyouts and menus).
+#[derive(Default)]
+struct PopupWindows(std::collections::HashSet<gpui::AnyWindowHandle>);
+
+impl gpui::Global for PopupWindows {}
+
+/// Whether `window` shows one of the editor's popups.
+pub(crate) fn popup_open_in(window: &Window, cx: &App) -> bool {
+    cx.try_global::<PopupWindows>().is_some_and(|p| p.0.contains(&window.window_handle()))
+}
+
+/// [`tooltip`] for the toolbar's and the options bar's controls: none while one of their popups is open. A popup's
+/// light-dismiss layer keeps the pointer from the controls under it (and Avalonia closes a tooltip on a press),
+/// where GPUI would show the tooltip of the control the popup was opened from over the popup.
+pub(crate) fn bar_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let shown = tooltip(text);
+    move |window, cx| if popup_open_in(window, cx) { cx.new(|_| gpui::Empty).into() } else { shown(window, cx) }
+}
+
 /// Opens a Photo editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen.
 pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &mut App) -> anyhow::Result<WindowHandle<PhotoEditorWindow>> {
     let settings = EditorSettings::load(services.settings_file_path.as_deref());
@@ -205,6 +224,15 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
         });
         // `ApplyVisibility` refreshes the start screen as it first shows.
         view.update(cx, |v, _| v.refresh_start_screen());
+        // When the control with the keyboard goes (a flyout or the bar closing round it), the window takes the
+        // keyboard back, so its keys reach the editor again.
+        view.update(cx, |_, cx| {
+            cx.on_focus_lost(window, |v, window, cx| {
+                let root = v.focus.clone();
+                window.focus(&root, cx);
+            })
+            .detach();
+        });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
         let v = view.clone();
@@ -1273,7 +1301,14 @@ impl Render for PhotoEditorWindow {
         if !vis.options {
             self.close_options_popup();
         }
-        self.refocus_after_brush_picker(window, cx);
+        let popup = self.options_popup_open() || self.toolbar_flyout_open();
+        let here = window.window_handle();
+        let set = &mut cx.default_global::<PopupWindows>().0;
+        if popup {
+            set.insert(here);
+        } else {
+            set.remove(&here);
+        }
         let options_bar = vis.options.then(|| self.options_bar(window, cx));
         let body = div()
             .flex_1()

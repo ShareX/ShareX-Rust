@@ -16,7 +16,7 @@ use sharex_theme::photo_editor::colors as c;
 use sharex_ui::{hsla, icon};
 
 use crate::controls;
-use crate::window::{tooltip, PhotoEditorWindow};
+use crate::window::PhotoEditorWindow;
 
 /// A `SliderNumber` row's slider (its number box is one of the bar's, [`PhotoEditorWindow::number_box`]).
 struct Row {
@@ -42,8 +42,6 @@ pub(crate) struct BrushPickerState {
     presets_focus: Vec<gpui::FocusHandle>,
     /// The rows' number boxes' handles, as last drawn.
     box_focus: [Option<gpui::FocusHandle>; 2],
-    /// The flyout's keyboard places when it closed: if one still has the keyboard, the window takes it back.
-    closed_focus: Vec<gpui::FocusHandle>,
     pictures: Pictures,
 }
 
@@ -57,14 +55,13 @@ fn tip_key(preset: &BrushPreset, size: f32, scale: f32) -> String {
 }
 
 impl BrushPickerState {
-    /// What outlives the bar's controls for one tool: the tip pictures, and the closed flyout's keyboard places.
-    pub(crate) fn take_pictures(&mut self) -> (Pictures, Vec<gpui::FocusHandle>) {
-        (std::mem::take(&mut self.pictures), std::mem::take(&mut self.closed_focus))
+    /// What outlives the bar's controls for one tool: the tip pictures.
+    pub(crate) fn take_pictures(&mut self) -> Pictures {
+        std::mem::take(&mut self.pictures)
     }
 
-    pub(crate) fn put_pictures(&mut self, pictures: Pictures, closed_focus: Vec<gpui::FocusHandle>) {
+    pub(crate) fn put_pictures(&mut self, pictures: Pictures) {
         self.pictures = pictures;
-        self.closed_focus = closed_focus;
     }
 
     /// A preset's tip picture in a `size` square at `scale`, drawn once.
@@ -137,7 +134,7 @@ impl PhotoEditorWindow {
             .items_center()
             .gap(px(2.0))
             .hover(|s| s.bg(hsla(c::HOVER)))
-            .tooltip(tooltip(tr(s::OptionsBuilder_BrushPresetPickerTip)))
+            .tooltip(crate::window::bar_tooltip(tr(s::OptionsBuilder_BrushPresetPickerTip)))
             .on_click(cx.listener(|v, _, window, cx| {
                 if v.tools.busy {
                     return;
@@ -167,20 +164,21 @@ impl PhotoEditorWindow {
         if !self.options.brush.open {
             return;
         }
-        let handles = self.brush_focus_order();
-        self.options.brush.closed_focus = handles;
+        // The keyboard comes back to the window when the flyout's control it was in goes (the window's
+        // `on_focus_lost`); a close with the window at hand gives it back at once ([`Self::refocus_from_brush_picker`]).
         self.options.brush.open = false;
         self.options.brush.rows = None;
         self.drop_number_boxes(&[RANGES[SIZE].2, RANGES[HARDNESS].2]);
     }
 
-    /// After the flyout closed, however it closed (a preset, a press outside, Escape, the bar going away): if the
-    /// keyboard was in it, the window takes the keyboard back, so its keys reach the editor again.
-    pub(crate) fn refocus_after_brush_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let handles = std::mem::take(&mut self.options.brush.closed_focus);
-        if handles.iter().any(|h| h.contains_focused(window, cx)) {
+    /// Closes the flyout from an event that has the window, giving the keyboard back to the window at once if it was
+    /// in the flyout, so the next key reaches the editor before the flyout is drawn away.
+    pub(crate) fn close_brush_picker_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_keyboard = self.brush_focus_order().iter().any(|h| h.is_focused(window));
+        self.close_brush_picker();
+        if had_keyboard {
             let root = self.focus.clone();
-            window.defer(cx, move |window, cx| window.focus(&root, cx));
+            window.focus(&root, cx);
         }
     }
 
@@ -215,6 +213,8 @@ impl PhotoEditorWindow {
             (None, true) => order.len() - 1,
         };
         window.focus(&order[next], cx);
+        // Tab is keyboard navigation: the control shows its focus adorner.
+        sharex_ui::focus::moved_by_keyboard(window, cx);
     }
 
     /// `Flyout { Placement = BottomEdgeAlignedLeft }` of a 270 wide panel: the `Form()` rows, a divider and the
@@ -235,6 +235,7 @@ impl PhotoEditorWindow {
             rows.push(self.brush_row(which, labels[which], label_width, values[which], window, cx));
         }
         let scale = window.scale_factor();
+        let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
         let presets: Vec<BrushPreset> = BrushPreset::defaults();
         let cells: Vec<AnyElement> = presets
             .into_iter()
@@ -261,12 +262,14 @@ impl PhotoEditorWindow {
                             // offset, so they start at the top.
                             .justify_start()
                             .hover(|s| s.bg(hsla(c::HOVER)))
-                            .tooltip(tooltip(name))
+                            .tooltip(crate::window::bar_tooltip(name))
                             .on_click(cx.listener(move |v, _, window, cx| {
                                 // `set(preset.Clone())`, its size, then the flyout hides.
-                                v.close_brush_picker();
+                                v.close_brush_picker_in(window, cx);
                                 v.set_tool_option("brush", OptionValue::Brush(p.clone()), window, cx);
                             }))
+                            .relative()
+                            .children(self.options.brush.presets_focus.get(n).map(|f| sharex_ui::focus::adorner_for(f, &palette)))
                             .child(tip_element(tip, 30.0))
                             .child(div().text_size(px(10.0)).line_height(px(14.0)).text_color(hsla(c::TEXT_DIM)).child(label)),
                     )
@@ -285,7 +288,8 @@ impl PhotoEditorWindow {
         div().absolute().top_full().left_0().child(
             deferred(
                 gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
-                    div()
+                    // A popup with tab stops: their focus adorners are painted over it.
+                    sharex_ui::focus::layer(4, div())
                         .id("pe-brush-flyout")
                         .track_focus(&focus)
                         .occlude()
@@ -293,9 +297,7 @@ impl PhotoEditorWindow {
                         .capture_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, window, cx| {
                             if e.keystroke.key == "escape" {
                                 cx.stop_propagation();
-                                v.close_brush_picker();
-                                let root = v.focus.clone();
-                                window.focus(&root, cx);
+                                v.close_brush_picker_in(window, cx);
                                 cx.notify();
                             }
                         }))

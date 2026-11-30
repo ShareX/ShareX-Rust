@@ -917,8 +917,12 @@ impl Render for ColorPickerView {
                 })
                 // `host.Settings.Swatches.Add("#" + ToHex(picker.Color))`, the panels refreshed.
                 .on_click(cx.listener(move |v, _, _, cx| {
+                    // Hex typed and not yet applied counts (its blur may only come with the next frame).
+                    v.apply_pending_hex();
+                    v.shown = None;
                     let color = v.picker.borrow().color();
                     add(color, cx);
+                    cx.notify();
                 }))
         });
         let preview = div()
