@@ -50,15 +50,14 @@ fn decode(bytes: &[u8], orient: bool) -> Result<Pixmap, String> {
     }
     // Skia keeps the high byte of a 16-bit PNG's samples (libpng's `png_set_strip_16` for grey, its swizzler for
     // colour), where `image` rounds.
-    if format == Some(image::ImageFormat::Png)
-        && png_strips_16(bytes)
-        && let Some(pixmap) = decode_cut_png(bytes)
-    {
+    let png = format == Some(image::ImageFormat::Png);
+    let wide = png && png_strips_16(bytes);
+    if wide && let Some(pixmap) = decode_cut_png(bytes) {
         return Ok(pixmap);
     }
     match decode_whole(bytes, format, orient) {
         // Skia's PNG codec opens a file cut off part way with the rows it read.
-        Err(e) if format == Some(image::ImageFormat::Png) => decode_cut_png(bytes).ok_or(e),
+        Err(e) if png && !wide => decode_cut_png(bytes).ok_or(e),
         result => result,
     }
 }
@@ -128,6 +127,10 @@ fn decode_cut_png(bytes: &[u8]) -> Option<Pixmap> {
     }
     let be = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
     let (w, h) = (be(16)?, be(20)?);
+    // The same limit as a whole decode: the rows in the reader's format (up to eight bytes a pixel) and the pixmap.
+    if w as u64 * h as u64 * 8 > MAX_DECODE_BYTES {
+        return None;
+    }
     let rows = read_png_rows(bytes, w, h)?;
     let mut pixmap = Pixmap::new(w, h)?;
     if rows.kept > 0 {
@@ -278,12 +281,17 @@ fn decode_palette_tiff(bytes: &[u8]) -> Option<Result<Pixmap, String>> {
         let start = if n <= 2 { at + 8 } else { u32_at(at + 8)? as usize };
         (0..n).map(|i| u16_at(start + i * 2)).collect()
     };
-    let bits = shorts(258).and_then(|b| b.first().copied()).unwrap_or(1);
-    let samples = shorts(277).and_then(|s| s.first().copied()).unwrap_or(1) as usize;
+    // A tag's first value, its default when it is missing; `None` when it is there but not SHORT.
+    let first = |tag: u16, default: u16| if entry(tag).is_some() { shorts(tag)?.first().copied() } else { Some(default) };
+    let (Some(bits), Some(samples), Some(planar)) = (first(258, 1), first(277, 1), first(284, 1)) else {
+        return Some(Err(UNSUPPORTED.into()));
+    };
+    let samples = samples as usize;
     let map = shorts(320).unwrap_or_default();
     let supported = match (bits, samples) {
         (1 | 2 | 4 | 8, 1) => true,
-        (8, s) => s > 1,
+        // Extra samples stored in planes of their own aren't read here.
+        (8, s) => s > 1 && planar == 1,
         _ => false,
     };
     let n = 1usize << bits.min(15);
@@ -295,8 +303,13 @@ fn decode_palette_tiff(bytes: &[u8]) -> Option<Result<Pixmap, String>> {
     let value = photometric + 8;
     grey[value..value + 2].copy_from_slice(&if le { 1u16.to_le_bytes() } else { 1u16.to_be_bytes() });
     let read = || -> Result<(u32, u32, Vec<u8>), String> {
-        let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(&grey)).map_err(|e| e.to_string())?;
+        let mut limits = tiff::decoder::Limits::default();
+        limits.decoding_buffer_size = MAX_DECODE_BYTES as usize;
+        let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(&grey)).map_err(|e| e.to_string())?.with_limits(limits);
         let (w, h) = decoder.dimensions().map_err(|e| e.to_string())?;
+        if w as u64 * h as u64 * 4 > MAX_DECODE_BYTES {
+            return Err("the image is too large".into());
+        }
         match decoder.read_image().map_err(|e| e.to_string())? {
             tiff::decoder::DecodingResult::U8(data) => Ok((w, h, data)),
             _ => Err(UNSUPPORTED.into()),
@@ -431,9 +444,14 @@ mod tests {
 
     /// A 1 x 1 PNG whose header says it is `width` x `height` (the header's CRC fixed up).
     fn png_claiming(width: u32, height: u32) -> Vec<u8> {
+        png_claiming_depth(width, height, 8)
+    }
+
+    fn png_claiming_depth(width: u32, height: u32, depth: u8) -> Vec<u8> {
         let mut png = encode_png(&Pixmap::new(1, 1).unwrap()).unwrap();
         png[16..20].copy_from_slice(&width.to_be_bytes());
         png[20..24].copy_from_slice(&height.to_be_bytes());
+        png[24] = depth;
         let mut crc = !0u32;
         for &byte in &png[12..29] {
             crc ^= byte as u32;
@@ -447,8 +465,11 @@ mod tests {
 
     #[test]
     fn an_image_over_the_decode_limit_does_not_open() {
-        // 40000 x 40000 RGBA is 6.4 GB: the header reads, the limit refuses it before anything is allocated.
+        // 40000 x 40000 RGBA is 6.4 GB: the header reads, the limit refuses it before anything is allocated, also when
+        // the file goes on to be read row by row (as a cut-off or 16-bit file is).
         assert!(decode_premultiplied(&png_claiming(40_000, 40_000)).is_err());
+        assert!(decode_premultiplied(&png_claiming_depth(40_000, 40_000, 16)).is_err());
+        assert!(decode_cut_png(&png_claiming(40_000, 40_000)).is_none());
         // Under the limit the header is fine; the missing pixel data is what fails.
         assert!(decode_premultiplied(&png_claiming(300, 300)).is_err());
         assert!(decode_premultiplied(&png_claiming(1, 1)).is_ok());
