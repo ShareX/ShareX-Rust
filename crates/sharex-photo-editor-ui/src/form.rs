@@ -532,7 +532,6 @@ impl FormView {
                 // The one-line box's frame, at least 80 high, the lines in its middle.
                 let focused = state.read(cx).focus_handle(cx).is_focused(window);
                 let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
-                let area = gpui::component::Sizable::with_size(Textarea::new(state).appearance(false), gpui::component::Size::XSmall).w_full();
                 div()
                     .w_full()
                     .min_h(px(80.0))
@@ -542,7 +541,10 @@ impl FormView {
                     .flex()
                     .items_center()
                     .map(|d| if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)).py(px(1.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)).py(px(2.0)) })
-                    .child(div().w_full().child(sharex_ui::text_menu::textarea(area, state)))
+                    .child(div().w_full().child(sharex_ui::text_menu::textarea(
+                        gpui::component::Sizable::with_size(Textarea::new(state).appearance(false), gpui::component::Size::XSmall).w_full(),
+                        state,
+                    )))
                     .into_any_element()
             }
             // The grid cell holds it to the form's width, where it wraps (`MaxWidth = 380` within the cell).
