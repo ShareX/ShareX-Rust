@@ -314,6 +314,17 @@ static class Cases
             BlendModes.BlendBitmaps(kept, srcSurface.Bitmap, mode, 0.65f, new SKRectI(0, 0, 16, 16), preserveAlpha: true);
             w.Add($"blend_bitmaps_preserve/{mode}", kept);
         }
+        // StrokeSelection (Edit > Stroke) in each position, the ring over a soft selection's edge.
+        foreach (StrokePosition position in Enum.GetValues<StrokePosition>())
+        {
+            RasterLayer layer = Raster("Base", 0);
+            using PhotoDocument doc = Doc(layer);
+            doc.SetSelectionLive(Mask(1));
+            LayerOps.StrokeSelection(doc, layer, 3, new SKColor(200, 40, 90, 220), position, 0.8f, LayerBlendMode.Normal);
+            w.Add($"stroke_selection/{position}", layer.Surface.Bitmap);
+        }
+        // The built-in patterns' tiles (Edit > Fill's patterns).
+        foreach (PatternDefinition pattern in PatternDefinition.CreateDefaults()) w.Add($"pattern/{pattern.Name}", pattern.Tile);
     }
 
     static string Step(Host host, string label)
