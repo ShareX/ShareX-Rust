@@ -15,8 +15,8 @@
 //! A right click anywhere on the bar, collapsed or expanded, opens its `ContextFlyout` at the pointer when the button
 //! is released ([`MENU`]).
 //!
-//! A wheel notch over the viewer scrolls it [`WHEEL_STEP`] px, as `ScrollContentPresenter` does, where GPUI scrolls
-//! three of its lines (about 78px); touchpad scrolling stays GPUI's ([`wheel_offset`]).
+//! A wheel notch over the viewer scrolls it 50px (`WHEEL_STEP`), as `ScrollContentPresenter` does, where GPUI scrolls
+//! three of its lines (about 78px); touchpad scrolling stays GPUI's (`wheel_offset`).
 
 use crate::flyout::{FlyoutEntry, FlyoutMenu};
 use crate::Theme;
@@ -47,15 +47,15 @@ pub const TRANSITION: Duration = Duration::from_millis(100);
 pub const REPEAT_DELAY: Duration = Duration::from_millis(300);
 pub const REPEAT_INTERVAL: Duration = Duration::from_millis(100);
 /// `ScrollContentPresenter.OnPointerWheelChanged`: a wheel notch scrolls content that isn't `ILogicalScrollable` 50px.
-pub const WHEEL_STEP: f32 = 50.0;
+pub(crate) const WHEEL_STEP: f32 = 50.0;
 
 /// A wheel step in notches as Avalonia's `Delta` counts them (positive up and left), from GPUI's `delta` with Shift held
 /// or not, and `amounts` lines and characters GPUI scrolls per notch ([`crate::wheel::notches_with`]). `None` for a
-/// touchpad's pixels, which stay GPUI's, and when the system scrolls no lines per notch (Windows' setting 0, where GPUI
-/// scrolls nothing either).
-pub fn wheel_notches(delta: ScrollDelta, shift: bool, amounts: (f32, f32)) -> Option<(f64, f64)> {
+/// touchpad's pixels, which stay GPUI's, and when the system scrolls neither lines nor characters per notch (Windows'
+/// settings 0, where GPUI scrolls nothing either). An axis whose amount is 0 gets no step from GPUI, so it stays 0.
+pub(crate) fn wheel_notches(delta: ScrollDelta, shift: bool, amounts: (f32, f32)) -> Option<(f64, f64)> {
     match delta {
-        ScrollDelta::Lines(_) if amounts.0 > 0.0 && amounts.1 > 0.0 => Some(crate::wheel::notches_with(delta, shift, amounts)),
+        ScrollDelta::Lines(_) if amounts.0 > 0.0 || amounts.1 > 0.0 => Some(crate::wheel::notches_with(delta, shift, amounts)),
         _ => None,
     }
 }
@@ -65,7 +65,7 @@ pub fn wheel_notches(delta: ScrollDelta, shift: bool, amounts: (f32, f32)) -> Op
 /// clamped to the content, as `ScrollContentPresenter` does. With Shift alone and no sideways step, the step goes
 /// sideways. `None` when the offset doesn't change: Avalonia leaves the event unhandled then, so the viewer around it
 /// scrolls instead (scroll chaining).
-pub fn wheel_offset(offset: (f32, f32), notches: (f64, f64), shift_only: bool, max: (f32, f32)) -> Option<(f32, f32)> {
+pub(crate) fn wheel_offset(offset: (f32, f32), notches: (f64, f64), shift_only: bool, max: (f32, f32)) -> Option<(f32, f32)> {
     let (dx, dy) = if shift_only && notches.0 == 0.0 { (notches.1, notches.0) } else { notches };
     let axis = |offset: f32, d: f64, max: f32| {
         if max > 0.0 { (offset + d as f32 * WHEEL_STEP).clamp(-max, 0.0) } else { offset }
@@ -75,14 +75,15 @@ pub fn wheel_offset(offset: (f32, f32), notches: (f64, f64), shift_only: bool, m
 }
 
 /// Whether a viewer moved from `before` to `after` the way GPUI's own wheel step `delta` moves it (GPUI adds the step to
-/// the offset, on the axis it scrolls), rather than by a handler of its own.
+/// the offset, on the axis it scrolls), rather than by a handler of its own. Each axis follows its own step; a viewer
+/// that scrolls one way only takes the other axis' step when its own is 0.
 fn moved_by_gpui(before: Point<Pixels>, after: Point<Pixels>, delta: Point<f32>) -> bool {
-    let toward = if delta.y != 0.0 { delta.y } else { delta.x };
-    let follows = |b: Pixels, a: Pixels| {
+    let follows = |b: Pixels, a: Pixels, own: f32, other: f32| {
         let moved = f32::from(a - b);
-        moved == 0.0 || moved.signum() == toward.signum()
+        let toward = if own != 0.0 { own } else { other };
+        moved == 0.0 || (toward != 0.0 && moved.signum() == toward.signum())
     };
-    before != after && toward != 0.0 && follows(before.x, after.x) && follows(before.y, after.y)
+    before != after && follows(before.x, after.x, delta.x, delta.y) && follows(before.y, after.y, delta.y, delta.x)
 }
 
 /// The parts of the bar along its length, as the template arranges them.
@@ -605,7 +606,7 @@ impl ScrollBar {
     }
 
     /// Leaves the wheel to a viewer that handles it itself (the C# control overrides `OnPointerWheelChanged`), instead of
-    /// stepping [`WHEEL_STEP`] a notch.
+    /// stepping 50px a notch.
     pub fn own_wheel(mut self) -> Self {
         self.own_wheel = true;
         self
@@ -1062,14 +1063,21 @@ struct WheelStep {
     axes: (bool, bool),
     view: gpui::EntityId,
     before: Point<Pixels>,
-    delta: Point<f32>,
-    notches: (f64, f64),
-    shift_only: bool,
 }
 
-/// The wheel steps of the event being dispatched, outermost viewer first.
+/// The wheel event being dispatched and the viewers it may move, outermost first.
 #[derive(Default)]
-struct WheelSteps(Vec<WheelStep>);
+struct WheelSteps {
+    event: Option<WheelEvent>,
+    steps: Vec<WheelStep>,
+}
+
+/// GPUI's wheel step and its modifiers.
+struct WheelEvent {
+    delta: ScrollDelta,
+    shift: bool,
+    shift_only: bool,
+}
 
 impl Global for WheelSteps {}
 
@@ -1083,33 +1091,39 @@ fn listen_wheel(handle: Rc<dyn ScrollbarHandle>, axes: (bool, bool), view: gpui:
         if !phase.bubble() {
             return;
         }
-        let ScrollDelta::Lines(delta) = e.delta else { return };
-        let Some(notches) = wheel_notches(e.delta, e.modifiers.shift, crate::sys::wheel_amounts()) else { return };
-        let step = WheelStep { handle: handle.clone(), axes, view, before: handle.offset(), delta, notches, shift_only: e.modifiers == Modifiers::shift() };
-        let steps = &mut cx.default_global::<WheelSteps>().0;
-        steps.push(step);
-        if steps.len() == 1 {
+        if !matches!(e.delta, ScrollDelta::Lines(_)) {
+            return;
+        }
+        let pending = cx.default_global::<WheelSteps>();
+        pending.steps.push(WheelStep { handle: handle.clone(), axes, view, before: handle.offset() });
+        if pending.event.is_none() {
+            pending.event = Some(WheelEvent { delta: e.delta, shift: e.modifiers.shift, shift_only: e.modifiers == Modifiers::shift() });
             cx.defer(|cx| {
-                let steps = std::mem::take(&mut cx.default_global::<WheelSteps>().0);
-                settle_wheel(steps, cx);
+                let pending = std::mem::take(cx.default_global::<WheelSteps>());
+                if let Some(event) = pending.event {
+                    settle_wheel(&event, pending.steps, cx);
+                }
             });
         }
     });
 }
 
 /// Replaces GPUI's wheel step with Avalonia's on the viewers GPUI scrolled, innermost first ([`listen_wheel`]).
-fn settle_wheel(steps: Vec<WheelStep>, cx: &mut App) {
+fn settle_wheel(event: &WheelEvent, steps: Vec<WheelStep>, cx: &mut App) {
+    let ScrollDelta::Lines(delta) = event.delta else { return };
+    // The system's settings, read once for the event rather than once for each viewer.
+    let Some(notches) = wheel_notches(event.delta, event.shift, crate::sys::wheel_amounts()) else { return };
     let mut taken = false;
     for s in steps.iter().rev() {
         let after = s.handle.offset();
-        if !moved_by_gpui(s.before, after, s.delta) {
+        if !moved_by_gpui(s.before, after, delta) {
             // Not under the pointer, kept by a control inside, or moved by a wheel handler of the viewer's own.
             continue;
         }
         let range = s.handle.content_size() - s.handle.viewport_bounds().size;
         let max = (if s.axes.0 { f32::from(range.width).max(0.0) } else { 0.0 }, if s.axes.1 { f32::from(range.height).max(0.0) } else { 0.0 });
         let before = (f32::from(s.before.x), f32::from(s.before.y));
-        let next = if taken { None } else { wheel_offset(before, s.notches, s.shift_only, max) };
+        let next = if taken { None } else { wheel_offset(before, notches, event.shift_only, max) };
         taken |= next.is_some();
         let (x, y) = next.unwrap_or(before);
         s.handle.set_offset(point(px(x), px(y)));
@@ -1821,10 +1835,10 @@ mod tests {
 
         #[test]
         fn shift_alone_scrolls_sideways() {
-            // Linux keeps a Shift step on y.
-            let notches = wheel_notches(lines(0.0, -3.0), true, LINUX).unwrap();
+            // X11 and Wayland move a Shift step onto x, three lines a notch.
+            let notches = wheel_notches(lines(-3.0, 0.0), true, LINUX).unwrap();
             assert_eq!(wheel_offset((0.0, 0.0), notches, true, (500.0, 1000.0)), Some((-50.0, 0.0)));
-            // Windows moves it onto x, scaled by the characters a notch.
+            // Windows moves it onto x too, scaled by the characters a notch.
             let notches = wheel_notches(lines(-4.0, 0.0), true, (3.0, 4.0)).unwrap();
             assert_eq!(wheel_offset((0.0, 0.0), notches, true, (500.0, 1000.0)), Some((-50.0, 0.0)));
             // A viewer that only scrolls up and down doesn't move, so the one around it can.
@@ -1846,7 +1860,10 @@ mod tests {
 
         #[test]
         fn no_lines_per_notch_is_left_alone() {
-            assert_eq!(wheel_notches(lines(0.0, 0.0), false, (0.0, 3.0)), None);
+            assert_eq!(wheel_notches(lines(0.0, 0.0), false, (0.0, 0.0)), None);
+            // No characters a notch (sideways off) still leaves the vertical step.
+            let notches = wheel_notches(lines(0.0, -3.0), false, (3.0, 0.0)).unwrap();
+            assert_eq!(wheel_offset((0.0, 0.0), notches, false, (0.0, 1000.0)), Some((0.0, -50.0)));
         }
 
         #[test]
@@ -1859,6 +1876,8 @@ mod tests {
             // Not moved, or moved the other way by a handler of the viewer's own.
             assert!(!moved_by_gpui(at(-100.0), at(-100.0), point(0.0, -3.0)));
             assert!(!moved_by_gpui(at(-100.0), at(-40.0), point(0.0, -3.0)));
+            // One Wayland frame with steps of opposite signs on both axes moves each axis its own way.
+            assert!(moved_by_gpui(point(px(-100.0), px(-100.0)), point(px(-22.0), px(-178.0)), point(3.0, -3.0)));
         }
     }
 }
