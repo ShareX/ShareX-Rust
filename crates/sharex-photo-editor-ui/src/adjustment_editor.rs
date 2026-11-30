@@ -961,8 +961,10 @@ fn sample_at(source: &tiny_skia::Pixmap, x: f32, y: f32, width: f32, height: f32
     let (sw, sh) = (source.width() as i32, source.height() as i32);
     let px = ((x / width * sw as f32) as i32).clamp(0, sw - 1);
     let py = ((y / height * sh as f32) as i32).clamp(0, sh - 1);
-    let c = source.pixel(px as u32, py as u32).expect("clamped into the image").demultiply();
-    Color::rgb(c.red(), c.green(), c.blue())
+    // `SKBitmap.GetPixel`: Skia's own unpremultiply table, which rounds differently from tiny-skia's `demultiply`.
+    let i = (py as usize * source.width() as usize + px as usize) * 4;
+    let c = sharex_photo_editor::imaging::filter_ops::skia_unpremultiply(sharex_photo_editor::color::load(&source.data()[i..i + 4]));
+    Color::rgb(c.r, c.g, c.b)
 }
 
 /// The Replace Color preview's size: at most 240 on a side, never up, at least 1.
@@ -1553,6 +1555,11 @@ mod tests {
         assert_eq!(sample_at(&image, 0.5, 0.5, 3.0, 1.0), Color::rgb(255, 0, 0));
         assert_eq!(sample_at(&image, 1.5, 0.2, 3.0, 1.0), Color::rgb(0, 0, 255));
         assert_eq!(sample_at(&image, 9.0, 9.0, 3.0, 1.0), Color::rgb(0, 0, 0));
+        // A semi-transparent pixel unpremultiplied as `GetPixel` does it (Skia's table): 11 at alpha 22 is 127, where
+        // rounding the division gives 128.
+        let mut faint = tiny_skia::Pixmap::new(1, 1).unwrap();
+        faint.pixels_mut()[0] = tiny_skia::PremultipliedColorU8::from_rgba(11, 11, 11, 22).unwrap();
+        assert_eq!(sample_at(&faint, 0.0, 0.0, 1.0, 1.0), Color::rgb(127, 127, 127));
         assert_eq!(replace_preview_size(640, 400), (240, 150));
         assert_eq!(replace_preview_size(100, 50), (100, 50));
     }
