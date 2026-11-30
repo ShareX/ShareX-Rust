@@ -623,47 +623,59 @@ impl PixelEditorWindow {
         }
     }
 
-    /// `OnKeyDownTunnel`: Space held makes the left button pan, then the tools' keys (`tool_key`). Typing in a text
-    /// box keeps its keys.
+    /// `OnKeyDownTunnel` while a menu is open: the window's handler has the key before the menu, as Avalonia routes a
+    /// popup's keys through the window (measured in the C# app: Down changes the layer and Ctrl+S saves with the File
+    /// menu open). What it leaves goes on to the menu.
+    fn key_down_capture(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.menu_open() || sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
+            return;
+        }
+        if self.route_key(e, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// `OnKeyDownTunnel` with no menu open: Space held makes the left button pan, then the tools' keys (`tool_key`).
+    /// Typing in a text box keeps its keys.
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // A dialog over the window takes the keys (`ShowDialog` disables its owner).
         if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
-        // An access key opens its menu (`_File`: Alt+F) when nothing else took the key (`AccessKeyHandler` gets what the
-        // window's own handler leaves), not while the title bar with the menu isn't shown. An open menu has the other
-        // keys; its access keys switch menus.
-        let full_screen = window.is_fullscreen();
-        let title_bar = layout::visibility(&self.editor.settings, self.panels_hidden, full_screen, self.editor.sprite().is_some()).title_bar;
+        // An open menu had its turn in the capture phase; what's left is the menu's.
         if self.menu_open() {
-            if title_bar && self.menu_access_key(&e.keystroke, window, cx) {
-                cx.stop_propagation();
-            }
             return;
         }
+        if self.route_key(e, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// The window's key handling; returns whether it took the key. An access key opens its menu (`_File`: Alt+F) when
+    /// nothing else took the key (`AccessKeyHandler` gets what the window's handler leaves, also from a text box), not
+    /// while the title bar with the menu isn't shown.
+    fn route_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let full_screen = window.is_fullscreen();
+        let title_bar = layout::visibility(&self.editor.settings, self.panels_hidden, full_screen, self.editor.sprite().is_some()).title_bar;
         // An open list or menu of the options bar closes on Escape.
         if e.keystroke.key == "escape" && (self.options_bar.open_combo.is_some() || self.options_bar.preset_menu.is_some()) {
             self.options_bar.open_combo = None;
             self.options_bar.preset_menu = None;
             cx.notify();
-            cx.stop_propagation();
-            return;
+            return true;
         }
         // Text boxes keep their keys (`IsTextInput`); a number box spins on Up and Down.
         if self.typing_in_text_box(window, cx) {
             if matches!(e.keystroke.key.as_str(), "up" | "down") && self.spin_number_box(e.keystroke.key == "up", None, window, cx) {
-                cx.stop_propagation();
+                return true;
             }
-            return;
+            return title_bar && self.menu_access_key(&e.keystroke, window, cx);
         }
         if e.keystroke.key == "space" {
             self.set_space_held(true, cx);
-            cx.stop_propagation();
-            return;
+            return true;
         }
-        if self.tool_key(&e.keystroke, window, cx) || (title_bar && self.menu_access_key(&e.keystroke, window, cx)) {
-            cx.stop_propagation();
-        }
+        self.tool_key(&e.keystroke, window, cx) || (title_bar && self.menu_access_key(&e.keystroke, window, cx))
     }
 
     /// `OnKeyDownTunnel` and `OnKeyUpTunnel` for Alt, which GPUI reports as a change of modifiers: only Alt going
@@ -790,6 +802,7 @@ impl Render for PixelEditorWindow {
         let root = div()
             .id("pixel-editor")
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::key_down_capture))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
