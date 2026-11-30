@@ -53,6 +53,10 @@ fn compare_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
     upper(a).cmp(&upper(b)).then_with(|| a.cmp(b))
 }
 
+/// Sans-serif families systems use for their default font, tried in order when neither the family asked for nor
+/// Segoe UI is installed.
+const FALLBACK_FAMILIES: [&str; 6] = ["DejaVu Sans", "Helvetica", "Liberation Sans", "Noto Sans", "Ubuntu", "Cantarell"];
+
 /// The C# default family.
 pub const DEFAULT_FAMILY: &str = "Segoe UI";
 
@@ -96,14 +100,21 @@ impl Font {
             .flat_map(|f| f.families.iter())
             .find(|(n, _)| n.eq_ignore_ascii_case(family))
             .map_or_else(|| family.to_string(), |(n, _)| n.clone());
-        let face = query(&canonical).or_else(|| query(DEFAULT_FAMILY)).or_else(|| {
-            db.query(&Query {
-                families: &[Family::SansSerif],
-                weight: if bold { Weight::BOLD } else { Weight::NORMAL },
-                stretch: Stretch::Normal,
-                style: if italic { Style::Italic } else { Style::Normal },
+        // Skia's default typeface is the system's sans-serif (fontconfig's on Linux, DejaVu Sans on most systems;
+        // Helvetica on macOS). fontdb's generic sans-serif is Arial, which Linux rarely has, so try the usual system
+        // families too, then any installed face.
+        let face = query(&canonical)
+            .or_else(|| query(DEFAULT_FAMILY))
+            .or_else(|| {
+                db.query(&Query {
+                    families: &[Family::SansSerif],
+                    weight: if bold { Weight::BOLD } else { Weight::NORMAL },
+                    stretch: Stretch::Normal,
+                    style: if italic { Style::Italic } else { Style::Normal },
+                })
             })
-        });
+            .or_else(|| FALLBACK_FAMILIES.iter().find_map(|f| query(f)))
+            .or_else(|| db.faces().next().map(|f| f.id));
         Font { face, size, embolden: false, skew_x: 0.0, aliased: false }
     }
 

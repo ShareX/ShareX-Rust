@@ -87,6 +87,9 @@ impl EditorHost for BenchHost {
     fn begin_text_editing(&mut self, layer: sharex_photo_editor::LayerId, is_new: bool) {
         self.end_text_editing(true);
         self.editing = sharex_photo_editor::tools::TextEditing::begin(self, layer, is_new);
+        if self.editing.is_some() {
+            sharex_photo_editor::tools::TextEditing::announce(self);
+        }
     }
     fn end_text_editing(&mut self, commit: bool) {
         if let Some(e) = self.editing.take() {

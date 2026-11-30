@@ -212,6 +212,9 @@ impl EditorHost for TestHost {
     fn begin_text_editing(&mut self, layer: sharex_photo_editor::LayerId, is_new: bool) {
         self.end_text_editing(true);
         self.editing = TextEditing::begin(self, layer, is_new);
+        if self.editing.is_some() {
+            TextEditing::announce(self);
+        }
     }
     fn end_text_editing(&mut self, commit: bool) {
         if let Some(e) = self.editing.take() {
@@ -495,16 +498,19 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                 // A box set to the value it shows reports no change.
                 if matches!(value, OptionValue::Click | OptionValue::Selection(_)) || current(&options, a[1]) != Some(value.clone()) {
                     manager.with_tool(&mut host, tool.unwrap(), |t, h| t.set_option(h, a[1], value.clone()));
-                    // A box with a slider flyout (a range of at most 5000) moves its slider, which sets the box back to
-                    // the value rounded to the step, half to even: a second change when that differs, and always with
-                    // a fractional step (measured in C#: 9.5 in steps of 1 ends as 10, and 2 in steps of 0.05 sets 2
-                    // twice).
-                    if let (OptionValue::Number(v), Some(ToolOption::Number { min, max, increment, .. })) =
+                    // A box with a slider flyout (a range of at most 5000) moves its slider when the value is more than
+                    // 1e-6 from it, and the slider sets the box to `(decimal)Math.Round(v / step) * (decimal)step`: a
+                    // second change when that decimal differs from the one typed. `(decimal)step` is the double's exact
+                    // value to 28 digits, so for a step that is no short binary fraction (0.05) it always differs
+                    // (measured in C#: 2 in steps of 0.05 sets 2 twice, 9.5 in steps of 1 ends as 10).
+                    if let (OptionValue::Number(v), Some(ToolOption::Number { min, max, increment, value: shown, .. })) =
                         (&value, options.iter().find(|o| matches!(o, ToolOption::Number { id, .. } if *id == a[1])))
                         && max - min <= 5000.0
+                        && (shown.clamp(*min, max.min(min + 5000.0)) - v).abs() > 1e-6
                     {
                         let rounded = (v / increment).round_ties_even() * increment;
-                        if rounded != *v || increment.fract() != 0.0 {
+                        let exact_step = (increment * 1_048_576.0).fract() == 0.0;
+                        if !exact_step || rounded != *v {
                             manager.with_tool(&mut host, tool.unwrap(), |t, h| t.set_option(h, a[1], OptionValue::Number(rounded)));
                         }
                     }
@@ -624,6 +630,8 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                 host.editing = Some(editing);
             }
             "endtext" => host.end_text_editing(a[1] == "1"),
+            "redo" => host.document.as_mut().unwrap().redo(),
+            "push" => host.document.as_mut().unwrap().commit(a[1]),
             "needsfonts" => continue,
             "guide" => {
                 host.document.as_mut().unwrap().guides.push(Guide { horizontal: a[1] == "h", position: a[2].parse().unwrap() });
@@ -700,11 +708,15 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                     )
                 } else if any.downcast_ref::<TypeTool>().is_some() {
                     format!(
-                        "type editing={} new={} pending={} tool={:?} settings={}",
+                        "type editing={} new={} pending={} tool={:?} selected=[{}] settings={}",
                         host.is_text_editing() as i32,
                         host.editing.as_ref().is_some_and(|e| e.is_new()) as i32,
                         t.has_pending_operation(&host) as i32,
                         manager.active_id(),
+                        {
+                            let doc = host.document.as_ref().unwrap();
+                            doc.all_layers().iter().filter(|l| doc.selected_layer_ids.contains(&l.id())).map(|l| q(Some(&l.name))).collect::<Vec<_>>().join(",")
+                        },
                         describe_text(&type_settings())
                     )
                 } else if any.downcast_ref::<MoveTool>().is_some() {
@@ -1846,6 +1858,9 @@ fn type_mask_finishes_into_the_selection() {
         id
     };
     assert!(!finish_mask_editing(&mut TestHost::new(), 1, true), "no document");
+    let base = host.document.as_ref().unwrap().active_layer.unwrap();
+    assert!(!finish_mask_editing(&mut host, base, true), "not a text layer");
+    assert!(host.document.as_ref().unwrap().find_layer(base).is_some());
     let id = add(&mut host, TextContent { text: "  \n ".into(), ..text.clone() });
     assert!(finish_mask_editing(&mut host, id, true));
     let doc = host.document.as_ref().unwrap();
