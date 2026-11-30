@@ -110,11 +110,9 @@ pub(super) fn run(editor: &mut Editor, id: &str) -> bool {
             }
         }
         "layer.lock" => {
-            let Some(sprite) = editor.sprite_mut() else { return true };
-            let Some(layer) = sprite.active_layer().and_then(|l| sprite.find_layer_mut(l)) else { return true };
-            layer.locked = !layer.locked;
-            let locked = layer.locked;
-            editor.commit(tr(if locked { text::History_LockLayer } else { text::History_UnlockLayer }));
+            if let Some(layer) = editor.sprite().and_then(|s| s.active_layer()) {
+                toggle_layer_locked(editor, layer);
+            }
         }
         "layer.reference" => {
             let Some(sprite) = editor.sprite_mut() else { return true };
@@ -340,6 +338,100 @@ fn paste_frames(editor: &mut Editor) {
     if let Some(sprite) = editor.sprite_mut() {
         sprite.set_range(at, at + count - 1, at);
     }
+}
+
+/// `ToggleLayerLocked`: locks or unlocks a layer, dropping floating pixels first.
+pub fn toggle_layer_locked(editor: &mut Editor, layer: LayerId) {
+    editor.commit_floating();
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let Some(l) = sprite.find_layer_mut(layer) else { return };
+    l.locked = !l.locked;
+    let locked = l.locked;
+    sprite.touch();
+    editor.commit(tr(if locked { text::History_LockLayer } else { text::History_UnlockLayer }));
+}
+
+/// A press on the timeline's tag row at `frame`: the smallest tag over it becomes the selected frames, the active frame
+/// kept within it. Returns whether there was a tag.
+pub fn select_tag(editor: &mut Editor, frame: i32) -> bool {
+    let Some(sprite) = editor.sprite() else { return false };
+    let Some((from, to)) = sprite.tags.iter().filter(|t| frame >= t.from && frame <= t.to).min_by_key(|t| t.to - t.from).map(|t| (t.from, t.to)) else {
+        return false;
+    };
+    editor.commit_floating();
+    let Some(sprite) = editor.sprite_mut() else { return false };
+    let active = sprite.active_frame().clamp(from, to);
+    sprite.set_range(from, to, active);
+    let active = sprite.active_frame();
+    editor.go_to_frame(active, false);
+    if let Some(sprite) = editor.sprite_mut() {
+        let active = sprite.active_frame();
+        sprite.set_range(from, to, active);
+    }
+    true
+}
+
+/// `DropFrames`: the selected frames dragged to the gap before frame `gap` (the frame count for the end), moved, or
+/// copied with Ctrl; they stay selected where they went. A move onto the frames themselves does nothing.
+pub fn drop_frames(editor: &mut Editor, gap: i32, copy: bool) {
+    let Some(sprite) = editor.sprite() else { return };
+    let (from, to) = (sprite.range_from(), sprite.range_to());
+    let count = to - from + 1;
+    editor.commit_floating();
+    editor.stop_playback();
+    if copy {
+        let Some(sprite) = editor.sprite_mut() else { return };
+        sprite_ops::copy_frames(sprite, from, to, gap);
+        let active = sprite.active_frame();
+        editor.go_to_frame(active, false);
+        if let Some(sprite) = editor.sprite_mut() {
+            sprite.set_range(gap, gap + count - 1, gap);
+        }
+        editor.commit(tr(text::History_CopyFrames));
+        return;
+    }
+    if gap >= from && gap <= to + 1 {
+        return;
+    }
+    let Some(sprite) = editor.sprite_mut() else { return };
+    sprite.move_frames(from, to, if gap > to { gap - count } else { gap });
+    let start = sprite.range_from();
+    editor.go_to_frame(start, false);
+    if let Some(sprite) = editor.sprite_mut() {
+        sprite.set_range(start, start + count - 1, start);
+    }
+    editor.commit(tr(text::History_MoveFrames));
+}
+
+/// `DropCels`: the active layer's selected cels dragged onto row `row` (top to bottom) starting at `frame`, moved, or
+/// copied with Ctrl. Nothing happens on a row that isn't a pixel layer or on the cels' own place; a locked target, or
+/// a locked source for a move, says so in the status bar instead.
+pub fn drop_cels(editor: &mut Editor, row: usize, frame: i32, copy: bool) {
+    let Some(sprite) = editor.sprite() else { return };
+    let rows: Vec<LayerId> = sprite.root().rows(false).iter().map(|l| l.id).collect();
+    let Some(source) = sprite.active_layer().filter(|&l| sprite.pixel_layer(l).is_some()) else { return };
+    let Some(&target) = rows.get(row).filter(|&&l| sprite.pixel_layer(l).is_some()) else { return };
+    if target == source && frame == sprite.range_from() {
+        return;
+    }
+    if sprite.is_effectively_locked(target) || !copy && sprite.is_effectively_locked(source) {
+        editor.set_status(Some(tr(text::Status_LayerLocked).to_owned()));
+        return;
+    }
+    let (from, to) = (sprite.range_from(), sprite.range_to());
+    let count = to - from + 1;
+    editor.commit_floating();
+    editor.stop_playback();
+    let Some(sprite) = editor.sprite_mut() else { return };
+    sprite_ops::move_cels(sprite, source, from, to, target, frame, copy);
+    let start = frame.clamp(0, sprite.frame_count() - 1);
+    editor.set_active_layer(target);
+    editor.go_to_frame(start, false);
+    if let Some(sprite) = editor.sprite_mut() {
+        let last = (sprite.frame_count() - 1).min(start + count - 1);
+        sprite.set_range(start, last, start);
+    }
+    editor.commit(tr(if copy { text::History_CopyCels } else { text::History_MoveCels }));
 }
 
 /// `SetFrameDuration`: frames `from` to `to` shown for `duration` ms (1 to 65535), recorded when one changed.
@@ -662,6 +754,81 @@ mod tests {
 
     fn names(editor: &Editor) -> Vec<String> {
         editor.sprite().unwrap().root().rows(false).iter().map(|l| l.name.clone()).collect()
+    }
+
+    fn sprite_with_frames(frames: i32) -> (Editor, ToolManager) {
+        let mut editor = Editor::new(crate::settings::EditorSettings::default());
+        let mut tools = ToolManager::new();
+        let mut sprite = Sprite::create(4, 4, "s", "A", 0);
+        for f in 1..frames {
+            sprite.insert_frame(f, None, false);
+        }
+        for (f, frame) in sprite.frames.iter_mut().enumerate() {
+            frame.duration = 100 + f as i32;
+        }
+        tools.open_sprite(&mut editor, sprite, None);
+        (editor, tools)
+    }
+
+    fn durations(editor: &Editor) -> Vec<i32> {
+        editor.sprite().unwrap().frames.iter().map(|f| f.duration).collect()
+    }
+
+    #[test]
+    fn dragged_frames_move_to_the_gap_or_copy_there() {
+        let (mut editor, _tools) = sprite_with_frames(5);
+        let sprite = editor.sprite_mut().unwrap();
+        sprite.set_range(1, 2, 1);
+        // To the end: the gap after the last frame.
+        drop_frames(&mut editor, 5, false);
+        assert_eq!(durations(&editor), [100, 103, 104, 101, 102]);
+        let s = editor.sprite().unwrap();
+        assert_eq!((s.range_from(), s.range_to(), s.active_frame()), (3, 4, 3));
+        // Onto themselves: nothing.
+        drop_frames(&mut editor, 4, false);
+        assert_eq!(durations(&editor), [100, 103, 104, 101, 102]);
+        // Copied to the start.
+        drop_frames(&mut editor, 0, true);
+        assert_eq!(durations(&editor), [101, 102, 100, 103, 104, 101, 102]);
+        let s = editor.sprite().unwrap();
+        assert_eq!((s.range_from(), s.range_to(), s.active_frame()), (0, 1, 0));
+    }
+
+    #[test]
+    fn a_tag_press_selects_its_frames() {
+        let (mut editor, _tools) = sprite_with_frames(6);
+        let sprite = editor.sprite_mut().unwrap();
+        sprite.tags.push(crate::layers::Tag { name: "long".into(), from: 0, to: 4, ..Default::default() });
+        sprite.tags.push(crate::layers::Tag { name: "short".into(), from: 2, to: 3, ..Default::default() });
+        sprite.set_active_frame(5, false);
+        // The smallest tag over the frame; the active frame comes into it.
+        assert!(select_tag(&mut editor, 3));
+        let s = editor.sprite().unwrap();
+        assert_eq!((s.range_from(), s.range_to(), s.active_frame()), (2, 3, 3));
+        assert!(select_tag(&mut editor, 0));
+        let s = editor.sprite().unwrap();
+        assert_eq!((s.range_from(), s.range_to(), s.active_frame()), (0, 4, 3));
+        assert!(!select_tag(&mut editor, 5));
+    }
+
+    #[test]
+    fn a_locked_layer_takes_no_dropped_cels() {
+        let (mut editor, _tools) = sprite_with_frames(3);
+        let sprite = editor.sprite_mut().unwrap();
+        let layer = sprite.active_layer().unwrap();
+        sprite.set_buffer(layer, 0, Some(crate::buffer::PixelBuffer::new(4, 4)));
+        sprite.set_range(0, 0, 0);
+        toggle_layer_locked(&mut editor, layer);
+        assert!(editor.sprite().unwrap().find_layer(layer).unwrap().locked);
+        drop_cels(&mut editor, 0, 1, false);
+        assert_eq!(editor.status(), Some(tr(text::Status_LayerLocked)));
+        // Unlocked, the cel moves to frame 2 and stays selected there.
+        toggle_layer_locked(&mut editor, layer);
+        drop_cels(&mut editor, 0, 2, false);
+        let s = editor.sprite().unwrap();
+        let cels = &s.pixel_layer(layer).unwrap().cels;
+        assert!(cels[0].is_none() && cels[2].is_some());
+        assert_eq!((s.range_from(), s.range_to(), s.active_frame()), (2, 2, 2));
     }
 
     #[test]
