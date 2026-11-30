@@ -20,6 +20,7 @@ mod layers_panel;
 mod palette_panel;
 mod panels;
 mod timeline;
+mod timeline_input;
 mod preview_panel;
 mod thumbs;
 mod tiles_panel;

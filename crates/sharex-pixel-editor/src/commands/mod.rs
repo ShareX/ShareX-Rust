@@ -122,7 +122,7 @@ pub fn run(editor: &mut Editor, tools: &mut ToolManager, id: &str) -> bool {
     true
 }
 
-pub use document::{CopiedFrames, drop_layer, set_frame_duration, toggle_layer_visible, paste_floating, remove_palette_color, replace_palette_color, set_palette};
+pub use document::{CopiedFrames, drop_cels, drop_frames, drop_layer, select_tag, set_frame_duration, toggle_layer_locked, toggle_layer_visible, paste_floating, remove_palette_color, replace_palette_color, set_palette};
 
 /// `Clear`: erases the selected pixels of the active cel, or the whole cel without a selection.
 pub fn clear(editor: &mut Editor, name: &str) {

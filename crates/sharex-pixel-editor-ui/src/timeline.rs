@@ -29,9 +29,11 @@ use crate::window::PixelEditorWindow;
 
 /// The layer names' column (`HeaderWidth`), the tags' and frame numbers' rows (`TagHeight`, `NumberHeight`).
 pub(crate) const HEADER_WIDTH: f32 = 176.0;
-const TAG_HEIGHT: f32 = 16.0;
+pub(crate) const TAG_HEIGHT: f32 = 16.0;
 const NUMBER_HEIGHT: f32 = 20.0;
-const TOP_HEIGHT: f32 = TAG_HEIGHT + NUMBER_HEIGHT;
+pub(crate) const TOP_HEIGHT: f32 = TAG_HEIGHT + NUMBER_HEIGHT;
+/// Where dragged cels can't land (`Brushes.IndianRed`).
+const INDIAN_RED: Rgba8 = Rgba8::rgb(0xCD5C5C);
 /// The scroll bars' row and column (`ScrollBar` in an `Auto` row and column: Fluent's 16px, shown or not).
 const BAR: f32 = 16.0;
 /// The bar over the grid.
@@ -63,7 +65,24 @@ struct ScrollData {
 }
 
 impl TimelineScroll {
-    fn get(&self) -> (f32, f32) {
+    /// The grid with the bars' row and column, in the window.
+    pub(crate) fn bounds(&self) -> Bounds<Pixels> {
+        self.0.borrow().bounds
+    }
+
+    /// The grid's size without the bars' row and column.
+    pub(crate) fn grid_size(&self) -> (f32, f32) {
+        let b = self.0.borrow().bounds;
+        ((f32::from(b.size.width) - BAR).max(0.0), (f32::from(b.size.height) - BAR).max(0.0))
+    }
+
+    /// The horizontal scroll set, within its range.
+    fn set_x(&self, x: f32) {
+        let mut d = self.0.borrow_mut();
+        d.x = x.clamp(0.0, d.max_x);
+    }
+
+    pub(crate) fn get(&self) -> (f32, f32) {
         let d = self.0.borrow();
         (d.x, d.y)
     }
@@ -78,7 +97,7 @@ impl TimelineScroll {
     }
 
     /// `ScrollBy`.
-    fn scroll_by(&self, dx: f32, dy: f32) {
+    pub(crate) fn scroll_by(&self, dx: f32, dy: f32) {
         let mut d = self.0.borrow_mut();
         d.x = (d.x + dx).clamp(0.0, d.max_x);
         d.y = (d.y + dy).clamp(0.0, d.max_y);
@@ -108,7 +127,7 @@ impl AxisHandle {
     }
 
     /// Bar units per scrolled pixel.
-    fn scale(&self) -> f32 {
+    pub(crate) fn scale(&self) -> f32 {
         let (len, view, _) = self.axis();
         if view > 0.0 { len / view } else { 1.0 }
     }
@@ -164,6 +183,13 @@ pub(crate) struct TimelineState {
     info_shown: Rc<Cell<bool>>,
     /// The playback timer (`_playTimer`).
     play_timer: Option<Task<()>>,
+    /// A press in the grid being dragged.
+    pub(crate) drag: Option<crate::timeline_input::GridDrag>,
+    /// The grid's open menu and where it opened.
+    pub(crate) menu: Option<(Point<Pixels>, Entity<sharex_ui::flyout::FlyoutMenu>)>,
+    /// The editor's count of `GoToFrame`s as of the last scroll: a new one scrolls the active frame into view
+    /// (`ScrollToFrame`).
+    last_active: Option<u64>,
     /// The timeline's height while its splitter was moved, until visibility is applied again.
     pub(crate) live_height: Option<f32>,
     /// The splitter being dragged: where the press was, the height then, the most it can be, and the height to go
@@ -337,7 +363,18 @@ impl PixelEditorWindow {
         }
         let top = self.timeline_bar(window, cx);
         let grid = self.timeline_grid(window, cx);
-        div().size_full().flex().flex_col().bg(hsla(c::DEEP)).child(top).child(grid).into_any_element()
+        let menu = self.timeline.menu.clone();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(hsla(c::DEEP))
+            .child(top)
+            .child(grid)
+            .when_some(menu, |d, (at, menu)| {
+                d.child(div().absolute().top_0().left_0().child(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
+            })
+            .into_any_element()
     }
 
     /// The 30px bar on the chrome colour: the buttons, then the frame count on the right while there is room for it.
@@ -473,6 +510,14 @@ impl PixelEditorWindow {
             let frames = sprite.frame_count();
             // `UpdateScrollBars`.
             scroll.set_extent(frames as f32 * cell - (gw - HEADER_WIDTH).max(0.0), rows.len() as f32 * cell - (gh - TOP_HEIGHT).max(0.0));
+            // `GoToFrame` scrolls the frame it goes to into view, once the grid has been laid out.
+            let goes = self.editor.frame_goes();
+            if self.timeline.last_active != Some(goes) && gw > 0.0 {
+                self.timeline.last_active = Some(goes);
+                let (x, _) = scroll.get();
+                let max = scroll.0.borrow().max_x;
+                scroll.set_x(crate::timeline_input::scroll_to_frame(x, max, sprite.active_frame(), cell, gw - HEADER_WIDTH));
+            }
             let (sx, sy) = scroll.get();
             let first = ((sx / cell) as i32).max(0);
             let last = (((sx + gw - HEADER_WIDTH) / cell) as i32).min(frames - 1);
@@ -604,6 +649,24 @@ impl PixelEditorWindow {
                 row = row.children(parts);
                 names.push(row.into_any_element());
             }
+            // Where dragged cels will land.
+            if let Some(drag) = self.timeline.drag.filter(|d| d.mode == crate::timeline_input::DragMode::Cels && d.moved && d.drop_row >= 0) {
+                let count = (to - from + 1) as f32;
+                let (x, y) = (drag.drop_frame as f32 * cell - sx, drag.drop_row as f32 * cell - sy);
+                let valid = rows.get(drag.drop_row as usize).is_some_and(|&l| sprite.pixel_layer(l).is_some());
+                cels.push(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(count * cell - 1.0))
+                        .h(px(cell - 1.0))
+                        .bg(hsla(accent).opacity(0.25))
+                        .border_2()
+                        .border_color(hsla(if valid { accent_border } else { INDIAN_RED }))
+                        .into_any_element(),
+                );
+            }
             // The playhead while the animation runs.
             if playing {
                 let x = shown as f32 * cell - sx;
@@ -673,6 +736,10 @@ impl PixelEditorWindow {
                 );
             }
         }
+        let frames_drop = self.timeline.drag.filter(|d| d.mode == crate::timeline_input::DragMode::Frames && d.moved).and_then(|d| {
+            let x = HEADER_WIDTH + d.drop_frame as f32 * cell - self.timeline.scroll.get().0 - 1.0;
+            (x >= HEADER_WIDTH - 2.0).then_some(x)
+        });
         let area = |left: f32, top: f32, w: f32, h: f32| div().absolute().left(px(left)).top(px(top)).w(px(w.max(0.0))).h(px(h.max(0.0))).overflow_hidden();
         let grid = div()
             .absolute()
@@ -698,7 +765,14 @@ impl PixelEditorWindow {
                     )
                     .child(bar_rect(HEADER_WIDTH - 1.0, 0.0, 1.0, gh, ROW_LINE))
                     .child(bar_rect(0.0, TOP_HEIGHT - 1.0, gw, 1.0, ROW_LINE))
-            });
+            })
+            // Where dragged frames will be inserted.
+            .children(frames_drop.map(|x| bar_rect(x - 1.0, TAG_HEIGHT, 3.0, gh - TAG_HEIGHT, accent_border)))
+            .on_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                v.timeline.menu = None;
+                v.grid_press(e, window, cx);
+            }));
         let store = scroll.clone();
         div()
             .id("px-timeline-grid")
@@ -734,8 +808,58 @@ impl PixelEditorWindow {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(sharex_ui::scroll_bar::both(&AxisHandle { scroll: scroll.clone(), vertical: false }).id("px-timeline-hbar"))
-            .child(sharex_ui::scroll_bar::both(&AxisHandle { scroll: scroll.clone(), vertical: true }).id("px-timeline-vbar"))
+            // `SmallChange` a cell, `LargeChange` the viewport less a cell, at least a cell, in each bar's units.
+            .child({
+                let h = AxisHandle { scroll: scroll.clone(), vertical: false };
+                let (k, view) = (h.scale(), (gw - HEADER_WIDTH).max(0.0));
+                sharex_ui::scroll_bar::both(&h).steps(cell * k, cell.max(view - cell) * k).id("px-timeline-hbar")
+            })
+            .child({
+                let v = AxisHandle { scroll: scroll.clone(), vertical: true };
+                let (k, view) = (v.scale(), (gh - TOP_HEIGHT).max(0.0));
+                sharex_ui::scroll_bar::both(&v).steps(cell * k, cell.max(view - cell) * k).id("px-timeline-vbar")
+            })
+            // A press dragging follows the pointer anywhere until its button comes up (`Pointer.Capture`). The
+            // listeners are there whenever the grid is, so a release in the same frame as its press isn't missed.
+            .child({
+                let view = cx.entity().downgrade();
+                let moving = self.timeline.drag.is_some_and(|d| d.moved && d.mode != crate::timeline_input::DragMode::Range);
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        if moving {
+                            window.set_window_cursor_style(sharex_ui::cursor::size_all());
+                        }
+                        let move_view = view.clone();
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                            if phase != gpui::DispatchPhase::Bubble {
+                                return;
+                            }
+                            let _ = move_view.update(cx, |v, cx| {
+                                let Some(drag) = v.timeline.drag else { return };
+                                if e.pressed_button != Some(drag.button) {
+                                    v.grid_drag_lost(cx);
+                                } else {
+                                    v.grid_drag_move(e.position, cx);
+                                }
+                            });
+                        });
+                        let up_view = view.clone();
+                        window.on_mouse_event(move |e: &gpui::MouseUpEvent, phase, _, cx| {
+                            if phase != gpui::DispatchPhase::Bubble {
+                                return;
+                            }
+                            let _ = up_view.update(cx, |v, cx| {
+                                if v.timeline.drag.is_some_and(|d| d.button == e.button) {
+                                    v.grid_release(e.modifiers.control, cx);
+                                }
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            })
             .into_any_element()
     }
 
@@ -814,9 +938,12 @@ impl PixelEditorWindow {
             .into_any_element()
     }
 
-    /// The timeline hides: its splitter's drag ends where it got to.
+    /// The timeline hides: its splitter's drag ends where it got to, a drag in the grid without its drop, and its menu
+    /// closes.
     pub(crate) fn timeline_hidden(&mut self) {
         self.timeline.height_drag = None;
+        self.timeline.drag = None;
+        self.timeline.menu = None;
     }
 }
 

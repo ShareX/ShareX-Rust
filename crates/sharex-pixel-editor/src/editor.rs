@@ -117,6 +117,8 @@ pub struct Editor {
     requests: Vec<EditorRequest>,
     canvas_revision: u64,
     panels_revision: u64,
+    /// Counts `GoToFrame`s, each of which brings its frame into the timeline's view.
+    frame_goes: u64,
 }
 
 impl Editor {
@@ -140,6 +142,7 @@ impl Editor {
             requests: Vec::new(),
             canvas_revision: 0,
             panels_revision: 0,
+            frame_goes: 0,
         }
     }
 
@@ -384,6 +387,11 @@ impl Editor {
     }
 
     /// Grows whenever panels, the options bar or the colours must be refreshed.
+    /// How many times [`Self::go_to_frame`] went to a frame: the timeline scrolls it into view after each.
+    pub fn frame_goes(&self) -> u64 {
+        self.frame_goes
+    }
+
     pub fn panels_revision(&self) -> u64 {
         self.panels_revision
     }
@@ -538,6 +546,7 @@ impl Editor {
         sprite.set_active_frame(frame, extend_range);
         self.invalidate_canvas(None);
         self.panels_changed();
+        self.frame_goes += 1;
     }
 
     /// Makes a layer the active one (`SetActiveLayer`), dropping floating pixels first.
