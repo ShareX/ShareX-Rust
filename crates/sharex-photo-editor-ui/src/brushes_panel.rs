@@ -216,65 +216,73 @@ impl PhotoEditorWindow {
         let presets = self.brush_presets.clone();
         let count = presets.len();
         let active_row = if selectable { self.brushes.list_row } else { None };
-        let rows = presets.into_iter().enumerate().map(|(n, p)| {
-            let text = format!("{} ({} px)", p.name, sharex_photo_editor::tools::dotnet_fixed(p.size, 0));
-            // `ListBoxItem`: at least 22 high, padding 8,2, the text centred; Avalonia places it a pixel higher than
-            // GPUI's centring, as measured, so the padding is 1 above and 3 below.
-            let bounds = self.brushes.row_bounds.clone();
-            div()
-                .id(ElementId::named_usize("pe-brush-list", n))
-                .relative()
-                // Where the row is laid out this frame, after the list's scroll (for bringing it into view).
-                .child(
-                    gpui::canvas(
-                        move |b, _, _| {
-                            let mut rows = bounds.borrow_mut();
-                            if rows.len() <= n {
-                                rows.resize(n + 1, gpui::Bounds::default());
-                            }
-                            rows[n] = b;
-                        },
-                        |_, _, _, _| {},
+        let focus = self.brushes.list.clone().filter(|_| selectable);
+        let rows: Vec<AnyElement> = presets
+            .into_iter()
+            .enumerate()
+            .map(|(n, p)| {
+                let text = format!("{} ({} px)", p.name, sharex_photo_editor::tools::dotnet_fixed(p.size, 0));
+                let bounds = self.brushes.row_bounds.clone();
+                // `ListBoxItem`: at least 22 high, padding 8,2, the text centred; Avalonia places it a pixel higher than
+                // GPUI's centring, as measured, so the padding is 1 above and 3 below.
+                let row = div()
+                    .id(ElementId::named_usize("pe-brush-list", n))
+                    .relative()
+                    // Where the row is laid out this frame, after the list's scroll (for bringing it into view).
+                    .child(
+                        gpui::canvas(
+                            move |b, _, _| {
+                                let mut rows = bounds.borrow_mut();
+                                if rows.len() <= n {
+                                    rows.resize(n + 1, gpui::Bounds::default());
+                                }
+                                rows[n] = b;
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
                     )
-                    .absolute()
-                    .inset_0(),
-                )
-                .min_h(px(22.0))
-                .px(px(8.0))
-                .pt(px(1.0))
-                .pb(px(3.0))
-                .flex()
-                .items_center()
-                .whitespace_nowrap()
-                .when(active_row == Some(n), |d| d.bg(hsla(c::ROW_SELECTED)))
-                .when(selectable && active_row != Some(n), |d| d.hover(|s| s.bg(hsla(c::HOVER))))
-                .when(selectable, |d| {
-                    d.on_click(cx.listener(move |v, _, window, cx| {
-                        // The busy overlay is modal: no row is taken.
-                        if v.tools.busy {
-                            return;
-                        }
-                        v.brushes.list_row = Some(n);
-                        v.put_preset(n, window, cx);
-                    }))
-                })
-                .child(text)
-        });
-        let list = div()
-            .id("pe-brush-presets")
-            .max_h(px(260.0))
-            .overflow_y_scroll()
-            .track_scroll(&self.brushes.list_scroll)
-            .border_1()
-            .border_color(hsla(c::FIELD_BORDER))
-            .bg(hsla(c::DEEP))
-            .children(rows);
-        match (selectable, self.brushes.list.clone()) {
-            (true, Some(focus)) => {
+                    .min_h(px(22.0))
+                    .px(px(8.0))
+                    .pt(px(1.0))
+                    .pb(px(3.0))
+                    .flex()
+                    .items_center()
+                    .whitespace_nowrap()
+                    .when(active_row == Some(n), |d| d.bg(hsla(c::ROW_SELECTED)))
+                    .when(selectable && active_row != Some(n), |d| d.hover(|s| s.bg(hsla(c::HOVER))))
+                    .child(text);
+                match &focus {
+                    // `ListBoxItem` selects as the button goes down (left: the list takes the keyboard, without the
+                    // adorner; right: the keyboard stays), and the selection goes on the tool.
+                    Some(handle) => {
+                        let view = cx.entity().downgrade();
+                        sharex_ui::focus::select_on_press(row, handle, n, active_row, move |window, cx| {
+                            let _ = view.update(cx, |v, cx| {
+                                // The busy overlay is modal: no row is taken.
+                                if v.tools.busy {
+                                    return;
+                                }
+                                v.brushes.list_row = Some(n);
+                                v.put_preset(n, window, cx);
+                            });
+                        })
+                        .into_any_element()
+                    }
+                    None => row.into_any_element(),
+                }
+            })
+            .collect();
+        // The scroller holds the rows only (inside the border, which GPUI's scroll range leaves out): the border, the
+        // keyboard, its adorner and the busy layer stay put on the box round it.
+        let scroller = div().id("pe-brush-presets-rows").max_h(px(258.0)).overflow_y_scroll().track_scroll(&self.brushes.list_scroll).children(rows);
+        let list = div().id("pe-brush-presets").relative().border_1().border_color(hsla(c::FIELD_BORDER)).bg(hsla(c::DEEP)).child(scroller);
+        match focus {
+            Some(focus) => {
                 let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
                 let busy = self.tools.busy;
-                list.relative()
-                    .track_focus(&focus)
+                list.track_focus(&focus)
                     .child(sharex_ui::focus::adorner_for(&focus, &palette))
                     // The busy overlay is modal: a press neither reaches a row nor gives the list the keyboard.
                     .when(busy, |d| d.child(div().id("pe-brush-presets-off").absolute().inset_0().occlude()))
@@ -294,7 +302,7 @@ impl PhotoEditorWindow {
                     }))
                     .into_any_element()
             }
-            _ => list.into_any_element(),
+            None => list.into_any_element(),
         }
     }
 
@@ -321,8 +329,10 @@ impl PhotoEditorWindow {
                 } else {
                     return;
                 }
+                // Within the scroller's range, then drawn on the next frame (a refresh while drawing asks for none).
+                offset.y = offset.y.clamp(-panel.max_offset().y, gpui::px(0.0));
                 panel.set_offset(offset);
-                window.refresh();
+                window.on_next_frame(|window, _| window.refresh());
             },
             |_, _, _, _| {},
         )
