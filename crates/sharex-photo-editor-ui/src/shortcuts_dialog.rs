@@ -41,17 +41,23 @@ pub(crate) fn shown(command: &Command, term: &str) -> bool {
 /// The Avalonia `Key` name of a GPUI key (what the box records), or `None` for a key it doesn't record.
 pub(crate) fn avalonia_key(key: &str) -> Option<String> {
     let named = match key {
-        "=" | "+" => "OemPlus",
-        "-" | "_" => "OemMinus",
-        "," | "<" => "OemComma",
-        "." | ">" => "OemPeriod",
-        "/" | "?" => "OemQuestion",
-        ";" | ":" => "OemSemicolon",
-        "'" | "\"" => "OemQuotes",
-        "[" | "{" => "OemOpenBrackets",
-        "]" | "}" => "OemCloseBrackets",
-        "\\" | "|" => "OemPipe",
-        "`" | "~" => "OemTilde",
+        "=" => "OemPlus",
+        "-" => "OemMinus",
+        "," => "OemComma",
+        "." => "OemPeriod",
+        "/" => "OemQuestion",
+        ";" => "OemSemicolon",
+        "'" => "OemQuotes",
+        "[" => "OemOpenBrackets",
+        "]" => "OemCloseBrackets",
+        "\\" => "OemPipe",
+        "`" => "OemTilde",
+        // The keypad's, as X11 and Wayland name them (Windows reports the main keyboard's).
+        "add" => "Add",
+        "subtract" => "Subtract",
+        "multiply" => "Multiply",
+        "divide" => "Divide",
+        "decimal" => "Decimal",
         "backspace" => "Back",
         "enter" => "Enter",
         "escape" => "Escape",
@@ -93,7 +99,40 @@ pub(crate) enum Press {
     Ignore,
 }
 
+/// The key and Shift of a shifted character as the platform reports it (Windows, X11 and Wayland give the shifted
+/// character of a digit or punctuation key and leave Shift out): its key on a US layout, with Shift.
+pub(crate) fn unshifted(key: &str) -> Option<&'static str> {
+    Some(match key {
+        ":" => ";",
+        "\"" => "'",
+        "<" => ",",
+        ">" => ".",
+        "?" => "/",
+        "{" => "[",
+        "}" => "]",
+        "|" => "\\",
+        "+" => "=",
+        "_" => "-",
+        "~" => "`",
+        "!" => "1",
+        "@" => "2",
+        "#" => "3",
+        "$" => "4",
+        "%" => "5",
+        "^" => "6",
+        "&" => "7",
+        "*" => "8",
+        "(" => "9",
+        ")" => "0",
+        _ => return None,
+    })
+}
+
 pub(crate) fn press(key: &str, ctrl: bool, shift: bool, alt: bool, meta: bool) -> Press {
+    let (key, shift) = match unshifted(key) {
+        Some(k) => (k, true),
+        None => (key, shift),
+    };
     let plain = !(ctrl || shift || alt || meta);
     if key == "backspace" && plain {
         return Press::Clear;
@@ -110,7 +149,8 @@ pub(crate) fn press(key: &str, ctrl: bool, shift: bool, alt: bool, meta: bool) -
 /// Records `gesture` for `id`, and takes it away from every other command whose gestures had it (a gesture runs one
 /// command). Returns whether one moved.
 pub(crate) fn record(edits: &mut Edits, id: &str, gesture: &Gesture) -> bool {
-    edits.insert(id.to_string(), commands::display(gesture));
+    // `recorded.ToString()`: the key by its name ("Ctrl+Shift+OemPlus"), which the settings keep and read back.
+    edits.insert(id.to_string(), commands::invariant(gesture));
     let mut moved = false;
     for other in commands::all() {
         if other.id == id {
@@ -201,11 +241,13 @@ impl Render for ShortcutsView {
                 .w(px(200.0))
                 .cursor_text()
                 .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| v.key_down(&id, e, cx)))
+                // The list's scroll viewer brings the box with the keyboard into view.
+                .child(sharex_ui::focus::reveal(&focus))
                 .child(if text.is_empty() { div().text_color(hsla(sharex_theme::Rgba8::rgb(0x676767))).child("none") } else { div().whitespace_nowrap().overflow_hidden().child(text) });
             let name = format!("{}  ({})", command.text.replace("...", ""), command.id);
             rows.push(div().flex().items_center().gap(px(0.0)).child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(name)).child(gesture).into_any_element());
         }
-        let list = div().id("pe-shortcuts-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(div().flex().flex_col().gap(px(2.0)).children(rows));
+        let list = sharex_ui::focus::scroll_viewer(div(), &self.scroll).id("pe-shortcuts-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(div().flex().flex_col().gap(px(2.0)).children(rows));
         // `DockPanel { Height = 520 }`: the search box, then the list 8 below it.
         div()
             .h(px(520.0))
@@ -226,6 +268,8 @@ impl PhotoEditorWindow {
         let (set_view, reset_view) = (view.clone(), view.clone());
         // `Use Defaults`: every gesture back to its default.
         let reset = crate::dialogs::ExtraButton {
+            // `new Button { Content = ... }`, no class.
+            plain: true,
             text: tr(s::ShortcutsDialog_UseDefaults).to_string(),
             on_click: Rc::new(move |_: &mut Window, cx: &mut App| {
                 for_reset.borrow_mut().clear();
@@ -277,6 +321,10 @@ mod tests {
         assert_eq!(press("backspace", false, false, false, false), Press::Clear);
         assert_eq!(press("backspace", true, false, false, false), Press::Record(Gesture { ctrl: true, shift: false, alt: false, meta: false, key: "Back".into() }));
         assert_eq!(press("tab", false, false, false, false), Press::Pass);
+        // A shifted character comes with Shift left out: its key, with Shift.
+        assert_eq!(press("<", true, false, false, false), Press::Record(Gesture { ctrl: true, shift: true, alt: false, meta: false, key: "OemComma".into() }));
+        assert_eq!(press("!", true, false, false, false), Press::Record(Gesture { ctrl: true, shift: true, alt: false, meta: false, key: "D1".into() }));
+        assert_eq!(avalonia_key("add"), Some("Add".into()));
     }
 
     #[test]
@@ -286,7 +334,12 @@ mod tests {
         let g = commands::first(&default).unwrap();
         let mut edits = Edits::new();
         assert!(record(&mut edits, "edit.preferences", &g));
-        assert_eq!(edits.get("edit.preferences").map(String::as_str), Some(commands::display(&g).as_str()));
+        assert_eq!(edits.get("edit.preferences").map(String::as_str), Some(commands::invariant(&g).as_str()));
+        // Stored by the key's name, which reads back: Ctrl+= is "Ctrl+OemPlus", not the menu's "Ctrl++".
+        let plus = Gesture { ctrl: true, shift: false, alt: false, meta: false, key: "OemPlus".into() };
+        record(&mut edits, "edit.fade", &plus);
+        assert_eq!(edits.get("edit.fade").map(String::as_str), Some("Ctrl+OemPlus"));
+        assert_eq!(commands::parse("Ctrl+OemPlus"), Some(plus));
         // Undo loses the gesture it had.
         assert!(!current(&edits, undo).split(',').any(|p| commands::parse(p).is_some_and(|p| p == g)));
         // Only what differs from the defaults is kept.
