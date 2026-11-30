@@ -273,6 +273,10 @@ impl PhotoEditorWindow {
             }
             return;
         }
+        // Menu commands act on committed content; undo and redo discard the pending edit themselves.
+        if !matches!(id, "edit.undo" | "edit.redo" | "edit.stepBackward" | "edit.stepForward") {
+            self.end_text_editing_now(true, window, cx);
+        }
         if let Some((get, set)) = toggle(id) {
             let on = get(&self.settings);
             set(&mut self.settings, !on);
@@ -488,6 +492,8 @@ impl PhotoEditorWindow {
         }
         let bounds = entry.doc.bounds();
         entry.display.mark_dirty(None, bounds);
+        // `AfterHistoryChange`: an editing in progress is dropped.
+        self.finish_text_editing(false, cx);
         cx.notify();
     }
 

@@ -61,6 +61,8 @@ pub struct PhotoEditorWindow {
     pub(crate) properties: crate::properties_panel::PropertiesPanel,
     /// The live preview of an adjustment or filter dialog, while one is open (`PreviewSession`).
     pub(crate) preview_session: Option<crate::preview_session::PreviewSession>,
+    /// The type layer being edited on the canvas, and its text box (`IsTextEditing`).
+    pub(crate) text_editing: Option<crate::text_editing::TextEditor>,
     /// What Filter > Last Filter runs again (`RepeatLastFilter`).
     pub(crate) last_filter: Option<crate::filter_commands::LastFilter>,
     /// `BrushPresets`: the built-in presets and the ones New Brush Preset added.
@@ -222,6 +224,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             properties: Default::default(),
             preview_session: None,
             last_filter: None,
+            text_editing: None,
             brush_presets: sharex_photo_editor::resources::BrushPreset::defaults(),
             foreground: sharex_photo_editor::color::Color::parse_hex(&settings_foreground).unwrap_or(sharex_photo_editor::color::Color::BLACK),
             background: sharex_photo_editor::color::Color::parse_hex(&settings_background).unwrap_or(sharex_photo_editor::color::Color::WHITE),
@@ -312,6 +315,8 @@ impl PhotoEditorWindow {
 
     /// `ActivateView`.
     pub(crate) fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+        // `if (IsTextEditing) EndTextEditing(true)`, first.
+        self.finish_text_editing(true, cx);
         if self.active == Some(index) || index >= self.docs.len() {
             return;
         }
@@ -327,6 +332,7 @@ impl PhotoEditorWindow {
         if index >= self.docs.len() {
             return;
         }
+        self.finish_text_editing(true, cx);
         let mut entry = self.docs.remove(index);
         self.release_properties_for(entry.id, window, cx);
         // The traced selection goes with its document (the start screen draws no canvas to drop it).
@@ -1016,7 +1022,9 @@ impl PhotoEditorWindow {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_press))
             .on_mouse_move(cx.listener(Self::on_canvas_move))
             .when(self.pan_last.is_none(), |d| d.cursor(cursor))
-            .child(canvas::element(frame, self.canvas.clone()));
+            .relative()
+            .child(canvas::element(frame, self.canvas.clone()))
+            .children(self.text_box_element(window, cx));
         let (h, v) = (ruler(true), ruler(false));
         let size = px(crate::ruler::SIZE);
         div()
@@ -1206,6 +1214,10 @@ impl PhotoEditorWindow {
         }
         // `IsTextInput`: keys typed in a text or number box, or in an open combo list, are theirs.
         if self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.layers.blend_open() || self.options_typing(window, cx) || self.properties_typing(window, cx) {
+            return;
+        }
+        // `if (IsTextEditing) { ...; return; }`: while a type layer is edited, keys are the text box's.
+        if self.text_editing.is_some() {
             return;
         }
         if self.run_shortcut(e, window, cx) {
