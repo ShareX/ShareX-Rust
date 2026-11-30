@@ -695,7 +695,33 @@ impl PhotoEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let number = self.number_box(id, min, max, value, "0", 1.0, 58.0, enabled, label, window, cx);
+        let controls = self.slider_number(id, label, value, min, max, slider_state, slider_focus, enabled, window, cx);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(div().flex_none().w(px(label_width)).whitespace_nowrap().child(label.to_owned()))
+            .child(controls)
+            .into_any_element()
+    }
+
+    /// `DialogBuilder.SliderNumber` (step 1) without a label: a slider (6 in, at least 100 wide) and a 58 wide number
+    /// box 8 after it, both on the box `id`'s value. `name` names the box for screen readers.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn slider_number(
+        &mut self,
+        id: &'static str,
+        name: &str,
+        value: f64,
+        min: f64,
+        max: f64,
+        slider_state: &controls::SliderState,
+        slider_focus: &gpui::FocusHandle,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let number = self.number_box(id, min, max, value, "0", 1.0, 58.0, enabled, name, window, cx);
         let view = cx.entity().downgrade();
         let handle = window.window_handle();
         let slider = controls::slider(ElementId::Name(format!("{id}-slider").into()), slider_focus, slider_state, value.clamp(min, max) as f32, min as f32, max as f32, move |v, _, cx| {
@@ -709,10 +735,7 @@ impl PhotoEditorWindow {
             });
         }, cx);
         div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(div().flex_none().w(px(label_width)).whitespace_nowrap().child(label.to_owned()))
+            .flex_1()
             .child(
                 div()
                     .flex_1()

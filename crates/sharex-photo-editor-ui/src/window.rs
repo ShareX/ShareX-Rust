@@ -58,6 +58,7 @@ pub struct PhotoEditorWindow {
     pub(crate) options: crate::options_bar::OptionsBar,
     /// The Brushes panel's form for the active painting tool.
     pub(crate) brushes: crate::brushes_panel::BrushesPanel,
+    pub(crate) properties: crate::properties_panel::PropertiesPanel,
     /// `BrushPresets`: the built-in presets and the ones New Brush Preset added.
     pub(crate) brush_presets: Vec<sharex_photo_editor::resources::BrushPreset>,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
@@ -214,6 +215,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             toolbar: Default::default(),
             options: Default::default(),
             brushes: Default::default(),
+            properties: Default::default(),
             brush_presets: sharex_photo_editor::resources::BrushPreset::defaults(),
             foreground: sharex_photo_editor::color::Color::parse_hex(&settings_foreground).unwrap_or(sharex_photo_editor::color::Color::BLACK),
             background: sharex_photo_editor::color::Color::parse_hex(&settings_background).unwrap_or(sharex_photo_editor::color::Color::WHITE),
@@ -1351,9 +1353,11 @@ impl Render for PhotoEditorWindow {
         // The Layers panel says whether it was drawn; a drag or an open list there ends when it isn't.
         self.layers.drawn = false;
         self.brushes.begin_frame();
+        self.properties.begin_frame();
         let dock = vis.dock.then(|| (crate::dock_view::dock_gutter(self, dock_width, cx), crate::dock_view::dock_view(self, window, cx)));
         // A drag on a Brushes panel that isn't drawn this frame (hidden, another tab) ends there.
         self.brushes.end_frame();
+        self.properties.end_frame();
         if !self.layers.drawn {
             self.layers.hidden();
         }
