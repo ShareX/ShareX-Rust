@@ -344,6 +344,8 @@ impl PhotoEditorWindow {
             self.apply_visibility();
         }
         if self.active.is_none() {
+            // `RefreshStatus` with no view: the tool's hint again, whatever message was showing.
+            self.status_text = None;
             self.refresh_start_screen();
             // The canvas isn't laid out while the start screen shows; the next document fits against its next layout.
             self.canvas.set(CanvasGeometry::default());

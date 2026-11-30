@@ -77,6 +77,8 @@ struct Number {
     increment: f64,
     width: f32,
     spinner: bool,
+    /// A whole-number box rounds typed fractions (`Math.Round`) rather than cutting them off (`(int)`).
+    rounds: bool,
     _subscription: Subscription,
 }
 
@@ -167,7 +169,7 @@ impl FormView {
         let value = NumberValue::Whole(value);
         let (min, max, increment) = (min as f64, max as f64, increment as f64);
         let (input, subscription) = self.number_state(&value, min, max, window, cx);
-        self.push(Some(label.into()), Control::Number(Number { input, value, min, max, increment, width, spinner, _subscription: subscription }))
+        self.push(Some(label.into()), Control::Number(Number { input, value, min, max, increment, width, spinner, rounds: false, _subscription: subscription }))
     }
 
     /// `AddRow(label, DialogBuilder.Number(min, max, value, increment, format))`: the editor's number box, 90 wide
@@ -177,16 +179,28 @@ impl FormView {
     pub fn decimal(&mut self, label: impl Into<SharedString>, min: f64, max: f64, value: Rc<Cell<f64>>, increment: f64, format: &'static str, window: &mut Window, cx: &mut Context<FormView>) -> usize {
         let value = NumberValue::Decimal(value, format);
         let (input, subscription) = self.number_state(&value, min, max, window, cx);
-        self.push(Some(label.into()), Control::Number(Number { input, value, min, max, increment, width: 90.0, spinner: false, _subscription: subscription }))
+        self.push(Some(label.into()), Control::Number(Number { input, value, min, max, increment, width: 90.0, spinner: false, rounds: false, _subscription: subscription }))
     }
 
     /// `AddRow(label, SliderNumber(min, max, value))`: a slider (at least 100, 6 in) and a 58 wide number box without
-    /// a spinner, 8 apart, kept in step; the slider rounds to whole numbers.
+    /// a spinner, 8 apart, kept in step; the slider rounds to whole numbers, and so does typed text (`Form.Slider`'s
+    /// `Math.Round`).
     pub fn slider(&mut self, label: impl Into<SharedString>, min: i32, max: i32, value: Rc<Cell<i32>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        self.slider_row(label, min, max, value, true, window, cx)
+    }
+
+    /// [`slider`](Self::slider) whose value is taken with `(int)v`, as `DialogBuilder.SliderNumber`'s callers in the
+    /// Photo editor do: typed fractions are cut off.
+    pub fn slider_truncating(&mut self, label: impl Into<SharedString>, min: i32, max: i32, value: Rc<Cell<i32>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        self.slider_row(label, min, max, value, false, window, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn slider_row(&mut self, label: impl Into<SharedString>, min: i32, max: i32, value: Rc<Cell<i32>>, rounds: bool, window: &mut Window, cx: &mut Context<FormView>) -> usize {
         let value = NumberValue::Whole(value);
         let (min, max) = (min as f64, max as f64);
         let (input, subscription) = self.number_state(&value, min, max, window, cx);
-        let number = Number { input, value, min, max, increment: 1.0, width: 58.0, spinner: false, _subscription: subscription };
+        let number = Number { input, value, min, max, increment: 1.0, width: 58.0, spinner: false, rounds, _subscription: subscription };
         let focus = cx.focus_handle().tab_stop(true);
         self.push(Some(label.into()), Control::Slider { number, slider: Default::default(), focus })
     }
@@ -299,8 +313,7 @@ impl FormView {
             return Some(n);
         }
         // `Form.Number`'s `(int)(box.Value ?? value)` truncates a fraction; `Form.Slider` rounds it (`Math.Round`).
-        let slider = matches!(self.rows.get(row).map(|r| &r.control), Some(Control::Slider { .. }));
-        Some(if slider { n.round_ties_even() } else { n.trunc() })
+        Some(if number.rounds { n.round_ties_even() } else { n.trunc() })
     }
 
     /// A number row's value; a decimal one's whole part, as `(int)box.Value` takes it.

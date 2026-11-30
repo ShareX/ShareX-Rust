@@ -63,15 +63,46 @@ pub(crate) fn new_document_fill(choice: usize, background: Color) -> Color {
     }
 }
 
-/// `Math.Max(1, Math.Round(value * to / from))`: a side kept in proportion, rounded half to even as `decimal` does.
-pub(crate) fn proportional(value: f64, to: i32, from: i32) -> f64 {
-    (value * to as f64 / from as f64).round_ties_even().max(1.0)
+/// A box's value as the `decimal` it stands for: `n / d`, from its shortest text (a typed "2.7" is the f64 nearest
+/// 2.7, whose shortest text is "2.7" again). `None` for a value with more digits than that holds.
+fn exact(value: f64) -> Option<(i128, i128)> {
+    let text = format!("{value}");
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    if fraction.len() > 18 || whole.trim_start_matches('-').len() > 18 {
+        return None;
+    }
+    let negative = whole.starts_with('-');
+    let digits: i128 = format!("{}{fraction}", whole.trim_start_matches('-')).parse().ok()?;
+    Some((if negative { -digits } else { digits }, 10i128.pow(fraction.len() as u32)))
 }
 
-/// `Math.Round(value * 100 / width, 2)`: the percentage of `width`, to two decimals, half to even. Scaled first, so a
-/// half (0.025) is one exactly.
+/// `n / d` (`d` > 0) rounded half to even (`Math.Round` of a `decimal`).
+fn round_half_even(n: i128, d: i128) -> i128 {
+    let (q, r) = (n.div_euclid(d), n.rem_euclid(d));
+    match (2 * r).cmp(&d) {
+        std::cmp::Ordering::Greater => q + 1,
+        std::cmp::Ordering::Equal => q + (q & 1),
+        std::cmp::Ordering::Less => q,
+    }
+}
+
+/// `value * scale / divisor` rounded half to even, worked out on the `decimal` the value stands for (in f64, a typed
+/// 2.7 of 1500 is 40.50000000000001, which rounds up where the `decimal` 40.5 rounds to 40).
+fn decimal_round(value: f64, scale: i128, divisor: i128) -> f64 {
+    match exact(value) {
+        Some((n, d)) => round_half_even(n * scale, d * divisor) as f64,
+        None => (value * scale as f64 / divisor as f64).round_ties_even(),
+    }
+}
+
+/// `Math.Max(1, Math.Round(value * to / from))`: a side kept in proportion, rounded half to even as `decimal` does.
+pub(crate) fn proportional(value: f64, to: i32, from: i32) -> f64 {
+    decimal_round(value, to as i128, from as i128).max(1.0)
+}
+
+/// `Math.Round(value * 100 / width, 2)`: the percentage of `width`, to two decimals, half to even.
 pub(crate) fn percent_of(value: f64, width: i32) -> f64 {
-    (value * 10000.0 / width as f64).round_ties_even() / 100.0
+    decimal_round(value, 10000, width as i128) / 100.0
 }
 
 /// What a Canvas Size anchor button shows.
@@ -587,8 +618,9 @@ impl PhotoEditorWindow {
                     let formats = EXPORT_FORMATS.iter().map(|f| f.0.into()).collect();
                     let f = form.combo(tr(s::ExportDialog_FormatColon), formats, format_index.clone());
                     let l = form.check(tr(s::ExportDialog_Lossless), lossless.clone());
-                    let jq = form.slider(tr(s::EditorCommands_QualityColon), 1, 100, jpeg.clone(), window, cx);
-                    let wq = form.slider(tr(s::EditorCommands_QualityColon), 1, 100, webp.clone(), window, cx);
+                    // `v => jpegQuality = (int)v`: a typed fraction is cut off.
+                    let jq = form.slider_truncating(tr(s::EditorCommands_QualityColon), 1, 100, jpeg.clone(), window, cx);
+                    let wq = form.slider_truncating(tr(s::EditorCommands_QualityColon), 1, 100, webp.clone(), window, cx);
                     let w = form.decimal(tr(s::EditorCommands_WidthPxColon), 1.0, 30000.0, w_value, 1.0, "0", window, cx);
                     let h = form.decimal(tr(s::ExportDialog_HeightPxColon), 1.0, 30000.0, h_value, 1.0, "0", window, cx);
                     // `UpdateOptions`: Lossless for WebP, a quality for the lossy encodings only.
@@ -829,6 +861,14 @@ mod tests {
         assert_eq!(percent_of(1.0, 4000), 0.02);
         assert_eq!(percent_of(1.0, 32), 3.12);
         assert_eq!(percent_of(960.0, 1920), 50.0);
+        // Typed decimals round as the `decimal` they stand for: 2.7% of 1500 is 40.5, to 40 (40.50000000000001 in
+        // f64); 16.1% of 500 is 80.5, to 80.
+        assert_eq!(proportional(2.7, 1500, 100), 40.0);
+        assert_eq!(proportional(16.1, 500, 100), 80.0);
+        assert_eq!(proportional(-2.5, 1, 1), 1.0);
+        assert_eq!(percent_of(100.5, 32), 314.06);
+        assert_eq!(round_half_even(-5, 2), -2);
+        assert_eq!(exact(0.1), Some((1, 10)));
     }
 
     #[test]
