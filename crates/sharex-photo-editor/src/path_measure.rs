@@ -236,13 +236,17 @@ mod tests {
 
     #[test]
     fn a_closed_contour_gets_its_closing_line_and_an_empty_one_is_skipped() {
+        // A closed single point (no length) before the real contour.
         let mut pb = PathBuilder::new();
         pb.move_to(5.0, 5.0);
+        pb.close();
         pb.move_to(0.0, 0.0);
         pb.line_to(10.0, 0.0);
         pb.line_to(10.0, 10.0);
         pb.close();
-        let c = contours(&pb.finish().unwrap());
+        let path = pb.finish().unwrap();
+        assert_eq!(path.segments().filter(|s| matches!(s, PathSegment::MoveTo(_))).count(), 2);
+        let c = contours(&path);
         assert_eq!(c.len(), 1);
         assert!((c[0].length() - (20.0 + 200f32.sqrt())).abs() < 1e-4);
     }

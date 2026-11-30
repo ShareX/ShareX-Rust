@@ -505,13 +505,14 @@ pub(crate) fn check(id: &'static str, key: sharex_l10n::Key, value: bool) -> Too
 /// layer's transparency lock and the selection hold. Returns the painted area in document coordinates (`None`: not
 /// a raster layer, or nothing painted); the caller commits.
 pub fn stroke_path(doc: &mut crate::document::PhotoDocument, layer: LayerId, path: &crate::vector::VectorPath, brush: &BrushBase, color: Color) -> Option<RectI> {
-    let outline = path.to_path()?;
-    let contours = crate::path_measure::contours(&outline);
     let selection = doc.selection().cloned();
     let lock_transparency = doc.find_layer(layer)?.lock_transparency;
     let bounds = doc.bounds();
     let raster = doc.raster_mut(layer)?;
+    // `EnsureCovers` comes first, as in C#: the layer grows even for a path with nothing to walk.
     raster.ensure_covers(bounds);
+    let outline = path.to_path()?;
+    let contours = crate::path_measure::contours(&outline);
     let offset = raster.offset;
     let mut target = StrokeTarget::Color(raster.surface.make_mut());
     let mut stroke = BrushStroke::new(&target, offset, brush.tip.clone(), StrokeMode::Accumulate);
