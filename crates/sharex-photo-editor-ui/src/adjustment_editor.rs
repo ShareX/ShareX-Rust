@@ -685,7 +685,7 @@ fn expander(open: Rc<Cell<bool>>, header: &'static str, content: AnyElement, cx:
 /// `HdrToningEditor`: the preset and the method, then the method's controls: Local Adaptation's sections and toning
 /// curve, Exposure and Gamma's sliders, or "No options".
 fn hdr_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings>>, changed: Changed, histogram: [i32; 256], window: &mut Window, cx: &mut Context<FormView>) {
-    use sharex_photo_editor::imaging::hdr_toning::{self, HdrMethod, PRESETS};
+    use sharex_photo_editor::imaging::hdr_toning::{self, PRESETS};
     let add_slider = |form: &mut FormView, label: Key, key: &'static str, min: f64, max: f64, default: f64, step: f64, format: &'static str, window: &mut Window, cx: &mut Context<FormView>| -> usize {
         let cell = Rc::new(Cell::new(settings.borrow().get(key, default as f32) as f64));
         let row = form.slider_decimal(tr(label), min, max, cell.clone(), step, format, window, cx);
@@ -699,9 +699,12 @@ fn hdr_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings>>, ch
     // The preset and the method.
     let preset = Rc::new(Cell::new(0usize));
     let preset_row = form.combo(tr(s::HdrToningEditor_PresetColon), PRESETS.iter().map(|p| p.name().into()).collect(), preset.clone());
-    let method_value = HdrMethod::from_value(settings.borrow().get("method", 0.0));
-    let methods = [HdrMethod::LocalAdaptation, HdrMethod::EqualizeHistogram, HdrMethod::ExposureAndGamma, HdrMethod::HighlightCompression];
-    let method = Rc::new(Cell::new(methods.iter().position(|m| *m == method_value).unwrap_or(0)));
+    // `(HdrMethod)(int)settings.Get("method")`: a value outside the four selects the first in the combo
+    // (`Math.Max(0, FindIndex)`), and `Rebuild`'s switch shows "No options" for it.
+    let raw = settings.borrow().get("method", 0.0) as i32;
+    let known = (0..4).contains(&raw);
+    let method = Rc::new(Cell::new(if known { raw as usize } else { 0 }));
+    let shown_group = if known { raw as usize } else { 1 };
     let method_names = vec![
         tr(s::HdrToningEditor_LocalAdaptation).into(),
         tr(s::HdrToningEditor_EqualizeHistogram).into(),
@@ -742,9 +745,13 @@ fn hdr_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings>>, ch
     let saturation = add_slider(form, s::AdjustmentEditor_SaturationColon, "saturation", -100.0, 100.0, 20.0, 1.0, "0", window, cx);
     local.extend([shadow, highlight, vibrance, saturation]);
     form.section(0);
-    // The toning curve in an expander, closed at first.
-    curve_points(&mut settings.borrow_mut(), 0);
-    let (open, state, for_curve, changed_curve) = (Rc::new(Cell::new(false)), CurveState::default(), settings.clone(), changed.clone());
+    // The toning curve in an expander, closed at first; `CurveControl`'s constructor makes curve 0 the identity where
+    // it has none, when Local Adaptation is built.
+    if shown_group == 0 {
+        curve_points(&mut settings.borrow_mut(), 0);
+    }
+    let open = Rc::new(Cell::new(false));
+    let (for_expander, state, for_curve, changed_curve) = (open.clone(), CurveState::default(), settings.clone(), changed.clone());
     local.push(form.full(move |_, _, cx| {
         let (settings, changed) = (for_curve.clone(), changed_curve.clone());
         let curve = curve_control(settings.clone(), Rc::new(Cell::new(0)), histogram, changed.clone(), state.clone());
@@ -755,7 +762,7 @@ fn hdr_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings>>, ch
             changed(cx);
         }));
         let content = div().flex().flex_col().gap(px(6.0)).child(curve).child(div().flex().child(reset)).into_any_element();
-        expander(open.clone(), tr(s::HdrToningEditor_ToningCurveAndHistogram), content, cx)
+        expander(for_expander.clone(), tr(s::HdrToningEditor_ToningCurveAndHistogram), content, cx)
     }));
     // Exposure and Gamma.
     form.section(4);
@@ -765,13 +772,18 @@ fn hdr_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings>>, ch
     // The others: `TextBlock.dim`.
     let none = form.full(|_, _, _| div().text_color(hsla(sharex_theme::photo_editor::colors::TEXT_DIM)).child(tr(s::HdrToningEditor_NoOptions)).into_any_element());
     let groups = vec![local, vec![none], vec![global_exposure, global_gamma], vec![none]];
-    show_groups(form, &groups, method.get(), cx);
+    show_groups(form, &groups, shown_group, cx);
     let groups = Rc::new(groups);
     {
-        let (settings, changed, groups) = (settings.clone(), changed.clone(), groups.clone());
+        let (settings, changed, groups, open) = (settings.clone(), changed.clone(), groups.clone(), open.clone());
         form.on_change(method_row, move |form, _, cx| {
             let chosen = method.get();
             settings.borrow_mut().set("method", chosen as f32);
+            // `Rebuild`: a new expander, closed, and a new curve control.
+            open.set(false);
+            if chosen == 0 {
+                curve_points(&mut settings.borrow_mut(), 0);
+            }
             show_groups(form, &groups, chosen, cx);
             changed(cx);
         });
@@ -785,6 +797,7 @@ fn hdr_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings>>, ch
             form.set_decimal(*row, value, window, cx);
         }
         smooth.set(settings.borrow().get("smoothEdges", 0.0) > 0.0);
+        open.set(false);
         cx.notify();
         changed(cx);
     });
