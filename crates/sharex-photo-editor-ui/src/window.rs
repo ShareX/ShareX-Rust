@@ -505,7 +505,7 @@ impl PhotoEditorWindow {
             self.task_result = Some(entry.flattened());
         }
         for entry in &mut self.docs {
-            for image in entry.display.take_all() {
+            for image in entry.display.take_all().into_iter().chain(entry.thumbs.take_all()).chain(entry.panel_thumbs.take_all()) {
                 let _ = window.drop_image(image);
             }
         }

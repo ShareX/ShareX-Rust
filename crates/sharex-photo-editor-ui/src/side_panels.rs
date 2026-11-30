@@ -17,6 +17,7 @@ use sharex_photo_editor::document::{ActivePath, PhotoDocument};
 use sharex_photo_editor::imaging::{color_math, image_ops};
 use sharex_photo_editor::items::ChannelView;
 use sharex_photo_editor::resample::ResampleMethod;
+use sharex_photo_editor::tools::dotnet_fixed;
 use sharex_photo_editor::transforms;
 use sharex_theme::photo_editor::colors as c;
 use sharex_theme::Rgba8;
@@ -63,8 +64,16 @@ pub fn channel_thumbnail(source: &Pixmap, view: ChannelView) -> Pixmap {
 /// and the Navigator (240 by 170) make it.
 pub fn small_composite(composite: &Pixmap, max_w: f32, max_h: f32) -> Pixmap {
     let (w, h) = (composite.width() as f32, composite.height() as f32);
-    let scale = (max_w / w).min(max_h / h);
-    let (tw, th) = (((w * scale) as i32).max(1), ((h * scale) as i32).max(1));
+    let (tw, th) = if max_w == max_h {
+        // The Channels panel's `30f * W / Max(W, H)`, which keeps the long side whole where `W * (30 / W)` can fall a
+        // hair short of it.
+        let long = w.max(h);
+        (((max_w * w / long) as i32).max(1), ((max_w * h / long) as i32).max(1))
+    } else {
+        // The Navigator's `W * Min(240 / W, 170 / H)`.
+        let scale = (max_w / w).min(max_h / h);
+        (((w * scale) as i32).max(1), ((h * scale) as i32).max(1))
+    };
     transforms::resize_image_pixels(composite, tw, th, ResampleMethod::Bilinear)
 }
 
@@ -480,8 +489,9 @@ impl PhotoEditorWindow {
             .overflow_hidden()
             .when_some(nav.map(|n| n.0), |d, image| d.child(img(ImageSource::Render(image)).size_full().object_fit(ObjectFit::Contain)))
             .child(overlay)
-            .on_mouse_down(MouseButton::Left, cx.listener(|v, e: &MouseDownEvent, _, cx| {
-                v.side.nav_panning = true;
+            // Any button pans to the point (`PointerPressed`); a drag needs the left one.
+            .on_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                v.side.nav_panning = e.button == MouseButton::Left;
                 v.navigator_pan_to(e.position, cx);
             }))
             // The press captures the pointer (`Pointer.Capture`): the window's moves pan until the button comes up.
@@ -597,13 +607,14 @@ impl PhotoEditorWindow {
                 values.insert("G", col.g.to_string());
                 values.insert("B", col.b.to_string());
                 values.insert("A", col.a.to_string());
-                values.insert("H", format!("{:.0}°", h));
-                values.insert("S", format!("{:.0}%", sat * 100.0));
-                values.insert("Br", format!("{:.0}%", v * 100.0));
+                // .NET's custom formats round halves away from zero.
+                values.insert("H", format!("{}°", dotnet_fixed(h, 0)));
+                values.insert("S", format!("{}%", dotnet_fixed(sat * 100.0, 0)));
+                values.insert("Br", format!("{}%", dotnet_fixed(v * 100.0, 0)));
                 values.insert("#", color_math::to_hex(col, false));
             }
-            values.insert("X", format!("{:.1}", p.0));
-            values.insert("Y", format!("{:.1}", p.1));
+            values.insert("X", dotnet_fixed(p.0 as f32, 1));
+            values.insert("Y", dotnet_fixed(p.1 as f32, 1));
             if doc.has_selection() {
                 let b = doc.selection_bounds();
                 values.insert("W", b.width().to_string());
@@ -623,10 +634,10 @@ impl PhotoEditorWindow {
                 );
             }
             doc_text = format!(
-                "Doc: {} × {} px @ {:.0} ppi\nLayers: {}   History states: {}",
+                "Doc: {} × {} px @ {} ppi\nLayers: {}   History states: {}",
                 doc.width(),
                 doc.height(),
-                doc.resolution,
+                dotnet_fixed(doc.resolution, 0),
                 doc.all_layers().len(),
                 doc.history().entries().len()
             );
@@ -723,6 +734,11 @@ mod tests {
         let p = Pixmap::new(640, 400).unwrap();
         let small = small_composite(&p, 30.0, 30.0);
         assert_eq!((small.width(), small.height()), (30, 18));
+        // The long side stays whole for sizes where `W * (30 / W)` falls short in f32.
+        for (w, h) in [(29, 10), (43, 7), (53, 20), (58, 3), (69, 40), (81, 81)] {
+            let q = Pixmap::new(w, h).unwrap();
+            assert_eq!(small_composite(&q, 30.0, 30.0).width(), 30, "{w}x{h}");
+        }
         let nav = small_composite(&p, 240.0, 170.0);
         assert_eq!((nav.width(), nav.height()), (240, 150));
     }

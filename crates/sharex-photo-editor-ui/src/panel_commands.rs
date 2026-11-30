@@ -96,8 +96,8 @@ pub fn path_to_shape(doc: &mut PhotoDocument, color: Color) -> CommandOutcome {
     shape.fill_color = Some(color);
     let layer = Layer::shape(format1(tr(s::EditorCommands_ShapeNumber), &(count + 1).to_string()), shape);
     doc.active_path = None;
-    let above = doc.active_layer;
-    doc.add_layer(layer, above);
+    // `AddLayer(shape)`: no anchor, so an expanded empty active group takes it.
+    doc.add_layer(layer, None);
     committed(doc, s::EditorCommands_NewShapeLayer)
 }
 
