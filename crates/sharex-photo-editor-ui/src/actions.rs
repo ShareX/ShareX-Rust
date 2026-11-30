@@ -101,6 +101,27 @@ pub const PORTED: &[&str] = &[
     "layer.fill.solid",
     "layer.fill.pattern",
     "layer.fill.gradient",
+    "edit.cut",
+    "edit.copy",
+    "edit.copyMerged",
+    "edit.paste",
+    "edit.pasteInPlace",
+    "edit.pasteInto",
+    "edit.pasteNew",
+    "edit.clear",
+    "edit.purge.clipboard",
+    "edit.freeTransform",
+    "edit.transform.again",
+    "edit.transform.scale",
+    "edit.transform.rotate",
+    "edit.transform.skew",
+    "edit.transform.distort",
+    "edit.transform.perspective",
+    "edit.transform.rotate180",
+    "edit.transform.rotate90cw",
+    "edit.transform.rotate90ccw",
+    "edit.transform.flipH",
+    "edit.transform.flipV",
 ];
 
 /// A View menu toggle of the settings (`Toggle`): what it reads and what it sets.
@@ -171,6 +192,9 @@ impl PhotoEditorWindow {
             "select.colorRange" | "view.newGuide" | "view.newGuideLayout" => has_doc,
             "layer.style" => doc.is_some_and(|d| d.active().is_some()),
             "layer.fill.solid" | "layer.fill.pattern" | "layer.fill.gradient" => has_doc,
+            "edit.cut" | "edit.copy" | "edit.copyMerged" | "edit.pasteInPlace" | "edit.clear" => has_doc,
+            "edit.pasteInto" => doc.is_some_and(|d| d.selection().is_some()),
+            _ if id == "edit.freeTransform" || id.starts_with("edit.transform.") => doc.is_some_and(|d| d.active().is_some()),
             "file.revert" => doc.is_some_and(|d| d.file_path.is_some()),
             "file.upload" => has_doc && self.services.upload_image.is_some(),
             "file.runTasks" => has_doc && self.services.run_image_task.is_some(),
@@ -280,6 +304,26 @@ impl PhotoEditorWindow {
             "layer.fill.solid" => self.new_fill_layer(sharex_photo_editor::kinds::FillKind::SolidColor, window, cx),
             "layer.fill.pattern" => self.new_fill_layer(sharex_photo_editor::kinds::FillKind::Pattern, window, cx),
             "layer.fill.gradient" => self.new_fill_layer(sharex_photo_editor::kinds::FillKind::Gradient, window, cx),
+            "edit.cut" => self.copy_core(false, true, window, cx),
+            "edit.copy" => self.copy_core(false, false, window, cx),
+            "edit.copyMerged" => self.copy_core(true, false, window, cx),
+            "edit.paste" => self.paste(false, false, window, cx),
+            "edit.pasteInPlace" => self.paste(true, false, window, cx),
+            "edit.pasteInto" => self.paste(true, true, window, cx),
+            "edit.pasteNew" => self.new_from_clipboard(window, cx),
+            "edit.clear" => self.clear(id, window, cx),
+            "edit.purge.clipboard" => self.purge_clipboard(),
+            "edit.transform.again" => self.transform_again(window, cx),
+            _ if crate::transform_commands::quick_for(id).is_some() => {
+                if let Some(quick) = crate::transform_commands::quick_for(id) {
+                    self.quick_transform(quick, window, cx);
+                }
+            }
+            _ if crate::transform_commands::mode_for(id).is_some() => {
+                if let Some((mode, name)) = crate::transform_commands::mode_for(id) {
+                    self.begin_transform(mode, name, window, cx);
+                }
+            }
             _ if crate::select_dialogs::Modify::from_id(id).is_some() => {
                 if let Some(modify) = crate::select_dialogs::Modify::from_id(id) {
                     self.modify_selection(modify, window, cx);
