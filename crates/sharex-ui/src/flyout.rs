@@ -1319,6 +1319,12 @@ impl FlyoutMenu {
             Mark::Check => Some(hover_mark(sharex_icons::app::CHECK, l.check_column, if item.enabled { l.check } else { l.disabled }, hover)),
             Mark::Dot => Some(div().size(px(l.radio_dot)).rounded_full().bg(hsla(fg)).into_any_element()),
         };
+        // A keyed icon takes the accent foreground on the hover fill, as the marks do; a picture stays as it is.
+        let item_icon: Option<AnyElement> = match &item.icon {
+            EntryIcon::Key(k) if r.any_icons => Some(hover_mark(k, l.icon_size, fg, hover)),
+            EntryIcon::Image(img) if r.any_icons => Some(gpui::img(gpui::ImageSource::Render(img.clone())).size(px(l.icon_size)).into_any_element()),
+            _ => None,
+        };
         let chevron = item.children.is_some().then(|| hover_mark(sharex_icons::app::CHEVRON_RIGHT, l.chevron_size, if r.selected { lit.foreground } else { fg }, hover));
         let accent_bg = crate::accent_gradient(p);
         let a11y = item_a11y(&item, r.open, r.keyboard);
@@ -1335,14 +1341,7 @@ impl FlyoutMenu {
             .when(hover, |d| d.hover(move |s| s.bg(accent_bg).text_color(hsla(accent_fg))))
             .when(r.adorned, |d| crate::focus::adorn(d, focus_primary, focus_secondary))
             .when(r.any_toggles, |d| d.child(div().flex_none().w(px(l.check_column)).mr(px(l.check_gap)).flex().justify_center().children(mark)))
-            .when(r.any_icons, |d| {
-                let image: Option<AnyElement> = match &item.icon {
-                    EntryIcon::Key(k) => Some(icon(k, l.icon_size, fg).into_any_element()),
-                    EntryIcon::Image(img) => Some(gpui::img(gpui::ImageSource::Render(img.clone())).size(px(l.icon_size)).into_any_element()),
-                    EntryIcon::None => None,
-                };
-                d.child(div().flex_none().w(px(l.icon_column)).mr(px(l.icon_gap)).flex().justify_center().children(image))
-            })
+            .when(r.any_icons, |d| d.child(div().flex_none().w(px(l.icon_column)).mr(px(l.icon_gap)).flex().justify_center().children(item_icon)))
             .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
             .child(
                 div()
