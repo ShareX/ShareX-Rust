@@ -460,6 +460,19 @@ pub struct MenuLook {
     /// The check mark column (when an item has one) and the space after it.
     pub check_column: f32,
     pub check_gap: f32,
+    /// Whether the check column shows only while an item is checked, as a `ContextMenu`'s radio items take no room
+    /// until one is (the Pixel editor's brush menu), rather than whenever an item can be.
+    pub check_column_when_checked: bool,
+    /// The icon column (when an item has an icon; 0 draws no icons), the icon centred in it, and the space after it.
+    pub icon_column: f32,
+    pub icon_size: f32,
+    pub icon_gap: f32,
+    /// The space round each row, across and along (a `MenuFlyout`'s item margins), which the hover fill keeps inside.
+    pub item_margin: (f32, f32),
+    /// The radio mark's diameter.
+    pub radio_dot: f32,
+    /// The menu's least width, border included.
+    pub min_width: f32,
     pub gesture: Rgba8,
     pub gesture_size: f32,
     pub gesture_margin: f32,
@@ -970,6 +983,7 @@ impl Render for FlyoutMenu {
         let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
         let full = self.full;
         let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
+        let (any_look_toggles, look_icons) = look.as_ref().map_or((false, false), |l| look_columns(&entries, l));
         let any_icons = has_icons(&entries);
         let gesture_width = match &look {
             Some(l) => look_gesture_width(&entries, l, Some(window), cx),
@@ -1014,7 +1028,7 @@ impl Render for FlyoutMenu {
                 }
                 FlyoutEntry::Item(item) if look.is_some() => {
                     let l = look.clone().expect("checked");
-                    self.look_row(item, index, &l, LookRow { selected: selected == Some(index), adorned: adorned == Some(index), keyboard: keyboard_item == Some(index), open: open_row == Some(index), any_toggles, any_children, gesture_width }, window, cx)
+                    self.look_row(item, index, &l, LookRow { selected: selected == Some(index), adorned: adorned == Some(index), keyboard: keyboard_item == Some(index), open: open_row == Some(index), any_toggles: any_look_toggles, any_icons: look_icons, any_children, gesture_width }, window, cx)
                 }
                 FlyoutEntry::Separator if self.menu_flyout => div()
                     .mx(px(FLYOUT_SEPARATOR_MARGIN.0))
@@ -1232,6 +1246,7 @@ impl Render for FlyoutMenu {
             .text_size(px(look.as_ref().map_or(13.0, |l| l.text_size)))
             .line_height(gpui::relative(look.as_ref().map_or(theme.line_height, |l| l.line_height)))
             .bg(hsla(look.as_ref().map_or(p.background_menu, |l| l.background)))
+            .when_some(look.as_ref().map(|l| l.min_width).filter(|&w| w > 0.0), |d, w| d.min_w(px(w)))
             .border_1()
             .border_color(hsla(chrome.border))
             .rounded(px(chrome.radius))
@@ -1270,6 +1285,7 @@ struct LookRow {
     keyboard: bool,
     open: bool,
     any_toggles: bool,
+    any_icons: bool,
     any_children: bool,
     gesture_width: f32,
 }
@@ -1299,7 +1315,7 @@ impl FlyoutMenu {
         let mark: Option<AnyElement> = match item.toggle.mark() {
             Mark::None => None,
             Mark::Check => Some(hover_mark(sharex_icons::app::CHECK, l.check_column, if item.enabled { l.check } else { l.disabled }, hover)),
-            Mark::Dot => Some(div().size(px(RADIO_DOT)).rounded_full().bg(hsla(fg)).into_any_element()),
+            Mark::Dot => Some(div().size(px(l.radio_dot)).rounded_full().bg(hsla(fg)).into_any_element()),
         };
         let chevron = item.children.is_some().then(|| hover_mark(sharex_icons::app::CHEVRON_RIGHT, l.chevron_size, if r.selected { lit.foreground } else { fg }, hover));
         let accent_bg = crate::accent_gradient(p);
@@ -1317,6 +1333,14 @@ impl FlyoutMenu {
             .when(hover, |d| d.hover(move |s| s.bg(accent_bg).text_color(hsla(accent_fg))))
             .when(r.adorned, |d| crate::focus::adorn(d, focus_primary, focus_secondary))
             .when(r.any_toggles, |d| d.child(div().flex_none().w(px(l.check_column)).mr(px(l.check_gap)).flex().justify_center().children(mark)))
+            .when(r.any_icons, |d| {
+                let image: Option<AnyElement> = match &item.icon {
+                    EntryIcon::Key(k) => Some(icon(k, l.icon_size, fg).into_any_element()),
+                    EntryIcon::Image(img) => Some(gpui::img(gpui::ImageSource::Render(img.clone())).size(px(l.icon_size)).into_any_element()),
+                    EntryIcon::None => None,
+                };
+                d.child(div().flex_none().w(px(l.icon_column)).mr(px(l.icon_gap)).flex().justify_center().children(image))
+            })
             .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
             .child(
                 div()
@@ -1369,7 +1393,8 @@ impl FlyoutMenu {
             });
         }
         let bounds_store = self.row_bounds.clone();
-        let mut wrapper = div().relative().child(row).child(
+        // The item's margins keep the row (and its hover fill) in from the menu's sides.
+        let mut wrapper = div().relative().mx(px(l.item_margin.0)).my(px(l.item_margin.1)).child(row).child(
             gpui::canvas(
                 move |bounds, _, _| {
                     let mut rows = bounds_store.borrow_mut();
@@ -1488,12 +1513,13 @@ struct Style {
 struct LookSizes {
     padding_y: f32,
     item_height: f32,
+    item_margin_y: f32,
     separator_margin_y: f32,
 }
 
 impl LookSizes {
     fn of(look: &MenuLook) -> Self {
-        LookSizes { padding_y: look.padding_y, item_height: look.item_height, separator_margin_y: look.separator_margin_y }
+        LookSizes { padding_y: look.padding_y, item_height: look.item_height, item_margin_y: look.item_margin.1, separator_margin_y: look.separator_margin_y }
     }
 }
 
@@ -1529,7 +1555,7 @@ fn entry_height_with(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Densit
     if let Some(l) = style.look {
         return match entry {
             FlyoutEntry::Separator => 2.0 * len(l.separator_margin_y) + len(1.0),
-            _ => len(l.item_height),
+            _ => len(l.item_height) + 2.0 * len(l.item_margin_y),
         };
     }
     match entry {
@@ -1677,11 +1703,22 @@ fn look_gesture_width(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&
         .fold(0.0, f32::max)
 }
 
+/// Whether a menu in a look shows its check column (an item can be checked, or with
+/// [`MenuLook::check_column_when_checked`] one is) and its icon column (an item has an icon and the look draws them).
+fn look_columns(entries: &[FlyoutEntry], look: &MenuLook) -> (bool, bool) {
+    let items = || entries.iter().filter_map(|e| match e {
+        FlyoutEntry::Item(i) => Some(i),
+        FlyoutEntry::Separator => None,
+    });
+    let toggles = if look.check_column_when_checked { items().any(|i| i.toggle.checked()) } else { items().any(|i| i.toggle != Toggle::None) };
+    (toggles, look.icon_column > 0.0 && items().any(|i| !matches!(i.icon, EntryIcon::None)))
+}
+
 /// The size a menu takes in a look: border, padding, the check column when an item has a check mark, the widest
 /// header, the gesture margin and column, and the chevron column when an item has a submenu.
 fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window>, cx: &App) -> gpui::Size<gpui::Pixels> {
     let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
-    let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
+    let (any_toggles, any_icons) = look_columns(entries, look);
     let header = entries
         .iter()
         .filter_map(|e| match e {
@@ -1690,10 +1727,11 @@ fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window
         })
         .fold(0.0f32, f32::max);
     let check = if any_toggles { look.check_column + look.check_gap } else { 0.0 };
+    let icons = if any_icons { look.icon_column + look.icon_gap } else { 0.0 };
     let chevron = if any_children { look.chevron_column } else { 0.0 };
-    let width = 2.0 + 2.0 * look.item_padding_x + check + header + look.gesture_margin + look_gesture_width(entries, look, window, cx) + chevron;
+    let width = 2.0 * look.item_margin.0 + 2.0 + 2.0 * look.item_padding_x + check + icons + header + look.gesture_margin + look_gesture_width(entries, look, window, cx) + chevron;
     let rows: f32 = entries.iter().map(|e| entry_height(e, Style { look: Some(LookSizes::of(look)), ..Style::default() }, &Theme::get(cx).density)).sum();
-    gpui::size(px(width.ceil()), px(2.0 + 2.0 * look.padding_y + 8.0 + rows))
+    gpui::size(px(width.max(look.min_width).ceil()), px(2.0 + 2.0 * look.padding_y + 8.0 + rows))
 }
 
 #[cfg(test)]
@@ -1725,7 +1763,7 @@ mod tests {
     #[test]
     fn a_look_sets_the_rows_and_the_presenter() {
         let d = sharex_theme::Density::default();
-        let look = Style { look: Some(LookSizes { padding_y: 4.0, item_height: 24.0, separator_margin_y: 3.0 }), ..Style::default() };
+        let look = Style { look: Some(LookSizes { padding_y: 4.0, item_height: 24.0, item_margin_y: 0.0, separator_margin_y: 3.0 }), ..Style::default() };
         assert_eq!(entry_height(&FlyoutEntry::item("New", "", |_| {}), look, &d), 24.0);
         assert_eq!(entry_height(&FlyoutEntry::Separator, look, &d), 7.0);
         assert_eq!((look.padding(&d), look.side_space(&d)), (sharex_theme::Thickness { left: 0.0, top: 4.0, right: 0.0, bottom: 4.0 }, 0.0));

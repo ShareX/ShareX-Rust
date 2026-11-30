@@ -367,7 +367,7 @@ impl PixelEditorWindow {
             out
         };
         let close = cx.entity().downgrade();
-        let look = chrome::menu_look(cx);
+        let look = brush_menu_look(cx);
         let menu = cx.new(move |_| {
             sharex_ui::flyout::FlyoutMenu::new("px-brush-menu", entries, move |_, cx| {
                 let _ = close.update(cx, |v, cx| {
@@ -631,6 +631,20 @@ impl PixelEditorWindow {
         self.options_bar.preset_menu = Some(menu);
         cx.notify();
     }
+}
+
+/// The brush menu's look: a `ContextMenu` of the editor's theme, measured on the C# brush menu. Its text is 13px, its
+/// radio column (16, then 12) shows only once a brush is checked, and the 16px previews have a column of their own,
+/// 12 before the text.
+fn brush_menu_look(cx: &gpui::App) -> std::rc::Rc<sharex_ui::flyout::MenuLook> {
+    let mut look = (*chrome::menu_look(cx)).clone();
+    look.text_size = 13.0;
+    look.check_gap = 12.0;
+    look.check_column_when_checked = true;
+    look.icon_column = 16.0;
+    look.icon_size = 16.0;
+    look.icon_gap = 12.0;
+    std::rc::Rc::new(look)
 }
 
 #[cfg(test)]
