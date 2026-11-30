@@ -424,6 +424,120 @@ pub fn resize_canvas(editor: &mut Editor, width: i32, height: i32, anchor: (i32,
     commit_resized(editor, &tr(text::Command_CanvasSize).replace("...", ""));
 }
 
+/// `Math.Round(percent * 255 / 100.0)`, .NET's ties to even.
+fn opacity_of_percent(percent: i32) -> i32 {
+    (percent as f64 * 255.0 / 100.0).round_ties_even() as i32
+}
+
+/// `LayerPropertiesAsync`'s values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerProperties {
+    pub name: String,
+    /// 0 to 100.
+    pub opacity: i32,
+    pub blend: crate::layers::BlendMode,
+    pub visible: bool,
+    pub locked: bool,
+}
+
+/// `LayerPropertiesAsync`'s end: the layer (found again, as the history may have replaced it) takes the values, a
+/// blank name keeping its own; recorded.
+pub fn set_layer_properties(editor: &mut Editor, layer: LayerId, p: &LayerProperties) {
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let Some(target) = sprite.find_layer_mut(layer) else { return };
+    if !p.name.trim().is_empty() {
+        target.name = p.name.trim().to_owned();
+    }
+    target.opacity = opacity_of_percent(p.opacity);
+    target.blend = p.blend;
+    target.visible = p.visible;
+    target.locked = p.locked;
+    sprite.touch();
+    editor.commit(&tr(text::Command_LayerProperties).replace("...", ""));
+}
+
+/// `CelPropertiesAsync`'s live preview: the cel of `layer` at `frame` drawn at `percent` opacity, not recorded.
+pub fn preview_cel_opacity(editor: &mut Editor, layer: LayerId, frame: i32, percent: i32) {
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let Some(cel) = sprite.pixel_layer_mut(layer).and_then(|p| p.cels.get_mut(frame as usize)).and_then(|c| c.as_mut()) else { return };
+    cel.opacity = opacity_of_percent(percent);
+    sprite.touch();
+    editor.invalidate_canvas(None);
+}
+
+/// `TagAsync`'s values: frames 1-based as the boxes show them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TagProperties {
+    pub name: String,
+    pub from: i32,
+    pub to: i32,
+    pub direction: crate::layers::TagDirection,
+    pub repeat: i32,
+    pub color: u32,
+}
+
+/// `TagAsync.TagColors`: a new tag's colour, by how many tags there are.
+pub const TAG_COLORS: [u32; 8] = [0xFF4A90D9, 0xFF3FB950, 0xFFE5534B, 0xFFD29922, 0xFFA371F7, 0xFF39C5CF, 0xFFDB61A2, 0xFF8B949E];
+
+/// `TagAsync`'s end: tag `index` edited, or a new one added, its frames in order and its colour opaque; the tags sorted
+/// by their first frame, the longer first; recorded as `title`.
+pub fn set_tag(editor: &mut Editor, index: Option<usize>, p: &TagProperties, title: &str) {
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let existing = index.filter(|&i| i < sprite.tags.len());
+    let mut tag = existing.map(|i| sprite.tags[i].clone()).unwrap_or_default();
+    if !p.name.trim().is_empty() {
+        tag.name = p.name.trim().to_owned();
+    }
+    tag.from = p.from.min(p.to) - 1;
+    tag.to = p.from.max(p.to) - 1;
+    tag.direction = p.direction;
+    tag.repeat = p.repeat;
+    tag.color = p.color | 0xFF00_0000;
+    match existing {
+        Some(i) => sprite.tags[i] = tag,
+        None => sprite.tags.push(tag),
+    }
+    sprite.tags.sort_by(|a, b| if a.from != b.from { a.from.cmp(&b.from) } else { b.to.cmp(&a.to) });
+    sprite.touch();
+    editor.commit(title);
+}
+
+/// `SliceDialog`'s values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SliceProperties {
+    pub name: String,
+    pub color: u32,
+    pub bounds: (i32, i32, i32, i32),
+    /// The 9-slice centre (x, y, width, height) when it is one.
+    pub center: Option<(i32, i32, i32, i32)>,
+    pub pivot: Option<(i32, i32)>,
+}
+
+/// `SliceDialog`'s end on slice `index`, while the sprite's slice list is still `list`: the values, the centre kept
+/// within the slice; recorded. Returns whether it applied.
+pub fn set_slice_properties(editor: &mut Editor, index: usize, list: u64, p: &SliceProperties) -> bool {
+    let Some(sprite) = editor.sprite_mut() else { return false };
+    if sprite.slice_list_id() != list {
+        return false;
+    }
+    let Some(slice) = sprite.slices.get_mut(index) else { return false };
+    if !p.name.trim().is_empty() {
+        slice.name = p.name.trim().to_owned();
+    }
+    slice.color = p.color | 0xFF00_0000;
+    let (x, y, w, h) = p.bounds;
+    slice.bounds = crate::geometry::RectI::from_xywh(x, y, w, h);
+    slice.center = p.center.map(|(cx, cy, cw, ch)| {
+        let left = cx.min(w - 1);
+        let top = cy.min(h - 1);
+        crate::geometry::RectI::from_xywh(left, top, cw.clamp(1, (w - left).max(1)), ch.clamp(1, (h - top).max(1)))
+    });
+    slice.pivot = p.pivot.map(|(px, py)| crate::geometry::PointI::new(px, py));
+    sprite.touch();
+    editor.commit(tr(text::History_RenameSlice));
+    true
+}
+
 /// `ToggleLayerLocked`: locks or unlocks a layer, dropping floating pixels first.
 pub fn toggle_layer_locked(editor: &mut Editor, layer: LayerId) {
     editor.commit_floating();
@@ -897,6 +1011,33 @@ mod tests {
         assert!(s.palette.len() <= 4 && !s.palette.is_empty());
         let cel = s.get_buffer(layer, 0).unwrap();
         assert!(cel.pixels().iter().all(|p| s.palette.contains(p)));
+    }
+
+    #[test]
+    fn a_tag_keeps_its_frames_in_order_and_the_tags_sort() {
+        let (mut editor, _tools) = sprite_with_frames(6);
+        let p = TagProperties { name: " walk ".into(), from: 5, to: 3, direction: crate::layers::TagDirection::PingPong, repeat: 2, color: 0x0011_2233 };
+        set_tag(&mut editor, None, &p, "New Tag");
+        let q = TagProperties { name: "".into(), from: 1, to: 6, ..p.clone() };
+        set_tag(&mut editor, None, &q, "New Tag");
+        let tags = &editor.sprite().unwrap().tags;
+        assert_eq!(tags.iter().map(|t| (t.from, t.to)).collect::<Vec<_>>(), [(0, 5), (2, 4)]);
+        assert_eq!((tags[1].name.as_str(), tags[1].color, tags[1].repeat), ("walk", 0xFF11_2233, 2));
+        // Edited in place.
+        set_tag(&mut editor, Some(1), &TagProperties { name: "run".into(), ..p }, "Tag Properties");
+        assert_eq!(editor.sprite().unwrap().tags[1].name, "run");
+    }
+
+    #[test]
+    fn layer_properties_round_the_opacity_and_keep_a_name_given_blank() {
+        let (mut editor, _tools) = sprite_with_frames(1);
+        let layer = editor.sprite().unwrap().active_layer().unwrap();
+        let name = editor.sprite().unwrap().find_layer(layer).unwrap().name.clone();
+        let p = LayerProperties { name: "  ".into(), opacity: 50, blend: crate::layers::BlendMode::Multiply, visible: false, locked: true };
+        set_layer_properties(&mut editor, layer, &p);
+        let l = editor.sprite().unwrap().find_layer(layer).unwrap();
+        // 127.5 rounds to even.
+        assert_eq!((l.name.clone(), l.opacity, l.visible, l.locked), (name, 128, false, true));
     }
 
     #[test]

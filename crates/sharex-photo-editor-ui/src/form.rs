@@ -63,6 +63,8 @@ enum Control {
     Combo(Combo),
     Text { input: Entity<InputState>, _subscription: Subscription },
     Note(SharedString),
+    /// A colour (ARGB) and the picker's title.
+    Color { value: Rc<Cell<u32>>, title: SharedString },
     Element(Build),
 }
 
@@ -163,6 +165,13 @@ impl FormView {
             self.focus_first = Some(input.clone());
         }
         self.push(Some(label.into()), Control::Text { input, _subscription: subscription })
+    }
+
+    /// `Form.Color`: a 48 by 22 swatch of the colour (ARGB) over a checker, which opens the colour picker titled with
+    /// the label.
+    pub fn color(&mut self, label: impl Into<SharedString>, value: Rc<Cell<u32>>) -> usize {
+        let label = label.into();
+        self.push(Some(label.clone()), Control::Color { value, title: label })
     }
 
     /// A note across the form (`TextBlock.dim`, wrapped, at most 380 wide).
@@ -382,6 +391,51 @@ impl FormView {
                     .into_any_element()
             }
             Control::Note(text) => div().max_w(px(380.0)).text_color(hsla(c::TEXT_DIM)).child(text.clone()).into_any_element(),
+            Control::Color { value, title } => {
+                let argb = value.get();
+                let fill = Rgba8 { r: (argb >> 16) as u8, g: (argb >> 8) as u8, b: argb as u8, a: (argb >> 24) as u8 };
+                let (value, title) = (value.clone(), title.clone());
+                let checker = gpui::canvas(
+                    |_, _, _| (),
+                    |b, _, window, _| {
+                        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+                        for y in 0..(h / 4.0).ceil() as i32 {
+                            for x in 0..(w / 4.0).ceil() as i32 {
+                                let color = if (x + y) % 2 == 0 { Rgba8::rgb(0xFFFFFF) } else { Rgba8::rgb(0xC8C8C8) };
+                                let cell = gpui::Bounds::new(gpui::point(b.origin.x + px(x as f32 * 4.0), b.origin.y + px(y as f32 * 4.0)), gpui::size(px(4.0), px(4.0)));
+                                window.paint_quad(gpui::fill(cell.intersect(&b), hsla(color)));
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0();
+                div()
+                    .id(id("color"))
+                    .relative()
+                    .flex_none()
+                    .w(px(48.0))
+                    .h(px(22.0))
+                    .border_1()
+                    .border_color(hsla(c::DIVIDER))
+                    .cursor_pointer()
+                    .child(div().relative().size_full().child(checker).child(div().absolute().inset_0().bg(hsla(fill))))
+                    // `PointerPressed`: any button opens the picker over the dialog.
+                    .on_any_mouse_down(cx.listener(move |_, _, window, cx| {
+                        let owner = window.window_handle();
+                        let view = cx.entity().downgrade();
+                        let (value, argb) = (value.clone(), value.get());
+                        let initial = crate::color_picker::Color::rgba((argb >> 16) as u8, (argb >> 8) as u8, argb as u8, (argb >> 24) as u8);
+                        crate::color_picker::pick_color(owner, initial, &title, move |picked, cx| {
+                            let Some(c) = picked else { return };
+                            value.set((c.a as u32) << 24 | (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32);
+                            let _ = owner.update(cx, |_, window, cx| {
+                                let _ = view.update(cx, |form, cx| form.changed_row(index, window, cx));
+                            });
+                        }, cx);
+                    }))
+                    .into_any_element()
+            }
             Control::Element(build) => {
                 let build = build.clone();
                 build(self, window, cx)
