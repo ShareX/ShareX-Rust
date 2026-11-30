@@ -18,6 +18,7 @@ use sharex_theme::Rgba8;
 use sharex_ui::hsla;
 
 use crate::controls;
+use sharex_ui::scroll_bar::ScrollBarExt;
 use crate::dialogs;
 use crate::form::FormView;
 use crate::window::PhotoEditorWindow;
@@ -90,8 +91,10 @@ impl GradientEditorView {
     }
 
     fn preset_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (focus, selected) = (self.list_focus.clone(), self.selected);
         let rows = self.presets.iter().enumerate().map(|(i, p)| {
-            div()
+            let view = cx.entity().downgrade();
+            let row = div()
                 .id(SharedString::from(format!("pe-gradient-preset-{i}")))
                 .min_h(px(22.0))
                 .px(px(8.0))
@@ -102,17 +105,18 @@ impl GradientEditorView {
                 .whitespace_nowrap()
                 .when(self.selected == Some(i), |d| d.bg(hsla(c::ROW_SELECTED)))
                 .when(self.selected != Some(i), |d| d.hover(|s| s.bg(hsla(c::HOVER))))
-                // `ListBoxItem` selects as the button goes down; the list takes the keyboard.
-                .on_any_mouse_down(cx.listener(move |v, _, window, cx| {
-                    window.focus(&v.list_focus, cx);
-                    v.choose(i, window, cx);
-                }))
-                .child(p.name.clone())
+                .child(p.name.clone());
+            // `ListBoxItem` selects as the button goes down (left: the list takes the keyboard, without the adorner).
+            sharex_ui::focus::select_on_press(row, &focus, i, selected, move |window, cx| {
+                let _ = view.update(cx, |v, cx| v.choose(i, window, cx));
+            })
         });
+        let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
         let count = self.presets.len();
         div()
             .id("pe-gradient-presets")
             .track_focus(&self.list_focus)
+            .relative()
             .h(px(120.0))
             .border_1()
             .border_color(hsla(c::FIELD_BORDER))
@@ -124,6 +128,9 @@ impl GradientEditorView {
                 v.choose(next, window, cx);
             }))
             .child(div().id("pe-gradient-presets-rows").size_full().overflow_y_scroll().track_scroll(&self.list_scroll).children(rows))
+            // The `ListBox`'s `ScrollViewer` bar, inside the outline.
+            .vertical_scroll_bar_inside_border(&self.list_scroll, 1.0, cx)
+            .child(sharex_ui::focus::adorner_for(&self.list_focus, &palette))
     }
 
     /// The preview (`Border` 36 high, a gray outline, the stops across its width).
@@ -190,15 +197,17 @@ impl GradientEditorView {
                 let _ = view.update(cx, |_, cx| cx.notify());
             }, cx);
             let gradient = self.gradient.clone();
-            let delete = controls::button(SharedString::from(format!("pe-gradient-stop-delete-{i}")), tr(s::EditorCommands_Delete), None)
-                .when(!can_delete, |d| d.opacity(0.4))
-                .when(can_delete, |d| {
-                    d.on_click(cx.listener(move |v, _, _, cx| {
-                        gradient.borrow_mut().stops.remove(i);
-                        v.sliders.truncate(i);
-                        cx.notify();
-                    }))
-                });
+            // `IsEnabled = Stops.Count > 2`.
+            let id = SharedString::from(format!("pe-gradient-stop-delete-{i}"));
+            let delete = if can_delete {
+                controls::button(id, tr(s::EditorCommands_Delete), None).on_click(cx.listener(move |v, _, _, cx| {
+                    gradient.borrow_mut().stops.remove(i);
+                    v.sliders.truncate(i);
+                    cx.notify();
+                }))
+            } else {
+                controls::button_disabled(id, tr(s::EditorCommands_Delete))
+            };
             let _ = window;
             rows.push(
                 div()

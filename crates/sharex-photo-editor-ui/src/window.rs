@@ -763,7 +763,8 @@ impl PhotoEditorWindow {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(div().text_size(px(14.0)).text_color(gpui::white()).child(self.tools.busy_message.clone()))
+                    // 14px Segoe UI's line (18.6) rounded up by layout to 19.
+                    .child(div().h(px(19.0)).text_size(px(14.0)).text_color(gpui::white()).child(self.tools.busy_message.clone()))
                     .child(
                         div()
                             .w(px(260.0))
