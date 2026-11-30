@@ -279,11 +279,23 @@ fn edit_in_selection(doc: &mut PhotoDocument, layer: LayerId, edit: impl FnOnce(
 impl PhotoEditorWindow {
     /// `w.Foreground` / `w.Background`: the colours in the settings.
     pub(crate) fn foreground_color(&self) -> Color {
-        Color::parse_hex(&self.settings.foreground).unwrap_or(Color::BLACK)
+        self.foreground
     }
 
     pub(crate) fn background_color(&self) -> Color {
-        Color::parse_hex(&self.settings.background).unwrap_or(Color::WHITE)
+        self.background
+    }
+
+    /// `Foreground = value`: the colour with its alpha, and `"#" + ColorMath.ToHex(value)` in the settings.
+    pub(crate) fn set_foreground(&mut self, color: Color) {
+        self.foreground = color;
+        self.settings.foreground = crate::color_panels::setting_hex(color);
+    }
+
+    /// `Background = value`.
+    pub(crate) fn set_background(&mut self, color: Color) {
+        self.background = color;
+        self.settings.background = crate::color_panels::setting_hex(color);
     }
 
     /// What a command of the core did: a message shown, or the canvas redrawn after the recorded history state, as
