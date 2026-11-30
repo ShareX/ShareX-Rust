@@ -161,6 +161,24 @@ pub(crate) const KEY_NAMES: &[&str] = &[
     "OemOpenBrackets", "OemCloseBrackets", "OemBackslash", "OemTilde", "Add", "Subtract", "Multiply", "Divide", "Decimal",
 ];
 
+/// What a press in a gesture box records: Tab and Backspace as they are; else the first reading the editor would run
+/// on this press (`fires`); else, on another layout where a character is on a key of another name (AZERTY's `&` on
+/// the 1 key, German `+`), the named key the editor runs on it, Shift as pressed and then with it; else nothing.
+pub(crate) fn choose(key: &str, ctrl: bool, shift: bool, alt: bool, meta: bool, fires: &dyn Fn(&Gesture) -> bool) -> Press {
+    let readings = presses(key, ctrl, shift, alt, meta);
+    if let Some(p) = readings.iter().find(|p| match p {
+        Press::Record(g) => fires(g),
+        Press::Ignore => false,
+        _ => true,
+    }) {
+        return p.clone();
+    }
+    [shift, true]
+        .iter()
+        .find_map(|&shift| KEY_NAMES.iter().map(|k| Gesture { ctrl, shift, alt, meta, key: (*k).to_string() }).find(|g| fires(g)).map(Press::Record))
+        .unwrap_or(Press::Ignore)
+}
+
 /// Records `gesture` for `id`, and takes away from every other command the gestures that are it or that the editor
 /// would run on the same press (`same_press`), so the press runs this command (a gesture runs one command). Returns
 /// whether one moved.
@@ -215,18 +233,7 @@ impl ShortcutsView {
         // The first meaning the editor would run on this very press (`menu_bar::keystroke_matches`, as the window
         // matches its shortcuts), so the gesture recorded is one that works.
         let fires = |g: &Gesture| crate::menu_bar::keystroke_matches(g, &e.keystroke, cx);
-        let chosen = presses(&e.keystroke.key, m.control, m.shift, m.alt, m.platform).into_iter().find(|p| match p {
-            Press::Record(g) => fires(g),
-            _ => true,
-        });
-        // On another layout a character may be on a key of another name (AZERTY's `&` on the 1 key, German `+`):
-        // the named key the editor runs on this press, Shift as pressed and then with it.
-        let chosen = chosen.or_else(|| {
-            [m.shift, true].iter().find_map(|&shift| {
-                KEY_NAMES.iter().map(|k| Gesture { ctrl: m.control, shift, alt: m.alt, meta: m.platform, key: (*k).to_string() }).find(|g| fires(g)).map(Press::Record)
-            })
-        });
-        match chosen.unwrap_or(Press::Ignore) {
+        match choose(&e.keystroke.key, m.control, m.shift, m.alt, m.platform, &fires) {
             Press::Pass | Press::Ignore => {}
             Press::Clear => {
                 self.edits.borrow_mut().insert(id.to_string(), String::new());
@@ -358,6 +365,15 @@ mod tests {
         assert_eq!(presses("!", true, false, false, false)[0], Press::Record(Gesture { ctrl: true, shift: true, alt: false, meta: false, key: "D1".into() }));
         assert_eq!(presses("a", true, false, false, false).len(), 1);
         assert_eq!(avalonia_key("\\"), Some("OemBackslash".into()));
+        // AZERTY: Ctrl+& is the 1 key, which the editor runs Ctrl+D1 on.
+        let azerty = |g: &Gesture| g.key == "D1" && g.ctrl && !g.shift;
+        assert_eq!(choose("&", true, false, false, false, &azerty), Press::Record(Gesture { ctrl: true, shift: false, alt: false, meta: false, key: "D1".into() }));
+        // US: Ctrl+< is Ctrl+Shift+, which the editor runs as such.
+        let us = |g: &Gesture| g.key == "OemComma" && g.ctrl && g.shift;
+        assert_eq!(choose("<", true, false, false, false, &us), Press::Record(Gesture { ctrl: true, shift: true, alt: false, meta: false, key: "OemComma".into() }));
+        // Backspace clears whatever the editor would run; a key nothing runs on records nothing.
+        assert_eq!(choose("backspace", false, false, false, false, &|_| false), Press::Clear);
+        assert_eq!(choose("é", true, false, false, false, &|_| false), Press::Ignore);
         assert_eq!(avalonia_key("add"), Some("Add".into()));
     }
 
