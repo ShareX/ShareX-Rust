@@ -13,6 +13,7 @@ use sharex_photo_editor::items::ChannelView;
 pub const PORTED: &[&str] = &[
     "edit.preferences",
     "edit.shortcuts",
+    "edit.toolbar",
     "file.open",
     "file.newFromClipboard",
     "file.newFromRegion",
@@ -317,6 +318,7 @@ impl PhotoEditorWindow {
             "file.open" => self.open_dialog(window, cx),
             "edit.preferences" => self.preferences(window, cx),
             "edit.shortcuts" => self.keyboard_shortcuts(window, cx),
+            "edit.toolbar" => self.customize_toolbar(window, cx),
             "file.new" => self.new_document(window, cx),
             "file.exportAs" => self.export_as(window, cx),
             "file.exportLayers" => self.export_layers(window, cx),
