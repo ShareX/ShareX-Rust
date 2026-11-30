@@ -45,6 +45,7 @@ pub fn menu_look(cx: &App) -> Rc<MenuLook> {
         item_margin: (0.0, 0.0),
         radio_dot: 8.0,
         min_width: 0.0,
+        trailing_space: 0.0,
         check_gap: 8.0,
         gesture: over(0.6),
         gesture_size: 11.0,

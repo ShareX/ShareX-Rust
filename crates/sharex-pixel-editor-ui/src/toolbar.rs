@@ -347,6 +347,9 @@ fn tool_flyout_look(cx: &gpui::App) -> std::rc::Rc<sharex_ui::flyout::MenuLook> 
     look.icon_gap = 6.0;
     look.gesture_margin = 16.0;
     look.min_width = 258.0;
+    look.trailing_space = 24.0;
+    // A `MenuFlyout`'s presenter has no padding of its own: the rows start after the 4px scroller margin.
+    look.padding_y = 0.0;
     std::rc::Rc::new(look)
 }
 

@@ -473,6 +473,8 @@ pub struct MenuLook {
     pub radio_dot: f32,
     /// The menu's least width, border included.
     pub min_width: f32,
+    /// Space kept after the input gesture column (Fluent's `MenuItem` keeps a column there in a `MenuFlyout`).
+    pub trailing_space: f32,
     pub gesture: Rgba8,
     pub gesture_size: f32,
     pub gesture_margin: f32,
@@ -1346,6 +1348,7 @@ impl FlyoutMenu {
                 div()
                     .flex_none()
                     .ml(px(l.gesture_margin))
+                    .mr(px(l.trailing_space))
                     .min_w(px(r.gesture_width))
                     .flex()
                     .justify_end()
@@ -1729,7 +1732,7 @@ fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window
     let check = if any_toggles { look.check_column + look.check_gap } else { 0.0 };
     let icons = if any_icons { look.icon_column + look.icon_gap } else { 0.0 };
     let chevron = if any_children { look.chevron_column } else { 0.0 };
-    let width = 2.0 * look.item_margin.0 + 2.0 + 2.0 * look.item_padding_x + check + icons + header + look.gesture_margin + look_gesture_width(entries, look, window, cx) + chevron;
+    let width = 2.0 * look.item_margin.0 + 2.0 + 2.0 * look.item_padding_x + check + icons + header + look.gesture_margin + look_gesture_width(entries, look, window, cx) + look.trailing_space + chevron;
     let rows: f32 = entries.iter().map(|e| entry_height(e, Style { look: Some(LookSizes::of(look)), ..Style::default() }, &Theme::get(cx).density)).sum();
     gpui::size(px(width.max(look.min_width).ceil()), px(2.0 + 2.0 * look.padding_y + 8.0 + rows))
 }
