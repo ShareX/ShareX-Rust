@@ -459,6 +459,7 @@ impl PhotoEditorWindow {
             }))
         });
         let trigger = sharex_ui::combo::keyboard(trigger, &nav, keys, &palette, window, cx);
+        let focus_palette = palette.clone();
         let list_keys = nav.read(cx).list();
         let width_store = self.layers.blend_width.clone();
         let width = width_store.get().max(110.0);
@@ -476,8 +477,8 @@ impl PhotoEditorWindow {
                     .items_center()
                     .whitespace_nowrap()
                     .when(Some(j) == selected, |d| d.bg(hsla(c::PRESSED)).text_color(hsla(c::WHITE)).font_weight(gpui::FontWeight::SEMIBOLD))
-                    // The keyboard's highlight looks as the pointer's does.
-                    .when(highlighted, |d| d.bg(hsla(accent)).text_color(hsla(accent_text)))
+                    // Fluent's focus rectangle on the item the keyboard moved to.
+                    .when(highlighted, |d| d.relative().child(sharex_ui::combo::focus_ring(&focus_palette)))
                     .hover(move |s| s.bg(hsla(accent)).text_color(hsla(accent_text)))
                     .on_click(move |_, window, cx| select(j, window, cx))
                     .child(tr(items[j].name_key()).to_string())
@@ -508,7 +509,26 @@ impl PhotoEditorWindow {
             )
         });
         let measured = canvas(move |b, _, _| width_store.set(f32::from(b.size.width)), |_, _, _, _| {}).absolute().inset_0();
-        div().flex_1().min_w(px(110.0)).relative().child(measured).child(trigger.children(list)).into_any_element()
+        // `OnKeyDownTunnel` runs before the combo's own keys: while its list is closed, Space, Tab and the editor's
+        // gestures are the window's (a closed `ComboBox` isn't text input), and only the rest reach the combo.
+        div()
+            .flex_1()
+            .min_w(px(110.0))
+            .relative()
+            .capture_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, window, cx| {
+                if !v.layers.blend_open && !Self::dialog_open(window, cx) && v.open_menu_is_none() && v.run_shortcut(e, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, _, cx| {
+                if !v.layers.blend_open && v.open_menu_is_none() {
+                    cx.stop_propagation();
+                    v.toggle_panels(cx);
+                }
+            }))
+            .child(measured)
+            .child(trigger.children(list))
+            .into_any_element()
     }
 
     /// A blend mode picked in the list: Pass Through is for groups only; a change is recorded.
@@ -676,7 +696,8 @@ impl PhotoEditorWindow {
             cx.notify();
             return;
         }
-        let (rows, trash) = (self.layers.rows.borrow().clone(), self.layers.trash.get());
+        // The bounds the last layout measured.
+        let (rows, trash) = (self.layers.next_rows.borrow().clone(), self.layers.trash.get());
         let Some(drag) = self.layers.drag.as_mut() else { return };
         let y = f32::from(e.position.y);
         if !drag.dragging && (y - drag.start_y).abs() < 6.0 {

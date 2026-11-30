@@ -1062,21 +1062,36 @@ impl PhotoEditorWindow {
         if self.layers.typing(window, cx) || self.layers.blend_open() {
             return;
         }
+        if self.run_shortcut(e, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Whether no main menu is open.
+    pub(crate) fn open_menu_is_none(&self) -> bool {
+        self.open_menu.is_none()
+    }
+
+    /// `OnKeyDownTunnel` past the text input check: Space starts a pan and a command's gesture runs it. Returns
+    /// whether the key was taken.
+    pub(crate) fn run_shortcut(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if e.keystroke.key == "space" {
             if !self.space_held {
                 self.space_held = true;
                 cx.notify();
             }
-            cx.stop_propagation();
-            return;
+            return true;
         }
         if let Some(id) = crate::menu_bar::command_for(&e.keystroke, self, cx) {
             // `Match` takes the key whether or not the command can run now.
-            cx.stop_propagation();
             if self.can_execute(id) {
                 self.execute(id, window, cx);
             }
+            return true;
         }
+        // `Tools.HandleShortcut`: a tool's letter, without Ctrl or Alt, is the toolbar's. Picking the tool comes with
+        // the toolbar (#122 part 6); the key is taken already, so it doesn't reach a focused control.
+        is_tool_shortcut(&e.keystroke)
     }
 
     fn on_key_up(&mut self, e: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1085,6 +1100,22 @@ impl PhotoEditorWindow {
             cx.notify();
         }
     }
+}
+
+/// Whether a key is a tool's one-letter shortcut (`ToolManager.HandleShortcut`): a letter some tool has, without Ctrl
+/// or Alt.
+fn is_tool_shortcut(k: &gpui::Keystroke) -> bool {
+    if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+        return false;
+    }
+    let mut chars = k.key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return false };
+    let letter = c.to_ascii_uppercase();
+    letter.is_ascii_uppercase()
+        && sharex_photo_editor::tools::default_layout()
+            .iter()
+            .flat_map(|(_, tools)| tools.iter())
+            .any(|t| sharex_photo_editor::tools::shortcut(*t) == Some(letter))
 }
 
 impl Render for PhotoEditorWindow {
