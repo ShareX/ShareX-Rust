@@ -215,6 +215,7 @@ impl PixelEditorWindow {
     /// Closes a view without asking.
     fn close_view_now(&mut self, view_id: u64, cx: &mut Context<Self>) {
         if let Some(index) = self.editor.views().iter().position(|v| v.id() == view_id) {
+            self.recovery.remove(view_id);
             self.tools.close_view(&mut self.editor, index);
             cx.notify();
         }
