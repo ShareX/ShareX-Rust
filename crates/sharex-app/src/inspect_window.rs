@@ -672,7 +672,7 @@ fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
                 .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(&view.text, cx), true, p))
                 .child(
                     div().w_full().h(px(text_height)).child(
-                        sharex_ui::text_menu::textarea(Textarea::new(&view.text)
+                        sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(Textarea::new(&view.text)
                             .appearance(false)
                             // Named after the property above it (D034).
                             .aria_label(view.property.name)
@@ -680,7 +680,7 @@ fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
                             .with_size(gpui::component::Size::XSmall)
                             .text_size(px(13.0))
                             .line_height(px(VALUE_LINE_HEIGHT))
-                            .h_full(), &view.text),
+                            .h_full(), &view.text)),
                     ),
                 ),
         )

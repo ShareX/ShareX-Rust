@@ -1502,7 +1502,7 @@ impl CustomUploaderSettings {
                             .child(group(
                                 tr(m::CustomUploaderSettingsWindow_ResponseText),
                                 text_area(response, 230.0, cx)
-                                    .child(sharex_ui::text_menu::textarea(mono(Textarea::new(response).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_ResponseText))), response).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResponse, cx)))
+                                    .child(sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(mono(Textarea::new(response).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_ResponseText))), response).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResponse, cx))))
                                     .into_any_element(),
                             ))
                             // A plain `TextBox` with the output variables on a right-click: no menu button.

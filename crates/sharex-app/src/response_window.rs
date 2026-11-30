@@ -693,7 +693,7 @@ fn editor_card(state: &Entity<TextareaState>, readonly: bool, p: &Palette) -> gp
         .font_weight(FontWeight::NORMAL)
         .child(sharex_ui::text_menu::frame(true))
         .child(focused_response_text(state.clone(), p))
-        .child(sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).readonly(readonly).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(12.0 * CASCADIA_MONO_LINE_HEIGHT)).h_full(), state))
+        .child(sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).readonly(readonly).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(12.0 * CASCADIA_MONO_LINE_HEIGHT)).h_full(), state)))
 }
 
 /// The focused look of a `TextBox.response-text`, laid over the card inside its border and under the text. The class

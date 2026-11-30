@@ -348,13 +348,13 @@ impl Render for DebugLogWindow {
                                     .child(sharex_ui::text_menu::frame(true))
                                     .child(
                                         // Cascadia Mono 12 lines are 14 apart in ShareX.
-                                        sharex_ui::text_menu::textarea(Textarea::new(&self.log)
+                                        sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(Textarea::new(&self.log)
                                             .appearance(false)
                                             .readonly(true)
                                             .with_size(gpui::component::Size::XSmall)
                                             .text_size(px(12.0))
                                             .line_height(px(14.0))
-                                            .h_full(), &self.log),
+                                            .h_full(), &self.log)),
                                     ),
                             ),
                     )

@@ -19,6 +19,7 @@ const DIALOG_TEXT_FRAME_PX: f32 = 0.0;
 const DIALOG_TEXT_FRAME_PY: f32 = 4.0;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
+use sharex_ui::text_area::{text_area_box, VerticalContent};
 use sharex_ui::{hsla, Theme};
 use std::rc::Rc;
 use std::collections::{BTreeMap, HashSet};
@@ -293,7 +294,7 @@ impl HistoryView {
                     .flex_col()
                     .gap(px(12.0))
                     .child(heading(tr(s::HistoryWindows_History_statistics)))
-                    .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(state, cx), true, &p).flex_1().min_h_0().items_start().px(px(DIALOG_TEXT_FRAME_PX)).py(px(DIALOG_TEXT_FRAME_PY)).child(sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).readonly(true).with_size(gpui::component::Size::Size(px(16.0))).h_full(), state)))
+                    .child(text_area_box(state, VerticalContent::Top, gpui::component::Size::Size(px(16.0)), true, &p, sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).readonly(true).with_size(gpui::component::Size::Size(px(16.0))).h_full(), state), cx).flex_1().min_h_0().px(px(DIALOG_TEXT_FRAME_PX)).py(px(DIALOG_TEXT_FRAME_PY)))
                     .child(buttons().child(text_button("stats-close", tr(s::HistoryWindows_Close), true, &p).on_click(cx.listener(|this, _, w, cx| this.close_modal(w, cx)))))
                     .into_any_element(),
             ),
@@ -405,14 +406,12 @@ impl HistoryView {
                         .gap(px(10.0))
                         .child(div().w(px(120.0)).flex_none().pt(px(8.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(s::HistoryWindows_Tags)))
                         .child(
-                            sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(tags, cx), true, &p)
+                            text_area_box(tags, VerticalContent::Top, gpui::component::Size::Size(px(16.0)), true, &p, sharex_ui::text_menu::textarea(Textarea::new(tags).appearance(false).aria_label(tr(s::HistoryWindows_Tags)).with_size(gpui::component::Size::Size(px(16.0))).h_full(), tags), cx)
                                 .relative()
                                 .flex_1()
                                 .h(px(110.0))
-                                .items_start()
                                 .px(px(DIALOG_TEXT_FRAME_PX))
                                 .py(px(DIALOG_TEXT_FRAME_PY))
-                                .child(sharex_ui::text_menu::textarea(Textarea::new(tags).appearance(false).aria_label(tr(s::HistoryWindows_Tags)).with_size(gpui::component::Size::Size(px(16.0))).h_full(), tags))
                                 // The `TextBox` padding 8,6 comes before the text and the watermark.
                                 .children(crate::widgets::textarea_watermark(tags, tr(s::HistoryWindows_One_key_value_pair_per_line), 8.0, 6.0, cx)),
                         ),
