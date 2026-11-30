@@ -82,12 +82,12 @@ pub struct Values {
 }
 
 fn snap_channel(value: f32) -> f32 {
-    (value * WEB_STEPS).round() / WEB_STEPS
+    (value * WEB_STEPS).round_ties_even() / WEB_STEPS
 }
 
 /// `NearestWebColor`.
 pub fn nearest_web_color(c: Color) -> Color {
-    let snap = |ch: u8| ((ch as f32 / 255.0 * WEB_STEPS).round() * 255.0 / WEB_STEPS) as u8;
+    let snap = |ch: u8| ((ch as f32 / 255.0 * WEB_STEPS).round_ties_even() * 255.0 / WEB_STEPS) as u8;
     Color::rgba(snap(c.r), snap(c.g), snap(c.b), c.a)
 }
 
@@ -113,7 +113,7 @@ impl Picker {
 
     /// `Color`.
     pub fn color(&self) -> Color {
-        cm::from_hsv(self.h, self.s, self.v, (self.a * 255.0).round() as u8)
+        cm::from_hsv(self.h, self.s, self.v, (self.a * 255.0).round_ties_even() as u8)
     }
 
     /// `SetColor`.
@@ -361,6 +361,13 @@ enum BoxId {
 }
 
 impl BoxId {
+    /// Typed text as the box's value: a finite number, rounded, within the range (`NumericUpDown` takes nothing else).
+    fn parse(self, text: &str) -> Option<i32> {
+        let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?.round_ties_even();
+        let (min, max) = self.range();
+        (n >= min as f64 && n <= max as f64).then_some(n as i32)
+    }
+
     const ALL: [BoxId; 14] = [BoxId::H, BoxId::S, BoxId::V, BoxId::R, BoxId::G, BoxId::B, BoxId::L, BoxId::LabA, BoxId::LabB, BoxId::C, BoxId::M, BoxId::Y, BoxId::K, BoxId::Alpha];
 
     fn range(self) -> (i32, i32) {
@@ -393,6 +400,11 @@ impl BoxId {
 }
 
 /// The picker as the dialog's body.
+/// What the field shows: the mode, the strip's value (its bits) and web colours only.
+type FieldKey = (PickMode, u32, bool);
+/// What the strip shows: the mode, the field's place (its bits, 0 for the hue strip) and web colours only.
+type StripKey = (PickMode, u32, u32, bool);
+
 pub struct ColorPickerView {
     pub picker: Rc<RefCell<Picker>>,
     current: Color,
@@ -401,14 +413,21 @@ pub struct ColorPickerView {
     _hex_subscription: Subscription,
     alpha_slider: controls::SliderState,
     alpha_focus: gpui::FocusHandle,
-    field: Option<((PickMode, u32, bool), Arc<RenderImage>)>,
-    strip: Option<((PickMode, u32, u32, bool), Arc<RenderImage>)>,
+    field: Option<(FieldKey, Arc<RenderImage>)>,
+    strip: Option<(StripKey, Arc<RenderImage>)>,
     retired: Vec<Arc<RenderImage>>,
     drag: Option<bool>,
     /// Where the field or strip being dragged was (its pixels' origin in the window).
     drag_origin: Option<gpui::Point<gpui::Pixels>>,
     /// The boxes whose typed values stay as entered (`Refresh(keep)`), until the next refresh.
     keep: Vec<BoxId>,
+    /// Each box's value (`NumericUpDown.Value`): what it last took, typed or shown; text that isn't a number in its
+    /// range leaves it as it was.
+    box_values: [i32; 14],
+    /// Reset, the mode buttons and the web colours box take the keyboard (Tab, and a press moves it to them).
+    reset_focus: gpui::FocusHandle,
+    mode_focus: Vec<gpui::FocusHandle>,
+    web_focus: gpui::FocusHandle,
     shown: Option<Values>,
     shown_hex: String,
 }
@@ -420,15 +439,18 @@ impl ColorPickerView {
             for id in BoxId::ALL {
                 let input = cx.new(|cx| InputState::new(window, cx));
                 let sub = cx.subscribe_in(&input, window, move |v: &mut ColorPickerView, input, e: &InputEvent, window, cx| match e {
+                    // Text that is a number in the box's range is its value at once; other text leaves the value.
                     InputEvent::Change => {
-                        if let Ok(n) = input.read(cx).value().trim().parse::<f64>()
-                            && n.is_finite()
-                        {
+                        if let Some(n) = id.parse(input.read(cx).value().trim()) {
                             v.box_changed(id, n, window, cx);
                         }
                     }
+                    // `OnLostFocus` shows the value again over text that wasn't one.
                     InputEvent::Blur => {
-                        v.shown = None;
+                        let value = v.box_values[id as usize];
+                        if id.parse(input.read(cx).value().trim()) != Some(value) {
+                            input.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+                        }
                         cx.notify();
                     }
                     _ => {}
@@ -437,8 +459,8 @@ impl ColorPickerView {
             }
             let hex = cx.new(|cx| InputState::new(window, cx));
             let hex_sub = cx.subscribe_in(&hex, window, |v: &mut ColorPickerView, hex, e: &InputEvent, window, cx| {
-                // `LostFocus` and Enter apply the hex.
-                if matches!(e, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                // `LostFocus` applies the hex (Enter does too, before the dialog takes it: see `number_box`'s hex twin).
+                if matches!(e, InputEvent::Blur) {
                     let text = hex.read(cx).value().to_string();
                     if v.picker.borrow_mut().apply_hex(&text) {
                         v.shown = None;
@@ -462,26 +484,25 @@ impl ColorPickerView {
                 drag: None,
                 drag_origin: None,
                 keep: Vec::new(),
+                box_values: [0; 14],
+                reset_focus: cx.focus_handle().tab_stop(true),
+                mode_focus: (0..9).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+                web_focus: cx.focus_handle().tab_stop(true),
                 shown: None,
                 shown_hex: String::new(),
             }
         })
     }
 
-    /// A box took a value (`ValueChanged`), clamped to its range as `NumericUpDown` coerces it.
-    fn box_changed(&mut self, id: BoxId, n: f64, _window: &mut Window, cx: &mut Context<Self>) {
-        let (min, max) = id.range();
-        let n = (n.round() as i64).clamp(min as i64, max as i64) as f32;
-        let values = self.shown.unwrap_or_default();
-        if BoxId::shown(id, &values) as f32 == n && self.shown.is_some() {
+    /// A box took a value in its range (`ValueChanged`): the colour from it and its group's other boxes' values.
+    fn box_changed(&mut self, id: BoxId, n: i32, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.box_values[id as usize] == n {
             return;
         }
-        let get = |b: BoxId| -> f32 {
-            if b == id {
-                return n;
-            }
-            BoxId::shown(b, &values) as f32
-        };
+        self.box_values[id as usize] = n;
+        let n = n as f32;
+        let values = self.box_values;
+        let get = |b: BoxId| -> f32 { values[b as usize] as f32 };
         {
             let mut p = self.picker.borrow_mut();
             match id {
@@ -513,7 +534,9 @@ impl ColorPickerView {
                 if typing || self.keep.contains(id) {
                     continue;
                 }
-                let text = id.shown(&values).to_string();
+                let value = id.shown(&values);
+                self.box_values[*id as usize] = value;
+                let text = value.to_string();
                 if input.read(cx).value().trim() != text {
                     input.update(cx, |s, cx| s.set_value(text, window, cx));
                 }
@@ -535,16 +558,38 @@ impl ColorPickerView {
     fn number_box(&self, id: BoxId, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let input = self.boxes.iter().find(|(b, _, _)| *b == id).map(|(_, i, _)| i.clone()).expect("a box");
         let focus = input.read(cx).focus_handle(cx);
+        let keys = input.clone();
         controls::field(&focus, window, cx)
             .flex_none()
             .w(px(width))
             .h(px(22.0))
             .overflow_hidden()
+            // Up and Down step by 1 (`Increment`); Enter over text that isn't a value puts the value back and goes no
+            // further, as `NumericUpDown` handles it when its commit fails, so the dialog's OK doesn't take it.
+            .capture_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, window, cx| {
+                let value = v.box_values[id as usize];
+                match e.keystroke.key.as_str() {
+                    "up" | "down" => {
+                        cx.stop_propagation();
+                        let (min, max) = id.range();
+                        let next = (value + if e.keystroke.key == "up" { 1 } else { -1 }).clamp(min, max);
+                        keys.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                        v.box_changed(id, next, window, cx);
+                    }
+                    "enter" if id.parse(keys.read(cx).value().trim()).is_none() => {
+                        cx.stop_propagation();
+                        keys.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+                    }
+                    _ => {}
+                }
+            }))
             .child(sharex_ui::text_menu::input(gpui::component::Sizable::with_size(sharex_ui::fields::input(&input), gpui::component::Size::XSmall), &input))
             .into_any_element()
     }
 
     fn radio(&self, label: &'static str, mode: PickMode, cx: &mut Context<Self>) -> AnyElement {
+        let focus = self.mode_focus[mode as usize].clone();
+        let to_focus = focus.clone();
         let checked = self.picker.borrow().mode == mode;
         let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
         let glyph = div().flex_none().size(px(14.0)).rounded_full().flex().items_center().justify_center().map(|d| {
@@ -552,6 +597,8 @@ impl ColorPickerView {
         });
         div()
             .id(SharedString::from(format!("pe-picker-mode-{mode:?}")))
+            .track_focus(&focus)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&to_focus, cx))
             .flex()
             .items_center()
             .gap(px(4.0))
@@ -581,19 +628,17 @@ impl Render for ColorPickerView {
         let field_key = (picker.mode, strip.to_bits(), picker.web_only);
         if self.field.as_ref().is_none_or(|(k, _)| *k != field_key)
             && let Some(image) = Self::image(picker.field_pixels(strip), FIELD_SIZE)
+            && let Some((_, old)) = self.field.replace((field_key, image))
         {
-            if let Some((_, old)) = self.field.replace((field_key, image)) {
-                self.retired.push(old);
-            }
+            self.retired.push(old);
         }
         let hue = picker.mode == PickMode::Hue;
         let strip_key = (picker.mode, if hue { 0 } else { x.to_bits() }, if hue { 0 } else { y.to_bits() }, picker.web_only);
         if self.strip.as_ref().is_none_or(|(k, _)| *k != strip_key)
             && let Some(image) = Self::image(picker.strip_pixels(x, y), STRIP_WIDTH)
+            && let Some((_, old)) = self.strip.replace((strip_key, image))
         {
-            if let Some((_, old)) = self.strip.replace((strip_key, image)) {
-                self.retired.push(old);
-            }
+            self.retired.push(old);
         }
         let n = (FIELD_SIZE - 1) as f32;
         let marker = if cm::luminance_of(color) > 0.6 { Rgba8::rgb(0x000000) } else { c::WHITE };
@@ -605,6 +650,15 @@ impl Render for ColorPickerView {
             canvas(
                 |_, _, _| (),
                 move |_, _, window, _| {
+                    let up = view.clone();
+                    window.on_mouse_event(move |e: &gpui::MouseUpEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Bubble && e.button == MouseButton::Left {
+                            let _ = up.update(cx, |v, cx| {
+                                v.drag = None;
+                                cx.notify();
+                            });
+                        }
+                    });
                     let view = view.clone();
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                         if phase != gpui::DispatchPhase::Bubble {
@@ -644,7 +698,7 @@ impl Render for ColorPickerView {
                     .border(px(1.5))
                     .border_color(hsla(marker)),
             )
-            .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+            .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                 v.drag = Some(true);
                 v.drag_origin = Some(field_origin.get());
                 v.drag_to(true, e.position, cx);
@@ -686,7 +740,7 @@ impl Render for ColorPickerView {
             .children(strip_image.map(|i| gpui::img(gpui::ImageSource::Render(i)).absolute().left(px(STRIP_ARROW)).top_0().w(px(STRIP_WIDTH as f32)).h(px(FIELD_SIZE as f32))))
             .child(arrow(false).left_0())
             .child(arrow(true).left(px(STRIP_ARROW + STRIP_WIDTH as f32)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+            .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                 v.drag = Some(false);
                 v.drag_origin = Some(strip_origin.get());
                 v.drag_to(false, e.position, cx);
@@ -717,7 +771,16 @@ impl Render for ColorPickerView {
             .child(div().flex_1().child(slider))
             .child(self.number_box(BoxId::Alpha, 48.0, window, cx))
             .child("%");
-        let left = div().flex().flex_col().gap(px(8.0)).child(pickers).child(div().min_h(px(32.0)).flex().items_center().child(web_box)).child(opacity);
+        let web_focus = self.web_focus.clone();
+        let web_row = div()
+            .id("pe-picker-web-row")
+            .track_focus(&self.web_focus)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&web_focus, cx))
+            .min_h(px(32.0))
+            .flex()
+            .items_center()
+            .child(web_box);
+        let left = div().flex().flex_col().gap(px(8.0)).child(pickers).child(web_row).child(opacity);
 
         // The preview: new over current (pressing current restores it), the web warning, the actions.
         let current = self.current;
@@ -739,7 +802,7 @@ impl Render for ColorPickerView {
                             .bg(to_hsla(current))
                             .cursor_pointer()
                             .tooltip(crate::window::tooltip(tr(s::ColorPickerDialog_RestoreCurrentTip)))
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| {
+                            .on_any_mouse_down(cx.listener(move |v, _, _, cx| {
                                 v.picker.borrow_mut().set_color(current);
                                 v.shown = None;
                                 cx.notify();
@@ -764,7 +827,7 @@ impl Render for ColorPickerView {
                         .border_color(hsla(Rgba8::rgb(0x808080)))
                         .bg(to_hsla(Color::rgba(web.r, web.g, web.b, 255)))
                         .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| {
+                        .on_any_mouse_down(cx.listener(move |v, _, _, cx| {
                             v.picker.borrow_mut().from_rgb(web.r as f32, web.g as f32, web.b as f32);
                             v.shown = None;
                             cx.notify();
@@ -772,7 +835,11 @@ impl Render for ColorPickerView {
                 )
         });
         let initial = self.current;
-        let reset = crate::dialogs::pill_button("pe-picker-reset", tr(s::ColorPickerDialog_Reset).to_string(), false, cx).on_click(cx.listener(move |v, _, _, cx| {
+        let reset_focus = self.reset_focus.clone();
+        let reset = crate::dialogs::pill_button("pe-picker-reset", tr(s::ColorPickerDialog_Reset).to_string(), false, cx)
+            .track_focus(&self.reset_focus)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&reset_focus, cx))
+            .on_click(cx.listener(move |v, _, _, cx| {
             v.picker.borrow_mut().set_color(initial);
             v.shown = None;
             cx.notify();
@@ -819,7 +886,18 @@ impl Render for ColorPickerView {
             rows.push(row(cells).into_any_element());
         }
         let hex_focus = self.hex.read(cx).focus_handle(cx);
+        let hex_input = self.hex.clone();
         let hex = controls::field(&hex_focus, window, cx)
+            .capture_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "enter" {
+                    let text = hex_input.read(cx).value().to_string();
+                    if v.picker.borrow_mut().apply_hex(&text) {
+                        v.shown = None;
+                        v.shown_hex.clear();
+                    }
+                    cx.notify();
+                }
+            }))
             .flex_none()
             .w(px(80.0))
             .h(px(22.0))
@@ -915,5 +993,23 @@ mod tests {
         assert!(p.apply_hex("#ff0000"));
         assert_eq!(p.color(), Color::rgba(255, 0, 0, 128));
         assert!(!p.apply_hex("nope"));
+    }
+
+    #[test]
+    fn halves_round_to_even_as_dotnet_does() {
+        let mut p = Picker::new(Color::rgba(0, 0, 0, 255));
+        p.a = 0.3;
+        assert_eq!(p.color().a, 76);
+        p.set_web_only(true);
+        p.set_mode(PickMode::Red);
+        assert_eq!(p.color_at(0.5, 0.0, 0.0).0, 0.4);
+    }
+
+    #[test]
+    fn a_box_takes_only_numbers_in_its_range() {
+        assert_eq!(BoxId::R.parse("999"), None);
+        assert_eq!(BoxId::R.parse("12.5"), Some(12));
+        assert_eq!(BoxId::LabA.parse("-128"), Some(-128));
+        assert_eq!(BoxId::H.parse("nan"), None);
     }
 }

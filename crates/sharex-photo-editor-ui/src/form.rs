@@ -100,12 +100,10 @@ impl FormView {
         let subscription = cx.subscribe_in(&input, window, move |form: &mut FormView, input, e: &InputEvent, window, cx| match e {
             // Text that is a number takes the value, kept in the range (`NumericUpDown` coerces it).
             InputEvent::Change => {
-                // C#'s decimal parse takes no NaN or infinity.
-                if let Ok(n) = input.read(cx).value().trim().parse::<f64>()
-                    && n.is_finite()
-                {
-                    let n = n.round() as i64;
-                    form.take_number(index, n, false, window, cx);
+                // Text that is a number in the range is the value; other text (C#'s decimal parse takes no NaN or
+                // infinity, `NumericUpDown` no value out of its range) leaves it.
+                if let Some(n) = form.parse_number(index, input.read(cx).value().trim()) {
+                    form.take_number(index, n as i64, false, window, cx);
                 }
             }
             // `OnLostFocus` shows the value again over text that wasn't one, or was out of the range.
@@ -206,6 +204,13 @@ impl FormView {
         }
     }
 
+    /// Text as number row `row`'s value: a finite number, rounded, within its range.
+    fn parse_number(&self, row: usize, text: &str) -> Option<i32> {
+        let number = self.number_at(row)?;
+        let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?.round();
+        (n >= number.min as f64 && n <= number.max as f64).then_some(n as i32)
+    }
+
     /// A number row's value.
     pub fn number_value(&self, row: usize) -> i32 {
         self.number_at(row).map_or(0, |n| n.value.get())
@@ -279,11 +284,11 @@ impl FormView {
                         let _ = handle.update(cx, |_, window, cx| {
                             let _ = view.update(cx, |form, cx| {
                                 form.menu = None;
-                                if let Some(Control::Combo(combo)) = form.rows.get(row).map(|r| &r.control) {
-                                    if combo.selected.get() != i {
-                                        combo.selected.set(i);
-                                        form.changed_row(row, window, cx);
-                                    }
+                                if let Some(Control::Combo(combo)) = form.rows.get(row).map(|r| &r.control)
+                                    && combo.selected.get() != i
+                                {
+                                    combo.selected.set(i);
+                                    form.changed_row(row, window, cx);
                                 }
                                 cx.notify();
                             });
@@ -398,11 +403,22 @@ fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Conte
         .w(px(number.width))
         .h(px(22.0))
         .overflow_hidden()
-        // Up and Down spin before the input's own keys.
+        // Up and Down spin before the input's own keys; Enter over text that isn't a value puts the value back and goes
+        // no further, as `NumericUpDown` handles it when its commit fails, so the dialog's OK doesn't take it.
         .capture_key_down(cx.listener(move |form, e: &gpui::KeyDownEvent, window, cx| {
             let up = match e.keystroke.key.as_str() {
                 "up" => true,
                 "down" => false,
+                "enter" => {
+                    let Some(number) = form.number_at(index) else { return };
+                    let input = number.input.clone();
+                    let value = number.value.get();
+                    if form.parse_number(index, input.read(cx).value().trim()).is_none() {
+                        cx.stop_propagation();
+                        input.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+                    }
+                    return;
+                }
                 _ => return,
             };
             cx.stop_propagation();
