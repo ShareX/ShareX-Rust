@@ -170,7 +170,7 @@ impl PixelEditorWindow {
             form.number(tr(s::Preferences_AutoSave), 0, 60, auto_save, 1, NUMBER_WIDTH, true, window, cx);
             form.check(tr(s::Preferences_RememberWindow), remember);
         };
-        self.properties_dialog(title(s::Command_Preferences), 420.0, build, move |v, _, _| {
+        self.properties_dialog(title(s::Command_Preferences), 420.0, build, move |v, _, cx| {
             let set = &mut v.editor.settings;
             let (c1, c2) = CHECKERS[checker.get().min(CHECKERS.len() - 1)];
             (set.checker_color1, set.checker_color2) = (c1.to_owned(), c2.to_owned());
@@ -190,6 +190,7 @@ impl PixelEditorWindow {
                 }
             }
             v.save_settings();
+            v.restart_auto_save(cx);
             v.editor.invalidate_canvas(None);
         }, |_, _, _| {}, window, cx);
     }

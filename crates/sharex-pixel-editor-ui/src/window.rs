@@ -94,6 +94,9 @@ pub struct PixelEditorWindow {
     pub(crate) palette: Option<crate::command_palette::Palette>,
     /// Work running behind the busy layer (`RunBusyAsync`).
     pub(crate) busy: crate::busy::BusyState,
+    /// The copies of unsaved sprites (`_recovery`), and which start of the auto-save timer is the live one.
+    pub(crate) recovery: crate::recovery::Recovery,
+    pub(crate) auto_save_generation: u64,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -224,6 +227,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
         window.set_window_title(&title);
         let SettingsFile { editor: settings, window_state } = file;
         let editor_settings_panels = settings.panels.clone();
+        let recovery = crate::recovery::Recovery::new(services.settings_file_path.as_deref());
         let zoom_box = cx.new(|cx| InputState::new(window, cx));
         let view = cx.new(|cx| PixelEditorWindow {
             services,
@@ -260,9 +264,14 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             clipboard: None,
             palette: None,
             busy: Default::default(),
+            recovery,
+            auto_save_generation: 0,
         });
         view.update(cx, |v, cx| {
             v.track_placement(window);
+            // `Opened`: the auto-save timer starts, then the question about sprites left by an editor that crashed.
+            v.restart_auto_save(cx);
+            cx.defer_in(window, |v, window, cx| v.restore_recovered(window, cx));
             cx.observe_window_bounds(window, |v, window, _| v.track_placement(window)).detach();
             cx.subscribe_in(&zoom_box, window, |v, _, e: &InputEvent, window, cx| v.zoom_box_event(e, window, cx)).detach();
             // `_antsTimer`: the selection's marching ants move every 160 ms while the window is open.
@@ -369,6 +378,9 @@ impl PixelEditorWindow {
     /// Closes a view without asking; [`Self::close_view_asking`] asks first when it has unsaved changes.
     pub(crate) fn close_view(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.editor.views().len() {
+            if let Some(id) = self.editor.views().get(index).map(|v| v.id()) {
+                self.recovery.remove(id);
+            }
             self.tools.close_view(&mut self.editor, index);
             cx.notify();
         }
@@ -467,6 +479,9 @@ impl PixelEditorWindow {
         }
         self.track_placement(window);
         self.save_settings();
+        // `Closed`: the timer stops and the session goes, as nothing needs recovering.
+        self.auto_save_generation += 1;
+        self.recovery.dispose();
         if let Some(handle) = window.window_handle().downcast::<PixelEditorWindow>() {
             cx.defer(move |cx| crate::window_closed(handle, cx));
         }
