@@ -312,7 +312,7 @@ pub(crate) fn import_info(width: i32, height: i32, cell_width: i32, cell_height:
 /// A dim line of text across the form that follows `text` (the dialogs' info `TextBlock`), wrapped or on one line.
 fn info_row(form: &mut FormView, text: Rc<RefCell<String>>, wrap: bool) {
     form.full(move |_, _, _| {
-        let line = div().text_color(hsla(c::TEXT_DIM)).child(text.borrow().clone());
+        let line = div().min_w_0().text_color(hsla(c::TEXT_DIM)).child(text.borrow().clone());
         if wrap { line.into_any_element() } else { line.whitespace_nowrap().into_any_element() }
     });
 }

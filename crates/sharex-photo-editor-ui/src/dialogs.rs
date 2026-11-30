@@ -346,11 +346,16 @@ impl DialogView {
 
     fn hand_back(&mut self, on_closed: OnClosed, answer: Option<bool>, cx: &mut Context<Self>) {
         self.release_owner();
+        // The owner takes the foreground only from the dialog itself, as Windows gives it back when a modal dialog
+        // closes; a dialog closed while another program is in front leaves it there.
+        let was_active = self.window.is_some_and(|d| cx.active_window() == Some(d));
         if let Some(dialog) = self.window.take() {
             forget(dialog, cx);
         }
         let owner = self.owner;
-        let _ = owner.update(cx, |_, w, _| w.activate_window());
+        if was_active {
+            let _ = owner.update(cx, |_, w, _| w.activate_window());
+        }
         cx.defer(move |cx| on_closed(answer, cx));
     }
 
