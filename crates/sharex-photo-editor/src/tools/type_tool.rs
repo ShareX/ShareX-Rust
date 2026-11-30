@@ -509,7 +509,7 @@ impl TextEditing {
                     && let Some(layer) = host.document_mut().and_then(|d| d.find_layer_mut(self.layer))
                     && (self.is_new || layer.name == new_type_layer)
                 {
-                    layer.name = if first.is_empty() { tr(s::LayerNames_Text).to_string() } else { utf16_prefix(&first, 32).to_string() };
+                    layer.name = if first.is_empty() { tr(s::LayerNames_Text).to_string() } else { utf16_prefix(&first, 32) };
                 }
                 push_entry(host, if self.is_new { s::TextEditing_TypeTool } else { s::PropertiesPanel_EditTypeLayer });
             }
@@ -538,17 +538,11 @@ fn push_entry(host: &mut dyn EditorHost, name: Key) {
     }
 }
 
-/// The start of a string at most `units` UTF-16 code units long (C#'s `first[..Math.Min(first.Length, 32)]`); a
-/// surrogate pair the cut would split is left out, where C# keeps its first half.
-fn utf16_prefix(s: &str, units: usize) -> &str {
-    let mut count = 0;
-    for (i, c) in s.char_indices() {
-        count += c.len_utf16();
-        if count > units {
-            return &s[..i];
-        }
-    }
-    s
+/// The first `units` UTF-16 code units of a string (C#'s `first[..Math.Min(first.Length, 32)]`). A surrogate pair the
+/// cut splits leaves C# its first half, which becomes U+FFFD when the name is written as UTF-8; so it does here.
+fn utf16_prefix(s: &str, units: usize) -> String {
+    let utf16: Vec<u16> = s.encode_utf16().take(units).collect();
+    String::from_utf16_lossy(&utf16)
 }
 
 #[cfg(test)]
@@ -561,7 +555,7 @@ mod tests {
         assert_eq!(utf16_prefix(&"a".repeat(40), 32), "a".repeat(32));
         // 31 units, then a two-unit character that would end past 32.
         let s = format!("{}😀b", "a".repeat(31));
-        assert_eq!(utf16_prefix(&s, 32), "a".repeat(31));
+        assert_eq!(utf16_prefix(&s, 32), format!("{}\u{FFFD}", "a".repeat(31)));
         let s = format!("{}😀b", "a".repeat(30));
         assert_eq!(utf16_prefix(&s, 32), format!("{}😀", "a".repeat(30)));
     }

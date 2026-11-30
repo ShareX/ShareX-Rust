@@ -358,12 +358,20 @@ impl TextContent {
             for (piece, at) in self.run_pieces(&font, &run.text, run.origin) {
                 let mut pb = PathBuilder::new();
                 font.append_text_path(&mut pb, &piece, at);
-                if let Some(path) = pb.finish() {
-                    fill_through(target, &path, &fill, transform);
-                    if let Some(stroke) = &bold {
-                        stroke_through(target, &path, &fill, stroke, transform);
+                let Some(mut path) = pb.finish() else { continue };
+                // Faux bold is the glyph's outline grown by a stroke, filled once as one shape (Skia emboldens the
+                // glyph path), so the fill and the stroke do not blend twice.
+                if let Some(stroke) = &bold
+                    && let Some(outline) = path.stroke(stroke, 1.0)
+                {
+                    let mut both = PathBuilder::new();
+                    both.push_path(&path);
+                    both.push_path(&outline);
+                    if let Some(grown) = both.finish() {
+                        path = grown;
                     }
                 }
+                fill_through(target, &path, &fill, transform);
             }
             if !self.vertical && (self.underline || self.strikethrough) && run.width > 0.0 {
                 let thickness = (self.font_size / 15.0).max(1.0);
