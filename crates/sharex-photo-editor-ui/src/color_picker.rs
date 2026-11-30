@@ -501,9 +501,10 @@ impl ColorPickerView {
     /// `ApplyHex` of the text typed since it last applied.
     fn apply_pending_hex(&mut self) {
         let Some(text) = self.pending_hex.borrow_mut().take() else { return };
-        self.picker.borrow_mut().apply_hex(&text);
-        self.shown = None;
-        self.shown_hex.clear();
+        if self.picker.borrow_mut().apply_hex(&text) {
+            self.shown = None;
+            self.shown_hex.clear();
+        }
     }
 
     /// A box took a value in its range (`ValueChanged`): the colour from it and its group's other boxes' values.
@@ -620,15 +621,14 @@ impl ColorPickerView {
             .child(label)
             .on_click(cx.listener(move |v, _, _, cx| {
                 v.picker.borrow_mut().set_mode(mode);
+                v.shown = None;
                 cx.notify();
             }))
-            .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(|e: &gpui::KeyDownEvent, _, cx| {
                 if matches!(e.keystroke.key.as_str(), "space" | "enter") {
                     cx.stop_propagation();
-                    v.picker.borrow_mut().set_mode(mode);
-                    cx.notify();
                 }
-            }))
+            })
             .into_any_element()
     }
 }
@@ -772,6 +772,7 @@ impl Render for ColorPickerView {
         let web_box = controls::check_box("pe-picker-web", tr(s::ColorPickerDialog_OnlyWebColors), web_only, move |on, _, cx| {
             let _ = view.update(cx, |v, cx| {
                 v.picker.borrow_mut().set_web_only(on);
+                v.shown = None;
                 cx.notify();
             });
         });
@@ -780,6 +781,7 @@ impl Render for ColorPickerView {
         let slider = controls::slider("pe-picker-alpha", &self.alpha_focus, &self.alpha_slider, alpha, 0.0, 100.0, move |value, _, cx| {
             let _ = view.update(cx, |v, cx| {
                 v.picker.borrow_mut().a = value / 100.0;
+                v.shown = None;
                 cx.notify();
             });
         }, cx);
@@ -796,11 +798,17 @@ impl Render for ColorPickerView {
             .id("pe-picker-web-row")
             .track_focus(&self.web_focus)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&web_focus, cx))
-            .on_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(|e: &gpui::KeyDownEvent, _, cx| {
                 if matches!(e.keystroke.key.as_str(), "space" | "enter") {
                     cx.stop_propagation();
+                }
+            })
+            // The keyboard's click on the focused row toggles the box (a mouse click is the box's own).
+            .on_click(cx.listener(|v, e: &gpui::ClickEvent, _, cx| {
+                if e.is_keyboard() {
                     let on = !v.picker.borrow().web_only;
                     v.picker.borrow_mut().set_web_only(on);
+                    v.shown = None;
                     cx.notify();
                 }
             }))
@@ -867,20 +875,17 @@ impl Render for ColorPickerView {
         let reset = crate::dialogs::pill_button("pe-picker-reset", tr(s::ColorPickerDialog_Reset).to_string(), false, cx)
             .track_focus(&self.reset_focus)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&reset_focus, cx))
-            .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(|e: &gpui::KeyDownEvent, _, cx| {
                 if matches!(e.keystroke.key.as_str(), "space" | "enter") {
                     cx.stop_propagation();
-                    v.pending_hex.borrow_mut().take();
-                    v.picker.borrow_mut().set_color(initial);
-                    v.shown = None;
-                    cx.notify();
                 }
-            }))
+            })
             // The hex box loses the keyboard to Reset first, which applies its text, then the reset (C#'s order).
             .on_click(cx.listener(move |v, _, _, cx| {
                 v.pending_hex.borrow_mut().take();
                 v.picker.borrow_mut().set_color(initial);
                 v.shown = None;
+                v.shown_hex.clear();
                 cx.notify();
             }));
         let preview = div()
