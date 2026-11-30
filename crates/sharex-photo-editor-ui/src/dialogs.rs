@@ -98,6 +98,13 @@ pub fn owner_blocker(owner: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
             .absolute()
             .inset_0()
             .occlude()
+            // Drawn last, so its text input is the window's: an input method's text, which comes outside key
+            // dispatch, goes nowhere instead of into the owner's focused box, which keeps the focus.
+            .child(gpui::canvas(|_, _, _| (), |_, _, window, cx| {
+                if let Some(focus) = window.focused(cx) {
+                    window.handle_input(&focus, NoTextInput, cx);
+                }
+            }).absolute().inset_0())
             .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
                 cx.defer(move |cx| {
@@ -106,6 +113,33 @@ pub fn owner_blocker(owner: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
             })
             .into_any_element(),
     )
+}
+
+/// The text input of a window with a dialog open over it: it takes no text.
+struct NoTextInput;
+
+impl gpui::InputHandler for NoTextInput {
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut App) -> Option<gpui::UTF16Selection> {
+        None
+    }
+    fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<std::ops::Range<usize>> {
+        None
+    }
+    fn text_for_range(&mut self, _: std::ops::Range<usize>, _: &mut Option<std::ops::Range<usize>>, _: &mut Window, _: &mut App) -> Option<String> {
+        None
+    }
+    fn replace_text_in_range(&mut self, _: Option<std::ops::Range<usize>>, _: &str, _: &mut Window, _: &mut App) {}
+    fn replace_and_mark_text_in_range(&mut self, _: Option<std::ops::Range<usize>>, _: &str, _: Option<std::ops::Range<usize>>, _: &mut Window, _: &mut App) {}
+    fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+    fn bounds_for_range(&mut self, _: std::ops::Range<usize>, _: &mut Window, _: &mut App) -> Option<gpui::Bounds<gpui::Pixels>> {
+        None
+    }
+    fn character_index_for_point(&mut self, _: gpui::Point<gpui::Pixels>, _: &mut Window, _: &mut App) -> Option<usize> {
+        None
+    }
+    fn accepts_text_input(&mut self, _: &mut Window, _: &mut App) -> bool {
+        false
+    }
 }
 
 fn forget(dialog: AnyWindowHandle, cx: &mut App) {
@@ -427,13 +461,9 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
     // `ShowDialog(owner)`: the owner takes no input until the dialog closes.
     if native::set_window_enabled(owner_native, false) {
         let _ = handle.update(cx, |v, _, _| v.disabled_owner = Some(owner_native));
-    } else {
-        // Where the system doesn't disable it, the owner's focused control gives up the keyboard, as an input
-        // method's text reaches it outside key dispatch; it gets it back when the dialog closes.
-        let focus = owner.focused(cx);
-        owner.blur(cx);
-        let _ = handle.update(cx, |v, _, _| v.owner_focus = focus);
     }
+    // The owner redraws with its blocker, which takes its text input.
+    owner.refresh();
     OPENED.with(|o| o.set(o.get() + 1));
     let dialog: AnyWindowHandle = handle.into();
     let _ = handle.update(cx, |v, _, _| v.window = Some(dialog));
@@ -449,8 +479,6 @@ pub struct DialogView {
     owner_rect: Option<(i32, i32, i32, i32)>,
     /// The owner's native handle while this dialog keeps it disabled.
     disabled_owner: Option<isize>,
-    /// The owner's focused control, which had to give up the keyboard ([`open_over`]).
-    owner_focus: Option<gpui::FocusHandle>,
     root: Option<FocusHandle>,
     /// This dialog's window, in [`OpenDialogs`] while it's open.
     window: Option<AnyWindowHandle>,
@@ -462,20 +490,24 @@ impl DialogView {
     fn new(body: Body, owner: AnyWindowHandle, owner_rect: Option<(i32, i32, i32, i32)>, on_closed: Option<OnClosed>, cx: &mut Context<Self>) -> Self {
         // Gone without an answer (ShareX quits): the owner takes input again and the caller still hears.
         cx.on_release(|view, cx| {
-            view.release_owner();
             if let Some(dialog) = view.window.take() {
                 forget(dialog, cx);
             }
+            view.release_owner(cx);
             if let Some(on_closed) = view.on_closed.take() {
                 cx.defer(move |cx| on_closed(None, cx));
             }
         })
         .detach();
-        DialogView { body, on_closed, owner, owner_rect, disabled_owner: None, owner_focus: None, root: None, window: None, fit: Rc::default(), height: Rc::default() }
+        DialogView { body, on_closed, owner, owner_rect, disabled_owner: None, root: None, window: None, fit: Rc::default(), height: Rc::default() }
     }
 
-    fn release_owner(&mut self) {
-        if let Some(native) = self.disabled_owner.take() {
+    /// Enables the owner again once no other editor dialog is open over it (two error messages from one Open, say):
+    /// the last one to close does it. Call it after [`forget`].
+    fn release_owner(&mut self, cx: &App) {
+        if let Some(native) = self.disabled_owner.take()
+            && !blocks(self.owner, cx)
+        {
             native::set_window_enabled(native, true);
         }
     }
@@ -491,17 +523,14 @@ impl DialogView {
     }
 
     fn hand_back(&mut self, on_closed: OnClosed, answer: Option<bool>, front: bool, cx: &mut Context<Self>) {
-        self.release_owner();
         // The owner takes the foreground only from the dialog itself, as Windows gives it back when a modal dialog
         // closes; a dialog closed while another program is in front leaves it there.
         let was_active = front;
         if let Some(dialog) = self.window.take() {
             forget(dialog, cx);
         }
+        self.release_owner(cx);
         let owner = self.owner;
-        if let Some(focus) = self.owner_focus.take() {
-            let _ = owner.update(cx, |_, w, cx| w.focus(&focus, cx));
-        }
         if was_active {
             let _ = owner.update(cx, |_, w, _| w.activate_window());
         }

@@ -80,7 +80,7 @@ fn percent(opacity: i32) -> String {
 
 impl PixelEditorWindow {
     /// `CommitOpacity`: one history state per opacity drag.
-    fn commit_opacity(&mut self) {
+    pub(crate) fn commit_opacity(&mut self) {
         if std::mem::take(&mut self.layers_panel.opacity_changed) {
             self.editor.commit(tr(s::History_Opacity));
         }
