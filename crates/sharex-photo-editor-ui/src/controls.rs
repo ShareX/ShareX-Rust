@@ -61,6 +61,8 @@ pub fn slider_key_value(key: &str, value: f32, min: f32, max: f32) -> Option<f32
 pub struct SliderState {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     dragging: Rc<Cell<bool>>,
+    /// [`crate::dialogs::opened`] when the drag started: a dialog opened since ends it.
+    dialogs: Rc<Cell<u64>>,
 }
 
 impl SliderState {
@@ -86,7 +88,7 @@ pub fn slider(
 ) -> impl IntoElement {
     let p = sharex_theme::photo_editor::palette(&Theme::get(cx).palette);
     let fraction = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
-    let (bounds, dragging) = (state.bounds.clone(), state.dragging.clone());
+    let (bounds, dragging, dialogs) = (state.bounds.clone(), state.dragging.clone(), state.dialogs.clone());
     let on_change = Rc::new(on_change);
     let set_at = {
         let (bounds, on_change) = (bounds.clone(), on_change.clone());
@@ -96,9 +98,10 @@ pub fn slider(
         }
     };
     let press = {
-        let (set_at, dragging) = (set_at.clone(), dragging.clone());
+        let (set_at, dragging, dialogs) = (set_at.clone(), dragging.clone(), dialogs.clone());
         move |e: &MouseDownEvent, window: &mut Window, cx: &mut App| {
             dragging.set(true);
+            dialogs.set(crate::dialogs::opened());
             set_at(e.position.x, window, cx);
         }
     };
@@ -154,14 +157,14 @@ pub fn slider(
                             released.set(false);
                         }
                     });
-                    let (dragging, set_at) = (dragging.clone(), set_at.clone());
+                    let (dragging, set_at, dialogs) = (dragging.clone(), set_at.clone(), dialogs.clone());
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Bubble || !dragging.get() {
                             return;
                         }
-                        // A dialog opened over the window (the keyboard opened it mid-drag) ends it, as the window
-                        // takes no input until it closes.
-                        if e.pressed_button != Some(MouseButton::Left) || crate::dialogs::blocks(window.window_handle(), cx) {
+                        // A dialog opened since it started (the keyboard opened one mid-drag) ends it, open or closed
+                        // again, as the window loses the pointer to it.
+                        if e.pressed_button != Some(MouseButton::Left) || dialogs.get() != crate::dialogs::opened() {
                             dragging.set(false);
                             return;
                         }

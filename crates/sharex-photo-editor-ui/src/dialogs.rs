@@ -30,6 +30,17 @@ struct OpenDialogs(Vec<(AnyWindowHandle, AnyWindowHandle)>);
 
 impl Global for OpenDialogs {}
 
+thread_local! {
+    /// How many editor dialogs opened this run: a drag that started before one opened ends with it, as a disabled
+    /// owner loses the pointer on Windows.
+    static OPENED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The number of editor dialogs opened so far ([`OPENED`]).
+pub fn opened() -> u64 {
+    OPENED.with(Cell::get)
+}
+
 /// Whether an editor dialog over `owner` is open.
 pub fn blocks(owner: AnyWindowHandle, cx: &App) -> bool {
     cx.try_global::<OpenDialogs>().is_some_and(|d| d.0.iter().any(|(o, _)| *o == owner))
@@ -56,6 +67,14 @@ fn guard_keys(cx: &mut App) {
 /// The key listener a dialog owner's root takes first: GPUI still runs the first capture listener of a keystroke the
 /// guard stopped, so it stops there too.
 pub fn stop_keys_while_blocked(_: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App) {
+    if blocks(window.window_handle(), cx) {
+        cx.stop_propagation();
+    }
+}
+
+/// The same for key releases, which the guard doesn't see: a release can't finish a keyboard press on a control
+/// (a button's Space) while a dialog is open over it.
+pub fn stop_key_ups_while_blocked(_: &gpui::KeyUpEvent, window: &mut Window, cx: &mut App) {
     if blocks(window.window_handle(), cx) {
         cx.stop_propagation();
     }
@@ -281,6 +300,8 @@ impl Render for PromptForm {
             // gives the box the keyboard and leaves the caret.
             let inset = gpui::component::Size::XSmall.input_px();
             let room = move || sharex_ui::text_menu::beside_text(div().flex_1().flex_basis(px(0.0)).mx(inset).cursor_text());
+            // The focused 2px outline is the 1px border and a 1px ring just inside it, so the box is laid out with a
+            // 1px border either way, as `text_menu::frame` takes it for its press target.
             let field = div()
                 .w_full()
                 .min_h(px(100.0))
@@ -288,7 +309,12 @@ impl Render for PromptForm {
                 .bg(hsla(c::FIELD))
                 .text_color(hsla(c::TEXT))
                 .flex()
-                .map(|d| if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)).py(px(1.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)).py(px(2.0)) })
+                .border_1()
+                .border_color(hsla(if focused { accent } else { c::FIELD_BORDER }))
+                .px(px(5.0))
+                .py(px(2.0))
+                .relative()
+                .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(1.0)).border_1().border_color(hsla(accent))))
                 .child(sharex_ui::text_menu::frame(true))
                 .child(
                     div()
@@ -401,7 +427,14 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
     // `ShowDialog(owner)`: the owner takes no input until the dialog closes.
     if native::set_window_enabled(owner_native, false) {
         let _ = handle.update(cx, |v, _, _| v.disabled_owner = Some(owner_native));
+    } else {
+        // Where the system doesn't disable it, the owner's focused control gives up the keyboard, as an input
+        // method's text reaches it outside key dispatch; it gets it back when the dialog closes.
+        let focus = owner.focused(cx);
+        owner.blur(cx);
+        let _ = handle.update(cx, |v, _, _| v.owner_focus = focus);
     }
+    OPENED.with(|o| o.set(o.get() + 1));
     let dialog: AnyWindowHandle = handle.into();
     let _ = handle.update(cx, |v, _, _| v.window = Some(dialog));
     cx.default_global::<OpenDialogs>().0.push((owner_handle, dialog));
@@ -416,6 +449,8 @@ pub struct DialogView {
     owner_rect: Option<(i32, i32, i32, i32)>,
     /// The owner's native handle while this dialog keeps it disabled.
     disabled_owner: Option<isize>,
+    /// The owner's focused control, which had to give up the keyboard ([`open_over`]).
+    owner_focus: Option<gpui::FocusHandle>,
     root: Option<FocusHandle>,
     /// This dialog's window, in [`OpenDialogs`] while it's open.
     window: Option<AnyWindowHandle>,
@@ -436,7 +471,7 @@ impl DialogView {
             }
         })
         .detach();
-        DialogView { body, on_closed, owner, owner_rect, disabled_owner: None, root: None, window: None, fit: Rc::default(), height: Rc::default() }
+        DialogView { body, on_closed, owner, owner_rect, disabled_owner: None, owner_focus: None, root: None, window: None, fit: Rc::default(), height: Rc::default() }
     }
 
     fn release_owner(&mut self) {
@@ -464,6 +499,9 @@ impl DialogView {
             forget(dialog, cx);
         }
         let owner = self.owner;
+        if let Some(focus) = self.owner_focus.take() {
+            let _ = owner.update(cx, |_, w, cx| w.focus(&focus, cx));
+        }
         if was_active {
             let _ = owner.update(cx, |_, w, _| w.activate_window());
         }
@@ -574,7 +612,7 @@ impl Render for DialogView {
             Body::Form { content, .. } => div().p(px(16.0)).flex().flex_col().child(content.clone()).child(buttons.mt(px(12.0))),
         };
         let _ = window;
-        sharex_ui::focus::tab_navigation(div().id("pe-dialog").capture_key_down(stop_keys_while_blocked))
+        sharex_ui::focus::tab_navigation(div().id("pe-dialog").capture_key_down(stop_keys_while_blocked).capture_key_up(stop_key_ups_while_blocked))
             .when_some(self.root.clone(), |d, root| d.track_focus(&root))
             .size_full()
             .bg(hsla(c::CHROME))
