@@ -1158,11 +1158,6 @@ fn mask_tolerance(name: &str) -> (u8, usize) {
     if name.starts_with("combine/") && name.ends_with(".21") && in_scenario_with(name, "option exclude 3 click; dumpcombine; option combine 0 click; dumpcombine") {
         return (255, 16);
     }
-    // A Type Mask with faux bold: the glyphs' outline stroked by tiny-skia's stroker, not by Skia's glyph emboldening
-    // (#879). Measured: 56 values up to 64 levels apart along the stroked edges. Without faux bold the masks are exact.
-    if in_scenario_with(name, "option fauxbold 19 click; endtext 1") {
-        return (64, 64);
-    }
     (0, 0)
 }
 

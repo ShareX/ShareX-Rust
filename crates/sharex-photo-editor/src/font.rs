@@ -188,10 +188,21 @@ impl Font {
         .unwrap_or(0.0)
     }
 
-    /// Adds the outlines of `text` with its baseline origin at `origin` to `pb` (`SKFont.GetTextPath`), with the
-    /// fake italic skew, and with fake bold each glyph grown on its own, as Skia's scaler context grows each glyph
-    /// path ([`embolden`]).
+    /// Adds the outlines of `text` with its baseline origin at `origin` to `pb`, as `DrawText` draws them: with the
+    /// fake italic skew, and with fake bold each glyph grown on its own by [`Self::embolden_width`], as Skia's scaler
+    /// context grows each glyph path ([`embolden`]).
     pub fn append_text_path(&self, pb: &mut PathBuilder, text: &str, origin: Point) {
+        self.append_glyphs(pb, text, origin, self.embolden_width());
+    }
+
+    /// The outlines as `SKFont.GetTextPath` returns them. Skia builds text paths at 64 px and scales them
+    /// (`setupForAsPaths`), so fake bold grows each glyph by the width for 64 px scaled back: a 32nd of the size,
+    /// whatever the size.
+    pub fn append_text_path_as_path(&self, pb: &mut PathBuilder, text: &str, origin: Point) {
+        self.append_glyphs(pb, text, origin, self.size / 32.0);
+    }
+
+    fn append_glyphs(&self, pb: &mut PathBuilder, text: &str, origin: Point, bold_width: f32) {
         self.with_face(|face| {
             let s = self.scale(face);
             let mut x = origin.x;
@@ -202,7 +213,7 @@ impl Font {
                     let mut sink = Sink { pb: &mut one, x, y: origin.y, scale: s, skew: self.skew_x };
                     face.outline_glyph(glyph, &mut sink);
                     if let Some(path) = one.finish() {
-                        pb.push_path(&embolden(&path, self.embolden_width()));
+                        pb.push_path(&embolden(&path, bold_width));
                     }
                 } else {
                     let mut sink = Sink { pb: &mut *pb, x, y: origin.y, scale: s, skew: self.skew_x };
@@ -352,7 +363,8 @@ fn first_direction_clockwise(path: &Path) -> Option<bool> {
                 a.x as f64 * b.y as f64 - b.x as f64 * a.y as f64
             })
             .sum();
-        if area != 0.0 && best.is_none_or(|(y, _)| max_y > y) {
+        // On a tie the later contour wins, as in Skia.
+        if area != 0.0 && best.is_none_or(|(y, _)| max_y >= y) {
             best = Some((max_y, area));
         }
     }

@@ -246,18 +246,32 @@ impl TextContent {
         width
     }
 
-    /// Adds a run's outlines, a character at a time with tracking.
+    /// Adds a run's outlines as `GetTextPath` builds them, a character at a time with tracking.
     fn append_run(&self, pb: &mut PathBuilder, font: &Font, text: &str, origin: Point) {
+        if self.tracking == 0.0 {
+            font.append_text_path_as_path(pb, text, origin);
+            return;
+        }
         for (piece, at) in self.run_pieces(font, text, origin) {
-            font.append_text_path(pb, &piece, at);
+            font.append_text_path_as_path(pb, &piece, at);
         }
     }
 
-    /// What `DrawRun` draws with one `DrawText` each: the whole run without tracking; with tracking, each UTF-16 unit
-    /// (an empty piece for each half of a surrogate pair draws nothing but still adds the tracking).
+    /// The glyphs `DrawRun` draws, each blended on its own as Skia blends each glyph of a `DrawText`: without tracking,
+    /// each character at the advances; with tracking, each UTF-16 unit (an empty piece for each half of a surrogate
+    /// pair draws nothing but still adds the tracking).
     fn run_pieces(&self, font: &Font, text: &str, origin: Point) -> Vec<(String, Point)> {
         if self.tracking == 0.0 {
-            return vec![(text.to_string(), origin)];
+            let mut x = origin.x;
+            return text
+                .chars()
+                .map(|c| {
+                    let s = c.to_string();
+                    let at = Point::new(x, origin.y);
+                    x += font.measure_text(&s);
+                    (s, at)
+                })
+                .collect();
         }
         let mut pieces = Vec::new();
         let mut x = origin.x;
@@ -343,7 +357,7 @@ impl TextContent {
         let mut fill = paint(self.color);
         fill.anti_alias = self.anti_alias != TextAntiAlias::None;
         for run in self.layout(&font) {
-            // Each `DrawText` call blends on its own, so with tracking overlapping characters build up, as in C#.
+            // Each glyph blends on its own, so overlapping characters build up, as in C#.
             for (piece, at) in self.run_pieces(&font, &run.text, run.origin) {
                 let mut pb = PathBuilder::new();
                 font.append_text_path(&mut pb, &piece, at);
