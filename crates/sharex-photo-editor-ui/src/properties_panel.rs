@@ -112,7 +112,7 @@ impl PropertiesPanel {
     /// A panel not drawn this frame ends its sliders' drags and closes its list. Behind another tab of a dock that
     /// shows (`dock_shown`), it hands back its adjustment editor to drop: shown again, it is made anew, as C#'s panel
     /// refreshes when its tab is selected. The whole dock hidden keeps it, as C# keeps the panel.
-    pub(crate) fn end_frame(&mut self, dock_shown: bool) -> Option<gpui::Entity<crate::form::FormView>> {
+    pub(crate) fn end_frame(&mut self, dock_shown: bool, cx: &mut gpui::App) -> Option<gpui::Entity<crate::form::FormView>> {
         if !self.drawn {
             for (slider, _) in self.sliders.values() {
                 slider.end_drag();
@@ -120,6 +120,11 @@ impl PropertiesPanel {
             self.open_combo = None;
             if dock_shown {
                 return self.adjustment_form.take().map(|(form, _)| form);
+            }
+            // Kept while the dock is hidden, its open list closes.
+            if let Some((form, _)) = &self.adjustment_form {
+                let form = form.clone();
+                cx.defer(move |cx| form.update(cx, |form, cx| form.close_lists(cx)));
             }
         }
         None
@@ -773,12 +778,12 @@ impl PhotoEditorWindow {
     pub(crate) fn properties_typing(&self, window: &Window, cx: &gpui::App) -> bool {
         self.properties.open_combo.is_some()
             || self.properties_text_focused(window, cx)
-            || self.properties.adjustment_form.as_ref().is_some_and(|(form, _)| form.read(cx).typing(window, cx))
+            || (self.properties.drawn && self.properties.adjustment_form.as_ref().is_some_and(|(form, _)| form.read(cx).typing(window, cx)))
     }
 
     /// The keyboard is in the panel's adjustment editor: Tab moves it on there, as in a dialog's form.
     pub(crate) fn properties_form_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.properties.adjustment_form.as_ref().is_some_and(|(form, _)| form.read(cx).focused(window, cx))
+        self.properties.drawn && self.properties.adjustment_form.as_ref().is_some_and(|(form, _)| form.read(cx).focused(window, cx))
     }
 
     /// A check box of the panel; `toggle` gets the new state.

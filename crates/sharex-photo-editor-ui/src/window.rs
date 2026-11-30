@@ -1361,7 +1361,7 @@ impl Render for PhotoEditorWindow {
         let dock = vis.dock.then(|| (crate::dock_view::dock_gutter(self, dock_width, cx), crate::dock_view::dock_view(self, window, cx)));
         // A drag on a Brushes panel that isn't drawn this frame (hidden, another tab) ends there.
         self.brushes.end_frame();
-        if let Some(form) = self.properties.end_frame(vis.dock) {
+        if let Some(form) = self.properties.end_frame(vis.dock, cx) {
             form.read(cx).release_images(window);
         }
         if !self.layers.drawn {

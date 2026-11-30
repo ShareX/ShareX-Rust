@@ -429,6 +429,13 @@ impl FormView {
         }
     }
 
+    /// Closes an open combo list (the form is no longer shown).
+    pub fn close_lists(&mut self, cx: &mut Context<FormView>) {
+        if self.open_combo.take().is_some() {
+            cx.notify();
+        }
+    }
+
     /// `IsTextInput` in the form: one of its number or text boxes has the keyboard, or a combo's list is open.
     pub fn typing(&self, window: &Window, cx: &App) -> bool {
         self.open_combo.is_some()

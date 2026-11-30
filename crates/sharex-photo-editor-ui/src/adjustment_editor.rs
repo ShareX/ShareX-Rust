@@ -867,16 +867,17 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
         });
     }
     form.on_change(layer_row, move |form, _, cx| measure(form, cx));
-    if measures_target_when_made(context.as_deref()) {
+    if measures_target_when_made(context.as_deref(), &settings.borrow()) {
         measure_target(&mut settings.borrow_mut(), target.as_deref(), None, (0, 0), false);
     }
 }
 
 /// Whether the editor measures the target as it is made (`MeasureTarget()` in the constructor). The Properties
-/// panel's doesn't (D090): it would measure the image the layer already adjusts and write over the layer's saved
-/// statistics with no history step; ticking Use Selection in Target measures it.
-fn measures_target_when_made(context: Option<&MatchContext>) -> bool {
-    !context.is_some_and(|c| c.live_target)
+/// panel's does only for a layer with no target statistics yet (D090): otherwise it would measure the image the layer
+/// already adjusts and write over the layer's saved statistics with no history step; ticking Use Selection in Target
+/// measures it.
+fn measures_target_when_made(context: Option<&MatchContext>, settings: &AdjustmentSettings) -> bool {
+    !context.is_some_and(|c| c.live_target) || settings.get("target.meanL", f32::NAN).is_nan()
 }
 
 /// A `TextBlock.header`: semibold, #EDEDED.
@@ -1207,9 +1208,13 @@ mod tests {
     #[test]
     fn the_panels_match_color_editor_keeps_the_layers_target_statistics() {
         let context = |live_target| MatchContext { target_doc: 1, target_layer: None, label: String::new(), target_has_selection: false, live_target, docs: Vec::new() };
-        assert!(measures_target_when_made(None));
-        assert!(measures_target_when_made(Some(&context(false))));
-        assert!(!measures_target_when_made(Some(&context(true))));
+        let mut s = AdjustmentSettings::new(AdjustmentKind::MatchColor);
+        // A layer with no target statistics yet is measured, as C# measures it.
+        assert!(measures_target_when_made(Some(&context(true)), &s));
+        color_match::store(&mut s, "target", color_match::Statistics::default());
+        assert!(measures_target_when_made(None, &s));
+        assert!(measures_target_when_made(Some(&context(false)), &s));
+        assert!(!measures_target_when_made(Some(&context(true)), &s));
     }
 
     #[test]
