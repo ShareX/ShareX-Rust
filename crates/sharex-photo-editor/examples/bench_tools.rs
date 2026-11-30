@@ -328,6 +328,19 @@ fn main() {
         m.select(h, ToolId::PathSelection);
         m.set_option(h, "combine", OptionValue::Click);
     });
+    for (name, mode, kind) in [("rectangle in pixels", 2usize, ToolId::Rectangle), ("ellipse in pixels", 2, ToolId::Ellipse), ("gear as a shape layer", 0, ToolId::CustomShape)] {
+        managed(&image, &format!("{name}, 1600 x 900"), 3, &|m, h| {
+            set_shape_settings(ShapeSettings::default());
+            m.select(h, kind);
+            m.set_option(h, "mode", OptionValue::Index(mode));
+            if kind == ToolId::CustomShape {
+                m.set_option(h, "custom", OptionValue::Index(8));
+            }
+            m.pointer_down(h, &at(160.0, 90.0));
+            m.pointer_move(h, &at(1760.0, 990.0));
+            m.pointer_up(h, &at(1760.0, 990.0));
+        });
+    }
     tool(&image, "artboard around the layer", ToolId::Artboard, 3, &|t, h| {
         t.pointer_down(h, &at(0.0, 0.0));
         t.pointer_move(h, &at(1920.0, 1080.0));
