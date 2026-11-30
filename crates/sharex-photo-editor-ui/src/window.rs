@@ -52,6 +52,8 @@ pub struct PhotoEditorWindow {
     pub(crate) background: sharex_photo_editor::color::Color,
     /// The tools and what the canvas keeps for them.
     pub(crate) tools: crate::tool_host::ToolState,
+    /// The toolbar's open flyout and held press.
+    pub(crate) toolbar: crate::toolbar::ToolbarState,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
     closing_confirmed: bool,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
@@ -180,6 +182,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             side: Default::default(),
             colors: crate::color_panels::ColorPanels::new(window, cx),
             tools: Default::default(),
+            toolbar: Default::default(),
             foreground: sharex_photo_editor::color::Color::parse_hex(&settings_foreground).unwrap_or(sharex_photo_editor::color::Color::BLACK),
             background: sharex_photo_editor::color::Color::parse_hex(&settings_background).unwrap_or(sharex_photo_editor::color::Color::WHITE),
             outline: None,
@@ -880,7 +883,17 @@ impl PhotoEditorWindow {
     fn canvas_area(&mut self, rulers: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (overlay, outline) = self.tool_overlay(window, cx);
         let cursor = self.tool_cursor(outline);
-        let accent = accent_border(cx);
+        // `OverlayContext.AccentBrush` is the ShareX accent (`ShareX.Color.Accent.Start`), its labels `AccentTextBrush`.
+        let palette = sharex_theme::photo_editor::palette(&Theme::get(cx).palette);
+        let accent = palette.accent_start;
+        let item_options = crate::doc_items::ItemOptions {
+            show_slices: self.settings.show_slices,
+            show_notes: self.settings.show_notes,
+            show_count: self.settings.show_count,
+            active_tool: self.active_tool(),
+            accent,
+            accent_text: palette.accent_text,
+        };
         let selection = self.pending_selection.take();
         let entry = self.active.map(|i| &self.docs[i]);
         let frame = entry.map(|e| CanvasFrame {
@@ -897,6 +910,7 @@ impl PhotoEditorWindow {
             pending_guide: None,
             zoomed: self.zoomed.as_ref().filter(|(k, _, _)| k.doc == e.id).map(|(_, r, image)| (*r, image.clone())),
             selection,
+            items: crate::doc_items::build(&e.doc, &crate::tool_host::tool_view(&e.view, e.ants_phase), &item_options),
             overlay,
             accent,
         });
@@ -1187,6 +1201,10 @@ impl Render for PhotoEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let (font, line_height) = (theme.font_family, theme.line_height);
+        // `ActivateView`'s Deactivate and Activate, before anything is drawn for the document now active.
+        if self.tools.manager_made() {
+            self.sync_tool_document(window, cx);
+        }
         self.update_active(window);
         // The selection's edges for this frame; an overlay they no longer need leaves the GPU atlas now, also when
         // the last document closed.
@@ -1245,15 +1263,20 @@ impl Render for PhotoEditorWindow {
         if !self.layers.drawn {
             self.layers.hidden();
         }
+        if !vis.toolbar {
+            self.toolbar = Default::default();
+        }
+        let toolbar = vis.toolbar.then(|| self.toolbar(toolbar_width(self.settings.toolbar_two_columns), cx));
         let body = div()
             .flex_1()
             .min_h_0()
             .flex()
-            .when(vis.toolbar, |d| d.child(div().flex_none().w(px(toolbar_width(self.settings.toolbar_two_columns))).mr(px(m::TOOLBAR_MARGIN_RIGHT)).bg(hsla(c::CHROME))))
+            .when_some(toolbar, |d, toolbar| d.child(div().flex_none().mr(px(m::TOOLBAR_MARGIN_RIGHT)).h_full().child(toolbar)))
             .child(center)
             .when_some(dock, |d, (gutter, dock)| d.child(gutter).child(div().flex_none().w(px(dock_width)).h_full().child(dock)));
         let menu_layer = self.menu_layer(cx);
         let dock_menu = crate::dock_view::dock_menu_layer(self, cx);
+        let tool_flyout = self.toolbar_flyout_layer(cx);
         div()
             .id("photo-editor")
             .track_focus(&self.focus)
@@ -1344,6 +1367,7 @@ impl Render for PhotoEditorWindow {
             .child(status_bar(zoom, info, cursor_info, self.status_text.clone().unwrap_or_default(), line_height))
             .children(menu_layer)
             .children(dock_menu)
+            .children(tool_flyout)
             // While a dialog is open, a press anywhere brings it to the front.
             .children(crate::dialogs::owner_blocker(window.window_handle(), cx))
             .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
