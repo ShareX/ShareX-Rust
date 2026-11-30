@@ -105,13 +105,9 @@ pub(super) fn run(editor: &mut Editor, id: &str) -> bool {
             editor.commit(tr(text::Command_DeleteLayer));
         }
         "layer.visible" => {
-            // `ToggleLayerVisible` without Alt (Alt+click in the Layers panel shows only that layer).
-            let Some(sprite) = editor.sprite_mut() else { return true };
-            let Some(layer) = sprite.active_layer().and_then(|l| sprite.find_layer_mut(l)) else { return true };
-            layer.visible = !layer.visible;
-            let visible = layer.visible;
-            sprite.touch();
-            editor.commit(tr(if visible { text::History_ShowLayer } else { text::History_HideLayer }));
+            if let Some(layer) = editor.sprite().and_then(|s| s.active_layer()) {
+                toggle_layer_visible(editor, layer, false);
+            }
         }
         "layer.lock" => {
             let Some(sprite) = editor.sprite_mut() else { return true };
@@ -346,6 +342,46 @@ fn paste_frames(editor: &mut Editor) {
     }
 }
 
+/// `ToggleLayerVisible`: shows or hides a layer; with Alt (`solo`) shows only it (and the groups it is in, and what is
+/// in it when it is a group), or, when it is shown alone already, everything again.
+pub fn toggle_layer_visible(editor: &mut Editor, layer: LayerId, solo: bool) {
+    editor.commit_floating();
+    let Some(sprite) = editor.sprite_mut() else { return };
+    if sprite.find_layer(layer).is_none() {
+        return;
+    }
+    if solo {
+        let is_group = sprite.find_layer(layer).is_some_and(Layer::is_group);
+        let others: Vec<LayerId> = sprite
+            .all_layers()
+            .iter()
+            .map(|l| l.id)
+            .filter(|&l| l != layer && !(sprite.find_layer(l).is_some_and(Layer::is_group) && sprite.is_descendant_of(layer, l)) && !(is_group && sprite.is_descendant_of(l, layer)))
+            .collect();
+        let any_shown = others.iter().any(|&l| sprite.find_layer(l).is_some_and(|l| l.visible));
+        for id in others {
+            if let Some(l) = sprite.find_layer_mut(id) {
+                l.visible = !any_shown;
+            }
+        }
+        let mut at = Some(layer);
+        while let Some(id) = at.filter(|&id| id != LayerId::ROOT) {
+            if let Some(l) = sprite.find_layer_mut(id) {
+                l.visible = true;
+            }
+            at = sprite.parent_of(id);
+        }
+        sprite.touch();
+        editor.commit(tr(text::History_SoloLayer));
+        return;
+    }
+    let Some(l) = sprite.find_layer_mut(layer) else { return };
+    l.visible = !l.visible;
+    let visible = l.visible;
+    sprite.touch();
+    editor.commit(tr(if visible { text::History_ShowLayer } else { text::History_HideLayer }));
+}
+
 /// `UniqueLayerName`: the base name with the lowest number no layer has (`Layer 3`).
 fn unique_layer_name(sprite: &Sprite, base: &str) -> String {
     let names: HashSet<String> = sprite.all_layers().iter().map(|l| l.name.clone()).collect();
@@ -517,8 +553,162 @@ pub fn remove_palette_color(editor: &mut Editor, index: usize) {
     editor.commit(tr(text::Palette_RemoveColor));
 }
 
+/// `ReplacePaletteColor`: palette colour `index` becomes `color`, and the pixels of unlocked layers that used it
+/// (matched without alpha) take it too, keeping their own alpha unless the new colour is translucent; the foreground
+/// and background follow.
+pub fn replace_palette_color(editor: &mut Editor, index: usize, color: u32) {
+    if editor.sprite().is_none_or(|s| index >= s.palette.len() || s.palette[index] == color) {
+        return;
+    }
+    editor.commit_floating();
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let old = sprite.palette[index];
+    sprite.palette[index] = color;
+    let mut done = HashSet::new();
+    for layer in sprite.pixel_layer_ids() {
+        if sprite.is_effectively_locked(layer) {
+            continue;
+        }
+        for frame in 0..sprite.frame_count() {
+            let Some(cel) = sprite.get_cel(layer, frame) else { continue };
+            if !done.insert(cel.image) {
+                continue;
+            }
+            let uses = sprite.get_buffer(layer, frame).is_some_and(|b| b.pixels().iter().any(|&p| p >> 24 != 0 && (p & 0xFF_FFFF) == (old & 0xFF_FFFF)));
+            if !uses {
+                continue;
+            }
+            let target = sprite.get_writable(layer, frame);
+            for p in target.pixels_mut() {
+                if *p >> 24 != 0 && (*p & 0xFF_FFFF) == (old & 0xFF_FFFF) {
+                    *p = if color >> 24 == 255 { (color & 0xFF_FFFF) | (*p & 0xFF00_0000) } else { color };
+                }
+            }
+        }
+    }
+    if editor.foreground() == old {
+        editor.set_foreground(color);
+    }
+    if editor.background() == old {
+        editor.set_background(color);
+    }
+    editor.commit(tr(text::History_EditPaletteColor));
+}
+
+/// `LayersPanel.DropLayer`: a dragged layer goes to a slot between the listed rows: above the row at that slot (in
+/// that row's group), or below everything at the root's bottom. Dropping it on itself, into itself, or just below
+/// itself in the same group leaves it. Returns whether it moved.
+pub fn drop_layer(editor: &mut Editor, layer: LayerId, slot: usize) -> bool {
+    let Some(sprite) = editor.sprite() else { return false };
+    if sprite.find_layer(layer).is_none() {
+        return false;
+    }
+    let rows: Vec<LayerId> = sprite.root().rows(false).iter().map(|l| l.id).collect();
+    let slot = slot.min(rows.len());
+    let target = rows.get(slot).copied();
+    let is_group = sprite.find_layer(layer).is_some_and(Layer::is_group);
+    if target == Some(layer) || target.is_some_and(|t| is_group && sprite.is_descendant_of(t, layer)) {
+        return false;
+    }
+    if slot > 0 && rows[slot - 1] == layer && target.is_none_or(|t| sprite.parent_of(t) == sprite.parent_of(layer)) {
+        return false;
+    }
+    editor.commit_floating();
+    let Some(sprite) = editor.sprite_mut() else { return false };
+    let (parent, index) = match target {
+        None => (LayerId::ROOT, 0),
+        Some(t) => {
+            let parent = sprite.parent_of(t).unwrap_or(LayerId::ROOT);
+            // The target's place without the dragged layer, as C# finds it after `RemoveLayer`.
+            let index = children(sprite, parent).iter().filter(|&&(id, _)| id != layer).position(|&(id, _)| id == t).map_or(0, |i| i as i32 + 1);
+            (parent, index)
+        }
+    };
+    sprite.move_layer(layer, parent, index);
+    sprite.set_active_layer(Some(layer));
+    editor.commit(tr(text::History_ReorderLayer));
+    true
+}
+
 fn sort_palette(editor: &mut Editor, by: SortBy, name: &str) {
     let Some(sprite) = editor.sprite() else { return };
     let sorted = palettes::sort(&sprite.palette, by);
     set_palette(editor, sorted, name);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::ToolManager;
+
+    fn names(editor: &Editor) -> Vec<String> {
+        editor.sprite().unwrap().root().rows(false).iter().map(|l| l.name.clone()).collect()
+    }
+
+    #[test]
+    fn a_dropped_layer_goes_above_the_row_at_its_slot() {
+        let mut editor = Editor::new(crate::settings::EditorSettings::default());
+        let mut tools = ToolManager::new();
+        tools.open_sprite(&mut editor, Sprite::create(4, 4, "s", "A", 0), None);
+        for name in ["B", "C"] {
+            let sprite = editor.sprite_mut().unwrap();
+            let layer = sprite.create_pixel_layer(name);
+            let id = layer.id;
+            let active = sprite.active_layer();
+            sprite.add_layer(layer, active);
+            sprite.set_active_layer(Some(id));
+        }
+        // Rows top to bottom: C, B, A.
+        assert_eq!(names(&editor), ["C", "B", "A"]);
+        let a = editor.sprite().unwrap().root().rows(false)[2].id;
+        // Slot 0: above C.
+        assert!(drop_layer(&mut editor, a, 0));
+        assert_eq!(names(&editor), ["A", "C", "B"]);
+        // Just below itself: stays.
+        assert!(!drop_layer(&mut editor, a, 1));
+        // Past the last row: the bottom.
+        assert!(drop_layer(&mut editor, a, 3));
+        assert_eq!(names(&editor), ["C", "B", "A"]);
+    }
+
+    #[test]
+    fn a_commit_to_a_full_history_still_moves_its_revision() {
+        // The panels' pictures are keyed on the revision: the index stops moving once the oldest states are dropped.
+        let mut editor = Editor::new(crate::settings::EditorSettings::default());
+        let mut tools = ToolManager::new();
+        tools.open_sprite(&mut editor, Sprite::create(4, 4, "s", "A", 0), None);
+        let max = editor.sprite().unwrap().history().max_states();
+        for _ in 0..max + 5 {
+            editor.commit("step");
+        }
+        let (index, revision) = { let h = editor.sprite().unwrap().history(); (h.index(), h.revision()) };
+        editor.commit("step");
+        let h = editor.sprite().unwrap().history();
+        assert_eq!(h.index(), index);
+        assert_ne!(h.revision(), revision);
+    }
+
+    #[test]
+    fn alt_on_an_eye_shows_only_that_layer_then_all_again() {
+        let mut editor = Editor::new(crate::settings::EditorSettings::default());
+        let mut tools = ToolManager::new();
+        tools.open_sprite(&mut editor, Sprite::create(4, 4, "s", "A", 0), None);
+        for name in ["B", "C"] {
+            let sprite = editor.sprite_mut().unwrap();
+            let layer = sprite.create_pixel_layer(name);
+            let id = layer.id;
+            let active = sprite.active_layer();
+            sprite.add_layer(layer, active);
+            sprite.set_active_layer(Some(id));
+        }
+        let visible = |e: &Editor| e.sprite().unwrap().root().rows(false).iter().map(|l| l.visible).collect::<Vec<_>>();
+        let b = editor.sprite().unwrap().root().rows(false)[1].id;
+        toggle_layer_visible(&mut editor, b, true);
+        assert_eq!(visible(&editor), [false, true, false]);
+        toggle_layer_visible(&mut editor, b, true);
+        assert_eq!(visible(&editor), [true, true, true]);
+        toggle_layer_visible(&mut editor, b, false);
+        assert_eq!(visible(&editor), [true, false, true]);
+        assert_eq!(editor.sprite().unwrap().history().names().last(), Some(tr(text::History_HideLayer)));
+    }
 }

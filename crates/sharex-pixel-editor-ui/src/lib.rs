@@ -15,6 +15,13 @@
 mod brush_library;
 mod canvas;
 mod clipboard;
+mod color_panel;
+mod layers_panel;
+mod palette_panel;
+mod panels;
+mod preview_panel;
+mod thumbs;
+mod tiles_panel;
 mod command_palette;
 mod command_run;
 pub mod commands;
