@@ -14,6 +14,8 @@ use sharex_photo_editor::commands::{CommandOutcome, MaskMode};
 use sharex_photo_editor::geometry::Matrix;
 use sharex_photo_editor::imaging::mask_ops;
 use sharex_photo_editor::kinds::FillKind;
+use sharex_photo_editor::shape::StrokePosition;
+use sharex_photo_editor::text::TextAlignment;
 use sharex_photo_editor::layer::{Layer, LayerContent};
 use sharex_photo_editor::tools::dotnet_fixed;
 use sharex_ui::hsla;
@@ -24,8 +26,44 @@ use crate::window::PhotoEditorWindow;
 /// How long slider changes settle before they are one history step (`_commitTimer`).
 const SETTLE_MS: u64 = 600;
 
-/// The number boxes the panel has, by id: (min, max).
-pub(crate) const NUMBERS: [(&str, f64, f64); 3] = [("pe-prop-frame-stroke", 0.0, 100.0), ("pe-prop-fill-angle", -180.0, 180.0), ("pe-prop-fill-scale", 1.0, 1000.0)];
+/// The number boxes the panel has, by id: (min, max, step, format), as the C# makes them.
+pub(crate) const NUMBERS: [(&str, f64, f64, f64, &str); 11] = [
+    ("pe-prop-frame-stroke", 0.0, 100.0, 1.0, "0"),
+    ("pe-prop-fill-angle", -180.0, 180.0, 1.0, "0"),
+    ("pe-prop-fill-scale", 1.0, 1000.0, 1.0, "0"),
+    ("pe-prop-text-size", 1.0, 1296.0, 0.5, "0.#"),
+    ("pe-prop-text-leading", 0.5, 5.0, 0.05, "0.00"),
+    ("pe-prop-text-tracking", -1000.0, 10000.0, 10.0, "0"),
+    ("pe-prop-shape-width", 0.0, 200.0, 0.5, "0.#"),
+    ("pe-prop-art-w", 1.0, 30000.0, 1.0, "0"),
+    ("pe-prop-art-h", 1.0, 30000.0, 1.0, "0"),
+    ("pe-prop-art-x", -30000.0, 30000.0, 1.0, "0"),
+    ("pe-prop-art-y", -30000.0, 30000.0, 1.0, "0"),
+];
+
+/// The text alignments in the order of the combo (`Enum.GetValues<TextAlignment>`).
+const ALIGNMENTS: [(TextAlignment, Key); 4] = [
+    (TextAlignment::Left, s::Enum_TextAlignment_Left),
+    (TextAlignment::Center, s::Enum_TextAlignment_Center),
+    (TextAlignment::Right, s::Enum_TextAlignment_Right),
+    (TextAlignment::Justify, s::Enum_TextAlignment_Justify),
+];
+
+/// The stroke positions in the order of the combo (`Enum.GetValues<StrokePosition>`).
+const STROKE_POSITIONS: [(StrokePosition, Key); 3] =
+    [(StrokePosition::Outside, s::Enum_StrokePosition_Outside), (StrokePosition::Inside, s::Enum_StrokePosition_Inside), (StrokePosition::Center, s::Enum_StrokePosition_Center)];
+
+/// A float in .NET's `0.#`: rounded as .NET rounds a float (7 significant digits first), the `.0` of a whole number
+/// left out.
+fn one_decimal(v: f32) -> String {
+    let text = dotnet_fixed(v, 1);
+    text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
+}
+
+/// A shape's path bounds as the panel shows them (`{0:0.#}`).
+pub(crate) fn shape_bounds_text(left: f32, top: f32, width: f32, height: f32) -> String {
+    format!("W: {} px   H: {} px\nX: {} px   Y: {} px", one_decimal(width), one_decimal(height), one_decimal(left), one_decimal(top))
+}
 
 /// The fill kinds in the order of the combo (`Enum.GetValues<FillKind>`).
 const FILL_KINDS: [(FillKind, Key); 3] = [(FillKind::SolidColor, s::Enum_FillKind_SolidColor), (FillKind::Gradient, s::Enum_FillKind_Gradient), (FillKind::Pattern, s::Enum_FillKind_Pattern)];
@@ -38,6 +76,8 @@ pub(crate) struct PropertiesPanel {
     open_combo: Option<&'static str>,
     /// The document and layer the controls were made for: another one gets new controls (`Refresh` rebuilds them).
     shown_for: Option<(u64, Option<sharex_photo_editor::layer::LayerId>, bool)>,
+    /// The text layer's content box and its change subscription, made for the layer shown.
+    text_area: Option<(gpui::Entity<gpui::component::input::TextareaState>, gpui::Subscription)>,
     /// `_pendingHistory`, recorded once no change came for [`SETTLE_MS`].
     pending: Option<String>,
     generation: u64,
@@ -153,16 +193,46 @@ impl PhotoEditorWindow {
                 fill.pattern_scale = value as f32 / 100.0;
                 s::PropertiesPanel_ChangeFill
             }
+            ("pe-prop-text-size", LayerContent::Text(text)) => {
+                text.font_size = value as f32;
+                s::EditorCommands_SetFontSize
+            }
+            ("pe-prop-text-leading", LayerContent::Text(text)) => {
+                text.leading = value as f32;
+                s::PropertiesPanel_SetLeading
+            }
+            ("pe-prop-text-tracking", LayerContent::Text(text)) => {
+                text.tracking = value as f32;
+                s::PropertiesPanel_SetTracking
+            }
+            ("pe-prop-shape-width", LayerContent::Shape(shape)) => {
+                shape.stroke_width = value as f32;
+                s::PropertiesPanel_SetStrokeWidth
+            }
+            (_, LayerContent::Group(group)) if id.starts_with("pe-prop-art-") => {
+                // `Apply`: the four boxes make the bounds (`SKRectI.Create(x, y, w, h)`).
+                let Some(b) = group.artboard_bounds else { return };
+                let (mut x, mut y, mut w, mut h) = (b.left, b.top, b.width(), b.height());
+                let v = value as i32;
+                match id {
+                    "pe-prop-art-w" => w = v,
+                    "pe-prop-art-h" => h = v,
+                    "pe-prop-art-x" => x = v,
+                    _ => y = v,
+                }
+                group.artboard_bounds = Some(sharex_photo_editor::geometry::RectI::new(x, y, x + w, y + h));
+                s::PropertiesPanel_ResizeArtboard
+            }
             _ => return,
         };
         self.property_changed(tr(history), window, cx);
     }
 
     fn property_slider(&mut self, id: &'static str, name: &str, value: f64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (min, max) = NUMBERS.iter().find(|(n, ..)| *n == id).map(|(_, a, b)| (*a, *b)).unwrap_or((0.0, 100.0));
+        let (min, max, step, format) = NUMBERS.iter().find(|(n, ..)| *n == id).map(|(_, a, b, c, d)| (*a, *b, *c, *d)).unwrap_or((0.0, 100.0, 1.0, "0"));
         let (slider, focus) = self.properties.sliders.entry(id).or_insert_with(|| (controls::SliderState::default(), cx.focus_handle().tab_stop(true))).clone();
         let enabled = !self.tools.busy;
-        self.slider_number(id, name, value, min, max, &slider, &focus, enabled, window, cx)
+        self.slider_number(id, name, value, min, max, step, format, &slider, &focus, enabled, window, cx)
     }
 
     /// A colour button: a `width` × `height` swatch that opens the picker, then `done` with the colour picked.
@@ -181,7 +251,8 @@ impl PhotoEditorWindow {
             None => d,
         });
         let done = Rc::new(done);
-        controls::button_frame(id, title, None)
+        // At its own width, as a Fluent button sits at the left of a stretching cell.
+        let button = controls::button_frame(id, title, None)
             .child(swatch)
             .on_click(cx.listener(move |v, _, window, cx| {
                 let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
@@ -198,8 +269,8 @@ impl PhotoEditorWindow {
                         let _ = handle.update(cx, |v, window, cx| done(v, c, window, cx));
                     }
                 }, cx);
-            }))
-            .into_any_element()
+            }));
+        div().flex().child(button).into_any_element()
     }
 
     fn property_button(&self, id: &'static str, label: impl Into<SharedString>, on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> AnyElement {
@@ -219,6 +290,7 @@ impl PhotoEditorWindow {
             }
             self.properties.sliders.clear();
             self.properties.open_combo = None;
+            self.properties.text_area = None;
             let ids: Vec<&str> = NUMBERS.iter().map(|(id, ..)| *id).collect();
             self.drop_number_boxes(&ids);
         }
@@ -255,9 +327,9 @@ impl PhotoEditorWindow {
                                 items.push(header(a.settings.kind.name()));
                             }
                         }
-                        Some(5) => items.push(header(tr(s::PropertiesPanel_Artboard))),
-                        Some(6) => items.push(header(tr(s::PropertiesPanel_Character))),
-                        Some(7) => items.push(header(tr(s::PropertiesPanel_ShapeProperties))),
+                        Some(5) => self.artboard_properties(&mut items, window, cx),
+                        Some(6) => self.text_properties(&mut items, window, cx),
+                        Some(7) => self.shape_properties(&mut items, window, cx),
                         _ => self.document_properties(&mut items, cx),
                     }
                 }
@@ -416,7 +488,8 @@ impl PhotoEditorWindow {
                             }
                         }, window, cx);
                     }));
-                items.push(row(vec![check.into_any_element(), remove.into_any_element()]));
+                let check = div().min_h(px(32.0)).flex().items_center().child(check).into_any_element();
+                items.push(row(vec![check, remove.into_any_element()]));
             }
         }
         let reset = self.property_button("pe-prop-reset-transform", tr(s::PropertiesPanel_ResetTransform), |v, window, cx| {
@@ -541,7 +614,8 @@ impl PhotoEditorWindow {
             text,
             open: self.properties.open_combo == Some(key),
             enabled: !self.tools.busy,
-            min_width: 0.0,
+            // `DialogBuilder.Combo`: `MinWidth = 160`, stretched.
+            min_width: 160.0,
             fluent_glyph: true,
         };
         let view = cx.entity().downgrade();
@@ -568,6 +642,247 @@ impl PhotoEditorWindow {
     }
 }
 
+/// A `Form()`: rows 8 apart, each its label in a column as wide as the widest, 10 before its control; a row without a
+/// label spans both columns (`AddFull`).
+fn form(rows: Vec<(Option<&str>, AnyElement)>, window: &mut Window, cx: &gpui::App) -> AnyElement {
+    let family = sharex_ui::Theme::get(cx).font_family;
+    let width = rows.iter().filter_map(|(l, _)| *l).map(|l| crate::brush_picker::text_width(l, family, window)).fold(0.0, f32::max).ceil();
+    let rows = rows.into_iter().map(|(label, control)| match label {
+        Some(label) => div().flex().items_center().gap(px(10.0)).child(div().flex_none().w(px(width)).child(label.to_owned())).child(div().flex_1().min_w_0().flex().flex_col().justify_center().child(control)).into_any_element(),
+        None => control,
+    });
+    div().flex().flex_col().gap(px(8.0)).children(rows).into_any_element()
+}
+
+impl PhotoEditorWindow {
+    /// Whether the text layer's content box has the keyboard.
+    pub(crate) fn properties_text_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.properties.text_area.as_ref().is_some_and(|(state, _)| gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window))
+    }
+
+    /// `IsTextInput` for the panel: keys typed in its content box, or in its open combo list, are theirs (the number
+    /// boxes are the options bar's own, `options_typing`).
+    pub(crate) fn properties_typing(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.properties.open_combo.is_some() || self.properties_text_focused(window, cx)
+    }
+
+    /// A check box of the panel; `toggle` gets the new state.
+    fn property_check(&self, id: &'static str, label: &str, on: bool, toggle: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let toggle = Rc::new(toggle);
+        let check = controls::check_box(id, label.to_owned(), on, move |value, window, cx| {
+            let toggle = toggle.clone();
+            let _ = view.update(cx, |v, cx| toggle(v, value, window, cx));
+        });
+        // Fluent's `CheckBox` is 32 high (`MinHeight`), the box centred in it.
+        div().min_h(px(32.0)).flex().items_center().child(check).into_any_element()
+    }
+
+    /// A change of the active text layer made at once and recorded after the changes settle (`Changed`).
+    fn change_text(&mut self, history: Key, change: impl FnOnce(&mut sharex_photo_editor::text::TextContent), window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        let Some(LayerContent::Text(text)) = self.docs[i].doc.active_mut().map(|l| &mut l.content) else { return };
+        change(text);
+        self.property_changed(tr(history), window, cx);
+    }
+
+    /// The text layer's content box, made for the layer shown and kept in step with it while it doesn't have the
+    /// keyboard.
+    fn text_content_box(&mut self, content: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        use gpui::component::input::{InputEvent, TextareaState};
+        if self.properties.text_area.is_none() {
+            let initial = content.to_string();
+            let state = cx.new(|cx| sharex_ui::text_area::centred(TextareaState::new(window, cx).soft_wrap(true), cx).default_value(initial));
+            let subscription = cx.subscribe_in(&state, window, |v, state, e: &InputEvent, window, cx| {
+                if matches!(e, InputEvent::Change) {
+                    let value = state.read(cx).value().to_string();
+                    // `TextChanged`: the text, recorded once the typing settles.
+                    v.change_text(s::PropertiesPanel_EditTypeLayer, move |t| t.text = value, window, cx);
+                }
+            });
+            self.properties.text_area = Some((state, subscription));
+        }
+        let state = self.properties.text_area.as_ref().map(|(s, _)| s.clone()).expect("made above");
+        let focused = gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
+        if !focused && state.read(cx).value() != content {
+            let text = content.to_string();
+            state.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+        let inset = gpui::component::Size::XSmall.input_px();
+        let room = move || sharex_ui::text_menu::beside_text(div().flex_1().flex_basis(px(0.0)).mx(inset).cursor_text());
+        let c = sharex_theme::photo_editor::colors::FIELD;
+        // `TextBox { AcceptsReturn, MinHeight = 60, Wrap }`, as the editor's other multi-line box.
+        div()
+            .w_full()
+            .min_h(px(60.0))
+            .rounded(px(2.0))
+            .bg(hsla(c))
+            .text_color(hsla(sharex_theme::photo_editor::colors::TEXT))
+            .flex()
+            .border_1()
+            .border_color(hsla(if focused { accent } else { sharex_theme::photo_editor::colors::FIELD_BORDER }))
+            .px(px(5.0))
+            .py(px(2.0))
+            .relative()
+            .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(1.0)).border_1().border_color(hsla(accent))))
+            .child(sharex_ui::text_menu::frame(true))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .self_stretch()
+                    .flex()
+                    .flex_col()
+                    .child(room())
+                    .child(div().flex_none().w_full().child(sharex_ui::text_menu::textarea(
+                        gpui::component::Sizable::with_size(gpui::component::input::Textarea::new(&state).appearance(false), gpui::component::Size::XSmall).w_full(),
+                        &state,
+                    )))
+                    .child(room()),
+            )
+            .into_any_element()
+    }
+
+    /// `BuildText`.
+    fn text_properties(&mut self, items: &mut Vec<AnyElement>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(LayerContent::Text(text)) = self.active_doc().and_then(|d| d.active()).map(|l| &l.content) else { return };
+        let t = text.clone();
+        items.push(header(tr(s::PropertiesPanel_Character)));
+        let content = self.text_content_box(&t.text, window, cx);
+        let families: Vec<String> = sharex_photo_editor::font::families().to_vec();
+        let font_index = families.iter().position(|f| *f == t.font_family).unwrap_or(0);
+        let names: Vec<SharedString> = families.iter().map(|f| f.clone().into()).collect();
+        let font = self.property_combo("pe-prop-font", names, font_index, move |v, n, window, cx| {
+            let Some(family) = families.get(n).cloned() else { return };
+            v.change_text(s::PropertiesPanel_SetFont, move |t| t.font_family = family, window, cx);
+        }, window, cx);
+        let size = self.property_slider("pe-prop-text-size", tr(s::PropertiesPanel_SizeColon), t.font_size as f64, window, cx);
+        let leading = self.property_slider("pe-prop-text-leading", tr(s::PropertiesPanel_LeadingColon), t.leading as f64, window, cx);
+        let tracking = self.property_slider("pe-prop-text-tracking", tr(s::PropertiesPanel_TrackingColon), t.tracking as f64, window, cx);
+        let color = self.property_color_button("pe-prop-text-color", Some(t.color), (40.0, 16.0), tr(s::PropertiesPanel_TextColor), t.color, |v, c, window, cx| {
+            v.commit_layer(s::PropertiesPanel_SetTextColor, move |l| {
+                if let LayerContent::Text(t) = &mut l.content {
+                    t.color = c;
+                }
+            }, window, cx);
+        }, cx);
+        let bold = self.property_check("pe-prop-bold", tr(s::PropertiesPanel_Bold), t.bold, |v, on, window, cx| v.change_text(s::PropertiesPanel_Bold, move |t| t.bold = on, window, cx), cx);
+        let italic = self.property_check("pe-prop-italic", tr(s::PropertiesPanel_Italic), t.italic, |v, on, window, cx| v.change_text(s::PropertiesPanel_Italic, move |t| t.italic = on, window, cx), cx);
+        let underline = self.property_check("pe-prop-underline", tr(s::PropertiesPanel_Underline), t.underline, |v, on, window, cx| v.change_text(s::PropertiesPanel_Underline, move |t| t.underline = on, window, cx), cx);
+        items.push(form(
+            vec![
+                (None, content),
+                (Some(tr(s::PropertiesPanel_FontColon)), font),
+                (Some(tr(s::PropertiesPanel_SizeColon)), size),
+                (Some(tr(s::PropertiesPanel_LeadingColon)), leading),
+                (Some(tr(s::PropertiesPanel_TrackingColon)), tracking),
+                (Some(tr(s::EditorCommands_ColorColon)), color),
+                (None, row(vec![bold, italic, underline])),
+            ],
+            window,
+            cx,
+        ));
+        items.push(header(tr(s::PropertiesPanel_Paragraph)));
+        let alignment = ALIGNMENTS.iter().position(|(a, _)| *a == t.alignment).unwrap_or(0);
+        let names: Vec<SharedString> = ALIGNMENTS.iter().map(|(_, n)| tr(*n).into()).collect();
+        items.push(self.property_combo("pe-prop-align", names, alignment, |v, n, window, cx| {
+            let alignment = ALIGNMENTS[n].0;
+            v.commit_layer(s::PropertiesPanel_AlignText, move |l| {
+                if let LayerContent::Text(t) = &mut l.content {
+                    t.alignment = alignment;
+                }
+            }, window, cx);
+        }, window, cx));
+        let rasterize = self.property_button("pe-prop-rasterize-type", tr(s::PropertiesPanel_RasterizeType), |v, window, cx| v.execute("layer.rasterize", window, cx), cx);
+        let shape = self.property_button("pe-prop-to-shape", tr(s::EditorCommands_ConvertToShape), |v, window, cx| v.execute("type.convertToShape", window, cx), cx);
+        items.push(row(vec![rasterize, shape]));
+    }
+
+    /// `BuildShape`.
+    fn shape_properties(&mut self, items: &mut Vec<AnyElement>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(LayerContent::Shape(shape)) = self.active_doc().and_then(|d| d.active()).map(|l| &l.content) else { return };
+        let shape = shape.clone();
+        let b = shape.path.bounds();
+        items.push(header(tr(s::PropertiesPanel_ShapeProperties)));
+        items.push(text(shape_bounds_text(b.left, b.top, b.width(), b.height())));
+        let set = |f: fn(&mut sharex_photo_editor::shape::ShapeContent, Option<Color>), c: Option<Color>| {
+            move |l: &mut Layer| {
+                if let LayerContent::Shape(sh) = &mut l.content {
+                    f(sh, c);
+                }
+            }
+        };
+        let fill = self.property_color_button("pe-prop-shape-fill", shape.fill_color, (40.0, 16.0), tr(s::EditorCommands_Fill), shape.fill_color.unwrap_or(Color::rgb(0x80, 0x80, 0x80)), move |v, c, window, cx| {
+            v.commit_layer(s::PropertiesPanel_SetFill, set(|sh, c| sh.fill_color = c, Some(c)), window, cx);
+        }, cx);
+        let no_fill = self.property_check("pe-prop-shape-no-fill", tr(s::PropertiesPanel_None), shape.fill_color.is_none(), move |v, on, window, cx| {
+            let c = if on { None } else { Some(Color::rgb(0x80, 0x80, 0x80)) };
+            v.commit_layer(s::PropertiesPanel_SetFill, set(|sh, c| sh.fill_color = c, c), window, cx);
+        }, cx);
+        let stroke = self.property_color_button("pe-prop-shape-stroke", shape.stroke_color, (40.0, 16.0), tr(s::EditorCommands_Stroke), shape.stroke_color.unwrap_or(Color::BLACK), move |v, c, window, cx| {
+            v.commit_layer(s::PropertiesPanel_SetStroke, set(|sh, c| sh.stroke_color = c, Some(c)), window, cx);
+        }, cx);
+        let no_stroke = self.property_check("pe-prop-shape-no-stroke", tr(s::PropertiesPanel_None), shape.stroke_color.is_none(), move |v, on, window, cx| {
+            let c = if on { None } else { Some(Color::BLACK) };
+            v.commit_layer(s::PropertiesPanel_SetStroke, set(|sh, c| sh.stroke_color = c, c), window, cx);
+        }, cx);
+        let width = self.property_slider("pe-prop-shape-width", tr(s::EditorCommands_WidthColon), shape.stroke_width as f64, window, cx);
+        let position = STROKE_POSITIONS.iter().position(|(p, _)| *p == shape.stroke_alignment).unwrap_or(0);
+        let names: Vec<SharedString> = STROKE_POSITIONS.iter().map(|(_, n)| tr(*n).into()).collect();
+        let align = self.property_combo("pe-prop-shape-align", names, position, |v, n, window, cx| {
+            let p = STROKE_POSITIONS[n].0;
+            v.commit_layer(s::PropertiesPanel_SetStrokeAlignment, move |l| {
+                if let LayerContent::Shape(sh) = &mut l.content {
+                    sh.stroke_alignment = p;
+                }
+            }, window, cx);
+        }, window, cx);
+        let dashed = self.property_check("pe-prop-shape-dashed", tr(s::PropertiesPanel_Dashed), shape.dashed, |v, on, window, cx| {
+            v.commit_layer(s::PropertiesPanel_SetStrokeType, move |l| {
+                if let LayerContent::Shape(sh) = &mut l.content {
+                    sh.dashed = on;
+                }
+            }, window, cx);
+        }, cx);
+        items.push(form(
+            vec![
+                (Some(tr(s::PropertiesPanel_FillColon)), row(vec![fill, no_fill])),
+                (Some(tr(s::PropertiesPanel_StrokeColon)), row(vec![stroke, no_stroke])),
+                (Some(tr(s::EditorCommands_WidthColon)), width),
+                (Some(tr(s::PropertiesPanel_AlignColon)), align),
+                (None, dashed),
+            ],
+            window,
+            cx,
+        ));
+    }
+
+    /// `BuildArtboard`.
+    fn artboard_properties(&mut self, items: &mut Vec<AnyElement>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(LayerContent::Group(group)) = self.active_doc().and_then(|d| d.active()).map(|l| &l.content) else { return };
+        let (Some(b), background) = (group.artboard_bounds, group.artboard_background) else { return };
+        items.push(header(tr(s::PropertiesPanel_Artboard)));
+        let enabled = !self.tools.busy;
+        let mut rows: Vec<(Option<&str>, AnyElement)> = Vec::new();
+        for (id, label, value) in [("pe-prop-art-w", "W:", b.width()), ("pe-prop-art-h", "H:", b.height()), ("pe-prop-art-x", "X:", b.left), ("pe-prop-art-y", "Y:", b.top)] {
+            let (_, min, max, step, format) = NUMBERS.iter().find(|(n, ..)| *n == id).copied().expect("an artboard box");
+            // `DialogBuilder.Number`: 90 wide, at the left.
+            let number = self.number_box(id, min, max, value as f64, format, step, 90.0, enabled, label, window, cx);
+            rows.push((Some(label), number.into_any_element()));
+        }
+        let color = self.property_color_button("pe-prop-art-background", Some(background), (40.0, 16.0), tr(s::PropertiesPanel_ArtboardBackground), background, |v, c, window, cx| {
+            v.commit_layer(s::PropertiesPanel_ArtboardBackground, move |l| {
+                if let LayerContent::Group(g) = &mut l.content {
+                    g.artboard_background = c;
+                }
+            }, window, cx);
+        }, cx);
+        rows.push((Some(tr(s::PropertiesPanel_BackgroundColon)), color));
+        items.push(form(rows, window, cx));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,5 +894,9 @@ mod tests {
         assert!(resolution_text(299.5).contains("300"));
         assert_eq!(bounds_text(Some((3, 4, 10, 20))), "W: 10 px   H: 20 px\nX: 3 px   Y: 4 px");
         assert_eq!(bounds_text(None), tr(s::PropertiesPanel_EmptyLayer));
+        // `{0:0.#}`: one decimal at most, none for a whole number.
+        assert_eq!(shape_bounds_text(10.25, 4.0, 120.5, 30.04), "W: 120.5 px   H: 30 px\nX: 10.3 px   Y: 4 px");
+        // A float rounds at 7 significant digits first, as .NET does: 0.35f (0.3499999940...) is 0.4, and 10.45f 10.5.
+        assert_eq!(shape_bounds_text(0.35, 10.45, 1.0, 1.0), "W: 1 px   H: 1 px\nX: 0.4 px   Y: 10.5 px");
     }
 }
