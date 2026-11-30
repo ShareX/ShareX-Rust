@@ -116,8 +116,16 @@ impl PhotoEditorWindow {
     /// with the history brush's source column; under them New Document, New Snapshot and Delete States.
     fn history_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let mut rows: Vec<AnyElement> = Vec::new();
+        // The row of the current state, when the history changed since the last frame.
+        let mut reveal = None;
         if let Some(i) = self.active {
             let history = self.docs[i].doc.history();
+            let shown = (self.docs[i].id, history.index(), history.entries().len(), history.snapshots().len());
+            if self.dock.history_shown != Some(shown) {
+                self.dock.history_shown = Some(shown);
+                let line = usize::from(!history.snapshots().is_empty());
+                reveal = usize::try_from(history.index()).ok().map(|n| history.snapshots().len() + line + n);
+            }
             let source = history.source().map(|e| e.id());
             for (n, snap) in history.snapshots().iter().enumerate() {
                 rows.push(Self::history_row(("pe-history-snapshot", n), snap.name.clone(), icons::SNAPSHOT, true, false, false, source == Some(snap.id()), HistoryTarget::Snapshot(n, snap.id()), cx));
@@ -161,7 +169,12 @@ impl PhotoEditorWindow {
                 cx.notify();
             })));
         let scroll = self.dock.history_scroll.clone();
-        let list = div().id("pe-history-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).child(div().flex().flex_col().children(rows));
+        // `Refresh` keeps the current state visible (`BringIntoView`, as little as it takes). The rows are the scroll
+        // viewer's own children, so it can find them.
+        if let Some(row) = reveal {
+            scroll.scroll_to_item(row);
+        }
+        let list = div().id("pe-history-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).flex().flex_col().children(rows.into_iter().map(|row| div().flex_none().child(row)));
         // The `ScrollViewer`'s bar beside the list.
         let list = sharex_ui::scroll_bar::ScrollBarExt::vertical_scroll_bar(div().relative().flex_1().min_h_0().flex().child(list), &scroll, cx);
         div().flex_1().min_h_0().flex().flex_col().child(list).child(footer)
