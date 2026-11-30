@@ -241,9 +241,57 @@ fn to_bez(sub: &SubPath) -> kurbo::BezPath {
     path
 }
 
+/// A Skia path for linesweeper: conics as the cubic `FromSKPath` makes of them, and every contour closed (PathOps
+/// fills an open one as closed).
+pub(crate) fn sk_to_bez(path: &crate::sk_path::SkPath) -> kurbo::BezPath {
+    use crate::sk_path::Verb;
+    let mut out = kurbo::BezPath::new();
+    let p = |p: Point| kurbo::Point::new(p.x as f64, p.y as f64);
+    let (mut last, mut open) = (Point::default(), false);
+    for v in &path.verbs {
+        match *v {
+            Verb::Move(m) => {
+                if open {
+                    out.close_path();
+                }
+                out.move_to(p(m));
+                (last, open) = (m, true);
+            }
+            Verb::Line(e) if open => {
+                out.line_to(p(e));
+                last = e;
+            }
+            Verb::Quad(c, e) if open => {
+                out.quad_to(p(c), p(e));
+                last = e;
+            }
+            Verb::Conic(c, e, w) if open => {
+                let k = 4.0 / 3.0 * w / (1.0 + w);
+                let c0 = last + Point::new((c.x - last.x) * k, (c.y - last.y) * k);
+                let c1 = e + Point::new((c.x - e.x) * k, (c.y - e.y) * k);
+                out.curve_to(p(c0), p(c1), p(e));
+                last = e;
+            }
+            Verb::Cubic(a, b, e) if open => {
+                out.curve_to(p(a), p(b), p(e));
+                last = e;
+            }
+            Verb::Close if open => {
+                out.close_path();
+                open = false;
+            }
+            _ => {}
+        }
+    }
+    if open {
+        out.close_path();
+    }
+    out
+}
+
 /// `VectorPath.FromSKPath` over a kurbo path: lines become corners, quadratics their cubic, and a closing anchor on
 /// the first one merges into it.
-fn from_bez(path: &kurbo::BezPath, fill_type: FillType) -> VectorPath {
+pub(crate) fn from_bez(path: &kurbo::BezPath, fill_type: FillType) -> VectorPath {
     let mut result = VectorPath { sub_paths: Vec::new(), fill_type };
     let pt = |p: kurbo::Point| Point::new(p.x as f32, p.y as f32);
     let mut current: Option<usize> = None;
@@ -303,7 +351,7 @@ fn from_bez(path: &kurbo::BezPath, fill_type: FillType) -> VectorPath {
 }
 
 /// `SKPath.Op`: `None` when the operation fails (a panic in the library counts as one too).
-fn path_op(a: &kurbo::BezPath, b: &kurbo::BezPath, op: PathOp) -> Option<kurbo::BezPath> {
+pub(crate) fn path_op(a: &kurbo::BezPath, b: &kurbo::BezPath, op: PathOp) -> Option<kurbo::BezPath> {
     let op = match op {
         PathOp::Union => linesweeper::BinaryOp::Union,
         PathOp::Difference => linesweeper::BinaryOp::Difference,
