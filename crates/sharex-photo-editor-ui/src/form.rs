@@ -342,11 +342,16 @@ impl FormView {
             Control::Check { label, value } => {
                 let (label, checked, value) = (label.clone(), value.get(), value.clone());
                 let view = cx.entity().downgrade();
-                controls::check_box(id("check"), label, checked, move |now, window, cx| {
-                    value.set(now);
-                    let _ = view.update(cx, |form, cx| form.changed_row(index, window, cx));
-                })
-                .into_any_element()
+                // Fluent's `CheckBox` is at least 32 high in a form.
+                div()
+                    .min_h(px(32.0))
+                    .flex()
+                    .items_center()
+                    .child(controls::check_box(id("check"), label, checked, move |now, window, cx| {
+                        value.set(now);
+                        let _ = view.update(cx, |form, cx| form.changed_row(index, window, cx));
+                    }))
+                    .into_any_element()
             }
             Control::Combo(combo) => {
                 let text = combo.items.get(combo.selected.get()).cloned().unwrap_or_default();
