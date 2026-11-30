@@ -155,7 +155,7 @@ impl PixelEditorWindow {
     fn open_swatch_menu(&mut self, index: usize, color: u32, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let has_sprite = self.editor.sprite().is_some();
         let items = vec![
-            FlyoutEntry::item(tr(s::Palette_EditColor), "", self.palette_action(cx, window, |_, _, _| log::warn!("Pixel editor: the colour picker comes with the dialogs (#125, part 8)")))
+            FlyoutEntry::item(tr(s::Palette_EditColor), "", self.palette_action(cx, window, move |v, window, cx| v.edit_palette_color(index, window, cx)))
                 .enabled(has_sprite),
             FlyoutEntry::item(tr(s::Palette_ReplaceWithForeground), "", self.palette_action(cx, window, move |v, _, _| {
                 let fg = v.editor.foreground();
@@ -176,7 +176,7 @@ impl PixelEditorWindow {
     fn press_swatch(&mut self, index: usize, color: u32, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let has_sprite = self.editor.sprite().is_some();
         match e.button {
-            MouseButton::Left if e.click_count == 2 && has_sprite => log::warn!("Pixel editor: the colour picker comes with the dialogs (#125, part 8)"),
+            MouseButton::Left if e.click_count == 2 && has_sprite => self.edit_palette_color(index, window, cx),
             MouseButton::Left => {
                 self.editor.set_foreground(color);
                 // Dragging a swatch moves the colour to another place in the palette.
