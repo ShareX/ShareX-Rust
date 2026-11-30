@@ -40,6 +40,8 @@ pub struct PhotoEditorWindow {
     pub(crate) menu_recent: Vec<std::path::PathBuf>,
     /// The dock's groups and what it keeps between frames.
     pub(crate) dock: crate::dock_view::DockState,
+    /// The Layers panel's state.
+    pub(crate) layers: crate::layers_panel::LayersPanel,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
     closing_confirmed: bool,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
@@ -158,6 +160,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             menu_recent: Vec::new(),
             closing_confirmed: false,
             dock: crate::dock_view::DockState::new(&settings_panels),
+            layers: crate::layers_panel::LayersPanel::new(window, cx),
             outline: None,
             ants: Default::default(),
             pending_selection: None,
@@ -258,7 +261,7 @@ impl PhotoEditorWindow {
         if entry.task {
             self.task_result = Some(entry.flattened());
         }
-        for image in entry.display.take_all() {
+        for image in entry.display.take_all().into_iter().chain(entry.thumbs.take_all()) {
             let _ = window.drop_image(image);
         }
         if let Some((_, _, image)) = self.zoomed.take_if(|(k, _, _)| k.doc == entry.id) {
@@ -1055,21 +1058,40 @@ impl PhotoEditorWindow {
         if self.open_menu.is_some() {
             return;
         }
+        // `IsTextInput`: keys typed in a text or number box, or in an open combo list, are theirs.
+        if self.layers.typing(window, cx) || self.layers.blend_open() {
+            return;
+        }
+        if self.run_shortcut(e, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Whether no main menu is open.
+    pub(crate) fn open_menu_is_none(&self) -> bool {
+        self.open_menu.is_none()
+    }
+
+    /// `OnKeyDownTunnel` past the text input check: Space starts a pan and a command's gesture runs it. Returns
+    /// whether the key was taken.
+    pub(crate) fn run_shortcut(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if e.keystroke.key == "space" {
             if !self.space_held {
                 self.space_held = true;
                 cx.notify();
             }
-            cx.stop_propagation();
-            return;
+            return true;
         }
         if let Some(id) = crate::menu_bar::command_for(&e.keystroke, self, cx) {
             // `Match` takes the key whether or not the command can run now.
-            cx.stop_propagation();
             if self.can_execute(id) {
                 self.execute(id, window, cx);
             }
+            return true;
         }
+        // `Tools.HandleShortcut`: a tool's letter, without Ctrl or Alt, is the toolbar's. Picking the tool comes with
+        // the toolbar (#122 part 6); the key is taken already, so it doesn't reach a focused control.
+        is_tool_shortcut(&e.keystroke, &self.settings.hidden_tools)
     }
 
     fn on_key_up(&mut self, e: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1078,6 +1100,23 @@ impl PhotoEditorWindow {
             cx.notify();
         }
     }
+}
+
+/// Whether a key is a tool's one-letter shortcut (`ToolManager.HandleShortcut`): a letter some tool on the toolbar has
+/// (not one of the `HiddenTools`), without Ctrl or Alt.
+fn is_tool_shortcut(k: &gpui::Keystroke, hidden: &[String]) -> bool {
+    if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+        return false;
+    }
+    let mut chars = k.key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return false };
+    let letter = c.to_ascii_uppercase();
+    letter.is_ascii_uppercase()
+        && sharex_photo_editor::tools::default_layout()
+            .iter()
+            .flat_map(|(_, tools)| tools.iter())
+            .filter(|t| !hidden.iter().any(|h| *h == format!("{t:?}")))
+            .any(|t| sharex_photo_editor::tools::shortcut(*t) == Some(letter))
 }
 
 impl Render for PhotoEditorWindow {
@@ -1136,7 +1175,12 @@ impl Render for PhotoEditorWindow {
         if !vis.dock {
             self.dock.end_drags();
         }
-        let dock = vis.dock.then(|| (self.dock_gutter(dock_width, cx), self.dock_view(cx)));
+        // The Layers panel says whether it was drawn; a drag or an open list there ends when it isn't.
+        self.layers.drawn = false;
+        let dock = vis.dock.then(|| (self.dock_gutter(dock_width, cx), self.dock_view(window, cx)));
+        if !self.layers.drawn {
+            self.layers.hidden();
+        }
         let body = div()
             .flex_1()
             .min_h_0()
@@ -1164,8 +1208,14 @@ impl Render for PhotoEditorWindow {
             .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| v.right_release(e.position, window, cx)))
             .on_mouse_up_out(MouseButton::Right, cx.listener(|v, _: &gpui::MouseUpEvent, _, _| v.dock.forget_right_press()))
             // Tab is the window's focus action (`TogglePanels` in the reference, which takes it before focus moves).
-            .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, _, cx| {
-                if v.open_menu.is_none() {
+            .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
+                if Self::dialog_open(window, cx) {
+                    return;
+                }
+                // In a text box Tab moves the keyboard on (`IsTextInput`).
+                if v.layers.typing(window, cx) {
+                    window.focus_next(cx);
+                } else if v.open_menu.is_none() {
                     v.toggle_panels(cx);
                 }
             }))
@@ -1209,6 +1259,17 @@ impl Render for PhotoEditorWindow {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tools_letter_is_a_shortcut_unless_the_tool_is_hidden() {
+        let key = |k: &'static str| gpui::Keystroke::parse(k).unwrap();
+        assert!(super::is_tool_shortcut(&key("s"), &[]));
+        assert!(super::is_tool_shortcut(&key("shift-s"), &[]));
+        assert!(!super::is_tool_shortcut(&key("ctrl-s"), &[]));
+        assert!(!super::is_tool_shortcut(&key("x"), &[]), "no tool has X");
+        let hidden = ["CloneStamp".to_string(), "PatternStamp".to_string()];
+        assert!(!super::is_tool_shortcut(&key("s"), &hidden));
+    }
+
     #[test]
     fn toolbar_width_follows_the_columns() {
         assert_eq!(super::toolbar_width(true), 76.0);
