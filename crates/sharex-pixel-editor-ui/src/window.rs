@@ -69,6 +69,8 @@ pub struct PixelEditorWindow {
     pub(crate) options_bar: crate::options_bar::OptionsBarState,
     pub(crate) toolbar: crate::toolbar::ToolbarState,
     pub(crate) menu_bar: crate::menus::MenuBarState,
+    /// What the editor last put on the clipboard (`EditorCommands._clipboard`).
+    pub(crate) clipboard: Option<crate::clipboard::Copied>,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -220,6 +222,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             options_bar: Default::default(),
             toolbar: Default::default(),
             menu_bar: Default::default(),
+            clipboard: None,
         });
         view.update(cx, |v, cx| {
             v.track_placement(window);

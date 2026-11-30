@@ -281,6 +281,9 @@ public static class ToolScenarios
         yield return ("commands_tiles", "tiles", S().Layer("Map").Command("tiles.removeUnused").Snap().Command("layer.convertToPixels").Snap().Command("tiles.removeUnused").Snap());
         yield return ("commands_range", "blocks", S().Command("frame.new").Range(0, 1, 0).Command("cel.link").Snap().Command("cel.unlink").Snap().Command("frame.moveRight").Snap()
             .Command("frame.reverse").Snap().Command("fx.invert").Command("edit.shiftLeft").Snap().Command("cel.clear").Snap().Command("frame.delete").Snap());
+        yield return ("commands_copy_frames", "blocks", S().Range(0, 1, 1).Command("frame.copy").Snap().Command("frame.paste").Snap().Frame(0).Command("frame.paste").Snap()
+            .Command("layer.new").Command("frame.copy").Command("frame.paste").Snap());
+        yield return ("commands_copy_frames_other_sprite", "tiles", S().Command("frame.copy").Layer("Map").Command("frame.paste").Snap());
         yield return ("commands_pending", "blocks", S().Tool(ToolId.Curve).Stroke((1.5, 1.5), (12.5, 12.5)).Command("color.swap").Snap().Command("edit.fill").Snap()
             .SelectRect(2, 2, 6, 6).Paste(8, 8, 3, 3, 5).Command("edit.fill").Snap().Command("select.none").Command("edit.stroke").Snap());
     }

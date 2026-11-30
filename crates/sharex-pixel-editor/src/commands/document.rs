@@ -177,6 +177,8 @@ pub(super) fn run(editor: &mut Editor, id: &str) -> bool {
             }
             editor.commit(tr(text::Command_RemoveTag));
         }
+        "frame.copy" => copy_frames(editor),
+        "frame.paste" => paste_frames(editor),
         "cel.clear" => {
             let Some(layer) = editor.editable_layer(false) else { return true };
             let Some(sprite) = editor.sprite_mut() else { return true };
@@ -241,6 +243,107 @@ pub(super) fn run(editor: &mut Editor, id: &str) -> bool {
         _ => return false,
     }
     true
+}
+
+/// `Paste`'s end: the image as moved pixels on the active layer, or on a new layer (`new_layer`, or when the active
+/// layer isn't a pixel layer), back at `origin` when it fits there, else centred.
+pub fn paste_floating(editor: &mut Editor, image: crate::PixelBuffer, origin: Option<crate::PointI>, new_layer: bool) {
+    let Some(sprite) = editor.sprite_mut() else { return };
+    if new_layer || sprite.active_pixel_layer().is_none() {
+        let layer = sprite.create_pixel_layer(&unique_layer_name(sprite, tr(text::Layer_DefaultName)));
+        let id = layer.id;
+        let active = sprite.active_layer();
+        sprite.add_layer(layer, active);
+        sprite.set_active_layer(Some(id));
+    }
+    if editor.editable_layer(false).is_none() {
+        return;
+    }
+    let Some(sprite) = editor.sprite() else { return };
+    let (w, h) = (image.width(), image.height());
+    let fits = origin.filter(|o| o.x >= 0 && o.y >= 0 && o.x + w <= sprite.width() && o.y + h <= sprite.height());
+    let (x, y) = fits.map_or(((sprite.width() - w) / 2, (sprite.height() - h) / 2), |o| (o.x, o.y));
+    editor.paste_floating_image(image, x, y, tr(text::Command_Paste));
+}
+
+/// What `frame.copy` took: the frames and, for each pixel layer by name, its cels in them (a snapshot of each
+/// buffer, shared until either side changes, as `CelImage.Share` freezes it, and the cel's opacity).
+#[derive(Clone, Debug)]
+pub struct CopiedFrames {
+    frames: Vec<crate::layers::FrameInfo>,
+    layers: Vec<(String, Vec<Option<CopiedCel>>)>,
+}
+
+/// A copied cel: its buffer and opacity.
+type CopiedCel = (std::sync::Arc<crate::PixelBuffer>, i32);
+
+/// `CopyFrames`: the selected frames with the cels of every pixel layer.
+fn copy_frames(editor: &mut Editor) {
+    let Some(sprite) = editor.sprite() else { return };
+    let (from, to) = (sprite.range_from(), sprite.range_to());
+    let count = to - from + 1;
+    let layers = sprite
+        .pixel_layer_ids()
+        .into_iter()
+        .filter_map(|id| {
+            let layer = sprite.find_layer(id)?;
+            let pixel = sprite.pixel_layer(id)?;
+            let cels = (from..=to).map(|f| pixel.cels.get(f as usize).copied().flatten().and_then(|c| sprite.image(c.image).map(|i| (i.buffer.clone(), c.opacity)))).collect();
+            Some((layer.name.clone(), cels))
+        })
+        .collect();
+    let frames = sprite.frames[from as usize..=to as usize].to_vec();
+    editor.copied_frames = Some(CopiedFrames { frames, layers });
+    editor.set_status(Some(format(tr(text::Status_FramesCopied), &[&count])));
+}
+
+/// `PasteFrames`: the copied frames after the selected ones; each layer's cels go to the pixel layer of the same name,
+/// made when missing. Cels from a sprite of another size keep their top left corner. The pasted frames end up
+/// selected.
+fn paste_frames(editor: &mut Editor) {
+    let Some(copied) = editor.copied_frames.clone() else { return };
+    editor.commit_floating();
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let (at, count) = (sprite.range_to() + 1, copied.frames.len() as i32);
+    for (i, frame) in copied.frames.iter().enumerate() {
+        sprite.insert_frame(at + i as i32, None, false);
+        sprite.frames[(at + i as i32) as usize] = *frame;
+    }
+    for (name, cels) in &copied.layers {
+        let found = sprite.pixel_layer_ids().into_iter().find(|&id| sprite.find_layer(id).is_some_and(|l| &l.name == name));
+        let target = match found {
+            Some(id) => id,
+            None => {
+                let layer = sprite.create_pixel_layer(name);
+                let id = layer.id;
+                let active = sprite.active_layer();
+                sprite.add_layer(layer, active);
+                id
+            }
+        };
+        for (i, cel) in cels.iter().enumerate().take(count as usize) {
+            let Some((buffer, opacity)) = cel else { continue };
+            let buffer = if buffer.width() != sprite.width() || buffer.height() != sprite.height() {
+                let mut fitted = crate::PixelBuffer::new(sprite.width(), sprite.height());
+                fitted.blit(buffer, 0, 0, false, 255);
+                fitted
+            } else {
+                (**buffer).clone()
+            };
+            let frame = at + i as i32;
+            sprite.set_buffer(target, frame, Some(buffer));
+            if let Some(cel) = sprite.pixel_layer_mut(target).and_then(|p| p.cels[frame as usize].as_mut()) {
+                cel.opacity = *opacity;
+            }
+        }
+    }
+    sprite.set_active_frame(at, false);
+    sprite.set_range(at, at + count - 1, at);
+    editor.commit(tr(text::Command_PasteFrames));
+    editor.go_to_frame(at, false);
+    if let Some(sprite) = editor.sprite_mut() {
+        sprite.set_range(at, at + count - 1, at);
+    }
 }
 
 /// `UniqueLayerName`: the base name with the lowest number no layer has (`Layer 3`).
