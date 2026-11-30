@@ -50,7 +50,12 @@ pub fn default_layout() -> Vec<PanelGroupLayout> {
 
 /// The layout the dock starts with: the saved one when it has groups and knows every panel in them, else the default.
 pub fn from_settings(saved: &[PanelGroupLayout]) -> Vec<PanelGroupLayout> {
-    if !saved.is_empty() && saved.iter().flat_map(|g| &g.panels).all(|p| title(p).is_some()) {
+    from_saved(saved, |p| title(p).is_some(), default_layout)
+}
+
+/// The layout a dock starts with: `saved` when it has groups and every panel in them is `known`, else `default`.
+pub fn from_saved(saved: &[PanelGroupLayout], known: impl Fn(&str) -> bool, default: fn() -> Vec<PanelGroupLayout>) -> Vec<PanelGroupLayout> {
+    if !saved.is_empty() && saved.iter().flat_map(|g| &g.panels).all(|p| known(p)) {
         let mut layout = saved.to_vec();
         for group in &mut layout {
             // `group.Selected ??= group.Panels.FirstOrDefault()`.
@@ -60,13 +65,18 @@ pub fn from_settings(saved: &[PanelGroupLayout]) -> Vec<PanelGroupLayout> {
         }
         layout
     } else {
-        default_layout()
+        default()
     }
 }
 
 /// `IsPanelVisible`: whether a group holds the panel.
 pub fn is_visible(layout: &[PanelGroupLayout], id: &str) -> bool {
     layout.iter().any(|g| g.panels.iter().any(|p| p == id))
+}
+
+/// `IsPanelShown`: whether the panel is the selected tab of an expanded group, so it is on screen.
+pub fn is_shown(layout: &[PanelGroupLayout], id: &str) -> bool {
+    layout.iter().any(|g| !g.collapsed && g.selected.as_deref() == Some(id))
 }
 
 /// `ShowPanel`: the panel's tab selected and its group expanded; a hidden panel joins the last group.

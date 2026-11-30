@@ -17,6 +17,8 @@ use gpui::{
 use sharex_icons::pixel_editor as icons;
 use sharex_l10n::{pixel_editor as s, tr};
 use sharex_photo_editor_ui::chrome::{self, caption_button};
+use sharex_photo_editor_ui::dock;
+use sharex_photo_editor_ui::dock_view::{self, DockState};
 use sharex_photo_editor_ui::layout as placement;
 use sharex_pixel_editor::editor::Editor;
 use sharex_pixel_editor::settings::equals_ignore_case;
@@ -66,6 +68,12 @@ pub struct PixelEditorWindow {
     pub(crate) thumbs: crate::thumbs::Thumbs,
     pub(crate) layers_panel: crate::layers_panel::LayersState,
     pub(crate) preview_panel: crate::preview_panel::PreviewState,
+    /// The dock (`PanelDock`), shared with the Photo editor.
+    pub(crate) dock: DockState,
+    /// The dock's width in the last frame while it showed (`_dockColumn.ActualWidth`), for `SaveSettings`.
+    dock_drawn_width: Option<f32>,
+    /// The sprite shown in the last frame: a change applies the visibility again (`ActivateView`).
+    shown_view: Option<u64>,
     /// A guide being dragged out of a ruler (`Ruler._dragging`) or by the Move tool (`CanvasView._guideDrag`).
     pub(crate) ruler_drag: Option<crate::rulers::GuideDrag>,
     /// The painting tool Alt switched away from, to go back to when it is let go (`_springReturn`).
@@ -207,6 +215,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
     cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         let SettingsFile { editor: settings, window_state } = file;
+        let editor_settings_panels = settings.panels.clone();
         let zoom_box = cx.new(|cx| InputState::new(window, cx));
         let view = cx.new(|cx| PixelEditorWindow {
             services,
@@ -229,6 +238,9 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             thumbs: Default::default(),
             layers_panel: Default::default(),
             preview_panel: Default::default(),
+            dock: DockState::new(crate::panels::from_settings(&editor_settings_panels)),
+            dock_drawn_width: None,
+            shown_view: None,
             ruler_drag: None,
             spring_return: None,
             options_bar: Default::default(),
@@ -403,6 +415,11 @@ impl PixelEditorWindow {
 
     /// `SaveSettings`: the window's placement, then the file.
     pub(crate) fn save_settings(&mut self) {
+        // `Panels.SaveLayout`, and `RightDockWidth = _dockColumn.ActualWidth` while the dock shows.
+        self.editor.settings.panels = crate::panels::to_settings(&self.dock.saved_layout());
+        if let Some(width) = self.dock_drawn_width.filter(|w| *w > 0.0) {
+            self.editor.settings.right_dock_width = width as f64;
+        }
         self.placement.save(self.editor.settings.remember_window_state, &mut self.window_state);
         let file = SettingsFile { editor: self.editor.settings.clone(), window_state: self.window_state };
         file.save(self.services.settings_file_path.as_deref());
@@ -643,7 +660,9 @@ impl PixelEditorWindow {
     /// popup's keys through the window (measured in the C# app: Down changes the layer and Ctrl+S saves with the File
     /// menu open). What it leaves goes on to the menu.
     fn key_down_capture(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.menu_open() || sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
+        // A dock splitter with the keyboard hears only what the window leaves (`OnKeyDownTunnel` comes first: Up and
+        // Down are the layer commands, the arrows the Move tool's nudges).
+        if !(self.menu_open() || self.dock.splitter_focused(window)) || sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
         if self.route_key(e, window, cx) {
@@ -658,8 +677,8 @@ impl PixelEditorWindow {
         if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
-        // An open menu had its turn in the capture phase; what's left is the menu's.
-        if self.menu_open() {
+        // An open menu, or a dock splitter, had its turn in the capture phase; what's left is theirs.
+        if self.menu_open() || self.dock.splitter_focused(window) {
             return;
         }
         if self.route_key(e, window, cx) {
@@ -716,7 +735,14 @@ impl PixelEditorWindow {
     /// `TogglePanels` (Tab): hides or shows everything round the canvas.
     pub(crate) fn toggle_panels(&mut self, cx: &mut Context<Self>) {
         self.panels_hidden = !self.panels_hidden;
+        self.apply_visibility();
         cx.notify();
+    }
+
+    /// `ApplyVisibility`'s dock column: back to the clamped setting, which only a save changes (a drag of its
+    /// splitter lasts until then).
+    pub(crate) fn apply_visibility(&mut self) {
+        self.dock.live_width = None;
     }
 
     /// `OnKeyUpTunnel`'s Space.
@@ -803,7 +829,10 @@ impl Render for PixelEditorWindow {
             .relative()
             .child(div().absolute().inset_0().child(with_rulers))
             .when(vis.start_screen, |d| d.child(div().absolute().inset_0().child(start_screen::render(self, scale, cx))));
+        let center_width = self.dock.center_width();
         let center = div()
+            .relative()
+            .child(gpui::canvas(move |b, _, _| center_width.set(f32::from(b.size.width)), |_, _, _, _| {}).absolute().inset_0())
             .flex_1()
             .min_w_0()
             .flex()
@@ -814,8 +843,27 @@ impl Render for PixelEditorWindow {
                 d.child(div().flex_none().h(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().h(px(vis.timeline_height as f32)).bg(hsla(c::CHROME)))
             });
         let toolbar = vis.toolbar.then(|| self.toolbar(cx));
-        let dock = vis.dock.then(|| self.panels(window, cx));
-        if dock.is_none() {
+        // `ApplyVisibility` runs as the sprite shown changes (`ActivateView`, the last one closed).
+        let shown_view = self.editor.view().map(|v| v.id());
+        if shown_view != self.shown_view {
+            self.shown_view = shown_view;
+            self.apply_visibility();
+        }
+        // A splitter that isn't drawn can't keep the keyboard, or the keys would go past the window's handlers: the
+        // window takes it back. The dock's own splitter and one between each two groups are drawn with the dock.
+        let drawn = if vis.dock { self.dock.layout.len().max(1) } else { 0 };
+        if self.dock.focus_on_retired_splitter(window) | self.dock.focus_on_hidden_splitter(drawn, window) {
+            cx.defer_in(window, |v, window, cx| window.focus(&v.focus, cx));
+        }
+        // Built only while shown, so a hidden dock measures nothing; hiding it ends a splitter's drag where it got to.
+        if !vis.dock {
+            self.dock.end_drags();
+        }
+        let dock_width = self.dock.live_width.unwrap_or(vis.dock_width as f32);
+        self.dock_drawn_width = vis.dock.then_some(dock_width);
+        let dock = vis.dock.then(|| (dock_view::dock_gutter(self, dock_width, cx), dock_view::dock_view(self, window, cx)));
+        // The Preview panel plays only while it is on screen (`Tick` stops otherwise).
+        if !(vis.dock && dock::is_shown(&self.dock.layout, "preview")) {
             self.preview_panel_hidden();
         }
         let body = div()
@@ -824,9 +872,7 @@ impl Render for PixelEditorWindow {
             .flex()
             .children(toolbar.map(|t| div().flex_none().h_full().mr(px(m::TOOLBAR_MARGIN_RIGHT)).child(t)))
             .child(center)
-            .when(vis.dock, |d| {
-                d.child(div().flex_none().w(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().w(px(vis.dock_width as f32)).h_full().bg(hsla(c::CHROME)).children(dock))
-            });
+            .when_some(dock, |d, (gutter, dock)| d.child(gutter).child(div().flex_none().w(px(dock_width)).h_full().child(dock)));
         let status_bar = self.status_bar(window, cx);
         let root = div()
             .id("pixel-editor")
@@ -846,6 +892,10 @@ impl Render for PixelEditorWindow {
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_drop(cx.listener(Self::drop_files))
+            // A tab's right press opens its menu on the release, wherever in the window that is; a release outside
+            // it forgets the press.
+            .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| dock_view::right_release(v, e.position, window, cx)))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(|v, _: &gpui::MouseUpEvent, _, _| v.dock.forget_right_press()))
             .size_full()
             .flex()
             .flex_col()
@@ -862,6 +912,7 @@ impl Render for PixelEditorWindow {
             .child(status_bar)
             .children(self.options_popup_layer(cx))
             .children(self.menu_layer(cx))
+            .children(dock_view::dock_menu_layer(self, cx))
             .children(self.palette_layer(window, cx))
             // Where the system can't disable the window under a dialog, a layer takes its clicks.
             .children(sharex_photo_editor_ui::dialogs::owner_blocker(window.window_handle(), cx));

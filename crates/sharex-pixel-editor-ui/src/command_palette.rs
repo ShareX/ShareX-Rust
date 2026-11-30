@@ -9,6 +9,7 @@ use gpui::{
     Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use sharex_l10n::{pixel_editor as s, tr};
+use sharex_photo_editor_ui::settings::PanelGroupLayout;
 use sharex_pixel_editor::editor::Editor;
 use sharex_pixel_editor::settings::EditorSettings;
 use sharex_pixel_editor::tools::{ToolId, ToolManager};
@@ -29,6 +30,8 @@ pub(crate) enum Run {
     Command(&'static str),
     Tool(ToolId),
     File(PathBuf),
+    /// A dock panel, shown or closed (`TogglePanel`).
+    Panel(&'static str),
 }
 
 /// An entry (`Entry`): its key in the recent list, title, the menu path it lives under, its gesture, what it runs,
@@ -55,15 +58,16 @@ impl Entry {
     pub fn enabled(&self, editor: &Editor, host: Host) -> bool {
         match &self.run {
             Run::Command(id) => commands::can_execute(id, editor, host),
-            Run::Tool(_) | Run::File(_) => true,
+            Run::Tool(_) | Run::File(_) | Run::Panel(_) => true,
         }
     }
 
     /// `IsChecked`.
-    pub fn checked(&self, editor: &Editor, tools: &ToolManager) -> Option<bool> {
+    pub fn checked(&self, editor: &Editor, tools: &ToolManager, panels: &[PanelGroupLayout]) -> Option<bool> {
         match &self.run {
             Run::Command(id) => commands::is_checked(id, editor),
             Run::Tool(id) => Some(tools.active_id() == *id),
+            Run::Panel(id) => Some(sharex_photo_editor_ui::dock::is_visible(panels, id)),
             Run::File(_) => None,
         }
     }
@@ -89,8 +93,8 @@ fn invariant_lower(ch: char) -> char {
     }
 }
 
-/// `BuildEntries`: the commands in menu order with their menu paths, then the commands no menu has, the tools, and
-/// the recent files that exist (the first 12). The dock's panels come with the panels (#125, part 6).
+/// `BuildEntries`: the commands in menu order with their menu paths, then the commands no menu has, the tools, the
+/// dock's panels, and the recent files that exist (the first 12).
 pub(crate) fn entries(settings: &EditorSettings, tools: &ToolManager) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut listed = std::collections::HashSet::new();
@@ -123,6 +127,10 @@ pub(crate) fn entries(settings: &EditorSettings, tools: &ToolManager) -> Vec<Ent
     }
     for tool in tools.all() {
         out.push(Entry::new(format!("tool:{}", tool.name()), tr(tool.title()).to_owned(), tr(s::CommandPalette_Tool).to_owned(), Some(tool.shortcut().to_string()), Run::Tool(tool)));
+    }
+    let panels = format!("{} \u{203A} {}", clean_header(tr(s::Menu_View)), clean_header(tr(s::Menu_Panels)));
+    for (id, _) in crate::panels::PANELS {
+        out.push(Entry::new(format!("panel:{id}"), crate::panels::title(id).to_owned(), panels.clone(), None, Run::Panel(id)));
     }
     let recent = format!("{} \u{203A} {}", clean_header(tr(s::Menu_File)), clean_header(tr(s::Menu_OpenRecent)));
     for path in settings.recent_files.iter().filter(|p| std::path::Path::new(p).is_file()).take(12) {
@@ -304,6 +312,7 @@ impl PixelEditorWindow {
                     v.after_tool(cx);
                 }
                 Run::File(path) => v.open_file(path, window, cx),
+                Run::Panel(id) => v.toggle_panel(id, cx),
             });
         });
     }
@@ -336,7 +345,7 @@ impl PixelEditorWindow {
             .map(|(row, &i)| {
                 let entry = &palette.entries[i];
                 let enabled = entry.enabled(&self.editor, host);
-                let checked = entry.checked(&self.editor, &self.tools) == Some(true);
+                let checked = entry.checked(&self.editor, &self.tools, &self.dock.layout) == Some(true);
                 let selected = row == palette.selected;
                 div()
                     .id(("px-palette-row", row))
@@ -499,6 +508,11 @@ mod tests {
         // Every command once.
         assert_eq!(list.iter().filter(|e| matches!(e.run, Run::Command(_))).count(), commands::all().len());
         assert!(list.iter().any(|e| e.run == Run::Tool(ToolId::Pencil) && e.path == tr(s::CommandPalette_Tool)));
+        // The panels after the tools, under View › Panels, in the window's order.
+        let panels: Vec<&Entry> = list.iter().filter(|e| matches!(e.run, Run::Panel(_))).collect();
+        assert_eq!(panels.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["panel:color", "panel:palette", "panel:layers", "panel:preview", "panel:history", "panel:tiles"]);
+        assert_eq!(panels[0].path, "View \u{203A} Panels");
+        assert_eq!(panels[0].checked(&Editor::new(EditorSettings::default()), &tools, &crate::panels::default_layout()), Some(true));
         assert_eq!(format_gesture("Ctrl+Y,Ctrl+Shift+Z"), "Ctrl+Y");
     }
 }
