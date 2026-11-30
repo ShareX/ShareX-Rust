@@ -24,6 +24,8 @@ mod select_dialogs;
 mod layer_style;
 mod gradient_editor;
 mod clipboard_edits;
+mod adjustment_editor;
+mod preview_session;
 mod properties_panel;
 mod select_commands;
 mod transform_commands;

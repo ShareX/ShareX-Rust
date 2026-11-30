@@ -289,6 +289,20 @@ impl PhotoEditorWindow {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, GradientDefinition, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        let owner = window.window_handle();
+        self.edit_gradient_over(owner, initial, window, cx, done);
+    }
+
+    /// [`Self::edit_gradient`] over `owner`: the dialog that opened it (an adjustment dialog's Edit Gradient...), or the
+    /// editor.
+    pub(crate) fn edit_gradient_over(
+        &mut self,
+        owner: gpui::AnyWindowHandle,
+        initial: GradientDefinition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, GradientDefinition, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
         let (foreground, background) = (self.foreground, self.background);
         let presets = GradientDefinition::presets(foreground, background);
@@ -296,7 +310,7 @@ impl PhotoEditorWindow {
         let gradient = Rc::new(RefCell::new(initial));
         let (for_view, name_for_view) = (gradient.clone(), name.clone());
         dialogs::show(
-            handle.into(),
+            owner,
             tr(s::GradientEditorDialog_Title).to_string(),
             move |window, cx| GradientEditorView::new(for_view, name_for_view, presets, handle, window, cx).into(),
             520.0,

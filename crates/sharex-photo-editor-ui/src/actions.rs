@@ -178,6 +178,9 @@ impl PhotoEditorWindow {
         if id.starts_with("window.panel.") {
             return crate::dock::title(&id["window.panel.".len()..]).is_some();
         }
+        if crate::adjustment_editor::dialog_kind(id).is_some() {
+            return self.active_doc().is_some();
+        }
         if !PORTED.contains(&id) {
             return false;
         }
@@ -259,7 +262,7 @@ impl PhotoEditorWindow {
 
     fn execute_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_execute(id) {
-            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) && !id.starts_with("window.panel.") {
+            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) && !id.starts_with("window.panel.") && crate::adjustment_editor::dialog_kind(id).is_none() {
                 log::warn!("Photo editor: the {id} command is not ported yet");
             }
             return;
@@ -284,6 +287,9 @@ impl PhotoEditorWindow {
         }
         if crate::doc_commands::ports(id) {
             return self.execute_document_command(id, window, cx);
+        }
+        if let Some(kind) = crate::adjustment_editor::dialog_kind(id) {
+            return self.adjustment_dialog(kind, window, cx);
         }
         match id {
             "file.open" => self.open_dialog(window, cx),

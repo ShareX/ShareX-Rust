@@ -113,6 +113,11 @@ struct Row {
     hidden: bool,
     /// The label's measured width, once measured.
     label_width: Option<f32>,
+    /// The label column the row's label is in: 0 is the form's, another a nested `Form()`'s (`AddFull(form, inner)`),
+    /// as wide as its own widest label.
+    section: usize,
+    /// More room above the row than the form's spacing (a control stacked under the form, `StackPanel { Spacing }`).
+    gap_before: f32,
 }
 
 /// The form (`DialogBuilder.Form()`): an `Auto,*` grid, the labels in the first column.
@@ -127,14 +132,18 @@ pub struct FormView {
     focus_on_open: Option<Entity<InputState>>,
     /// The same for a multi-line first box.
     focus_first_area: Option<Entity<TextareaState>>,
-    label_width: f32,
+    /// Each label column's width, by section.
+    label_widths: Vec<f32>,
+    /// The section new rows go in, and the extra room above the next row.
+    section: usize,
+    next_gap: f32,
 }
 
 impl FormView {
     /// A form filled by `build`, in the dialog's window.
     pub fn build(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut FormView, &mut Window, &mut Context<FormView>)) -> Entity<FormView> {
         cx.new(|cx| {
-            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_width: 0.0 };
+            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: 0.0 };
             build(&mut form, window, cx);
             form
         })
@@ -313,8 +322,25 @@ impl FormView {
     }
 
     fn push(&mut self, label: Option<SharedString>, control: Control) -> usize {
-        self.rows.push(Row { label, control, listeners: Vec::new(), hidden: false, label_width: None });
+        let gap_before = std::mem::take(&mut self.next_gap);
+        self.rows.push(Row { label, control, listeners: Vec::new(), hidden: false, label_width: None, section: self.section, gap_before });
         self.rows.len() - 1
+    }
+
+    /// The rows made so far; the next row's index.
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The label column the next rows' labels go in: 0 is the form's own, another a nested `Form()` added to it whole
+    /// (`AddFull(form, inner)`), its column as wide as its own widest label.
+    pub fn section(&mut self, section: usize) {
+        self.section = section;
+    }
+
+    /// `gap` above the next row instead of the form's row spacing (a control in a `StackPanel` with the form).
+    pub fn gap_before_next(&mut self, gap: f32) {
+        self.next_gap = gap;
     }
 
     /// Sets text row `row`'s box (`box.Text = text`) without a change event; the caller keeps its own copy.
@@ -462,14 +488,15 @@ impl FormView {
     fn measure_labels(&mut self, window: &mut Window) {
         let size = window.text_style().font_size.to_pixels(window.rem_size());
         let font = window.text_style().font();
-        let mut widest = 0.0f32;
+        let sections = self.rows.iter().map(|r| r.section + 1).max().unwrap_or(1);
+        let mut widest = vec![0.0f32; sections];
         for row in self.rows.iter_mut().filter(|r| !r.hidden) {
             let Some(label) = row.label.clone() else { continue };
             let width = *row.label_width.get_or_insert_with(|| label_width(label, &font, size, window));
-            widest = widest.max(width);
+            widest[row.section] = widest[row.section].max(width);
         }
-        // The column is as wide as its widest label, rounded up to whole pixels (layout rounding).
-        self.label_width = widest.ceil();
+        // Each column is as wide as its widest label, rounded up to whole pixels (layout rounding).
+        self.label_widths = widest.into_iter().map(f32::ceil).collect();
     }
 
     fn control(&mut self, index: usize, window: &mut Window, cx: &mut Context<FormView>) -> AnyElement {
@@ -747,22 +774,24 @@ impl Render for FormView {
             input.update(cx, |s, cx| s.focus(window, cx));
         }
         self.measure_labels(window);
-        let label_width = self.label_width;
+        let label_widths = self.label_widths.clone();
         let shown: Vec<usize> = (0..self.rows.len()).filter(|i| !self.rows[*i].hidden).collect();
         let rows: Vec<AnyElement> = shown
             .into_iter()
             .map(|i| {
                 let control = self.control(i, window, cx);
-                match self.rows[i].label.clone() {
+                let gap_before = self.rows[i].gap_before;
+                let row = match self.rows[i].label.clone() {
                     Some(label) => div()
                         .flex()
                         .items_center()
                         .gap(px(COLUMN_GAP))
-                        .child(div().flex_none().w(px(label_width)).whitespace_nowrap().child(label))
+                        .child(div().flex_none().w(px(label_widths.get(self.rows[i].section).copied().unwrap_or(0.0))).whitespace_nowrap().child(label))
                         .child(div().flex_1().min_w_0().flex().child(control))
                         .into_any_element(),
                     None => div().flex().child(control).into_any_element(),
-                }
+                };
+                if gap_before > ROW_GAP { div().mt(px(gap_before - ROW_GAP)).child(row).into_any_element() } else { row }
             })
             .collect();
         div().flex().flex_col().gap(px(ROW_GAP)).children(rows)
