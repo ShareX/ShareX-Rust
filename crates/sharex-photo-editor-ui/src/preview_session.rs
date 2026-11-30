@@ -18,8 +18,15 @@ pub(crate) type Filter = Arc<dyn Fn(&Pixmap) -> Pixmap + Send + Sync>;
 /// How long changes settle before the preview runs (`_debounce`).
 const DEBOUNCE_MS: u64 = 120;
 
+thread_local! {
+    /// The sessions made so far: each has its own number, so a late result of an ended one finds no match.
+    static SESSIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// A preview under way on one layer of one document.
 pub(crate) struct PreviewSession {
+    /// This session's number ([`SESSIONS`]).
+    id: u64,
     doc: u64,
     layer: LayerId,
     /// The layer's pixels when the session began (`_backup`).
@@ -76,7 +83,11 @@ impl PhotoEditorWindow {
         target.offset(-offset.x, -offset.y);
         let grown = RectI::new(target.left - margin, target.top - margin, target.right + margin, target.bottom + margin);
         let region = RectI::intersection(grown, RectI::from_xywh(0, 0, w, h));
-        self.preview_session = Some(PreviewSession { doc: doc_id, layer, backup, region, target, version: 0, debounce: 0, pending: None, preview_enabled: true, finished: false });
+        let id = SESSIONS.with(|n| {
+            n.set(n.get() + 1);
+            n.get()
+        });
+        self.preview_session = Some(PreviewSession { id, doc: doc_id, layer, backup, region, target, version: 0, debounce: 0, pending: None, preview_enabled: true, finished: false });
         true
     }
 
@@ -106,12 +117,13 @@ impl PhotoEditorWindow {
     fn run_preview(&mut self, filter: Filter, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.preview_session.as_mut() else { return };
         session.version += 1;
-        let (version, backup, region) = (session.version, session.backup.clone(), session.region);
+        let (id, version, backup, region) = (session.id, session.version, session.backup.clone(), session.region);
         let task = cx.background_executor().spawn(async move { compute(&backup, region, &filter) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |v, cx| {
-                let current = v.preview_session.as_ref().is_some_and(|s| s.version == version && !s.finished);
+                // This session's newest result, and the session still open.
+                let current = v.preview_session.as_ref().is_some_and(|s| s.id == id && s.version == version && !s.finished);
                 if let (true, Some(result)) = (current, result) {
                     v.write_back(&result);
                     cx.notify();
@@ -125,6 +137,10 @@ impl PhotoEditorWindow {
     fn write_back(&mut self, filtered: &Pixmap) {
         let Some(session) = self.preview_session.as_ref() else { return };
         let (backup, region, target, layer_id) = (session.backup.clone(), session.region, session.target, session.layer);
+        // A result of the region's size only.
+        if filtered.width() as i32 != region.width() || filtered.height() as i32 != region.height() {
+            return;
+        }
         let Some(entry) = self.docs.iter_mut().find(|e| e.id == session.doc) else { return };
         let doc = &mut entry.doc;
         let selection = doc.selection().cloned();

@@ -333,8 +333,6 @@ impl PhotoEditorWindow {
         if let Some(LayerContent::SmartObject(smart)) = layer.map(|l| &l.content) {
             let source = histograms_of(smart.source.pixmap());
             let (for_form, host2) = (settings.clone(), host.clone());
-            let count = smart.filters.len();
-            let _ = count;
             crate::dialogs::show(
                 handle.into(),
                 name.clone(),
@@ -376,7 +374,11 @@ impl PhotoEditorWindow {
             let settings = settings.clone();
             Rc::new(move |cx| {
                 let filter = filter_for(&settings.borrow());
-                let _ = handle.update(cx, move |v, window, cx| v.preview(filter, window, cx));
+                // After the event: the editor may be the one handling it (the first preview, the gradient editor's
+                // answer), and a window being updated takes no other update.
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |v, window, cx| v.preview(filter, window, cx));
+                });
             })
         };
         let (for_form, for_changed, for_preview) = (settings.clone(), changed.clone(), preview_on.clone());

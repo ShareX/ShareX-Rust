@@ -76,8 +76,8 @@ pub(crate) struct PropertiesPanel {
     open_combo: Option<&'static str>,
     /// The document and layer the controls were made for: another one gets new controls (`Refresh` rebuilds them).
     shown_for: Option<(u64, Option<sharex_photo_editor::layer::LayerId>, bool)>,
-    /// An adjustment layer's editor, made for the layer shown.
-    adjustment_form: Option<gpui::Entity<crate::form::FormView>>,
+    /// An adjustment layer's editor, made for the layer shown, and the settings it edits.
+    adjustment_form: Option<(gpui::Entity<crate::form::FormView>, Rc<std::cell::RefCell<sharex_photo_editor::adjustment::AdjustmentSettings>>)>,
     /// The text layer's content box and its change subscription, made for the layer shown.
     text_area: Option<(gpui::Entity<gpui::component::input::TextareaState>, gpui::Subscription)>,
     /// `_pendingHistory`, recorded once no change came for [`SETTLE_MS`].
@@ -367,13 +367,21 @@ impl PhotoEditorWindow {
         items.push(header(kind.name()));
         // The editors of Levels, Curves and the other kinds with editors of their own come with parts 8b and 8c.
         if crate::adjustment_editor::PORTED_KINDS.contains(&kind) {
+            // Settings changed elsewhere (an undo, the History panel): the editor is made again from the layer's, as
+            // `Refresh` builds it. Not while the panel's own change waits to be recorded.
+            if self.properties.pending.is_none()
+                && let Some((_, shared)) = &self.properties.adjustment_form
+                && *shared.borrow() != settings
+            {
+                self.properties.adjustment_form = None;
+            }
             if self.properties.adjustment_form.is_none() {
                 let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
                 // `Editor.View?.Composite`: the image as shown.
                 let histograms = self.docs[i].display.composite().map(crate::adjustment_editor::histograms_of);
                 let host = crate::adjustment_editor::Host { editor: handle, foreground: self.foreground, background: self.background };
                 let shared = Rc::new(std::cell::RefCell::new(settings));
-                let for_change = shared.clone();
+                let (for_change, kept) = (shared.clone(), shared.clone());
                 let changed: crate::adjustment_editor::Changed = Rc::new(move |cx| {
                     let settings = for_change.borrow().clone();
                     // The form is in the editor's window, which is busy with the event: after it.
@@ -388,9 +396,14 @@ impl PhotoEditorWindow {
                     });
                 });
                 let form = crate::form::FormView::build(window, cx, move |form, window, cx| crate::adjustment_editor::build(form, shared, changed, histograms, host, window, cx));
-                self.properties.adjustment_form = Some(form);
+                // `s.Gradient ??= ...` writes to the layer's own settings, as C#'s editor edits them in place.
+                let built = kept.borrow().clone();
+                if let Some(LayerContent::Adjustment(a)) = self.docs[i].doc.find_layer_mut(layer_id).map(|l| &mut l.content) {
+                    a.settings = built;
+                }
+                self.properties.adjustment_form = Some((form, kept));
             }
-            if let Some(form) = self.properties.adjustment_form.clone() {
+            if let Some((form, _)) = self.properties.adjustment_form.clone() {
                 items.push(form.into_any_element());
             }
         }
