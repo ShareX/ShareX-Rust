@@ -67,21 +67,31 @@ enum Body {
     Confirm { text: String, yes: String, no: String, cancel: bool },
     /// `ShowMessageAsync`: the text and OK, which also cancels.
     Message { text: String },
-    /// `ShowAsync`: the form, then OK (the default) and Cancel.
-    Form { content: AnyView, ok: String },
+    /// `ShowAsync`: the form, then its extra buttons, OK (the default) and Cancel.
+    Form { content: AnyView, ok: String, extra: Vec<ExtraButton> },
+}
+
+/// What an extra button does, in the dialog's window.
+pub type ExtraAction = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// One of `ShowAsync`'s `extraButtons`: a secondary button before OK, with what it does.
+#[derive(Clone)]
+pub struct ExtraButton {
+    pub text: String,
+    pub on_click: ExtraAction,
 }
 
 /// A dialog's body before its window is open (a form is made in that window).
 enum Spec {
     Ready(Body),
-    Form { build: Build, ok: String },
+    Form { build: Build, ok: String, extra: Vec<ExtraButton> },
 }
 
 impl Spec {
     fn body(self, window: &mut Window, cx: &mut App) -> Body {
         match self {
             Spec::Ready(body) => body,
-            Spec::Form { build, ok } => Body::Form { content: build(window, cx), ok },
+            Spec::Form { build, ok, extra } => Body::Form { content: build(window, cx), ok, extra },
         }
     }
 }
@@ -130,7 +140,22 @@ pub fn show(
     on_closed: impl FnOnce(bool, &mut App) + 'static,
     cx: &mut App,
 ) {
-    let spec = Spec::Form { build: Box::new(build), ok: ok.unwrap_or_else(|| tr(s::DialogBuilder_OK).to_string()) };
+    show_with(owner, title, build, width, ok, Vec::new(), on_closed, cx);
+}
+
+/// [`show`] with `ShowAsync`'s `extraButtons`, before OK.
+#[allow(clippy::too_many_arguments)]
+pub fn show_with(
+    owner: AnyWindowHandle,
+    title: String,
+    build: impl FnOnce(&mut Window, &mut App) -> AnyView + 'static,
+    width: f32,
+    ok: Option<String>,
+    extra: Vec<ExtraButton>,
+    on_closed: impl FnOnce(bool, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let spec = Spec::Form { build: Box::new(build), ok: ok.unwrap_or_else(|| tr(s::DialogBuilder_OK).to_string()), extra };
     open(owner, title, width, spec, Box::new(move |answer, cx| on_closed(answer == Some(true), cx)), cx);
 }
 
@@ -412,7 +437,19 @@ impl Render for DialogView {
             let button = pill_button(("pe-dialog-button", i), text, primary, cx).on_click(cx.listener(move |v, _, window, cx| v.answer(answer, window, cx)));
             sharex_ui::focus::tab_stop(button, true, &p)
         });
-        let buttons = div().flex().justify_end().gap(px(8.0)).children(buttons);
+        let extra: Vec<AnyElement> = match &self.body {
+            Body::Form { extra, .. } => extra
+                .iter()
+                .enumerate()
+                .map(|(i, b)| {
+                    let on_click = b.on_click.clone();
+                    let button = pill_button(("pe-dialog-extra", i), b.text.clone(), false, cx).on_click(move |_, window, cx| on_click(window, cx));
+                    sharex_ui::focus::tab_stop(button, true, &p).into_any_element()
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let buttons = div().flex().justify_end().gap(px(8.0)).children(extra).children(buttons);
         // `ConfirmAsync` and `ShowMessageAsync`: Margin 16, the text wrapping, then the buttons, 14 or 12 apart.
         // `ShowAsync`: a DockPanel with Margin 16, the buttons docked at the bottom 12 below the form.
         let content = match &self.body {

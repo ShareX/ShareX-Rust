@@ -41,7 +41,7 @@ fn percent_of(opacity: i32) -> i32 {
 impl PixelEditorWindow {
     /// A form dialog over this window: `done` runs on the window when OK is pressed, `cancelled` otherwise.
     #[allow(clippy::too_many_arguments)]
-    fn properties_dialog(
+    pub(crate) fn properties_dialog(
         &mut self,
         title: String,
         width: f32,

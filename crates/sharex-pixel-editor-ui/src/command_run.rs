@@ -155,6 +155,11 @@ impl PixelEditorWindow {
             "cel.properties" => self.cel_properties_dialog(window, cx),
             "frame.newTag" => self.tag_dialog(false, window, cx),
             "frame.tagProperties" => self.tag_dialog(true, window, cx),
+            "frame.onionSettings" => self.onion_settings_dialog(window, cx),
+            "view.gridSettings" => self.grid_settings_dialog(window, cx),
+            "view.symmetryAxis" => self.symmetry_axis_dialog(window, cx),
+            "edit.preferences" => self.preferences_dialog(window, cx),
+            "edit.shortcuts" => self.shortcuts_dialog(window, cx),
             "frame.loop" => set.loop_playback = !set.loop_playback,
             "frame.playTagOnly" => set.play_tag_only = !set.play_tag_only,
             "palette.lock" => {
