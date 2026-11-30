@@ -1,10 +1,14 @@
 //! The save dialog with file types ([`crate::save_dialog`]) on Linux: the XDG desktop portal's FileChooser, which GPUI's
 //! own save prompt asks too, with a filter for each type, starting on the suggested name's. A name typed without an
-//! extension gets the starting type's: the portal's answer doesn't say which type was chosen. When the portal can't be
-//! asked, GPUI's prompt opens instead, which reports what is missing.
+//! extension gets the starting type's: the portal's answer doesn't say which type was chosen. Like GPUI's prompt, it
+//! opens over the active ShareX window, titled "Save File". When the portal can't be asked, GPUI's prompt opens instead,
+//! which reports what is missing.
 
 use crate::save_dialog::{initial_type, FileType, SaveReceiver};
 use ashpd::desktop::file_chooser::{FileFilter, SaveFileRequest};
+use ashpd::WindowIdentifier;
+use gpui::AppContext as _;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -14,9 +18,15 @@ pub(crate) fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>
     let directory = directory.to_path_buf();
     let suggested_name = suggested_name.map(str::to_owned);
     let types = types.to_vec();
+    let owner = cx.active_window();
     cx.spawn(async move |cx| {
+        let handles = owner.and_then(|w| cx.update_window(w, |_, window, _| raw_handles(window)).ok().flatten());
+        let parent = match handles {
+            Some((window, display)) => identifier(window, display).await,
+            None => None,
+        };
         let start = initial_type(&types, suggested_name.as_deref());
-        let result = match ask(&directory, suggested_name.as_deref(), &types, start).await {
+        let result = match ask(parent, &directory, suggested_name.as_deref(), &types, start).await {
             Ok(Some(uri)) => match file_uri_path(&uri) {
                 Some(path) => Ok(Some(with_default_extension(path, types.get(start)))),
                 None => Err(anyhow::anyhow!("the save dialog answered with a location that is not a local file: {uri}")),
@@ -34,10 +44,32 @@ pub(crate) fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>
     receiver
 }
 
-/// Asks the portal; the chosen file's URI, or `None` when the dialog was cancelled.
-async fn ask(directory: &Path, suggested_name: Option<&str>, types: &[FileType], start: usize) -> anyhow::Result<Option<String>> {
+/// The raw handles of a ShareX window, for the portal to open the dialog over it.
+fn raw_handles(window: &gpui::Window) -> Option<(RawWindowHandle, Option<RawDisplayHandle>)> {
+    // `Window` has a `window_handle` of its own (GPUI's handle), so the trait's is named.
+    let handle = HasWindowHandle::window_handle(window).ok()?.as_raw();
+    Some((handle, HasDisplayHandle::display_handle(window).ok().map(|d| d.as_raw())))
+}
+
+/// The portal's name for the window the dialog belongs to: the Wayland surface's exported handle, or the X11 window.
+async fn identifier(window: RawWindowHandle, display: Option<RawDisplayHandle>) -> Option<WindowIdentifier> {
+    match (window, display) {
+        // SAFETY: the surface is the active window's, open now, and the display is GPUI's connection, which lives as
+        // long as the app; the identifier only exports the surface while the request is sent.
+        (RawWindowHandle::Wayland(w), Some(RawDisplayHandle::Wayland(d))) => unsafe {
+            WindowIdentifier::from_wayland_raw(w.surface.as_ptr(), d.display.as_ptr()).await
+        },
+        (RawWindowHandle::Xlib(x), _) => Some(WindowIdentifier::from_xid(x.window)),
+        (RawWindowHandle::Xcb(x), _) => Some(WindowIdentifier::from_xid(x.window.get().into())),
+        _ => None,
+    }
+}
+
+/// Asks the portal, over `parent` when there is one; the chosen file's URI, or `None` when the dialog was cancelled.
+async fn ask(parent: Option<WindowIdentifier>, directory: &Path, suggested_name: Option<&str>, types: &[FileType], start: usize) -> anyhow::Result<Option<String>> {
     let filters: Vec<FileFilter> = types.iter().map(filter).collect();
-    let mut request = SaveFileRequest::default().modal(true).current_folder(directory)?.filters(filters.clone());
+    // GPUI's prompt's title; `save_dialog` has no title of its own yet (the C# dialogs each set one).
+    let mut request = SaveFileRequest::default().identifier(parent).modal(true).title("Save File").current_folder(directory)?.filters(filters.clone());
     if let Some(current) = filters.get(start) {
         request = request.current_filter(current.clone());
     }
