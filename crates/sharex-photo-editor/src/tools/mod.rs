@@ -17,9 +17,13 @@ mod lasso;
 mod manager;
 mod move_tool;
 mod navigation;
+mod path;
+mod path_edit;
+mod pen;
 mod ruler;
 mod sampling;
 mod selection;
+mod shape;
 mod slice;
 pub mod view;
 
@@ -45,11 +49,15 @@ pub use fill::{GradientTool, MagicEraserTool, PaintBucketTool};
 pub use frame::FrameTool;
 pub use auto_selection::{MagicWandTool, ObjectSelectionTool, QuickSelectionTool, SelectionBrushTool};
 pub use lasso::{LassoTool, MagneticLassoTool, PolygonalLassoTool};
+pub use shape::{CUSTOM_SHAPES, CustomShape, PathCombine, ShapeKind, ShapeSettings, ShapeTool, ShapeToolMode, set_shape_settings, shape_settings};
 pub use selection::{MarqueeStyle, MarqueeTool, SELECTION_MODES, SelectionBase, SingleLineMarqueeTool, selection_mode_tip};
 pub use manager::{ToolGroup, ToolManager, default_layout, shortcut};
 pub use move_tool::MoveTool;
 pub use transform::{TransformMode, TransformTool};
 pub use navigation::{HandTool, RotateViewTool, ZoomTool};
+pub use path::PathToolMode;
+pub use path_edit::{AnchorPointTool, DirectSelectionTool, PathSelectionTool};
+pub use pen::{CurvaturePenTool, FreeformPenTool, PenTool};
 pub use ruler::RulerTool;
 pub use sampling::{ColorSamplerTool, EyedropperTool};
 pub use slice::{SliceSelectTool, SliceTool};
@@ -296,6 +304,12 @@ pub enum EditorCommand {
     PlaceIntoFrame,
     /// Layer > Align (the Move tool's align buttons, `EditorCommands.AlignLayers`), which the window commits.
     AlignLayers(crate::commands::LayerAlignment),
+    /// The path tools' Make: Selection... (`EditorCommands.PathToSelection`).
+    PathToSelection,
+    /// The path tools' Make: Mask (`EditorCommands.PathToVectorMask`).
+    PathToVectorMask,
+    /// The path tools' Make: Shape (`EditorCommands.PathToShape`).
+    PathToShape,
 }
 
 /// What a tool asks the manager to do once its event is handled. C#'s tools call `Host.Tools` themselves.
@@ -433,6 +447,26 @@ pub enum OverlayItem {
     Polyline { points: Vec<ScreenPoint>, color: Color, width: f64 },
     /// Closed figures filled even-odd with no outline (`DrawGeometry` with a brush only), as the Crop tool's shade.
     Area { figures: Vec<Vec<ScreenPoint>>, color: Color },
+    /// `Path`: a vector path's outline, optionally filled, then a halo two units wide at 160 alpha and the pen.
+    Path { figures: Vec<ScreenFigure>, pen: OverlayPen, fill: Option<OverlayFill> },
+}
+
+/// One figure of an overlay path in screen coordinates: a start, then cubic segments (control, control, end).
+/// Straight segments have their controls on their ends, as `VectorPath.ToSKPath` writes a line there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenFigure {
+    pub start: ScreenPoint,
+    pub segments: Vec<ScreenSegment>,
+    pub closed: bool,
+}
+
+/// A segment of a [`ScreenFigure`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScreenSegment {
+    Line(ScreenPoint),
+    /// A quadratic, also how C#'s overlay draws a Skia conic (`QuadraticBezierTo`, without the weight).
+    Quad(ScreenPoint, ScreenPoint),
+    Cubic(ScreenPoint, ScreenPoint, ScreenPoint),
 }
 
 /// A fill for overlay shapes.
@@ -513,6 +547,77 @@ impl<'a> Overlay<'a> {
     pub fn text(&mut self, at: Point, text: String, background: Option<OverlayFill>) {
         let at = self.to_screen(at);
         self.items.push(OverlayItem::Text { at, text, offset: ScreenPoint::new(8.0, 8.0), background });
+    }
+
+    /// `Path`: a vector path as `VectorPath.ToSKPath` writes it (a line where neither end has a handle).
+    pub fn path(&mut self, path: &crate::vector::VectorPath, pen: OverlayPen, fill: Option<OverlayFill>) {
+        let mut figures = Vec::new();
+        for sub in &path.sub_paths {
+            let Some(first) = sub.anchors.first() else { continue };
+            let mut segments = Vec::new();
+            for i in 0..sub.segment_count() {
+                let (_, c0, c1, p1) = sub.segment(i);
+                let (a, b) = (sub.anchors[i], sub.anchors[(i + 1) % sub.anchors.len()]);
+                segments.push(if !a.has_out() && !b.has_in() {
+                    ScreenSegment::Line(self.to_screen(p1))
+                } else {
+                    ScreenSegment::Cubic(self.to_screen(c0), self.to_screen(c1), self.to_screen(p1))
+                });
+            }
+            figures.push(ScreenFigure { start: self.to_screen(first.point), segments, closed: sub.closed });
+        }
+        self.items.push(OverlayItem::Path { figures, pen, fill });
+    }
+
+    /// `Path(SKPath)`: a Skia path as `OverlayContext.ToGeometry` draws it, a conic as a plain quadratic.
+    pub fn sk_path(&mut self, path: &crate::sk_path::SkPath, pen: OverlayPen) {
+        use crate::sk_path::Verb;
+        let mut figures: Vec<ScreenFigure> = Vec::new();
+        let mut open = false;
+        for v in &path.verbs {
+            match *v {
+                Verb::Move(p) => {
+                    figures.push(ScreenFigure { start: self.to_screen(p), segments: Vec::new(), closed: false });
+                    open = true;
+                }
+                Verb::Line(p) if open => figures.last_mut().unwrap().segments.push(ScreenSegment::Line(self.to_screen(p))),
+                Verb::Quad(c, p) | Verb::Conic(c, p, _) if open => {
+                    let segment = ScreenSegment::Quad(self.to_screen(c), self.to_screen(p));
+                    figures.last_mut().unwrap().segments.push(segment);
+                }
+                Verb::Cubic(a, b, p) if open => {
+                    let segment = ScreenSegment::Cubic(self.to_screen(a), self.to_screen(b), self.to_screen(p));
+                    figures.last_mut().unwrap().segments.push(segment);
+                }
+                Verb::Close if open => {
+                    figures.last_mut().unwrap().closed = true;
+                    open = false;
+                }
+                _ => {}
+            }
+        }
+        self.items.push(OverlayItem::Path { figures, pen, fill: None });
+    }
+
+    /// `PathAnchors`: each anchor's square (filled when selected), and the handles of selected and smooth anchors.
+    /// `selected` says whether an anchor, by sub-path and index, is selected.
+    pub fn path_anchors(&mut self, path: &crate::vector::VectorPath, selected: &dyn Fn(usize, usize) -> bool, show_handles: bool) {
+        for (s, sub) in path.sub_paths.iter().enumerate() {
+            for (i, anchor) in sub.anchors.iter().enumerate() {
+                let is_selected = selected(s, i);
+                if show_handles && (is_selected || anchor.smooth) {
+                    if anchor.has_in() {
+                        self.line(anchor.point, anchor.r#in, OverlayPen::Accent);
+                        self.circle(anchor.r#in, 3.0, OverlayPen::Accent, Some(OverlayFill::Accent));
+                    }
+                    if anchor.has_out() {
+                        self.line(anchor.point, anchor.out, OverlayPen::Accent);
+                        self.circle(anchor.out, 3.0, OverlayPen::Accent, Some(OverlayFill::Accent));
+                    }
+                }
+                self.handle(anchor.point, is_selected, 6.0);
+            }
+        }
     }
 
     pub fn ants(&mut self, points: &[Point], closed: bool) {
@@ -653,6 +758,9 @@ pub trait Tool: Any {
     }
     fn commit(&mut self, _host: &mut dyn EditorHost) {}
     fn cancel(&mut self, _host: &mut dyn EditorHost) {}
+    /// What a tool changes in the document as it draws (C#'s path tools make the work path active in `DrawOverlay`).
+    /// The window calls it, through [`ToolManager::prepare_overlay`], just before [`Self::draw_overlay`].
+    fn prepare_overlay(&mut self, _host: &mut dyn EditorHost) {}
     fn draw_overlay(&self, _host: &dyn EditorHost, _overlay: &mut Overlay) {}
     /// The options bar (`BuildOptions`).
     fn options(&self, _host: &dyn EditorHost) -> Vec<ToolOption> {

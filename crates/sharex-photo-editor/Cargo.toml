@@ -11,6 +11,8 @@ tiny-skia.workspace = true
 # The same version as sharex-render, for its fontdb and ttf-parser (text layers).
 cosmic-text = "0.14"
 sharex-imaging.workspace = true
+# Skia's scan converters (`sharex_render::scan`), so path masks match the C# app's pixel for pixel.
+sharex-render.workspace = true
 # The project file (.sxpe, a zip of document.json and PNGs) and image import and export.
 image.workspace = true
 serde.workspace = true
@@ -19,3 +21,7 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2
 # Saving GIF and BMP as the C# app does: ShareX's own adaptive GIF quantizer and BMP writer, which the Image converter
 # already ports (`image_converter::save`).
 sharex-tools.workspace = true
+# Path Selection's Combine, Subtract, Intersect and Exclude (C#'s `SKPath.Op`): boolean operations on Bézier paths that keep
+# the curves. Its paths are kurbo's `BezPath`, which it doesn't re-export.
+linesweeper.workspace = true
+kurbo.workspace = true

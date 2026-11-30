@@ -42,19 +42,13 @@ impl SelectionMode {
 /// `MaskOps.FromPath`: a path filled white into a new mask of the given size, antialiased or not. `None` (an empty
 /// `SKPath`) fills nothing, or everything for an inverse fill type.
 ///
-/// tiny-skia rasterizes the path, where C# uses Skia's scan converter; their antialiased edges differ by a few levels
-/// (#765; Skia supersamples up to 28 pixels across, where they agree within a level).
+/// The path goes through the port of Skia's scan converters (`sharex_render::scan`), which matches SkiaSharp exactly.
 pub fn from_path(path: Option<&Path>, fill: FillType, width: i32, height: i32, anti_alias: bool) -> Mask {
+    // Skia's own scan converters, inverse fills included (`SKCanvas.DrawPath` into the cleared A8 bitmap).
     let mut result = Mask::new(width, height, 0);
-    if let Some(path) = path {
-        let (w, h) = (result.width() as u32, result.height() as u32);
-        let mut mask = tiny_skia::Mask::new(w, h).expect("mask size");
-        mask.fill_path(path, fill.rule(), anti_alias, tiny_skia::Transform::identity());
-        result.make_mut().data_mut().copy_from_slice(mask.data());
-    }
-    if fill.is_inverse() {
-        result.make_mut().invert();
-    }
+    let (w, h) = (result.width() as u32, result.height() as u32);
+    let data = sharex_render::scan::fill_path_mask(path, fill.rule(), fill.is_inverse(), anti_alias, w, h);
+    result.make_mut().data_mut().copy_from_slice(&data);
     result
 }
 

@@ -351,7 +351,9 @@ impl Layer {
             }
             LayerContent::Frame(f) => f.content = f.content.as_ref().map(Surface::deep_clone),
             LayerContent::SmartObject(s) => s.source = s.source.deep_clone(),
-            LayerContent::Shape(_) | LayerContent::Text(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_) => {}
+            // A copy's path is new objects in C#: new anchor and sub-path ids.
+            LayerContent::Shape(s) => s.path.sub_paths = s.path.sub_paths.iter().map(crate::vector::SubPath::duplicate).collect(),
+            LayerContent::Text(_) | LayerContent::Fill(_) | LayerContent::Adjustment(_) => {}
         }
     }
 
