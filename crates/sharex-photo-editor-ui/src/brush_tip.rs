@@ -13,16 +13,18 @@ pub(crate) fn tip_diameter(preset: &BrushPreset, size: f32) -> f32 {
     (size * (0.45 + preset.size.min(100.0) / 180.0)).clamp(6.0, size)
 }
 
-/// The tip in a `size` square at `scale` device pixels per unit: a box `d` wide and `d * roundness` (at least 0.2) high,
+/// The tip in a `size` square at `scale` device pixels per unit: a box `d` wide and `d * roundness` (at least 0.2) high
+/// (each rounded up),
 /// centred and turned by `-angle` degrees. Round and sampled tips have the corner radius `d / 2` (clamped by Skia to
 /// half the height, so a flattened tip is a pill), a square one 1. A round or square tip is a radial gradient over the
 /// box, `#E6E6E6` to `hardness * 0.95` and transparent at the edge; a sampled one is flat `#C8C8C8`.
 pub(crate) fn render(preset: &BrushPreset, size: f32, scale: f32) -> Option<Pixmap> {
     let px = (size * scale).round().max(1.0) as u32;
     let mut pixmap = Pixmap::new(px, px)?;
-    let d = tip_diameter(preset, size);
-    let h = d * preset.roundness.clamp(0.2, 1.0);
-    let (x, y) = ((size - d) / 2.0, (size - h) / 2.0);
+    // The `Border`'s `Width` and `Height` as layout rounds them (up), centred with halves to even.
+    let raw = tip_diameter(preset, size);
+    let (d, h) = (raw.ceil(), (raw * preset.roundness.clamp(0.2, 1.0)).ceil());
+    let (x, y) = (round_half_even((size - d) / 2.0), round_half_even((size - h) / 2.0));
     let radius = if preset.shape == BrushTipShape::Square { 1.0 } else { d / 2.0 };
     // Skia scales both radii by the same factor until they fit the box.
     let r = radius * (d / (2.0 * radius)).min(h / (2.0 * radius)).min(1.0);
@@ -45,6 +47,12 @@ pub(crate) fn render(preset: &BrushPreset, size: f32, scale: f32) -> Option<Pixm
     let turn = Transform::from_rotate_at(-preset.angle, size / 2.0, size / 2.0).post_scale(scale, scale);
     pixmap.fill_path(&path, &paint, FillRule::Winding, turn, None);
     Some(pixmap)
+}
+
+/// .NET's `Math.Round`: halves go to the even neighbour.
+fn round_half_even(v: f32) -> f32 {
+    let r = v.round();
+    if (v - v.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - v.signum() } else { r }
 }
 
 fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {

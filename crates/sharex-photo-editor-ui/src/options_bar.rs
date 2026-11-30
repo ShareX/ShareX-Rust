@@ -58,6 +58,8 @@ enum Popup {
     Combo(&'static str),
     /// A number's slider flyout.
     Slider(&'static str),
+    /// A colour button's context menu ("No Color") at the pointer.
+    ColorMenu(Entity<sharex_ui::flyout::FlyoutMenu>, gpui::Point<gpui::Pixels>),
 }
 
 /// The bar's controls that keep state between frames, for the tool they were made for.
@@ -175,16 +177,72 @@ impl PhotoEditorWindow {
     /// The layer under the bar's open preset menu or slider flyout: a press outside closes it and goes no further
     /// (`Popup` light dismiss). A combo's list has its own.
     pub(crate) fn options_popup_layer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if !matches!(self.options.popup, Some(Popup::Preset(_) | Popup::Slider(_))) && !self.options.brush.open {
-            return None;
-        }
         let view = cx.entity().downgrade();
-        Some(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
+        let close = move |_: &mut Window, cx: &mut App| {
             let _ = view.update(cx, |v, cx| {
                 v.close_options_popup();
                 cx.notify();
             });
-        }))
+        };
+        // A `ContextMenu` passes the press that closes it on; the flyouts are popups, which keep it.
+        if let Some(Popup::ColorMenu(menu, at)) = &self.options.popup {
+            return Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, close))
+                    .child(deferred(gpui::anchored().position(*at).snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(4))
+                    .into_any_element(),
+            );
+        }
+        if !matches!(self.options.popup, Some(Popup::Preset(_) | Popup::Slider(_))) && !self.options.brush.open {
+            return None;
+        }
+        Some(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, close).into_any_element())
+    }
+
+    /// `button.ContextMenu` of a colour that may be none: "No Color" sets it so (`setNone`).
+    fn open_color_menu(&mut self, id: &'static str, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.busy {
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        let close = weak.clone();
+        let handle = window.window_handle();
+        // A `ContextMenu` in the editor's menu look, 2 narrower after its text than the main menus (measured: 96 wide).
+        let mut look = (*crate::menu_bar::menu_look(cx)).clone();
+        look.gesture_margin -= 2.0;
+        let look = Rc::new(look);
+        let menu = cx.new(move |_| {
+            sharex_ui::flyout::FlyoutMenu::new(
+                "pe-options-color-menu",
+                move |_| {
+                    let weak = weak.clone();
+                    vec![sharex_ui::flyout::FlyoutEntry::item(tr(s::OptionsBuilder_NoColor), "", move |cx| {
+                        let weak = weak.clone();
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                let _ = weak.update(cx, |v, cx| {
+                                    v.options.popup = None;
+                                    v.set_tool_option(id, OptionValue::Color(None), window, cx);
+                                    cx.notify();
+                                });
+                            });
+                        });
+                    })]
+                },
+                move |_, cx| {
+                    let _ = close.update(cx, |v, cx| {
+                        v.options.popup = None;
+                        cx.notify();
+                    });
+                },
+            )
+            .look(look)
+            .priority(4)
+        });
+        self.options.popup = Some(Popup::ColorMenu(menu, at));
+        cx.notify();
     }
 
     /// The bar: the preset button, a divider and the options, in a row that scrolls with its bar hidden.
@@ -420,7 +478,7 @@ impl PhotoEditorWindow {
                 }
                 out.push(self.text_field(id, value, width, window, cx));
             }
-            ToolOption::ColorButton { id, tooltip: tip, value, none, .. } => {
+            ToolOption::ColorButton { id, tooltip: tip, value, allow_none, none } => {
                 // The colour picker comes with the dialogs (#122 part 7); the swatch shows the colour meanwhile.
                 let swatch = div()
                     .size(px(20.0))
@@ -435,6 +493,12 @@ impl PhotoEditorWindow {
                     .rounded(px(3.0))
                     .hover(|s| s.bg(hsla(c::HOVER)))
                     .tooltip(tooltip(tip))
+                    .when(allow_none, |d| {
+                        d.on_mouse_down(MouseButton::Right, cx.listener(move |v, e: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            v.open_color_menu(id, e.position, window, cx);
+                        }))
+                    })
                     .child(swatch);
                 out.push(button.into_any_element());
             }
@@ -620,14 +684,13 @@ impl PhotoEditorWindow {
                         div()
                             .id(ElementId::Name(format!("{key}-flyout").into()))
                             .occlude()
-                            .mt(px(1.0))
-                            .px(px(FLYOUT_PADDING.0))
-                            .py(px(FLYOUT_PADDING.1))
+                            .p(px(FLYOUT_PADDING))
                             .rounded(px(3.0))
                             .border_1()
                             .border_color(hsla(c::GUTTER))
                             .bg(hsla(c::MENU))
-                            .child(div().w(px(180.0)).child(slider)),
+                            // The presenter's content row is 22 high, the 18 high slider centred in it.
+                            .child(div().w(px(180.0)).h(px(22.0)).flex().items_center().child(div().w_full().child(slider))),
                     ),
                 )
                 .with_priority(4),
@@ -746,9 +809,9 @@ fn preset_menu_look(cx: &App) -> Rc<sharex_ui::flyout::MenuLook> {
     Rc::new(look)
 }
 
-/// The slider flyout's padding round the 180 by 18 slider, measured on the C# flyout (196 by 38 with its border, 1
-/// under the chevron).
-pub(crate) const FLYOUT_PADDING: (f32, f32) = (7.0, 9.0);
+/// A `Flyout`'s presenter padding inside its 1px border, measured on the C# flyouts (the slider's 198 by 40, the brush
+/// picker's 288 by 191), each right under its button.
+pub(crate) const FLYOUT_PADDING: f32 = 8.0;
 
 /// `Label`: a text block 4 from what's before it, with its tooltip.
 fn label(text: String, tip: Option<String>) -> gpui::Stateful<gpui::Div> {

@@ -75,11 +75,13 @@ impl PhotoEditorWindow {
         let tip = self.options.brush.tip(&preset, 18.0, scale);
         let open = self.options.brush.open;
         let flyout = open.then(|| self.brush_flyout(&preset, size, window, cx));
+        // `StackPanel { Spacing = -2 }`: the tip centred, the size under it from the left. 31 high in the 30 high
+        // button, it starts at the top (Avalonia rounds the -0.5 offset to 0).
         let tip_stack = div()
+            .self_start()
             .flex()
             .flex_col()
-            .items_center()
-            .child(tip_element(tip, 18.0))
+            .child(div().flex().justify_center().child(tip_element(tip, 18.0)))
             .child(div().mt(px(-2.0)).text_size(px(11.0)).line_height(px(15.0)).child(crate::options_bar::format_number(size as f64, "0")));
         sharex_ui::a11y::button(div().id("pe-opt-brush"), tr(s::OptionsBuilder_BrushPresetPickerTip))
             .relative()
@@ -157,7 +159,9 @@ impl PhotoEditorWindow {
                             .flex()
                             .flex_col()
                             .items_center()
-                            .justify_center()
+                            // The 44 high tip and size don't fit the 42 inside the padding: Avalonia gives no negative
+                            // offset, so they start at the top.
+                            .justify_start()
                             .hover(|s| s.bg(hsla(c::HOVER)))
                             .tooltip(tooltip(name))
                             .on_click(cx.listener(move |v, _, window, cx| {
@@ -166,7 +170,7 @@ impl PhotoEditorWindow {
                                 v.set_tool_option("brush", OptionValue::Brush(p.clone()), window, cx);
                             }))
                             .child(tip_element(tip, 30.0))
-                            .child(div().text_size(px(10.0)).line_height(px(13.0)).text_color(hsla(c::TEXT_DIM)).child(label)),
+                            .child(div().text_size(px(10.0)).line_height(px(14.0)).text_color(hsla(c::TEXT_DIM)).child(label)),
                     )
                     .into_any_element()
             })
@@ -185,9 +189,7 @@ impl PhotoEditorWindow {
                     div()
                         .id("pe-brush-flyout")
                         .occlude()
-                        .mt(px(1.0))
-                        .px(px(crate::options_bar::FLYOUT_PADDING.0))
-                        .py(px(crate::options_bar::FLYOUT_PADDING.1))
+                        .p(px(crate::options_bar::FLYOUT_PADDING))
                         .rounded(px(3.0))
                         .border_1()
                         .border_color(hsla(c::GUTTER))
