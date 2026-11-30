@@ -1093,6 +1093,8 @@ impl PhotoEditorWindow {
             let source = histograms_of(smart.source.pixmap());
             host.source = Some(Rc::new(smart.source.pixmap().clone()));
             let (for_form, host2) = (settings.clone(), host.clone());
+            // The smart object the dialog was opened on (C#'s captured `smart`), whichever document is active at OK.
+            let (doc_id, layer_id) = (self.active.map(|i| self.docs[i].id), layer.map(|l| l.id()));
             crate::dialogs::show(
                 handle.into(),
                 name.clone(),
@@ -1104,9 +1106,9 @@ impl PhotoEditorWindow {
                         return;
                     }
                     let _ = handle.update(cx, |v, _, cx| {
-                        let Some(i) = v.active else { return };
-                        let doc = &mut v.docs[i].doc;
-                        let Some(LayerContent::SmartObject(smart)) = doc.active_mut().map(|l| &mut l.content) else { return };
+                        let Some(entry) = v.docs.iter_mut().find(|e| Some(e.id) == doc_id) else { return };
+                        let doc = &mut entry.doc;
+                        let Some(LayerContent::SmartObject(smart)) = layer_id.and_then(|id| doc.find_layer_mut(id)).map(|l| &mut l.content) else { return };
                         let filter = sharex_photo_editor::imaging::smart_filters::create_adjustment(&name, &settings.borrow(), smart.filters.len());
                         let history = tr(s::EditorCommands_SmartFilterHistory).replacen("{0}", &filter.name, 1);
                         smart.filters.push(filter);
