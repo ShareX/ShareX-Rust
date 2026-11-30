@@ -76,6 +76,8 @@ impl PhotoEditorWindow {
         let grown = grow_similar(&selection, bounds, &sample, tolerance, contiguous, |x, y| doc.selection_at(x, y));
         doc.set_selection(Some(grown));
         doc.commit(tr(if contiguous { s::EditorCommands_Grow } else { s::EditorCommands_Similar }));
+        // `Commit`'s `InvalidateCanvas`: the Quick Mask tint is drawn with the canvas.
+        doc.invalidate(None);
         cx.notify();
     }
 
@@ -94,6 +96,7 @@ impl PhotoEditorWindow {
                 let Some(entry) = v.docs.iter_mut().find(|e| e.id == id) else { return };
                 entry.doc.set_selection(Some(mask));
                 entry.doc.commit(tr(s::EditorCommands_SelectSubject));
+                entry.doc.invalidate(None);
                 cx.notify();
             });
         })

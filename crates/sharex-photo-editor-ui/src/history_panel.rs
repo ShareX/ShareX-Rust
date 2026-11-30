@@ -120,9 +120,14 @@ impl PhotoEditorWindow {
         let mut reveal = None;
         if let Some(i) = self.active {
             let history = self.docs[i].doc.history();
-            let shown = (self.docs[i].id, history.index(), history.entries().len(), history.snapshots().len());
+            // The revision changes with every step, undo, purge and snapshot, also once the list is full and a new
+            // step drops the oldest.
+            let shown = (self.docs[i].id, history.revision());
             if self.dock.history_shown != Some(shown) {
-                self.dock.history_shown = Some(shown);
+                // Until the list has been laid out, GPUI drops the request: it is asked again on the next frame.
+                if self.dock.history_scroll.bounds().size.height > gpui::px(0.0) {
+                    self.dock.history_shown = Some(shown);
+                }
                 let line = usize::from(!history.snapshots().is_empty());
                 reveal = usize::try_from(history.index()).ok().map(|n| history.snapshots().len() + line + n);
             }
