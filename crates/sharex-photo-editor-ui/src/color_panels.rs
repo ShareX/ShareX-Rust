@@ -80,6 +80,13 @@ impl HexEdit {
         self.typed
     }
 
+    /// Whether the panel may show the colour's hex in the box: not while it has the keyboard, and not while it holds
+    /// typed text (GPUI draws the frame that moves the keyboard away before the box hears its blur, which then applies
+    /// that text).
+    pub fn resync(&self, focused: bool) -> bool {
+        !focused && !self.typed
+    }
+
     /// A press outside the box while it has the keyboard: whether to apply the text now.
     pub fn press_outside(&mut self) -> bool {
         let apply = std::mem::take(&mut self.typed);
@@ -203,9 +210,15 @@ impl PhotoEditorWindow {
         }
     }
 
-    /// `FromHex`: the box's text, when it is a colour.
+    /// `FromHex`: the box's text, when it is a colour other than the one shown. (The reference's blur re-applies the
+    /// same hex too, which makes a translucent colour opaque; GPUI blurs the box on every press, so the same text is
+    /// left alone.)
     fn color_from_hex(&mut self, cx: &mut Context<Self>) {
-        if let Some(color) = color_math::try_parse_hex(self.colors.hex.read(cx).value().as_ref()) {
+        let text = self.colors.hex.read(cx).value().to_string();
+        if text.trim().eq_ignore_ascii_case(&color_math::to_hex(self.panel_color(), false)) {
+            return;
+        }
+        if let Some(color) = color_math::try_parse_hex(&text) {
             self.set_panel_color(color, cx);
             // Setting the colour refreshes the panel (`Refresh`), so a press that follows picks in its hue.
             self.refresh_hsv(color);
@@ -230,7 +243,7 @@ impl PhotoEditorWindow {
         }
         let hex = color_math::to_hex(color, false);
         let state = self.colors.hex.clone();
-        if !state.read(cx).focus_handle(cx).is_focused(window) && state.read(cx).value() != hex {
+        if self.colors.hex_edit.resync(state.read(cx).focus_handle(cx).is_focused(window)) && state.read(cx).value() != hex {
             state.update(cx, |s, cx| s.set_value(hex, window, cx));
         }
     }
@@ -660,6 +673,12 @@ mod tests {
         edit.typed();
         assert!(edit.enter());
         assert!(edit.blur());
+        // Typed, then Tab: the box keeps the typed text until its blur applies it.
+        edit.typed();
+        assert!(!edit.resync(false));
+        assert!(edit.blur());
+        assert!(edit.resync(false));
+        assert!(!edit.resync(true));
     }
 
     #[test]
