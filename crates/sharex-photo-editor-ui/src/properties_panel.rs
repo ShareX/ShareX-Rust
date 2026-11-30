@@ -249,7 +249,8 @@ impl PhotoEditorWindow {
             None => d,
         });
         let done = Rc::new(done);
-        controls::button_frame(id, title, None)
+        // At its own width, as a Fluent button sits at the left of a stretching cell.
+        let button = controls::button_frame(id, title, None)
             .child(swatch)
             .on_click(cx.listener(move |v, _, window, cx| {
                 let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
@@ -266,8 +267,8 @@ impl PhotoEditorWindow {
                         let _ = handle.update(cx, |v, window, cx| done(v, c, window, cx));
                     }
                 }, cx);
-            }))
-            .into_any_element()
+            }));
+        div().flex().child(button).into_any_element()
     }
 
     fn property_button(&self, id: &'static str, label: impl Into<SharedString>, on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> AnyElement {
@@ -485,7 +486,8 @@ impl PhotoEditorWindow {
                             }
                         }, window, cx);
                     }));
-                items.push(row(vec![check.into_any_element(), remove.into_any_element()]));
+                let check = div().min_h(px(32.0)).flex().items_center().child(check).into_any_element();
+                items.push(row(vec![check, remove.into_any_element()]));
             }
         }
         let reset = self.property_button("pe-prop-reset-transform", tr(s::PropertiesPanel_ResetTransform), |v, window, cx| {
@@ -644,7 +646,7 @@ fn form(rows: Vec<(Option<&str>, AnyElement)>, window: &mut Window, cx: &gpui::A
     let family = sharex_ui::Theme::get(cx).font_family;
     let width = rows.iter().filter_map(|(l, _)| *l).map(|l| crate::brush_picker::text_width(l, family, window)).fold(0.0, f32::max).ceil();
     let rows = rows.into_iter().map(|(label, control)| match label {
-        Some(label) => div().flex().items_center().gap(px(10.0)).child(div().flex_none().w(px(width)).child(label.to_owned())).child(div().flex_1().min_w_0().flex().child(control)).into_any_element(),
+        Some(label) => div().flex().items_center().gap(px(10.0)).child(div().flex_none().w(px(width)).child(label.to_owned())).child(div().flex_1().min_w_0().flex().flex_col().justify_center().child(control)).into_any_element(),
         None => control,
     });
     div().flex().flex_col().gap(px(8.0)).children(rows).into_any_element()
@@ -655,11 +657,12 @@ impl PhotoEditorWindow {
     fn property_check(&self, id: &'static str, label: &str, on: bool, toggle: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
         let toggle = Rc::new(toggle);
-        controls::check_box(id, label.to_owned(), on, move |value, window, cx| {
+        let check = controls::check_box(id, label.to_owned(), on, move |value, window, cx| {
             let toggle = toggle.clone();
             let _ = view.update(cx, |v, cx| toggle(v, value, window, cx));
-        })
-        .into_any_element()
+        });
+        // Fluent's `CheckBox` is 32 high (`MinHeight`), the box centred in it.
+        div().min_h(px(32.0)).flex().items_center().child(check).into_any_element()
     }
 
     /// A change of the active text layer made at once and recorded after the changes settle (`Changed`).
