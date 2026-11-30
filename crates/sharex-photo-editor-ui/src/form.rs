@@ -429,6 +429,27 @@ impl FormView {
         }
     }
 
+    /// `IsTextInput` in the form: one of its number or text boxes has the keyboard, or a combo's list is open.
+    pub fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.open_combo.is_some()
+            || self.rows.iter().any(|r| match &r.control {
+                Control::Number(n) | Control::Slider { number: n, .. } => n.input.read(cx).focus_handle(cx).is_focused(window),
+                Control::Text { input, .. } => input.read(cx).focus_handle(cx).is_focused(window),
+                Control::TextArea { state, .. } => state.read(cx).focus_handle(cx).is_focused(window),
+                _ => false,
+            })
+    }
+
+    /// One of the form's controls has the keyboard (a box, a slider or a check box).
+    pub fn focused(&self, window: &Window, cx: &App) -> bool {
+        self.typing(window, cx)
+            || self.rows.iter().any(|r| match &r.control {
+                Control::Slider { focus, .. } => focus.is_focused(window),
+                Control::Check { focus: Some(focus), .. } => focus.is_focused(window),
+                _ => false,
+            })
+    }
+
     /// Keeps `image` to be dropped with the form ([`FormView::release_images`]).
     pub fn keep_image(&mut self, image: Rc<RefCell<FormImage>>) {
         self.images.push(image);
@@ -621,9 +642,10 @@ impl FormView {
                 } else {
                     controls::check_box_disabled(id("check"), label, checked)
                 };
+                // Disabled, it tracks no focus: its handle is a tab stop.
                 let check = match focus {
-                    Some(focus) => sharex_ui::focus::tab_stop(check.track_focus(focus), enabled, &palette),
-                    None => check,
+                    Some(focus) if enabled => sharex_ui::focus::tab_stop(check.track_focus(focus), true, &palette),
+                    _ => check,
                 };
                 // Fluent's `CheckBox` is at least 32 high in a form.
                 div().min_h(px(32.0)).flex().items_center().child(check).into_any_element()

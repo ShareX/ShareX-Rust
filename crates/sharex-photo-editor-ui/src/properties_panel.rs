@@ -771,7 +771,14 @@ impl PhotoEditorWindow {
     /// `IsTextInput` for the panel: keys typed in its content box, or in its open combo list, are theirs (the number
     /// boxes are the options bar's own, `options_typing`).
     pub(crate) fn properties_typing(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.properties.open_combo.is_some() || self.properties_text_focused(window, cx)
+        self.properties.open_combo.is_some()
+            || self.properties_text_focused(window, cx)
+            || self.properties.adjustment_form.as_ref().is_some_and(|(form, _)| form.read(cx).typing(window, cx))
+    }
+
+    /// The keyboard is in the panel's adjustment editor: Tab moves it on there, as in a dialog's form.
+    pub(crate) fn properties_form_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.properties.adjustment_form.as_ref().is_some_and(|(form, _)| form.read(cx).focused(window, cx))
     }
 
     /// A check box of the panel; `toggle` gets the new state.
