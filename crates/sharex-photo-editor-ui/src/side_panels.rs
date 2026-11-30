@@ -157,7 +157,11 @@ impl PhotoEditorWindow {
     }
 
     /// Runs a panel command on the active document.
-    fn run_panel(&mut self, f: impl FnOnce(&mut PhotoDocument) -> Result<CommandOutcome, String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_panel(&mut self, f: impl FnOnce(&mut PhotoDocument) -> Result<CommandOutcome, String>, window: &mut Window, cx: &mut Context<Self>) {
+        // Not while a tool's slow work runs on the document (the busy overlay is modal).
+        if self.tools.busy {
+            return;
+        }
         let Some(i) = self.active else { return };
         let outcome = f(&mut self.docs[i].doc);
         self.panel_outcome(outcome, window, cx);

@@ -151,7 +151,11 @@ fn dynamic_items(dynamic: Dynamic, editor: &PhotoEditorWindow, view: &WeakEntity
             .docs
             .iter()
             .enumerate()
-            .map(|(i, e)| FlyoutEntry::item(e.doc.display_name(), "", on(Rc::new(move |v, _, cx| v.activate(i, cx)))))
+            .map(|(i, e)| FlyoutEntry::item(e.doc.display_name(), "", on(Rc::new(move |v, _, cx| {
+                if !v.tools.busy {
+                    v.activate(i, cx);
+                }
+            }))))
             .collect(),
         // The effects library comes with the Filter menu's effects (#122, part 8): its header, empty for now.
         Dynamic::EffectsLibrary => vec![FlyoutEntry::parent(access_text(tr(s::EditorCommands_EffectsLibrary)).0, "", |_| Vec::new()).enabled(false)],

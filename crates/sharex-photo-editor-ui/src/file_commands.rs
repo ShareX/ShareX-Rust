@@ -252,6 +252,10 @@ impl PhotoEditorWindow {
     /// `CloseViewAsync`: a changed document (not the task's, which goes back to ShareX) asks whether to save it first;
     /// Cancel, or a save that didn't happen, keeps it open. `then` hears whether it closed.
     pub(crate) fn request_close(&mut self, index: usize, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        // Nothing closes while a tool's slow work runs (the busy overlay is modal).
+        if self.tools.busy {
+            return then(self, false, window, cx);
+        }
         let Some(entry) = self.docs.get(index) else { return then(self, true, window, cx) };
         if !entry.doc.is_dirty || entry.task {
             self.close_view(index, window, cx);

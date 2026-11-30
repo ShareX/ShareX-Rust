@@ -101,6 +101,15 @@ pub fn path_to_shape(doc: &mut PhotoDocument, color: Color) -> CommandOutcome {
     committed(doc, s::EditorCommands_NewShapeLayer)
 }
 
+/// `PathToVectorMask`: the active layer's mask from the active or work path (a rasterized vector mask).
+pub fn path_to_vector_mask(doc: &mut PhotoDocument) -> CommandOutcome {
+    let Some(path) = active_path(doc).or(doc.work_path.as_ref()).filter(|p| !p.is_empty()).cloned() else { return CommandOutcome::Nothing };
+    let mask = path_mask(doc, &path);
+    let Some(layer) = doc.active_mut() else { return CommandOutcome::Nothing };
+    layer.mask = Some(mask);
+    committed(doc, s::EditorCommands_AddVectorMask)
+}
+
 /// `NewPath`: an empty saved path "Path {n}", made active.
 pub fn new_path(doc: &mut PhotoDocument) -> CommandOutcome {
     let name = format1(tr(s::EditorCommands_PathNumber), &(doc.paths.len() + 1).to_string());

@@ -200,6 +200,11 @@ impl PhotoDocument {
         self.changes.structure = true;
     }
 
+    /// Whether anything changed since [`Self::take_changes`] last took it.
+    pub fn has_changes(&self) -> bool {
+        self.changes.structure || self.changes.pixels.is_some()
+    }
+
     /// What changed since the last call.
     pub fn take_changes(&mut self) -> Changes {
         std::mem::take(&mut self.changes)
