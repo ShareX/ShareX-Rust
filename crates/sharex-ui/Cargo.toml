@@ -33,5 +33,7 @@ windows-core = "0.62"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 # The save dialog with file types (`save_dialog`, #852): the XDG desktop portal's FileChooser, as GPUI's own save prompt
-# asks it. GPUI already builds this version with `async-io` and `file_chooser`.
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser"] }
+# asks it, over the ShareX window it belongs to (`wayland` for that window's identifier on Wayland, which the raw window
+# handle gives). GPUI already builds this version with `async-io`, `file_chooser` and `wayland`.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "wayland"] }
+raw-window-handle = "0.6"
