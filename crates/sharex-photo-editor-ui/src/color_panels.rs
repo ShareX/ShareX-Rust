@@ -15,7 +15,6 @@ use sharex_l10n::{photo_editor as s, tr};
 use sharex_photo_editor::adjustment::AdjustmentKind;
 use sharex_photo_editor::color::Color;
 use sharex_photo_editor::imaging::color_math;
-use sharex_photo_editor::resources::BrushPreset;
 use sharex_theme::photo_editor::colors as c;
 use sharex_theme::Rgba8;
 use sharex_ui::hsla;
@@ -193,6 +192,13 @@ impl ColorPanels {
 /// `"#" + ColorMath.ToHex(color)`, as the settings keep a colour.
 pub(crate) fn setting_hex(color: Color) -> String {
     format!("#{}", color_math::to_hex(color, false))
+}
+
+impl ColorPanels {
+    /// The Brushes panel's scroller.
+    pub(crate) fn brushes_scroll(&self) -> gpui::ScrollHandle {
+        self.brushes_scroll.clone()
+    }
 }
 
 impl PhotoEditorWindow {
@@ -613,19 +619,7 @@ impl PhotoEditorWindow {
 
     /// `BrushesPanel` with no painting tool active: the hint, then the brush presets (at most 260 high).
     pub(crate) fn brushes_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let presets = BrushPreset::defaults().into_iter().map(|p| {
-            // `ListBoxItem`: at least 22 high, padding 8,2, the text centred; Avalonia places it a pixel higher than
-            // GPUI's centring, as measured, so the padding is 1 above and 3 below.
-            div()
-                .min_h(px(22.0))
-                .px(px(8.0))
-                .pt(px(1.0))
-                .pb(px(3.0))
-                .flex()
-                .items_center()
-                .whitespace_nowrap()
-                .child(format!("{} ({} px)", p.name, sharex_photo_editor::tools::dotnet_fixed(p.size, 0)))
-        });
+        let presets = self.brush_preset_list(false, cx);
         let scroll = self.colors.brushes_scroll.clone();
         let content = div()
             .id("pe-brushes")
@@ -634,22 +628,15 @@ impl PhotoEditorWindow {
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .child(
+                // `Margin = 8` of the scroller's content: as padding, so the scroller's extent counts it (GPUI leaves
+                // a child's margin out and would stop short of the last row).
                 div()
-                    .m(px(8.0))
+                    .p(px(8.0))
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
                     .child(div().child(tr(s::BrushesPanel_SelectPaintingTool).to_string()))
-                    .child(
-                        div()
-                            .id("pe-brush-presets")
-                            .max_h(px(260.0))
-                            .overflow_y_scroll()
-                            .border_1()
-                            .border_color(hsla(c::FIELD_BORDER))
-                            .bg(hsla(c::DEEP))
-                            .children(presets),
-                    ),
+                    .child(presets),
             );
         // The `ScrollViewer`'s bar.
         sharex_ui::scroll_bar::ScrollBarExt::vertical_scroll_bar(div().relative().flex_1().min_h_0().flex().child(content), &scroll, cx).into_any_element()

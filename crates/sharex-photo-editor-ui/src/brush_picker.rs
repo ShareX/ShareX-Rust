@@ -221,7 +221,7 @@ impl PhotoEditorWindow {
     /// presets 52 apart in a scroller at most 240 high, 8 between them.
     fn brush_flyout(&mut self, preset: &BrushPreset, size: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.brush_rows(cx);
-        while self.options.brush.presets_focus.len() < BrushPreset::defaults().len() {
+        while self.options.brush.presets_focus.len() < self.brush_presets.len() {
             let handle = cx.focus_handle().tab_stop(true);
             self.options.brush.presets_focus.push(handle);
         }
@@ -236,7 +236,7 @@ impl PhotoEditorWindow {
         }
         let scale = window.scale_factor();
         let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
-        let presets: Vec<BrushPreset> = BrushPreset::defaults();
+        let presets: Vec<BrushPreset> = self.brush_presets.clone();
         let cells: Vec<AnyElement> = presets
             .into_iter()
             .enumerate()
@@ -324,38 +324,19 @@ impl PhotoEditorWindow {
         )
     }
 
-    /// A `Form()` row: the label (the `Auto` column, 10 before the control), then `SliderNumber`: the slider 6 in,
-    /// at least 100 wide, and the 58 wide number box 8 after it.
+    /// A `Form()` row of `SliderNumber` on the bar's number box for the row's option.
     fn brush_row(&mut self, which: usize, label: &str, label_width: f32, value: f64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(rows) = self.options.brush.rows.as_ref() else { return div().into_any_element() };
         let (slider_state, slider_focus) = (rows[which].slider.clone(), rows[which].slider_focus.clone());
         let (min, max, id) = RANGES[which];
-        let number = self.number_box(id, min, max, value, "0", 1.0, 58.0, true, label, window, cx);
+        let row = self.slider_number_row(id, label, label_width, value, min, max, &slider_state, &slider_focus, true, window, cx);
         self.options.brush.box_focus[which] = self.number_box_focus(id, cx);
-        let view = cx.entity().downgrade();
-        let handle = window.window_handle();
-        let slider = controls::slider(ElementId::named_usize("pe-brush-slider", which), &slider_focus, &slider_state, value.clamp(min, max) as f32, min as f32, max as f32, move |v, _, cx| {
-            // `SliderNumber` rounds to whole numbers (step 1, `Math.Round` to even) and the box shows it.
-            let v = crate::options_bar::slider_step(v as f64, 1.0);
-            let view = view.clone();
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, cx| {
-                    let _ = view.update(cx, |w, cx| w.set_number(id, v, window, cx));
-                });
-            });
-        }, cx);
-        div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(div().flex_none().w(px(label_width)).whitespace_nowrap().child(label.to_owned()))
-            .child(div().flex_1().flex().items_center().gap(px(8.0)).child(div().flex_1().min_w(px(100.0)).ml(px(6.0)).child(slider)).child(number))
-            .into_any_element()
+        row
     }
 }
 
 /// The width of `text` in the editor's 12px font.
-fn text_width(text: &str, family: &'static str, window: &mut Window) -> f32 {
+pub(crate) fn text_width(text: &str, family: &'static str, window: &mut Window) -> f32 {
     let font = gpui::font(family);
     let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().shape_line(gpui::SharedString::from(text.to_owned()), px(12.0), &[run], None).width)
