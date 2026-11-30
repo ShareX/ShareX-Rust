@@ -1,7 +1,7 @@
 //! The adjustment editors (#122 part 8a, `Dialogs/AdjustmentEditor.cs`) and Image > Adjustments' dialogs
 //! (`AdjustmentDialogAsync`, with a live preview): one form per adjustment kind, used by the dialog and by the
-//! Properties panel for an adjustment layer. Levels, Curves, Color Lookup, Match Color, Replace Color and HDR Toning
-//! have editors of their own, which come with parts 8b and 8c.
+//! Properties panel for an adjustment layer. Levels, Curves and Color Lookup came with part 8b; Match Color, Replace
+//! Color and HDR Toning, with editors of their own, come with part 8c.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -24,8 +24,11 @@ use crate::window::PhotoEditorWindow;
 /// What a change in the editor runs (`changed`).
 pub(crate) type Changed = Rc<dyn Fn(&mut App)>;
 
-/// The kinds whose editor this part has.
-pub(crate) const PORTED_KINDS: [AdjustmentKind; 14] = [
+/// The kinds whose editor is ported.
+pub(crate) const PORTED_KINDS: [AdjustmentKind; 17] = [
+    AdjustmentKind::Levels,
+    AdjustmentKind::Curves,
+    AdjustmentKind::ColorLookup,
     AdjustmentKind::BrightnessContrast,
     AdjustmentKind::Exposure,
     AdjustmentKind::Vibrance,
@@ -55,6 +58,206 @@ pub(crate) struct Host {
     pub editor: WindowHandle<PhotoEditorWindow>,
     pub foreground: Color,
     pub background: Color,
+    /// The image the editor shows the histogram of and Levels' Auto reads (`histogramSource`).
+    pub source: Option<Rc<tiny_skia::Pixmap>>,
+}
+
+/// The room a kind's editor leaves under itself: C#'s `Build` adds its own empty form after an editor of its own
+/// (Levels, Curves, ...), which the stack's spacing of 8 puts under it.
+pub(crate) fn trailing_gap(kind: AdjustmentKind) -> f32 {
+    if matches!(kind, AdjustmentKind::Levels | AdjustmentKind::Curves | AdjustmentKind::ColorLookup | AdjustmentKind::ReplaceColor | AdjustmentKind::MatchColor | AdjustmentKind::HdrToning) {
+        8.0
+    } else {
+        0.0
+    }
+}
+
+/// `CurveControl`'s points of `channel`, made the identity when they are missing (as its constructor does).
+fn curve_points(settings: &mut AdjustmentSettings, channel: usize) -> &mut Vec<sharex_photo_editor::geometry::Point> {
+    use sharex_photo_editor::geometry::Point;
+    let curve = &mut settings.curves[channel];
+    if curve.as_ref().is_none_or(|c| c.len() < 2) {
+        *curve = Some(vec![Point::new(0.0, 0.0), Point::new(255.0, 255.0)]);
+    }
+    curve.as_mut().expect("set above")
+}
+
+/// `CurveControl`: the curve of `channel` over the histogram in a 256 × 256 box; a press on a point drags it, a press
+/// elsewhere adds one, and a middle point dragged 20 out of the box goes.
+/// A dragged point's x between its neighbours (`Math.Clamp(c.X, minX, maxX)`). C# throws when the neighbours are less
+/// than 2 apart (`minX > maxX`); here the upper bound wins (D089).
+pub(crate) fn drag_x(x: f32, min_x: f32, max_x: f32) -> f32 {
+    x.max(min_x).min(max_x)
+}
+
+/// `CurveControl`'s own state, kept between frames: where its plot was drawn and the point being dragged.
+#[derive(Clone, Default)]
+struct CurveState {
+    bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
+    drag: Rc<Cell<Option<usize>>>,
+}
+
+fn curve_control(settings: Rc<RefCell<AdjustmentSettings>>, channel: Rc<Cell<usize>>, histogram: [i32; 256], changed: Changed, state: CurveState) -> AnyElement {
+    use sharex_photo_editor::geometry::Point;
+    let CurveState { bounds, drag } = state;
+    let to_curve = |b: gpui::Bounds<gpui::Pixels>, p: gpui::Point<gpui::Pixels>| {
+        let (x, y) = (f32::from(p.x - b.origin.x), f32::from(p.y - b.origin.y));
+        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+        Point::new((x / w * 255.0).clamp(0.0, 255.0), ((h - y) / h * 255.0).clamp(0.0, 255.0))
+    };
+    let to_screen = |b: gpui::Bounds<gpui::Pixels>, p: Point| {
+        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+        gpui::point(b.origin.x + px(p.x / 255.0 * w), b.origin.y + px(h - p.y / 255.0 * h))
+    };
+    let paint = {
+        let (settings, channel, bounds, drag, changed) = (settings.clone(), channel.clone(), bounds.clone(), drag.clone(), changed.clone());
+        move |outer: gpui::Bounds<gpui::Pixels>, window: &mut Window, _: &mut App| {
+            // The canvas reaches 4 past the box on every side, so the points' squares show whole at its edges; the box's
+            // 1 px gray border is drawn here, under them, as the control draws over its `Border`.
+            let frame = gpui::Bounds::new(gpui::point(outer.origin.x + px(4.0), outer.origin.y + px(4.0)), gpui::size(outer.size.width - px(8.0), outer.size.height - px(8.0)));
+            window.paint_quad(gpui::outline(frame, hsla(sharex_theme::Rgba8::rgb(0x808080)), gpui::BorderStyle::Solid));
+            let b = gpui::Bounds::new(gpui::point(frame.origin.x + px(1.0), frame.origin.y + px(1.0)), gpui::size(frame.size.width - px(2.0), frame.size.height - px(2.0)));
+            bounds.set(b);
+            window.paint_quad(gpui::fill(b, hsla(sharex_theme::Rgba8::rgb(0x1E1E1E))));
+            let mut sorted = histogram;
+            sorted.sort_unstable_by(|a, b| b.cmp(a));
+            let max = sorted[2].max(1) as f32;
+            let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+            let bars = hsla(sharex_theme::Rgba8 { r: 200, g: 200, b: 200, a: 80 });
+            for (i, v) in histogram.iter().enumerate() {
+                let bh = (*v as f32 / max).min(1.0) * h;
+                let origin = gpui::point(b.origin.x + px(i as f32 * w / 256.0), b.origin.y + px(h - bh));
+                window.paint_quad(gpui::fill(gpui::Bounds::new(origin, gpui::size(px(w / 256.0 + 0.5), px(bh))), bars));
+            }
+            // The grid: quarters across and down, and the diagonal. A 1 px line on a pixel edge covers half of the two
+            // pixels beside it, as Avalonia draws it.
+            let grid = hsla(sharex_theme::Rgba8 { r: 255, g: 255, b: 255, a: 60 });
+            let half = hsla(sharex_theme::Rgba8 { r: 255, g: 255, b: 255, a: 30 });
+            for i in 1..4 {
+                let x = b.origin.x + px(w * i as f32 / 4.0);
+                for dx in [-1.0, 0.0] {
+                    window.paint_quad(gpui::fill(gpui::Bounds::new(gpui::point(x + px(dx), b.origin.y), gpui::size(px(1.0), b.size.height)), half));
+                }
+                let y = b.origin.y + px(h * i as f32 / 4.0);
+                for dy in [-1.0, 0.0] {
+                    window.paint_quad(gpui::fill(gpui::Bounds::new(gpui::point(b.origin.x, y + px(dy)), gpui::size(b.size.width, px(1.0))), half));
+                }
+            }
+            let mut diagonal = gpui::PathBuilder::stroke(px(1.0));
+            diagonal.move_to(gpui::point(b.origin.x, b.origin.y + b.size.height));
+            diagonal.line_to(gpui::point(b.origin.x + b.size.width, b.origin.y));
+            if let Ok(path) = diagonal.build() {
+                window.paint_path(path, grid);
+            }
+            let mut s = settings.borrow_mut();
+            let ch = channel.get();
+            let points = curve_points(&mut s, ch).clone();
+            let lut = adjustments::curve_lut(Some(&points));
+            let color = match ch {
+                1 => sharex_theme::Rgba8::rgb(0xFF0000),
+                2 => sharex_theme::Rgba8::rgb(0x32CD32),
+                3 => sharex_theme::Rgba8::rgb(0x1E90FF),
+                _ => sharex_theme::Rgba8::rgb(0xFFFFFF),
+            };
+            let mut curve = gpui::PathBuilder::stroke(px(1.5));
+            curve.move_to(to_screen(b, Point::new(0.0, lut[0] * 255.0)));
+            for (x, v) in lut.iter().enumerate().skip(1) {
+                curve.line_to(to_screen(b, Point::new(x as f32, v * 255.0)));
+            }
+            if let Ok(path) = curve.build() {
+                window.paint_path(path, hsla(color));
+            }
+            for p in &points {
+                let c = to_screen(b, *p);
+                // An 8 × 8 rectangle with a 1 px pen on its edge: 9 × 9 to the pen's outer edge.
+                let square = gpui::Bounds::new(gpui::point(c.x - px(4.5), c.y - px(4.5)), gpui::size(px(9.0), px(9.0)));
+                window.paint_quad(gpui::quad(square, px(0.0), hsla(sharex_theme::Rgba8::rgb(0xFFFFFF)), px(1.0), hsla(sharex_theme::Rgba8::rgb(0x000000)), gpui::BorderStyle::Solid));
+            }
+            // While a point is dragged the window's moves and its release are the control's (`Pointer.Capture`).
+            if drag.get().is_some() {
+                let (settings, channel, drag, changed) = (settings.clone(), channel.clone(), drag.clone(), changed.clone());
+                let released = drag.clone();
+                window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _, _| {
+                    if phase == gpui::DispatchPhase::Capture {
+                        released.set(None);
+                    }
+                });
+                window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Capture {
+                        return;
+                    }
+                    let Some(index) = drag.get() else { return };
+                    // The pointer is the control's while a button is held (`Pointer.Capture`), whichever it is.
+                    if e.pressed_button.is_none() {
+                        drag.set(None);
+                        return;
+                    }
+                    let (x, y) = (f32::from(e.position.x - b.origin.x), f32::from(e.position.y - b.origin.y));
+                    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+                    let outside = x < -20.0 || y < -20.0 || x > w + 20.0 || y > h + 20.0;
+                    {
+                        let mut s = settings.borrow_mut();
+                        let points = curve_points(&mut s, channel.get());
+                        if index >= points.len() {
+                            drag.set(None);
+                            return;
+                        }
+                        if outside && points.len() > 2 && index > 0 && index < points.len() - 1 {
+                            points.remove(index);
+                            drag.set(None);
+                        } else {
+                            let c = to_curve(b, e.position);
+                            let min_x = if index > 0 { points[index - 1].x + 1.0 } else { 0.0 };
+                            let max_x = if index < points.len() - 1 { points[index + 1].x - 1.0 } else { 255.0 };
+                            points[index] = Point::new(drag_x(c.x, min_x, max_x), c.y);
+                        }
+                    }
+                    window.refresh();
+                    changed(cx);
+                });
+            }
+        }
+    };
+    let (for_press, for_bounds, for_drag, for_changed) = (settings.clone(), bounds.clone(), drag.clone(), changed.clone());
+    let press = move |e: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+        let b = for_bounds.get();
+        // The control is the plot; its border is the `Border` around it, which takes no press.
+        if !b.contains(&e.position) {
+            return;
+        }
+        let mut s = for_press.borrow_mut();
+        let points = curve_points(&mut s, channel.get());
+        let screen = |p: Point| to_screen(b, p);
+        let hit = points.iter().position(|p| {
+            let c = screen(*p);
+            (f32::from(c.x - e.position.x)).abs() < 7.0 && (f32::from(c.y - e.position.y)).abs() < 7.0
+        });
+        let index = match hit {
+            Some(i) => i,
+            None => {
+                let added = to_curve(b, e.position);
+                points.push(added);
+                points.sort_by(|a, b| a.x.total_cmp(&b.x));
+                let i = points.iter().position(|p| *p == added).unwrap_or(0);
+                drop(s);
+                for_changed(cx);
+                i
+            }
+        };
+        for_drag.set(Some(index));
+        window.refresh();
+    };
+    div()
+        .id("pe-adjust-curve")
+        .flex_none()
+        .w(px(258.0))
+        .h(px(258.0))
+        .cursor_crosshair()
+        .relative()
+        .child(gpui::canvas(|_, _, _| (), move |b, _, window, cx| paint(b, window, cx)).absolute().top(px(-4.0)).left(px(-4.0)).w(px(266.0)).h(px(266.0)))
+        // `OnPointerPressed` takes any button.
+        .on_any_mouse_down(press)
+        .into_any_element()
 }
 
 /// `HistogramControl`: the 256 levels as bars, scaled to the third-highest count.
@@ -280,6 +483,143 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
             *cell.borrow_mut() = groups;
             form.section(0);
         }
+        AdjustmentKind::Levels => {
+            // `LevelsEditor`: the channel, its histogram, its five sliders and Auto, 6 apart.
+            let channels = ["rgb", "r", "g", "b"];
+            let histograms = histograms.unwrap_or([[0; 256]; 4]);
+            let names = vec!["RGB".into(), tr(s::AdjustmentEditor_Red).into(), tr(s::AdjustmentEditor_Green).into(), tr(s::AdjustmentEditor_Blue).into()];
+            let (selected, cell) = grouped(form, s::AdjustmentEditor_ChannelColon, names, 0);
+            // The histogram follows the channel.
+            form.section(0);
+            form.gap_before_next(6.0);
+            let for_histogram = selected.clone();
+            form.full(move |_, _, _| histogram(histograms[for_histogram.get().min(3)], 110.0));
+            form.section(2);
+            let mut groups = Vec::new();
+            let mut sliders: Vec<(usize, String, f64)> = Vec::new();
+            for channel in channels {
+                let specs = [
+                    (s::AdjustmentEditor_InputBlackColon, "inBlack", 0.0, 253.0, 0.0, 1.0, "0"),
+                    (s::AdjustmentEditor_GammaColon, "gamma", 0.1, 9.99, 1.0, 0.01, "0.00"),
+                    (s::AdjustmentEditor_InputWhiteColon, "inWhite", 2.0, 255.0, 255.0, 1.0, "0"),
+                    (s::AdjustmentEditor_OutputBlackColon, "outBlack", 0.0, 255.0, 0.0, 1.0, "0"),
+                    (s::AdjustmentEditor_OutputWhiteColon, "outWhite", 0.0, 255.0, 255.0, 1.0, "0"),
+                ];
+                let mut rows = Vec::new();
+                for (label, key, min, max, default, step, format) in specs {
+                    let key = format!("{channel}.{key}");
+                    let row = slider(form, label, key.clone(), min, max, default, step, format, window, cx);
+                    sliders.push((row, key, default));
+                    rows.push(row);
+                }
+                // The inputs sit 6 under the histogram.
+                form.set_gap_before(rows[0], 6.0);
+                groups.push(rows);
+            }
+            show_groups(form, &groups, selected.get(), cx);
+            *cell.borrow_mut() = groups;
+            form.section(0);
+            form.gap_before_next(6.0);
+            // Auto: Auto Levels of the image per channel, into every channel's sliders.
+            let (source, for_auto, changed_auto, sliders) = (host.source.clone(), settings.clone(), changed.clone(), Rc::new(sliders));
+            form.full(move |_, _, cx| {
+                let (source, settings, changed, sliders) = (source.clone(), for_auto.clone(), changed_auto.clone(), sliders.clone());
+                div()
+                    .flex()
+                    .child(crate::controls::button("pe-adjust-auto", tr(s::AdjustmentEditor_Auto), None).on_click(cx.listener(move |form, _, window, cx| {
+                        let Some(source) = &source else { return };
+                        let computed = adjustments::auto_levels(source, true, 0.001);
+                        {
+                            let mut s = settings.borrow_mut();
+                            for (key, value) in &computed.values {
+                                s.set(key, *value);
+                            }
+                        }
+                        for (row, key, default) in sliders.iter() {
+                            let value = settings.borrow().get(key, *default as f32) as f64;
+                            form.set_decimal(*row, value, window, cx);
+                        }
+                        changed(cx);
+                    })))
+                    .into_any_element()
+            });
+        }
+        AdjustmentKind::Curves => {
+            // `CurvesEditor`: the channel, the curve in its 1-px gray border, the hint and Reset Channel, 6 apart.
+            let histogram = histograms.map(|h| h[0]).unwrap_or([0; 256]);
+            let channel = Rc::new(Cell::new(0usize));
+            let state = CurveState::default();
+            let names = vec!["RGB".into(), tr(s::AdjustmentEditor_Red).into(), tr(s::AdjustmentEditor_Green).into(), tr(s::AdjustmentEditor_Blue).into()];
+            let row = form.combo(tr(s::AdjustmentEditor_ChannelColon), names, channel.clone());
+            // Another channel's points: a drag on this one's ends.
+            let drag = state.drag.clone();
+            form.on_change(row, move |_, _, cx| {
+                drag.set(None);
+                cx.notify();
+            });
+            // `CurveControl`'s constructor makes every channel's curve the identity where it has none.
+            for c in 0..4 {
+                curve_points(&mut settings.borrow_mut(), c);
+            }
+            form.gap_before_next(6.0);
+            let (for_curve, for_channel, changed_curve) = (settings.clone(), channel.clone(), changed.clone());
+            form.full(move |_, _, _| curve_control(for_curve.clone(), for_channel.clone(), histogram, changed_curve.clone(), state.clone()));
+            form.gap_before_next(6.0);
+            form.full(|_, _, _| div().text_size(px(11.0)).child(tr(s::AdjustmentEditor_CurvesHint)).into_any_element());
+            form.gap_before_next(6.0);
+            let (for_reset, reset_channel, changed_reset) = (settings.clone(), channel.clone(), changed.clone());
+            form.full(move |_, _, cx| {
+                let (settings, channel, changed) = (for_reset.clone(), reset_channel.clone(), changed_reset.clone());
+                div()
+                    .flex()
+                    .child(crate::controls::button("pe-adjust-reset-channel", tr(s::AdjustmentEditor_ResetChannel), None).on_click(cx.listener(move |_, _, _, cx| {
+                        use sharex_photo_editor::geometry::Point;
+                        settings.borrow_mut().curves[channel.get()] = Some(vec![Point::new(0.0, 0.0), Point::new(255.0, 255.0)]);
+                        cx.notify();
+                        changed(cx);
+                    })))
+                    .into_any_element()
+            });
+        }
+        AdjustmentKind::ColorLookup => {
+            // `ColorLookupEditor`: the LUT's name and Load LUT...
+            let name = Rc::new(RefCell::new(settings.borrow().lut.as_ref().map(|l| l.name.clone()).unwrap_or_else(|| tr(s::PropertiesPanel_None).to_string())));
+            let (for_load, changed_load) = (settings.clone(), changed.clone());
+            form.row(tr(s::ColorLookupEditor_LutFileColon), move |_, _, cx| {
+                let (settings, changed, name) = (for_load.clone(), changed_load.clone(), name.clone());
+                let label = name.borrow().clone();
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
+                    .child(crate::controls::button("pe-adjust-load-lut", tr(s::ColorLookupEditor_LoadLutEllipsis), None).on_click(cx.listener(move |_, _, window, cx| {
+                        crate::dialogs::system_dialog_opened();
+                        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+                        let owner = window.window_handle();
+                        let (settings, changed, name) = (settings.clone(), changed.clone(), name.clone());
+                        cx.spawn_in(window, async move |this, cx| {
+                            let Some(path) = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|p| p.into_iter().next()) else { return };
+                            let loaded = cx.background_executor().spawn(async move { sharex_photo_editor::adjustment::ColorLut::load(&path) }).await;
+                            let _ = this.update(cx, |_, cx| match loaded {
+                                Ok(lut) => {
+                                    *name.borrow_mut() = lut.name.clone();
+                                    settings.borrow_mut().lut = Some(lut);
+                                    cx.notify();
+                                    changed(cx);
+                                }
+                                Err(e) => {
+                                    let text = tr(s::ColorLookupEditor_CouldNotLoad).replacen("{0}", &e.to_string(), 1);
+                                    crate::dialogs::message(owner, tr(s::Adjustments_ColorLookup).to_string(), text, |_| {}, cx);
+                                }
+                            });
+                        })
+                        .detach();
+                    })))
+                    .into_any_element()
+            });
+        }
         _ => {
             // `AddFull(form, new TextBlock { Text = NoOptions })`.
             form.full(|_, _, _| div().child(tr(s::AdjustmentEditor_NoOptions)).into_any_element());
@@ -318,7 +658,7 @@ impl PhotoEditorWindow {
         let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
         let Some(doc) = self.active_doc() else { return };
         let name = kind.name().to_string();
-        let host = Host { editor: handle, foreground: self.foreground, background: self.background };
+        let mut host = Host { editor: handle, foreground: self.foreground, background: self.background, source: None };
         let settings = Rc::new(RefCell::new(AdjustmentSettings::new(kind)));
         let layer = doc.active();
         // An adjustment layer of the kind is edited in the Properties panel.
@@ -332,6 +672,7 @@ impl PhotoEditorWindow {
         // On a smart object the editor (with no preview) makes a smart filter.
         if let Some(LayerContent::SmartObject(smart)) = layer.map(|l| &l.content) {
             let source = histograms_of(smart.source.pixmap());
+            host.source = Some(Rc::new(smart.source.pixmap().clone()));
             let (for_form, host2) = (settings.clone(), host.clone());
             crate::dialogs::show(
                 handle.into(),
@@ -366,6 +707,7 @@ impl PhotoEditorWindow {
         };
         let source = self.with_tools(window, cx, |_, h| h.sample_image(false));
         let histograms = histograms_of(&source);
+        host.source = Some(Rc::new(source));
         if !self.begin_preview(layer, 0) {
             return;
         }
@@ -388,8 +730,8 @@ impl PhotoEditorWindow {
             move |window, cx| {
                 FormView::build(window, cx, move |form, window, cx| {
                     build(form, for_form, for_changed.clone(), Some(histograms), host, window, cx);
-                    // `StackPanelWith(editor, preview)`: the Preview check 10 under the editor.
-                    form.gap_before_next(10.0);
+                    // `StackPanelWith(editor, preview)`: the Preview check 10 under the editor (and the room it leaves).
+                    form.gap_before_next(10.0 + trailing_gap(kind));
                     let row = form.check(tr(s::EditorCommands_Preview), for_preview.clone());
                     let (on, changed) = (for_preview.clone(), for_changed.clone());
                     form.on_change(row, move |_, _, cx| {
@@ -420,5 +762,33 @@ impl PhotoEditorWindow {
         );
         // `session.Preview(Filter())`.
         changed(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curves_start_as_the_identity_and_own_editors_leave_room() {
+        use sharex_photo_editor::geometry::Point;
+        let mut s = AdjustmentSettings::new(AdjustmentKind::Curves);
+        s.curves[2] = Some(vec![Point::new(10.0, 20.0)]);
+        // A missing curve, or one of fewer than two points, is the identity (`CurveControl`'s constructor).
+        assert_eq!(*curve_points(&mut s, 2), vec![Point::new(0.0, 0.0), Point::new(255.0, 255.0)]);
+        assert_eq!(curve_points(&mut s, 0).len(), 2);
+        assert_eq!(trailing_gap(AdjustmentKind::Levels), 8.0);
+        assert_eq!(trailing_gap(AdjustmentKind::HueSaturation), 0.0);
+        assert_eq!(dialog_kind("image.adjust.Curves"), Some(AdjustmentKind::Curves));
+        assert_eq!(dialog_kind("image.adjust.Invert"), None);
+    }
+
+    #[test]
+    fn a_dragged_curve_point_stays_between_close_neighbours() {
+        assert_eq!(drag_x(50.0, 1.0, 254.0), 50.0);
+        assert_eq!(drag_x(-3.0, 1.0, 254.0), 1.0);
+        // Neighbours less than 2 apart, where C# throws (D089): the upper bound.
+        assert_eq!(drag_x(10.0, 0.0, -1.0), -1.0);
+        assert_eq!(drag_x(10.0, 256.0, 255.0), 255.0);
     }
 }
