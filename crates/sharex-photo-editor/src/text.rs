@@ -177,8 +177,10 @@ impl TextContent {
             let mut column_x = p.x + if self.is_paragraph() { self.box_size.width - line_height } else { 0.0 };
             for paragraph in &paragraphs {
                 let mut y = p.y + ascent;
-                for c in paragraph.chars() {
-                    let s = c.to_string();
+                // One run per UTF-16 unit, as C#'s `foreach (char c in paragraph)`: each half of a surrogate pair is a
+                // lone surrogate, which Skia measures as nothing and does not draw, so it is an empty run here.
+                for c in paragraph.chars().flat_map(|c| if c.len_utf16() == 2 { vec![None, None] } else { vec![Some(c)] }) {
+                    let s = c.map_or_else(String::new, |c| c.to_string());
                     let w = font.measure_text(&s);
                     if self.is_paragraph() && y - ascent + line_height > p.y + self.box_size.height && y > p.y + ascent {
                         column_x -= line_height;

@@ -397,6 +397,7 @@ impl TextEditing {
         if Self::is_inline(text) {
             l.visible = false;
         }
+        doc.watch_removal(Some(layer));
         Some(editing)
     }
 
@@ -512,6 +513,11 @@ impl TextEditing {
                 }
                 push_entry(host, if self.is_new { s::TextEditing_TypeTool } else { s::PropertiesPanel_EditTypeLayer });
             }
+        }
+        if let Some(doc) = host.document_mut()
+            && doc.id() == self.document
+        {
+            doc.watch_removal(None);
         }
         host.invalidate_canvas(None);
         host.refresh_panels();

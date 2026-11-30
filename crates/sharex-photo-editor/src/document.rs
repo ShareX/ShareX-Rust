@@ -3,7 +3,7 @@
 //! The C# document raises `Invalidated` and `StructureChanged` events; here the document collects the same
 //! notifications in [`Changes`] and the window takes them with [`PhotoDocument::take_changes`] when it redraws.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -86,9 +86,10 @@ pub struct PhotoDocument {
     state_generation: u64,
     layers_generation: u64,
     id: u64,
-    /// Each layer [`Self::remove_layer`] took out, with the layer generation then: in C# such a layer object has no
-    /// parent any more, which the in-place text editing needs to know once its layer is gone.
-    removed: HashMap<LayerId, u64>,
+    /// The layer the in-place text editing watches, and the layer generation in which [`Self::remove_layer`] took it
+    /// out, if it did: in C# such a layer object has no parent any more, which the editing needs to know once its layer
+    /// is gone.
+    watched: Option<(LayerId, Option<u64>)>,
 }
 
 /// The source of [`PhotoDocument::id`].
@@ -138,7 +139,7 @@ impl PhotoDocument {
             state_generation: 0,
             layers_generation: 0,
             id: NEXT_DOCUMENT.fetch_add(1, Ordering::Relaxed),
-            removed: HashMap::new(),
+            watched: None,
         };
         if create_background {
             let fill = background.unwrap_or(Color::WHITE);
@@ -367,7 +368,7 @@ impl PhotoDocument {
         let (parent, index) = self.location(id)?;
         let active_goes = self.active_layer.is_some_and(|a| a == id || self.is_descendant(a, id));
         let layer = self.children_mut(parent)?.remove(index);
-        self.removed.insert(id, self.layers_generation);
+        self.note_removed(id);
         if active_goes {
             let children = self.children_of(parent);
             self.active_layer = if !children.is_empty() {
@@ -412,14 +413,23 @@ impl PhotoDocument {
         self.state_generation
     }
 
-    /// Records a layer as taken out itself, for one C# removes from a group that is already gone.
+    /// Records a layer as taken out itself (also one C# removes from a group that is already gone), if it is watched.
     pub(crate) fn note_removed(&mut self, id: LayerId) {
-        self.removed.insert(id, self.layers_generation);
+        if let Some((watched, removed)) = &mut self.watched
+            && *watched == id
+        {
+            *removed = Some(self.layers_generation);
+        }
     }
 
-    /// The layer generation in which [`Self::remove_layer`] last took this layer out, if it did.
+    /// Starts or stops watching a layer for [`Self::removed_in`].
+    pub(crate) fn watch_removal(&mut self, id: Option<LayerId>) {
+        self.watched = id.map(|id| (id, None));
+    }
+
+    /// The layer generation in which [`Self::remove_layer`] took the watched layer out, if it did.
     pub(crate) fn removed_in(&self, id: LayerId) -> Option<u64> {
-        self.removed.get(&id).copied()
+        self.watched.filter(|(watched, _)| *watched == id).and_then(|(_, removed)| removed)
     }
 
     /// Goes up whenever the layer tree is replaced: with the state ([`Self::restore_state`]) or on its own
