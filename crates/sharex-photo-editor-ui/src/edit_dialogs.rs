@@ -86,14 +86,21 @@ fn layer_on_canvas(raster: &RasterContent, width: i32, height: i32) -> Pixmap {
     out
 }
 
-/// A colour button (`Button` holding a 40 by 16 `Border` of the colour).
-fn color_button(id: &'static str, color: Rc<Cell<Color>>, title: SharedString, cx: &mut Context<FormView>) -> AnyElement {
+/// A colour button (`Button` holding a 40 by 16 `Border` of the colour). Its picker is the editor's, with Add to
+/// Swatches adding to the editor's swatches (`host` is the editor).
+fn color_button(id: &'static str, color: Rc<Cell<Color>>, title: SharedString, editor: gpui::WindowHandle<PhotoEditorWindow>, cx: &mut Context<FormView>) -> AnyElement {
     let c = color.get();
     crate::controls::button_frame(id, title.clone(), None)
         .child(div().w(px(40.0)).h(px(16.0)).bg(hsla(sharex_theme::Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a })))
         .on_click(cx.listener(move |_, _, window, cx| {
             let (owner, view, color) = (window.window_handle(), cx.entity().downgrade(), color.clone());
-            crate::color_picker::pick_color(owner, color.get(), &title, move |picked, cx| {
+            let add: Rc<dyn Fn(Color, &mut gpui::App)> = Rc::new(move |c, cx| {
+                let _ = editor.update(cx, |v, _, cx| {
+                    v.settings.swatches.push(crate::color_panels::setting_hex(c));
+                    cx.notify();
+                });
+            });
+            crate::color_picker::pick_color_with_swatches(owner, color.get(), &title, Some(add), move |picked, cx| {
                 if let Some(c) = picked {
                     color.set(c);
                     let _ = view.update(cx, |_, cx| cx.notify());
@@ -104,12 +111,13 @@ fn color_button(id: &'static str, color: Rc<Cell<Color>>, title: SharedString, c
 }
 
 impl PhotoEditorWindow {
-    /// `FillWith`: the selection (or the whole layer) filled with a colour, recorded as "Fill".
-    pub(crate) fn fill_with(&mut self, color: Color, window: &mut Window, cx: &mut Context<Self>) {
+    /// `FillWith`: the selection (or the whole layer) filled with a colour, recorded as "Fill". `id` is the command
+    /// that runs it, which a failure names.
+    pub(crate) fn fill_with(&mut self, id: &str, color: Color, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.active else { return };
         let doc = &mut self.docs[i].doc;
         let layer = match editable_raster(doc, tr(s::EditorCommands_ActionFill)) {
-            Ok(layer) if !can_cover(doc, layer) => return self.show_message(could_not_complete("edit.fill"), window, cx),
+            Ok(layer) if !can_cover(doc, layer) => return self.show_message(could_not_complete(id), window, cx),
             Ok(layer) => layer,
             Err(message) => return self.show_message(message, window, cx),
         };
@@ -251,16 +259,23 @@ impl PhotoEditorWindow {
             let _ = this.update_in(cx, |v, window, cx| {
                 v.tools.busy = false;
                 cx.notify();
-                // The window took no input meanwhile; a document that went has nowhere to take the result.
+                // The window took no input meanwhile (the busy layer over it); a document that went has nowhere to
+                // take the result.
                 let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
-                if let Err(e) = result {
-                    let busy = tr(s::EditorCommands_ContentAwareFillEllipsis);
-                    let text = tr(s::PhotoEditorWindow_OperationFailed).replacen("{0}", busy.trim_end_matches('.'), 1).replacen("{1}", e.message(), 1);
-                    return v.show_message(text, window, cx);
+                match result {
+                    Ok(()) => {
+                        if let Some(raster) = raster_of(&mut v.docs[i].doc, layer) {
+                            raster.surface = sharex_photo_editor::surface::Surface::from_pixmap(pixels);
+                        }
+                    }
+                    // `RunBusyAsync` reports it; the command goes on to its commit all the same.
+                    Err(e) => {
+                        let busy = tr(s::EditorCommands_ContentAwareFillEllipsis);
+                        let text = tr(s::PhotoEditorWindow_OperationFailed).replacen("{0}", busy.trim_end_matches('.'), 1).replacen("{1}", e.message(), 1);
+                        v.show_message(text, window, cx);
+                    }
                 }
                 let doc = &mut v.docs[i].doc;
-                let Some(raster) = raster_of(doc, layer) else { return };
-                raster.surface = sharex_photo_editor::surface::Surface::from_pixmap(pixels);
                 doc.invalidate(None);
                 doc.commit(tr(s::EditorCommands_ContentAwareFill));
             });
@@ -286,7 +301,7 @@ impl PhotoEditorWindow {
                 FormView::build(window, cx, move |form, window, cx| {
                     form.slider(tr(s::EditorCommands_WidthColon), 1, 250, width, window, cx);
                     let title: SharedString = tr(s::EditorCommands_StrokeColor).into();
-                    form.row(tr(s::EditorCommands_ColorColon), move |_, _, cx| div().flex().child(color_button("pe-stroke-color", color.clone(), title.clone(), cx)).into_any_element());
+                    form.row(tr(s::EditorCommands_ColorColon), move |_, _, cx| div().flex().child(color_button("pe-stroke-color", color.clone(), title.clone(), handle, cx)).into_any_element());
                     let locations = [s::EditorCommands_Inside, s::EditorCommands_Center, s::EditorCommands_Outside];
                     form.combo(tr(s::EditorCommands_LocationColon), locations.iter().map(|k| tr(*k).into()).collect(), position);
                     form.slider(tr(s::EditorCommands_OpacityColon), 1, 100, opacity, window, cx);

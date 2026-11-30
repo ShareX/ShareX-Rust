@@ -1446,6 +1446,9 @@ impl Render for PhotoEditorWindow {
             .children(tool_flyout)
             .children(options_popup)
             // While a dialog is open, a press anywhere brings it to the front.
+            // `RunBusyAsync`'s overlay takes every press while slow work runs (its look and progress come with the
+            // busy overlay, #122 part 7c): nothing may change the document under the work.
+            .when(self.tools.busy, |d| d.child(div().id("pe-busy-blocker").absolute().inset_0().occlude()))
             .children(crate::dialogs::owner_blocker(window.window_handle(), cx))
             .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
     }
