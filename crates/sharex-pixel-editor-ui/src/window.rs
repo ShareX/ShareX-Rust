@@ -67,6 +67,7 @@ pub struct PixelEditorWindow {
     pub(crate) spring_return: Option<sharex_pixel_editor::tools::ToolId>,
     /// The options bar's number boxes and open lists.
     pub(crate) options_bar: crate::options_bar::OptionsBarState,
+    pub(crate) toolbar: crate::toolbar::ToolbarState,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -216,6 +217,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             ruler_drag: None,
             spring_return: None,
             options_bar: Default::default(),
+            toolbar: Default::default(),
         });
         view.update(cx, |v, cx| {
             v.track_placement(window);
@@ -292,12 +294,9 @@ impl PixelEditorWindow {
         }
     }
 
-    /// `ShowMessage`: a message box over the window, titled with the editor's name. The Photo editor's own dialogs
-    /// (`DialogBuilder`) come with the dialogs (#125, part 8); until then this is ShareX's message box.
+    /// `ShowMessage`: the editor's message dialog over the window, titled with its name (`DialogBuilder.ShowMessageAsync`).
     pub(crate) fn show_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        use sharex_ui::message_box::{Buttons, MessageBox, show_over};
-        let mb = MessageBox::new(text, tr(s::Window_Name).to_string(), Buttons::Ok);
-        show_over(Some(window.window_handle()), mb, |_, _, _| {}, cx);
+        sharex_photo_editor_ui::dialogs::message(window.window_handle(), tr(s::Window_Name).to_string(), text, |_| {}, cx);
     }
 
     /// `SetStatus`: a message in the status bar; `None` goes back to the tool's hint. The tools set it too.
@@ -374,7 +373,35 @@ impl PixelEditorWindow {
             cx.notify();
             return;
         }
+        match command {
+            "color.swap" => {
+                self.editor.swap_colors();
+                cx.notify();
+                return;
+            }
+            "color.default" => {
+                self.editor.set_foreground(sharex_pixel_editor::argb::BLACK);
+                self.editor.set_background(sharex_pixel_editor::argb::WHITE);
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+        if command == "edit.defineBrush" {
+            self.define_brush(cx);
+            return;
+        }
         log::warn!("Pixel editor: the {command} command is not ported yet");
+    }
+
+    /// `edit.defineBrush`: the selection becomes the brush in use and goes first in the library; the selection is
+    /// dropped and a tool that doesn't paint gives way to the Pencil.
+    fn define_brush(&mut self, cx: &mut Context<Self>) {
+        let Some(tip) = self.editor.sprite().and_then(sharex_pixel_editor::sprite_ops::selection_brush) else { return };
+        crate::brush_library::add(&mut self.editor.settings.brushes, &tip);
+        self.pick_brush(Some(tip));
+        self.editor.set_selection(None);
+        self.after_tool(cx);
     }
 
     /// A start screen template: a new sprite of that size (`OpenSprite(sprite, History_New)`).
@@ -422,8 +449,8 @@ impl PixelEditorWindow {
     /// `OnClosing`: asks about each sprite with unsaved changes first (the window stays open while it asks), then
     /// saves the settings.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // A question is open already (the owner of a modal box doesn't close).
-        if sharex_ui::message_box::blocks(window.window_handle(), cx) {
+        // A question is open already (the owner of a modal dialog doesn't close).
+        if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return false;
         }
         self.editor.commit_floating();
@@ -667,8 +694,8 @@ impl PixelEditorWindow {
     /// `OnKeyDownTunnel`: Space held makes the left button pan, then the tools' keys (`tool_key`). Typing in a text
     /// box keeps its keys.
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // A message box over the window takes the keys (`ShowDialog` disables its owner).
-        if sharex_ui::message_box::blocks(window.window_handle(), cx) {
+        // A dialog over the window takes the keys (`ShowDialog` disables its owner).
+        if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
         // An open list or menu of the options bar closes on Escape.
@@ -806,19 +833,18 @@ impl Render for PixelEditorWindow {
             .when(vis.timeline, |d| {
                 d.child(div().flex_none().h(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().h(px(vis.timeline_height as f32)).bg(hsla(c::CHROME)))
             });
+        let toolbar = vis.toolbar.then(|| self.toolbar(cx));
         let body = div()
             .flex_1()
             .min_h_0()
             .flex()
-            .when(vis.toolbar, |d| {
-                d.child(div().flex_none().w(px(toolbar_width(self.editor.settings.toolbar_two_columns))).mr(px(m::TOOLBAR_MARGIN_RIGHT)).bg(hsla(c::CHROME)))
-            })
+            .children(toolbar.map(|t| div().flex_none().h_full().mr(px(m::TOOLBAR_MARGIN_RIGHT)).child(t)))
             .child(center)
             .when(vis.dock, |d| {
                 d.child(div().flex_none().w(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().w(px(vis.dock_width as f32)).bg(hsla(c::CHROME)))
             });
         let status_bar = self.status_bar(window, cx);
-        div()
+        let root = div()
             .id("pixel-editor")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
@@ -840,8 +866,11 @@ impl Render for PixelEditorWindow {
             .child(body)
             .child(status_bar)
             .children(self.options_popup_layer(cx))
-            // Where the system can't disable the window under a message box, a layer takes its clicks.
-            .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
+            // Where the system can't disable the window under a dialog, a layer takes its clicks.
+            .children(sharex_photo_editor_ui::dialogs::owner_blocker(window.window_handle(), cx));
+        // The brush previews no longer drawn leave the GPU.
+        self.options_bar.previews.end_frame(window);
+        root
     }
 }
 

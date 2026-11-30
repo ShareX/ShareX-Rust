@@ -1,6 +1,6 @@
 //! Saving a sprite (`EditorCommands.SaveAsync`) and closing one with unsaved changes (`CloseViewAsync`), which the
-//! window's close asks for each sprite in turn (`OnClosing`). The question is ShareX's message box with Yes, No and
-//! Cancel until the Photo editor's dialogs come (#125, part 8), whose buttons read Save, Don't Save and Cancel.
+//! window's close asks for each sprite in turn (`OnClosing`). The question is the Photo editor's dialog
+//! (`DialogBuilder.ConfirmAsync`: Save, Don't Save and Cancel), as in C#.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,6 @@ use sharex_pixel_editor::export::{self, ExportOptions};
 use sharex_pixel_editor::layers::{BlendMode, LayerKind};
 use sharex_pixel_editor::project::{self, PROJECT_EXTENSION};
 use sharex_pixel_editor::Sprite;
-use sharex_ui::message_box::{Buttons, DialogResult, MessageBox, show_over};
 
 use crate::window::PixelEditorWindow;
 
@@ -148,15 +147,18 @@ impl PixelEditorWindow {
         }
         self.activate_view(index, cx);
         let name = self.editor.views()[index].sprite.display_name();
-        let mb = MessageBox::new(tr(s::Message_SaveChanges).replace("{0}", &name), tr(s::Window_Name).to_string(), Buttons::YesNoCancel);
         let Some(handle) = window.window_handle().downcast::<PixelEditorWindow>() else { return };
-        show_over(
-            Some(window.window_handle()),
-            mb,
-            move |result, _, cx| {
+        sharex_photo_editor_ui::dialogs::confirm(
+            window.window_handle(),
+            tr(s::Window_Name).to_string(),
+            tr(s::Message_SaveChanges).replace("{0}", &name),
+            Some(tr(s::Command_Save).to_string()),
+            Some(tr(s::Message_DontSave).to_string()),
+            true,
+            move |result, cx| {
                 let _ = handle.update(cx, |v, window, cx| match result {
                     // The sprite asked about, whichever was shown meanwhile.
-                    DialogResult::Yes => v.save_view(
+                    Some(true) => v.save_view(
                         view_id,
                         false,
                         window,
@@ -168,11 +170,11 @@ impl PixelEditorWindow {
                             then(v, saved, window, cx);
                         }),
                     ),
-                    DialogResult::No => {
+                    Some(false) => {
                         v.close_view_now(view_id, cx);
                         then(v, true, window, cx);
                     }
-                    _ => then(v, false, window, cx),
+                    None => then(v, false, window, cx),
                 });
             },
             cx,

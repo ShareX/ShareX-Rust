@@ -9,7 +9,7 @@ use crate::buffer::PixelBuffer;
 use crate::compositor;
 use crate::dotnet::clamp;
 use crate::effects::{self, ResizeMethod};
-use crate::geometry::RectI;
+use crate::geometry::{PointI, RectI};
 use crate::layers::{BlendMode, Cel, CelImage, CelImageId, Layer, LayerId, LayerKind, TagDirection};
 use crate::selection::SelectionMask;
 use crate::sprite::Sprite;
@@ -251,6 +251,29 @@ pub fn content_bounds(sprite: &Sprite) -> Option<RectI> {
     bounds
 }
 
+/// The brush the selection defines (`edit.defineBrush`): the drawn pixels of the active layer's cel inside the
+/// selection, or the whole selection when none is drawn, as offsets from the middle of the selection's bounds.
+/// `None` without a selection.
+pub fn selection_brush(sprite: &Sprite) -> Option<Vec<PointI>> {
+    let selection = sprite.selection.as_ref()?;
+    let buffer = sprite.active_layer().and_then(|layer| sprite.get_buffer(layer, sprite.active_frame()));
+    let bounds = selection.bounds();
+    let (mut all, mut drawn) = (Vec::new(), Vec::new());
+    for y in bounds.top..bounds.bottom {
+        for x in bounds.left..bounds.right {
+            if !selection.get(x, y) {
+                continue;
+            }
+            let point = PointI::new(x - bounds.left - bounds.width() / 2, y - bounds.top - bounds.height() / 2);
+            all.push(point);
+            if buffer.is_some_and(|b| b.get(x, y) >> 24 != 0) {
+                drawn.push(point);
+            }
+        }
+    }
+    Some(if drawn.is_empty() { all } else { drawn })
+}
+
 /// Flips every cel; the selection is cleared.
 pub fn flip(sprite: &mut Sprite, horizontal: bool) {
     let (w, h) = (sprite.width(), sprite.height());
@@ -373,4 +396,24 @@ pub fn duplicate(sprite: &mut Sprite, layer: LayerId, name: &str) -> Option<Laye
     sprite.add_layer(copy, Some(layer));
     sprite.set_active_layer(Some(id));
     Some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_brush_is_the_drawn_pixels_of_the_selection_round_its_middle() {
+        let mut sprite = Sprite::create(8, 8, "", "Layer 1", 0);
+        assert_eq!(selection_brush(&sprite), None);
+        sprite.selection = Some(Arc::new(SelectionMask::from_rect(8, 8, RectI::new(2, 2, 5, 4))));
+        // Nothing drawn: the whole 3 by 2 selection, round (1, 1) of it.
+        let all = selection_brush(&sprite).unwrap();
+        assert_eq!(all.len(), 6);
+        assert_eq!((all[0], all[5]), (PointI::new(-1, -1), PointI::new(1, 0)));
+        let layer = sprite.active_layer().unwrap();
+        sprite.get_writable(layer, 0).set(4, 3, 0xFF00_0000);
+        sprite.get_writable(layer, 0).set(6, 3, 0xFF00_0000);
+        assert_eq!(selection_brush(&sprite), Some(vec![PointI::new(1, 0)]));
+    }
 }
