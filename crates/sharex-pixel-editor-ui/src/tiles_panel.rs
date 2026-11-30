@@ -1,14 +1,10 @@
 //! The Tiles panel (`TilesPanel`): the tiles of the active tilemap layer as 34px boxes (a press picks it for the Tile
 //! Stamp tool), the shared-edits check, and the bar below; without a tilemap layer, how to make one.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-
-use gpui::{AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderImage, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px};
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px};
 use sharex_icons::pixel_editor as icons;
 use sharex_l10n::{pixel_editor as s, tr};
 use sharex_photo_editor_ui::{chrome, controls};
-use sharex_pixel_editor::PixelBuffer;
 use sharex_pixel_editor::tools::ToolId;
 use sharex_theme::Rgba8;
 use sharex_theme::photo_editor::colors as c;
@@ -20,53 +16,10 @@ use crate::window::PixelEditorWindow;
 /// `TileBox`.
 const TILE_BOX: f32 = 34.0;
 
-/// A tile's picture: its buffer and the device size it is drawn at.
-type Key = (usize, i32, i32);
-
-/// The tiles' pictures, made once and dropped from the GPU when a frame no longer draws them.
-#[derive(Default)]
-pub(crate) struct TileImages {
-    images: HashMap<Key, Arc<RenderImage>>,
-    used: HashSet<Key>,
-}
-
 /// The size a tile is drawn at (`scale`): whole steps up to the box less 6, or down to fit it.
 pub(crate) fn tile_scale(width: i32, height: i32) -> f32 {
     let side = width.max(height).max(1) as f32;
     if side > TILE_BOX - 6.0 { (TILE_BOX - 6.0) / side } else { ((TILE_BOX - 6.0) / side).floor().max(1.0) }
-}
-
-impl TileImages {
-    fn get(&mut self, tile: &Arc<PixelBuffer>, scale: f32) -> Option<(Arc<RenderImage>, f32, f32)> {
-        let k = tile_scale(tile.width(), tile.height());
-        let (lw, lh) = (tile.width() as f32 * k, tile.height() as f32 * k);
-        let (dw, dh) = (((lw * scale).round() as i32).max(1), ((lh * scale).round() as i32).max(1));
-        let key = (Arc::as_ptr(tile) as usize, dw, dh);
-        self.used.insert(key);
-        if let Some(image) = self.images.get(&key) {
-            return Some((image.clone(), lw, lh));
-        }
-        let scaled = tile.scale_nearest(dw, dh);
-        let mut bgra = Vec::with_capacity((dw * dh * 4) as usize);
-        for &p in scaled.pixels() {
-            bgra.extend_from_slice(&[p as u8, (p >> 8) as u8, (p >> 16) as u8, (p >> 24) as u8]);
-        }
-        let image = Arc::new(RenderImage::new([image::Frame::new(image::RgbaImage::from_raw(dw as u32, dh as u32, bgra)?)]));
-        self.images.insert(key, image.clone());
-        Some((image, lw, lh))
-    }
-
-    /// Drops the pictures this frame didn't use.
-    pub(crate) fn end_frame(&mut self, window: &mut Window) {
-        let used = std::mem::take(&mut self.used);
-        self.images.retain(|key, image| {
-            let keep = used.contains(key);
-            if !keep {
-                let _ = window.drop_image(image.clone());
-            }
-            keep
-        });
-    }
 }
 
 impl PixelEditorWindow {
@@ -130,8 +83,10 @@ impl PixelEditorWindow {
                             .size(px(18.0))
                             .into_any_element()
                         } else {
-                            match self.tile_images.get(tile, scale) {
-                                Some((image, w, h)) => gpui::img(gpui::ImageSource::Render(image)).w(px(w)).h(px(h)).into_any_element(),
+                            let k = tile_scale(tile.width(), tile.height());
+                            let (w, h) = (tile.width() as f32 * k, tile.height() as f32 * k);
+                            match self.thumbs.get(tile, w, h, scale, 0) {
+                                Some(image) => gpui::img(gpui::ImageSource::Render(image)).w(px(w)).h(px(h)).into_any_element(),
                                 None => div().into_any_element(),
                             }
                         };

@@ -63,7 +63,7 @@ pub struct PixelEditorWindow {
     pub(crate) zoom_box: Entity<InputState>,
     pub(crate) color_panel: crate::color_panel::ColorPanel,
     pub(crate) palette_panel: crate::palette_panel::PaletteState,
-    pub(crate) tile_images: crate::tiles_panel::TileImages,
+    pub(crate) thumbs: crate::thumbs::Thumbs,
     /// A guide being dragged out of a ruler (`Ruler._dragging`) or by the Move tool (`CanvasView._guideDrag`).
     pub(crate) ruler_drag: Option<crate::rulers::GuideDrag>,
     /// The painting tool Alt switched away from, to go back to when it is let go (`_springReturn`).
@@ -224,7 +224,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             zoom_box: zoom_box.clone(),
             color_panel: crate::color_panel::ColorPanel::new(window, cx),
             palette_panel: Default::default(),
-            tile_images: Default::default(),
+            thumbs: Default::default(),
             ruler_drag: None,
             spring_return: None,
             options_bar: Default::default(),
@@ -860,7 +860,7 @@ impl Render for PixelEditorWindow {
             .children(sharex_photo_editor_ui::dialogs::owner_blocker(window.window_handle(), cx));
         // The brush previews no longer drawn leave the GPU.
         self.options_bar.previews.end_frame(window);
-        self.tile_images.end_frame(window);
+        self.thumbs.end_frame(window);
         root
     }
 }
