@@ -53,6 +53,7 @@ const BLEND_NAMES: [Key; 19] = [
 #[derive(Default)]
 pub(crate) struct LayersState {
     slider: SliderState,
+    pub(crate) slider_focus: Option<gpui::FocusHandle>,
     opacity_changed: bool,
     drag: Option<RowDrag>,
     list_top: Rc<Cell<f32>>,
@@ -200,8 +201,12 @@ impl PixelEditorWindow {
         if !drag.dragging && (y - drag.start_y).abs() < 6.0 {
             return;
         }
+        let slot = drop_slot(y, rows);
+        if drag.dragging && drag.slot == slot {
+            return;
+        }
         drag.dragging = true;
-        drag.slot = drop_slot(y, rows);
+        drag.slot = slot;
         self.layers_panel.drag = Some(drag);
         cx.notify();
     }
@@ -221,11 +226,11 @@ impl PixelEditorWindow {
         let active = self.editor.sprite().and_then(|s| s.active_layer().and_then(|l| s.find_layer(l)).map(|l| (l.blend, l.opacity)));
         // The top: the blend mode, the opacity slider and its percentage.
         let blend_name = active.map(|(b, _)| tr(BLEND_NAMES[BlendMode::ALL.iter().position(|&m| m == b).unwrap_or(0)])).unwrap_or(tr(s::Blend_Normal));
-        let blend = controls::combo_box("px-layers-blend", blend_name, 96.0)
+        let blend = controls::combo_box_fluent("px-layers-blend", blend_name, 96.0)
             .when(active.is_none(), |d| d.opacity(0.4))
             .when_some(active, |d, (current, _)| d.on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| v.open_blend_list(e.position(), current, window, cx))));
         let opacity = active.map_or(255, |(_, o)| o);
-        let focus = cx.focus_handle();
+        let focus = self.layers_panel.slider_focus.get_or_insert_with(|| cx.focus_handle()).clone();
         let view = cx.entity().downgrade();
         let slider = controls::slider("px-layers-opacity", &focus, &self.layers_panel.slider, opacity as f32, 0.0, 255.0, move |value, _, cx| {
             let _ = view.update(cx, |v, cx| {
@@ -253,7 +258,8 @@ impl PixelEditorWindow {
         let mut count = 0;
         if let Some(sprite) = self.editor.sprite() {
             let frame = sprite.active_frame();
-            let version = sprite.version();
+            // A stroke paints its buffer in place: the commit moves the history, so its step is in the key too.
+            let version = sprite.version() ^ ((sprite.history().index() as u64) << 40);
             let active_id = sprite.active_layer();
             let listed: Vec<_> = sprite.root().rows(false).iter().map(|l| (l.id, l.name.clone(), l.visible, l.locked, l.opacity, matches!(&l.kind, LayerKind::Group(g) if g.collapsed), l.is_group())).collect();
             count = listed.len();
@@ -271,14 +277,8 @@ impl PixelEditorWindow {
                     .opacity(if visible { 1.0 } else { 0.45 })
                     .tooltip(chrome::tooltip(tr(s::Layers_ToggleVisibility)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.editor.commit_floating();
-                        let Some(sprite) = v.editor.sprite_mut() else { return };
-                        let Some(layer) = sprite.find_layer_mut(id) else { return };
-                        layer.visible = !layer.visible;
-                        let now = layer.visible;
-                        sprite.touch();
-                        v.editor.commit(tr(if now { s::History_ShowLayer } else { s::History_HideLayer }));
+                    .on_click(cx.listener(move |v, e: &gpui::ClickEvent, _, cx| {
+                        sharex_pixel_editor::commands::toggle_layer_visible(&mut v.editor, id, e.modifiers().alt);
                         cx.notify();
                     }));
                 let lock = controls::icon_button(("px-layer-lock", id.0 as usize), tr(s::Layers_ToggleLock), if locked { icons::LOCK } else { icons::LOCK_OPEN }, 12.0, (24.0, 22.0), false)

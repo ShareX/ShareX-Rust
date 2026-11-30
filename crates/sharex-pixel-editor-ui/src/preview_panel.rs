@@ -23,7 +23,7 @@ use crate::window::PixelEditorWindow;
 pub(crate) struct PreviewState {
     paused: bool,
     index: usize,
-    shown: Option<(u64, i32, Arc<PixelBuffer>)>,
+    shown: Option<((u64, u64), i32, Arc<PixelBuffer>)>,
     size: Rc<Cell<(f32, f32)>>,
     timer: Option<Task<()>>,
 }
@@ -41,6 +41,11 @@ pub(crate) fn preview_zoom(fixed: i32, panel: (f32, f32), sprite: (i32, i32)) ->
 }
 
 impl PixelEditorWindow {
+    /// The panel isn't shown: its playback stops (`Tick` stops when the dock is hidden).
+    pub(crate) fn preview_panel_hidden(&mut self) {
+        self.preview_panel.timer = None;
+    }
+
     /// `Tick`: the next step of the sequence, scheduled after the shown frame's duration, while the panel shows.
     fn schedule_preview(&mut self, cx: &mut Context<Self>) {
         let Some(sprite) = self.editor.sprite() else {
@@ -86,7 +91,7 @@ impl PixelEditorWindow {
                 sequence[self.preview_panel.index.min(sequence.len() - 1)]
             }
             .clamp(0, sprite.frame_count() - 1);
-            let version = sprite.version();
+            let version = (self.editor.view().map_or(0, |v| v.id()), sprite.version() ^ ((sprite.history().index() as u64) << 40));
             let fresh = !matches!(&self.preview_panel.shown, Some((v, f, _)) if *v == version && *f == frame);
             if fresh {
                 self.preview_panel.shown = Some((version, frame, Arc::new(compositor::flatten(sprite, frame, false, None))));
@@ -96,7 +101,7 @@ impl PixelEditorWindow {
             let (w, h) = ((sprite.width() as f64 * zoom) as f32, (sprite.height() as f64 * zoom) as f32);
             let percent = format!("{}%", (zoom * 100.0).round());
             info = if fixed > 0 { percent } else { tr(s::Preview_Fit).replace("{0}", &percent) };
-            let image = self.thumbs.get(&flat, w, h, scale, version ^ ((frame as u64) << 48));
+            let image = self.thumbs.get(&flat, w, h, scale, version.0 << 52 ^ version.1 ^ ((frame as u64) << 48));
             picture = Some(
                 div()
                     .relative()
@@ -144,7 +149,19 @@ impl PixelEditorWindow {
             .relative()
             .flex()
             .flex_col()
-            .child(canvas(move |b, _, _| size.set((f32::from(b.size.width), f32::from(b.size.height))), |_, _, _, _| {}).absolute().inset_0())
+            .child(
+                canvas(
+                    move |b, window, _| {
+                        let new = (f32::from(b.size.width), f32::from(b.size.height));
+                        if size.replace(new) != new {
+                            window.on_next_frame(|window, _| window.refresh());
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(div().flex_1().min_h_0().overflow_hidden().bg(hsla(Rgba8::rgb(0x282828))).flex().items_center().justify_center().children(picture))
             .child(bar)
             .into_any_element()

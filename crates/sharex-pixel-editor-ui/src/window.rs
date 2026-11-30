@@ -814,7 +814,10 @@ impl Render for PixelEditorWindow {
                 d.child(div().flex_none().h(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().h(px(vis.timeline_height as f32)).bg(hsla(c::CHROME)))
             });
         let toolbar = vis.toolbar.then(|| self.toolbar(cx));
-        let dock = self.panels(window, cx);
+        let dock = vis.dock.then(|| self.panels(window, cx));
+        if dock.is_none() {
+            self.preview_panel_hidden();
+        }
         let body = div()
             .flex_1()
             .min_h_0()
@@ -822,7 +825,7 @@ impl Render for PixelEditorWindow {
             .children(toolbar.map(|t| div().flex_none().h_full().mr(px(m::TOOLBAR_MARGIN_RIGHT)).child(t)))
             .child(center)
             .when(vis.dock, |d| {
-                d.child(div().flex_none().w(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().w(px(vis.dock_width as f32)).h_full().bg(hsla(c::CHROME)).child(dock))
+                d.child(div().flex_none().w(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().w(px(vis.dock_width as f32)).h_full().bg(hsla(c::CHROME)).children(dock))
             });
         let status_bar = self.status_bar(window, cx);
         let root = div()

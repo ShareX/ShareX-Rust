@@ -344,13 +344,12 @@ impl PixelEditorWindow {
                     .mb(px(3.0))
                     .cursor_pointer()
                     .tooltip(chrome::tooltip(tip))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| {
-                        v.editor.set_foreground(color);
-                        cx.stop_propagation();
-                        cx.notify();
-                    }))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, _, cx| {
-                        v.editor.set_background(color);
+                    .on_any_mouse_down(cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
+                        if e.button == MouseButton::Right {
+                            v.editor.set_background(color);
+                        } else {
+                            v.editor.set_foreground(color);
+                        }
                         cx.stop_propagation();
                         cx.notify();
                     }))
