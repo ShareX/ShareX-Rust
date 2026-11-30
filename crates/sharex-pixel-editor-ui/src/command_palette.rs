@@ -76,7 +76,17 @@ fn clean_header(header: &str) -> String {
 
 /// `Normalize`: without ellipses or access key markers, in lower case.
 fn normalize(text: &str) -> String {
-    text.replace("...", "").replace(['\u{2026}', '_'], "").to_lowercase()
+    text.replace("...", "").replace(['\u{2026}', '_'], "").chars().map(invariant_lower).collect()
+}
+
+/// `char.ToLowerInvariant`: one character for one, so a character whose lower case is longer (Turkish `\u{130}`)
+/// stays as it is.
+fn invariant_lower(ch: char) -> char {
+    let mut lower = ch.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(l), None) => l,
+        _ => ch,
+    }
 }
 
 /// `BuildEntries`: the commands in menu order with their menu paths, then the commands no menu has, the tools, and
@@ -194,6 +204,8 @@ fn format_gesture(gesture: &str) -> String {
 /// The open palette: the query box, the entries made when it opened, the results and the selected one.
 pub(crate) struct Palette {
     query: Entity<InputState>,
+    /// What had the keyboard when the palette opened (`_returnFocus`).
+    return_focus: Option<gpui::FocusHandle>,
     entries: Vec<Entry>,
     results: Vec<usize>,
     selected: usize,
@@ -219,7 +231,14 @@ impl PixelEditorWindow {
             }
         });
         let entries = entries(&self.editor.settings, &self.tools);
-        self.palette = Some(Palette { query: query.clone(), entries, results: Vec::new(), selected: 0, scroll: ScrollHandle::new(), _subscription: subscription });
+        // S3: open menus and popups close; their dismiss layers would sit over the palette.
+        self.close_menu(cx);
+        self.close_brush_menu();
+        self.close_toolbar_flyout();
+        self.options_bar.preset_menu = None;
+        self.options_bar.open_combo = None;
+        let return_focus = window.focused(cx);
+        self.palette = Some(Palette { query: query.clone(), return_focus, entries, results: Vec::new(), selected: 0, scroll: ScrollHandle::new(), _subscription: subscription });
         self.filter_palette(cx);
         query.update(cx, |q, cx| q.focus(window, cx));
         cx.notify();
@@ -227,8 +246,10 @@ impl PixelEditorWindow {
 
     /// `Close`: the palette goes and the window has the keyboard again.
     pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.take().is_some() {
-            window.focus(&self.focus, cx);
+        if let Some(palette) = self.palette.take() {
+            // What had the keyboard gets it back, else the window.
+            let back = palette.return_focus.unwrap_or_else(|| self.focus.clone());
+            window.focus(&back, cx);
             cx.notify();
         }
     }
@@ -416,7 +437,11 @@ impl PixelEditorWindow {
                 .justify_center()
                 .items_start()
                 .font_weight(FontWeight::NORMAL)
-                .on_mouse_down(MouseButton::Left, close)
+                .occlude()
+                .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+                    cx.stop_propagation();
+                    close(e, window, cx);
+                })
                 .child(box_),
         )
     }
@@ -445,6 +470,9 @@ mod tests {
 
     #[test]
     fn letters_in_order_match_last_and_recent_entries_rise() {
+        // A Turkish capital dotted I stays as it is, as in C#: "i" doesn't find it.
+        assert_eq!(normalize("\u{130}lk"), "\u{130}lk");
+        assert!(filter(&[entry("\u{130}lk Kare", "")], "ik", &[], |_| true).is_empty());
         let list = vec![entry("Flip Horizontal", "Edit"), entry("Flatten", "Layer")];
         // "fh" is in neither as a word: letters in order give 5.
         assert_eq!(filter(&list, "fh", &[], |_| true), [0]);

@@ -670,6 +670,10 @@ impl PixelEditorWindow {
             cx.notify();
             return true;
         }
+        // The command palette's box keeps its keys, menu access keys too (its own keys come first, captured).
+        if self.palette_has_keyboard(window, cx) {
+            return false;
+        }
         // Text boxes keep their keys (`IsTextInput`); a number box spins on Up and Down.
         if self.typing_in_text_box(window, cx) {
             if matches!(e.keystroke.key.as_str(), "up" | "down") && self.spin_number_box(e.keystroke.key == "up", None, window, cx) {
