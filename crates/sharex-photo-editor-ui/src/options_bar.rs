@@ -72,6 +72,8 @@ pub(crate) struct OptionsBar {
     combo_widths: HashMap<&'static str, Rc<Cell<f32>>>,
     popup: Option<Popup>,
     scrub: Option<Scrub>,
+    /// The colour button the right button went down on, whose release opens its menu.
+    color_press: Option<&'static str>,
     /// The brush picker's flyout and tip pictures.
     pub(crate) brush: crate::brush_picker::BrushPickerState,
 }
@@ -152,10 +154,12 @@ impl PhotoEditorWindow {
     /// The bar's controls are made again for another tool (`RefreshOptions` builds them anew).
     fn options_for(&mut self, tool: ToolId) {
         if self.options.tool != Some(tool) {
-            // The tip pictures stay: they are the GPU's, and a picture made again would be a new one there.
-            let pictures = self.options.brush.take_pictures();
+            // The tip pictures stay: they are the GPU's, and a picture made again would be a new one there. An open
+            // brush flyout closes first, so the window can take the keyboard back from it.
+            self.close_brush_picker();
+            let (pictures, closed_focus) = self.options.brush.take_pictures();
             self.options = OptionsBar { tool: Some(tool), ..Default::default() };
-            self.options.brush.put_pictures(pictures);
+            self.options.brush.put_pictures(pictures, closed_focus);
         }
     }
 
@@ -500,11 +504,19 @@ impl PhotoEditorWindow {
                         v.pick_color(value, &tip, move |v, color, window, cx| v.set_tool_option(id, OptionValue::Color(Some(color)), window, cx), window, cx);
                     }))
                     .when(allow_none, |d| {
-                        // `ContextRequested` comes with the right button's release.
-                        d.on_mouse_up(MouseButton::Right, cx.listener(move |v, e: &gpui::MouseUpEvent, window, cx| {
+                        // `ContextRequested` comes with the right button's release, after its press on the swatch (a
+                        // press another popup's dismissal took doesn't count).
+                        d.on_mouse_down(MouseButton::Right, cx.listener(move |v, _: &gpui::MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            v.open_color_menu(id, e.position, window, cx);
+                            v.options.color_press = Some(id);
                         }))
+                        .on_mouse_up(MouseButton::Right, cx.listener(move |v, e: &gpui::MouseUpEvent, window, cx| {
+                            cx.stop_propagation();
+                            if v.options.color_press.take() == Some(id) {
+                                v.open_color_menu(id, e.position, window, cx);
+                            }
+                        }))
+                        .on_mouse_up_out(MouseButton::Right, cx.listener(|v, _: &gpui::MouseUpEvent, _, _| v.options.color_press = None))
                     })
                     .child(swatch);
                 out.push(button.into_any_element());
@@ -640,6 +652,11 @@ impl PhotoEditorWindow {
                 sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().h(px(20.0)).text_size(px(12.0)).disabled(!enabled), name.to_owned()),
                 &state,
             ))
+    }
+
+    /// A number box's keyboard handle.
+    pub(crate) fn number_box_focus(&self, id: &str, cx: &App) -> Option<gpui::FocusHandle> {
+        self.options.numbers.get(id).map(|b| b.state.read(cx).focus_handle(cx))
     }
 
     /// Forgets number boxes (a flyout's, when it closes), so they are made again with the tool's values.

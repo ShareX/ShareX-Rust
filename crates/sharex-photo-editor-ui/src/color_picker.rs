@@ -433,6 +433,9 @@ pub struct ColorPickerView {
     web_focus: gpui::FocusHandle,
     shown: Option<Values>,
     shown_hex: String,
+    /// Add to Swatches, shown when an editor opened the picker (`host != null`): it takes the colour picked so far.
+    add_to_swatches: Option<Rc<dyn Fn(Color, &mut App)>>,
+    add_focus: gpui::FocusHandle,
 }
 
 impl ColorPickerView {
@@ -494,6 +497,8 @@ impl ColorPickerView {
                 web_focus: cx.focus_handle().tab_stop(true),
                 shown: None,
                 shown_hex: String::new(),
+                add_to_swatches: None,
+                add_focus: cx.focus_handle().tab_stop(true),
             }
         })
     }
@@ -900,13 +905,29 @@ impl Render for ColorPickerView {
                 v.shown_hex.clear();
                 cx.notify();
             }));
+        let add = self.add_to_swatches.clone().map(|add| {
+            let add_focus = self.add_focus.clone();
+            crate::dialogs::pill_button("pe-picker-add", tr(s::ColorPickerDialog_AddToSwatches).to_string(), false, cx)
+                .track_focus(&self.add_focus)
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&add_focus, cx))
+                .on_key_down(|e: &gpui::KeyDownEvent, _, cx| {
+                    if matches!(e.keystroke.key.as_str(), "space" | "enter") {
+                        cx.stop_propagation();
+                    }
+                })
+                // `host.Settings.Swatches.Add("#" + ToHex(picker.Color))`, the panels refreshed.
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    let color = v.picker.borrow().color();
+                    add(color, cx);
+                }))
+        });
         let preview = div()
             .flex()
             .gap(px(8.0))
             .child(swatches)
             .child(div().flex().items_center().children(warning))
             .child(div().flex_1())
-            .child(div().ml(px(12.0)).flex().flex_col().gap(px(8.0)).child(reset));
+            .child(div().ml(px(12.0)).flex().flex_col().gap(px(8.0)).child(reset).children(add));
 
         // The values: H S B / R G B with their radio buttons, L a b, C M Y K, the hex.
         let row = |cells: Vec<AnyElement>| div().flex().items_center().gap(px(3.0)).children(cells);
@@ -985,6 +1006,19 @@ impl ColorPickerView {
 /// `ColorPickerDialog.ShowAsync`: the picker over `owner`, titled with `title` when there is one; the colour when OK
 /// is pressed, else `None`.
 pub fn pick_color(owner: AnyWindowHandle, initial: Color, title: &str, on_closed: impl FnOnce(Option<Color>, &mut App) + 'static, cx: &mut App) {
+    pick_color_with_swatches(owner, initial, title, None, on_closed, cx);
+}
+
+/// [`pick_color`] with the editor as its host (`ShowAsync(owner, initial, title, host)`): `add_to_swatches` shows the
+/// Add to Swatches button, which hands it the colour picked so far.
+pub fn pick_color_with_swatches(
+    owner: AnyWindowHandle,
+    initial: Color,
+    title: &str,
+    add_to_swatches: Option<Rc<dyn Fn(Color, &mut App)>>,
+    on_closed: impl FnOnce(Option<Color>, &mut App) + 'static,
+    cx: &mut App,
+) {
     let picker = Rc::new(RefCell::new(Picker::new(initial)));
     let for_view = picker.clone();
     let pending_hex: Rc<RefCell<Option<String>>> = Rc::default();
@@ -993,7 +1027,11 @@ pub fn pick_color(owner: AnyWindowHandle, initial: Color, title: &str, on_closed
     crate::dialogs::show(
         owner,
         caption,
-        move |window, cx| ColorPickerView::new(for_view, initial, for_view_hex, window, cx).into(),
+        move |window, cx| {
+            let view = ColorPickerView::new(for_view, initial, for_view_hex, window, cx);
+            view.update(cx, |v, _| v.add_to_swatches = add_to_swatches);
+            view.into()
+        },
         DIALOG_WIDTH,
         None,
         move |ok, cx| {

@@ -1273,6 +1273,7 @@ impl Render for PhotoEditorWindow {
         if !vis.options {
             self.close_options_popup();
         }
+        self.refocus_after_brush_picker(window, cx);
         let options_bar = vis.options.then(|| self.options_bar(window, cx));
         let body = div()
             .flex_1()

@@ -426,10 +426,19 @@ impl PhotoEditorWindow {
             return;
         }
         let (handle, view) = (window.window_handle(), cx.entity().downgrade());
-        crate::color_picker::pick_color(
+        // The editor is the picker's host: Add to Swatches adds to the editor's swatches (`RefreshPanels`).
+        let swatches = view.clone();
+        let add: std::rc::Rc<dyn Fn(sharex_photo_editor::color::Color, &mut gpui::App)> = std::rc::Rc::new(move |color, cx| {
+            let _ = swatches.update(cx, |v, cx| {
+                v.settings.swatches.push(crate::color_panels::setting_hex(color));
+                cx.notify();
+            });
+        });
+        crate::color_picker::pick_color_with_swatches(
             handle,
             initial,
             title,
+            Some(add),
             move |chosen, cx| {
                 let Some(color) = chosen else { return };
                 let _ = handle.update(cx, |_, window, cx| {
