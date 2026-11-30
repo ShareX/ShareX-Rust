@@ -92,7 +92,7 @@ fn moved_by_gpui(before: Point<Pixels>, after: Point<Pixels>, delta: Point<f32>)
 struct Offer {
     /// GPUI moved it by its own step ([`moved_by_gpui`]).
     moved: bool,
-    /// The pointer is over it, and nothing drawn above it hides it.
+    /// The pointer is over it, and no layer drawn after it (a dialog, a popup's dismiss layer) covers it.
     under_pointer: bool,
     /// Its offset before GPUI's step.
     before: (f32, f32),
@@ -105,8 +105,10 @@ struct Offer {
 /// (scroll chaining). A viewer GPUI moved that Avalonia's step doesn't move leaves the event unhandled in Avalonia, so
 /// it passes the step on: from there, the viewers under the pointer are offered it too, also where a control inside
 /// kept GPUI's step from them (a text area that scrolled sideways for Ctrl+Shift, which Avalonia keeps vertical).
-fn chain(offers: &[Offer], notches: (f64, f64), shift_only: bool) -> Vec<Option<(f32, f32)>> {
-    let (mut taken, mut passed_on) = (false, false);
+/// `passed_on` starts the event passed on, when a text box under the pointer may have kept GPUI's step without moving
+/// ([`pass_on_wheel`]).
+fn chain(offers: &[Offer], notches: (f64, f64), shift_only: bool, passed_on: bool) -> Vec<Option<(f32, f32)>> {
+    let (mut taken, mut passed_on) = (false, passed_on);
     offers
         .iter()
         .map(|o| {
@@ -1112,6 +1114,8 @@ struct WheelStep {
 struct WheelSteps {
     event: Option<WheelEvent>,
     steps: Vec<WheelStep>,
+    /// Offered to the viewers under the pointer from the start ([`pass_on_wheel`]).
+    passed_on: bool,
 }
 
 /// GPUI's wheel step and its modifiers.
@@ -1138,22 +1142,37 @@ fn listen_wheel(handle: Rc<dyn ScrollbarHandle>, axes: (bool, bool), viewer: gpu
             return;
         }
         let under_pointer = viewer.should_handle_scroll(window);
-        let pending = cx.default_global::<WheelSteps>();
-        pending.steps.push(WheelStep { handle: handle.clone(), axes, view, before: handle.offset(), under_pointer });
-        if pending.event.is_none() {
-            pending.event = Some(WheelEvent { delta: e.delta, shift: e.modifiers.shift, shift_only: e.modifiers == Modifiers::shift() });
-            cx.defer(|cx| {
-                let pending = std::mem::take(cx.default_global::<WheelSteps>());
-                if let Some(event) = pending.event {
-                    settle_wheel(&event, pending.steps, cx);
-                }
-            });
+        note_wheel(e, cx);
+        cx.default_global::<WheelSteps>().steps.push(WheelStep { handle: handle.clone(), axes, view, before: handle.offset(), under_pointer });
+    });
+}
+
+/// Notes the wheel event being dispatched, once, and settles it once it has gone round ([`settle_wheel`]).
+fn note_wheel(e: &ScrollEvent, cx: &mut App) {
+    let pending = cx.default_global::<WheelSteps>();
+    if pending.event.is_some() {
+        return;
+    }
+    pending.event = Some(WheelEvent { delta: e.delta, shift: e.modifiers.shift, shift_only: e.modifiers == Modifiers::shift() });
+    cx.defer(|cx| {
+        let pending = std::mem::take(cx.default_global::<WheelSteps>());
+        if let Some(event) = pending.event {
+            settle_wheel(&event, pending.steps, pending.passed_on, cx);
         }
     });
 }
 
+/// Offers the wheel event being dispatched (a line step, in its capture phase) to the viewers under the pointer, even
+/// those GPUI doesn't move: a text box under the pointer takes a Ctrl+Shift notch sideways, as GPUI moved it onto x,
+/// and keeps it from the viewers around it, also where its text can't move that way (scrolled to that end). Avalonia
+/// keeps that notch vertical, and the box or else the viewers around it take it ([`chain`]).
+pub(crate) fn pass_on_wheel(e: &ScrollEvent, cx: &mut App) {
+    note_wheel(e, cx);
+    cx.default_global::<WheelSteps>().passed_on = true;
+}
+
 /// Replaces GPUI's wheel step with Avalonia's on the viewers GPUI scrolled, innermost first ([`listen_wheel`]).
-fn settle_wheel(event: &WheelEvent, steps: Vec<WheelStep>, cx: &mut App) {
+fn settle_wheel(event: &WheelEvent, steps: Vec<WheelStep>, passed_on: bool, cx: &mut App) {
     let ScrollDelta::Lines(delta) = event.delta else { return };
     // The system's settings, read once for the event rather than once for each viewer.
     let Some(notches) = wheel_notches(event.delta, event.shift, crate::sys::wheel_amounts()) else { return };
@@ -1170,7 +1189,7 @@ fn settle_wheel(event: &WheelEvent, steps: Vec<WheelStep>, cx: &mut App) {
             }
         })
         .collect();
-    for (s, next) in steps.iter().zip(chain(&offers, notches, event.shift_only)) {
+    for (s, next) in steps.iter().zip(chain(&offers, notches, event.shift_only, passed_on)) {
         if let Some((x, y)) = next {
             s.handle.set_offset(point(px(x), px(y)));
             cx.notify(s.view);
@@ -1925,20 +1944,20 @@ mod tests {
         fn the_innermost_viewer_that_moves_takes_the_notch() {
             // Nested viewers GPUI both moved: the inner one takes the notch, the outer one goes back.
             let offers = [offer(true, true, -100.0), offer(true, true, -300.0)];
-            assert_eq!(chain(&offers, DOWN, false), [Some((0.0, -150.0)), Some((0.0, -300.0))]);
+            assert_eq!(chain(&offers, DOWN, false, false), [Some((0.0, -150.0)), Some((0.0, -300.0))]);
             // The inner one at its end: GPUI didn't move it, so the outer one takes the notch.
             let offers = [offer(false, true, -1000.0), offer(true, true, -300.0)];
-            assert_eq!(chain(&offers, DOWN, false), [None, Some((0.0, -350.0))]);
+            assert_eq!(chain(&offers, DOWN, false, false), [None, Some((0.0, -350.0))]);
             // A viewer elsewhere in the window is left alone.
             let offers = [offer(true, true, -100.0), offer(false, false, -300.0)];
-            assert_eq!(chain(&offers, DOWN, false), [Some((0.0, -150.0)), None]);
+            assert_eq!(chain(&offers, DOWN, false, false), [Some((0.0, -150.0)), None]);
         }
 
         #[test]
         fn a_control_that_takes_the_wheel_keeps_it() {
             // A closed combo box took the notch: GPUI moved no viewer, so none moves, under the pointer or not.
             let offers = [offer(false, true, -100.0), offer(false, true, -300.0)];
-            assert_eq!(chain(&offers, DOWN, false), [None, None]);
+            assert_eq!(chain(&offers, DOWN, false, false), [None, None]);
         }
 
         #[test]
@@ -1949,12 +1968,29 @@ mod tests {
             let notches = wheel_notches(lines(-4.0, 0.0), true, (3.0, 4.0)).unwrap();
             let text = Offer { moved: true, under_pointer: true, before: (-100.0, 0.0), max: (819.0, 0.0) };
             let offers = [text, offer(false, true, -300.0), offer(false, false, -20.0)];
-            assert_eq!(chain(&offers, notches, false), [Some((-100.0, 0.0)), Some((0.0, -350.0)), None]);
+            assert_eq!(chain(&offers, notches, false, false), [Some((-100.0, 0.0)), Some((0.0, -350.0)), None]);
             // With Shift alone the box takes it sideways, 50px.
-            assert_eq!(chain(&offers, notches, true), [Some((-150.0, 0.0)), None, None]);
+            assert_eq!(chain(&offers, notches, true, false), [Some((-150.0, 0.0)), None, None]);
             // A page at its end passes it on again, to the one around it under the pointer.
             let offers = [text, offer(false, true, -1000.0), offer(false, true, -20.0)];
-            assert_eq!(chain(&offers, notches, false), [Some((-100.0, 0.0)), None, Some((0.0, -70.0))]);
+            assert_eq!(chain(&offers, notches, false, false), [Some((-100.0, 0.0)), None, Some((0.0, -70.0))]);
+        }
+
+        #[test]
+        fn a_text_box_that_kept_a_ctrl_shift_notch_passes_it_on() {
+            // Ctrl+Shift, a notch up, over a text box at the left end of its long lines: GPUI Kit's text area couldn't
+            // move it sideways and kept GPUI's step from the page all the same. The box marked the event passed on.
+            let notches = wheel_notches(lines(4.0, 0.0), true, (3.0, 4.0)).unwrap();
+            let centred = Offer { moved: false, under_pointer: true, before: (0.0, 0.0), max: (819.0, 0.0) };
+            let offers = [centred, offer(false, true, -300.0), offer(false, false, -20.0)];
+            // The box can't move up and down, so the page under the pointer takes it.
+            assert_eq!(chain(&offers, notches, false, true), [None, Some((0.0, -250.0)), None]);
+            // A top-aligned box that scrolls up and down takes it itself, as Avalonia's notch stays vertical in it.
+            let top = Offer { moved: false, under_pointer: true, before: (0.0, -100.0), max: (819.0, 400.0) };
+            let offers = [top, offer(false, true, -300.0)];
+            assert_eq!(chain(&offers, notches, false, true), [Some((0.0, -50.0)), None]);
+            // Without the mark nothing moves, as a control that took the wheel keeps it.
+            assert_eq!(chain(&offers, notches, false, false), [None, None]);
         }
 
         #[test]

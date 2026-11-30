@@ -145,6 +145,7 @@ pub fn text_area_box(
                         .child(div().flex_none().mx(inset).overflow_hidden().child(div().mx(-inset).child(text_area)))
                         .child(room())
                         .when_some(bars, |d, bars| d.child(SidewaysBar { state: state.clone(), bars, inset, reserved: reserved > 0.0 }))
+                        .child(vertical_notch_mark())
                         // Over the room too, as the scroll viewer fills it; over the lines GPUI Kit takes it first.
                         .on_scroll(move |e, _, cx| {
                             let Some(bars) = wheel_bars.as_ref().and_then(|b| b.borrow().clone()) else { return };
@@ -195,7 +196,32 @@ pub fn clipped(size: gpui::component::Size, text_area: impl IntoElement) -> Text
     let (x, y) = (size.input_px(), size.input_py());
     let text = div().absolute().top(-y).bottom(-y).left(-x).right(-x).flex().child(text_area);
     let clip = div().absolute().top(y).bottom(y).left(x).right(x).overflow_hidden().child(text);
-    TextClip { inset: (x, y), child: div().size_full().relative().child(clip).into_any_element() }
+    TextClip { inset: (x, y), child: div().size_full().relative().child(clip).child(vertical_notch_mark()).into_any_element() }
+}
+
+/// Whether GPUI moved a vertical wheel notch onto x although Avalonia keeps it vertical: a line step with Shift and
+/// another modifier (Ctrl+Shift). GPUI reports a horizontal wheel with those modifiers the same way, so that one goes
+/// vertical too.
+fn vertical_notch_on_x(delta: gpui::ScrollDelta, modifiers: gpui::Modifiers) -> bool {
+    matches!(delta, gpui::ScrollDelta::Lines(p) if p.y == 0.0 && p.x != 0.0) && modifiers.shift && modifiers != gpui::Modifiers::shift()
+}
+
+/// Over a text box: marks a Ctrl+Shift notch over it ([`vertical_notch_on_x`]) passed on, as GPUI Kit's text area takes
+/// it sideways and keeps it from the viewers around it even where its text can't move that way. The box's own bar, or
+/// else a viewer around it, then takes the notch vertically ([`crate::scroll_bar::pass_on_wheel`], #918).
+fn vertical_notch_mark() -> impl IntoElement {
+    gpui::canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        |_, hitbox, window, _| {
+            window.on_mouse_event(move |e: &gpui::ScrollEvent, phase, window, cx| {
+                if phase.capture() && vertical_notch_on_x(e.delta, e.modifiers) && hitbox.should_handle_scroll(window) {
+                    crate::scroll_bar::pass_on_wheel(e, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// See [`clipped`]: lays its child out and paints it as it is, and tells the text area's bar renderer the clip while
@@ -263,6 +289,7 @@ struct WheelStep {
 /// ([`crate::scroll_bar`]).
 fn sideways_wheel(offset: f32, step: WheelStep, range: f32) -> Option<f32> {
     let (dx, dy) = step.delta;
+    // GPUI's Ctrl+Shift notch on x ([`vertical_notch_on_x`]).
     if step.lines && step.shift && !step.shift_only && dy == 0.0 {
         return None;
     }
@@ -545,6 +572,20 @@ mod tests {
         // Any step while the text fits goes on to the section.
         assert_eq!(sideways_wheel(0.0, tilt(-48.0), 0.0), None);
         assert_eq!(sideways_wheel(0.0, notch(true, false), 0.0), None);
+    }
+
+    #[test]
+    fn a_ctrl_shift_notch_is_marked_vertical() {
+        use gpui::{Modifiers, ScrollDelta};
+        let ctrl_shift = Modifiers { control: true, shift: true, ..Modifiers::default() };
+        // GPUI's Ctrl+Shift notch, up or down, on x.
+        assert!(vertical_notch_on_x(ScrollDelta::Lines(point(3.0, 0.0)), ctrl_shift));
+        assert!(vertical_notch_on_x(ScrollDelta::Lines(point(-3.0, 0.0)), ctrl_shift));
+        // Shift alone is sideways, and so are a touchpad's pixels; other modifiers leave a notch on y.
+        assert!(!vertical_notch_on_x(ScrollDelta::Lines(point(3.0, 0.0)), Modifiers::shift()));
+        assert!(!vertical_notch_on_x(ScrollDelta::Pixels(point(px(3.0), px(0.0))), ctrl_shift));
+        assert!(!vertical_notch_on_x(ScrollDelta::Lines(point(0.0, 3.0)), Modifiers::control()));
+        assert!(!vertical_notch_on_x(ScrollDelta::Lines(point(0.0, 3.0)), Modifiers::default()));
     }
 
     #[test]
