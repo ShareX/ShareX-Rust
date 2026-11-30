@@ -172,13 +172,18 @@ pub struct FormView {
     next_gap: Option<f32>,
     /// The images its rows show, dropped with the form.
     images: Vec<Rc<RefCell<FormImage>>>,
+    /// The window's shortcuts, which a closed combo's keys go to first (a form in the editor's window).
+    shortcuts: Option<Shortcuts>,
 }
+
+/// Runs a key as the window's shortcut, true when it was one.
+pub type Shortcuts = Rc<dyn Fn(&gpui::KeyDownEvent, &mut Window, &mut App) -> bool>;
 
 impl FormView {
     /// A form filled by `build`, in the dialog's window.
     pub fn build(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut FormView, &mut Window, &mut Context<FormView>)) -> Entity<FormView> {
         cx.new(|cx| {
-            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None, images: Vec::new() };
+            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None, images: Vec::new(), shortcuts: None };
             build(&mut form, window, cx);
             form
         })
@@ -427,6 +432,12 @@ impl FormView {
             }
             cx.notify();
         }
+    }
+
+    /// In the editor's window: a closed combo's keys are the window's shortcuts first, as the editor's own combos'
+    /// (`OnKeyDownTunnel`), so a letter runs its command rather than finding an item.
+    pub fn shortcuts_first(&mut self, shortcuts: Shortcuts) {
+        self.shortcuts = Some(shortcuts);
     }
 
     /// Closes an open combo list (the form is no longer shown).
@@ -685,7 +696,18 @@ impl FormView {
                 let select: crate::combo_list::Select = Rc::new(move |i, window, cx| {
                     let _ = view.update(cx, |form, cx| form.pick(index, i, window, cx));
                 });
-                crate::combo_list::combo(spec, width, set_open, select, window, cx).flex_1().into_any_element()
+                let open = self.open_combo == Some(index);
+                let shortcuts = self.shortcuts.clone();
+                crate::combo_list::combo(spec, width, set_open, select, window, cx)
+                    .flex_1()
+                    .when_some(shortcuts.filter(|_| !open), |d, shortcuts| {
+                        d.capture_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+                            if shortcuts(e, window, cx) {
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+                    .into_any_element()
             }
             Control::Text { input, height, .. } => {
                 // Fluent's `TextBox`: 20 high as the prompt draws it (or the theme's 22), a 1px outline, a 2px accent

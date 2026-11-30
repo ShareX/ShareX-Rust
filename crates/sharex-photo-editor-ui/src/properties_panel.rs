@@ -449,11 +449,21 @@ impl PhotoEditorWindow {
                     });
                     });
                 });
-                let form = crate::form::FormView::build(window, cx, move |form, window, cx| crate::adjustment_editor::build(form, shared, changed, histograms, host, window, cx));
-                // `s.Gradient ??= ...` writes to the layer's own settings, as C#'s editor edits them in place.
+                let view = cx.entity().downgrade();
+                let shortcuts: crate::form::Shortcuts = Rc::new(move |e, window, cx| view.update(cx, |v, cx| v.open_menu_is_none() && v.run_shortcut(e, window, cx)).unwrap_or(false));
+                let form = crate::form::FormView::build(window, cx, move |form, window, cx| {
+                    crate::adjustment_editor::build(form, shared, changed, histograms, host, window, cx);
+                    form.shortcuts_first(shortcuts);
+                });
+                // `s.Gradient ??= ...` and a first measure write to the layer's own settings, as C#'s editor edits them
+                // in place; the canvas is drawn again with them.
                 let built = kept.borrow().clone();
-                if let Some(LayerContent::Adjustment(a)) = self.docs[i].doc.find_layer_mut(layer_id).map(|l| &mut l.content) {
+                if let Some(LayerContent::Adjustment(a)) = self.docs[i].doc.find_layer_mut(layer_id).map(|l| &mut l.content)
+                    && a.settings != built
+                {
                     a.settings = built;
+                    self.docs[i].doc.invalidate(None);
+                    window.on_next_frame(|window, _| window.refresh());
                 }
                 self.properties.adjustment_form = Some((form, kept));
             }
