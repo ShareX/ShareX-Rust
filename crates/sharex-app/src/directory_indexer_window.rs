@@ -827,7 +827,7 @@ impl DirectoryIndexerWindow {
                     .child(sharex_ui::text_menu::frame(true))
                     .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(&self.output_view, cx), true, p))
                     .child(
-                        sharex_ui::text_menu::textarea(Textarea::new(&self.output_view)
+                        sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(Textarea::new(&self.output_view)
                             .appearance(false)
                             // Named after the panel's heading (D034).
                             .aria_label(tr(s::DirectoryIndexerWindow_Generated_output))
@@ -836,7 +836,7 @@ impl DirectoryIndexerWindow {
                             .text_size(px(13.0))
                             // Consolas 13 lines are 16.33 apart in the reference's TextBox (10 lines measured).
                             .line_height(px(16.33))
-                            .h_full(), &self.output_view),
+                            .h_full(), &self.output_view)),
                     ),
             );
         } else if has_source {

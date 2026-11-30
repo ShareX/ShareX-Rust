@@ -662,12 +662,77 @@ impl<E: ParentElement + Styled> ScrollBarExt for E {}
 /// Draws a text area's bars (GPUI Kit's `Textarea`, as Fluent's `TextBox` template has a `ScrollViewer`): both bars
 /// when it doesn't wrap (`TextBox` makes it `Auto` with `AcceptsReturn` and `NoWrap`), the vertical one when it does
 /// (`Disabled`). Wrap the state in it where it is made.
+///
+/// The bars of a box that doesn't wrap scroll as far as the text area does ([`TextAreaBars`]), and inside a
+/// [`crate::text_area::clipped`] frame they lie along the clip's edges, inside the editor padding. A box that wraps
+/// outside such a frame keeps GPUI Kit's geometry as it is.
 pub fn text_area(mut state: gpui::component::input::TextareaState) -> gpui::component::input::TextareaState {
     state.set_scrollbar_renderer(Some(Rc::new(|bars: gpui::base::input::EditorScrollbarContext, _: &mut Window, _: &mut App| {
         let horizontal = bars.axis().has_horizontal();
-        ScrollBar::new(&bars, true, horizontal).into_any_element()
+        let clip = crate::text_area::current_clip();
+        if !adjusts(horizontal, clip.is_some()) {
+            return ScrollBar::new(&bars, true, horizontal).into_any_element();
+        }
+        let (viewport, content) = text_area_geometry(bars.viewport_bounds(), bars.content_size(), horizontal, clip);
+        ScrollBar::new(&TextAreaBars { bars, viewport, content }, true, horizontal).into_any_element()
     })));
     state
+}
+
+/// Whether a text area's bars need [`TextAreaBars`]: it doesn't wrap (GPUI Kit's sideways range is too long), or it
+/// is [`crate::text_area::clipped`].
+fn adjusts(horizontal: bool, clipped: bool) -> bool {
+    horizontal || clipped
+}
+
+/// The viewport and content size a text area's bars map onto, from the ones GPUI Kit hands them. GPUI Kit's viewport
+/// starts at the text's left edge (inside the left editor padding) and runs to the text area's right and bottom
+/// edges, so inside a clip of editor padding `clip` (left and right, above and below) it loses the right padding and
+/// the padding above and below: the text's own room. Each axis keeps the range the text area scrolls: the height's
+/// as GPUI Kit gives it, the width's less the margin GPUI Kit adds ([`crate::text_area::editor_range`]) when the
+/// text scrolls sideways.
+fn text_area_geometry(viewport: Bounds<Pixels>, content: gpui::Size<Pixels>, horizontal: bool, clip: Option<(Pixels, Pixels)>) -> (Bounds<Pixels>, gpui::Size<Pixels>) {
+    let range_x = if horizontal {
+        crate::text_area::editor_range(f32::from(content.width), f32::from(viewport.size.width))
+    } else {
+        f32::from(content.width - viewport.size.width).max(0.0)
+    };
+    let range_y = f32::from(content.height - viewport.size.height).max(0.0);
+    let viewport = match clip {
+        Some((x, y)) => Bounds::new(
+            point(viewport.origin.x, viewport.origin.y + y),
+            size((viewport.size.width - x).max(px(0.0)), (viewport.size.height - y * 2.0).max(px(0.0))),
+        ),
+        None => viewport,
+    };
+    (viewport, size(viewport.size.width + px(range_x), viewport.size.height + px(range_y)))
+}
+
+/// A text area's scroll ([`text_area`]) with the viewport and range of [`text_area_geometry`]; the offset is GPUI
+/// Kit's own.
+#[derive(Clone)]
+struct TextAreaBars {
+    bars: gpui::base::input::EditorScrollbarContext,
+    viewport: Bounds<Pixels>,
+    content: gpui::Size<Pixels>,
+}
+
+impl ScrollbarHandle for TextAreaBars {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.viewport
+    }
+
+    fn content_size(&self) -> gpui::Size<Pixels> {
+        self.content
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        self.bars.offset()
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.bars.set_offset(offset);
+    }
 }
 
 impl IntoElement for ScrollBar {
@@ -1514,5 +1579,74 @@ mod tests {
         let origin = point(px(10.0), px(204.0));
         assert_eq!(Orientation::Horizontal.along_across(origin, point(px(50.0), px(217.0))), (40.0, 13.0));
         assert_eq!(Orientation::Vertical.along_across(origin, point(px(50.0), px(217.0))), (13.0, 40.0));
+    }
+
+    /// A no-wrap text area as GPUI Kit hands it to the bar: the text `input` wide and high at (100, 50), editor padding
+    /// `px` and `py`, and its longest line `line` px wide in a `lines` px tall text (`EditorScrollbarLayout::new`,
+    /// `layout_lines`'s scroll size).
+    fn kit(input: (f32, f32), px_: f32, py: f32, line: f32, lines: f32) -> (Bounds<Pixels>, gpui::Size<Pixels>) {
+        let scroll_w = if line + 10.0 > input.0 { line + 10.0 } else { line };
+        let viewport = Bounds::new(point(px(100.0), px(50.0 - py)), size(px(input.0 + px_), px(input.1 + 2.0 * py)));
+        let content = size(px(scroll_w + px_ + 10.0), px(lines.max(input.1) + 2.0 * py));
+        (viewport, content)
+    }
+
+    #[test]
+    fn a_no_wrap_text_areas_thumb_reaches_the_end_of_its_scroll() {
+        // History statistics: the text 583 wide and 400 high, editor padding 8 and 2, a 1000px line. GPUI Kit scrolls
+        // it 1010 - 583 = 427px, and hands the bar 10px more.
+        let (viewport, content) = kit((583.0, 400.0), 8.0, 2.0, 1000.0, 300.0);
+        assert_eq!(f32::from(content.width - viewport.size.width), 437.0);
+        let (v, c) = text_area_geometry(viewport, content, true, None);
+        assert_eq!(v, viewport);
+        assert_eq!(f32::from(c.width - v.size.width), 427.0);
+        let along = |offset: f32| Geometry::new(f32::from(v.size.width), f32::from(v.size.width), f32::from(c.width), offset).unwrap().thumb.unwrap();
+        // At the start the thumb is at the start of the track, in the middle in the middle, and at GPUI Kit's limit
+        // it touches the end of the track (the bar less its arrow buttons).
+        assert_eq!(along(0.0).0, SIZE);
+        let (start, len) = along(213.5);
+        assert!((start + len / 2.0 - f32::from(v.size.width) / 2.0).abs() < 0.01);
+        let (start, len) = along(427.0);
+        assert!((start + len - (f32::from(v.size.width) - SIZE)).abs() < 0.01);
+        // GPUI Kit's own range left the thumb short of it at the same offset.
+        let (start, len) = Geometry::new(f32::from(viewport.size.width), f32::from(viewport.size.width), f32::from(content.width), 427.0).unwrap().thumb.unwrap();
+        assert!(start + len < f32::from(viewport.size.width) - SIZE - 1.0);
+    }
+
+    #[test]
+    fn a_no_wrap_text_area_that_fits_shows_no_sideways_bar() {
+        // A line 5px short of the edge: GPUI Kit keeps it within the margin and scrolls 5px; one far short scrolls none.
+        let (viewport, content) = kit((583.0, 400.0), 8.0, 2.0, 578.0, 300.0);
+        let (v, c) = text_area_geometry(viewport, content, true, None);
+        assert_eq!(f32::from(c.width - v.size.width), 5.0);
+        let (viewport, content) = kit((583.0, 400.0), 8.0, 2.0, 400.0, 300.0);
+        let (v, c) = text_area_geometry(viewport, content, true, None);
+        assert_eq!(c.width, v.size.width);
+        assert_eq!(layout(v, c, true, true), [None, None, None]);
+    }
+
+    #[test]
+    fn a_clipped_text_areas_bars_lie_inside_its_editor_padding() {
+        let (viewport, content) = kit((583.0, 400.0), 8.0, 2.0, 1000.0, 700.0);
+        let (v, c) = text_area_geometry(viewport, content, true, Some((px(8.0), px(2.0))));
+        // The text's own room, as C#'s scroll viewer inside the padding.
+        assert_eq!(v, Bounds::new(point(px(100.0), px(50.0)), size(px(583.0), px(400.0))));
+        // The same ranges as unclipped: 427 sideways, 300 down.
+        assert_eq!((f32::from(c.width - v.size.width), f32::from(c.height - v.size.height)), (427.0, 300.0));
+        let [vertical, horizontal, corner] = layout(v, c, true, true);
+        assert_eq!(vertical, Some(Bounds::new(point(px(667.0), px(50.0)), size(px(16.0), px(384.0)))));
+        assert_eq!(horizontal, Some(Bounds::new(point(px(100.0), px(434.0)), size(px(567.0), px(16.0)))));
+        assert!(corner.is_some());
+    }
+
+    #[test]
+    fn a_wrapping_text_areas_bar_is_unchanged() {
+        // Outside a clip a wrapping box keeps GPUI Kit's geometry as it is (the renderer doesn't touch it).
+        assert!(!adjusts(false, false));
+        assert!(adjusts(true, false) && adjusts(false, true) && adjusts(true, true));
+        // The vertical range GPUI Kit hands the bar is already its own limit, so it's kept as it is.
+        let (viewport, content) = kit((583.0, 400.0), 8.0, 2.0, 500.0, 700.0);
+        let (v, c) = text_area_geometry(viewport, content, false, None);
+        assert_eq!((v, f32::from(c.height - v.size.height)), (viewport, 300.0));
     }
 }
