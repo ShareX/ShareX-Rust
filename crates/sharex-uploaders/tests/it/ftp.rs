@@ -313,9 +313,13 @@ fn test_connection_logs_in_and_changes_nothing() {
 
 #[test]
 fn a_closed_port_is_an_error_not_a_hang() {
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // Bound but not listening, and kept until the end, so no other test can take the port meanwhile (#824).
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = reserved.local_addr().unwrap().port();
     let t = test_connection(&Job::default(), &account(port), &opts());
     assert!(!t.ok);
+    drop(reserved);
 }
 
 #[test]
