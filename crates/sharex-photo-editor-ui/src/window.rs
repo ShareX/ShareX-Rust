@@ -44,6 +44,8 @@ pub struct PhotoEditorWindow {
     pub(crate) layers: crate::layers_panel::LayersPanel,
     /// The Channels, Paths, Navigator and Info panels' state.
     pub(crate) side: crate::side_panels::SidePanels,
+    /// The Color and Adjustments panels' state.
+    pub(crate) colors: crate::color_panels::ColorPanels,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
     closing_confirmed: bool,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
@@ -164,6 +166,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             dock: crate::dock_view::DockState::new(&settings_panels),
             layers: crate::layers_panel::LayersPanel::new(window, cx),
             side: Default::default(),
+            colors: crate::color_panels::ColorPanels::new(window, cx),
             outline: None,
             ants: Default::default(),
             pending_selection: None,
@@ -1062,7 +1065,7 @@ impl PhotoEditorWindow {
             return;
         }
         // `IsTextInput`: keys typed in a text or number box, or in an open combo list, are theirs.
-        if self.layers.typing(window, cx) || self.layers.blend_open() {
+        if self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.layers.blend_open() {
             return;
         }
         if self.run_shortcut(e, window, cx) {
@@ -1221,7 +1224,7 @@ impl Render for PhotoEditorWindow {
                     return;
                 }
                 // In a text box Tab moves the keyboard on (`IsTextInput`).
-                if v.layers.typing(window, cx) {
+                if v.layers.typing(window, cx) || v.colors.typing(window, cx) {
                     window.focus_next(cx);
                 } else if v.open_menu.is_none() {
                     v.toggle_panels(cx);
