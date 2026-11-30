@@ -68,7 +68,7 @@ pub struct PhotoEditorWindow {
     status_text: Option<String>,
     /// Set for a window opened by an after capture task (`TaskDocument`): closing it hands the image back.
     task: Option<TaskSlot>,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     title_icon: Option<(u32, Option<Arc<RenderImage>>)>,
     pub(crate) thumbnails: start_screen::Thumbnails,
     pub(crate) recent: start_screen::RecentList,

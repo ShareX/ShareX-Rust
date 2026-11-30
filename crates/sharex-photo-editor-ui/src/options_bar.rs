@@ -152,7 +152,10 @@ impl PhotoEditorWindow {
     /// The bar's controls are made again for another tool (`RefreshOptions` builds them anew).
     fn options_for(&mut self, tool: ToolId) {
         if self.options.tool != Some(tool) {
+            // The tip pictures stay: they are the GPU's, and a picture made again would be a new one there.
+            let pictures = self.options.brush.take_pictures();
             self.options = OptionsBar { tool: Some(tool), ..Default::default() };
+            self.options.brush.put_pictures(pictures);
         }
     }
 
@@ -312,7 +315,7 @@ impl PhotoEditorWindow {
     }
 
     /// `box.Value = value`: the box shows it, and a change is the tool's.
-    fn set_number(&mut self, id: &'static str, value: f64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_number(&mut self, id: &'static str, value: f64, window: &mut Window, cx: &mut Context<Self>) {
         if self.tools.busy {
             return;
         }
@@ -494,7 +497,8 @@ impl PhotoEditorWindow {
                     .hover(|s| s.bg(hsla(c::HOVER)))
                     .tooltip(tooltip(tip))
                     .when(allow_none, |d| {
-                        d.on_mouse_down(MouseButton::Right, cx.listener(move |v, e: &gpui::MouseDownEvent, window, cx| {
+                        // `ContextRequested` comes with the right button's release.
+                        d.on_mouse_up(MouseButton::Right, cx.listener(move |v, e: &gpui::MouseUpEvent, window, cx| {
                             cx.stop_propagation();
                             v.open_color_menu(id, e.position, window, cx);
                         }))
@@ -555,6 +559,38 @@ impl PhotoEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let field = self.number_box(id, min, max, value, format, increment, width, enabled, "", window, cx).when_some(tip, |d, t| d.tooltip(tooltip(t)));
+        let slider = (max - min <= 5000.0).then(|| self.slider_drop(id, min, max, value, increment, window, cx));
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(field)
+            .when_some(suffix, |d, s| d.child(div().text_color(hsla(c::TEXT_DIM)).whitespace_nowrap().child(s)))
+            .children(slider)
+            .into_any_element()
+    }
+
+    /// A `NumericUpDown` without its spinner, `width` wide (padding 6,0, 22 high), holding `value` clamped to its range
+    /// (`Value = Math.Clamp(get(), min, max)`): typed numbers in the range, Up, Down, the focused box's wheel and Enter
+    /// as [`Self::number_state`] and [`Self::spin_number`] take them. `name` is for screen readers.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn number_box(
+        &mut self,
+        id: &'static str,
+        min: f64,
+        max: f64,
+        value: f64,
+        format: &'static str,
+        increment: f64,
+        width: f64,
+        enabled: bool,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let value = value.clamp(min, max);
         let state = self.number_state(id, min, max, increment, format, value, window, cx);
         // The tool's value is the box's (`Value = get()` when the bar is built).
         if let Some(b) = self.options.numbers.get(id) {
@@ -575,7 +611,7 @@ impl PhotoEditorWindow {
             cx.stop_propagation();
             v.spin_number(id, up, window, cx);
         });
-        let field = controls::field(&focus, window, cx)
+        controls::field(&focus, window, cx)
             .id(ElementId::Name(format!("pe-opt-{id}").into()))
             .flex_none()
             .w(px(width as f32))
@@ -597,21 +633,15 @@ impl PhotoEditorWindow {
                     v.spin_number(id, dy > 0.0, window, cx);
                 }
             }))
-            .when_some(tip, |d, t| d.tooltip(tooltip(t)))
             .child(sharex_ui::text_menu::input(
-                sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().h(px(20.0)).text_size(px(12.0)).disabled(!enabled), ""),
+                sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().h(px(20.0)).text_size(px(12.0)).disabled(!enabled), name.to_owned()),
                 &state,
-            ));
-        let slider = (max - min <= 5000.0).then(|| self.slider_drop(id, min, max, value, increment, window, cx));
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .child(field)
-            .when_some(suffix, |d, s| d.child(div().text_color(hsla(c::TEXT_DIM)).whitespace_nowrap().child(s)))
-            .children(slider)
-            .into_any_element()
+            ))
+    }
+
+    /// Forgets number boxes (a flyout's, when it closes), so they are made again with the tool's values.
+    pub(crate) fn drop_number_boxes(&mut self, ids: &[&str]) {
+        self.options.numbers.retain(|id, _| !ids.contains(id));
     }
 
     /// The number box's state, made with the subscription that hands typed numbers in the range to the tool.

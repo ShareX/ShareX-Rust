@@ -10,7 +10,8 @@ const SAMPLED: (u8, u8, u8) = (0xC8, 0xC8, 0xC8);
 
 /// The tip's drawn width in a `size` box: `size * (0.45 + min(preset size, 100) / 180)`, between 6 and `size`.
 pub(crate) fn tip_diameter(preset: &BrushPreset, size: f32) -> f32 {
-    (size * (0.45 + preset.size.min(100.0) / 180.0)).clamp(6.0, size)
+    // `Math.Clamp(v, 6, size)`; a box under 6 gets the box.
+    (size * (0.45 + preset.size.min(100.0) / 180.0)).max(6.0).min(size)
 }
 
 /// The tip in a `size` square at `scale` device pixels per unit: a box `d` wide and `d * roundness` (at least 0.2) high
@@ -19,13 +20,15 @@ pub(crate) fn tip_diameter(preset: &BrushPreset, size: f32) -> f32 {
 /// half the height, so a flattened tip is a pill), a square one 1. A round or square tip is a radial gradient over the
 /// box, `#E6E6E6` to `hardness * 0.95` and transparent at the edge; a sampled one is flat `#C8C8C8`.
 pub(crate) fn render(preset: &BrushPreset, size: f32, scale: f32) -> Option<Pixmap> {
-    let px = (size * scale).round().max(1.0) as u32;
-    let mut pixmap = Pixmap::new(px, px)?;
-    // The `Border`'s `Width` and `Height` as layout rounds them (up), centred with halves to even.
-    let raw = tip_diameter(preset, size);
+    // Worked in device pixels, where layout rounds: the `Border`'s `Width` and `Height` up, its place in the box with
+    // halves to even.
+    let side = (size * scale).round().max(1.0);
+    let mut pixmap = Pixmap::new(side as u32, side as u32)?;
+    let raw = tip_diameter(preset, size) * scale;
     let (d, h) = (raw.ceil(), (raw * preset.roundness.clamp(0.2, 1.0)).ceil());
-    let (x, y) = (round_half_even((size - d) / 2.0), round_half_even((size - h) / 2.0));
-    let radius = if preset.shape == BrushTipShape::Square { 1.0 } else { d / 2.0 };
+    let (x, y) = (round_half_even((side - d) / 2.0), round_half_even((side - h) / 2.0));
+    // `CornerRadius(diameter / 2)` from the unrounded diameter (1 for a square tip).
+    let radius = if preset.shape == BrushTipShape::Square { scale } else { raw / 2.0 };
     // Skia scales both radii by the same factor until they fit the box.
     let r = radius * (d / (2.0 * radius)).min(h / (2.0 * radius)).min(1.0);
     let path = rounded_rect(x, y, d, h, r)?;
@@ -44,7 +47,8 @@ pub(crate) fn render(preset: &BrushPreset, size: f32, scale: f32) -> Option<Pixm
         let shader = RadialGradient::new(Point::from_xy(0.0, 0.0), Point::from_xy(0.0, 0.0), 1.0, stops, SpreadMode::Pad, to_box)?;
         Paint { shader, anti_alias: true, ..Paint::default() }
     };
-    let turn = Transform::from_rotate_at(-preset.angle, size / 2.0, size / 2.0).post_scale(scale, scale);
+    // `RotateTransform` about the tip's own centre (`RenderTransformOrigin` 50%).
+    let turn = Transform::from_rotate_at(-preset.angle, x + d / 2.0, y + h / 2.0);
     pixmap.fill_path(&path, &paint, FillRule::Winding, turn, None);
     Some(pixmap)
 }
@@ -90,6 +94,18 @@ mod tests {
         assert_eq!(tip_diameter(&preset(500.0, 1.0, 1.0, BrushTipShape::Round), 30.0), 30.0);
         // Never under 6.
         assert_eq!(tip_diameter(&preset(1.0, 1.0, 1.0, BrushTipShape::Round), 10.0), 6.0);
+    }
+
+    #[test]
+    fn the_box_rounds_in_device_pixels() {
+        // 18 * 0.6167 = 11.1 units, 16.65 device pixels at 150%: 17 wide, as Avalonia lays it out (not 12 * 1.5).
+        let p = render(&preset(30.0, 1.0, 1.0, BrushTipShape::Round), 18.0, 1.5).unwrap();
+        assert_eq!(p.width(), 27);
+        let row: Vec<u8> = (0..27).map(|x| p.pixel(x, 13).unwrap().alpha()).collect();
+        let lit = row.iter().filter(|a| **a > 0).count();
+        assert!((16..=17).contains(&lit), "{lit} lit");
+        // A box under 6 gets the box, not a panic.
+        assert_eq!(tip_diameter(&preset(30.0, 1.0, 1.0, BrushTipShape::Round), 4.0), 4.0);
     }
 
     #[test]
