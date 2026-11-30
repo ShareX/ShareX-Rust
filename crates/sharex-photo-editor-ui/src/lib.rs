@@ -16,6 +16,8 @@ pub mod dock;
 mod doc_commands;
 mod dock_view;
 mod layers_panel;
+mod panel_commands;
+mod side_panels;
 pub mod documents;
 pub mod layout;
 pub mod ruler;
