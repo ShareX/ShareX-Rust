@@ -416,17 +416,19 @@ impl PixelEditorWindow {
                 cx.stop_propagation();
             }))
             .child(
-                div()
-                    .min_h(px(32.0))
-                    .flex()
-                    .items_center()
-                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&query).text_size(px(14.0)).px(px(8.0)).py(px(6.0)), tr(s::CommandPalette_Placeholder)), &query)),
+                // The editor theme's `TextBox` (FontSize 14, Padding 8,6, MinHeight 32), its outline the accent while
+                // it has the keyboard.
+                sharex_photo_editor_ui::controls::field(&query.read(cx).focus_handle(cx), window, cx).min_h(px(32.0)).px(px(3.0)).child(
+                    sharex_ui::text_menu::input(
+                        sharex_ui::a11y::text_input(Input::new(&query).appearance(false).text_size(px(14.0)).px(px(5.0)).h(px(30.0)), tr(s::CommandPalette_Placeholder)),
+                        &query,
+                    ),
+                ),
             )
             .when(empty, |d| d.child(div().mx(px(8.0)).my(px(10.0)).text_color(hsla(c::TEXT_DIM)).child(tr(s::CommandPalette_NoResults))))
             .when(!empty, |d| {
                 d.child(div().id("px-palette-list").mt(px(6.0)).max_h(px(pm::PALETTE_LIST_MAX_HEIGHT)).overflow_y_scroll().track_scroll(&scroll).flex().flex_col().children(rows))
             });
-        let _ = window;
         Some(
             div()
                 .id("px-palette-backdrop")
