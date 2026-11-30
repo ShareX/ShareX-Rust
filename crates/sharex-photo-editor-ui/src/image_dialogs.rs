@@ -792,13 +792,14 @@ impl PhotoEditorWindow {
     /// `PlaceFile`: the image into the active frame layer, or as a smart object scaled down to fit the canvas and
     /// centred on it; a file that isn't an image says so.
     pub(crate) fn place_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(i) = self.active else { return };
+        if self.active.is_none() {
+            return;
+        }
         let Some(pixmap) = image_io::decode_image(path) else {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             return self.show_message(format(tr(s::EditorCommands_CouldNotPlaceUnsupported), &[&name]), window, cx);
         };
         let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let _ = i;
         self.place_pixmap(pixmap, stem, cx);
     }
 

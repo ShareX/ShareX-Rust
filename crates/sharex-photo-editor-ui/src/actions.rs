@@ -311,7 +311,7 @@ impl PhotoEditorWindow {
             "edit.pasteInPlace" => self.paste(true, false, window, cx),
             "edit.pasteInto" => self.paste(true, true, window, cx),
             "edit.pasteNew" => self.new_from_clipboard(window, cx),
-            "edit.clear" => self.clear(window, cx),
+            "edit.clear" => self.clear(id, window, cx),
             "edit.purge.clipboard" => self.purge_clipboard(),
             "edit.transform.again" => self.transform_again(window, cx),
             _ if crate::transform_commands::quick_for(id).is_some() => {

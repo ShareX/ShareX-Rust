@@ -134,7 +134,7 @@ impl PhotoEditorWindow {
         };
         CLIP.with(|c| *c.borrow_mut() = Clip { image: Some(copy), origin: PointI::new(bounds.left, bounds.top), layers, signature });
         if cut {
-            self.clear(window, cx);
+            self.clear("edit.cut", window, cx);
         }
     }
 
@@ -213,8 +213,9 @@ impl PhotoEditorWindow {
 
     /// `Clear` (Delete, Backspace): the selected part of the layer mask being edited; or the selected layers when
     /// the active one isn't pixels and nothing is selected; or the selected pixels erased (filled with the
-    /// background colour when the layer's transparency is locked).
-    pub(crate) fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// background colour when the layer's transparency is locked). `id` is the command running it (Clear, or Cut),
+    /// which a failure names.
+    pub(crate) fn clear(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.active else { return };
         let doc = &mut self.docs[i].doc;
         if doc.editing_mask && doc.active().is_some_and(|l| l.mask.is_some()) {
@@ -239,7 +240,7 @@ impl PhotoEditorWindow {
             return self.execute("layer.delete", window, cx);
         }
         let layer = match editable_raster(doc, tr(s::EditorCommands_ActionClear)) {
-            Ok(layer) if !can_cover(doc, layer) => return self.show_message(could_not_complete("edit.clear"), window, cx),
+            Ok(layer) if !can_cover(doc, layer) => return self.show_message(could_not_complete(id), window, cx),
             Ok(layer) => layer,
             Err(message) => return self.show_message(message, window, cx),
         };
