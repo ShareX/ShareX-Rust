@@ -140,6 +140,11 @@ impl EditorHost for TestHost {
     }
     fn invalidate_canvas(&mut self, _area: Option<sharex_photo_editor::RectI>) {
         self.canvas += 1;
+        // As the window does when it redraws during the editing.
+        if let Some(mut editing) = self.editing.take() {
+            editing.sync(self);
+            self.editing = Some(editing);
+        }
     }
     fn invalidate_overlay(&mut self) {
         self.overlay += 1;
@@ -631,6 +636,10 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
             }
             "endtext" => host.end_text_editing(a[1] == "1"),
             "redo" => host.document.as_mut().unwrap().redo(),
+            // The Layers panel's Delete Layer (`EditorCommands.DeleteLayers`), which leaves the text box open.
+            "deletelayer" => {
+                host.document.as_mut().unwrap().delete_layers();
+            }
             "push" => host.document.as_mut().unwrap().commit(a[1]),
             "needsfonts" => continue,
             "guide" => {
@@ -1147,6 +1156,11 @@ fn mask_tolerance(name: &str) -> (u8, usize) {
     // Measured: the 16 pixels of the hole.
     if name.starts_with("combine/") && name.ends_with(".21") && in_scenario_with(name, "option exclude 3 click; dumpcombine; option combine 0 click; dumpcombine") {
         return (255, 16);
+    }
+    // A Type Mask with faux bold: the glyphs' outline stroked by tiny-skia's stroker, not by Skia's glyph emboldening
+    // (#879). Measured: 56 values up to 64 levels apart along the stroked edges. Without faux bold the masks are exact.
+    if in_scenario_with(name, "option fauxbold 19 click; endtext 1") {
+        return (64, 64);
     }
     (0, 0)
 }
@@ -1820,7 +1834,6 @@ fn a_held_anchor_follows_its_path_to_another_slot() {
 /// colour while its text is edited.
 #[test]
 fn type_tool_overlay() {
-    set_type_settings(TextContent::default());
     let mut host = path_host();
     let mut manager = ToolManager::new(&host);
     manager.select(&mut host, ToolId::HorizontalType);
@@ -1867,8 +1880,8 @@ fn type_mask_finishes_into_the_selection() {
     assert!(doc.find_layer(id).is_none() && doc.selection().is_none());
     assert_eq!(doc.history().entries().len(), 1);
 
-    if text.text_path().is_none() {
-        println!("no installed font draws the text: skipping the type mask's selection");
+    if sharex_photo_editor::font::families().is_empty() {
+        println!("no font is installed: skipping the type mask's selection");
         return;
     }
     let id = add(&mut host, text);

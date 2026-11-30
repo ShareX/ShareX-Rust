@@ -347,11 +347,11 @@ impl Tool for TypeTool {
 /// [`Self::announce`]; it sends the box's text through [`Self::set_text`] and ends it in
 /// [`EditorHost::end_text_editing`], taking it out first. The text box itself is the window's.
 ///
-/// C# holds the layer object: after an undo or redo, which swap in new layer objects, its edits go to a layer that is
-/// no longer in the document. This holds the layer's id with the document's layer generation, and does the same: it
-/// then keeps the text to itself and ends as C# does with a detached layer. In the window that end is a cancel (its
-/// `AfterHistoryChange`), so only the removal matters; a commit there (a document undo the window never makes) draws
-/// a Type Mask's text with the properties it began with, where C#'s object has any option changed while editing.
+/// C# holds the layer object. After an undo or redo, which swap in new layer objects, or after Delete Layer, which
+/// leaves the box open, its edits go to a layer that is no longer in the document. This holds the layer's id with the
+/// document's layer generation, and does the same: it then keeps the text to itself and ends as C# does with a
+/// detached layer. So that a detached Type Mask still draws with the options changed while editing, the window calls
+/// [`Self::sync`] whenever it redraws the canvas while the box is open (every option change redraws it).
 #[derive(Clone, Debug)]
 pub struct TextEditing {
     layer: LayerId,
@@ -361,8 +361,8 @@ pub struct TextEditing {
     was_visible: bool,
     document: u64,
     generation: u64,
-    /// The text the box holds, for a layer no longer in the document.
-    text: String,
+    /// The layer as last seen in the document, with the box's text: what C#'s object holds once the layer is gone.
+    live: TextContent,
 }
 
 impl TextEditing {
@@ -374,7 +374,7 @@ impl TextEditing {
         let (document, generation) = (doc.id(), doc.layers_generation());
         let l = doc.find_layer_mut(layer)?;
         let LayerContent::Text(text) = &l.content else { return None };
-        let editing = TextEditing { layer, is_new, original: text.clone(), was_visible: l.visible, document, generation, text: text.text.clone() };
+        let editing = TextEditing { layer, is_new, original: text.clone(), was_visible: l.visible, document, generation, live: text.clone() };
         if Self::is_inline(text) {
             l.visible = false;
         }
@@ -417,11 +417,20 @@ impl TextEditing {
 
     /// The text box's `TextChanged`: the layer takes the box's text (`\n` between lines), and the canvas redraws.
     pub fn set_text(&mut self, host: &mut dyn EditorHost, text: &str) {
-        self.text = text.to_string();
+        self.live.text = text.to_string();
         if let Some(t) = self.attached(host) {
             t.text = text.to_string();
         }
+        self.sync(host);
         host.invalidate_canvas(None);
+    }
+
+    /// Takes in the layer's properties while it is the document's, for when it no longer is. The window calls this
+    /// when it redraws the canvas during the editing.
+    pub fn sync(&mut self, host: &mut dyn EditorHost) {
+        if let Some(t) = self.attached(host) {
+            self.live = t.clone();
+        }
     }
 
     /// `EndTextEditing`'s document side, with the tool active then (`Tools.Active`): a Type Mask tool turns the text
@@ -438,7 +447,7 @@ impl TextEditing {
                 let text = if attached {
                     self.attached(host).map(|t| t.clone())
                 } else {
-                    Some(TextContent { text: self.text.clone(), ..self.original.clone() })
+                    Some(self.live.clone())
                 };
                 if let Some(text) = text {
                     finish_mask(host, self.layer, attached, &text, commit);
@@ -475,7 +484,7 @@ impl TextEditing {
 
     /// The layer's text, or the box's for a layer no longer in the document.
     fn current_text(&self, host: &mut dyn EditorHost) -> String {
-        self.attached(host).map_or_else(|| self.text.clone(), |t| t.text.clone())
+        self.attached(host).map_or_else(|| self.live.text.clone(), |t| t.text.clone())
     }
 }
 
