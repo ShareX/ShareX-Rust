@@ -42,6 +42,9 @@ Read the source when you debug a window, input, layout or control problem. Share
 | GPUI Kit: controls, theme, assets | `gpui-kit`, `gpui-component`, `gpui-component-macros`, `gpui-base`, `gpui-kit-assets` | [ShareX/gpui-kit](https://github.com/ShareX/gpui-kit) (private), branch `sharex`: the upstream tag that `Cargo.toml` pins, plus the patches in its `PATCHES.md`. Clone it next to this checkout, as `../gpui-kit` |
 | GPUI itself: windows, input, text, rendering and the platform code | `gpui-pre` and `gpui-pre-*` | Not in that repo. They are snapshots of Zed's GPUI published to crates.io; each crate's `description` names the Zed commit. Cargo unpacks the source that gets built under `~/.cargo/registry/src/*/`. `cargo metadata --format-version 1` gives each crate's folder as `manifest_path` |
 
+`gpui-pre-linux` is the exception: ShareX builds it from [ShareX/gpui-pre-linux](https://github.com/ShareX/gpui-pre-linux),
+patched (see [DEPENDENCIES.md](DEPENDENCIES.md)), so its source is under `~/.cargo/git/checkouts/`.
+
 ```sh
 git clone -b sharex https://github.com/ShareX/gpui-kit.git ../gpui-kit
 ```
