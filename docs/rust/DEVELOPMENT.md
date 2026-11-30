@@ -42,9 +42,6 @@ Read the source when you debug a window, input, layout or control problem. Share
 | GPUI Kit: controls, theme, assets | `gpui-kit`, `gpui-component`, `gpui-component-macros`, `gpui-base`, `gpui-kit-assets` | [ShareX/gpui-kit](https://github.com/ShareX/gpui-kit) (private), branch `sharex`: the upstream tag that `Cargo.toml` pins, plus the patches in its `PATCHES.md`. Clone it next to this checkout, as `../gpui-kit` |
 | GPUI itself: windows, input, text, rendering and the platform code | `gpui-pre` and `gpui-pre-*` | Not in that repo. They are snapshots of Zed's GPUI published to crates.io; each crate's `description` names the Zed commit. Cargo unpacks the source that gets built under `~/.cargo/registry/src/*/`. `cargo metadata --format-version 1` gives each crate's folder as `manifest_path` |
 
-`gpui-pre-linux` is the exception: ShareX builds it from [ShareX/gpui-pre-linux](https://github.com/ShareX/gpui-pre-linux),
-patched (see [DEPENDENCIES.md](DEPENDENCIES.md)), so its source is under `~/.cargo/git/checkouts/`.
-
 ```sh
 git clone -b sharex https://github.com/ShareX/gpui-kit.git ../gpui-kit
 ```
@@ -64,6 +61,12 @@ used. This build rewrites `Cargo.lock`, so restore it afterwards (`git restore C
 change to it that you haven't committed) and never commit it from such a build. A fix worth keeping goes on the `sharex`
 branch as its own commit with a row in `PATCHES.md`; ShareX only picks it up once its dependency points at it, which
 needs a PR of its own.
+
+`gpui-pre-linux` is the exception to the table above: ShareX builds it, patched, from the public
+[ShareX/gpui-pre-linux](https://github.com/ShareX/gpui-pre-linux) (see [DEPENDENCIES.md](DEPENDENCIES.md)). Cargo fetches
+it itself, with no clone or sign-in, and its source is under `~/.cargo/git/checkouts/`. To change it, commit on its
+`sharex` branch, add or update the row in its `PATCHES.md`, then move `rev` in the root `Cargo.toml` and update
+`Cargo.lock` in a PR of its own.
 
 When you move to a new GPUI Kit version, update `sharex` as `PATCHES.md` describes. With default features off,
 `Cargo.toml` must keep `gpui-pre` (the engine) and `x11` (Linux X11). `crates/sharex-ui/src/sys/windows.rs` wraps GPUI's
