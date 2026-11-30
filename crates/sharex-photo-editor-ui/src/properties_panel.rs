@@ -379,7 +379,8 @@ impl PhotoEditorWindow {
                 let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
                 // `Editor.View?.Composite`: the image as shown.
                 let histograms = self.docs[i].display.composite().map(crate::adjustment_editor::histograms_of);
-                let host = crate::adjustment_editor::Host { editor: handle, foreground: self.foreground, background: self.background };
+                let source = self.docs[i].display.composite().map(|c| Rc::new(c.clone()));
+                let host = crate::adjustment_editor::Host { editor: handle, foreground: self.foreground, background: self.background, source };
                 let shared = Rc::new(std::cell::RefCell::new(settings));
                 let (for_change, kept) = (shared.clone(), shared.clone());
                 let changed: crate::adjustment_editor::Changed = Rc::new(move |cx| {
@@ -405,6 +406,10 @@ impl PhotoEditorWindow {
             }
             if let Some((form, _)) = self.properties.adjustment_form.clone() {
                 items.push(form.into_any_element());
+                // The room the editor leaves under itself: another 8 in the stack.
+                if crate::adjustment_editor::trailing_gap(kind) > 0.0 {
+                    items.push(div().into_any_element());
+                }
             }
         }
         items.push(self.property_check("pe-prop-clip", tr(s::PropertiesPanel_ClipToLayerBelow), clipped, |v, on, window, cx| {

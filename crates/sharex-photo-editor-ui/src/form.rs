@@ -116,8 +116,8 @@ struct Row {
     /// The label column the row's label is in: 0 is the form's, another a nested `Form()`'s (`AddFull(form, inner)`),
     /// as wide as its own widest label.
     section: usize,
-    /// More room above the row than the form's spacing (a control stacked under the form, `StackPanel { Spacing }`).
-    gap_before: f32,
+    /// Other room above the row than the form's spacing (a control stacked with the form, `StackPanel { Spacing }`).
+    gap_before: Option<f32>,
 }
 
 /// The form (`DialogBuilder.Form()`): an `Auto,*` grid, the labels in the first column.
@@ -136,14 +136,14 @@ pub struct FormView {
     label_widths: Vec<f32>,
     /// The section new rows go in, and the extra room above the next row.
     section: usize,
-    next_gap: f32,
+    next_gap: Option<f32>,
 }
 
 impl FormView {
     /// A form filled by `build`, in the dialog's window.
     pub fn build(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut FormView, &mut Window, &mut Context<FormView>)) -> Entity<FormView> {
         cx.new(|cx| {
-            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: 0.0 };
+            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None };
             build(&mut form, window, cx);
             form
         })
@@ -340,7 +340,14 @@ impl FormView {
 
     /// `gap` above the next row instead of the form's row spacing (a control in a `StackPanel` with the form).
     pub fn gap_before_next(&mut self, gap: f32) {
-        self.next_gap = gap;
+        self.next_gap = Some(gap);
+    }
+
+    /// `gap` above row `row` instead of the form's row spacing.
+    pub fn set_gap_before(&mut self, row: usize, gap: f32) {
+        if let Some(r) = self.rows.get_mut(row) {
+            r.gap_before = Some(gap);
+        }
     }
 
     /// Sets text row `row`'s box (`box.Text = text`) without a change event; the caller keeps its own copy.
@@ -791,7 +798,10 @@ impl Render for FormView {
                         .into_any_element(),
                     None => div().flex().child(control).into_any_element(),
                 };
-                if gap_before > ROW_GAP { div().mt(px(gap_before - ROW_GAP)).child(row).into_any_element() } else { row }
+                match gap_before {
+                    Some(gap) if gap != ROW_GAP => div().mt(px(gap - ROW_GAP)).child(row).into_any_element(),
+                    _ => row,
+                }
             })
             .collect();
         div().flex().flex_col().gap(px(ROW_GAP)).children(rows)
