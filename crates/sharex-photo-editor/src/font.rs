@@ -24,10 +24,11 @@ fn database() -> &'static Database {
     DB.get_or_init(|| {
         let mut db = Database::new();
         db.load_system_fonts();
-        // Fonts the system font manager has beyond the font folders (on Windows, those installed by app packages).
-        let loaded: Vec<String> = db.faces().filter_map(|f| source_path(&f.source)).map(|p| path_key(p)).collect();
+        // Fonts the system font manager uses beyond the font folders the database reads (on Windows, those installed
+        // by app packages; on Linux, fontconfig's default faces, which a configuration of its own may take elsewhere).
+        let loaded: Vec<String> = db.faces().filter_map(|f| source_path(&f.source)).map(sys::path_key).collect();
         for path in sys::font_files() {
-            if !loaded.contains(&path_key(&path)) {
+            if !loaded.contains(&sys::path_key(&path)) {
                 let _ = db.load_font_file(&path);
             }
         }
@@ -44,16 +45,10 @@ fn source_path(source: &Source) -> Option<&FilePath> {
     }
 }
 
-/// A path to compare: Windows paths ignore case.
-fn path_key(path: &FilePath) -> String {
-    let text = path.to_string_lossy();
-    if cfg!(windows) { text.to_lowercase() } else { text.into_owned() }
-}
-
 /// The loaded face of a system font manager's face.
 fn face_of(system: &SystemFace) -> Option<fontdb::ID> {
-    let key = path_key(&system.path);
-    database().faces().find(|f| f.index == system.index && source_path(&f.source).is_some_and(|p| path_key(p) == key)).map(|f| f.id)
+    let key = sys::path_key(&system.path);
+    database().faces().find(|f| f.index == system.index && source_path(&f.source).is_some_and(|p| sys::path_key(p) == key)).map(|f| f.id)
 }
 
 /// A face and the variable font axis values it is drawn at.
@@ -74,6 +69,31 @@ fn resolve(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
         Some(system) => system.and_then(|s| face_of(&s).map(|id| (id, s.axes))),
         None => query(family, bold, italic).map(|id| (id, Vec::new())),
     };
+    cache.lock().unwrap().insert(key, found.clone());
+    found
+}
+
+/// The face `Font::new` draws a family with in a style, fallbacks included. Skia's default typeface for a family that
+/// isn't there is fontconfig's match for no family on Linux. Without one (Windows, where DirectWrite's fallback gives
+/// Segoe UI, macOS, or no fontconfig): Segoe UI, the font database's sans-serif, the usual system families, then any
+/// installed face. Remembered per name and style.
+fn face_for(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, bool, bool), Option<Resolved>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let key = (family.to_string(), bold, italic);
+    if let Some(found) = cache.lock().unwrap().get(&key) {
+        return found.clone();
+    }
+    let db = database();
+    let found = resolve(family, bold, italic)
+        .or_else(|| sys::default_face(bold, italic).and_then(|s| face_of(&s).map(|id| (id, s.axes))))
+        .or_else(|| resolve(DEFAULT_FAMILY, bold, italic))
+        .or_else(|| {
+            db.query(&Query { families: &[Family::SansSerif], weight: weight(bold), stretch: Stretch::Normal, style: style(italic) })
+                .map(|id| (id, Vec::new()))
+        })
+        .or_else(|| FALLBACK_FAMILIES.iter().find_map(|f| resolve(f, bold, italic)))
+        .or_else(|| db.faces().next().map(|f| (f.id, Vec::new())));
     cache.lock().unwrap().insert(key, found.clone());
     found
 }
@@ -167,20 +187,7 @@ impl Font {
     /// The family in a weight and slant, or the default family when it is not installed
     /// (`SKTypeface.FromFamilyName(...) ?? SKTypeface.Default`).
     pub fn new(family: &str, bold: bool, italic: bool, size: f32) -> Font {
-        let db = database();
-        // Skia's default typeface for a family that isn't there: fontconfig's match for no family on Linux. Without
-        // one (Windows, where DirectWrite's fallback gives Segoe UI, macOS, or no fontconfig): Segoe UI, the font
-        // database's sans-serif, the usual system families, then any installed face.
-        let resolved = resolve(family, bold, italic)
-            .or_else(|| sys::default_face(bold, italic).and_then(|s| face_of(&s).map(|id| (id, s.axes))))
-            .or_else(|| resolve(DEFAULT_FAMILY, bold, italic))
-            .or_else(|| {
-                db.query(&Query { families: &[Family::SansSerif], weight: weight(bold), stretch: Stretch::Normal, style: style(italic) })
-                    .map(|id| (id, Vec::new()))
-            })
-            .or_else(|| FALLBACK_FAMILIES.iter().find_map(|f| resolve(f, bold, italic)))
-            .or_else(|| db.faces().next().map(|f| (f.id, Vec::new())));
-        let (face, axes) = resolved.map_or((None, Vec::new()), |(id, axes)| (Some(id), axes));
+        let (face, axes) = face_for(family, bold, italic).map_or((None, Vec::new()), |(id, axes)| (Some(id), axes));
         Font { face, axes, size, embolden: false, skew_x: 0.0, aliased: false }
     }
 
@@ -188,12 +195,6 @@ impl Font {
     /// Windows).
     pub fn family_exists(family: &str) -> bool {
         resolve(family, false, false).is_some()
-    }
-
-    /// Whether a family gives a face of its own, not a fallback, in every style the text layer asks for.
-    #[doc(hidden)]
-    pub fn resolves_family(family: &str) -> bool {
-        [(false, false), (true, false), (false, true), (true, true)].into_iter().all(|(bold, italic)| resolve(family, bold, italic).is_some())
     }
 
     fn with_face<R>(&self, f: impl FnOnce(&Face) -> R) -> Option<R> {
@@ -527,6 +528,11 @@ fn push_reversed(pb: &mut PathBuilder, path: &Path) {
 mod tests {
     use super::*;
 
+    /// Whether a family gives a face of its own, not a fallback, in every style the text layer asks for.
+    fn resolves_family(family: &str) -> bool {
+        [(false, false), (true, false), (false, true), (true, true)].into_iter().all(|(bold, italic)| resolve(family, bold, italic).is_some())
+    }
+
     #[test]
     fn every_listed_family_draws_with_its_own_face() {
         // Each name the Type tools list resolves to a face of that family in every style the text layer asks for, not
@@ -534,7 +540,7 @@ mod tests {
         // families, packaged fonts, variable fonts' named instances).
         let names = families();
         println!("{} families: {}", names.len(), names.join(" | "));
-        let missing: Vec<&String> = names.iter().filter(|n| !Font::resolves_family(n)).collect();
+        let missing: Vec<&String> = names.iter().filter(|n| !resolves_family(n)).collect();
         assert!(missing.is_empty(), "families that fall back: {missing:?}");
     }
 

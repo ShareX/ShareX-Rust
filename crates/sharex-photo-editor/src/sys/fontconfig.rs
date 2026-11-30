@@ -45,8 +45,31 @@ pub(crate) fn default_face(bold: bool, italic: bool) -> Option<SystemFace> {
         let path = path?;
         // Skia skips a font fontconfig lists but cannot read.
         std::fs::File::open(&path).ok()?;
-        // The low 16 bits are the face in a collection; the high ones a variable font's named instance, which isn't
-        // applied here (DejaVu Sans and Noto Sans, the usual answers, are static fonts).
-        Some(SystemFace { path, index: (index & 0xFFFF) as u32, axes: Vec::new() })
+        // The low 16 bits are the face in a collection, the high ones a variable font's named instance (counted from
+        // 1), which Skia draws at that instance's coordinates.
+        let face = (index & 0xFFFF) as u32;
+        let instance = (index >> 16) as usize;
+        let axes = if instance > 0 { named_instance(&path, face, instance - 1).unwrap_or_default() } else { Vec::new() };
+        Some(SystemFace { path, index: face, axes })
     }
+}
+
+/// A named instance's coordinates from the font's `fvar` table: each axis tag and its value.
+fn named_instance(path: &std::path::Path, face: u32, instance: usize) -> Option<Vec<([u8; 4], f32)>> {
+    let data = std::fs::read(path).ok()?;
+    let raw = cosmic_text::ttf_parser::RawFace::parse(&data, face).ok()?;
+    let fvar = raw.table(cosmic_text::ttf_parser::Tag::from_bytes(b"fvar"))?;
+    let u16_at = |i: usize| fvar.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize);
+    let (axes_at, axis_count, axis_size, instance_count, instance_size) = (u16_at(4)?, u16_at(8)?, u16_at(10)?, u16_at(12)?, u16_at(14)?);
+    if instance >= instance_count {
+        return None;
+    }
+    let record = axes_at + axis_count * axis_size + instance * instance_size;
+    (0..axis_count)
+        .map(|a| {
+            let tag = fvar.get(axes_at + a * axis_size..axes_at + a * axis_size + 4)?;
+            let value = fvar.get(record + 4 + a * 4..record + 8 + a * 4)?;
+            Some(([tag[0], tag[1], tag[2], tag[3]], i32::from_be_bytes([value[0], value[1], value[2], value[3]]) as f32 / 65536.0))
+        })
+        .collect()
 }

@@ -28,12 +28,21 @@ pub(crate) fn font_families() -> Option<Vec<String>> {
     None
 }
 
-/// Font files the system font manager has that the font folders may not (fonts installed by app packages on Windows).
+/// Font files the system font manager uses that the font folders the font database reads may not hold: fonts installed
+/// by app packages on Windows, and fontconfig's default faces on Linux (its configuration can point anywhere).
 pub(crate) fn font_files() -> Vec<PathBuf> {
     #[cfg(windows)]
     return directwrite::font_files();
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    return [(false, false), (true, false), (false, true), (true, true)].into_iter().filter_map(|(b, i)| fontconfig::default_face(b, i)).map(|f| f.path).collect();
+    #[cfg(not(any(windows, all(unix, not(target_vendor = "apple"), not(target_os = "android")))))]
     Vec::new()
+}
+
+/// A font file's path as the system compares paths: ignoring case on Windows.
+pub(crate) fn path_key(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) { text.to_lowercase() } else { text.into_owned() }
 }
 
 /// The face the system font manager takes for a family in a style (`SKTypeface.FromFamilyName`): `Some(None)` when it
