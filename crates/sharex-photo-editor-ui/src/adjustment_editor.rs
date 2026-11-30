@@ -25,7 +25,8 @@ use crate::window::PhotoEditorWindow;
 pub(crate) type Changed = Rc<dyn Fn(&mut App)>;
 
 /// The kinds whose editor is ported.
-pub(crate) const PORTED_KINDS: [AdjustmentKind; 17] = [
+pub(crate) const PORTED_KINDS: [AdjustmentKind; 18] = [
+    AdjustmentKind::HdrToning,
     AdjustmentKind::Levels,
     AdjustmentKind::Curves,
     AdjustmentKind::ColorLookup,
@@ -620,6 +621,17 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
                     .into_any_element()
             });
         }
+        AdjustmentKind::HdrToning => {
+            // `HdrToningEditor`: its own form in a scroll viewer at most 640 high.
+            let histogram = histograms.map(|h| h[0]).unwrap_or([0; 256]);
+            let (for_inner, changed_inner) = (settings.clone(), changed.clone());
+            let inner = FormView::build(window, cx, move |inner, window, cx| hdr_editor(inner, for_inner, changed_inner, histogram, window, cx));
+            let scroll = gpui::ScrollHandle::new();
+            form.full(move |_, _, cx| {
+                let content = div().id("pe-hdr-scroll").flex_1().max_h(px(640.0)).overflow_y_scroll().track_scroll(&scroll).child(inner.clone());
+                sharex_ui::scroll_bar::ScrollBarExt::vertical_scroll_bar(div().relative().flex_1().flex().child(content), &scroll, cx).into_any_element()
+            });
+        }
         _ => {
             // `AddFull(form, new TextBlock { Text = NoOptions })`.
             form.full(|_, _, _| div().child(tr(s::AdjustmentEditor_NoOptions)).into_any_element());
@@ -627,11 +639,164 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
     }
 }
 
-/// Shows the rows of group `chosen` and hides the other groups' rows.
+/// A `TextBlock.header`: semibold, #EDEDED.
+fn header_row(text: &'static str) -> AnyElement {
+    div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(sharex_theme::Rgba8::rgb(0xEDEDED))).child(text).into_any_element()
+}
+
+/// A `Border.hsep`: a 1 px divider 4 in from each side and 4 above and below.
+fn hsep_row() -> AnyElement {
+    div().flex_1().mx(px(4.0)).my(px(4.0)).h(px(1.0)).bg(hsla(sharex_theme::photo_editor::colors::DIVIDER)).into_any_element()
+}
+
+/// Fluent's `Expander`: a 48-high header with the text and a chevron, the content under it while open.
+fn expander(open: Rc<Cell<bool>>, header: &'static str, content: AnyElement, cx: &mut Context<FormView>) -> AnyElement {
+    let is_open = open.get();
+    let border = hsla(sharex_theme::Rgba8::rgb(0x565656));
+    let head = div()
+        .id("pe-expander-header")
+        .h(px(48.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .group("pe-expander")
+        .bg(hsla(sharex_theme::Rgba8::rgb(0x262626)))
+        .hover(|s| s.bg(hsla(sharex_theme::Rgba8::rgb(0x0A0A0A))))
+        .border_1()
+        .border_color(border)
+        .rounded(px(4.0))
+        .when(is_open, |d| d.rounded_b(px(0.0)))
+        .child(header)
+        .child(div().w(px(32.0)).h(px(32.0)).rounded(px(4.0)).group_hover("pe-expander", |s| s.bg(hsla(sharex_theme::Rgba8::rgb(0x222222)))).flex().items_center().justify_center().child(sharex_ui::icon(if is_open { sharex_icons::app::CHEVRON_UP } else { sharex_icons::app::CHEVRON_DOWN }, 20.0, sharex_theme::photo_editor::colors::TEXT)))
+        .on_click(cx.listener(move |_, _, _, cx| {
+            open.set(!open.get());
+            cx.notify();
+        }));
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(head)
+        .when(is_open, |d| d.child(div().border_1().border_t_0().border_color(hsla(sharex_theme::Rgba8::rgb(0x5B5B5B))).rounded_b(px(4.0)).pl(px(8.0)).pt(px(4.0)).pb(px(8.0)).child(content)))
+        .into_any_element()
+}
+
+/// `HdrToningEditor`: the preset and the method, then the method's controls: Local Adaptation's sections and toning
+/// curve, Exposure and Gamma's sliders, or "No options".
+fn hdr_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings>>, changed: Changed, histogram: [i32; 256], window: &mut Window, cx: &mut Context<FormView>) {
+    use sharex_photo_editor::imaging::hdr_toning::{self, HdrMethod, PRESETS};
+    let add_slider = |form: &mut FormView, label: Key, key: &'static str, min: f64, max: f64, default: f64, step: f64, format: &'static str, window: &mut Window, cx: &mut Context<FormView>| -> usize {
+        let cell = Rc::new(Cell::new(settings.borrow().get(key, default as f32) as f64));
+        let row = form.slider_decimal(tr(label), min, max, cell.clone(), step, format, window, cx);
+        let (settings, changed) = (settings.clone(), changed.clone());
+        form.on_change(row, move |_, _, cx| {
+            settings.borrow_mut().set(key, cell.get() as f32);
+            changed(cx);
+        });
+        row
+    };
+    // The preset and the method.
+    let preset = Rc::new(Cell::new(0usize));
+    let preset_row = form.combo(tr(s::HdrToningEditor_PresetColon), PRESETS.iter().map(|p| p.name().into()).collect(), preset.clone());
+    let method_value = HdrMethod::from_value(settings.borrow().get("method", 0.0));
+    let methods = [HdrMethod::LocalAdaptation, HdrMethod::EqualizeHistogram, HdrMethod::ExposureAndGamma, HdrMethod::HighlightCompression];
+    let method = Rc::new(Cell::new(methods.iter().position(|m| *m == method_value).unwrap_or(0)));
+    let method_names = vec![
+        tr(s::HdrToningEditor_LocalAdaptation).into(),
+        tr(s::HdrToningEditor_EqualizeHistogram).into(),
+        tr(s::HdrToningEditor_ExposureAndGamma).into(),
+        tr(s::HdrToningEditor_HighlightCompression).into(),
+    ];
+    let method_row = form.combo(tr(s::HdrToningEditor_MethodColon), method_names, method.clone());
+    form.full(|_, _, _| hsep_row());
+    // Local Adaptation.
+    let mut local = Vec::new();
+    local.push(form.full(|_, _, _| header_row(tr(s::HdrToningEditor_EdgeGlow))));
+    form.section(1);
+    let radius = add_slider(form, s::HdrToningEditor_RadiusColon, "radius", 1.0, 500.0, 300.0, 1.0, "0", window, cx);
+    let strength = add_slider(form, s::HdrToningEditor_StrengthColon, "strength", 0.1, 4.0, 0.52, 0.01, "0.00", window, cx);
+    let smooth = Rc::new(Cell::new(settings.borrow().get("smoothEdges", 0.0) > 0.0));
+    let smooth_row = form.check(tr(s::HdrToningEditor_SmoothEdges), smooth.clone());
+    {
+        let (settings, changed, smooth) = (settings.clone(), changed.clone(), smooth.clone());
+        form.on_change(smooth_row, move |_, _, cx| {
+            settings.borrow_mut().set("smoothEdges", if smooth.get() { 1.0 } else { 0.0 });
+            changed(cx);
+        });
+    }
+    local.extend([radius, strength, smooth_row]);
+    form.section(0);
+    local.push(form.full(|_, _, _| header_row(tr(s::HdrToningEditor_ToneAndDetail))));
+    form.section(2);
+    let gamma = add_slider(form, s::AdjustmentEditor_GammaColon, "gamma", 0.1, 2.0, 1.0, 0.01, "0.00", window, cx);
+    let exposure = add_slider(form, s::AdjustmentEditor_ExposureColon, "exposure", -5.0, 5.0, 0.0, 0.01, "0.00", window, cx);
+    let detail = add_slider(form, s::HdrToningEditor_DetailColon, "detail", -100.0, 300.0, 30.0, 1.0, "0", window, cx);
+    local.extend([gamma, exposure, detail]);
+    form.section(0);
+    local.push(form.full(|_, _, _| header_row(tr(s::HdrToningEditor_Advanced))));
+    form.section(3);
+    let shadow = add_slider(form, s::HdrToningEditor_ShadowColon, "shadow", -100.0, 100.0, 0.0, 1.0, "0", window, cx);
+    let highlight = add_slider(form, s::HdrToningEditor_HighlightColon, "highlight", -100.0, 100.0, 0.0, 1.0, "0", window, cx);
+    let vibrance = add_slider(form, s::AdjustmentEditor_VibranceColon, "vibrance", -100.0, 100.0, 0.0, 1.0, "0", window, cx);
+    let saturation = add_slider(form, s::AdjustmentEditor_SaturationColon, "saturation", -100.0, 100.0, 20.0, 1.0, "0", window, cx);
+    local.extend([shadow, highlight, vibrance, saturation]);
+    form.section(0);
+    // The toning curve in an expander, closed at first.
+    curve_points(&mut settings.borrow_mut(), 0);
+    let (open, state, for_curve, changed_curve) = (Rc::new(Cell::new(false)), CurveState::default(), settings.clone(), changed.clone());
+    local.push(form.full(move |_, _, cx| {
+        let (settings, changed) = (for_curve.clone(), changed_curve.clone());
+        let curve = curve_control(settings.clone(), Rc::new(Cell::new(0)), histogram, changed.clone(), state.clone());
+        let reset = crate::controls::button("pe-hdr-reset-curve", tr(s::HdrToningEditor_ResetCurve), None).on_click(cx.listener(move |_, _, _, cx| {
+            use sharex_photo_editor::geometry::Point;
+            settings.borrow_mut().curves[0] = Some(vec![Point::new(0.0, 0.0), Point::new(255.0, 255.0)]);
+            cx.notify();
+            changed(cx);
+        }));
+        let content = div().flex().flex_col().gap(px(6.0)).child(curve).child(div().flex().child(reset)).into_any_element();
+        expander(open.clone(), tr(s::HdrToningEditor_ToningCurveAndHistogram), content, cx)
+    }));
+    // Exposure and Gamma.
+    form.section(4);
+    let global_exposure = add_slider(form, s::AdjustmentEditor_ExposureColon, "globalExposure", -20.0, 20.0, 0.0, 0.01, "0.00", window, cx);
+    let global_gamma = add_slider(form, s::AdjustmentEditor_GammaColon, "globalGamma", 0.01, 9.99, 1.0, 0.01, "0.00", window, cx);
+    form.section(0);
+    // The others: `TextBlock.dim`.
+    let none = form.full(|_, _, _| div().text_color(hsla(sharex_theme::photo_editor::colors::TEXT_DIM)).child(tr(s::HdrToningEditor_NoOptions)).into_any_element());
+    let groups = vec![local, vec![none], vec![global_exposure, global_gamma], vec![none]];
+    show_groups(form, &groups, method.get(), cx);
+    let groups = Rc::new(groups);
+    {
+        let (settings, changed, groups) = (settings.clone(), changed.clone(), groups.clone());
+        form.on_change(method_row, move |form, _, cx| {
+            let chosen = method.get();
+            settings.borrow_mut().set("method", chosen as f32);
+            show_groups(form, &groups, chosen, cx);
+            changed(cx);
+        });
+    }
+    // A preset sets Local Adaptation's sliders and resets the curve; the method stays.
+    let sliders: Vec<(usize, &'static str)> = vec![(radius, "radius"), (strength, "strength"), (gamma, "gamma"), (exposure, "exposure"), (detail, "detail"), (shadow, "shadow"), (highlight, "highlight"), (vibrance, "vibrance"), (saturation, "saturation")];
+    form.on_change(preset_row, move |form, window, cx| {
+        hdr_toning::apply_preset(&mut settings.borrow_mut(), preset.get());
+        for (row, key) in &sliders {
+            let value = settings.borrow().get(key, 0.0) as f64;
+            form.set_decimal(*row, value, window, cx);
+        }
+        smooth.set(settings.borrow().get("smoothEdges", 0.0) > 0.0);
+        cx.notify();
+        changed(cx);
+    });
+}
+
+/// Shows the rows of group `chosen` and hides the other groups' rows (a row in several groups shows when one of them
+/// is chosen).
 fn show_groups(form: &mut FormView, groups: &[Vec<usize>], chosen: usize, cx: &mut Context<FormView>) {
-    for (g, rows) in groups.iter().enumerate() {
+    let shown = groups.get(chosen).cloned().unwrap_or_default();
+    for rows in groups {
         for r in rows {
-            form.set_visible(*r, g == chosen, cx);
+            form.set_visible(*r, shown.contains(r), cx);
         }
     }
 }
