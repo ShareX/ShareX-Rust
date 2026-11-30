@@ -229,10 +229,13 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
                         let owner = window.window_handle();
                         let Some(initial) = settings.borrow().gradient.clone() else { return };
                         let (settings, changed) = (settings.clone(), changed.clone());
-                        let _ = editor.update(cx, move |v, window, cx| {
-                            v.edit_gradient_over(owner, initial, window, cx, move |_, g, _, cx| {
-                                settings.borrow_mut().gradient = Some(g);
-                                changed(cx);
+                        // After the press: the form may be in the editor's own window (the Properties panel).
+                        cx.defer(move |cx| {
+                            let _ = editor.update(cx, move |v, window, cx| {
+                                v.edit_gradient_over(owner, initial, window, cx, move |_, g, _, cx| {
+                                    settings.borrow_mut().gradient = Some(g);
+                                    changed(cx);
+                                });
                             });
                         });
                     })))
