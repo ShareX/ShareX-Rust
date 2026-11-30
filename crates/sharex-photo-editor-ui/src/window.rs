@@ -40,6 +40,8 @@ pub struct PhotoEditorWindow {
     pub(crate) menu_recent: Vec<std::path::PathBuf>,
     /// The dock's groups and what it keeps between frames.
     pub(crate) dock: crate::dock_view::DockState,
+    /// The Layers panel's state.
+    pub(crate) layers: crate::layers_panel::LayersPanel,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
     closing_confirmed: bool,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
@@ -158,6 +160,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             menu_recent: Vec::new(),
             closing_confirmed: false,
             dock: crate::dock_view::DockState::new(&settings_panels),
+            layers: crate::layers_panel::LayersPanel::new(window, cx),
             outline: None,
             ants: Default::default(),
             pending_selection: None,
@@ -258,7 +261,7 @@ impl PhotoEditorWindow {
         if entry.task {
             self.task_result = Some(entry.flattened());
         }
-        for image in entry.display.take_all() {
+        for image in entry.display.take_all().into_iter().chain(entry.thumbs.take_all()) {
             let _ = window.drop_image(image);
         }
         if let Some((_, _, image)) = self.zoomed.take_if(|(k, _, _)| k.doc == entry.id) {
@@ -1055,6 +1058,10 @@ impl PhotoEditorWindow {
         if self.open_menu.is_some() {
             return;
         }
+        // `IsTextInput`: keys typed in a text or number box, or in an open combo list, are theirs.
+        if self.layers.typing(window, cx) || self.layers.blend_open() {
+            return;
+        }
         if e.keystroke.key == "space" {
             if !self.space_held {
                 self.space_held = true;
@@ -1136,7 +1143,7 @@ impl Render for PhotoEditorWindow {
         if !vis.dock {
             self.dock.end_drags();
         }
-        let dock = vis.dock.then(|| (self.dock_gutter(dock_width, cx), self.dock_view(cx)));
+        let dock = vis.dock.then(|| (self.dock_gutter(dock_width, cx), self.dock_view(window, cx)));
         let body = div()
             .flex_1()
             .min_h_0()
@@ -1146,6 +1153,7 @@ impl Render for PhotoEditorWindow {
             .when_some(dock, |d, (gutter, dock)| d.child(gutter).child(div().flex_none().w(px(dock_width)).h_full().child(dock)));
         let menu_layer = self.menu_layer(cx);
         let dock_menu = self.dock_menu_layer(cx);
+        let layers_popup = self.layers_popup_layer(cx);
         div()
             .id("photo-editor")
             .track_focus(&self.focus)
@@ -1164,8 +1172,11 @@ impl Render for PhotoEditorWindow {
             .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| v.right_release(e.position, window, cx)))
             .on_mouse_up_out(MouseButton::Right, cx.listener(|v, _: &gpui::MouseUpEvent, _, _| v.dock.forget_right_press()))
             // Tab is the window's focus action (`TogglePanels` in the reference, which takes it before focus moves).
-            .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, _, cx| {
-                if v.open_menu.is_none() {
+            .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
+                // In a text box Tab moves the keyboard on (`IsTextInput`).
+                if v.layers.typing(window, cx) {
+                    window.focus_next(cx);
+                } else if v.open_menu.is_none() {
                     v.toggle_panels(cx);
                 }
             }))
@@ -1200,6 +1211,7 @@ impl Render for PhotoEditorWindow {
             .child(body)
             .child(status_bar(zoom, info, cursor_info, self.status_text.clone().unwrap_or_default(), line_height))
             .children(menu_layer)
+            .children(layers_popup)
             .children(dock_menu)
             // While a dialog is open, a press anywhere brings it to the front.
             .children(crate::dialogs::owner_blocker(window.window_handle(), cx))

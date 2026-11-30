@@ -66,6 +66,7 @@ pub const PORTED: &[&str] = &[
     "window.options",
     "window.dock",
     "window.workspace.reset",
+    "layer.rename",
     "window.workspace.save",
     "window.nextDocument",
     "window.previousDocument",
@@ -220,6 +221,7 @@ impl PhotoEditorWindow {
                 }
             }
             "file.closeAll" => self.close_all(Box::new(|_, _, _, _| {}), window, cx),
+            "layer.rename" => self.rename_layer(None, sharex_l10n::photo_editor::EditorCommands_LayerProperties, window, cx),
             "file.save" | "file.saveAs" => self.save_document(id == "file.saveAs", Box::new(|_, _, _, _| {}), window, cx),
             "file.saveCopy" => self.save_copy(window, cx),
             "file.revert" => self.revert(window, cx),
