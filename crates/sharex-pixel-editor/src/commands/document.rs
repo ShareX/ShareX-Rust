@@ -385,17 +385,12 @@ fn instant(editor: &mut Editor, name: &str, map: fn(u32) -> u32) {
     }
 }
 
-/// The distinct buffers of the pixel layers' cels (linked cels share one).
+/// The distinct buffers of the pixel layers' cels, as C#'s `Select(c => c.Buffer).Distinct()`: linked cels and images
+/// that share a buffer (`CelImage.Share`, copied frames and layers) count once.
 fn cel_buffers(sprite: &Sprite) -> impl Iterator<Item = &crate::PixelBuffer> {
-    let mut seen = HashSet::new();
-    let images: Vec<CelImageId> = sprite
-        .pixel_layer_ids()
-        .into_iter()
-        .filter_map(|l| sprite.pixel_layer(l))
-        .flat_map(|p| p.cels.iter().flatten().map(|c| c.image))
-        .filter(|&i| seen.insert(i))
-        .collect();
-    images.into_iter().filter_map(move |i| sprite.image(i)).map(|i| i.buffer.as_ref())
+    let mut seen: HashSet<*const crate::PixelBuffer> = HashSet::new();
+    let images: Vec<CelImageId> = sprite.pixel_layer_ids().into_iter().filter_map(|l| sprite.pixel_layer(l)).flat_map(|p| p.cels.iter().flatten().map(|c| c.image)).collect();
+    images.into_iter().filter_map(move |i| sprite.image(i)).map(|i| &i.buffer).filter(move |b| seen.insert(std::sync::Arc::as_ptr(b))).map(|b| b.as_ref())
 }
 
 /// `SetPalette`: the colours without repeats, recorded under `name` (without its ellipsis).
