@@ -244,13 +244,15 @@ impl PhotoEditorWindow {
                 cx.notify();
             }
             "color.swap" => {
-                std::mem::swap(&mut self.settings.foreground, &mut self.settings.background);
+                let (fg, bg) = (self.foreground, self.background);
+                self.set_foreground(bg);
+                self.set_background(fg);
                 cx.notify();
             }
             "color.reset" => {
                 // `ResetColors`: black and white.
-                self.settings.foreground = "#000000".into();
-                self.settings.background = "#FFFFFF".into();
+                self.set_foreground(sharex_photo_editor::color::Color::BLACK);
+                self.set_background(sharex_photo_editor::color::Color::WHITE);
                 cx.notify();
             }
             "view.screenMode" => self.cycle_screen_mode(window, cx),

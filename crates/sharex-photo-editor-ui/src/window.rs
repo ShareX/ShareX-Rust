@@ -46,6 +46,10 @@ pub struct PhotoEditorWindow {
     pub(crate) side: crate::side_panels::SidePanels,
     /// The Color and Adjustments panels' state.
     pub(crate) colors: crate::color_panels::ColorPanels,
+    /// The foreground and background colours with their alpha (`_foreground`, `_background`); the settings keep
+    /// their hex.
+    pub(crate) foreground: sharex_photo_editor::color::Color,
+    pub(crate) background: sharex_photo_editor::color::Color,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
     closing_confirmed: bool,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
@@ -139,6 +143,12 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
     cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         let settings_panels = settings.panels.clone();
+        let (settings_foreground, settings_background) = (settings.foreground.clone(), settings.background.clone());
+        // `Settings.Swatches.AddRange(DefaultSwatches)` when the window opens with none.
+        let mut settings = settings;
+        if settings.swatches.is_empty() {
+            settings.swatches.extend(crate::color_panels::DEFAULT_SWATCHES.iter().map(|s| s.to_string()));
+        }
         let view = cx.new(|cx| PhotoEditorWindow {
             services,
             settings,
@@ -167,6 +177,8 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             layers: crate::layers_panel::LayersPanel::new(window, cx),
             side: Default::default(),
             colors: crate::color_panels::ColorPanels::new(window, cx),
+            foreground: sharex_photo_editor::color::Color::parse_hex(&settings_foreground).unwrap_or(sharex_photo_editor::color::Color::BLACK),
+            background: sharex_photo_editor::color::Color::parse_hex(&settings_background).unwrap_or(sharex_photo_editor::color::Color::WHITE),
             outline: None,
             ants: Default::default(),
             pending_selection: None,

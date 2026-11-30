@@ -73,6 +73,9 @@ pub(crate) struct ColorPanels {
     /// The adjustment under the pointer, named in the Adjustments panel's hint.
     hovered_adjustment: Option<AdjustmentKind>,
     brushes_scroll: gpui::ScrollHandle,
+    /// Text typed in the hex box that isn't the colour yet, and the box as drawn.
+    hex_typed: bool,
+    hex_box: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl ColorPanels {
@@ -90,11 +93,11 @@ impl ColorPanels {
                 })
             })
             .collect();
-        subscriptions.push(cx.subscribe_in(&hex, window, |v, _, e: &InputEvent, _, cx| {
+        subscriptions.push(cx.subscribe_in(&hex, window, |v, _, e: &InputEvent, _, cx| match e {
+            InputEvent::Change => v.colors.hex_typed = true,
             // `FromHex` on Enter and when the box loses the keyboard.
-            if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                v.color_from_hex(cx);
-            }
+            InputEvent::PressEnter { .. } | InputEvent::Blur => v.color_from_hex(cx),
+            _ => {}
         }));
         ColorPanels {
             hsv: (0.0, 0.0, 0.0),
@@ -107,6 +110,8 @@ impl ColorPanels {
             dragging: None,
             hovered_adjustment: None,
             brushes_scroll: gpui::ScrollHandle::new(),
+            hex_typed: false,
+            hex_box: Default::default(),
         }
     }
 
@@ -129,11 +134,10 @@ impl PhotoEditorWindow {
 
     /// `Set`: the foreground or background colour.
     fn set_panel_color(&mut self, color: Color, cx: &mut Context<Self>) {
-        let hex = setting_hex(color);
         if self.colors.edit_background {
-            self.settings.background = hex;
+            self.set_background(color);
         } else {
-            self.settings.foreground = hex;
+            self.set_foreground(color);
         }
         cx.notify();
     }
@@ -148,18 +152,30 @@ impl PhotoEditorWindow {
         }
     }
 
+    /// `FromHex`, once for what was typed: Avalonia moves the keyboard (and so applies the box) before a press elsewhere
+    /// acts, so a press applies it first and the box's later blur finds nothing to do.
     fn color_from_hex(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.colors.hex_typed, false) {
+            return;
+        }
         if let Some(color) = color_math::try_parse_hex(self.colors.hex.read(cx).value().as_ref()) {
             self.set_panel_color(color, cx);
+            // Setting the colour refreshes the panel (`Refresh`), so a press that follows picks in its hue.
+            self.refresh_hsv(color);
         }
+    }
+
+    /// `Refresh`'s hue, saturation and brightness: the hue kept where the colour is grey or black.
+    fn refresh_hsv(&mut self, color: Color) {
+        let (h, sat, v) = color_math::rgb_to_hsv(color.r as f32 / 255.0, color.g as f32 / 255.0, color.b as f32 / 255.0);
+        let hue = if sat > 0.001 && v > 0.001 { h } else { self.colors.hsv.0 };
+        self.colors.hsv = (hue, sat, v);
     }
 
     /// `Refresh`: the hue kept where the colour is grey or black, the boxes set unless typed in.
     fn sync_color_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let color = self.panel_color();
-        let (h, sat, v) = color_math::rgb_to_hsv(color.r as f32 / 255.0, color.g as f32 / 255.0, color.b as f32 / 255.0);
-        let hue = if sat > 0.001 && v > 0.001 { h } else { self.colors.hsv.0 };
-        self.colors.hsv = (hue, sat, v);
+        self.refresh_hsv(color);
         for (state, value) in self.colors.boxes.clone().iter().zip([color.r, color.g, color.b]) {
             if !state.read(cx).focus_handle(cx).is_focused(window) && state.read(cx).value().trim() != value.to_string() {
                 state.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
@@ -225,7 +241,7 @@ impl PhotoEditorWindow {
                 .cursor_pointer()
                 .tooltip(tooltip(tr(tip)))
                 // A double click opens the colour picker, which comes with the dialogs (#122 part 7).
-                .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                     if e.click_count < 2 {
                         v.colors.edit_background = background;
                         cx.notify();
@@ -275,7 +291,7 @@ impl PhotoEditorWindow {
                 .absolute()
                 .inset_0(),
             )
-            .on_mouse_down(MouseButton::Left, cx.listener(|v, e: &MouseDownEvent, _, cx| {
+            .on_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, _, cx| {
                 v.colors.dragging = Some(false);
                 v.pick_field(e.position, cx);
             }));
@@ -317,7 +333,7 @@ impl PhotoEditorWindow {
                 .absolute()
                 .inset_0(),
             )
-            .on_mouse_down(MouseButton::Left, cx.listener(|v, e: &MouseDownEvent, _, cx| {
+            .on_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, _, cx| {
                 v.colors.dragging = Some(true);
                 v.pick_hue(e.position.y, cx);
             }));
@@ -364,6 +380,27 @@ impl PhotoEditorWindow {
                     .size_0(),
                 )
             });
+        let hex_pending = self.colors.hex_typed && self.colors.hex.read(cx).focus_handle(cx).is_focused(window);
+        let hex_box = self.colors.hex_box.clone();
+        let picker = picker.when(hex_pending, |d| {
+            let view = cx.entity().downgrade();
+            d.child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        let (view, hex_box) = (view.clone(), hex_box.clone());
+                        window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
+                            // A press in the box itself leaves the keyboard there.
+                            if phase == gpui::DispatchPhase::Capture && !hex_box.get().contains(&e.position) {
+                                let _ = view.update(cx, |v, cx| v.color_from_hex(cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
+        });
         let dim = |t: &'static str| div().flex_none().ml(px(4.0)).text_color(hsla(c::TEXT_DIM)).child(t);
         let [r, g, b] = self.colors.boxes.clone();
         let hex = self.colors.hex.clone();
@@ -381,7 +418,12 @@ impl PhotoEditorWindow {
             .child(dim("B"))
             .child(self.color_box(&b, "pe-color-b", 40.0, "B", window, cx))
             .child(dim("#"))
-            .child(self.color_box(&hex, "pe-color-hex", 64.0, "#", window, cx));
+            .child({
+                let store = self.colors.hex_box.clone();
+                div().relative().child(self.color_box(&hex, "pe-color-hex", 64.0, "#", window, cx)).child(
+                    canvas(move |b, _, _| store.set(b), |_, _, _, _| {}).absolute().inset_0(),
+                )
+            });
         div()
             .flex_1()
             .min_h_0()
@@ -427,9 +469,9 @@ impl PhotoEditorWindow {
                                 v.settings.swatches.remove(i);
                             }
                         } else if e.modifiers.alt || e.modifiers.control {
-                            v.settings.background = setting_hex(color);
+                            v.set_background(color);
                         } else {
-                            v.settings.foreground = setting_hex(color);
+                            v.set_foreground(color);
                         }
                         cx.notify();
                     })),
