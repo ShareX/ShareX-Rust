@@ -93,7 +93,7 @@ impl PixelEditorWindow {
     }
 
     /// `ToggleColumns`.
-    fn toggle_columns(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_columns(&mut self, cx: &mut Context<Self>) {
         self.editor.settings.toolbar_two_columns = !self.toolbar_two_columns();
         self.toolbar.auto_two = false;
         cx.notify();

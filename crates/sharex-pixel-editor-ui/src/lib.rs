@@ -14,8 +14,11 @@
 
 mod brush_library;
 mod canvas;
+mod command_run;
+pub mod commands;
 pub mod documents;
 pub mod layout;
+mod menus;
 mod options;
 mod options_bar;
 mod overlays;

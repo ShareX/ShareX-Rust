@@ -206,6 +206,24 @@ impl PixelEditorWindow {
         self.close_each(dirty, window, cx);
     }
 
+    /// `file.closeAll`: closes each sprite in turn, asking about unsaved ones, and stops at the first one kept open.
+    pub(crate) fn close_all_asking(&mut self, mut ids: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        let id = ids.remove(0);
+        self.close_view_asking(
+            id,
+            window,
+            cx,
+            Box::new(move |v, closed, window, cx| {
+                if closed {
+                    v.close_all_asking(ids, window, cx);
+                }
+            }),
+        );
+    }
+
     fn close_each(&mut self, mut ids: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
         if ids.is_empty() {
             self.closing_confirmed = true;

@@ -12,6 +12,12 @@ if (args.Length == 2 && args[0] == "ordinal-casing")
     return OrdinalCasing.Write(args[1]);
 }
 
+if (args.Length == 2 && args[0] == "commands")
+{
+    // Writes the command registry and the main menu (crates/sharex-pixel-editor-ui/tests/golden/commands.json).
+    return CommandsDump.Write(args[1]);
+}
+
 if (args.Length == 3 && args[0] == "verify-projects")
 {
     // Opens the projects the Rust crate saved (args[2]) with the C# core and compares them with the C#-saved ones.
