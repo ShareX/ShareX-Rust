@@ -76,7 +76,7 @@ fn clean_header(header: &str) -> String {
 
 /// `Normalize`: without ellipses or access key markers, in lower case.
 fn normalize(text: &str) -> String {
-    text.replace("...", "").replace('\u{2026}', "").replace('_', "").to_lowercase()
+    text.replace("...", "").replace(['\u{2026}', '_'], "").to_lowercase()
 }
 
 /// `BuildEntries`: the commands in menu order with their menu paths, then the commands no menu has, the tools, and
