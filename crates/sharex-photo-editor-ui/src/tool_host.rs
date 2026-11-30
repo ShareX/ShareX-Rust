@@ -177,8 +177,11 @@ impl EditorHost for Host<'_> {
         let Some(i) = self.doc else { return Pixmap::new(1, 1).expect("1 by 1") };
         let entry = &self.w.docs[i];
         let doc = &entry.doc;
-        // The display was brought up to date before the event (`_view.Update(false)`).
-        let composite = || entry.display.composite().cloned().unwrap_or_else(|| sharex_photo_editor::compositor::flatten(doc));
+        // `_view.Update(false)` first: the display's composite unless something is waiting to be drawn into it.
+        let composite = || match entry.display.composite() {
+            Some(c) if !entry.display.is_dirty() && !doc.has_changes() => c.clone(),
+            _ => sharex_photo_editor::compositor::flatten(doc),
+        };
         if all_layers {
             return composite();
         }
@@ -345,12 +348,6 @@ impl PhotoEditorWindow {
 
     /// Runs `f` with the manager and the window as its host for document `doc`; what the tools asked for comes back.
     fn run_tools<R>(&mut self, doc: Option<usize>, f: impl FnOnce(&mut ToolManager, &mut dyn EditorHost) -> R) -> (R, Effects) {
-        // `_view.Update(false)`: the composite tools sample is up to date when the event starts.
-        if let Some(i) = doc {
-            let entry = &mut self.docs[i];
-            entry.take_changes();
-            entry.update_display();
-        }
         // The document's size is the document's (a crop changes it before the canvas is drawn again).
         let mut views = doc.map(|i| {
             let entry = &self.docs[i];
@@ -389,11 +386,17 @@ impl PhotoEditorWindow {
             return;
         }
         if let Some(old) = self.tools.doc.take().and_then(|id| self.docs.iter().position(|e| e.id == id)) {
-            let (_, fx) = self.run_tools(Some(old), |m, h| m.active_mut().deactivate(h));
+            let (_, fx) = self.run_tools(Some(old), |m, h| {
+                let id = m.active_id();
+                m.with_tool(h, id, |t, h| t.deactivate(h));
+            });
             self.apply_tool_effects(fx, window, cx);
         }
         if self.active.is_some() {
-            let (_, fx) = self.run_tools(self.active, |m, h| m.active_mut().activate(h));
+            let (_, fx) = self.run_tools(self.active, |m, h| {
+                let id = m.active_id();
+                m.with_tool(h, id, |t, h| t.activate(h));
+            });
             self.apply_tool_effects(fx, window, cx);
         }
         self.tools.doc = now;
@@ -619,7 +622,11 @@ impl PhotoEditorWindow {
         if self.active.is_none() || self.tools.manager.is_none() {
             return (Vec::new(), 0.0);
         }
-        self.sync_tool_document(window, cx);
+        // A switch found while drawing draws again once it is done.
+        if self.tools.doc != self.active.map(|i| self.docs[i].id) {
+            self.sync_tool_document(window, cx);
+            cx.notify();
+        }
         // Built without the side effects of an event: nothing to apply.
         let ((items, outline), _) = self.run_tools(self.active, |m, h| {
             m.prepare_overlay(h);

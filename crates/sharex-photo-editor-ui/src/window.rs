@@ -260,8 +260,7 @@ impl PhotoEditorWindow {
 
     /// `ActivateView`.
     pub(crate) fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
-        // The busy overlay is modal (a tool's slow work belongs to this document).
-        if self.active == Some(index) || index >= self.docs.len() || self.tools.busy {
+        if self.active == Some(index) || index >= self.docs.len() {
             return;
         }
         self.active = Some(index);
@@ -502,7 +501,8 @@ impl PhotoEditorWindow {
     /// `OnClosing`: saves the settings, takes the task document's flattened image (`CaptureTaskResult`) and hands it
     /// back to the task.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if Self::dialog_open(window, cx) {
+        // `OnClosing` cancels while a tool's slow work runs (`IsBusy`).
+        if Self::dialog_open(window, cx) || self.tools.busy {
             return false;
         }
         // `OnClosing`: changed documents are asked about first, one by one; the window closes once they all closed.
@@ -981,7 +981,12 @@ impl PhotoEditorWindow {
                     .bg(hsla(if active { c::CHROME } else { c::TAB_INACTIVE }))
                     .when(active, |d| d.border_t_2().border_color(hsla(accent)))
                     .tooltip(tooltip(tip))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| v.activate(i, cx)))
+                    // The busy overlay is modal: a tool's slow work belongs to the document shown.
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| {
+                        if !v.tools.busy {
+                            v.activate(i, cx);
+                        }
+                    }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, window, cx| v.request_close(i, Box::new(|_, _, _, _| {}), window, cx)))
                     .child(div().whitespace_nowrap().text_color(hsla(if active { c::WHITE } else { c::TAB_INACTIVE_TEXT })).child(documents::tab_text(&entry.doc, entry.view.zoom)))
                     .child(close)
@@ -1052,21 +1057,15 @@ impl PhotoEditorWindow {
     /// `OnPointerMoved` over the canvas: the pointer's document position for the status bar and the rulers
     /// (`UpdateStatusForPointer`).
     fn on_canvas_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(i) = self.active else { return };
+        if self.active.is_none() {
+            return;
+        }
         // A press being dragged hears the window's moves (below).
         if self.pan_last.is_some() || self.tools.pointer_down {
             return;
         }
+        // The tool's move sets the snapped point for the status bar (`UpdateStatusForPointer`).
         self.tool_move(e, window, cx);
-        if self.active.is_some() {
-            // The tool's move set the snapped point for the status bar.
-            cx.notify();
-            return;
-        }
-        let (x, y) = self.canvas_point(e.position);
-        let doc = self.docs[i].view.screen_to_doc((x as f64, y as f64));
-        self.last_doc_point = doc;
-        self.cursor_info = documents::cursor_info(doc);
         cx.notify();
     }
 
