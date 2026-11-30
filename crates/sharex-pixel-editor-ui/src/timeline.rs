@@ -187,9 +187,9 @@ pub(crate) struct TimelineState {
     pub(crate) drag: Option<crate::timeline_input::GridDrag>,
     /// The grid's open menu and where it opened.
     pub(crate) menu: Option<(Point<Pixels>, Entity<sharex_ui::flyout::FlyoutMenu>)>,
-    /// The sprite and frame that were active in the last frame: a new one scrolls into view (`GoToFrame`'s
-    /// `ScrollToFrame`).
-    last_active: Option<(u64, i32)>,
+    /// The editor's count of `GoToFrame`s as of the last scroll: a new one scrolls the active frame into view
+    /// (`ScrollToFrame`).
+    last_active: Option<u64>,
     /// The timeline's height while its splitter was moved, until visibility is applied again.
     pub(crate) live_height: Option<f32>,
     /// The splitter being dragged: where the press was, the height then, the most it can be, and the height to go
@@ -510,10 +510,10 @@ impl PixelEditorWindow {
             let frames = sprite.frame_count();
             // `UpdateScrollBars`.
             scroll.set_extent(frames as f32 * cell - (gw - HEADER_WIDTH).max(0.0), rows.len() as f32 * cell - (gh - TOP_HEIGHT).max(0.0));
-            // `GoToFrame` scrolls the frame it goes to into view.
-            let active_key = (self.editor.view().map_or(0, |v| v.id()), sprite.active_frame());
-            if self.timeline.last_active != Some(active_key) {
-                self.timeline.last_active = Some(active_key);
+            // `GoToFrame` scrolls the frame it goes to into view, once the grid has been laid out.
+            let goes = self.editor.frame_goes();
+            if self.timeline.last_active != Some(goes) && gw > 0.0 {
+                self.timeline.last_active = Some(goes);
                 let (x, _) = scroll.get();
                 let max = scroll.0.borrow().max_x;
                 scroll.set_x(crate::timeline_input::scroll_to_frame(x, max, sprite.active_frame(), cell, gw - HEADER_WIDTH));
@@ -819,42 +819,46 @@ impl PixelEditorWindow {
                 let (k, view) = (v.scale(), (gh - TOP_HEIGHT).max(0.0));
                 sharex_ui::scroll_bar::both(&v).steps(cell * k, cell.max(view - cell) * k).id("px-timeline-vbar")
             })
-            // A press dragging follows the pointer anywhere until its button comes up (`Pointer.Capture`).
-            .when_some(self.timeline.drag, |d, drag| {
+            // A press dragging follows the pointer anywhere until its button comes up (`Pointer.Capture`). The
+            // listeners are there whenever the grid is, so a release in the same frame as its press isn't missed.
+            .child({
                 let view = cx.entity().downgrade();
-                let moving = drag.moved && drag.mode != crate::timeline_input::DragMode::Range;
-                d.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, _, window, _| {
-                            if moving {
-                                window.set_window_cursor_style(sharex_ui::cursor::size_all());
+                let moving = self.timeline.drag.is_some_and(|d| d.moved && d.mode != crate::timeline_input::DragMode::Range);
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        if moving {
+                            window.set_window_cursor_style(sharex_ui::cursor::size_all());
+                        }
+                        let move_view = view.clone();
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                            if phase != gpui::DispatchPhase::Bubble {
+                                return;
                             }
-                            let move_view = view.clone();
-                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                                if phase != gpui::DispatchPhase::Bubble {
-                                    return;
+                            let _ = move_view.update(cx, |v, cx| {
+                                let Some(drag) = v.timeline.drag else { return };
+                                if e.pressed_button != Some(drag.button) {
+                                    v.grid_drag_lost(cx);
+                                } else {
+                                    v.grid_drag_move(e.position, cx);
                                 }
-                                let _ = move_view.update(cx, |v, cx| {
-                                    if e.pressed_button != Some(drag.button) {
-                                        v.grid_drag_lost(cx);
-                                    } else {
-                                        v.grid_drag_move(e.position, cx);
-                                    }
-                                });
                             });
-                            let up_view = view.clone();
-                            window.on_mouse_event(move |e: &gpui::MouseUpEvent, phase, _, cx| {
-                                if phase != gpui::DispatchPhase::Bubble || e.button != drag.button {
-                                    return;
+                        });
+                        let up_view = view.clone();
+                        window.on_mouse_event(move |e: &gpui::MouseUpEvent, phase, _, cx| {
+                            if phase != gpui::DispatchPhase::Bubble {
+                                return;
+                            }
+                            let _ = up_view.update(cx, |v, cx| {
+                                if v.timeline.drag.is_some_and(|d| d.button == e.button) {
+                                    v.grid_release(e.modifiers.control, cx);
                                 }
-                                let _ = up_view.update(cx, |v, cx| v.grid_release(e.modifiers.control, cx));
                             });
-                        },
-                    )
-                    .absolute()
-                    .size_0(),
+                        });
+                    },
                 )
+                .absolute()
+                .size_0()
             })
             .into_any_element()
     }
