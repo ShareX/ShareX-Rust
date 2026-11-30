@@ -94,7 +94,8 @@ struct Combo {
 enum Control {
     Number(Number),
     Slider { number: Number, slider: controls::SliderState, focus: gpui::FocusHandle },
-    Check { label: SharedString, value: Rc<Cell<bool>> },
+    /// A check box, with its focus handle once drawn (a tab stop).
+    Check { label: SharedString, value: Rc<Cell<bool>>, focus: Option<gpui::FocusHandle> },
     Combo(Combo),
     /// A text box `height` high.
     Text { input: Entity<InputState>, height: f32, _subscription: Subscription },
@@ -275,7 +276,7 @@ impl FormView {
 
     /// `AddFull(CheckBox)`.
     pub fn check(&mut self, label: impl Into<SharedString>, value: Rc<Cell<bool>>) -> usize {
-        self.push(None, Control::Check { label: label.into(), value })
+        self.push(None, Control::Check { label: label.into(), value, focus: None })
     }
 
     /// `AddRow(label, Combo(items, selected))`: at least 160 wide, stretched over the column.
@@ -584,6 +585,9 @@ impl FormView {
     fn control(&mut self, index: usize, window: &mut Window, cx: &mut Context<FormView>) -> AnyElement {
         let id = |kind: &str| SharedString::from(format!("form-{kind}-{index}"));
         let enabled = !self.rows[index].disabled;
+        if let Control::Check { focus: focus @ None, .. } = &mut self.rows[index].control {
+            *focus = Some(cx.focus_handle().tab_stop(true));
+        }
         match &self.rows[index].control {
             Control::Number(number) => number_box(index, number, window, cx).into_any_element(),
             Control::Slider { number, slider, focus } => {
@@ -603,9 +607,12 @@ impl FormView {
                     .child(number_box(index, number, window, cx))
                     .into_any_element()
             }
-            Control::Check { label, value } => {
+            Control::Check { label, value, focus } => {
                 let (label, checked, value) = (label.clone(), value.get(), value.clone());
                 let view = cx.entity().downgrade();
+                let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+                // A tab stop with Fluent's focus adorner, toggled by Space or Enter (a click on their release); a
+                // disabled one takes no focus.
                 let check = if enabled {
                     controls::check_box(id("check"), label, checked, move |now, window, cx| {
                         value.set(now);
@@ -613,6 +620,10 @@ impl FormView {
                     })
                 } else {
                     controls::check_box_disabled(id("check"), label, checked)
+                };
+                let check = match focus {
+                    Some(focus) => sharex_ui::focus::tab_stop(check.track_focus(focus), enabled, &palette),
+                    None => check,
                 };
                 // Fluent's `CheckBox` is at least 32 high in a form.
                 div().min_h(px(32.0)).flex().items_center().child(check).into_any_element()
