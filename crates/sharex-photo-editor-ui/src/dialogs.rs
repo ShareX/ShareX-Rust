@@ -251,6 +251,13 @@ impl Render for PromptForm {
                 .flex()
                 .items_center()
                 .map(|d| if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)).py(px(1.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)).py(px(2.0)) })
+                // A press anywhere in the box (above or below the lines too) gives it the keyboard.
+                .id("pe-prompt-area")
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|v, _, window, cx| {
+                    if let Some(area) = &v.area {
+                        area.update(cx, |s, cx| s.focus(window, cx));
+                    }
+                }))
                 .child(div().w_full().child(sharex_ui::text_menu::textarea(
                     gpui::component::Sizable::with_size(gpui::component::input::Textarea::new(area).appearance(false), gpui::component::Size::XSmall).w_full(),
                     area,
