@@ -373,8 +373,8 @@ pub(crate) fn path_op(a: &kurbo::BezPath, b: &kurbo::BezPath, op: PathOp) -> Opt
     };
     let contours = std::panic::catch_unwind(|| linesweeper::binary_op(a, b, linesweeper::FillRule::NonZero, op)).ok()?.ok()?;
     let mut out = kurbo::BezPath::new();
-    for contour in contours.contours() {
-        out.extend(contour.path.elements().iter().copied());
+    for contour in pair_like_pathops(contours.contours().map(|c| c.path.clone()).collect()) {
+        out.extend(contour.elements().iter().copied());
     }
     Some(out)
 }
@@ -842,5 +842,215 @@ mod tests {
         assert!(combined.contains(Point::new(2.0, 2.0)));
         assert!(!combined.contains(Point::new(10.0, 10.0)), "the hole");
         assert!(combined.contains(Point::new(35.0, 5.0)));
+    }
+}
+
+/// linesweeper's result contours laid out as Skia's PathOps lays out its own (`SkPathWriter` over
+/// `SkOpSegment::findNextOp`). Where several result edges meet at a point (a hole touching the outline or another
+/// hole, two shapes touching at a corner), PathOps leaves the point along the first active edge in angle order from
+/// the one it came in on, so each incoming edge is paired with the outgoing edge across the unfilled sector beside
+/// it: a hole touching the outline stays a hole of its own, and shapes touching at a corner make one contour.
+/// linesweeper pairs across the filled sector instead. The edges and their directions are kept, so the area the path
+/// fills doesn't change. Contours then come top first, as PathOps finds them (`FindSortableTop`). Where the angles
+/// don't settle the pairing (edges leaving a point along the same tangent), the contours are left as they are.
+pub(crate) fn pair_like_pathops(contours: Vec<kurbo::BezPath>) -> Vec<kurbo::BezPath> {
+    order_top_first(repair_touching(contours))
+}
+
+/// Re-pairs the edges at points where contours touch (see [`pair_like_pathops`]); the contours as they are when the
+/// angles don't settle it.
+fn repair_touching(contours: Vec<kurbo::BezPath>) -> Vec<kurbo::BezPath> {
+    use kurbo::{ParamCurve, ParamCurveDeriv, PathSeg, Point as KPoint, Shape, Vec2};
+    use std::collections::HashMap;
+    let key = |p: KPoint| (p.x.to_bits(), p.y.to_bits());
+    // Every edge, and the next one along its contour.
+    let mut edges: Vec<PathSeg> = Vec::new();
+    let mut next: Vec<usize> = Vec::new();
+    for c in &contours {
+        let first = edges.len();
+        edges.extend(c.segments().filter(|s| s.start() != s.end() || !matches!(s, PathSeg::Line(_))));
+        let n = edges.len() - first;
+        next.extend((0..n).map(|i| first + (i + 1) % n));
+    }
+    let mut leaving: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
+    for (i, e) in edges.iter().enumerate() {
+        leaving.entry(key(e.start())).or_default().push(i);
+    }
+    if leaving.values().all(|v| v.len() < 2) {
+        return contours;
+    }
+    // Which side of the edges is filled: the largest contour is an outline.
+    let Some(outline) = contours.iter().max_by(|a, b| a.area().abs().total_cmp(&b.area().abs())) else { return contours };
+    let fill_left = outline.area() > 0.0;
+    // The direction an edge leaves its start along, and arrives at its end from (first non-zero derivative).
+    let tangent = |e: &PathSeg, at_end: bool| -> Vec2 {
+        let t = if at_end { 1.0 } else { 0.0 };
+        let d = match e {
+            PathSeg::Line(l) => l.p1 - l.p0,
+            PathSeg::Quad(q) => q.deriv().eval(t).to_vec2(),
+            PathSeg::Cubic(c) => c.deriv().eval(t).to_vec2(),
+        };
+        if d.hypot2() > 0.0 {
+            return d;
+        }
+        // A control point on the end: the chord's direction.
+        e.end() - e.start()
+    };
+    let mut paired = next.clone();
+    let mut incoming: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
+    for (i, e) in edges.iter().enumerate() {
+        incoming.entry(key(e.end())).or_default().push(i);
+    }
+    for (point, outs) in leaving.iter().filter(|(_, v)| v.len() > 1) {
+        let ins = incoming.get(point).cloned().unwrap_or_default();
+        if ins.len() != outs.len() {
+            return contours;
+        }
+        // Every edge at the point by angle, outgoing ones along their direction, incoming ones back along theirs.
+        let mut around: Vec<(f64, bool, usize)> = outs.iter().map(|&o| (tangent(&edges[o], false).atan2(), true, o)).collect();
+        around.extend(ins.iter().map(|&i| ((-tangent(&edges[i], true)).atan2(), false, i)));
+        around.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if around.windows(2).any(|w| w[0].0 == w[1].0) {
+            return contours;
+        }
+        let n = around.len();
+        for (k, &(_, out, edge)) in around.iter().enumerate() {
+            if out {
+                continue;
+            }
+            // The next edge from the incoming one toward its unfilled side (counterclockwise when the fill is on the
+            // left), which must leave the point.
+            let (_, to_out, to) = if fill_left { around[(k + 1) % n] } else { around[(k + n - 1) % n] };
+            if !to_out {
+                return contours;
+            }
+            paired[edge] = to;
+        }
+    }
+    // The pairing must give every edge one successor and one predecessor.
+    let mut seen = vec![false; edges.len()];
+    for &p in &paired {
+        if std::mem::replace(&mut seen[p], true) {
+            return contours;
+        }
+    }
+    let mut out = Vec::new();
+    let mut used = vec![false; edges.len()];
+    for start in 0..edges.len() {
+        if used[start] {
+            continue;
+        }
+        let mut path = kurbo::BezPath::new();
+        path.move_to(edges[start].start());
+        let mut e = start;
+        while !used[e] {
+            used[e] = true;
+            match edges[e] {
+                PathSeg::Line(l) => path.line_to(l.p1),
+                PathSeg::Quad(q) => path.quad_to(q.p1, q.p2),
+                PathSeg::Cubic(c) => path.curve_to(c.p1, c.p2, c.p3),
+            }
+            e = paired[e];
+        }
+        path.close_path();
+        out.push(path);
+    }
+    out
+}
+
+/// Contours top first: by their topmost point (the least y, then the least x at it), as PathOps starts each contour
+/// at the topmost span left (`FindSortableTop`).
+fn order_top_first(mut contours: Vec<kurbo::BezPath>) -> Vec<kurbo::BezPath> {
+    use kurbo::ParamCurve;
+    let top = |c: &kurbo::BezPath| {
+        c.segments().map(|s| s.start()).fold((f64::INFINITY, f64::INFINITY), |t, p| if (p.y, p.x) < t { (p.y, p.x) } else { t })
+    };
+    contours.sort_by(|a, b| top(a).partial_cmp(&top(b)).unwrap_or(std::cmp::Ordering::Equal));
+    contours
+}
+
+#[cfg(test)]
+mod pathops_layout_tests {
+    use super::*;
+
+    fn poly(pts: &[(f64, f64)]) -> kurbo::BezPath {
+        let mut p = kurbo::BezPath::new();
+        p.move_to(pts[0]);
+        for &q in &pts[1..] {
+            p.line_to(q);
+        }
+        p.close_path();
+        p
+    }
+
+    /// Each contour of an operation's result as its corner points in order from the least, as `SKPath.Op` gives
+    /// them up to the start point and direction: the layout PathOps gives.
+    fn layout(a: &kurbo::BezPath, b: &kurbo::BezPath, op: PathOp) -> Vec<Vec<(i32, i32)>> {
+        let result = path_op(a, b, op).unwrap();
+        let mut contours = Vec::new();
+        let mut current: Vec<(i32, i32)> = Vec::new();
+        for el in result.elements() {
+            match el {
+                kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => current.push((p.x.round() as i32, p.y.round() as i32)),
+                kurbo::PathEl::ClosePath => {
+                    current.dedup();
+                    if current.len() > 1 && current.first() == current.last() {
+                        current.pop();
+                    }
+                    // Drop points along a straight run (PathOps keeps none there).
+                    let n = current.len();
+                    let keep: Vec<(i32, i32)> = (0..n)
+                        .filter(|&i| {
+                            let (p, q, r) = (current[(i + n - 1) % n], current[i], current[(i + 1) % n]);
+                            (q.0 - p.0) * (r.1 - q.1) != (q.1 - p.1) * (r.0 - q.0)
+                        })
+                        .map(|i| current[i])
+                        .collect();
+                    // Start at the least point, going the way that makes the second point the lesser.
+                    let start = (0..keep.len()).min_by_key(|&i| keep[i]).unwrap();
+                    let m = keep.len();
+                    let fwd: Vec<_> = (0..m).map(|i| keep[(start + i) % m]).collect();
+                    let back: Vec<_> = (0..m).map(|i| keep[(start + m - i) % m]).collect();
+                    contours.push(if fwd[1] <= back[1] { fwd } else { back });
+                    current.clear();
+                }
+                _ => panic!("only lines here"),
+            }
+        }
+        contours
+    }
+
+    fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> kurbo::BezPath {
+        poly(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+    }
+
+    /// The layouts `SKPath.Op` gives for these, read from SkiaSharp 3.119 (contour by contour, in its order).
+    #[test]
+    fn contours_that_touch_at_a_point_are_laid_out_as_pathops_lays_them_out() {
+        // The Path Selection case of #869: the overlap is a hole touching the outline at two points.
+        let r = layout(&square(104.0, 80.0, 160.0, 128.0), &poly(&[(136.0, 104.0), (208.0, 104.0), (208.0, 152.0)]), PathOp::Xor);
+        assert_eq!(r, vec![vec![(104, 80), (104, 128), (160, 128), (160, 120), (208, 152), (208, 104), (160, 104), (160, 80)], vec![(136, 104), (160, 104), (160, 120)]]);
+        // A hole touching the outline at one point stays a hole.
+        let r = layout(&square(0.0, 0.0, 40.0, 40.0), &poly(&[(20.0, 0.0), (30.0, 15.0), (10.0, 15.0)]), PathOp::Difference);
+        assert_eq!(r, vec![vec![(0, 0), (0, 40), (40, 40), (40, 0)], vec![(10, 15), (20, 0), (30, 15)]]);
+        // At two points of different sides.
+        let r = layout(&square(0.0, 0.0, 40.0, 40.0), &poly(&[(20.0, 0.0), (40.0, 20.0), (20.0, 30.0), (10.0, 20.0)]), PathOp::Difference);
+        assert_eq!(r, vec![vec![(0, 0), (0, 40), (40, 40), (40, 0)], vec![(10, 20), (20, 0), (40, 20), (20, 30)]]);
+        // Two holes touching each other stay two holes.
+        let mut two = poly(&[(10.0, 10.0), (20.0, 20.0), (10.0, 30.0)]);
+        two.extend(poly(&[(20.0, 20.0), (30.0, 30.0), (30.0, 10.0)]).elements().iter().copied());
+        let r = layout(&square(0.0, 0.0, 40.0, 40.0), &two, PathOp::Difference);
+        assert_eq!(r, vec![vec![(0, 0), (0, 40), (40, 40), (40, 0)], vec![(10, 10), (10, 30), (20, 20)], vec![(20, 20), (30, 10), (30, 30)]]);
+        // Squares touching at a corner make one contour through it.
+        let r = layout(&square(0.0, 0.0, 10.0, 10.0), &square(10.0, 10.0, 20.0, 20.0), PathOp::Union);
+        assert_eq!(r, vec![vec![(0, 0), (0, 10), (10, 10), (10, 20), (20, 20), (20, 10), (10, 10), (10, 0)]]);
+    }
+
+    /// The edges and their directions are kept, so the area doesn't change: a contour that doesn't touch another is
+    /// left as linesweeper gives it.
+    #[test]
+    fn contours_that_dont_touch_keep_their_edges() {
+        let r = layout(&square(0.0, 0.0, 40.0, 40.0), &square(10.0, 10.0, 30.0, 30.0), PathOp::Difference);
+        assert_eq!(r, vec![vec![(0, 0), (0, 40), (40, 40), (40, 0)], vec![(10, 10), (10, 30), (30, 30), (30, 10)]]);
     }
 }
