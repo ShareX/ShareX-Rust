@@ -174,7 +174,9 @@ impl FormView {
     /// `AddRow(label, TextBox)` with `AcceptsReturn` (`Form.Text(..., multiline: true)`): lines that wrap, Enter a new
     /// line, at least 80 high; as the first box of a form it takes the keyboard with its text selected.
     pub fn text_area(&mut self, label: impl Into<SharedString>, value: Rc<RefCell<String>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
-        let state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true).default_value(value.borrow().clone()));
+        // As tall as its lines, so the box can centre them (`VerticalContentAlignment = Center`, ShareX's `TextBox`
+        // default) and grow with them past its minimum height.
+        let state = cx.new(|cx| sharex_ui::text_area::centred(TextareaState::new(window, cx).soft_wrap(true), cx).default_value(value.borrow().clone()));
         let index = self.rows.len();
         let subscription = cx.subscribe_in(&state, window, move |form: &mut FormView, state, e: &InputEvent, window, cx| {
             if let InputEvent::Change = e {
@@ -428,10 +430,10 @@ impl FormView {
                     .into_any_element()
             }
             Control::TextArea { state, .. } => {
-                // The one-line box's frame, at least 80 high, the lines from the top.
+                // The one-line box's frame, at least 80 high, the lines in its middle.
                 let focused = state.read(cx).focus_handle(cx).is_focused(window);
                 let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
-                let area = gpui::component::Sizable::with_size(Textarea::new(state).appearance(false), gpui::component::Size::XSmall).w_full().h_full();
+                let area = gpui::component::Sizable::with_size(Textarea::new(state).appearance(false), gpui::component::Size::XSmall).w_full();
                 div()
                     .w_full()
                     .min_h(px(80.0))
@@ -439,9 +441,9 @@ impl FormView {
                     .bg(hsla(c::FIELD))
                     .text_color(hsla(c::TEXT))
                     .flex()
-                    .items_start()
+                    .items_center()
                     .map(|d| if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)).py(px(1.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)).py(px(2.0)) })
-                    .child(div().w_full().min_h(px(74.0)).child(sharex_ui::text_menu::textarea(area, state)))
+                    .child(div().w_full().child(sharex_ui::text_menu::textarea(area, state)))
                     .into_any_element()
             }
             // The grid cell holds it to the form's width, where it wraps (`MaxWidth = 380` within the cell).
