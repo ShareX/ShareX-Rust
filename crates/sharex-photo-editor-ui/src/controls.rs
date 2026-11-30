@@ -159,7 +159,9 @@ pub fn slider(
                         if phase != gpui::DispatchPhase::Bubble || !dragging.get() {
                             return;
                         }
-                        if e.pressed_button != Some(MouseButton::Left) {
+                        // A dialog opened over the window (the keyboard opened it mid-drag) ends it, as the window
+                        // takes no input until it closes.
+                        if e.pressed_button != Some(MouseButton::Left) || crate::dialogs::blocks(window.window_handle(), cx) {
                             dragging.set(false);
                             return;
                         }

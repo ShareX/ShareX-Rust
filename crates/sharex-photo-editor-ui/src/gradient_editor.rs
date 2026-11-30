@@ -270,13 +270,6 @@ impl Render for GradientEditorView {
             .flex()
             .flex_col()
             .gap(px(10.0))
-            // While a dialog of this one is open (a stop's colour picker), no key reaches the editor: on Windows the
-            // system disables this window, elsewhere this does.
-            .capture_key_down(|_, window, cx| {
-                if crate::dialogs::blocks(window.window_handle(), cx) {
-                    cx.stop_propagation();
-                }
-            })
             .child(tr(s::GradientEditorDialog_Presets))
             .child(list)
             .child(self.name_form.clone())

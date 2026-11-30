@@ -35,6 +35,40 @@ pub fn blocks(owner: AnyWindowHandle, cx: &App) -> bool {
     cx.try_global::<OpenDialogs>().is_some_and(|d| d.0.iter().any(|(o, _)| *o == owner))
 }
 
+/// The keystroke guard: no key reaches a window with an editor dialog open over it, as a disabled owner gets none on
+/// Windows. It runs before GPUI resolves a key's action, which a key listener can't stop.
+struct KeyGuard(#[allow(dead_code)] gpui::Subscription);
+
+impl Global for KeyGuard {}
+
+fn guard_keys(cx: &mut App) {
+    if cx.has_global::<KeyGuard>() {
+        return;
+    }
+    let guard = cx.intercept_keystrokes(|_, window, cx| {
+        if blocks(window.window_handle(), cx) {
+            cx.stop_propagation();
+        }
+    });
+    cx.set_global(KeyGuard(guard));
+}
+
+/// The key listener a dialog owner's root takes first: GPUI still runs the first capture listener of a keystroke the
+/// guard stopped, so it stops there too.
+pub fn stop_keys_while_blocked(_: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App) {
+    if blocks(window.window_handle(), cx) {
+        cx.stop_propagation();
+    }
+}
+
+/// Brings the dialog open over `owner` to the front, if there is one.
+fn activate_dialog_over(owner: AnyWindowHandle, cx: &mut App) {
+    let Some(dialog) = cx.try_global::<OpenDialogs>().and_then(|d| d.0.iter().find(|(o, _)| *o == owner).map(|d| d.1)) else { return };
+    cx.defer(move |cx| {
+        let _ = dialog.update(cx, |_, w, _| w.activate_window());
+    });
+}
+
 /// Over a window with an editor dialog open: a layer that takes every press and brings the dialog to the front, as a
 /// press on a disabled owner does on Windows.
 pub fn owner_blocker(owner: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
@@ -193,9 +227,8 @@ pub fn prompt_with(
 struct PromptForm {
     label: String,
     input: gpui::Entity<gpui::component::input::InputState>,
-    /// The multi-line box, when the prompt takes new lines, and where it was drawn last.
+    /// The multi-line box, when the prompt takes new lines.
     area: Option<gpui::Entity<gpui::component::input::TextareaState>>,
-    area_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     focused: bool,
     _change: gpui::Subscription,
 }
@@ -219,7 +252,7 @@ impl PromptForm {
                     }
                 }),
             };
-            PromptForm { label, input, area, area_bounds: Default::default(), focused: false, _change: change }
+            PromptForm { label, input, area, focused: false, _change: change }
         })
     }
 }
@@ -243,6 +276,11 @@ impl Render for PromptForm {
         if let Some(area) = &self.area {
             // `MinHeight = 100`, wrapping, the lines in the box's middle (ShareX's `TextBox`).
             let focused = gpui::Focusable::focus_handle(area.read(cx), cx).is_focused(window);
+            // Above and below the lines: the box's room, where a press places the caret at the nearest point of the
+            // text (`TextLayout.HitTestPoint`), as `sharex_ui::text_area::text_area_box` does; a press in the padding
+            // gives the box the keyboard and leaves the caret.
+            let inset = gpui::component::Size::XSmall.input_px();
+            let room = move || sharex_ui::text_menu::beside_text(div().flex_1().flex_basis(px(0.0)).mx(inset).cursor_text());
             let field = div()
                 .w_full()
                 .min_h(px(100.0))
@@ -250,31 +288,22 @@ impl Render for PromptForm {
                 .bg(hsla(c::FIELD))
                 .text_color(hsla(c::TEXT))
                 .flex()
-                .items_center()
                 .map(|d| if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)).py(px(1.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)).py(px(2.0)) })
-                // A press in the box above or below the lines gives it the keyboard with the caret at the nearest end
-                // of the text (the lines' own presses are the text area's).
-                .id("pe-prompt-area")
-                .relative()
-                .child({
-                    let bounds = self.area_bounds.clone();
-                    gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().inset_0()
-                })
-                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|v, e: &gpui::MouseDownEvent, window, cx| {
-                    let b = v.area_bounds.get();
-                    let above = e.position.y < b.origin.y + b.size.height / 2.0;
-                    if let Some(area) = &v.area {
-                        area.update(cx, |s, cx| {
-                            s.focus(window, cx);
-                            let at = if above { 0 } else { s.value().len() };
-                            s.set_selected_range(at..at, cx);
-                        });
-                    }
-                }))
-                .child(div().w_full().child(sharex_ui::text_menu::textarea(
-                    gpui::component::Sizable::with_size(gpui::component::input::Textarea::new(area).appearance(false), gpui::component::Size::XSmall).w_full(),
-                    area,
-                )));
+                .child(sharex_ui::text_menu::frame(true))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .self_stretch()
+                        .flex()
+                        .flex_col()
+                        .child(room())
+                        .child(div().flex_none().w_full().child(sharex_ui::text_menu::textarea(
+                            gpui::component::Sizable::with_size(gpui::component::input::Textarea::new(area).appearance(false), gpui::component::Size::XSmall).w_full(),
+                            area,
+                        )))
+                        .child(room()),
+                );
             return div().flex().flex_col().gap(px(8.0)).child(self.label.clone()).child(field);
         }
         // The `TextBox`: 20 high (12px text, padding 5,1, a 1px outline), Fluent's 2px accent outline while it has
@@ -346,6 +375,13 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
         view.update(cx, |v, cx| v.root = Some(sharex_ui::focus::initial_focus(window, cx)));
         let weak = view.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
+            // With a dialog of its own open (a colour picker over the gradient editor), it stays: that one comes to
+            // the front instead, as a disabled owner's close does nothing on Windows.
+            let handle = window.window_handle();
+            if blocks(handle, cx) {
+                activate_dialog_over(handle, cx);
+                return false;
+            }
             let front = in_front(window);
             weak.update(cx, |v, cx| v.closing(front, cx)).unwrap_or(true)
         });
@@ -369,6 +405,7 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
     let dialog: AnyWindowHandle = handle.into();
     let _ = handle.update(cx, |v, _, _| v.window = Some(dialog));
     cx.default_global::<OpenDialogs>().0.push((owner_handle, dialog));
+    guard_keys(cx);
 }
 
 /// A dialog window's view.
@@ -537,7 +574,7 @@ impl Render for DialogView {
             Body::Form { content, .. } => div().p(px(16.0)).flex().flex_col().child(content.clone()).child(buttons.mt(px(12.0))),
         };
         let _ = window;
-        sharex_ui::focus::tab_navigation(div().id("pe-dialog"))
+        sharex_ui::focus::tab_navigation(div().id("pe-dialog").capture_key_down(stop_keys_while_blocked))
             .when_some(self.root.clone(), |d, root| d.track_focus(&root))
             .size_full()
             .bg(hsla(c::CHROME))
