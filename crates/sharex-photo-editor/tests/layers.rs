@@ -34,16 +34,13 @@ fn doc_sized(w: i32, h: i32, layers: Vec<Layer>) -> PhotoDocument {
 }
 
 fn shape(set: impl Fn(&mut ShapeContent)) -> Layer {
-    let outer = SubPath {
-        closed: true,
-        anchors: vec![
+    let outer = SubPath::new(vec![
             PathAnchor::corner(pt(5.0, 6.0)),
             PathAnchor::new(pt(26.0, 5.0), pt(20.0, 2.0), pt(30.0, 10.0), true),
             PathAnchor::corner(pt(24.5, 27.0)),
             PathAnchor::corner(pt(7.0, 22.0)),
-        ],
-    };
-    let hole = SubPath { closed: true, anchors: vec![PathAnchor::corner(pt(11.0, 11.0)), PathAnchor::corner(pt(18.0, 12.0)), PathAnchor::corner(pt(15.0, 18.0))] };
+        ], true);
+    let hole = SubPath::new(vec![PathAnchor::corner(pt(11.0, 11.0)), PathAnchor::corner(pt(18.0, 12.0)), PathAnchor::corner(pt(15.0, 18.0))], true);
     let mut content = ShapeContent::new(VectorPath { sub_paths: vec![outer, hole], fill_type: FillType::Winding });
     set(&mut content);
     Layer::shape("Shape", content)
@@ -448,16 +445,13 @@ fn produce_paths() -> String {
 }
 
 fn vector_sample() -> VectorPath {
-    let a = SubPath {
-        closed: true,
-        anchors: vec![
+    let a = SubPath::new(vec![
             PathAnchor::corner(pt(2.0, 3.0)),
             PathAnchor::new(pt(20.0, 4.0), pt(16.0, 1.0), pt(24.0, 8.0), true),
             PathAnchor::corner(pt(18.0, 22.0)),
             PathAnchor::new(pt(5.0, 19.0), pt(9.0, 23.0), pt(5.0, 19.0), false),
-        ],
-    };
-    let b = SubPath { closed: false, anchors: vec![PathAnchor::corner(pt(26.0, 26.0)), PathAnchor::new(pt(30.0, 12.0), pt(31.0, 20.0), pt(29.0, 6.0), true)] };
+        ], true);
+    let b = SubPath::new(vec![PathAnchor::corner(pt(26.0, 26.0)), PathAnchor::new(pt(30.0, 12.0), pt(31.0, 20.0), pt(29.0, 6.0), true)], false);
     VectorPath { sub_paths: vec![a, b], fill_type: FillType::Winding }
 }
 
