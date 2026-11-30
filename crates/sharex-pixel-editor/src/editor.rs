@@ -105,6 +105,8 @@ pub struct Editor {
     background: u32,
     /// A brush tip made from a selection; it replaces the round and square tips until it is cleared.
     pub custom_tip: Option<Vec<PointI>>,
+    /// The frames `frame.copy` took, for `frame.paste` in this or another sprite (`_frameClipboard`).
+    pub copied_frames: Option<crate::commands::CopiedFrames>,
     selected_tile: i32,
     floating: Option<Floating>,
     playing: bool,
@@ -125,6 +127,7 @@ impl Editor {
             foreground,
             background,
             custom_tip: None,
+            copied_frames: None,
             selected_tile: 1,
             floating: None,
             playing: false,
