@@ -16,6 +16,28 @@ use fontconfig_sys::{
 
 use super::SystemFace;
 
+unsafe extern "C" {
+    /// fontconfig's system root (2.11 and later), which the binding doesn't declare. The library is linked by the
+    /// binding's build script.
+    fn FcConfigGetSysRoot(config: *const fontconfig_sys::FcConfig) -> *const fontconfig_sys::FcChar8;
+}
+
+/// The file to read for fontconfig's `FC_FILE`, as Skia's `FontAccessible` finds it: under the configuration's system
+/// root first, then as given; `None` when neither can be read.
+fn accessible(file: PathBuf) -> Option<PathBuf> {
+    let root = unsafe { FcConfigGetSysRoot(std::ptr::null()) };
+    if !root.is_null() {
+        let root = unsafe { CStr::from_ptr(root as *const std::ffi::c_char) }.to_string_lossy().into_owned();
+        if !root.is_empty() {
+            let rooted = PathBuf::from(format!("{root}{}", file.to_string_lossy()));
+            if std::fs::File::open(&rooted).is_ok() {
+                return Some(rooted);
+            }
+        }
+    }
+    std::fs::File::open(&file).ok().map(|_| file)
+}
+
 /// The font fontconfig gives for no family in Skia's normal or bold weight, normal width and upright or italic slant.
 pub(crate) fn default_face(bold: bool, italic: bool) -> Option<SystemFace> {
     unsafe {
@@ -42,9 +64,8 @@ pub(crate) fn default_face(bold: bool, italic: bool) -> Option<SystemFace> {
             index = 0;
         }
         FcPatternDestroy(font);
-        let path = path?;
         // Skia skips a font fontconfig lists but cannot read.
-        std::fs::File::open(&path).ok()?;
+        let path = accessible(path?)?;
         // The low 16 bits are the face in a collection, the high ones a variable font's named instance (counted from
         // 1), which Skia draws at that instance's coordinates.
         let face = (index & 0xFFFF) as u32;

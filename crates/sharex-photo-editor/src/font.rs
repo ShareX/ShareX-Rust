@@ -26,9 +26,9 @@ fn database() -> &'static Database {
         db.load_system_fonts();
         // Fonts the system font manager uses beyond the font folders the database reads (on Windows, those installed
         // by app packages; on Linux, fontconfig's default faces, which a configuration of its own may take elsewhere).
-        let loaded: Vec<String> = db.faces().filter_map(|f| source_path(&f.source)).map(sys::path_key).collect();
+        let mut loaded: std::collections::HashSet<String> = db.faces().filter_map(|f| source_path(&f.source)).map(sys::path_key).collect();
         for path in sys::font_files() {
-            if !loaded.contains(&sys::path_key(&path)) {
+            if loaded.insert(sys::path_key(&path)) {
                 let _ = db.load_font_file(&path);
             }
         }
