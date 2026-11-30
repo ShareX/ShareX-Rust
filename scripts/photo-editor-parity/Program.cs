@@ -52,6 +52,7 @@ using (PixelWriter w = new(Path.Combine(output, "transforms.bin")))
 }
 Part5.Write(output);
 Part6.Write(output);
+Part14.Write(output);
 Part7.Write(output);
 Part8.Write(output);
 Part9.Write(output);
