@@ -84,6 +84,12 @@ fn curve_points(settings: &mut AdjustmentSettings, channel: usize) -> &mut Vec<s
 
 /// `CurveControl`: the curve of `channel` over the histogram in a 256 × 256 box; a press on a point drags it, a press
 /// elsewhere adds one, and a middle point dragged 20 out of the box goes.
+/// A dragged point's x between its neighbours (`Math.Clamp(c.X, minX, maxX)`). C# throws when the neighbours are less
+/// than 2 apart (`minX > maxX`); here the upper bound wins (D089).
+pub(crate) fn drag_x(x: f32, min_x: f32, max_x: f32) -> f32 {
+    x.max(min_x).min(max_x)
+}
+
 /// `CurveControl`'s own state, kept between frames: where its plot was drawn and the point being dragged.
 #[derive(Clone, Default)]
 struct CurveState {
@@ -203,8 +209,7 @@ fn curve_control(settings: Rc<RefCell<AdjustmentSettings>>, channel: Rc<Cell<usi
                             let c = to_curve(b, e.position);
                             let min_x = if index > 0 { points[index - 1].x + 1.0 } else { 0.0 };
                             let max_x = if index < points.len() - 1 { points[index + 1].x - 1.0 } else { 255.0 };
-                            // `Math.Clamp`, without its throw for neighbours less than 2 apart: the upper bound wins.
-                            points[index] = Point::new(c.x.max(min_x).min(max_x), c.y);
+                            points[index] = Point::new(drag_x(c.x, min_x, max_x), c.y);
                         }
                     }
                     window.refresh();
@@ -776,5 +781,14 @@ mod tests {
         assert_eq!(trailing_gap(AdjustmentKind::HueSaturation), 0.0);
         assert_eq!(dialog_kind("image.adjust.Curves"), Some(AdjustmentKind::Curves));
         assert_eq!(dialog_kind("image.adjust.Invert"), None);
+    }
+
+    #[test]
+    fn a_dragged_curve_point_stays_between_close_neighbours() {
+        assert_eq!(drag_x(50.0, 1.0, 254.0), 50.0);
+        assert_eq!(drag_x(-3.0, 1.0, 254.0), 1.0);
+        // Neighbours less than 2 apart, where C# throws (D089): the upper bound.
+        assert_eq!(drag_x(10.0, 0.0, -1.0), -1.0);
+        assert_eq!(drag_x(10.0, 256.0, 255.0), 255.0);
     }
 }
