@@ -16,10 +16,9 @@ fn glyph_masks_available() -> bool {
 /// Every family C# lists, in each style the text layer asks for, measured and outlined as C# does (#937): `Part17`'s
 /// width and `GetTextPath` bounds of one string at 100 px. Families DirectWrite gives with simulated bold or oblique,
 /// and symbol fonts, are the cases #937 is about. Families a machine doesn't have, or has in another revision of the
-/// font, are skipped. Where the system
-/// measures and outlines text as C#'s Skia does (DirectWrite on Windows), every family and style has the same width and
-/// bounds to the bit (764 of 764 on the machine the goldens were made on, 301 before #937); elsewhere the count is
-/// only printed.
+/// font, are skipped. Where the system measures and outlines text as C#'s Skia does (DirectWrite on Windows), every
+/// family and style has the same width and bounds to the bit (764 of 764 on the machine the goldens were made on, 301
+/// before #937); elsewhere the count is only printed.
 #[test]
 fn families_measure_and_outline_as_csharp() {
     const SAMPLE: &str = "Hamburgefonstiv 0123";
