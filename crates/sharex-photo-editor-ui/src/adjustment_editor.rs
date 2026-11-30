@@ -181,7 +181,8 @@ fn curve_control(settings: Rc<RefCell<AdjustmentSettings>>, channel: Rc<Cell<usi
                         return;
                     }
                     let Some(index) = drag.get() else { return };
-                    if e.pressed_button != Some(gpui::MouseButton::Left) {
+                    // The pointer is the control's while a button is held (`Pointer.Capture`), whichever it is.
+                    if e.pressed_button.is_none() {
                         drag.set(None);
                         return;
                     }
@@ -191,6 +192,10 @@ fn curve_control(settings: Rc<RefCell<AdjustmentSettings>>, channel: Rc<Cell<usi
                     {
                         let mut s = settings.borrow_mut();
                         let points = curve_points(&mut s, channel.get());
+                        if index >= points.len() {
+                            drag.set(None);
+                            return;
+                        }
                         if outside && points.len() > 2 && index > 0 && index < points.len() - 1 {
                             points.remove(index);
                             drag.set(None);
@@ -198,7 +203,8 @@ fn curve_control(settings: Rc<RefCell<AdjustmentSettings>>, channel: Rc<Cell<usi
                             let c = to_curve(b, e.position);
                             let min_x = if index > 0 { points[index - 1].x + 1.0 } else { 0.0 };
                             let max_x = if index < points.len() - 1 { points[index + 1].x - 1.0 } else { 255.0 };
-                            points[index] = Point::new(c.x.clamp(min_x, max_x), c.y);
+                            // `Math.Clamp`, without its throw for neighbours less than 2 apart: the upper bound wins.
+                            points[index] = Point::new(c.x.max(min_x).min(max_x), c.y);
                         }
                     }
                     window.refresh();
@@ -210,6 +216,10 @@ fn curve_control(settings: Rc<RefCell<AdjustmentSettings>>, channel: Rc<Cell<usi
     let (for_press, for_bounds, for_drag, for_changed) = (settings.clone(), bounds.clone(), drag.clone(), changed.clone());
     let press = move |e: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
         let b = for_bounds.get();
+        // The control is the plot; its border is the `Border` around it, which takes no press.
+        if !b.contains(&e.position) {
+            return;
+        }
         let mut s = for_press.borrow_mut();
         let points = curve_points(&mut s, channel.get());
         let screen = |p: Point| to_screen(b, p);
@@ -240,7 +250,8 @@ fn curve_control(settings: Rc<RefCell<AdjustmentSettings>>, channel: Rc<Cell<usi
         .cursor_crosshair()
         .relative()
         .child(gpui::canvas(|_, _, _| (), move |b, _, window, cx| paint(b, window, cx)).absolute().top(px(-4.0)).left(px(-4.0)).w(px(266.0)).h(px(266.0)))
-        .on_mouse_down(gpui::MouseButton::Left, press)
+        // `OnPointerPressed` takes any button.
+        .on_any_mouse_down(press)
         .into_any_element()
 }
 
@@ -532,15 +543,21 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
             // `CurvesEditor`: the channel, the curve in its 1-px gray border, the hint and Reset Channel, 6 apart.
             let histogram = histograms.map(|h| h[0]).unwrap_or([0; 256]);
             let channel = Rc::new(Cell::new(0usize));
+            let state = CurveState::default();
             let names = vec!["RGB".into(), tr(s::AdjustmentEditor_Red).into(), tr(s::AdjustmentEditor_Green).into(), tr(s::AdjustmentEditor_Blue).into()];
             let row = form.combo(tr(s::AdjustmentEditor_ChannelColon), names, channel.clone());
-            form.on_change(row, |_, _, cx| cx.notify());
+            // Another channel's points: a drag on this one's ends.
+            let drag = state.drag.clone();
+            form.on_change(row, move |_, _, cx| {
+                drag.set(None);
+                cx.notify();
+            });
             // `CurveControl`'s constructor makes every channel's curve the identity where it has none.
             for c in 0..4 {
                 curve_points(&mut settings.borrow_mut(), c);
             }
             form.gap_before_next(6.0);
-            let (for_curve, for_channel, changed_curve, state) = (settings.clone(), channel.clone(), changed.clone(), CurveState::default());
+            let (for_curve, for_channel, changed_curve) = (settings.clone(), channel.clone(), changed.clone());
             form.full(move |_, _, _| curve_control(for_curve.clone(), for_channel.clone(), histogram, changed_curve.clone(), state.clone()));
             form.gap_before_next(6.0);
             form.full(|_, _, _| div().text_size(px(11.0)).child(tr(s::AdjustmentEditor_CurvesHint)).into_any_element());
