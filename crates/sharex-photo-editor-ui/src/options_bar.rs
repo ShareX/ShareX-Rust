@@ -695,7 +695,7 @@ impl PhotoEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let controls = self.slider_number(id, label, value, min, max, slider_state, slider_focus, enabled, window, cx);
+        let controls = self.slider_number(id, label, value, min, max, 1.0, "0", slider_state, slider_focus, enabled, window, cx);
         div()
             .flex()
             .items_center()
@@ -705,8 +705,9 @@ impl PhotoEditorWindow {
             .into_any_element()
     }
 
-    /// `DialogBuilder.SliderNumber` (step 1) without a label: a slider (6 in, at least 100 wide) and a 58 wide number
-    /// box 8 after it, both on the box `id`'s value. `name` names the box for screen readers.
+    /// `DialogBuilder.SliderNumber` without a label: a slider (6 in, at least 100 wide) and a 58 wide number box 8
+    /// after it, both on the box `id`'s value, the box stepping by `step` in `format`. The slider rounds to whole numbers
+    /// for a step of 1 or more, else to multiples of `step`. `name` names the box for screen readers.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn slider_number(
         &mut self,
@@ -715,18 +716,21 @@ impl PhotoEditorWindow {
         value: f64,
         min: f64,
         max: f64,
+        step: f64,
+        format: &'static str,
         slider_state: &controls::SliderState,
         slider_focus: &gpui::FocusHandle,
         enabled: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let number = self.number_box(id, min, max, value, "0", 1.0, 58.0, enabled, name, window, cx);
+        let number = self.number_box(id, min, max, value, format, step, 58.0, enabled, name, window, cx);
         let view = cx.entity().downgrade();
         let handle = window.window_handle();
         let slider = controls::slider(ElementId::Name(format!("{id}-slider").into()), slider_focus, slider_state, value.clamp(min, max) as f32, min as f32, max as f32, move |v, _, cx| {
-            // `SliderNumber` rounds to whole numbers (`Math.Round`, halves to even) and the box shows it.
-            let v = slider_step(v as f64, 1.0);
+            // `SliderNumber`: `step >= 1 ? Math.Round(v) : Math.Round(v / step) * step` (halves to even), which the
+            // box shows.
+            let v = slider_step(v as f64, if step >= 1.0 { 1.0 } else { step });
             let view = view.clone();
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, cx| {
