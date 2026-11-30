@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{Context, SharedString, WeakEntity, Window, div, px};
+use gpui::{Context, SharedString, Window, div, px};
 use sharex_l10n::{photo_editor as s, tr};
 use sharex_photo_editor::tools::ToolId;
 use sharex_theme::photo_editor::colors as c;
@@ -24,11 +24,20 @@ pub(crate) struct ToolbarEdit {
 }
 
 impl ToolbarEdit {
-    /// `Act`: an action on the selected tool, then the emptied groups gone.
+    /// `Act`: an action on the selected tool, then the emptied groups gone. A selection that no longer points at a
+    /// tool (Own Group on the last group's only tool) is dropped: C#'s next action throws there, which its handler
+    /// shows as an error and the app survives; here nothing happens.
     fn act(&mut self, action: impl FnOnce(&mut Self, usize, usize)) {
         let Some((g, i)) = self.selected else { return };
+        if self.groups.get(g).is_none_or(|group| i >= group.len()) {
+            self.selected = None;
+            return;
+        }
         action(self, g, i);
         self.groups.retain(|x| !x.is_empty());
+        if self.selected.is_some_and(|(g, i)| self.groups.get(g).is_none_or(|group| i >= group.len())) {
+            self.selected = None;
+        }
     }
 
     /// Move Group Up.
@@ -211,14 +220,11 @@ impl PhotoEditorWindow {
         let edit = Rc::new(RefCell::new(ToolbarEdit { groups, hidden, selected: None }));
         let names: Rc<dyn Fn(ToolId) -> String> = Rc::new(move |id| names.get(&id).cloned().unwrap_or_else(|| id.name().to_string()));
         let (for_view, for_close) = (edit.clone(), edit.clone());
-        let view_slot: Rc<RefCell<Option<WeakEntity<ToolbarView>>>> = Rc::default();
         crate::dialogs::show(
             handle.into(),
             tr(s::ToolbarCustomizeDialog_Title).to_string(),
             move |_, cx| {
-                let entity = cx.new(|_| ToolbarView { edit: for_view, names, defaults, scroll: gpui::ScrollHandle::new() });
-                *view_slot.borrow_mut() = Some(entity.downgrade());
-                entity.into()
+                cx.new(|_| ToolbarView { edit: for_view, names, defaults, scroll: gpui::ScrollHandle::new() }).into()
             },
             760.0,
             Some(tr(s::ToolbarCustomizeDialog_Done).to_string()),
@@ -278,5 +284,13 @@ mod tests {
         assert_eq!((e.hidden.clone(), e.groups.last().cloned()), (vec![], Some(vec![Crop])));
         e.defaults(edit().groups);
         assert_eq!(e, edit());
+        // Own Group on the last group's only tool leaves no selection to act on; the next action does nothing.
+        e.selected = Some((2, 0));
+        e.own_group();
+        assert_eq!((e.groups.len(), e.selected), (3, None));
+        e.hide();
+        e.group_up();
+        e.merge_up();
+        assert_eq!(e.groups, edit().groups);
     }
 }
