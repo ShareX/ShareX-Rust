@@ -1133,10 +1133,18 @@ impl PhotoEditorWindow {
             cx.stop_propagation();
             return;
         }
+        // `IsBusy`: while slow work runs, a key goes nowhere unless it is typed in a text or number box (`IsTextInput`
+        // comes first, and there an access key still opens its menu, as in the reference).
+        if self.tools.busy && !(self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.options_typing(window, cx)) {
+            cx.stop_propagation();
+            return;
+        }
         // An access key opens its menu (`_File`: Alt+F), also from another open menu, which passes Alt keys on; not
         // while the menu isn't shown (full screen), as the access keys skip what isn't visible.
+        // Not while a stroke or drag is on: the reference takes every other key then, before an access key can
+        // open a menu that would outlast the drag.
         let k = &e.keystroke.modifiers;
-        if k.alt && !k.control && !k.shift && !k.platform && self.title_bar_shown() {
+        if k.alt && !k.control && !k.shift && !k.platform && self.title_bar_shown() && !self.tools.pointer_down {
             if let Some(index) = crate::menu_bar::header_for_access_key(&e.keystroke.key) {
                 cx.stop_propagation();
                 // The access key of the menu already open leaves it open.
@@ -1446,6 +1454,9 @@ impl Render for PhotoEditorWindow {
             .children(tool_flyout)
             .children(options_popup)
             // While a dialog is open, a press anywhere brings it to the front.
+            // `RunBusyAsync`'s overlay takes every press while slow work runs (its look and progress come with the
+            // busy overlay, #122 part 7c): nothing may change the document under the work.
+            .when(self.tools.busy, |d| d.child(div().id("pe-busy-blocker").absolute().inset_0().occlude()))
             .children(crate::dialogs::owner_blocker(window.window_handle(), cx))
             .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
     }

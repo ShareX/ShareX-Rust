@@ -327,6 +327,105 @@ pub struct PatternDefinition {
 }
 
 impl PatternDefinition {
+    /// `PatternDefinition.CreateDefaults`: the editor's built-in patterns, drawn as the C# canvas draws them.
+    pub fn create_defaults() -> Vec<PatternDefinition> {
+        use tiny_skia::{FillRule, PathBuilder, Stroke};
+        let fill = |pixmap: &mut Pixmap, c: Color| pixmap.fill(tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a));
+        let paint = |c: Color, anti_alias: bool| {
+            let mut p = Paint::default();
+            p.set_color_rgba8(c.r, c.g, c.b, c.a);
+            p.anti_alias = anti_alias;
+            p
+        };
+        let line = |pixmap: &mut Pixmap, (x0, y0): (f32, f32), (x1, y1): (f32, f32), p: &Paint, width: f32| {
+            let mut b = PathBuilder::new();
+            b.move_to(x0, y0);
+            b.line_to(x1, y1);
+            if let Some(path) = b.finish() {
+                pixmap.stroke_path(&path, p, &Stroke { width, ..Stroke::default() }, Transform::identity(), None);
+            }
+        };
+        // `DrawPoint` with the default paint: the one pixel, opaque.
+        let point = |pixmap: &mut Pixmap, x: i32, y: i32, c: Color| {
+            let w = pixmap.width() as i32;
+            let i = ((y * w + x) * 4) as usize;
+            pixmap.data_mut()[i..i + 4].copy_from_slice(&[c.r, c.g, c.b, 255]);
+        };
+        let create = |name: sharex_l10n::Key, size: u32, draw: &dyn Fn(&mut Pixmap, f32)| {
+            let mut tile = Pixmap::new(size, size).expect("pattern tile");
+            draw(&mut tile, size as f32);
+            PatternDefinition { name: sharex_l10n::tr(name).to_string(), tile: std::sync::Arc::new(tile) }
+        };
+        vec![
+            create(s::Resources_Checkerboard, 16, &|t, size| {
+                fill(t, Color::WHITE);
+                let p = paint(Color::rgb(0xCC, 0xCC, 0xCC), false);
+                for (x, y) in [(0.0, 0.0), (size / 2.0, size / 2.0)] {
+                    if let Some(r) = tiny_skia::Rect::from_xywh(x, y, size / 2.0, size / 2.0) {
+                        t.fill_rect(r, &p, Transform::identity(), None);
+                    }
+                }
+            }),
+            create(s::Resources_DiagonalLines, 12, &|t, size| {
+                fill(t, Color::WHITE);
+                let p = paint(Color::BLACK, true);
+                line(t, (0.0, size), (size, 0.0), &p, 2.0);
+                line(t, (-size / 2.0, size / 2.0), (size / 2.0, -size / 2.0), &p, 2.0);
+                line(t, (size / 2.0, size * 1.5), (size * 1.5, size / 2.0), &p, 2.0);
+            }),
+            create(s::Resources_Dots, 14, &|t, size| {
+                fill(t, Color::WHITE);
+                if let Some(circle) = PathBuilder::from_circle(size / 2.0, size / 2.0, size / 5.0) {
+                    t.fill_path(&circle, &paint(Color::BLACK, true), FillRule::Winding, Transform::identity(), None);
+                }
+            }),
+            create(s::EditorCommands_Grid, 20, &|t, size| {
+                fill(t, Color::WHITE);
+                let p = paint(Color::rgb(0x80, 0x80, 0x80), false);
+                line(t, (0.0, 0.5), (size, 0.5), &p, 1.0);
+                line(t, (0.5, 0.0), (0.5, size), &p, 1.0);
+            }),
+            create(s::Resources_Bricks, 32, &|t, size| {
+                fill(t, Color::rgb(0xB5, 0x4A, 0x32));
+                let p = paint(Color::rgb(0xD8, 0xD0, 0xC0), false);
+                line(t, (0.0, 1.0), (size, 1.0), &p, 2.0);
+                line(t, (0.0, size / 2.0 + 1.0), (size, size / 2.0 + 1.0), &p, 2.0);
+                line(t, (size / 2.0, 0.0), (size / 2.0, size / 2.0), &p, 2.0);
+                line(t, (1.0, size / 2.0), (1.0, size), &p, 2.0);
+            }),
+            create(s::Filters_CategoryNoise, 64, &|t, size| {
+                let mut random = crate::imaging::dotnet_random::DotnetRandom::new(7);
+                for y in 0..size as i32 {
+                    for x in 0..size as i32 {
+                        let v = random.next_range(96, 224) as u8;
+                        point(t, x, y, Color::rgb(v, v, v));
+                    }
+                }
+            }),
+            create(s::Resources_WoodGrain, 64, &|t, size| {
+                for y in 0..size as i32 {
+                    for x in 0..size as i32 {
+                        let v = 0.5 + 0.5 * ((x as f32 + 6.0 * (y as f32 * 0.2).sin()) * 0.6).sin();
+                        point(t, x, y, Color::lerp(Color::rgb(0x8B, 0x5A, 0x2B), Color::rgb(0xC8, 0x92, 0x5A), v));
+                    }
+                }
+            }),
+            create(s::Resources_Hexagons, 28, &|t, size| {
+                fill(t, Color::rgb(0xF0, 0xF0, 0xF0));
+                let mut b = PathBuilder::new();
+                for i in 0..6 {
+                    let a = std::f32::consts::PI / 3.0 * i as f32;
+                    let (x, y) = (size / 2.0 + a.cos() * size / 2.3, size / 2.0 + a.sin() * size / 2.3);
+                    if i == 0 { b.move_to(x, y) } else { b.line_to(x, y) }
+                }
+                b.close();
+                if let Some(path) = b.finish() {
+                    t.stroke_path(&path, &paint(Color::rgb(0x40, 0x40, 0x40), true), &Stroke { width: 1.5, ..Stroke::default() }, Transform::identity(), None);
+                }
+            }),
+        ]
+    }
+
     /// The tile pixel for a document position, wrapping around the tile (`Sample`).
     pub fn sample(&self, x: i32, y: i32) -> u32 {
         let (w, h) = (self.tile.width() as i32, self.tile.height() as i32);

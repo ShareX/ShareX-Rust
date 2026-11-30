@@ -50,8 +50,8 @@ impl Default for ToolState {
             // `GradientDefinition.CreateDefault(foreground, background)`, resolved with the colours when read.
             gradient: GradientDefinition::two_color(Color::BLACK, Color::WHITE, FOREGROUND_TO_BACKGROUND),
             pattern: None,
-            // The built-in patterns (`PatternDefinition.CreateDefaults`) come with the options bar's pattern picker.
-            patterns: Vec::new(),
+            // `Patterns = PatternDefinition.CreateDefaults()`.
+            patterns: PatternDefinition::create_defaults(),
             busy: false,
         }
     }
@@ -350,6 +350,23 @@ pub(crate) struct ToolbarGroup {
 }
 
 impl PhotoEditorWindow {
+    /// The editor's patterns (`Patterns`).
+    pub(crate) fn patterns(&self) -> &[PatternDefinition] {
+        &self.tools.patterns
+    }
+
+    /// The current pattern (`Pattern`), if one was chosen.
+    pub(crate) fn pattern(&self) -> Option<PatternDefinition> {
+        self.tools.pattern.clone()
+    }
+
+    /// A defined pattern added to the list and made the current one (`Patterns.Add`, `Pattern = pattern`,
+    /// `RefreshOptions`).
+    pub(crate) fn add_pattern(&mut self, pattern: PatternDefinition) {
+        self.tools.patterns.push(pattern.clone());
+        self.tools.pattern = Some(pattern);
+    }
+
     /// The active tool's hint, once the tools are made.
     pub(crate) fn tool_hint(&self) -> Option<String> {
         self.tools.manager.as_ref().map(|m| m.active().hint().to_string())
