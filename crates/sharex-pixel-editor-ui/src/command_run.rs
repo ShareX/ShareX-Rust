@@ -145,6 +145,11 @@ impl PixelEditorWindow {
             }
             "view.fullScreen" => window.toggle_fullscreen(),
             "frame.play" => self.toggle_playback(cx),
+            "file.new" => self.new_sprite_dialog(window, cx),
+            "sprite.size" => self.sprite_size_dialog(window, cx),
+            "sprite.canvas" => self.canvas_size_dialog(window, cx),
+            "sprite.reduceColors" => self.reduce_colors_dialog(window, cx),
+            "palette.remapSprite" => self.remap_dialog(window, cx),
             "frame.loop" => set.loop_playback = !set.loop_playback,
             "frame.playTagOnly" => set.play_tag_only = !set.play_tag_only,
             "palette.lock" => {

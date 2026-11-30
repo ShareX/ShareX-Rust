@@ -340,6 +340,90 @@ fn paste_frames(editor: &mut Editor) {
     }
 }
 
+/// `NewSpriteDialog`'s sprite: one layer filled with `background` (0 for transparent), the palette, and `frames`
+/// frames, the extra ones copies of the first so a filled background carries over; the first frame active.
+pub fn new_sprite(width: i32, height: i32, title: &str, layer_name: &str, background: u32, palette: &[u32], frames: i32) -> Sprite {
+    let mut sprite = Sprite::create(width, height, title, layer_name, background);
+    sprite.palette = palette.to_vec();
+    for i in 1..frames {
+        sprite.insert_frame(i, Some(0), false);
+    }
+    sprite.set_active_frame(0, false);
+    sprite
+}
+
+/// The buffers of every pixel layer's cels, each image once, in layer then frame order (`PixelLayers.SelectMany(l =>
+/// l.Cels)...Distinct()`).
+fn distinct_buffers(sprite: &Sprite) -> Vec<std::sync::Arc<crate::buffer::PixelBuffer>> {
+    let mut seen = HashSet::new();
+    let mut buffers = Vec::new();
+    for layer in sprite.pixel_layer_ids() {
+        let Some(pixels) = sprite.pixel_layer(layer) else { continue };
+        for (f, cel) in pixels.cels.iter().enumerate() {
+            if let Some(cel) = cel
+                && seen.insert(cel.image)
+                && let Some(buffer) = sprite.get_buffer(layer, f as i32)
+            {
+                buffers.push(buffer.clone());
+            }
+        }
+    }
+    buffers
+}
+
+/// `ReduceColorsAsync`: a palette of at most `count` colours from every cel, each cel remapped to it, and the sprite's
+/// palette replaced; recorded as one step.
+pub fn reduce_colors(editor: &mut Editor, count: i32, dither: palettes::RemapDither, binary_alpha: bool) {
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let buffers = distinct_buffers(sprite);
+    let palette = palettes::from_images(buffers.iter().map(|b| &**b), count.max(1) as usize);
+    let (w, h) = (sprite.width(), sprite.height());
+    sprite.replace_content(w, h, |b| palettes::remap(b, &palette, dither, binary_alpha, None), Some(&|s: Option<&crate::selection::SelectionMask>| s.cloned()));
+    sprite.palette = palette;
+    editor.commit(&tr(text::Command_ReduceColors).replace("...", ""));
+}
+
+/// `RemapToPaletteAsync`: every cel remapped to the sprite's palette; recorded as one step.
+pub fn remap_to_palette(editor: &mut Editor, dither: palettes::RemapDither, binary_alpha: bool) {
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let palette = sprite.palette.clone();
+    let (w, h) = (sprite.width(), sprite.height());
+    sprite.replace_content(w, h, |b| palettes::remap(b, &palette, dither, binary_alpha, None), Some(&|s: Option<&crate::selection::SelectionMask>| s.cloned()));
+    editor.commit(&tr(text::Palette_RemapSprite).replace("...", ""));
+}
+
+/// `SpriteSizeAsync`'s and `CanvasSizeAsync`'s end: recorded, and the view fitted to the new size (`NeedsFit`).
+fn commit_resized(editor: &mut Editor, name: &str) {
+    editor.commit(name);
+    if let Some(view) = editor.view_mut() {
+        view.needs_fit = true;
+    }
+    editor.invalidate_canvas(None);
+}
+
+/// `SpriteSizeAsync`: the sprite resized to `width` by `height` with `method`; nothing when the size is the same.
+pub fn resize_sprite(editor: &mut Editor, width: i32, height: i32, method: crate::effects::ResizeMethod) {
+    let Some(sprite) = editor.sprite_mut() else { return };
+    if width == sprite.width() && height == sprite.height() {
+        return;
+    }
+    sprite_ops::resize(sprite, width, height, method);
+    commit_resized(editor, &tr(text::Command_SpriteSize).replace("...", ""));
+}
+
+/// `CanvasSizeAsync`: the canvas made `width` by `height`, the old one kept at the anchor (0 to 2 across and down);
+/// nothing when the size is the same.
+pub fn resize_canvas(editor: &mut Editor, width: i32, height: i32, anchor: (i32, i32)) {
+    let Some(sprite) = editor.sprite_mut() else { return };
+    if width == sprite.width() && height == sprite.height() {
+        return;
+    }
+    let dx = (width - sprite.width()) * anchor.0 / 2;
+    let dy = (height - sprite.height()) * anchor.1 / 2;
+    sprite_ops::resize_canvas(sprite, width, height, dx, dy);
+    commit_resized(editor, &tr(text::Command_CanvasSize).replace("...", ""));
+}
+
 /// `ToggleLayerLocked`: locks or unlocks a layer, dropping floating pixels first.
 pub fn toggle_layer_locked(editor: &mut Editor, layer: LayerId) {
     editor.commit_floating();
@@ -772,6 +856,47 @@ mod tests {
 
     fn durations(editor: &Editor) -> Vec<i32> {
         editor.sprite().unwrap().frames.iter().map(|f| f.duration).collect()
+    }
+
+    #[test]
+    fn a_new_sprite_copies_its_first_frame_into_the_others() {
+        let sprite = new_sprite(8, 4, "t", "L", 0xFF11_2233, &[1, 2, 3], 3);
+        assert_eq!((sprite.width(), sprite.height(), sprite.frame_count(), sprite.active_frame()), (8, 4, 3, 0));
+        assert_eq!(sprite.palette, [1, 2, 3]);
+        let layer = sprite.active_layer().unwrap();
+        let last = sprite.get_buffer(layer, 2).unwrap();
+        assert!(last.pixels().iter().all(|&p| p == 0xFF11_2233));
+        assert!(!sprite.is_linked(layer, 2));
+    }
+
+    #[test]
+    fn the_canvas_grows_about_its_anchor_and_the_view_fits() {
+        let (mut editor, _tools) = sprite_with_frames(1);
+        resize_canvas(&mut editor, 8, 6, (1, 2));
+        let s = editor.sprite().unwrap();
+        assert_eq!((s.width(), s.height()), (8, 6));
+        assert!(editor.view().unwrap().needs_fit);
+        // The same size: nothing recorded.
+        let before = editor.sprite().unwrap().history().revision();
+        resize_canvas(&mut editor, 8, 6, (0, 0));
+        assert_eq!(editor.sprite().unwrap().history().revision(), before);
+    }
+
+    #[test]
+    fn reducing_colours_replaces_the_palette() {
+        let (mut editor, _tools) = sprite_with_frames(1);
+        let sprite = editor.sprite_mut().unwrap();
+        let layer = sprite.active_layer().unwrap();
+        let mut b = crate::buffer::PixelBuffer::new(4, 4);
+        for (i, p) in b.pixels_mut().iter_mut().enumerate() {
+            *p = 0xFF00_0000 | (i as u32 * 0x0F0F0F);
+        }
+        sprite.set_buffer(layer, 0, Some(b));
+        reduce_colors(&mut editor, 4, palettes::RemapDither::None, true);
+        let s = editor.sprite().unwrap();
+        assert!(s.palette.len() <= 4 && !s.palette.is_empty());
+        let cel = s.get_buffer(layer, 0).unwrap();
+        assert!(cel.pixels().iter().all(|p| s.palette.contains(p)));
     }
 
     #[test]

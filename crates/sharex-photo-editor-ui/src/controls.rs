@@ -310,7 +310,8 @@ fn combo(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32
 
 /// `CheckBox`: a 20px box (radius 2, the field fill and a grey outline; checked, light with a dark check) in a 20 high
 /// row, 6 before the 12px label. The theme's 14px `NormalRectangle` doesn't take in the C# app: captured, the box is 20
-/// square, Fluent's own size.
+/// square, Fluent's own size. A checked box's label is white (`CheckBoxForegroundChecked`, measured on the reference:
+/// the options bar's and the dialogs' checked labels are 255, unchecked ones the text colour).
 pub fn check_box(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
     let label: SharedString = label.into();
     let boxed = div().flex_none().size(px(20.0)).rounded(px(2.0)).border_1().flex().items_center().justify_center();
@@ -328,7 +329,7 @@ pub fn check_box(id: impl Into<ElementId>, label: impl Into<SharedString>, check
         .gap(px(6.0))
         .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(c::TEXT))
+        .text_color(hsla(if checked { c::WHITE } else { c::TEXT }))
         .cursor_pointer()
         .child(boxed)
         .child(div().whitespace_nowrap().child(label))
