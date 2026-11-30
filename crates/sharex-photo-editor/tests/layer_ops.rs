@@ -66,11 +66,28 @@ fn produce() -> HashMap<String, Pixmap> {
         blend::blend_bitmaps(&mut kept, &top, mode, 0.65, RectI::new(0, 0, 16, 16), true);
         out.insert(format!("blend_bitmaps_preserve/{}", mode.id()), kept);
     }
+    for position in sharex_photo_editor::shape::StrokePosition::ALL {
+        let layer = raster("Base", 0);
+        let id = layer.id();
+        let mut d = doc(vec![layer]);
+        d.set_selection_live(Some(mask(1)));
+        layer_ops::stroke_selection(&mut d, id, 3.0, Color::rgba(200, 40, 90, 220), position, 0.8, LayerBlendMode::Normal);
+        out.insert(format!("stroke_selection/{position:?}"), layer_pixels(&d, id));
+    }
+    for pattern in sharex_photo_editor::resources::PatternDefinition::create_defaults() {
+        out.insert(format!("pattern/{}", pattern.name), (*pattern.tile).clone());
+    }
     out
 }
 
 /// The CPU blend maths is a line-for-line port in the same float precision, so every case matches exactly.
 #[test]
 fn layer_ops_match_csharp() {
-    compare_all("layer_ops.bin", &produce(), &|_| None);
+    // Two patterns' antialiased edges are tiny-skia's coverage, not Skia's: a diagonal line by a level, the dot's rim
+    // by more. Every other case is exact.
+    compare_all("layer_ops.bin", &produce(), &|name| match name {
+        "pattern/Diagonal Lines" => Some((1, 4)),
+        "pattern/Dots" => Some((48, 32)),
+        _ => None,
+    });
 }

@@ -213,7 +213,7 @@ pub(crate) fn could_not(action: &str) -> String {
 }
 
 /// `PhotoEditorWindow_CouldNotComplete` for a bitmap that can't be made, as `Execute` reports a command that throws.
-fn could_not_complete(id: &str) -> String {
+pub(crate) fn could_not_complete(id: &str) -> String {
     let text = crate::commands::get(id).map(|c| c.text.replace("...", "")).unwrap_or_default();
     tr(s::PhotoEditorWindow_CouldNotComplete).replacen("{0}", &text, 1).replacen("{1}", ALLOC_FAILED, 1)
 }
@@ -228,7 +228,7 @@ fn union_fits(a: (i64, i64, i64, i64), b: (i64, i64, i64, i64)) -> bool {
 }
 
 /// Whether the raster `layer` can grow to cover the document (`EnsureCovers`).
-fn can_cover(doc: &PhotoDocument, layer: LayerId) -> bool {
+pub(crate) fn can_cover(doc: &PhotoDocument, layer: LayerId) -> bool {
     match doc.find_layer(layer).map(|l| &l.content) {
         Some(LayerContent::Raster(r)) => {
             let surface = (r.offset.x as i64, r.offset.y as i64, r.surface.width() as i64, r.surface.height() as i64);

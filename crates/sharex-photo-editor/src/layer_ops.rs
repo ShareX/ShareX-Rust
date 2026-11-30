@@ -1,6 +1,4 @@
 //! Pixel operations on raster layers shared by tools and menu commands (`Core/LayerOps.cs`).
-//!
-//! `StrokeSelection` comes with Edit > Stroke.
 
 use sharex_l10n::photo_editor as s;
 
@@ -63,6 +61,33 @@ pub fn composite_masked(
         }
     }
     area
+}
+
+/// `LayerOps.StrokeSelection` (Edit > Stroke): a ring `width` wide along the selection's outline (inside it, centred
+/// on it or outside it), feathered by 0.75, composited in `color`. Returns the changed rectangle; nothing without a
+/// selection.
+pub fn stroke_selection(
+    doc: &mut PhotoDocument,
+    layer: LayerId,
+    width: f32,
+    color: crate::color::Color,
+    position: crate::shape::StrokePosition,
+    opacity: f32,
+    mode: LayerBlendMode,
+) -> RectI {
+    use crate::imaging::mask_ops::{self, SelectionMode};
+    use crate::shape::StrokePosition;
+    let Some(selection) = doc.selection().cloned() else { return RectI::EMPTY };
+    let distance = if position == StrokePosition::Center { width / 2.0 } else { width };
+    let outer = if position == StrokePosition::Inside { selection.clone() } else { mask_ops::morph(&selection, distance) };
+    let inner = if position == StrokePosition::Outside { selection.clone() } else { mask_ops::morph(&selection, -distance) };
+    let Some(mut ring) = mask_ops::combine(Some(&outer), &inner, SelectionMode::Subtract) else { return RectI::EMPTY };
+    mask_ops::blur(ring.make_mut(), 0.75);
+    let c = color::from_color(color);
+    doc.set_selection_live(None);
+    let changed = composite_masked(doc, layer, |_, _| c, Some(&ring), opacity, mode, None);
+    doc.set_selection_live(Some(selection));
+    changed
 }
 
 /// Erases layer pixels by coverage and the selection (`LayerOps.EraseMasked`). Returns the changed rectangle.

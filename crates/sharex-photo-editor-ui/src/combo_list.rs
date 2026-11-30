@@ -57,7 +57,8 @@ pub(crate) fn element(
             }
         }))
         .capture_action(cx.listener(move |v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
-            if PhotoEditorWindow::dialog_open(window, cx) {
+            // No Tab while a dialog is open or slow work runs.
+            if PhotoEditorWindow::dialog_open(window, cx) || v.tools.busy {
                 cx.stop_propagation();
                 return;
             }
