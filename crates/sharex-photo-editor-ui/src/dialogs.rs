@@ -34,6 +34,8 @@ thread_local! {
     /// How many editor dialogs opened this run: a drag that started before one opened ends with it, as a disabled
     /// owner loses the pointer on Windows.
     static OPENED: Cell<u64> = const { Cell::new(0) };
+    /// The owners whose dialog is being opened: blocked already, before the dialog's window exists.
+    static OPENING: RefCell<Vec<AnyWindowHandle>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The number of editor dialogs opened so far ([`OPENED`]).
@@ -43,7 +45,7 @@ pub fn opened() -> u64 {
 
 /// Whether an editor dialog over `owner` is open.
 pub fn blocks(owner: AnyWindowHandle, cx: &App) -> bool {
-    cx.try_global::<OpenDialogs>().is_some_and(|d| d.0.iter().any(|(o, _)| *o == owner))
+    OPENING.with(|o| o.borrow().contains(&owner)) || cx.try_global::<OpenDialogs>().is_some_and(|d| d.0.iter().any(|(o, _)| *o == owner))
 }
 
 /// The keystroke guard: no key reaches a window with an editor dialog open over it, as a disabled owner gets none on
@@ -91,7 +93,11 @@ fn activate_dialog_over(owner: AnyWindowHandle, cx: &mut App) {
 /// Over a window with an editor dialog open: a layer that takes every press and brings the dialog to the front, as a
 /// press on a disabled owner does on Windows.
 pub fn owner_blocker(owner: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
-    let dialog = cx.try_global::<OpenDialogs>()?.0.iter().find(|(o, _)| *o == owner)?.1;
+    if !blocks(owner, cx) {
+        return None;
+    }
+    // None while its window is being opened.
+    let dialog = cx.try_global::<OpenDialogs>().and_then(|d| d.0.iter().find(|(o, _)| *o == owner).map(|d| d.1));
     Some(
         div()
             .id("pe-dialog-owner-blocker")
@@ -107,9 +113,11 @@ pub fn owner_blocker(owner: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
             }).absolute().inset_0())
             .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
-                cx.defer(move |cx| {
-                    let _ = dialog.update(cx, |_, w, _| w.activate_window());
-                });
+                if let Some(dialog) = dialog {
+                    cx.defer(move |cx| {
+                        let _ = dialog.update(cx, |_, w, _| w.activate_window());
+                    });
+                }
             })
             .into_any_element(),
     )
@@ -422,6 +430,10 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
     };
     let pending: Rc<RefCell<Option<OnClosed>>> = Rc::new(RefCell::new(Some(on_closed)));
     let for_window = pending.clone();
+    // Blocked before the dialog's window exists (it may take the keyboard as it opens), and drawn with its blocker
+    // now, whose text input then is the owner's: an input method's text on its way goes nowhere.
+    OPENING.with(|o| o.borrow_mut().push(owner_handle));
+    owner.draw(cx).clear(cx);
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&caption);
         // `ShowInTaskbar = false`, owned by the editor.
@@ -447,6 +459,12 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
         });
         view
     });
+    OPENING.with(|o| {
+        let mut o = o.borrow_mut();
+        if let Some(i) = o.iter().position(|w| *w == owner_handle) {
+            o.remove(i);
+        }
+    });
     let handle = match opened {
         Ok(handle) => handle,
         Err(e) => {
@@ -462,8 +480,6 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
     if native::set_window_enabled(owner_native, false) {
         let _ = handle.update(cx, |v, _, _| v.disabled_owner = Some(owner_native));
     }
-    // The owner redraws with its blocker, which takes its text input.
-    owner.refresh();
     OPENED.with(|o| o.set(o.get() + 1));
     let dialog: AnyWindowHandle = handle.into();
     let _ = handle.update(cx, |v, _, _| v.window = Some(dialog));
@@ -494,6 +510,7 @@ impl DialogView {
                 forget(dialog, cx);
             }
             view.release_owner(cx);
+            let _ = view.owner.update(cx, |_, w, _| w.refresh());
             if let Some(on_closed) = view.on_closed.take() {
                 cx.defer(move |cx| on_closed(None, cx));
             }
@@ -531,8 +548,16 @@ impl DialogView {
         }
         self.release_owner(cx);
         let owner = self.owner;
+        // Drawn without its blocker before it takes the keyboard back, so its own text input is in place again (or
+        // with the blocker, for another dialog still open over it).
+        let _ = owner.update(cx, |_, w, cx| w.draw(cx).clear(cx));
         if was_active {
-            let _ = owner.update(cx, |_, w, _| w.activate_window());
+            // Another dialog still open over the owner comes to the front instead.
+            if blocks(owner, cx) {
+                activate_dialog_over(owner, cx);
+            } else {
+                let _ = owner.update(cx, |_, w, _| w.activate_window());
+            }
         }
         cx.defer(move |cx| on_closed(answer, cx));
     }

@@ -371,6 +371,8 @@ impl PixelEditorWindow {
         if self.editor.active_index() == Some(index) {
             return;
         }
+        // An opacity drag still waiting for its release ends on the sprite it changed.
+        self.commit_opacity();
         self.tools.activate_view(&mut self.editor, Some(index));
         self.editor.set_status(None);
         cx.notify();
@@ -379,6 +381,8 @@ impl PixelEditorWindow {
     /// Closes a view without asking; [`Self::close_view_asking`] asks first when it has unsaved changes.
     pub(crate) fn close_view(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.editor.views().len() {
+            // An opacity drag still waiting for its release ends on the sprite it changed, before any sprite goes.
+            self.commit_opacity();
             if let Some(id) = self.editor.views().get(index).map(|v| v.id()) {
                 self.recovery.remove(id);
             }
