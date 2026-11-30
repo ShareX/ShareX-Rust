@@ -12,7 +12,7 @@ use sharex_photo_editor::font::Font;
 use sharex_photo_editor::geometry::{Point, Size};
 use sharex_photo_editor::tiny_skia::Pixmap;
 use sharex_photo_editor::{
-    Color, FillType, Layer, LayerBlendMode, Matrix, NamedPath, PathAnchor, PhotoDocument, Rect, ShapeContent, StrokeCap, StrokeJoin, StrokePosition, SubPath,
+    Color, FillType, Layer, LayerBlendMode, Matrix, NamedPath, PathAnchor, PhotoDocument, PointI, Rect, ShapeContent, StrokeCap, StrokeJoin, StrokePosition, SubPath, Surface,
     TextAlignment, TextAntiAlias, TextContent, VectorPath, compositor,
 };
 
@@ -357,12 +357,11 @@ fn ink(alpha: &[u8], width: usize, threshold: u8) -> (Option<(usize, usize, usiz
     (bbox, total)
 }
 
-/// C# draws glyphs with DirectWrite's hinted rasterizer; this fills the same unhinted outlines with tiny-skia, so
-/// glyph edges differ pixel by pixel while the layout matches (`text_layout_matches_csharp`). What is compared here:
-/// the box around the solidly inked pixels is within 1 px of C#'s on every side, and the total ink. DirectWrite
-/// hints and applies a text gamma that makes glyphs lighter: measured, ours carry 6% to 29% more ink (aliased text
-/// the most), except aliased text at a fractional size, which GDI hints at the next whole size: 15% less. The check
-/// allows 0.85 to 1.30 times C#'s.
+/// The text cases drawn as C# draws them. Where the system draws glyph masks as C#'s Skia does (DirectWrite on
+/// Windows), every case matches C#'s alpha exactly except underlines and strikethroughs: Skia fills a stroked line as
+/// a rectangle with its analytic anti-aliasing, tiny-skia with supersampling (#732), measured 12 levels on 77 pixels.
+/// Elsewhere the glyph outlines are filled unhinted, so only the box around the solidly inked pixels (within 1 px of
+/// C#'s) and the total ink (0.85 to 1.30 times C#'s) are checked.
 #[test]
 fn text_renders_close_to_csharp() {
     if !fonts_available() {
@@ -386,7 +385,12 @@ fn text_renders_close_to_csharp() {
             _ => usize::MAX,
         };
         println!("text/{name}: box {box_off} px off, ink {:.3} of C#, alpha max {} in {} pixels", ratio, d.max, d.channels);
-        if box_off > 1 || !(0.85..=1.30).contains(&ratio) {
+        if glyph_masks_available() {
+            let allowed = if name == "underline_strike" { (12, 77) } else { (0, 0) };
+            if d.max > allowed.0 || d.channels > allowed.1 {
+                failures.push(format!("text/{name}: alpha max {} in {} pixels, allowed {} in {}", d.max, d.channels, allowed.0, allowed.1));
+            }
+        } else if box_off > 1 || !(0.85..=1.30).contains(&ratio) {
             failures.push(format!("text/{name}: box {box_off} px off, ink {ratio:.3} of C#"));
         }
         // The golden has no colour; a fully inked pixel must be the layer's colour.
@@ -397,6 +401,146 @@ fn text_renders_close_to_csharp() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A case of `Part16`'s glyph cases: the document size, background, text layer, and C#'s metrics and width.
+struct GlyphCase {
+    name: String,
+    width: i32,
+    height: i32,
+    background: Option<Color>,
+    text: TextContent,
+    ascent: u32,
+    descent: u32,
+    measure: u32,
+}
+
+fn glyph_cases() -> Vec<GlyphCase> {
+    let bits = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).expect("float bits"));
+    let argb = |s: &str| {
+        let v = u32::from_str_radix(s, 16).expect("colour");
+        Color::rgba((v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8)
+    };
+    read_text("glyphs_cases.txt")
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|line| {
+            let f: Vec<&str> = line.split('\t').collect();
+            assert_eq!(f.len(), 21, "fields in {line}");
+            let values: Vec<f32> = f[14].split(',').map(bits).collect();
+            let text = TextContent {
+                text: f[20].replace("\\n", "\n").replace("\\\\", "\\"),
+                font_family: f[4].into(),
+                bold: f[5] == "1",
+                italic: f[6] == "1",
+                faux_bold: f[7] == "1",
+                faux_italic: f[8] == "1",
+                font_size: bits(f[9]),
+                color: argb(f[10]),
+                anti_alias: TextAntiAlias::from_id(f[11]).expect("anti-alias mode"),
+                tracking: bits(f[12]),
+                vertical: f[13] == "1",
+                transform: Matrix::new(values.try_into().expect("nine values")),
+                position: pt(bits(f[15]), bits(f[16])),
+                ..TextContent::default()
+            };
+            let hex = |s: &str| u32::from_str_radix(s, 16).unwrap();
+            GlyphCase {
+                name: f[0].into(),
+                width: f[1].parse().unwrap(),
+                height: f[2].parse().unwrap(),
+                background: (f[3] != "-").then(|| argb(f[3])),
+                text,
+                ascent: hex(f[17]),
+                descent: hex(f[18]),
+                measure: hex(f[19]),
+            }
+        })
+        .collect()
+}
+
+/// Glyphs drawn as C# draws them through Skia's DirectWrite backend (#700), and measured alike: `Part16`'s cases, every
+/// anti-alias mode, the sizes where Skia or DirectWrite change how glyphs are drawn, colours over coloured layers,
+/// translucency, tracking, vertical text, transforms and faux styles. Where the system draws glyph masks (Windows), the
+/// pixels match C#'s exactly except where Skia fills outlines: faux bold glyphs, made from their outlines with Skia's
+/// own scan converter, and text drawn from paths (above 256 px or through perspective). Elsewhere the outline fill
+/// stands in and only the layout is compared. Cases whose family a machine lacks are skipped.
+#[test]
+fn glyphs_render_as_csharp() {
+    let goldens: HashMap<String, Golden> = read_pixels("glyphs.bin").into_iter().collect();
+    let mut failures = Vec::new();
+    let mut compared = 0;
+    for case in glyph_cases() {
+        if std::env::var("PE_GLYPH_DIFF").is_ok_and(|v| !case.name.contains(&v)) {
+            continue;
+        }
+        if !Font::family_exists(&case.text.font_family) || !Font::family_exists("Segoe UI") {
+            println!("{}: {} is not installed, skipped", case.name, case.text.font_family);
+            continue;
+        }
+        let font = case.text.font();
+        let m = font.metrics();
+        let measure = font.measure_text(&case.text.text);
+        // Measured through the system scaler context where C#'s Skia measures through it, so to the bit; the font
+        // tables elsewhere, whose layout `text_layout_matches_csharp` checks.
+        if glyph_masks_available() && (m.ascent.to_bits(), m.descent.to_bits(), measure.to_bits()) != (case.ascent, case.descent, case.measure) {
+            failures.push(format!(
+                "{}: metrics {},{} width {}, C# {},{} {}",
+                case.name,
+                m.ascent,
+                m.descent,
+                measure,
+                f32::from_bits(case.ascent),
+                f32::from_bits(case.descent),
+                f32::from_bits(case.measure)
+            ));
+        }
+        let mut layers = Vec::new();
+        if let Some(bg) = case.background {
+            layers.push(Layer::raster("Background", Surface::filled(case.width, case.height, bg), PointI::new(0, 0)));
+        }
+        layers.push(Layer::text("Text", case.text.clone()));
+        let actual = compositor::flatten(&doc_sized(case.width, case.height, layers));
+        let golden = &goldens[&format!("glyphs/{}", case.name)];
+        let d = diff(actual.data(), &golden.rgba);
+        if std::env::var("PE_GLYPH_DIFF").is_ok_and(|v| case.name.contains(&v)) {
+            for (i, (a, e)) in actual.data().chunks_exact(4).zip(golden.rgba.chunks_exact(4)).enumerate() {
+                if a != e {
+                    println!("  ({}, {}): rust {a:?} c# {e:?}", i as i32 % case.width, i as i32 / case.width);
+                }
+            }
+        }
+        compared += 1;
+        let outlines = case.text.faux_bold || case.name.starts_with("path/") || case.name == "transform/perspective";
+        println!("{}: max {} in {} channels{}", case.name, d.max, d.channels, if outlines { " (outlines)" } else { "" });
+        if !glyph_masks_available() {
+            continue;
+        }
+        let allowed = if outlines { glyph_outline_tolerance(&case.name) } else { (0, 0) };
+        if d.max > allowed.0 || d.channels > allowed.1 {
+            failures.push(format!("{}: max {} in {} channels, allowed {} in {}", case.name, d.max, d.channels, allowed.0, allowed.1));
+        }
+    }
+    println!("{compared} cases compared");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Whether this system draws glyph masks as C#'s Skia does (DirectWrite on Windows).
+fn glyph_masks_available() -> bool {
+    cfg!(windows)
+}
+
+/// The largest channel difference and the most channels that may differ where Skia fills outlines, measured. Faux
+/// bold glyphs are made from DirectWrite's outlines with the port of Skia's scan converters and match exactly. Text
+/// drawn from paths is filled by tiny-skia, which supersamples: exact where Skia supersamples too (faux bold and
+/// aliased glyphs, which have many points for their size), off where Skia uses its analytic anti-aliasing (#732).
+fn glyph_outline_tolerance(name: &str) -> (u8, usize) {
+    match name {
+        "path/smooth/257" => (79, 1123),
+        "path/faux_italic/250" => (63, 1162),
+        "transform/perspective" => (48, 164),
+        _ => (0, 0),
+    }
 }
 
 fn produce_paths() -> String {
