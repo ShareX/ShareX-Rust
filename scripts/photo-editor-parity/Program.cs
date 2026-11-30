@@ -35,6 +35,11 @@ if (args.Length > 1 && args[1] == "bench")
 
 string output = args.Length > 0 ? args[0] : ".";
 Directory.CreateDirectory(output);
+if (args.Length > 1 && args[1] == "cut")
+{
+    Part15.Write(output);
+    return;
+}
 using (PixelWriter w = new(Path.Combine(output, "compositor.bin"))) Cases.Compositor(w);
 using (PixelWriter w = new(Path.Combine(output, "layer_ops.bin"))) Cases.LayerOpsCases(w);
 File.WriteAllText(Path.Combine(output, "commands.txt"), Cases.CommandCases().ReplaceLineEndings("\n"));
@@ -53,6 +58,7 @@ using (PixelWriter w = new(Path.Combine(output, "transforms.bin")))
 Part5.Write(output);
 Part6.Write(output);
 Part14.Write(output);
+Part15.Write(output);
 Part7.Write(output);
 Part8.Write(output);
 Part9.Write(output);
