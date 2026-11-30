@@ -162,7 +162,14 @@ impl ThumbCache {
                 (Some((weak, offset)), Some(r)) => r.surface.is(weak) && *offset == r.offset && (c.revision.2, c.revision.3) == (now.2, now.3),
                 _ => false,
             };
-            if c.revision == now || same_pixels {
+            // Pixels the thumbnail was drawn from that the layer no longer shows (a stroke started on a copy of them)
+            // draw it again, as a panel refresh in the reference does; drawn without a frozen surface, it waits for
+            // the next recorded change, as there.
+            let replaced = match (&c.frozen, raster) {
+                (Some((weak, offset)), Some(r)) => !r.surface.is(weak) || *offset != r.offset,
+                _ => false,
+            };
+            if (c.revision == now && !replaced) || same_pixels {
                 c.revision = now;
                 return c.image.clone();
             }
@@ -181,7 +188,8 @@ impl ThumbCache {
         let now = revision(doc);
         if let Some(c) = self.masks.get_mut(&layer.id()) {
             let same = c.frozen.as_ref().is_some_and(|(weak, _)| mask.is(weak));
-            if c.revision == now || same {
+            let replaced = c.frozen.is_some() && !same;
+            if (c.revision == now && !replaced) || same {
                 c.revision = now;
                 return c.image.clone();
             }
@@ -297,6 +305,14 @@ mod tests {
         let painted = doc.find_layer(id).unwrap().clone();
         let second = cache.layer(&doc, &painted);
         assert!(!Arc::ptr_eq(&first, &second));
+        assert_eq!(cache.take_stale().len(), 1);
+        // A stroke starts on a copy of the history's pixels: drawn again before it is recorded.
+        doc.find_layer_mut(id).unwrap().as_raster_mut().unwrap().surface.make_mut().fill(tiny_skia::Color::WHITE);
+        let stroked = doc.find_layer(id).unwrap().clone();
+        let third = cache.layer(&doc, &stroked);
+        assert!(!Arc::ptr_eq(&second, &third));
+        // Drawn from pixels the history doesn't hold, it stays until the next recorded change.
+        assert!(Arc::ptr_eq(&third, &cache.layer(&doc, &stroked)));
         assert_eq!(cache.take_stale().len(), 1);
         // A layer no longer shown is forgotten.
         cache.retain(&HashSet::new(), &HashSet::new());

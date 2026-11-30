@@ -1143,7 +1143,12 @@ impl Render for PhotoEditorWindow {
         if !vis.dock {
             self.dock.end_drags();
         }
+        // The Layers panel says whether it was drawn; a drag or an open list there ends when it isn't.
+        self.layers.drawn = false;
         let dock = vis.dock.then(|| (self.dock_gutter(dock_width, cx), self.dock_view(window, cx)));
+        if !self.layers.drawn {
+            self.layers.hidden();
+        }
         let body = div()
             .flex_1()
             .min_h_0()
@@ -1153,7 +1158,6 @@ impl Render for PhotoEditorWindow {
             .when_some(dock, |d, (gutter, dock)| d.child(gutter).child(div().flex_none().w(px(dock_width)).h_full().child(dock)));
         let menu_layer = self.menu_layer(cx);
         let dock_menu = self.dock_menu_layer(cx);
-        let layers_popup = self.layers_popup_layer(cx);
         div()
             .id("photo-editor")
             .track_focus(&self.focus)
@@ -1211,7 +1215,6 @@ impl Render for PhotoEditorWindow {
             .child(body)
             .child(status_bar(zoom, info, cursor_info, self.status_text.clone().unwrap_or_default(), line_height))
             .children(menu_layer)
-            .children(layers_popup)
             .children(dock_menu)
             // While a dialog is open, a press anywhere brings it to the front.
             .children(crate::dialogs::owner_blocker(window.window_handle(), cx))

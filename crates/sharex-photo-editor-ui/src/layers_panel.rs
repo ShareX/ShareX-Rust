@@ -54,6 +54,8 @@ enum Percent {
 /// `_overTrash`).
 #[derive(Clone, Debug)]
 struct LayerDrag {
+    /// The document the press was in: a drag ends with it (another document activated, the panel hidden).
+    doc: u64,
     layer: LayerId,
     start_y: f32,
     dragging: bool,
@@ -70,11 +72,17 @@ pub(crate) struct LayersPanel {
     shown_for: Option<(u64, LayerId)>,
     blend_open: bool,
     drag: Option<LayerDrag>,
-    /// Each row's bounds as drawn, top to bottom, and the list content's.
+    /// Each row's bounds as last drawn, top to bottom (read by the drag and the drop line), the ones this frame's layout
+    /// measures (they become `rows` at the next render), and the list content's.
     rows: RowBounds,
+    next_rows: RowBounds,
+    /// Whether the panel was drawn this frame: a drag or an open list ends when it isn't.
+    pub(crate) drawn: bool,
     content: Rc<Cell<Bounds<Pixels>>>,
     trash: Rc<Cell<Bounds<Pixels>>>,
     adjust: Rc<Cell<Bounds<Pixels>>>,
+    /// The blend combo's drawn width: its list is at least as wide.
+    blend_width: Rc<Cell<f32>>,
     scroll: ScrollHandle,
 }
 
@@ -113,11 +121,20 @@ impl LayersPanel {
             blend_open: false,
             drag: None,
             rows: Default::default(),
+            next_rows: Default::default(),
+            drawn: false,
             content: Default::default(),
             trash: Default::default(),
             adjust: Default::default(),
+            blend_width: Default::default(),
             scroll: ScrollHandle::new(),
         }
+    }
+
+    /// The panel wasn't drawn this frame: a drag in it ends (its release goes nowhere) and the blend list closes.
+    pub(crate) fn hidden(&mut self) {
+        self.drag = None;
+        self.blend_open = false;
     }
 
     /// Whether the blend list is open.
@@ -301,14 +318,13 @@ impl PhotoEditorWindow {
 
     /// Up and Down in a number box: the value by 1 within 0 to 100 (`Increment`).
     fn step_layer_percent(&mut self, which: Percent, up: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(layer) = self.active_doc().and_then(|d| d.active()) else { return };
-        let now = match which {
-            Percent::Opacity => layer.opacity,
-            Percent::Fill => layer.fill_opacity,
-        } as f64
-            * 100.0;
-        let next = (now.round() + if up { 1.0 } else { -1.0 }).clamp(0.0, 100.0);
         let state = if which == Percent::Opacity { self.layers.opacity.clone() } else { self.layers.fill.clone() };
+        // `NumericUpDown` doesn't spin while its text isn't a value in its range (`SetValidSpinDirection`).
+        let Some(now) = state.read(cx).value().trim().parse::<f64>().ok().filter(|n| (0.0..=100.0).contains(n)) else { return };
+        if self.active_doc().and_then(|d| d.active()).is_none() {
+            return;
+        }
+        let next = (now + if up { 1.0 } else { -1.0 }).clamp(0.0, 100.0);
         state.update(cx, |s, cx| s.set_value(format!("{next}"), window, cx));
         self.set_layer_percent(which, next, cx);
     }
@@ -330,15 +346,20 @@ impl PhotoEditorWindow {
 
     /// The panel.
     pub(crate) fn layers_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.layers.drawn = true;
         self.sync_layer_boxes(window, cx);
+        if self.layers.drag.as_ref().is_some_and(|d| self.active.map(|i| self.docs[i].id) != Some(d.doc)) {
+            self.layers.drag = None;
+        }
+        let header = self.layers_header(window, cx);
+        let list = self.layers_list(cx);
+        let footer = self.layers_footer(cx);
+        // After the list: thumbnails it replaced or no longer shows leave the GPU atlas this frame.
         if let Some(i) = self.active {
             for image in self.docs[i].thumbs.take_stale() {
                 let _ = window.drop_image(image);
             }
         }
-        let header = self.layers_header(window, cx);
-        let list = self.layers_list(cx);
-        let footer = self.layers_footer(cx);
         div()
             .flex_1()
             .min_h_0()
@@ -354,7 +375,7 @@ impl PhotoEditorWindow {
     fn layers_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let has_doc = self.active.is_some();
         let active = self.active_doc().and_then(|d| d.active()).map(|l| (l.blend_mode, l.is_group(), [l.lock_transparency, l.lock_pixels, l.lock_position, l.lock_all]));
-        let blend = self.blend_combo(active.map(|a| a.0), active.is_some_and(|a| a.1), cx);
+        let blend = self.blend_combo(active.map(|a| a.0), active.is_some_and(|a| a.1), window, cx);
         let opacity = self.percent_box(Percent::Opacity, has_doc, window, cx);
         let fill = self.percent_box(Percent::Fill, has_doc, window, cx);
         let percent = || label("%").text_color(hsla(c::TEXT_DIM));
@@ -398,16 +419,54 @@ impl PhotoEditorWindow {
     }
 
     /// The blend combo (`_blend`, at least 110 wide, stretched) and its list when open.
-    fn blend_combo(&mut self, mode: Option<LayerBlendMode>, group: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn blend_combo(&mut self, mode: Option<LayerBlendMode>, group: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let items = blend_items();
         let selected = mode.and_then(|m| items.iter().position(|i| *i == m));
         let text = mode.map(|m| tr(m.name_key()).to_string()).unwrap_or_default();
         let open = self.layers.blend_open && mode.is_some();
-        let palette = sharex_ui::Theme::get(cx).palette.clone();
+        let mut palette = sharex_ui::Theme::get(cx).palette.clone();
         let (accent, accent_text) = (palette.accent, palette.accent_foreground);
+        // The keyboard as every combo box has it (`sharex_ui::combo`): Enter, Space, F4 and Alt+arrows open and close
+        // it, the arrows select or move the highlight, Escape closes it, Tab closes it and moves on, typing finds an
+        // item; its focus fill over the editor's field colours.
+        palette.control_background = c::FIELD;
+        palette.border = c::FIELD_BORDER;
+        let nav = sharex_ui::combo::state("pe-layer-blend-keys", window, cx);
+        let names: Vec<gpui::SharedString> = items.iter().map(|m| tr(m.name_key()).into()).collect();
+        let set_open = sharex_ui::fields::by_value(cx, |v: &mut Self, open: bool, _, cx| {
+            v.layers.blend_open = open;
+            cx.notify();
+        });
+        let select = Rc::new(sharex_ui::fields::by_value(cx, move |v: &mut Self, j: usize, _, cx| {
+            v.layers.blend_open = false;
+            if let Some(m) = blend_items().get(j).copied() {
+                v.set_blend_mode(m, group, cx);
+            }
+            cx.notify();
+        }));
+        let keys = sharex_ui::combo::ComboKeys::new(open, names, selected, set_open, {
+            let select = select.clone();
+            move |j, w, cx| select(j, w, cx)
+        })
+        .enabled(mode.is_some());
+        let trigger = controls::combo_box_fluent("pe-layer-blend", text, 110.0).w_full().when(mode.is_some(), |d| {
+            d.on_click(cx.listener(|v, e, _, cx| {
+                if sharex_ui::dismiss::just_closed("pe-layer-blend-keys", e) {
+                    return;
+                }
+                v.layers.blend_open = !v.layers.blend_open;
+                cx.notify();
+            }))
+        });
+        let trigger = sharex_ui::combo::keyboard(trigger, &nav, keys, &palette, window, cx);
+        let list_keys = nav.read(cx).list();
+        let width_store = self.layers.blend_width.clone();
+        let width = width_store.get().max(110.0);
         let list = open.then(|| {
-            let rows = items.iter().enumerate().map(|(j, m)| {
-                let m = *m;
+            let rows = items.iter().enumerate().map(|(j, _)| {
+                let select = select.clone();
+                // Fluent's focus look only once the keyboard has moved the highlight.
+                let highlighted = list_keys.ring && list_keys.highlight == Some(j);
                 div()
                     .id(("pe-blend-item", j))
                     .min_h(px(22.0))
@@ -416,65 +475,54 @@ impl PhotoEditorWindow {
                     .flex()
                     .items_center()
                     .whitespace_nowrap()
-                    .when(Some(j) == selected, |d| d.bg(hsla(c::PRESSED)).text_color(hsla(c::WHITE)))
+                    .when(Some(j) == selected, |d| d.bg(hsla(c::PRESSED)).text_color(hsla(c::WHITE)).font_weight(gpui::FontWeight::SEMIBOLD))
+                    // The keyboard's highlight looks as the pointer's does.
+                    .when(highlighted, |d| d.bg(hsla(accent)).text_color(hsla(accent_text)))
                     .hover(move |s| s.bg(hsla(accent)).text_color(hsla(accent_text)))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.layers.blend_open = false;
-                        // Pass Through is for groups only.
-                        if m == LayerBlendMode::PassThrough && !group {
-                            cx.notify();
-                            return;
-                        }
-                        let Some(entry) = v.active_entry_mut() else { return };
-                        let Some(layer) = entry.doc.active_mut() else { return };
-                        if layer.blend_mode == m {
-                            cx.notify();
-                            return;
-                        }
-                        layer.blend_mode = m;
-                        v.commit_layers(s::LayersPanel_BlendingChange, cx);
-                    }))
-                    .child(tr(m.name_key()).to_string())
+                    .on_click(move |_, window, cx| select(j, window, cx))
+                    .child(tr(items[j].name_key()).to_string())
             });
-            // Under the box from its outer left edge, as wide as it at least; the theme's `MaxDropDownHeight` 420.
+            // Under the box from its outer left edge, as wide as the box at least; the theme's `MaxDropDownHeight` 420,
+            // with the `ScrollViewer`'s bar. The reference's list is a window of its own that may go past the editor's;
+            // drawn inside it here, a list with no room below moves up to fit.
+            let scroll = list_keys.scroll.clone();
+            let items = div().id("pe-blend-list").flex_1().max_h(px(418.0)).overflow_y_scroll().track_scroll(&scroll).py(px(3.0)).flex().flex_col().children(rows);
+            let list = sharex_ui::scroll_bar::ScrollBarExt::vertical_scroll_bar(div().relative().w_full().flex().child(items), &scroll, cx);
             div().absolute().top(px(21.0)).left(px(-1.0)).child(
                 gpui::deferred(
                     gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
                         div()
-                            .id("pe-blend-list")
+                            .id("pe-blend-popup")
                             .occlude()
-                            .min_w(px(110.0))
-                            .max_h(px(420.0))
-                            .overflow_y_scroll()
-                            .py(px(3.0))
+                            .min_w(px(width))
                             .rounded(px(3.0))
                             .border_1()
                             .border_color(hsla(c::GUTTER))
                             .bg(hsla(c::MENU))
                             .text_size(px(12.0))
                             .text_color(hsla(c::TEXT))
-                            .children(rows),
+                            .child(list),
                     ),
                 )
                 .with_priority(4),
             )
         });
-        div()
-            .flex_1()
-            .min_w(px(110.0))
-            .relative()
-            .child(
-                controls::combo_box_fluent("pe-layer-blend", text, 110.0)
-                    .w_full()
-                    .when(mode.is_some(), |d| {
-                        d.on_click(cx.listener(|v, _, _, cx| {
-                            v.layers.blend_open = !v.layers.blend_open;
-                            cx.notify();
-                        }))
-                    })
-                    .children(list),
-            )
-            .into_any_element()
+        let measured = canvas(move |b, _, _| width_store.set(f32::from(b.size.width)), |_, _, _, _| {}).absolute().inset_0();
+        div().flex_1().min_w(px(110.0)).relative().child(measured).child(trigger.children(list)).into_any_element()
+    }
+
+    /// A blend mode picked in the list: Pass Through is for groups only; a change is recorded.
+    fn set_blend_mode(&mut self, mode: LayerBlendMode, group: bool, cx: &mut Context<Self>) {
+        if mode == LayerBlendMode::PassThrough && !group {
+            return;
+        }
+        let Some(entry) = self.active_entry_mut() else { return };
+        let Some(layer) = entry.doc.active_mut() else { return };
+        if layer.blend_mode == mode {
+            return;
+        }
+        layer.blend_mode = mode;
+        self.commit_layers(s::LayersPanel_BlendingChange, cx);
     }
 
     /// A number box (`DialogsNumber`): 42 wide, at least 22 high, padding 5,1; Up and Down step it.
@@ -523,7 +571,8 @@ impl PhotoEditorWindow {
     /// a drag is on.
     fn layers_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows: Vec<AnyElement> = Vec::new();
-        self.layers.rows.borrow_mut().clear();
+        let measured = std::mem::take(&mut *self.layers.next_rows.borrow_mut());
+        *self.layers.rows.borrow_mut() = measured;
         if let Some(i) = self.active {
             let entry = &mut self.docs[i];
             let (doc, thumbs) = (&entry.doc, &mut entry.thumbs);
@@ -533,21 +582,24 @@ impl PhotoEditorWindow {
             thumbs.retain(&shown, &masked);
             for (n, (id, depth)) in list.into_iter().enumerate() {
                 if let Some(layer) = doc.find_layer(id) {
-                    rows.push(layer_row(doc, thumbs, layer, n, depth, self.layers.rows.clone(), cx));
+                    rows.push(layer_row(doc, thumbs, layer, n, depth, self.layers.next_rows.clone(), cx));
                 }
             }
         }
         let indicator = self.drop_indicator(cx);
         let view = cx.entity().downgrade();
         let dragging = self.layers.drag.is_some();
-        div()
+        let scroll = self.layers.scroll.clone();
+        let list = div()
             .id("pe-layers-list")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.layers.scroll)
+            .track_scroll(&scroll)
             .bg(hsla(LIST))
-            .child(div().relative().flex().flex_col().child(measure(self.layers.content.clone())).children(rows).children(indicator))
+            .child(div().relative().flex().flex_col().child(measure(self.layers.content.clone())).children(rows).children(indicator));
+        // The `ScrollViewer`'s bar beside the rows.
+        sharex_ui::scroll_bar::ScrollBarExt::vertical_scroll_bar(div().relative().flex_1().min_h_0().flex().child(list), &scroll, cx)
             // The row a press went to keeps the pointer (`Pointer.Capture`): the window's moves and release drive the drag.
             .when(dragging, |d| {
                 d.child(
@@ -612,7 +664,7 @@ impl PhotoEditorWindow {
         }
         let m = e.modifiers;
         select_layer(&mut self.docs[i].doc, id, m.control, m.shift);
-        self.layers.drag = Some(LayerDrag { layer: id, start_y: f32::from(e.position.y), dragging: false, drop: None, over_trash: false });
+        self.layers.drag = Some(LayerDrag { doc: self.docs[i].id, layer: id, start_y: f32::from(e.position.y), dragging: false, drop: None, over_trash: false });
         cx.notify();
     }
 
@@ -657,7 +709,7 @@ impl PhotoEditorWindow {
     fn end_layer_drag(&mut self, released: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.layers.drag.take() else { return };
         cx.notify();
-        if !released || !drag.dragging {
+        if !released || !drag.dragging || self.active.map(|i| self.docs[i].id) != Some(drag.doc) {
             return;
         }
         let Some(entry) = self.active_entry_mut() else { return };
@@ -790,23 +842,6 @@ impl PhotoEditorWindow {
             },
             cx,
         );
-    }
-
-    /// A press outside the open blend list closes it and goes no further (the drop-down `Popup`'s light dismiss).
-    pub(crate) fn layers_popup_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.layers.blend_open {
-            return None;
-        }
-        let view = cx.entity().downgrade();
-        Some(
-            sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
-                let _ = view.update(cx, |v, cx| {
-                    v.layers.blend_open = false;
-                    cx.notify();
-                });
-            })
-            .into_any_element(),
-        )
     }
 
     /// The footer (`footer`): right-aligned, 2 apart, margin 4,2.
