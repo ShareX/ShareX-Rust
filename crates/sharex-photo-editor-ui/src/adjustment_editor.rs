@@ -758,10 +758,15 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
     form.set_enabled(layer_row, false, cx);
     // `_sourcePreview`: the thumbnail at its own size, centred, hidden until a source is measured. Hidden, its grid row
     // still has the form's row spacing above it (measured: the Preview check is 8 lower than without it).
-    let preview: Rc<RefCell<Option<(Arc<gpui::RenderImage>, f32, f32)>>> = Rc::default();
-    let for_row = preview.clone();
-    form.full(move |_, _, _| {
-        let Some((image, w, h)) = for_row.borrow().clone() else { return div().into_any_element() };
+    let preview: Rc<RefCell<crate::form::FormImage>> = Rc::default();
+    let size = Rc::new(Cell::new((0.0f32, 0.0f32)));
+    form.keep_image(preview.clone());
+    let (for_row, for_size) = (preview.clone(), size.clone());
+    form.full(move |_, window, _| {
+        let mut shown = for_row.borrow_mut();
+        shown.release(window);
+        let Some(image) = shown.current() else { return div().into_any_element() };
+        let (w, h) = for_size.get();
         div().flex_1().flex().justify_center().child(gpui::img(gpui::ImageSource::Render(image)).w(px(w)).h(px(h))).into_any_element()
     });
 
@@ -771,14 +776,14 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
         let (settings, changed, docs, use_source, doc_choice, layer_choice) = (settings.clone(), changed.clone(), docs.clone(), use_source.clone(), doc_choice.clone(), layer_choice.clone());
         Rc::new(move |_, cx| {
             settings.borrow_mut().set("hasSource", 0.0);
-            *preview.borrow_mut() = None;
+            preview.borrow_mut().set(None);
             cx.notify();
             let Some((doc_id, _, layers)) = doc_choice.get().checked_sub(1).and_then(|i| docs.get(i)).cloned() else {
                 changed(cx);
                 return;
             };
             let layer = layer_choice.get().checked_sub(1).and_then(|i| layers.get(i)).map(|(id, _)| *id);
-            let (settings, changed, preview, use_source, form_view) = (settings.clone(), changed.clone(), preview.clone(), use_source.clone(), cx.entity().downgrade());
+            let (settings, changed, preview, size, use_source, form_view) = (settings.clone(), changed.clone(), preview.clone(), size.clone(), use_source.clone(), cx.entity().downgrade());
             cx.defer(move |cx| {
                 let measured = editor
                     .update(cx, |v, _, _| v.docs.iter().find(|e| e.id == doc_id).map(|e| measure_source(&e.doc, layer, use_source.get())))
@@ -789,7 +794,8 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
                     color_match::store(&mut settings.borrow_mut(), "source", statistics);
                     settings.borrow_mut().set("hasSource", 1.0);
                 }
-                *preview.borrow_mut() = Some((crate::thumbnails::to_image(&thumbnail), thumbnail.width() as f32, thumbnail.height() as f32));
+                size.set((thumbnail.width() as f32, thumbnail.height() as f32));
+                preview.borrow_mut().set(Some(crate::thumbnails::to_image(&thumbnail)));
                 let _ = form_view.update(cx, |_, cx| cx.notify());
                 changed(cx);
             });

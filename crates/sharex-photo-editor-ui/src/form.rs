@@ -9,6 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui::prelude::FluentBuilder;
@@ -122,6 +123,35 @@ struct Row {
     gap_before: Option<f32>,
 }
 
+/// An image a form row shows that is made again from time to time: a replaced one leaves the window's sprite atlas at
+/// the row's next draw ([`FormImage::release`]), and the form's owner drops the last one with the form
+/// ([`FormView::release_images`]).
+#[derive(Default)]
+pub struct FormImage {
+    current: Option<Arc<gpui::RenderImage>>,
+    retired: Vec<Arc<gpui::RenderImage>>,
+}
+
+impl FormImage {
+    pub fn current(&self) -> Option<Arc<gpui::RenderImage>> {
+        self.current.clone()
+    }
+
+    /// Shows `image` (or nothing) in place of the one shown.
+    pub fn set(&mut self, image: Option<Arc<gpui::RenderImage>>) {
+        if let Some(old) = std::mem::replace(&mut self.current, image) {
+            self.retired.push(old);
+        }
+    }
+
+    /// Drops the replaced images from the window's atlas.
+    pub fn release(&mut self, window: &mut Window) {
+        for image in self.retired.drain(..) {
+            let _ = window.drop_image(image);
+        }
+    }
+}
+
 /// The form (`DialogBuilder.Form()`): an `Auto,*` grid, the labels in the first column.
 pub struct FormView {
     rows: Vec<Row>,
@@ -139,13 +169,15 @@ pub struct FormView {
     /// The section new rows go in, and the extra room above the next row.
     section: usize,
     next_gap: Option<f32>,
+    /// The images its rows show, dropped with the form.
+    images: Vec<Rc<RefCell<FormImage>>>,
 }
 
 impl FormView {
     /// A form filled by `build`, in the dialog's window.
     pub fn build(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut FormView, &mut Window, &mut Context<FormView>)) -> Entity<FormView> {
         cx.new(|cx| {
-            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None };
+            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None, images: Vec::new() };
             build(&mut form, window, cx);
             form
         })
@@ -393,6 +425,21 @@ impl FormView {
                 self.open_combo = None;
             }
             cx.notify();
+        }
+    }
+
+    /// Keeps `image` to be dropped with the form ([`FormView::release_images`]).
+    pub fn keep_image(&mut self, image: Rc<RefCell<FormImage>>) {
+        self.images.push(image);
+    }
+
+    /// The form's images out of the window's atlas, for an owner that drops the form while its window stays (the
+    /// Properties panel); a dialog's go with its window.
+    pub fn release_images(&self, window: &mut Window) {
+        for image in &self.images {
+            let mut image = image.borrow_mut();
+            image.set(None);
+            image.release(window);
         }
     }
 
@@ -834,5 +881,22 @@ impl Render for FormView {
             })
             .collect();
         div().flex().flex_col().gap(px(ROW_GAP)).children(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replaced_form_image_waits_to_leave_the_atlas() {
+        let image = || Arc::new(gpui::RenderImage::new([image::Frame::new(image::RgbaImage::new(1, 1))]));
+        let mut shown = FormImage::default();
+        shown.set(Some(image()));
+        assert!(shown.retired.is_empty());
+        shown.set(Some(image()));
+        shown.set(None);
+        assert!(shown.current().is_none());
+        assert_eq!(shown.retired.len(), 2);
     }
 }
