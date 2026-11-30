@@ -353,7 +353,9 @@ impl FormView {
                 let slider = controls::slider(id("slider"), focus, slider, value, min, max, move |v, window, cx| {
                     let _ = view.update(cx, |form, cx| form.take_number(index, v.round() as i64, true, window, cx));
                 }, cx);
+                // `SliderNumber`'s `*,Auto` grid stretches over the column.
                 div()
+                    .flex_1()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
@@ -386,11 +388,20 @@ impl FormView {
                     .into_any_element()
             }
             Control::Text { input, .. } => {
-                let focus = input.read(cx).focus_handle(cx);
-                let field = controls::field(&focus, window, cx).w_full();
-                field
+                // Fluent's `TextBox` as the prompt draws it: 20 high, a 1px outline, a 2px accent one with the keyboard.
+                let focused = input.read(cx).focus_handle(cx).is_focused(window);
+                let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+                div()
+                    .w_full()
+                    .h(px(20.0))
+                    .rounded(px(2.0))
+                    .bg(hsla(c::FIELD))
+                    .text_color(hsla(c::TEXT))
+                    .flex()
+                    .items_center()
+                    .map(|d| if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)) })
                     .child(sharex_ui::text_menu::input(
-                        gpui::component::Sizable::with_size(sharex_ui::fields::input(input), gpui::component::Size::XSmall),
+                        gpui::component::Sizable::with_size(sharex_ui::fields::input(input), gpui::component::Size::XSmall).h(px(16.0)),
                         input,
                     ))
                     .into_any_element()
