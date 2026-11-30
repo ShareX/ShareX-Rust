@@ -830,12 +830,15 @@ pub(crate) fn toolbar_width(two_columns: bool) -> f32 {
 impl Render for PixelEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // `LostFocus` of the opacity slider: a dialog opened over the window (drawn with its blocker before the dialog
-        // exists) takes the pointer, so an opacity change waiting for its release is recorded now, a step of its own
-        // before anything the dialog does.
+        // exists) takes the pointer, so an opacity change waiting for its release is recorded at the frame it opens, a
+        // step of its own before anything the dialog does. Only then: a message box doesn't stop the window's input
+        // on Linux and macOS, where a drag goes on under it and records on its release.
         let handle = window.window_handle();
-        if sharex_photo_editor_ui::dialogs::blocks(handle, cx) || sharex_ui::message_box::blocks(handle, cx) {
+        let blocked = sharex_photo_editor_ui::dialogs::blocks(handle, cx) || sharex_ui::message_box::blocks(handle, cx);
+        if blocked && !self.layers_panel.owner_blocked {
             self.record_opacity();
         }
+        self.layers_panel.owner_blocked = blocked;
         self.update_native_title(window);
         self.open_requested_dialogs(window, cx);
         let theme = Theme::get(cx);

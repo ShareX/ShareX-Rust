@@ -57,6 +57,9 @@ pub(crate) struct LayersState {
     /// `_opacity.LostFocus`: records a pending opacity change when the slider's focus goes (the Command Palette's
     /// search box, another window).
     slider_blur: Option<gpui::Subscription>,
+    /// Whether a dialog or message box was open over the window at the last frame: the frame it opens records a
+    /// pending opacity change, once.
+    pub(crate) owner_blocked: bool,
     opacity_changed: bool,
     drag: Option<RowDrag>,
     list_top: Rc<Cell<f32>>,
