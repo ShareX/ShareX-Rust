@@ -59,12 +59,36 @@ pub(crate) fn render_system(text: &str, family: &str, size: i32, bold: bool, ita
     paint.set_color(tiny_skia::Color::WHITE);
     paint.anti_alias = antialias;
     for (line, &(x, y)) in lines.iter().zip(&layout.origins) {
-        font.for_each_glyph_path(line, Point { x, y }, 0.0, None, |path| {
-            pixmap.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
-        });
+        for (gx, c) in glyph_origins(line, x, |c| font.measure_text(c)) {
+            font.for_each_glyph_path(c, Point { x: gx, y: snap(y) }, 0.0, None, |path| {
+                pixmap.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+            });
+        }
     }
     let coverage: Vec<u32> = pixmap.pixels().iter().map(|p| (u32::from(p.alpha()) << 24) | 0x00FF_FFFF).collect();
     pixel_font::finish_system_text(&PixelBuffer::from_pixels(layout.width, layout.height, coverage), antialias, color)
+}
+
+/// The preview's image at device pixels, and its logical width and height.
+type Preview = (Arc<RenderImage>, i32, i32);
+
+/// A position on a whole pixel, half up, as Skia places glyphs without subpixel positioning (`Subpixel = false`).
+fn snap(v: f32) -> f32 {
+    (v + 0.5).floor()
+}
+
+/// Each character of `line` with the whole pixel its glyph starts at: the pen moves by each character's advance from
+/// `x`, and each glyph sits at the pen rounded ([`snap`]).
+fn glyph_origins(line: &str, x: f32, advance: impl Fn(&str) -> f32) -> Vec<(f32, &str)> {
+    let mut pen = x;
+    line.char_indices()
+        .map(|(i, c)| {
+            let one = &line[i..i + c.len_utf8()];
+            let at = snap(pen);
+            pen += advance(one);
+            (at, one)
+        })
+        .collect()
 }
 
 impl PixelEditorWindow {
@@ -95,12 +119,19 @@ impl PixelEditorWindow {
                 form.check(tr(s::Text_Antialias), antialias);
                 form.note(tr(s::Text_Note));
                 // The preview: shown once something changes, as `Changed` sets it.
-                let preview: Rc<RefCell<Option<Arc<RenderImage>>>> = Rc::new(RefCell::new(None));
+                let preview: Rc<RefCell<Option<Preview>>> = Rc::new(RefCell::new(None));
                 let shown = preview.clone();
                 form.full(move |_, _, _| preview_box(shown.borrow().clone()));
                 form.on_any_change(move |_, window, _| {
-                    let image = render().and_then(|b| crate::start_screen::render_image(&b));
-                    if let Some(old) = preview.replace(image) {
+                    // At the display's scale with nearest sampling, as `BitmapInterpolationMode.None` draws it; GPUI
+                    // filters images, so it gets the device pixels as they are.
+                    let scale = window.scale_factor().max(1.0);
+                    let image = render().and_then(|b| {
+                        let (w, h) = (b.width(), b.height());
+                        let crisp = b.scale_nearest(((w as f32 * scale).round() as i32).max(1), ((h as f32 * scale).round() as i32).max(1));
+                        crate::start_screen::render_image(&crisp).map(|image| (image, w, h))
+                    });
+                    if let Some((old, _, _)) = preview.replace(image) {
                         let _ = window.drop_image(old);
                     }
                 });
@@ -123,9 +154,10 @@ impl PixelEditorWindow {
     }
 }
 
-/// The preview's box: 96 high over the checker, 6 in, the image at its own size on the left and in the middle, cut
-/// at the box (`Border` with `ClipToBounds`, an `Image` with `Stretch.None`).
-fn preview_box(image: Option<Arc<RenderImage>>) -> gpui::AnyElement {
+/// The preview's box: 96 high over the checker, 6 in, the image at its own size (`w` x `h` logical pixels) on the left
+/// and in the middle, cut at the box (`Border` with `ClipToBounds`, an `Image` with `Stretch.None`). An image wider
+/// than the room fills it and shows its middle, as the `Image` is held to the room and centres its bitmap.
+fn preview_box(image: Option<Preview>) -> gpui::AnyElement {
     let (light, dark, cell) = CHECKER;
     let checker = gpui::canvas(
         |_, _, _| (),
@@ -143,9 +175,9 @@ fn preview_box(image: Option<Arc<RenderImage>>) -> gpui::AnyElement {
     )
     .absolute()
     .inset_0();
-    let picture = image.map(|image| {
-        let size = image.size(0);
-        img(gpui::ImageSource::Render(image)).w(px(size.width.0 as f32)).h(px(size.height.0 as f32)).flex_none()
+    let picture = image.map(|(image, w, h)| {
+        let picture = img(gpui::ImageSource::Render(image)).w(px(w as f32)).h(px(h as f32)).flex_none();
+        div().w(px(w as f32)).max_w_full().h_full().overflow_hidden().flex().items_center().justify_center().child(picture)
     });
     div()
         .w_full()
@@ -168,6 +200,30 @@ mod tests {
         let big = render_text("A", pixel_font::BUILT_IN_NAME, 16, false, false, false, 0xFF00_0000).unwrap();
         assert_eq!((big.width(), big.height()), (small.width() * 2, small.height() * 2));
         assert_eq!(small.height(), 7);
+    }
+
+    #[test]
+    fn glyphs_start_on_whole_pixels_with_the_pen_moving_by_the_advances() {
+        let origins = glyph_origins("abc", 6.5, |_| 2.4);
+        let xs: Vec<f32> = origins.iter().map(|(x, _)| *x).collect();
+        // 6.5 -> 7, 8.9 -> 9, 11.3 -> 11: rounded half up, the pen itself not rounded.
+        assert_eq!(xs, [7.0, 9.0, 11.0]);
+        assert_eq!(origins.iter().map(|(_, c)| *c).collect::<String>(), "abc");
+        assert_eq!(snap(-0.5), 0.0);
+    }
+
+    #[test]
+    fn lines_are_a_whole_line_height_apart() {
+        if font::families().is_empty() {
+            return;
+        }
+        let one = render_system("A", "No Such Family", 13, false, false, false, 0xFF00_0000).expect("text");
+        let two = render_system("A\nA", "No Such Family", 13, false, false, false, 0xFF00_0000).expect("text");
+        let mut font = Font::new("No Such Family", false, false, 13.0);
+        font.aliased = true;
+        let m = font.metrics();
+        let line = (m.descent - m.ascent + font.leading()).ceil() as i32;
+        assert_eq!(two.height(), one.height() + line);
     }
 
     #[test]
