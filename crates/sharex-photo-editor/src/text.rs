@@ -248,18 +248,28 @@ impl TextContent {
 
     /// Adds a run's outlines, a character at a time with tracking.
     fn append_run(&self, pb: &mut PathBuilder, font: &Font, text: &str, origin: Point) {
-        if self.tracking == 0.0 {
-            font.append_text_path(pb, text, origin);
-            return;
+        for (piece, at) in self.run_pieces(font, text, origin) {
+            font.append_text_path(pb, &piece, at);
         }
+    }
+
+    /// What `DrawRun` draws with one `DrawText` each: the whole run without tracking; with tracking, each UTF-16 unit
+    /// (an empty piece for each half of a surrogate pair draws nothing but still adds the tracking).
+    fn run_pieces(&self, font: &Font, text: &str, origin: Point) -> Vec<(String, Point)> {
+        if self.tracking == 0.0 {
+            return vec![(text.to_string(), origin)];
+        }
+        let mut pieces = Vec::new();
         let mut x = origin.x;
         let extra = self.font_size * self.tracking / 1000.0;
         for s in utf16_units(text) {
+            let advance = font.measure_text(&s);
             if !s.is_empty() {
-                font.append_text_path(pb, &s, Point::new(x, origin.y));
+                pieces.push((s, Point::new(x, origin.y)));
             }
-            x += font.measure_text(&s) + extra;
+            x += advance + extra;
         }
+        pieces
     }
 
     /// The text's outline in document coordinates with the layer transform (`GetTextPath`); with fake bold, Skia's
@@ -344,12 +354,15 @@ impl TextContent {
         fill.anti_alias = self.anti_alias != TextAntiAlias::None;
         let bold = font.embolden.then(|| Stroke { width: font.embolden_width(), ..Stroke::default() });
         for run in self.layout(&font) {
-            let mut pb = PathBuilder::new();
-            self.append_run(&mut pb, &font, &run.text, run.origin);
-            if let Some(path) = pb.finish() {
-                fill_through(target, &path, &fill, transform);
-                if let Some(stroke) = &bold {
-                    stroke_through(target, &path, &fill, stroke, transform);
+            // Each `DrawText` call blends on its own, so with tracking overlapping characters build up, as in C#.
+            for (piece, at) in self.run_pieces(&font, &run.text, run.origin) {
+                let mut pb = PathBuilder::new();
+                font.append_text_path(&mut pb, &piece, at);
+                if let Some(path) = pb.finish() {
+                    fill_through(target, &path, &fill, transform);
+                    if let Some(stroke) = &bold {
+                        stroke_through(target, &path, &fill, stroke, transform);
+                    }
                 }
             }
             if !self.vertical && (self.underline || self.strikethrough) && run.width > 0.0 {

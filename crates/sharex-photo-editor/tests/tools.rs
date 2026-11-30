@@ -1950,3 +1950,25 @@ fn text_editing_ends_by_how_the_layer_left() {
         assert_eq!(doc.root().children().len(), if with_group { 1 } else { 2 });
     }
 }
+
+/// With tracking C# draws each character with its own `DrawText`, so characters the tracking makes overlap build up:
+/// two coinciding letters at half alpha reach three quarters, where one fill of their outline stays at half.
+#[test]
+fn tracked_characters_blend_one_by_one() {
+    if sharex_photo_editor::font::families().is_empty() {
+        println!("no font is installed: skipping the tracked text");
+        return;
+    }
+    let base = TextContent { text: "H".into(), font_size: 40.0, color: Color::rgba(0, 0, 0, 128), position: Point::new(4.0, 4.0), ..TextContent::default() };
+    let advance = base.font().measure_text("H");
+    let max_alpha = |t: &TextContent| {
+        let mut target = Pixmap::new(80, 80).unwrap();
+        t.render(&mut target, 0, 0);
+        target.data().chunks_exact(4).map(|p| p[3]).max().unwrap()
+    };
+    let single = max_alpha(&base);
+    // The second H lands on the first: the tracking takes back its whole advance.
+    let doubled = max_alpha(&TextContent { text: "HH".into(), tracking: -advance * 1000.0 / 40.0, ..base.clone() });
+    assert!((127..=129).contains(&single), "{single}");
+    assert!((190..=193).contains(&doubled), "{doubled}");
+}
