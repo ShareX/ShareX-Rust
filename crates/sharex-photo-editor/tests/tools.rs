@@ -65,6 +65,17 @@ struct TestHost {
     patterns: Vec<PatternDefinition>,
     timer: Option<ToolId>,
     settings: ToolSettings,
+    /// The window's in-place text editing.
+    editing: Option<TextEditing>,
+    /// The manager's active tool (`Tools.Active`), which ending the text editing reads.
+    active_tool: ToolId,
+    fonts: &'static [String],
+}
+
+/// C#'s font list on the machine that wrote the goldens (`tools_fonts.txt`).
+fn golden_fonts() -> &'static [String] {
+    static FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| read_text("tools_fonts.txt").lines().map(str::to_string).collect())
 }
 
 impl TestHost {
@@ -90,6 +101,9 @@ impl TestHost {
             patterns: vec![PatternDefinition { name: "Test".into(), tile: std::sync::Arc::new(pixmap(1, 7, 5)) }],
             timer: None,
             settings: ToolSettings::default(),
+            editing: None,
+            active_tool: ToolId::Move,
+            fonts: golden_fonts(),
         }
     }
 }
@@ -189,6 +203,23 @@ impl EditorHost for TestHost {
     }
     fn set_settings(&mut self, settings: ToolSettings) {
         self.settings = settings;
+    }
+    fn is_text_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+    /// As the window does: any editing ends first.
+    fn begin_text_editing(&mut self, layer: sharex_photo_editor::LayerId, is_new: bool) {
+        self.end_text_editing(true);
+        self.editing = TextEditing::begin(self, layer, is_new);
+    }
+    fn end_text_editing(&mut self, commit: bool) {
+        if let Some(e) = self.editing.take() {
+            let tool = self.active_tool;
+            e.end(self, tool, commit);
+        }
+    }
+    fn font_families(&self) -> &[String] {
+        self.fonts
     }
 }
 

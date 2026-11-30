@@ -15,6 +15,9 @@ struct BenchHost {
     document: Option<PhotoDocument>,
     view: Option<DocumentView>,
     busy: Option<(ToolId, BusyResult)>,
+    editing: Option<sharex_photo_editor::tools::TextEditing>,
+    /// The active tool, which ending the text editing reads.
+    tool: ToolId,
 }
 
 impl EditorHost for BenchHost {
@@ -78,6 +81,19 @@ impl EditorHost for BenchHost {
         Default::default()
     }
     fn set_settings(&mut self, _: sharex_photo_editor::tools::ToolSettings) {}
+    fn is_text_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+    fn begin_text_editing(&mut self, layer: sharex_photo_editor::LayerId, is_new: bool) {
+        self.end_text_editing(true);
+        self.editing = sharex_photo_editor::tools::TextEditing::begin(self, layer, is_new);
+    }
+    fn end_text_editing(&mut self, commit: bool) {
+        if let Some(e) = self.editing.take() {
+            let tool = self.tool;
+            e.end(self, tool, commit);
+        }
+    }
 }
 
 /// Times a tool's events on a fresh 1920 x 1080 document at 100%, best of `runs` after one warm-up.
@@ -98,7 +114,7 @@ fn managed(image: &Pixmap, name: &str, runs: usize, run: &dyn Fn(&mut ToolManage
         doc.init_history("Open");
         let mut view = DocumentView::new(W, H);
         (view.viewport_width, view.viewport_height) = (W as f64, H as f64);
-        let mut host = BenchHost { document: Some(doc), view: Some(view), busy: None };
+        let mut host = BenchHost { document: Some(doc), view: Some(view), busy: None, editing: None, tool: ToolId::Move };
         let mut manager = ToolManager::new(&host);
         let start = Instant::now();
         run(&mut manager, &mut host);

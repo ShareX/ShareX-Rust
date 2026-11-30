@@ -1,0 +1,494 @@
+//! The Horizontal and Vertical Type tools and their Type Mask variants (`Tools/TypeTools.cs`), and the document side of
+//! the window's in-place text editing (`PhotoEditorWindow.TextEditing.cs`), which the window keeps as a
+//! [`TextEditing`] while its text box is open.
+
+use std::any::Any;
+use std::sync::{LazyLock, Mutex};
+
+use sharex_l10n::photo_editor as s;
+use sharex_l10n::{Key, tr};
+
+use super::{EditorHost, OptionValue, Overlay, OverlayPen, Tool, ToolCursor, ToolId, ToolInput, ToolOption, drag_rect, push_history};
+use crate::geometry::{Point, Rect, Size};
+use crate::imaging::mask_ops;
+use crate::layer::{Layer, LayerContent, LayerId};
+use crate::imaging::mask_ops::SelectionMode;
+use crate::text::{TextAlignment, TextAntiAlias, TextContent};
+use crate::vector::FillType;
+
+/// The character settings every type tool shares (C#'s static `TypeTool.Settings`): a new type layer starts from
+/// them, and each option sets them as well as the active text layer.
+static SETTINGS: LazyLock<Mutex<TextContent>> = LazyLock::new(|| Mutex::new(TextContent::default()));
+
+/// The type tools' shared character settings.
+pub fn type_settings() -> TextContent {
+    SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub fn set_type_settings(settings: TextContent) {
+    *SETTINGS.lock().unwrap_or_else(|e| e.into_inner()) = settings;
+}
+
+/// The font style combo's items: their text and (bold, italic).
+const STYLES: [(Key, bool, bool); 4] =
+    [(s::TypeTools_Regular, false, false), (s::PropertiesPanel_Bold, true, false), (s::PropertiesPanel_Italic, false, true), (s::TypeTools_BoldItalic, true, true)];
+
+fn anti_alias_key(a: TextAntiAlias) -> Key {
+    match a {
+        TextAntiAlias::None => s::Enum_TextAntiAlias_None,
+        TextAntiAlias::Sharp => s::Enum_TextAntiAlias_Sharp,
+        TextAntiAlias::Crisp => s::Enum_TextAntiAlias_Crisp,
+        TextAntiAlias::Strong => s::Enum_TextAntiAlias_Strong,
+        TextAntiAlias::Smooth => s::Enum_TextAntiAlias_Smooth,
+    }
+}
+
+/// The Horizontal Type, Vertical Type, Horizontal Type Mask and Vertical Type Mask tools (`TypeTool`).
+///
+/// A click or a drag makes a type layer and asks the window to edit it ([`EditorHost::begin_text_editing`]); a click on
+/// a text layer (not with a mask tool) edits that one. A mask tool's layer becomes the selection when the editing
+/// ends ([`finish_mask_editing`]).
+pub struct TypeTool {
+    vertical: bool,
+    mask: bool,
+    start: Point,
+    current: Point,
+    dragging: bool,
+}
+
+impl TypeTool {
+    pub fn new(vertical: bool, mask: bool) -> Self {
+        Self { vertical, mask, start: Point::default(), current: Point::default(), dragging: false }
+    }
+
+    pub fn is_mask(&self) -> bool {
+        self.mask
+    }
+
+    /// `Change`: applies a change to the shared settings and to the active text layer, with a history entry unless
+    /// the layer is being edited.
+    fn change(host: &mut dyn EditorHost, apply: impl Fn(&mut TextContent), history: Key) {
+        apply(&mut SETTINGS.lock().unwrap_or_else(|e| e.into_inner()));
+        let editing = host.is_text_editing();
+        let Some(layer) = host.document_mut().and_then(|d| d.active_mut()) else { return };
+        let LayerContent::Text(text) = &mut layer.content else { return };
+        apply(text);
+        if !editing {
+            push_history(host, tr(history));
+        }
+        host.invalidate_canvas(None);
+    }
+}
+
+/// Whether a tool is one of the Type Mask tools, whose editing ends in [`finish_mask_editing`] (`TypeTool { IsMask:
+/// true }`).
+pub fn is_type_mask_tool(id: ToolId) -> bool {
+    matches!(id, ToolId::HorizontalTypeMask | ToolId::VerticalTypeMask)
+}
+
+/// A Type Mask tool's end of editing (`FinishMaskEditing`): the text, when committed and not blank, becomes the
+/// selection, replacing it; the layer goes either way. False without a document.
+pub fn finish_mask_editing(host: &mut dyn EditorHost, layer: LayerId, commit: bool) -> bool {
+    let Some(doc) = host.document_mut() else { return false };
+    let text = match doc.find_layer(layer).map(|l| &l.content) {
+        Some(LayerContent::Text(t)) => Some(t.clone()),
+        _ => None,
+    };
+    finish_mask(host, layer, text.as_ref(), commit);
+    true
+}
+
+/// [`finish_mask_editing`] with the text it reads; the layer is removed if it is still in the document.
+fn finish_mask(host: &mut dyn EditorHost, layer: LayerId, text: Option<&TextContent>, commit: bool) {
+    let doc = host.document_mut().unwrap();
+    match text {
+        Some(text) if commit && !text.text.trim().is_empty() => {
+            let path = text.text_path();
+            let mask = mask_ops::from_path(path.as_ref(), FillType::Winding, doc.width(), doc.height(), text.anti_alias != TextAntiAlias::None);
+            doc.remove_layer(layer);
+            doc.set_selection(mask_ops::combine(doc.selection(), &mask, SelectionMode::Replace));
+            push_history(host, tr(s::TypeTools_TypeMask));
+        }
+        _ => {
+            doc.remove_layer(layer);
+        }
+    }
+    host.invalidate_canvas(None);
+}
+
+impl Tool for TypeTool {
+    fn id(&self) -> ToolId {
+        match (self.vertical, self.mask) {
+            (false, false) => ToolId::HorizontalType,
+            (true, false) => ToolId::VerticalType,
+            (false, true) => ToolId::HorizontalTypeMask,
+            (true, true) => ToolId::VerticalTypeMask,
+        }
+    }
+    fn name(&self) -> &'static str {
+        tr(match (self.vertical, self.mask) {
+            (false, false) => s::TypeTools_HorizontalTypeTool,
+            (true, false) => s::TypeTools_VerticalTypeTool,
+            (false, true) => s::TypeTools_HorizontalTypeMaskTool,
+            (true, true) => s::TypeTools_VerticalTypeMaskTool,
+        })
+    }
+    fn hint(&self) -> &'static str {
+        tr(if self.mask { s::TypeTools_MaskHint } else { s::TypeTools_Hint })
+    }
+    fn cursor(&self) -> ToolCursor {
+        ToolCursor::Text
+    }
+    fn has_pending_operation(&self, host: &dyn EditorHost) -> bool {
+        host.is_text_editing()
+    }
+
+    /// Switching to another tool commits the text being edited.
+    fn commit(&mut self, host: &mut dyn EditorHost) {
+        host.end_text_editing(true);
+    }
+    fn cancel(&mut self, host: &mut dyn EditorHost) {
+        host.end_text_editing(false);
+    }
+
+    fn pointer_down(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
+        if host.document().is_none() || !input.left_button {
+            return;
+        }
+        if host.is_text_editing() {
+            host.end_text_editing(true);
+            return;
+        }
+        if !self.mask {
+            let doc = host.document().unwrap();
+            let hit = doc
+                .all_layers()
+                .into_iter()
+                .rev()
+                .find(|l| matches!(&l.content, LayerContent::Text(t) if doc.is_effectively_visible(l.id()) && t.content_bounds().contains(input.doc)))
+                .map(|l| l.id());
+            if let Some(hit) = hit {
+                host.document_mut().unwrap().active_layer = Some(hit);
+                host.refresh_panels();
+                host.begin_text_editing(hit, false);
+                return;
+            }
+        }
+        self.start = input.doc;
+        self.current = input.doc;
+        self.dragging = true;
+    }
+
+    fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
+        if !self.dragging {
+            return;
+        }
+        self.current = input.doc;
+        host.invalidate_overlay();
+    }
+
+    fn pointer_up(&mut self, host: &mut dyn EditorHost, _input: &ToolInput) {
+        if !self.dragging || host.document().is_none() {
+            return;
+        }
+        self.dragging = false;
+        let b = drag_rect(self.start, self.current, false, false);
+        let mut text = TextContent { text: String::new(), color: host.foreground(), vertical: self.vertical, transform: crate::geometry::Matrix::IDENTITY, ..type_settings() };
+        if b.width() > 8.0 && b.height() > 8.0 {
+            text.position = Point::new(b.left, b.top);
+            text.box_size = Size::new(b.width(), b.height());
+        } else {
+            // A click places the baseline at the pointer.
+            text.position = Point::new(self.start.x, self.start.y + text.font().metrics().ascent);
+            text.box_size = Size::default();
+        }
+        let name = tr(if self.mask { s::TypeTools_TypeMask } else { s::LayerNames_NewTypeLayer });
+        let layer = Layer::text(name, text);
+        let id = layer.id();
+        host.document_mut().unwrap().add_layer(layer, None);
+        host.invalidate_overlay();
+        host.begin_text_editing(id, true);
+    }
+
+    fn draw_overlay(&self, host: &dyn EditorHost, overlay: &mut Overlay) {
+        if self.dragging && Point::distance(self.start, self.current) > 4.0 {
+            overlay.rect(drag_rect(self.start, self.current, false, false), OverlayPen::Light);
+        }
+        if host.is_text_editing()
+            && let Some(LayerContent::Text(text)) = host.document().and_then(|d| d.active()).map(|l| &l.content)
+            && text.is_paragraph()
+        {
+            overlay.rect(Rect::from_xywh(text.position.x, text.position.y, text.box_size.width, text.box_size.height), OverlayPen::Accent);
+        }
+    }
+
+    fn options(&self, host: &dyn EditorHost) -> Vec<ToolOption> {
+        let current = match host.document().and_then(|d| d.active()).map(|l| &l.content) {
+            Some(LayerContent::Text(t)) => t.clone(),
+            _ => type_settings(),
+        };
+        let icon = |id, icon, tip: Key, active| ToolOption::IconButton { id, icon, tooltip: tr(tip).into(), active };
+        let families = host.font_families();
+        let mut options = vec![
+            icon("orientation", "photo-editor/text-orientation", s::TypeTools_ToggleOrientationTip, false),
+            ToolOption::Combo {
+                id: "font",
+                label: None,
+                items: families.to_vec(),
+                selected: families.iter().position(|f| *f == current.font_family).unwrap_or(0),
+                width: 170.0,
+                tooltip: None,
+            },
+            ToolOption::Combo {
+                id: "style",
+                label: None,
+                items: STYLES.iter().map(|(k, ..)| tr(*k).to_string()).collect(),
+                selected: STYLES.iter().position(|&(_, b, i)| b == current.bold && i == current.italic).unwrap_or(0),
+                width: 100.0,
+                tooltip: None,
+            },
+            ToolOption::number("size", tr(s::PropertiesPanel_SizeColon).into(), 1.0, 1296.0, current.font_size as f64, "0.#", Some("px".into())).with_width(64.0),
+            ToolOption::Combo {
+                id: "aa",
+                label: Some("aa".into()),
+                items: TextAntiAlias::ALL.iter().map(|&a| tr(anti_alias_key(a)).to_string()).collect(),
+                selected: TextAntiAlias::ALL.iter().position(|&a| a == current.anti_alias).unwrap_or(0),
+                width: 92.0,
+                tooltip: None,
+            },
+            ToolOption::Separator,
+            icon("alignleft", "photo-editor/text-align-left", s::TypeTools_LeftAlignTip, current.alignment == TextAlignment::Left),
+            icon("aligncenter", "photo-editor/text-align-center", s::TypeTools_CenterTip, current.alignment == TextAlignment::Center),
+            icon("alignright", "photo-editor/text-align-right", s::TypeTools_RightAlignTip, current.alignment == TextAlignment::Right),
+        ];
+        if !self.mask {
+            options.push(ToolOption::ColorButton { id: "color", tooltip: tr(s::TypeTools_TextColorTip).into(), value: current.color, allow_none: false, none: false });
+        }
+        options.extend([
+            ToolOption::Separator,
+            ToolOption::number("tracking", tr(s::PropertiesPanel_TrackingColon).into(), -1000.0, 10000.0, current.tracking as f64, "0", None).with_increment(10.0).with_width(60.0),
+            ToolOption::number("leading", tr(s::PropertiesPanel_LeadingColon).into(), 0.5, 5.0, current.leading as f64, "0.00", None).with_increment(0.05).with_width(56.0),
+            icon("fauxbold", "photo-editor/faux-bold", s::TypeTools_FauxBold, current.faux_bold),
+            icon("fauxitalic", "photo-editor/faux-italic", s::TypeTools_FauxItalic, current.faux_italic),
+            icon("underline", "photo-editor/underline", s::PropertiesPanel_Underline, current.underline),
+            icon("strikethrough", "photo-editor/strikethrough", s::TypeTools_Strikethrough, current.strikethrough),
+            icon("allcaps", "photo-editor/all-caps", s::TypeTools_AllCaps, current.all_caps),
+        ]);
+        if host.is_text_editing() {
+            options.push(ToolOption::Separator);
+            options.push(ToolOption::Button { id: "cancel", text: tr(s::DialogBuilder_Cancel).into(), tooltip: Some(tr(s::TypeTools_CancelTip).into()) });
+            options.push(ToolOption::Button { id: "commit", text: tr(s::Tools_Commit).into(), tooltip: Some(tr(s::TypeTools_CommitTip).into()) });
+        }
+        options
+    }
+
+    fn set_option(&mut self, host: &mut dyn EditorHost, id: &str, value: OptionValue) {
+        let align = |a: TextAlignment| move |t: &mut TextContent| t.alignment = a;
+        match (id, value) {
+            ("orientation", _) => Self::change(host, |t| t.vertical = !t.vertical, s::EditorCommands_ChangeTextOrientation),
+            ("font", OptionValue::Index(i)) => {
+                let Some(family) = host.font_families().get(i).cloned() else { return };
+                Self::change(host, |t| t.font_family = family.clone(), s::PropertiesPanel_SetFont);
+            }
+            ("style", OptionValue::Index(i)) => {
+                let Some(&(_, bold, italic)) = STYLES.get(i) else { return };
+                Self::change(
+                    host,
+                    |t| {
+                        t.bold = bold;
+                        t.italic = italic;
+                    },
+                    s::TypeTools_SetFontStyle,
+                );
+            }
+            ("size", OptionValue::Number(v)) => Self::change(host, |t| t.font_size = v as f32, s::EditorCommands_SetFontSize),
+            ("aa", OptionValue::Index(i)) => {
+                let Some(&a) = TextAntiAlias::ALL.get(i) else { return };
+                Self::change(host, |t| t.anti_alias = a, s::TypeTools_SetAntiAlias);
+            }
+            ("alignleft", _) => Self::change(host, align(TextAlignment::Left), s::PropertiesPanel_AlignText),
+            ("aligncenter", _) => Self::change(host, align(TextAlignment::Center), s::PropertiesPanel_AlignText),
+            ("alignright", _) => Self::change(host, align(TextAlignment::Right), s::PropertiesPanel_AlignText),
+            ("color", OptionValue::Color(Some(c))) => {
+                host.set_foreground(c);
+                Self::change(host, |t| t.color = c, s::PropertiesPanel_SetTextColor);
+            }
+            ("tracking", OptionValue::Number(v)) => Self::change(host, |t| t.tracking = v as f32, s::PropertiesPanel_SetTracking),
+            ("leading", OptionValue::Number(v)) => Self::change(host, |t| t.leading = v as f32, s::PropertiesPanel_SetLeading),
+            ("fauxbold", _) => Self::change(host, |t| t.faux_bold = !t.faux_bold, s::TypeTools_FauxBold),
+            ("fauxitalic", _) => Self::change(host, |t| t.faux_italic = !t.faux_italic, s::TypeTools_FauxItalic),
+            ("underline", _) => Self::change(host, |t| t.underline = !t.underline, s::PropertiesPanel_Underline),
+            ("strikethrough", _) => Self::change(host, |t| t.strikethrough = !t.strikethrough, s::TypeTools_Strikethrough),
+            ("allcaps", _) => Self::change(host, |t| t.all_caps = !t.all_caps, s::TypeTools_AllCaps),
+            ("cancel", _) => host.end_text_editing(false),
+            ("commit", _) => host.end_text_editing(true),
+            _ => {}
+        }
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// The document side of editing a text layer in place (`BeginTextEditing`, the text box's `TextChanged` and
+/// `EndTextEditing`). The window makes one in [`EditorHost::begin_text_editing`], sends the box's text through
+/// [`Self::set_text`] and ends it in [`EditorHost::end_text_editing`]; the text box itself is the window's.
+///
+/// C# holds the layer object: after an undo or redo, which swap in new layer objects, its edits go to a layer that is
+/// no longer in the document. This holds the layer's id with the document's layer generation, and does the same: it
+/// then keeps the text to itself and ends as C# does with a detached layer.
+#[derive(Clone, Debug)]
+pub struct TextEditing {
+    layer: LayerId,
+    is_new: bool,
+    /// The layer's text properties when the editing began (`_editingOriginal`).
+    original: TextContent,
+    was_visible: bool,
+    document: u64,
+    generation: u64,
+    /// The text the box holds, for a layer no longer in the document.
+    text: String,
+}
+
+impl TextEditing {
+    /// `BeginTextEditing`'s document side: an inline editor (horizontal text without a transform) hides the layer
+    /// while the box shows its text. `None` when `layer` is not a text layer of the document. The window ends any
+    /// editing first, as C# does.
+    pub fn begin(host: &mut dyn EditorHost, layer: LayerId, is_new: bool) -> Option<TextEditing> {
+        let doc = host.document_mut()?;
+        let (document, generation) = (doc.id(), doc.layers_generation());
+        let l = doc.find_layer_mut(layer)?;
+        let LayerContent::Text(text) = &l.content else { return None };
+        let editing = TextEditing { layer, is_new, original: text.clone(), was_visible: l.visible, document, generation, text: text.text.clone() };
+        if Self::is_inline(text) {
+            l.visible = false;
+        }
+        host.refresh_options();
+        host.invalidate_canvas(None);
+        host.set_status(Some(tr(s::TextEditing_Hint).into()));
+        Some(editing)
+    }
+
+    /// Whether the text is edited over the canvas in its own font (horizontal text without a transform); otherwise
+    /// the window shows the box below the text.
+    pub fn is_inline(text: &TextContent) -> bool {
+        !text.vertical && text.transform.is_identity()
+    }
+
+    pub fn layer(&self) -> LayerId {
+        self.layer
+    }
+
+    pub fn is_new(&self) -> bool {
+        self.is_new
+    }
+
+    /// The text box's text, or `None` when the layer is no longer in the document.
+    fn attached<'a>(&self, host: &'a mut dyn EditorHost) -> Option<&'a mut TextContent> {
+        let doc = host.document_mut()?;
+        if doc.id() != self.document || doc.layers_generation() != self.generation {
+            return None;
+        }
+        match &mut doc.find_layer_mut(self.layer)?.content {
+            LayerContent::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The text box's `TextChanged`: the layer takes the box's text (`\n` between lines), and the canvas redraws.
+    pub fn set_text(&mut self, host: &mut dyn EditorHost, text: &str) {
+        self.text = text.to_string();
+        if let Some(t) = self.attached(host) {
+            t.text = text.to_string();
+        }
+        host.invalidate_canvas(None);
+    }
+
+    /// `EndTextEditing`'s document side, with the tool active then (`Tools.Active`): a Type Mask tool turns the text
+    /// into the selection; otherwise a cancel puts the layer back as it was (a new one goes), and a commit names a
+    /// new layer after its first line and adds a history entry (a blank new layer goes).
+    pub fn end(self, host: &mut dyn EditorHost, active_tool: ToolId, commit: bool) {
+        let attached = self.attached(host).is_some();
+        if attached && let Some(layer) = host.document_mut().and_then(|d| d.find_layer_mut(self.layer)) {
+            layer.visible = self.was_visible;
+        }
+        if host.document().is_some() {
+            if is_type_mask_tool(active_tool) {
+                // A layer no longer in the document still gives its text, as C#'s object does.
+                let text = if attached {
+                    self.attached(host).map(|t| t.clone())
+                } else {
+                    Some(TextContent { text: self.text.clone(), ..self.original.clone() })
+                };
+                finish_mask(host, self.layer, text.as_ref(), commit);
+            } else if !commit {
+                if attached {
+                    if self.is_new {
+                        host.document_mut().unwrap().remove_layer(self.layer);
+                    } else if let Some(t) = self.attached(host) {
+                        *t = self.original.clone();
+                    }
+                }
+            } else if self.current_text(host).trim().is_empty() {
+                if self.is_new {
+                    if attached {
+                        host.document_mut().unwrap().remove_layer(self.layer);
+                    }
+                } else {
+                    push_history(host, tr(s::PropertiesPanel_EditTypeLayer));
+                }
+            } else {
+                let first = self.current_text(host).split('\n').next().unwrap_or("").trim().to_string();
+                let new_type_layer = tr(s::LayerNames_NewTypeLayer);
+                if attached && let Some(layer) = host.document_mut().and_then(|d| d.find_layer_mut(self.layer)) {
+                    if self.is_new || layer.name == new_type_layer {
+                        layer.name = if first.is_empty() { tr(s::LayerNames_Text).to_string() } else { utf16_prefix(&first, 32).to_string() };
+                    }
+                }
+                push_history(host, tr(if self.is_new { s::TextEditing_TypeTool } else { s::PropertiesPanel_EditTypeLayer }));
+            }
+        }
+        host.invalidate_canvas(None);
+        host.refresh_panels();
+        host.refresh_options();
+        host.set_status(None);
+    }
+
+    /// The layer's text, or the box's for a layer no longer in the document.
+    fn current_text(&self, host: &mut dyn EditorHost) -> String {
+        self.attached(host).map_or_else(|| self.text.clone(), |t| t.text.clone())
+    }
+}
+
+/// The start of a string at most `units` UTF-16 code units long (C#'s `first[..Math.Min(first.Length, 32)]`); a
+/// surrogate pair the cut would split is left out, where C# keeps its first half.
+fn utf16_prefix(s: &str, units: usize) -> &str {
+    let mut count = 0;
+    for (i, c) in s.char_indices() {
+        count += c.len_utf16();
+        if count > units {
+            return &s[..i];
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utf16_prefix;
+
+    #[test]
+    fn names_are_cut_at_32_utf16_units() {
+        assert_eq!(utf16_prefix("short", 32), "short");
+        assert_eq!(utf16_prefix(&"a".repeat(40), 32), "a".repeat(32));
+        // 31 units, then a two-unit character that would end past 32.
+        let s = format!("{}😀b", "a".repeat(31));
+        assert_eq!(utf16_prefix(&s, 32), "a".repeat(31));
+        let s = format!("{}😀b", "a".repeat(30));
+        assert_eq!(utf16_prefix(&s, 32), format!("{}😀", "a".repeat(30)));
+    }
+}

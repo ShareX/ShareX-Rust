@@ -23,6 +23,36 @@ fn database() -> &'static Database {
     })
 }
 
+/// The installed families, each once, ordered as .NET's `StringComparer.OrdinalIgnoreCase` orders them
+/// (`SKFontManager.Default.FontFamilies`, as the Type tools list them). Loaded once.
+pub fn families() -> &'static [String] {
+    static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        let mut names: Vec<String> = database().faces().filter_map(|f| f.families.first().map(|(n, _)| n.clone())).collect();
+        names.sort_by(|a, b| compare_ignore_case(a, b));
+        names.dedup();
+        names
+    })
+}
+
+/// `StringComparer.OrdinalIgnoreCase`: UTF-16 code units compared after a simple upper-casing.
+fn compare_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    let upper = |s: &str| -> Vec<u16> {
+        s.chars()
+            .map(|c| {
+                let mut u = c.to_uppercase();
+                match (u.next(), u.next()) {
+                    (Some(single), None) => single,
+                    _ => c,
+                }
+            })
+            .collect::<String>()
+            .encode_utf16()
+            .collect()
+    };
+    upper(a).cmp(&upper(b)).then_with(|| a.cmp(b))
+}
+
 /// The C# default family.
 pub const DEFAULT_FAMILY: &str = "Segoe UI";
 
