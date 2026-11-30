@@ -168,9 +168,10 @@ impl PhotoEditorWindow {
         self.active.map(|i| self.docs[i].id)
     }
 
-    /// The active document if it's still `id`.
+    /// The document `id` while it's open, active or not: the dialog goes on with the document it was opened on, as
+    /// the reference keeps its `doc`.
     fn doc_if(&mut self, id: u64) -> Option<&mut sharex_photo_editor::PhotoDocument> {
-        let i = self.active.filter(|&i| self.docs[i].id == id)?;
+        let i = self.docs.iter().position(|e| e.id == id)?;
         Some(&mut self.docs[i].doc)
     }
 
@@ -205,7 +206,8 @@ impl PhotoEditorWindow {
                         let r = Refine { smooth: smooth.get() as f32, feather: feather.get() as f32, contrast: contrast.get() as f32, shift: shift.get() as f32 / 5.0 };
                         let preview = preview.clone();
                         let _ = handle.update(cx, |v, _, cx| {
-                            if let Some(doc) = v.doc_if(id) {
+                            if let Some(i) = v.docs.iter().position(|e| e.id == id) {
+                                let doc = &mut v.docs[i].doc;
                                 doc.set_selection_live(Some(refine(&preview, r)));
                                 doc.invalidate(None);
                                 cx.notify();
@@ -219,7 +221,9 @@ impl PhotoEditorWindow {
             None,
             move |ok, cx| {
                 let _ = handle.update(cx, |v, _, cx| {
-                    let Some(doc) = v.doc_if(id) else { return };
+                    // The document the dialog was opened on, active or not (another may have been opened meanwhile).
+                    let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
+                    let doc = &mut v.docs[i].doc;
                     doc.quick_mask = quick_mask;
                     if ok {
                         let refined = doc.selection().cloned();
