@@ -70,14 +70,19 @@ pub(crate) fn drag_rectangle() -> (f32, f32) {
 }
 
 /// How many lines and characters GPUI scrolls per wheel notch ([`crate::wheel`]): the system's settings on Windows
-/// (`SPI_GETWHEELSCROLLLINES`, `SPI_GETWHEELSCROLLCHARS`), which GPUI multiplies a notch by; elsewhere GPUI reports a
-/// notch as one line.
+/// (`SPI_GETWHEELSCROLLLINES`, `SPI_GETWHEELSCROLLCHARS`), which GPUI multiplies a notch by; 3 on X11 and Wayland
+/// (GPUI's `SCROLL_LINES`, a `value120` of 120 included); on macOS GPUI passes AppKit's line delta through, taken as one
+/// line a notch (not checked on a Mac).
 pub(crate) fn wheel_amounts() -> (f32, f32) {
     #[cfg(windows)]
     {
         windows_drag::wheel_amounts()
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        (3.0, 3.0)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
     {
         (1.0, 1.0)
     }
