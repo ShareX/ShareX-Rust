@@ -156,6 +156,8 @@ impl PixelEditorWindow {
     /// `CloseViewAsync`: a sprite with unsaved changes is shown and asked about first (save, don't save, or keep it
     /// open). `then` hears whether it closed.
     pub(crate) fn close_view_asking(&mut self, view_id: u64, window: &mut Window, cx: &mut Context<Self>, then: Then) {
+        // An opacity drag still waiting for its release ends first, so the sprite it changed counts as changed.
+        self.commit_opacity();
         let Some(index) = self.editor.views().iter().position(|v| v.id() == view_id) else {
             then(self, true, window, cx);
             return;
@@ -216,6 +218,7 @@ impl PixelEditorWindow {
     fn close_view_now(&mut self, view_id: u64, cx: &mut Context<Self>) {
         if let Some(index) = self.editor.views().iter().position(|v| v.id() == view_id) {
             self.recovery.remove(view_id);
+            self.commit_opacity();
             self.tools.close_view(&mut self.editor, index);
             cx.notify();
         }

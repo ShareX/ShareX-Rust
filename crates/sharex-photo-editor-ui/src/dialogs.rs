@@ -96,8 +96,6 @@ pub fn owner_blocker(owner: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
     if !blocks(owner, cx) {
         return None;
     }
-    // None while its window is being opened.
-    let dialog = cx.try_global::<OpenDialogs>().and_then(|d| d.0.iter().find(|(o, _)| *o == owner).map(|d| d.1));
     Some(
         div()
             .id("pe-dialog-owner-blocker")
@@ -113,11 +111,8 @@ pub fn owner_blocker(owner: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
             }).absolute().inset_0())
             .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
-                if let Some(dialog) = dialog {
-                    cx.defer(move |cx| {
-                        let _ = dialog.update(cx, |_, w, _| w.activate_window());
-                    });
-                }
+                // The dialog open at the press (none while its window is still being opened).
+                activate_dialog_over(owner, cx);
             })
             .into_any_element(),
     )
@@ -469,6 +464,8 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
         Ok(handle) => handle,
         Err(e) => {
             log::error!("opening the Photo editor's dialog failed: {e:#}");
+            // Without the blocker drawn when it was to open.
+            owner.refresh();
             // After the owner's update, which this runs inside, so that the owner can be reached.
             if let Some(on_closed) = pending.borrow_mut().take() {
                 cx.defer(move |cx| on_closed(None, cx));

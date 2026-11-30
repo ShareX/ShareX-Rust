@@ -334,7 +334,7 @@ impl PixelEditorWindow {
                         sprite.palette = colors;
                     }
                 }
-                self.tools.open_sprite(&mut self.editor, sprite, None);
+                self.open_sprite(sprite, None);
                 self.editor.set_status(None);
                 self.editor.settings.add_recent_file(&text);
                 cx.notify();
@@ -367,6 +367,13 @@ impl PixelEditorWindow {
     }
 
     /// `ActivateView`.
+    /// Opens a sprite in a new view, made active (`ToolManager::open_sprite`), after an opacity drag still waiting
+    /// for its release ends on the sprite it changed.
+    pub(crate) fn open_sprite(&mut self, sprite: sharex_pixel_editor::sprite::Sprite, history_name: Option<&str>) {
+        self.commit_opacity();
+        self.tools.open_sprite(&mut self.editor, sprite, history_name);
+    }
+
     pub(crate) fn activate_view(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.editor.active_index() == Some(index) {
             return;
@@ -478,6 +485,8 @@ impl PixelEditorWindow {
             return false;
         }
         self.editor.commit_floating();
+        // An opacity drag still waiting for its release ends first, so the sprite it changed counts as changed.
+        self.commit_opacity();
         if !self.closing_confirmed && self.editor.views().iter().any(|v| v.sprite.is_dirty()) {
             self.close_window_asking(window, cx);
             return false;
