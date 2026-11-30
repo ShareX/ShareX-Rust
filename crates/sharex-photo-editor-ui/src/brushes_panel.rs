@@ -70,6 +70,10 @@ pub(crate) struct BrushesPanel {
     /// The preset row the keyboard is on (the last one put on the tool from the list).
     list_row: Option<usize>,
     list_scroll: gpui::ScrollHandle,
+    /// A row to bring into view in the panel, done once the rows are laid out ([`reveal_probe`]).
+    reveal: std::rc::Rc<std::cell::Cell<Option<usize>>>,
+    /// The rows' bounds as laid out this frame (in the list's scroll).
+    row_bounds: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     /// Whether the panel was drawn this frame.
     drawn: bool,
 }
@@ -79,10 +83,11 @@ impl BrushesPanel {
         self.drawn = false;
     }
 
-    /// A panel not drawn this frame ends its sliders' drags.
+    /// A panel not drawn this frame ends its sliders' drags and forgets a row it was to bring into view.
     pub(crate) fn end_frame(&mut self) {
         if !self.drawn {
             self.end_drags();
+            self.reveal.set(None);
         }
     }
 
@@ -199,7 +204,8 @@ impl PhotoEditorWindow {
                     .child(div().flex().flex_col().gap(px(8.0)).children(rows))
                     .children(checks)
                     .child(save)
-                    .child(presets),
+                    .child(presets)
+                    .child(self.reveal_probe()),
             );
         sharex_ui::scroll_bar::ScrollBarExt::vertical_scroll_bar(div().relative().flex_1().min_h_0().flex().child(content), &scroll, cx).into_any_element()
     }
@@ -214,8 +220,25 @@ impl PhotoEditorWindow {
             let text = format!("{} ({} px)", p.name, sharex_photo_editor::tools::dotnet_fixed(p.size, 0));
             // `ListBoxItem`: at least 22 high, padding 8,2, the text centred; Avalonia places it a pixel higher than
             // GPUI's centring, as measured, so the padding is 1 above and 3 below.
+            let bounds = self.brushes.row_bounds.clone();
             div()
                 .id(ElementId::named_usize("pe-brush-list", n))
+                .relative()
+                // Where the row is laid out this frame, after the list's scroll (for bringing it into view).
+                .child(
+                    gpui::canvas(
+                        move |b, _, _| {
+                            let mut rows = bounds.borrow_mut();
+                            if rows.len() <= n {
+                                rows.resize(n + 1, gpui::Bounds::default());
+                            }
+                            rows[n] = b;
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
                 .min_h(px(22.0))
                 .px(px(8.0))
                 .pt(px(1.0))
@@ -249,9 +272,12 @@ impl PhotoEditorWindow {
         match (selectable, self.brushes.list.clone()) {
             (true, Some(focus)) => {
                 let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+                let busy = self.tools.busy;
                 list.relative()
                     .track_focus(&focus)
                     .child(sharex_ui::focus::adorner_for(&focus, &palette))
+                    // The busy overlay is modal: a press neither reaches a row nor gives the list the keyboard.
+                    .when(busy, |d| d.child(div().id("pe-brush-presets-off").absolute().inset_0().occlude()))
                     // The list's keys (`SelectingItemsControl`): Up, Down, Home and End move to a row, which goes on the
                     // tool (`SelectionChanged`) and comes into view.
                     .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, window, cx| {
@@ -272,24 +298,37 @@ impl PhotoEditorWindow {
         }
     }
 
-    /// Brings preset row `row` into view: in the list, then (once that is laid out) the list's row in the panel.
-    fn reveal_preset_row(&mut self, row: usize, window: &mut Window) {
+    /// Brings preset row `row` into view: in the list now, and in the panel once the rows are laid out.
+    fn reveal_preset_row(&mut self, row: usize, _window: &mut Window) {
         self.brushes.list_scroll.scroll_to_item(row);
-        let (list, panel) = (self.brushes.list_scroll.clone(), self.colors.brushes_scroll());
-        window.on_next_frame(move |window, _| {
-            let Some(b) = list.bounds_for_item(row) else { return };
-            let view = panel.bounds();
-            let mut offset = panel.offset();
-            if b.top() < view.top() {
-                offset.y += view.top() - b.top();
-            } else if b.bottom() > view.bottom() {
-                offset.y -= b.bottom() - view.bottom();
-            } else {
-                return;
-            }
-            panel.set_offset(offset);
-            window.refresh();
-        });
+        self.brushes.reveal.set(Some(row));
+    }
+
+    /// After the list in the panel: a row waiting to come into view is laid out by now (the list scrolled to it), so
+    /// the panel's scroller moves to show it.
+    fn reveal_probe(&self) -> impl IntoElement + use<> {
+        let (reveal, rows, panel) = (self.brushes.reveal.clone(), self.brushes.row_bounds.clone(), self.colors.brushes_scroll());
+        gpui::canvas(
+            move |_, window, _| {
+                let Some(row) = reveal.take() else { return };
+                let Some(b) = rows.borrow().get(row).copied() else { return };
+                let view = panel.bounds();
+                let mut offset = panel.offset();
+                if b.top() < view.top() {
+                    offset.y += view.top() - b.top();
+                } else if b.bottom() > view.bottom() {
+                    offset.y -= b.bottom() - view.bottom();
+                } else {
+                    return;
+                }
+                panel.set_offset(offset);
+                window.refresh();
+            },
+            |_, _, _, _| {},
+        )
+        // Out of the column's flow, so it adds no gap.
+        .absolute()
+        .size_0()
     }
 
     /// `tool.Tip = preset.Clone(); tool.Size = preset.Size`.

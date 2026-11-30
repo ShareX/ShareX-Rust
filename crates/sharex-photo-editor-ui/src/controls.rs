@@ -176,6 +176,11 @@ pub fn slider(
             let dragging = dragging.clone();
             move |_, _, _| dragging.set(false)
         })
+        // A release off the slider ends the drag too, also one that comes before the frame after the press.
+        .on_mouse_up_out(MouseButton::Left, {
+            let dragging = dragging.clone();
+            move |_, _, _| dragging.set(false)
+        })
         .on_key_down(key)
         // The focus adorner while the keyboard focused it; Enter goes on to the dialog's default button, as the
         // slider doesn't take it.
