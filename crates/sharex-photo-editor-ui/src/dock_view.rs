@@ -496,6 +496,10 @@ impl PhotoEditorWindow {
         match id {
             "history" => self.history_panel(cx).into_any_element(),
             "layers" => self.layers_panel(window, cx),
+            "channels" => self.channels_panel(window, cx),
+            "paths" => self.paths_panel(cx),
+            "navigator" => self.navigator_panel(window, cx),
+            "info" => self.info_panel(cx),
             _ => div().flex_1().into_any_element(),
         }
     }

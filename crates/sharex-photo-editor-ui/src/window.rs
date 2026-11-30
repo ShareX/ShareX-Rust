@@ -42,6 +42,8 @@ pub struct PhotoEditorWindow {
     pub(crate) dock: crate::dock_view::DockState,
     /// The Layers panel's state.
     pub(crate) layers: crate::layers_panel::LayersPanel,
+    /// The Channels, Paths, Navigator and Info panels' state.
+    pub(crate) side: crate::side_panels::SidePanels,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
     closing_confirmed: bool,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
@@ -161,6 +163,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             closing_confirmed: false,
             dock: crate::dock_view::DockState::new(&settings_panels),
             layers: crate::layers_panel::LayersPanel::new(window, cx),
+            side: Default::default(),
             outline: None,
             ants: Default::default(),
             pending_selection: None,
@@ -261,7 +264,7 @@ impl PhotoEditorWindow {
         if entry.task {
             self.task_result = Some(entry.flattened());
         }
-        for image in entry.display.take_all().into_iter().chain(entry.thumbs.take_all()) {
+        for image in entry.display.take_all().into_iter().chain(entry.thumbs.take_all()).chain(entry.panel_thumbs.take_all()) {
             let _ = window.drop_image(image);
         }
         if let Some((_, _, image)) = self.zoomed.take_if(|(k, _, _)| k.doc == entry.id) {
@@ -502,7 +505,7 @@ impl PhotoEditorWindow {
             self.task_result = Some(entry.flattened());
         }
         for entry in &mut self.docs {
-            for image in entry.display.take_all() {
+            for image in entry.display.take_all().into_iter().chain(entry.thumbs.take_all()).chain(entry.panel_thumbs.take_all()) {
                 let _ = window.drop_image(image);
             }
         }
@@ -1065,6 +1068,11 @@ impl PhotoEditorWindow {
         if self.run_shortcut(e, window, cx) {
             cx.stop_propagation();
         }
+    }
+
+    /// The document point under the pointer last (`Canvas.LastDocPoint`).
+    pub(crate) fn last_doc_point(&self) -> (f64, f64) {
+        self.last_doc_point
     }
 
     /// Whether no main menu is open.

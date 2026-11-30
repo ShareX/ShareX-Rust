@@ -897,7 +897,7 @@ fn min_nan(a: f32, b: f32) -> f32 {
 
 /// A float in a .NET custom format of `decimals` places (`{0:0}`, `{0:0.0}`): .NET first rounds a float to 7
 /// significant digits, then rounds those half away from zero.
-pub(crate) fn dotnet_fixed(v: f32, decimals: usize) -> String {
+pub fn dotnet_fixed(v: f32, decimals: usize) -> String {
     if !v.is_finite() {
         return crate::imaging::filters::dotnet_float(v);
     }

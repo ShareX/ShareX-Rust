@@ -23,6 +23,8 @@ pub struct DocumentEntry {
     pub ants_phase: u8,
     /// The Layers panel's thumbnails of this document.
     pub thumbs: crate::thumbnails::ThumbCache,
+    /// The Channels and Navigator panels' pictures of this document.
+    pub panel_thumbs: crate::side_panels::PanelThumbs,
 }
 
 impl DocumentEntry {
@@ -36,7 +38,7 @@ impl DocumentEntry {
         display.mark_dirty(None, doc.bounds());
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        DocumentEntry { id, doc, view, display, task: false, ants_phase: 0, thumbs: Default::default() }
+        DocumentEntry { id, doc, view, display, task: false, ants_phase: 0, thumbs: Default::default(), panel_thumbs: Default::default() }
     }
 
     /// Takes the document's pending changes into the display (`Document.Invalidated` → `MarkDirty`, inflated by 2px as
