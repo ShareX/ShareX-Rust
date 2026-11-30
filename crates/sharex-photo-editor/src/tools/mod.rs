@@ -23,6 +23,7 @@ mod pen;
 mod ruler;
 mod sampling;
 mod selection;
+mod shape;
 mod slice;
 pub mod view;
 
@@ -48,6 +49,7 @@ pub use fill::{GradientTool, MagicEraserTool, PaintBucketTool};
 pub use frame::FrameTool;
 pub use auto_selection::{MagicWandTool, ObjectSelectionTool, QuickSelectionTool, SelectionBrushTool};
 pub use lasso::{LassoTool, MagneticLassoTool, PolygonalLassoTool};
+pub use shape::{CUSTOM_SHAPES, CustomShape, PathCombine, ShapeKind, ShapeSettings, ShapeTool, ShapeToolMode, set_shape_settings, shape_settings};
 pub use selection::{MarqueeStyle, MarqueeTool, SELECTION_MODES, SelectionBase, SingleLineMarqueeTool, selection_mode_tip};
 pub use manager::{ToolGroup, ToolManager, default_layout, shortcut};
 pub use move_tool::MoveTool;
@@ -462,6 +464,8 @@ pub struct ScreenFigure {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScreenSegment {
     Line(ScreenPoint),
+    /// A quadratic, also how C#'s overlay draws a Skia conic (`QuadraticBezierTo`, without the weight).
+    Quad(ScreenPoint, ScreenPoint),
     Cubic(ScreenPoint, ScreenPoint, ScreenPoint),
 }
 
@@ -563,6 +567,36 @@ impl<'a> Overlay<'a> {
             figures.push(ScreenFigure { start: self.to_screen(first.point), segments, closed: sub.closed });
         }
         self.items.push(OverlayItem::Path { figures, pen, fill });
+    }
+
+    /// `Path(SKPath)`: a Skia path as `OverlayContext.ToGeometry` draws it, a conic as a plain quadratic.
+    pub fn sk_path(&mut self, path: &crate::sk_path::SkPath, pen: OverlayPen) {
+        use crate::sk_path::Verb;
+        let mut figures: Vec<ScreenFigure> = Vec::new();
+        let mut open = false;
+        for v in &path.verbs {
+            match *v {
+                Verb::Move(p) => {
+                    figures.push(ScreenFigure { start: self.to_screen(p), segments: Vec::new(), closed: false });
+                    open = true;
+                }
+                Verb::Line(p) if open => figures.last_mut().unwrap().segments.push(ScreenSegment::Line(self.to_screen(p))),
+                Verb::Quad(c, p) | Verb::Conic(c, p, _) if open => {
+                    let segment = ScreenSegment::Quad(self.to_screen(c), self.to_screen(p));
+                    figures.last_mut().unwrap().segments.push(segment);
+                }
+                Verb::Cubic(a, b, p) if open => {
+                    let segment = ScreenSegment::Cubic(self.to_screen(a), self.to_screen(b), self.to_screen(p));
+                    figures.last_mut().unwrap().segments.push(segment);
+                }
+                Verb::Close if open => {
+                    figures.last_mut().unwrap().closed = true;
+                    open = false;
+                }
+                _ => {}
+            }
+        }
+        self.items.push(OverlayItem::Path { figures, pen, fill: None });
     }
 
     /// `PathAnchors`: each anchor's square (filled when selected), and the handles of selected and smooth anchors.

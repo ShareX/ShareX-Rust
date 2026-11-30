@@ -241,9 +241,70 @@ fn to_bez(sub: &SubPath) -> kurbo::BezPath {
     path
 }
 
+/// A Skia path for linesweeper: conics as the cubic `FromSKPath` makes of them, and every contour closed (PathOps
+/// fills an open one as closed).
+pub(crate) fn sk_to_bez(path: &crate::sk_path::SkPath) -> kurbo::BezPath {
+    use crate::sk_path::Verb;
+    let mut out = kurbo::BezPath::new();
+    let p = |p: Point| kurbo::Point::new(p.x as f64, p.y as f64);
+    let (mut last, mut open) = (Point::default(), false);
+    for v in &path.verbs {
+        match *v {
+            Verb::Move(m) => {
+                if open {
+                    out.close_path();
+                }
+                out.move_to(p(m));
+                (last, open) = (m, true);
+            }
+            Verb::Line(e) if open => {
+                out.line_to(p(e));
+                last = e;
+            }
+            Verb::Quad(c, e) if open => {
+                out.quad_to(p(c), p(e));
+                last = e;
+            }
+            Verb::Conic(c, e, w) if open => {
+                let k = 4.0 / 3.0 * w / (1.0 + w);
+                let c0 = last + Point::new((c.x - last.x) * k, (c.y - last.y) * k);
+                let c1 = e + Point::new((c.x - e.x) * k, (c.y - e.y) * k);
+                out.curve_to(p(c0), p(c1), p(e));
+                last = e;
+            }
+            Verb::Cubic(a, b, e) if open => {
+                out.curve_to(p(a), p(b), p(e));
+                last = e;
+            }
+            Verb::Close if open => {
+                out.close_path();
+                open = false;
+            }
+            _ => {}
+        }
+    }
+    if open {
+        out.close_path();
+    }
+    out
+}
+
+/// A path filled even-odd as linesweeper's non-zero contours (outer ones one way, holes the other), so an operation
+/// on it keeps its holes, as PathOps honours each operand's fill type. `None` when that fails.
+pub(crate) fn even_odd_to_nonzero(path: &kurbo::BezPath) -> Option<kurbo::BezPath> {
+    let contours = std::panic::catch_unwind(|| linesweeper::binary_op(path, &kurbo::BezPath::new(), linesweeper::FillRule::EvenOdd, linesweeper::BinaryOp::Union))
+        .ok()?
+        .ok()?;
+    let mut out = kurbo::BezPath::new();
+    for contour in contours.contours() {
+        out.extend(contour.path.elements().iter().copied());
+    }
+    Some(out)
+}
+
 /// `VectorPath.FromSKPath` over a kurbo path: lines become corners, quadratics their cubic, and a closing anchor on
 /// the first one merges into it.
-fn from_bez(path: &kurbo::BezPath, fill_type: FillType) -> VectorPath {
+pub(crate) fn from_bez(path: &kurbo::BezPath, fill_type: FillType) -> VectorPath {
     let mut result = VectorPath { sub_paths: Vec::new(), fill_type };
     let pt = |p: kurbo::Point| Point::new(p.x as f32, p.y as f32);
     let mut current: Option<usize> = None;
@@ -303,7 +364,7 @@ fn from_bez(path: &kurbo::BezPath, fill_type: FillType) -> VectorPath {
 }
 
 /// `SKPath.Op`: `None` when the operation fails (a panic in the library counts as one too).
-fn path_op(a: &kurbo::BezPath, b: &kurbo::BezPath, op: PathOp) -> Option<kurbo::BezPath> {
+pub(crate) fn path_op(a: &kurbo::BezPath, b: &kurbo::BezPath, op: PathOp) -> Option<kurbo::BezPath> {
     let op = match op {
         PathOp::Union => linesweeper::BinaryOp::Union,
         PathOp::Difference => linesweeper::BinaryOp::Difference,
@@ -750,5 +811,36 @@ impl Tool for DirectSelectionTool {
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PathOp, even_odd_to_nonzero, from_bez, path_op};
+    use crate::geometry::Point;
+    use crate::vector::FillType;
+
+    fn square(path: &mut kurbo::BezPath, x0: f64, y0: f64, x1: f64, y1: f64) {
+        path.move_to((x0, y0));
+        path.line_to((x1, y0));
+        path.line_to((x1, y1));
+        path.line_to((x0, y1));
+        path.close_path();
+    }
+
+    /// An even-odd path whose hole winds the same way as its outline keeps the hole through a combine, as PathOps
+    /// reads each operand with its own fill type.
+    #[test]
+    fn an_even_odd_operand_keeps_its_holes() {
+        let mut ring = kurbo::BezPath::new();
+        square(&mut ring, 0.0, 0.0, 20.0, 20.0);
+        square(&mut ring, 5.0, 5.0, 15.0, 15.0);
+        let mut far = kurbo::BezPath::new();
+        square(&mut far, 30.0, 0.0, 40.0, 10.0);
+        let ring = even_odd_to_nonzero(&ring).unwrap();
+        let combined = from_bez(&path_op(&ring, &far, PathOp::Union).unwrap(), FillType::EvenOdd);
+        assert!(combined.contains(Point::new(2.0, 2.0)));
+        assert!(!combined.contains(Point::new(10.0, 10.0)), "the hole");
+        assert!(combined.contains(Point::new(35.0, 5.0)));
     }
 }

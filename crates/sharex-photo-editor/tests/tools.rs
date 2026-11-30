@@ -297,6 +297,8 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
         match a[0] {
             "doc" => {
                 let (w, h) = (a[1].parse().unwrap(), a[2].parse().unwrap());
+                // The shape tools share their settings, as C#'s statics; each case starts from their defaults.
+                set_shape_settings(ShapeSettings::default());
                 let mut doc = PhotoDocument::with_options(w, h, 72.0, false, None);
                 doc.title = "Test".into();
                 let root = doc.root().id();
@@ -521,6 +523,20 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                 doc.add_to_group(group_id, layer, None);
                 continue;
             }
+            "shapefill" | "shapestroke" => {
+                let color = (a[1] != "none").then(|| {
+                    let v = u32::from_str_radix(&a[1][1..], 16).unwrap();
+                    Color::rgba((v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8)
+                });
+                let mut settings = shape_settings();
+                if a[0] == "shapefill" {
+                    settings.fill = color;
+                } else {
+                    settings.stroke = color;
+                }
+                set_shape_settings(settings);
+                continue;
+            }
             "dumppath" => {
                 let doc = host.document.as_ref().unwrap();
                 let active = match doc.active_path {
@@ -543,7 +559,11 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                 // The combined path's anchors come from another library than C#'s PathOps, so the area they fill is
                 // compared instead, as a mask.
                 let doc = host.document.as_ref().unwrap();
-                let path = doc.active_vector_path().or(doc.work_path.as_ref()).unwrap();
+                let shape = doc.active().and_then(|l| match &l.content {
+                    LayerContent::Shape(s) => Some(&s.path),
+                    _ => None,
+                });
+                let path = doc.active_vector_path().or(shape).or(doc.work_path.as_ref()).unwrap();
                 let mask = mask_ops::from_path(path.to_path().as_ref(), path.fill_type, doc.width(), doc.height(), true);
                 masks.insert(format!("combine/{n}.{step}"), mask.data().to_vec());
                 extra = Some(format!("combine fill={}", path.fill_type.id()));
@@ -738,6 +758,14 @@ fn describe(layer: &Layer) -> String {
             let art = g.artboard_bounds.map_or("-".to_string(), |b| format!("{},{},{},{}", b.left, b.top, b.right, b.bottom));
             format!("group:{art}:{}:{:?}:{}", hex(g.artboard_background), layer.blend_mode, tree(layer))
         }
+        LayerContent::Shape(sh) => format!(
+            "shape:{}:{}:{}:{:?}:{}",
+            sh.fill_color.map_or("-".to_string(), hex),
+            sh.stroke_color.map_or("-".to_string(), hex),
+            bits(sh.stroke_width),
+            sh.stroke_alignment,
+            describe_path(Some(&sh.path))
+        ),
         LayerContent::Frame(f) => {
             let content = f.content.as_ref().map_or("-".to_string(), |c| format!("{}@{}x{}", hash(c.pixmap().data()), c.width(), c.height()));
             let (r, c) = (f.frame, f.content_rect);
@@ -1002,7 +1030,7 @@ fn mask_tolerance(name: &str) -> (u8, usize) {
     // A second Combine over an Exclude result whose hole touches its outline at a point: C#'s PathOps keeps the hole
     // as a contour, which the Combine fills back in; linesweeper splits it into two notched contours (#869).
     // Measured: the 16 pixels of the hole.
-    if name == "combine/87.21" {
+    if name.starts_with("combine/") && name.ends_with(".21") && in_scenario_with(name, "option exclude 3 click; dumpcombine; option combine 0 click; dumpcombine") {
         return (255, 16);
     }
     (0, 0)
@@ -1028,6 +1056,10 @@ fn in_scenario_with(name: &str, step: &str) -> bool {
 fn layer_tolerance(name: &str) -> (u8, usize) {
     if in_gradient_scenario(name) {
         (1, 400)
+    } else if in_scenario_with(name, "tool Ellipse; option mode 0 i:2;") {
+        // The shape tools' Pixels mode fills the shape's path: an ellipse's antialiased edge is tiny-skia's, not
+        // Skia's (#765). Measured: 62 values up to 48 levels apart. The rectangle is exact.
+        (56, 80)
     } else if in_scenario_with(name, "tool Crop; down 236 120") {
         // The case that drags the box round in the rotation band.
         (8, 128)
