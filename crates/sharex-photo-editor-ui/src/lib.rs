@@ -23,6 +23,7 @@ mod edit_dialogs;
 mod select_dialogs;
 mod layer_style;
 mod gradient_editor;
+mod clipboard_edits;
 mod layers_panel;
 mod panel_commands;
 mod side_panels;
