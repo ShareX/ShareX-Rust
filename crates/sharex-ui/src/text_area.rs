@@ -29,6 +29,12 @@
 //! a horizontal wheel, or the wheel with Shift, when the lines are wider than the room (`ScrollContentPresenter`
 //! swaps the delta for Shift); the plain wheel goes on to the section. Measured on the reference (#673): with lines
 //! wider than the room, the collapsed thumb at y=589..590 in the box 298..597, and the expanded row at y=577..592.
+//!
+//! Every box clips its text at that `PART_ScrollViewer`, inside its padding, and draws its bars there too, so a line
+//! that runs off sideways stops at the padding ([`clipped`], #726). Measured on the reference: History statistics
+//! (padding 8) clips at x=358..940 in the box 349..950, the Debug log (padding 9) at 23..826 in 13..836, and the
+//! syntax test's Response text (padding 7) at 225..890, its horizontal bar 225..890 and its thumb at the end reaching
+//! the end of its track.
 
 use crate::fields::text_box_for;
 use gpui::base::input::EditorScrollbarContext;
@@ -40,7 +46,7 @@ use gpui::{
     ParentElement as _, Pixels, Point, Size, Style, Styled as _, Window,
 };
 use sharex_theme::Palette;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -89,7 +95,8 @@ pub fn centred(state: TextareaState, cx: &mut Context<TextareaState>) -> Textare
 /// `text_area`, the [`crate::text_menu::textarea`] of `state`, laid out as `alignment` says. Set the box's padding
 /// and size on what this returns.
 ///
-/// - [`VerticalContent::Top`]: give the text area `h_full`, and the box a height; the text area scrolls inside it.
+/// - [`VerticalContent::Top`]: give the text area `h_full`, and the box a height; the text area scrolls inside it,
+///   [`clipped`] at its text's edges. `size` is the text area's GPUI Kit size.
 /// - [`VerticalContent::Center`]: make `state` with [`centred`], give the text area no height, and the box a
 ///   `min_h` (no `h`): the lines sit in the middle, and the box grows with them past its minimum height. `size` is
 ///   the text area's GPUI Kit size, whose editor padding at the left and right of the text is padding too, so a
@@ -109,7 +116,7 @@ pub fn text_area_box(
 ) -> Div {
     let frame = text_box_for(&state.focus_handle(cx), enabled, p);
     match alignment {
-        VerticalContent::Top => frame.items_start().child(text_area),
+        VerticalContent::Top => frame.items_start().child(clipped(size, text_area)),
         VerticalContent::Center => {
             let inset = size.input_px();
             // Above and below the text: the room a press places the caret from, at the nearest point of the text.
@@ -158,6 +165,76 @@ pub fn text_area_box(
     }
 }
 
+thread_local! {
+    /// The editor padding (left and right, above and below) of the text area being prepainted inside a [`clipped`]
+    /// frame, so [`crate::scroll_bar::text_area`] draws its bars inside the clip.
+    static CLIP: Cell<Option<(Pixels, Pixels)>> = const { Cell::new(None) };
+}
+
+/// The editor padding of the [`clipped`] frame being prepainted, if any.
+pub(crate) fn current_clip() -> Option<(Pixels, Pixels)> {
+    CLIP.with(Cell::get)
+}
+
+/// A multi-line text area of GPUI Kit `size` (its `with_size`), clipped at its text's edges: inside the editor
+/// padding GPUI Kit keeps at its left and right (`input_px`) and above and below (`input_py`), as C#'s `TextBox` clips
+/// at its `PART_ScrollViewer`, which sits inside the box's padding. A line that runs off, or a line scrolled half out
+/// at the top or bottom, stops there instead of running on through the padding to the frame, and the bars of
+/// [`crate::scroll_bar::text_area`] lie along the clip's edges, as the C# bars lie inside the padding.
+///
+/// Put it where the text area went: it fills its parent (`size_full`), as a `h_full` text area does. Give the text
+/// area `h_full`. Presses and the wheel over the editor padding go to the frame (a press there focuses the box and
+/// leaves the caret, [`crate::text_menu::frame`]), as over the C# padding. Every text area that doesn't wrap must be
+/// drawn through this or [`text_area_box`] (`tests/no_wrap_text_clipped.rs`).
+pub fn clipped(size: gpui::component::Size, text_area: impl IntoElement) -> TextClip {
+    let (x, y) = (size.input_px(), size.input_py());
+    let text = div().absolute().top(-y).bottom(-y).left(-x).right(-x).flex().child(text_area);
+    let clip = div().absolute().top(y).bottom(y).left(x).right(x).overflow_hidden().child(text);
+    TextClip { inset: (x, y), child: div().size_full().relative().child(clip).into_any_element() }
+}
+
+/// See [`clipped`]: lays its child out and paints it as it is, and tells the text area's bar renderer the clip while
+/// the child is prepainted (GPUI Kit draws its bar as a child of the text area).
+pub struct TextClip {
+    inset: (Pixels, Pixels),
+    child: AnyElement,
+}
+
+impl IntoElement for TextClip {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for TextClip {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        let outer = CLIP.with(|c| c.replace(Some(self.inset)));
+        self.child.prepaint(window, cx);
+        CLIP.with(|c| c.set(outer));
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.paint(window, cx);
+    }
+}
+
 /// The sideways offset after a wheel step `delta` (GPUI's, x then y, Shift already turned into x) over a centred box
 /// whose text scrolls `range` pixels sideways, scrolled by `offset` (0 or less); none when the step isn't the box's:
 /// the text fits, or the step is mostly up or down, which goes on to the section. A step at the end of the text is
@@ -200,7 +277,7 @@ const BAR_MARGIN: f32 = 10.0;
 
 /// The text area's sideways range from the `content` width and `viewport` width it hands its bar: their difference less
 /// [`BAR_MARGIN`], the scroll limit the text area itself clamps to.
-fn editor_range(content: f32, viewport: f32) -> f32 {
+pub(crate) fn editor_range(content: f32, viewport: f32) -> f32 {
     (content - viewport - BAR_MARGIN).max(0.0)
 }
 

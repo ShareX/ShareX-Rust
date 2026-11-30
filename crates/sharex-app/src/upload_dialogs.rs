@@ -440,7 +440,7 @@ impl UploadDialog {
                     .px(px(2.0))
                     .py(px(4.0))
                     .font_weight(FontWeight::NORMAL)
-                    .child(sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).aria_label(name).readonly(readonly).h_full(), state)),
+                    .child(sharex_ui::text_area::clipped(gpui::component::Size::Medium, sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).aria_label(name).readonly(readonly).h_full(), state))),
             )
             .into_any_element()
     }
@@ -1450,7 +1450,7 @@ impl PromptDialog {
                         .text_size(px(12.0))
                         .font_weight(FontWeight::NORMAL)
                         // Named after the title above it (D034). Cascadia Mono 12 lines are 14 apart in ShareX.
-                        .child(sharex_ui::text_menu::textarea(Textarea::new(textarea).appearance(false).aria_label(output_box_display_title(title).to_string()).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(14.0)).h_full(), textarea)),
+                        .child(sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(Textarea::new(textarea).appearance(false).aria_label(output_box_display_title(title).to_string()).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(14.0)).h_full(), textarea))),
                 )
                 .into_any_element(),
             PromptBody::Email { to_email, subject, message } => {
