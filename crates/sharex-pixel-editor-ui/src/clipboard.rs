@@ -23,18 +23,31 @@ fn signature(image: &PixelBuffer) -> (i32, i32, u32) {
     (image.width(), image.height(), image.get(image.width() / 2, image.height() / 2))
 }
 
-/// The image on the system clipboard, as straight ARGB (`ClipboardHelpers.TryGetImage`): its bitmap, read through the
-/// backend `sharex_core::clipboard` writes with, or else the first image file of its file list; `None` without either.
+/// The image on the system clipboard, as straight ARGB (`ClipboardHelpers.TryGetImage`), or `None` without one:
+/// - its bitmap, read through the backend `sharex_core::clipboard` writes with (arboard), so a copy's signature and the
+///   paste see the same thing;
+/// - else a bitmap in a format arboard can't read (it takes only PNG on Linux), as GPUI decodes it;
+/// - else the first image file of its file list (arboard's, which X11 and Wayland have; then GPUI's).
 fn system_image(cx: &gpui::App) -> Option<PixelBuffer> {
-    let bitmap = arboard::Clipboard::new().ok().and_then(|mut c| c.get_image().ok());
-    if let Some(i) = bitmap {
+    let mut clipboard = arboard::Clipboard::new().ok();
+    if let Some(i) = clipboard.as_mut().and_then(|c| c.get_image().ok()) {
         return image::RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()).map(|i| from_rgba(&i));
     }
-    let item = cx.read_from_clipboard()?;
-    let file = item.entries().iter().find_map(|e| match e {
-        ClipboardEntry::ExternalPaths(paths) => paths.paths().iter().find(|p| sharex_core::files::is_image_file(p)).cloned(),
+    let item = cx.read_from_clipboard();
+    let entries = item.as_ref().map_or(&[][..], |i| i.entries());
+    if let Some(image) = entries.iter().find_map(|e| match e {
+        ClipboardEntry::Image(image) => image::load_from_memory(&image.bytes).ok(),
         _ => None,
+    }) {
+        return Some(from_rgba(&image.to_rgba8()));
+    }
+    let files = clipboard.as_mut().and_then(|c| c.get().file_list().ok()).filter(|f| !f.is_empty()).or_else(|| {
+        entries.iter().find_map(|e| match e {
+            ClipboardEntry::ExternalPaths(paths) => Some(paths.paths().to_vec()),
+            _ => None,
+        })
     })?;
+    let file = files.into_iter().find(|p| sharex_core::files::is_image_file(p))?;
     image::open(&file).ok().map(|i| from_rgba(&i.to_rgba8()))
 }
 
