@@ -8,7 +8,7 @@
 //! SemiBold 13 is 69.15 unkerned and 68.94 kerned, and the reference's label is 69 wide.
 
 use gpui::{
-    px, App, Bounds, Element, ElementId, FontFeatures, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, ShapedLine,
+    px, App, Bounds, Element, ElementId, FontFeatures, GlobalElementId, InspectorElementId, LayoutId, Pixels, SharedString, ShapedLine,
     Style, TextAlign, Window,
 };
 use std::cell::Cell;

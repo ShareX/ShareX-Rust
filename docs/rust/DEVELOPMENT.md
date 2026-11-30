@@ -67,6 +67,11 @@ When you move to a new GPUI Kit version, update `sharex` as `PATCHES.md` describ
 `Platform` trait: compare the trait with the old version, because a new method that has a default builds without being
 passed through.
 
+A build and its tests don't show what the app looks like, so compare screenshots of the old and the new version after
+an upgrade. With 0.12.0 everything built and passed while the text in every text box was near black on the dark theme:
+GPUI Kit now paints it in its own theme's colour. `sharex_ui::text_menu::inherit_text_color` gives it back the colour of
+the box around it, and `crates/sharex-ui/tests/text_box_colour.rs` checks that in a headless window.
+
 ## A string that exists only in the Rust app
 
 UI strings come from the original RESX catalogs under `legacy/`, which we do not edit. For a string the C# app does not

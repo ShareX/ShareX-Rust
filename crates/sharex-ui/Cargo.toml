@@ -31,3 +31,7 @@ serde_json.workspace = true
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 # The `#[implement]` macro of the file drag's drop source names `windows_core`, which `windows` re-exports.
 windows-core = "0.62"
+
+[dev-dependencies]
+# GPUI's headless test windows (`tests/text_box_colour.rs`).
+gpui = { workspace = true, features = ["test-support"] }
