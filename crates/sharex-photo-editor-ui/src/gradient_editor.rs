@@ -263,7 +263,8 @@ impl Render for GradientEditorView {
             let color = g.sample(0.5);
             g.stops.push(GradientStop::new(0.5, color));
             drop(g);
-            let _ = v;
+            // `RebuildStops`: a drag under way on a row's slider ends with the old rows.
+            v.rebuild_stops();
             cx.notify();
         }));
         div()

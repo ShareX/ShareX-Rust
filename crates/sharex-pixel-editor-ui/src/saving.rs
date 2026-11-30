@@ -111,7 +111,10 @@ impl PixelEditorWindow {
                 if with.exists() {
                     let dir = with.parent().map(Path::to_path_buf).unwrap_or_default();
                     let name = with.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    chosen = match this.update(cx, |_, cx| save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx)) {
+                    chosen = match this.update(cx, |_, cx| {
+                        sharex_photo_editor_ui::dialogs::system_dialog_opened();
+                        save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx)
+                    }) {
                         Ok(receiver) => receiver.await.ok().and_then(|r| r.ok()).flatten(),
                         Err(_) => None,
                     };
