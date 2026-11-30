@@ -10,7 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gpui::component::input::{InputEvent, InputState};
+use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString,
@@ -62,6 +62,8 @@ enum Control {
     Check { label: SharedString, value: Rc<Cell<bool>> },
     Combo(Combo),
     Text { input: Entity<InputState>, _subscription: Subscription },
+    /// `Form.Text(multiline: true)`: lines that wrap, at least 80 high.
+    TextArea { state: Entity<TextareaState>, _subscription: Subscription },
     Note(SharedString),
     /// A colour (ARGB) and the picker's title.
     Color { value: Rc<Cell<u32>>, title: SharedString },
@@ -82,6 +84,8 @@ pub struct FormView {
     menu: Option<(usize, Point<Pixels>, Entity<FlyoutMenu>)>,
     /// The first text box takes the keyboard with its text selected when the form first shows.
     focus_first: Option<Entity<InputState>>,
+    /// The same for a multi-line first box.
+    focus_first_area: Option<Entity<TextareaState>>,
     label_width: f32,
 }
 
@@ -89,7 +93,7 @@ impl FormView {
     /// A form filled by `build`, in the dialog's window.
     pub fn build(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut FormView, &mut Window, &mut Context<FormView>)) -> Entity<FormView> {
         cx.new(|cx| {
-            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), menu: None, focus_first: None, label_width: 0.0 };
+            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), menu: None, focus_first: None, focus_first_area: None, label_width: 0.0 };
             build(&mut form, window, cx);
             form
         })
@@ -165,6 +169,23 @@ impl FormView {
             self.focus_first = Some(input.clone());
         }
         self.push(Some(label.into()), Control::Text { input, _subscription: subscription })
+    }
+
+    /// `AddRow(label, TextBox)` with `AcceptsReturn` (`Form.Text(..., multiline: true)`): lines that wrap, Enter a new
+    /// line, at least 80 high; as the first box of a form it takes the keyboard with its text selected.
+    pub fn text_area(&mut self, label: impl Into<SharedString>, value: Rc<RefCell<String>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        let state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true).default_value(value.borrow().clone()));
+        let index = self.rows.len();
+        let subscription = cx.subscribe_in(&state, window, move |form: &mut FormView, state, e: &InputEvent, window, cx| {
+            if let InputEvent::Change = e {
+                *value.borrow_mut() = state.read(cx).value().to_string();
+                form.changed_row(index, window, cx);
+            }
+        });
+        if self.rows.is_empty() {
+            self.focus_first_area = Some(state.clone());
+        }
+        self.push(Some(label.into()), Control::TextArea { state, _subscription: subscription })
     }
 
     /// `Form.Color`: a 48 by 22 swatch of the colour (ARGB) over a checker, which opens the colour picker titled with
@@ -406,6 +427,23 @@ impl FormView {
                     ))
                     .into_any_element()
             }
+            Control::TextArea { state, .. } => {
+                // The one-line box's frame, at least 80 high, the lines from the top.
+                let focused = state.read(cx).focus_handle(cx).is_focused(window);
+                let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+                let area = gpui::component::Sizable::with_size(Textarea::new(state).appearance(false), gpui::component::Size::XSmall).w_full().h_full();
+                div()
+                    .w_full()
+                    .min_h(px(80.0))
+                    .rounded(px(2.0))
+                    .bg(hsla(c::FIELD))
+                    .text_color(hsla(c::TEXT))
+                    .flex()
+                    .items_start()
+                    .map(|d| if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)).py(px(1.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)).py(px(2.0)) })
+                    .child(div().w_full().min_h(px(74.0)).child(sharex_ui::text_menu::textarea(area, state)))
+                    .into_any_element()
+            }
             // The grid cell holds it to the form's width, where it wraps (`MaxWidth = 380` within the cell).
             Control::Note(text) => div().min_w_0().max_w(px(380.0)).text_color(hsla(c::TEXT_DIM)).child(text.clone()).into_any_element(),
             Control::Color { value, title } => {
@@ -541,6 +579,12 @@ fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Conte
 
 impl Render for FormView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(state) = self.focus_first_area.take() {
+            state.update(cx, |s, cx| {
+                s.focus(window, cx);
+                s.select_all(window, cx);
+            });
+        }
         if let Some(input) = self.focus_first.take() {
             input.update(cx, |s, cx| {
                 s.focus(window, cx);

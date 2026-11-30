@@ -8080,10 +8080,12 @@ dependencies = [
  "sharex-core",
  "sharex-icons",
  "sharex-l10n",
+ "sharex-photo-editor",
  "sharex-photo-editor-ui",
  "sharex-pixel-editor",
  "sharex-theme",
  "sharex-ui",
+ "tiny-skia",
 ]
 
 [[package]]
