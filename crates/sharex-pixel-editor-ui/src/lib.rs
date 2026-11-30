@@ -12,6 +12,7 @@
 //! ([`layout`]), what the start screen offers ([`start`]), the canvas's picture ([`picture`]) and the texts of the
 //! tabs and the status bar ([`documents`]).
 
+mod brush_library;
 mod canvas;
 pub mod documents;
 pub mod layout;
@@ -26,6 +27,7 @@ pub mod start;
 mod start_screen;
 mod tool_input;
 mod tool_overlays;
+mod toolbar;
 mod window;
 
 pub use window::PixelEditorWindow;
