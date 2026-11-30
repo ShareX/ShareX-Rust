@@ -619,9 +619,14 @@ impl ColorPickerView {
             .text_color(hsla(c::WHITE))
             .child(glyph)
             .child(label)
+            // A change of mode (`IsCheckedChanged`, so not a press on the checked one) refreshes every box and the hex.
             .on_click(cx.listener(move |v, _, _, cx| {
+                if v.picker.borrow().mode == mode {
+                    return;
+                }
                 v.picker.borrow_mut().set_mode(mode);
                 v.shown = None;
+                v.shown_hex.clear();
                 cx.notify();
             }))
             .on_key_down(|e: &gpui::KeyDownEvent, _, cx| {
@@ -773,6 +778,7 @@ impl Render for ColorPickerView {
             let _ = view.update(cx, |v, cx| {
                 v.picker.borrow_mut().set_web_only(on);
                 v.shown = None;
+                v.shown_hex.clear();
                 cx.notify();
             });
         });
@@ -780,8 +786,13 @@ impl Render for ColorPickerView {
         let view = cx.entity().downgrade();
         let slider = controls::slider("pe-picker-alpha", &self.alpha_focus, &self.alpha_slider, alpha, 0.0, 100.0, move |value, _, cx| {
             let _ = view.update(cx, |v, cx| {
+                // `ValueChanged`: only a new value refreshes.
+                if v.picker.borrow().a == value / 100.0 {
+                    return;
+                }
                 v.picker.borrow_mut().a = value / 100.0;
                 v.shown = None;
+                v.shown_hex.clear();
                 cx.notify();
             });
         }, cx);
@@ -809,6 +820,7 @@ impl Render for ColorPickerView {
                     let on = !v.picker.borrow().web_only;
                     v.picker.borrow_mut().set_web_only(on);
                     v.shown = None;
+                    v.shown_hex.clear();
                     cx.notify();
                 }
             }))
