@@ -70,6 +70,8 @@ pub(crate) struct OptionsBar {
     combo_widths: HashMap<&'static str, Rc<Cell<f32>>>,
     popup: Option<Popup>,
     scrub: Option<Scrub>,
+    /// The brush picker's flyout and tip pictures.
+    pub(crate) brush: crate::brush_picker::BrushPickerState,
 }
 
 /// .NET's `decimal.ToString(format)` for the formats the tools use: `0` digits that always show, `#` digits that show
@@ -156,6 +158,7 @@ impl PhotoEditorWindow {
     pub(crate) fn close_options_popup(&mut self) {
         self.options.popup = None;
         self.options.scrub = None;
+        self.close_brush_picker();
     }
 
     /// Whether a number or text box of the bar has the keyboard.
@@ -172,13 +175,13 @@ impl PhotoEditorWindow {
     /// The layer under the bar's open preset menu or slider flyout: a press outside closes it and goes no further
     /// (`Popup` light dismiss). A combo's list has its own.
     pub(crate) fn options_popup_layer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if !matches!(self.options.popup, Some(Popup::Preset(_) | Popup::Slider(_))) {
+        if !matches!(self.options.popup, Some(Popup::Preset(_) | Popup::Slider(_))) && !self.options.brush.open {
             return None;
         }
         let view = cx.entity().downgrade();
         Some(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
             let _ = view.update(cx, |v, cx| {
-                v.options.popup = None;
+                v.close_options_popup();
                 cx.notify();
             });
         }))
@@ -449,22 +452,7 @@ impl PhotoEditorWindow {
                 });
                 out.push(div().flex_none().flex().items_center().children(buttons).into_any_element());
             }
-            ToolOption::BrushPicker { size, .. } => {
-                // The picker's flyout comes in the next part (#122 part 6c2); the button shows the size meanwhile.
-                let button = sharex_ui::a11y::button(div().id("pe-opt-brush"), tr(s::OptionsBuilder_BrushPresetPickerTip))
-                    .flex_none()
-                    .h(px(30.0))
-                    .px(px(4.0))
-                    .rounded(px(3.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .hover(|s| s.bg(hsla(c::HOVER)))
-                    .tooltip(tooltip(tr(s::OptionsBuilder_BrushPresetPickerTip)))
-                    .child(div().text_size(px(11.0)).child(format_number(size as f64, "0")))
-                    .child(icon(icons::CHEVRON_DOWN, 10.0, c::TEXT));
-                out.push(button.into_any_element());
-            }
+            ToolOption::BrushPicker { preset, size, .. } => out.push(self.brush_picker(preset, size, window, cx)),
         }
     }
 
@@ -760,7 +748,7 @@ fn preset_menu_look(cx: &App) -> Rc<sharex_ui::flyout::MenuLook> {
 
 /// The slider flyout's padding round the 180 by 18 slider, measured on the C# flyout (196 by 38 with its border, 1
 /// under the chevron).
-const FLYOUT_PADDING: (f32, f32) = (7.0, 9.0);
+pub(crate) const FLYOUT_PADDING: (f32, f32) = (7.0, 9.0);
 
 /// `Label`: a text block 4 from what's before it, with its tooltip.
 fn label(text: String, tip: Option<String>) -> gpui::Stateful<gpui::Div> {
