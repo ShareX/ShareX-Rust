@@ -808,16 +808,17 @@ impl PixelEditorWindow {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            // `SmallChange` a cell, `LargeChange` the viewport less a cell, at least a cell, in each bar's units.
+            // `SmallChange` a cell, `LargeChange` the viewport less a cell, at least a cell, in each bar's units. The
+            // wheel is the grid's own (above), so the bars leave it alone.
             .child({
                 let h = AxisHandle { scroll: scroll.clone(), vertical: false };
                 let (k, view) = (h.scale(), (gw - HEADER_WIDTH).max(0.0));
-                sharex_ui::scroll_bar::both(&h).steps(cell * k, cell.max(view - cell) * k).id("px-timeline-hbar")
+                sharex_ui::scroll_bar::both(&h).steps(cell * k, cell.max(view - cell) * k).own_wheel().id("px-timeline-hbar")
             })
             .child({
                 let v = AxisHandle { scroll: scroll.clone(), vertical: true };
                 let (k, view) = (v.scale(), (gh - TOP_HEIGHT).max(0.0));
-                sharex_ui::scroll_bar::both(&v).steps(cell * k, cell.max(view - cell) * k).id("px-timeline-vbar")
+                sharex_ui::scroll_bar::both(&v).steps(cell * k, cell.max(view - cell) * k).own_wheel().id("px-timeline-vbar")
             })
             // A press dragging follows the pointer anywhere until its button comes up (`Pointer.Capture`). The
             // listeners are there whenever the grid is, so a release in the same frame as its press isn't missed.
