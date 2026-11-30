@@ -217,8 +217,12 @@ impl FormView {
     fn parse_number(&self, row: usize, text: &str) -> Option<i32> {
         let number = self.number_at(row)?;
         let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
-        // `(int)(box.Value ?? value)` truncates a fraction.
-        (n >= number.min as f64 && n <= number.max as f64).then_some(n.trunc() as i32)
+        if n < number.min as f64 || n > number.max as f64 {
+            return None;
+        }
+        // `Form.Number`'s `(int)(box.Value ?? value)` truncates a fraction; `Form.Slider` rounds it (`Math.Round`).
+        let slider = matches!(self.rows.get(row).map(|r| &r.control), Some(Control::Slider { .. }));
+        Some(if slider { n.round_ties_even() } else { n.trunc() } as i32)
     }
 
     /// A number row's value.

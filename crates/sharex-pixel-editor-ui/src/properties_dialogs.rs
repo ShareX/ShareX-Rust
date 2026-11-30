@@ -149,8 +149,8 @@ impl PixelEditorWindow {
             form.on_any_change(move |_, _, cx| {
                 let percent = preview.get();
                 let _ = owner.update(cx, |v, cx| {
-                    if v.editor.view().map(|v| v.id()) == view_id {
-                        sharex_pixel_editor::commands::preview_cel_opacity(&mut v.editor, layer, frame, percent);
+                    if let Some(id) = view_id {
+                        sharex_pixel_editor::commands::preview_cel_opacity(&mut v.editor, id, layer, frame, percent);
                         cx.notify();
                     }
                 });

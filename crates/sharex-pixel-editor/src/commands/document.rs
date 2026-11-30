@@ -457,11 +457,13 @@ pub fn set_layer_properties(editor: &mut Editor, layer: LayerId, p: &LayerProper
 }
 
 /// `CelPropertiesAsync`'s live preview: the cel of `layer` at `frame` drawn at `percent` opacity, not recorded.
-pub fn preview_cel_opacity(editor: &mut Editor, layer: LayerId, frame: i32, percent: i32) {
-    let Some(sprite) = editor.sprite_mut() else { return };
-    let Some(cel) = sprite.pixel_layer_mut(layer).and_then(|p| p.cels.get_mut(frame as usize)).and_then(|c| c.as_mut()) else { return };
+/// The preview is on view `view`'s sprite, active or not (the dialog keeps working on the sprite it was opened for).
+pub fn preview_cel_opacity(editor: &mut Editor, view: u64, layer: LayerId, frame: i32, percent: i32) {
+    let Some(v) = editor.view_by_id_mut(view) else { return };
+    let Some(cel) = v.sprite.pixel_layer_mut(layer).and_then(|p| p.cels.get_mut(frame as usize)).and_then(|c| c.as_mut()) else { return };
     cel.opacity = opacity_of_percent(percent);
-    sprite.touch();
+    v.sprite.touch();
+    v.mark_dirty(None);
     editor.invalidate_canvas(None);
 }
 

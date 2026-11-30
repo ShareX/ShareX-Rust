@@ -346,6 +346,11 @@ impl DialogView {
     /// Enter presses the default button (`IsDefault`) unless a focused button takes it; Escape cancels (`IsCancel`,
     /// and `ShowAsync`'s own Escape).
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A dialog of this dialog's own (the colour picker over a form) has the keys; this one takes none meanwhile.
+        if blocks(window.window_handle(), cx) {
+            cx.stop_propagation();
+            return;
+        }
         let m = &e.keystroke.modifiers;
         if m.control || m.alt || m.platform {
             return;
