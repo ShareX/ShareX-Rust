@@ -78,15 +78,28 @@ pub(crate) struct PropertiesPanel {
     shown_for: Option<(u64, Option<sharex_photo_editor::layer::LayerId>, bool)>,
     /// An adjustment layer's editor, made for the layer shown, and the settings it edits.
     adjustment_form: Option<(gpui::Entity<crate::form::FormView>, Rc<std::cell::RefCell<sharex_photo_editor::adjustment::AdjustmentSettings>>)>,
-    /// The document's selection Match Color's editor was made for (its mask's identity): another one makes it again,
-    /// as C#'s `Refresh` on a selection change does.
-    adjustment_selection: Option<usize>,
+    /// Whether the document had a selection when Match Color's editor was made: a selection made or dropped makes it
+    /// again (Use Selection in Target follows it), as C#'s `Refresh` after the selection's history step does.
+    adjustment_selection: Option<bool>,
     /// The text layer's content box and its change subscription, made for the layer shown.
     text_area: Option<(gpui::Entity<gpui::component::input::TextareaState>, gpui::Subscription)>,
     /// `_pendingHistory`, recorded once no change came for [`SETTLE_MS`].
     pending: Option<String>,
     generation: u64,
     drawn: bool,
+}
+
+impl PhotoEditorWindow {
+    /// Drops an adjustment layer's editor made for document `doc_id`, which is closing, with its images, whether or not
+    /// the panel shows.
+    pub(crate) fn release_properties_for(&mut self, doc_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.properties.shown_for.is_some_and(|(id, _, _)| id == doc_id) {
+            self.properties.shown_for = None;
+            if let Some((form, _)) = self.properties.adjustment_form.take() {
+                form.read(cx).release_images(window);
+            }
+        }
+    }
 }
 
 impl PropertiesPanel {
@@ -374,7 +387,7 @@ impl PhotoEditorWindow {
         if crate::adjustment_editor::PORTED_KINDS.contains(&kind) {
             // Settings changed elsewhere (an undo, the History panel): the editor is made again from the layer's, as
             // `Refresh` builds it. Not while the panel's own change waits to be recorded.
-            let selection = self.docs[i].doc.selection().map(|m| m.as_data() as *const _ as usize);
+            let selection = Some(self.docs[i].doc.has_selection());
             let stale_settings = self.properties.pending.is_none() && self.properties.adjustment_form.as_ref().is_some_and(|(_, shared)| *shared.borrow() != settings);
             // Match Color's editor reads the selection (Use Selection in Target and its measure).
             let stale_selection = kind == sharex_photo_editor::adjustment::AdjustmentKind::MatchColor && selection != self.properties.adjustment_selection;

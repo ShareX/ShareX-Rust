@@ -69,10 +69,12 @@ pub(crate) struct Host {
 /// What Match Color's editor reads of the editor (`IEditorHost`): the target document, its active layer and selection,
 /// and the open documents a source can come from.
 pub(crate) struct MatchContext {
+    pub target_doc: u64,
     /// `"{DisplayName} ({ActiveLayer.Name}, RGB/8)"`.
     pub label: String,
-    pub size: (i32, i32),
-    pub target_selection: Option<sharex_photo_editor::surface::Mask>,
+    /// Whether the target has a selection (Use Selection in Target is enabled); the selection itself is read when
+    /// measured, as `SelectionAt` reads it.
+    pub target_has_selection: bool,
     /// `editor.Views`, in tab order.
     pub docs: Vec<MatchDoc>,
 }
@@ -110,17 +112,15 @@ impl PhotoEditorWindow {
                     .collect(),
             })
             .collect();
-        Some(Rc::new(MatchContext { label, size: (doc.width(), doc.height()), target_selection: doc.selection().cloned(), docs }))
+        Some(Rc::new(MatchContext { target_doc: entry.id, label, target_has_selection: doc.has_selection(), docs }))
     }
 }
 
-/// `MatchColorEditor.MeasureTarget`: the target's statistics into the settings, over the target's selection when
-/// `use_selection` and the image is the document's size.
-fn measure_target(settings: &mut AdjustmentSettings, target: Option<&tiny_skia::Pixmap>, context: Option<&MatchContext>, use_selection: bool) {
+/// `MatchColorEditor.MeasureTarget`: the target's statistics into the settings, over the document's selection when
+/// `use_selection` and the image is the document's size (`doc_size`).
+fn measure_target(settings: &mut AdjustmentSettings, target: Option<&tiny_skia::Pixmap>, selection: Option<&sharex_photo_editor::surface::Mask>, doc_size: (i32, i32), use_selection: bool) {
     let Some(target) = target else { return };
-    let mask = context
-        .filter(|c| use_selection && (target.width() as i32, target.height() as i32) == c.size)
-        .and_then(|c| c.target_selection.as_ref());
+    let mask = selection.filter(|_| use_selection && (target.width() as i32, target.height() as i32) == doc_size);
     let weight = |x: i32, y: i32| mask.map_or(1.0, |m| m.get(x, y) as f32 / 255.0);
     if let Some(statistics) = color_match::measure(target, mask.map(|_| &weight as adjustments::Weight)) {
         color_match::store(settings, "target", statistics);
@@ -750,7 +750,7 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
     let source_row = form.check(tr(s::MatchColorEditor_UseSourceSelection), use_source.clone());
     form.set_enabled(source_row, false, cx);
     let target_row = form.check(tr(s::MatchColorEditor_UseTargetSelection), use_target.clone());
-    form.set_enabled(target_row, context.as_ref().is_some_and(|c| c.target_selection.is_some()), cx);
+    form.set_enabled(target_row, context.as_ref().is_some_and(|c| c.target_has_selection), cx);
     let names: Vec<SharedString> = std::iter::once(SharedString::from(tr(s::PropertiesPanel_None))).chain(context.iter().flat_map(|c| c.docs.iter().map(|d| d.name.clone()))).collect();
     let (doc_choice, layer_choice) = (Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize)));
     let doc_row = form.combo(tr(s::MatchColorEditor_SourceColon), names, doc_choice.clone());
@@ -782,6 +782,7 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
                 changed(cx);
                 return;
             };
+            let for_changed = changed.clone();
             let layer = layer_choice.get().checked_sub(1).and_then(|i| layers.get(i)).map(|(id, _)| *id);
             let (settings, changed, preview, size, use_source, form_view) = (settings.clone(), changed.clone(), preview.clone(), size.clone(), use_source.clone(), cx.entity().downgrade());
             cx.defer(move |cx| {
@@ -789,7 +790,11 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
                     .update(cx, |v, _, _| v.docs.iter().find(|e| e.id == doc_id).map(|e| measure_source(&e.doc, layer, use_source.get())))
                     .ok()
                     .flatten();
-                let Some((statistics, thumbnail)) = measured else { return };
+                // The document was closed since the list was made: no source, as with None.
+                let Some((statistics, thumbnail)) = measured else {
+                    for_changed(cx);
+                    return;
+                };
                 if let Some(statistics) = statistics {
                     color_match::store(&mut settings.borrow_mut(), "source", statistics);
                     settings.borrow_mut().set("hasSource", 1.0);
@@ -806,10 +811,20 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
         form.on_change(source_row, move |form, _, cx| measure(form, cx));
     }
     {
-        let (settings, changed, target, context, use_target) = (settings.clone(), changed.clone(), target.clone(), context.clone(), use_target.clone());
+        let (settings, changed, target, use_target) = (settings.clone(), changed.clone(), target.clone(), use_target.clone());
+        let target_doc = context.as_ref().map(|c| c.target_doc);
         form.on_change(target_row, move |_, _, cx| {
-            measure_target(&mut settings.borrow_mut(), target.as_deref(), context.as_deref(), use_target.get());
-            changed(cx);
+            // The document's selection as it is now, read from the editor after the event.
+            let (settings, changed, target, use_target) = (settings.clone(), changed.clone(), target.clone(), use_target.clone());
+            cx.defer(move |cx| {
+                let selection = editor
+                    .update(cx, |v, _, _| v.docs.iter().find(|e| Some(e.id) == target_doc).map(|e| (e.doc.selection().cloned(), (e.doc.width(), e.doc.height()))))
+                    .ok()
+                    .flatten();
+                let (mask, size) = selection.unwrap_or((None, (0, 0)));
+                measure_target(&mut settings.borrow_mut(), target.as_deref(), mask.as_ref(), size, use_target.get());
+                changed(cx);
+            });
         });
     }
     {
@@ -826,7 +841,7 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
         });
     }
     form.on_change(layer_row, move |form, _, cx| measure(form, cx));
-    measure_target(&mut settings.borrow_mut(), target.as_deref(), context.as_deref(), false);
+    measure_target(&mut settings.borrow_mut(), target.as_deref(), None, (0, 0), false);
 }
 
 /// A `TextBlock.header`: semibold, #EDEDED.
@@ -1167,18 +1182,17 @@ mod tests {
         target.pixels_mut()[0] = tiny_skia::PremultipliedColorU8::from_rgba(255, 0, 0, 255).unwrap();
         target.pixels_mut()[1] = tiny_skia::PremultipliedColorU8::from_rgba(0, 0, 255, 255).unwrap();
         let selection = sharex_photo_editor::surface::Mask::from_data(2, 1, vec![255, 0]);
-        let context = |size| MatchContext { label: String::new(), size, target_selection: Some(selection.clone()), docs: Vec::new() };
-        let measured = |context: &MatchContext, on| {
+        let measured = |size, on| {
             let mut s = AdjustmentSettings::new(AdjustmentKind::MatchColor);
-            measure_target(&mut s, Some(&target), Some(context), on);
+            measure_target(&mut s, Some(&target), Some(&selection), size, on);
             (s.get("target.meanA", 0.0), s.get("target.deviationA", 0.0))
         };
-        let whole = measured(&context((2, 1)), false);
+        let whole = measured((2, 1), false);
         // Over the selection: the red pixel alone, so no spread.
-        let selected = measured(&context((2, 1)), true);
+        let selected = measured((2, 1), true);
         assert!(whole.1 > 1.0 && selected.1 < 0.1 && selected.0 > whole.0, "{whole:?} {selected:?}");
         // An image of another size than the document (a smart object's source) is measured whole.
-        assert_eq!(measured(&context((4, 4)), true), whole);
+        assert_eq!(measured((4, 4), true), whole);
     }
 
     #[test]

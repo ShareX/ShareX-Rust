@@ -325,6 +325,7 @@ impl PhotoEditorWindow {
             return;
         }
         let mut entry = self.docs.remove(index);
+        self.release_properties_for(entry.id, window, cx);
         // The traced selection goes with its document (the start screen draws no canvas to drop it).
         self.outline = None;
         self.ants.borrow_mut().clear();
