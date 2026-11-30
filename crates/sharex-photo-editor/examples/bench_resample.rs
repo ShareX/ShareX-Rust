@@ -1,4 +1,5 @@
-//! Times the resampler (`resample.rs`) on a 1920 x 1080 layer, the calls #762 measured against SkiaSharp:
+//! Times the resampler (`resample.rs`) on a 1920 x 1080 layer, the calls #762 measured against SkiaSharp, and the
+//! antialiased rotated, skewed and perspective draws whose edges come from Skia's path fill (#732):
 //! `cargo run --release -p sharex-photo-editor --example bench_resample`.
 
 use std::hint::black_box;
@@ -8,7 +9,8 @@ use sharex_photo_editor::geometry::Matrix;
 use sharex_photo_editor::imaging::image_ops;
 use sharex_photo_editor::resample::ResampleMethod;
 use sharex_photo_editor::tiny_skia::Pixmap;
-use sharex_photo_editor::{Mask, color, transforms};
+use sharex_photo_editor::{Mask, Point, Rect, SmartObjectContent, Surface, color, transforms};
+use sharex_photo_editor::tiny_skia::Transform;
 
 const W: i32 = 1920;
 const H: i32 = 1080;
@@ -49,4 +51,22 @@ fn main() {
     let nudge = Matrix::translation(3.0, -2.0);
     time("Mask moved by whole pixels", || drop(black_box(transforms::transform_mask(&mask, &nudge, W, H, false))));
     time("Mask rotated 10 degrees, antialiased", || drop(black_box(transforms::transform_mask(&mask, &rotate, W, H, true))));
+    let skew = Matrix::new([1.0, 0.3, 2.0, 0.0, 1.0, 3.5, 0.0, 0.0, 1.0]);
+    time("Skew, bicubic", || drop(black_box(transforms::transform_image(&surface, &skew, W, H, ResampleMethod::Bicubic))));
+    let quad = [Point::new(40.0, 20.0), Point::new(1800.0, 90.0), Point::new(1700.0, 1000.0), Point::new(120.0, 1060.0)];
+    let warp = transforms::rect_to_quad(Rect::from_xywh(0.0, 0.0, W as f32, H as f32), &quad);
+    time("Perspective warp, bicubic", || drop(black_box(transforms::transform_image(&surface, &warp, W, H, ResampleMethod::Bicubic))));
+    // A smart object drawn by the compositor (`RenderContent`): rotated, then through perspective.
+    let mut smart = SmartObjectContent::new(Surface::from_pixmap(surface.clone()));
+    let mut target = Pixmap::new(W as u32, H as u32).unwrap();
+    smart.transform = Matrix::rotation_degrees(10.0);
+    time("Smart object rotated 10 degrees", || {
+        target.fill(sharex_photo_editor::tiny_skia::Color::TRANSPARENT);
+        smart.render(black_box(&mut target), Transform::identity());
+    });
+    smart.transform = warp;
+    time("Smart object through perspective", || {
+        target.fill(sharex_photo_editor::tiny_skia::Color::TRANSPARENT);
+        smart.render(black_box(&mut target), Transform::identity());
+    });
 }

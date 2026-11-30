@@ -140,47 +140,104 @@ fn copy_tile(out: &mut [u8], stride: usize, tile: &target::Target, x: usize, y: 
 fn draw_tile(path: &Path, rule: FillRule, inverse: bool, anti_alias: bool, tw: i32, th: i32, clip: (i32, i32, i32, i32)) -> target::Target {
     let mut t = target::Target::new(tw, th);
     let clip = IntRect::from_ltrb(clip.0, clip.1, clip.2, clip.3).expect("clip");
-    if !anti_alias {
-        saa::fill_aliased(path, rule, inverse, clip, &mut t);
-        return t;
-    }
-    // `safeRoundOut`: the bounds rounded out, pinned to 32 bits, then cut to a quarter of that range.
+    draw(path, rule, inverse, anti_alias, clip, &mut t);
+    t
+}
+
+/// The path's bounds rounded out as `safeRoundOut` does: pinned to 32 bits, then cut to a quarter of that range.
+fn round_out(path: &Path) -> Option<IntRect> {
     let b = path.bounds();
     let limit = (i32::MAX >> 2) as i64;
     let pin = |v: f32| (v as i32 as i64).clamp(-limit, limit) as i32;
-    let ir = IntRect::from_ltrb(pin(b.left().floor()), pin(b.top().floor()), pin(b.right().ceil()), pin(b.bottom().ceil()));
+    IntRect::from_ltrb(pin(b.left().floor()), pin(b.top().floor()), pin(b.right().ceil()), pin(b.bottom().ceil()))
+        .filter(|r| r.width() > 0 && r.height() > 0)
+}
+
+/// `SkScan::AntiFillPath` or `SkScan::FillPath` into `t` with the device clip `clip`.
+fn draw(path: &Path, rule: FillRule, inverse: bool, anti_alias: bool, clip: IntRect, t: &mut target::Target) {
+    if !anti_alias {
+        saa::fill_aliased(path, rule, inverse, clip, t);
+        return;
+    }
     let full = |t: &mut target::Target| t.blit_rect(clip.left(), clip.top(), clip.width() as i32, clip.height() as i32);
-    let Some(ir) = ir.filter(|r| r.width() > 0 && r.height() > 0) else {
+    let Some(ir) = round_out(path) else {
         if inverse {
-            full(&mut t);
+            full(t);
         }
-        return t;
+        return;
     };
     let clipped = if inverse { Some(clip) } else { ir.intersect(&clip) };
     let Some(clipped) = clipped else {
         if inverse {
-            full(&mut t);
+            full(t);
         }
-        return t;
+        return;
     };
     // `rect_overflows_short_shift`: past what supersampling's fixed point holds, Skia fills without antialiasing.
     let overflows = |v: i32| !(-8192..8192).contains(&v);
     if overflows(clipped.left()) || overflows(clipped.top()) || overflows(clipped.right()) || overflows(clipped.bottom()) {
-        saa::fill_aliased(path, rule, inverse, clip, &mut t);
-        return t;
+        saa::fill_aliased(path, rule, inverse, clip, t);
+        return;
     }
     // The antialiasing can't take a clip past 32767 (`kMaxClipCoord`), so it is cut there.
     let clip = clip.intersect(&IntRect::from_ltrb(0, 0, 32767, 32767).expect("limit")).unwrap_or(clip);
+    // `SkScanClipper`: an `SkRectClipBlitter` when the clip cuts the path's bounds on the left or the right. Only the
+    // record of masked pixels depends on it, so a plain A8 fill leaves it off.
+    t.rect_clipped = t.masked.is_some() && (clip.left() > ir.left() || clip.right() < ir.right());
     if inverse && ir.top() > clip.top() {
         t.blit_rect(clip.left(), clip.top(), clip.width() as i32, ir.top() - clip.top());
     }
     if should_use_aaa(path) {
-        aaa::fill(path, rule, inverse, ir, clip, &mut t);
+        aaa::fill(path, rule, inverse, ir, clip, t);
     } else {
-        saa::fill(path, rule, inverse, ir, clip, &mut t);
+        saa::fill(path, rule, inverse, ir, clip, t);
     }
     if inverse && ir.bottom() < clip.bottom() {
         t.blit_rect(clip.left(), ir.bottom(), clip.width() as i32, clip.bottom() - ir.bottom());
     }
-    t
+}
+
+/// What a path fill hands SkiaSharp's raster pipeline blitter when the paint has a shader (an image drawn through a
+/// rotation, a skew or a perspective is filled as its transformed rectangle): the coverage of each pixel, and which
+/// fully covered ones come through a mask rather than as runs, since the two round differently on a colour target.
+pub struct PathCoverage {
+    /// The pixels `alpha` and `masked` hold: `width` x `height` from (`left`, `top`), rows top to bottom.
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+    /// The coverage, 255 being all of the pixel.
+    pub alpha: Vec<u8>,
+    /// Whether the pixel was drawn through `blitMask` (`blitV`, `blitAntiH2` and the small-path mask blitters do).
+    pub masked: Vec<bool>,
+}
+
+/// The coverage of a non-inverse fill of `path` on a `width` x `height` device clipped to its bounds (`SKCanvas.DrawPath`
+/// with `SkScan::AntiFillPath`, or `SkScan::FillPath` without antialiasing), cut to the pixels it can reach. Unlike
+/// [`fill_path_mask`] this draws the device in one piece, so it is meant for devices at most 8191 pixels each way:
+/// Skia's raster device tiles larger ones (`SkDrawTiler`), and a caller drawing on one fills each tile with the path
+/// moved by the tile's origin. `None` when nothing is covered.
+pub fn fill_path_coverage(path: &Path, rule: FillRule, anti_alias: bool, width: u32, height: u32) -> Option<PathCoverage> {
+    let (w, h) = (width.min(i32::MAX as u32) as i32, height.min(i32::MAX as u32) as i32);
+    let clip = IntRect::from_xywh(0, 0, width.max(1), height.max(1))?;
+    // Everything a fill writes lies within the bounds rounded out; a pixel more each way covers the aliased
+    // fill's conservative rounding.
+    let b = path.bounds();
+    let (l, t) = ((b.left().floor() as i64 - 1).max(0), (b.top().floor() as i64 - 1).max(0));
+    let (r, bt) = ((b.right().ceil() as i64 + 1).min(w as i64), (b.bottom().ceil() as i64 + 1).min(h as i64));
+    if w <= 0 || h <= 0 || l >= r || t >= bt {
+        return None;
+    }
+    let window = IntRect::from_ltrb(l as i32, t as i32, r as i32, bt as i32)?;
+    let mut target = target::Target::window(w, h, window, true);
+    draw(path, rule, false, anti_alias, clip, &mut target);
+    let masked = target.masked.take().unwrap_or_default();
+    target.data.iter().any(|&a| a != 0).then(|| PathCoverage {
+        left: window.left(),
+        top: window.top(),
+        width: window.width() as i32,
+        height: window.height() as i32,
+        alpha: target.data,
+        masked,
+    })
 }

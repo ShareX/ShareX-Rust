@@ -1,52 +1,100 @@
 //! The A8 bitmap the scan converters blit into, with what Skia's raster pipeline blitter does there for an opaque
 //! white paint in Source Over (an A8 device is not a legacy blitter in m119), every write clipped to the bitmap
 //! (`SkRectClipBlitter` on the device bounds).
+//!
+//! It can also record, for [`super::fill_path_coverage`], which pixels the pipeline blitter of a shader would draw
+//! through a mask (`blitMask`, `blitV`, `blitAntiH2`) rather than as a run (`blitH`, `blitRect`, and `blitAntiH` at
+//! full coverage): the two round differently on an 8-bit colour target. That record never changes the A8 pixels.
 
 use tiny_skia::{IntRect, Rect};
 
 pub struct Target {
+    /// The device: every write outside 0..`width` x 0..`height` is dropped.
     pub width: i32,
     pub height: i32,
+    /// The stored pixels: `cols` x `rows` from (`left`, `top`), the whole device unless [`Target::window`] chose a
+    /// part of it. Writes outside it are dropped too, so it must hold everything the fill can reach.
+    pub left: i32,
+    pub top: i32,
+    pub cols: i32,
     pub data: Vec<u8>,
+    /// For each stored pixel, whether its last write went through `blitMask`; tracked only when `Some`.
+    pub masked: Option<Vec<bool>>,
+    /// Whether `SkScanClipper` wrapped the blitter in an `SkRectClipBlitter` (the path's bounds cross the clip's
+    /// left or right side). That wrapper has no `blitAntiH2`, so a pair goes through its `blitAntiH` as runs, and it
+    /// turns a clipped `blitAntiRect`'s cut side to 255. Only the `masked` record depends on it.
+    pub rect_clipped: bool,
 }
 
 impl Target {
     pub fn new(width: i32, height: i32) -> Self {
-        Target { width, height, data: vec![0; width.max(0) as usize * height.max(0) as usize] }
+        Self::window(width, height, IntRect::from_xywh(0, 0, width.max(1) as u32, height.max(1) as u32).expect("size"), false)
+    }
+
+    /// A `width` x `height` device that stores only `window` (which must lie on it), recording which pixels a
+    /// pipeline blitter draws through a mask when `track_masks`.
+    pub fn window(width: i32, height: i32, window: IntRect, track_masks: bool) -> Self {
+        let (cols, rows) = (window.width() as i32, window.height() as i32);
+        let n = cols.max(0) as usize * rows.max(0) as usize;
+        let (cols, n) = if width <= 0 || height <= 0 { (0, 0) } else { (cols, n) };
+        Target {
+            width,
+            height,
+            left: window.left(),
+            top: window.top(),
+            cols,
+            data: vec![0; n],
+            masked: track_masks.then(|| vec![false; n]),
+            rect_clipped: false,
+        }
     }
 
     /// One pixel at coverage `c`: the opaque white source scaled to `c`, then Source Over in the 8-bit pipeline,
-    /// `d = c + (d * (255 - c) + 255) >> 8` (its `div255`).
+    /// `d = c + (d * (255 - c) + 255) >> 8` (its `div255`). `via_mask` says whether a shader's pipeline blitter
+    /// would draw it through `blitMask`.
     #[inline]
-    fn over(&mut self, x: i32, y: i32, c: u8) {
+    fn over(&mut self, x: i32, y: i32, c: u8, via_mask: bool) {
         if c == 0 || x < 0 || y < 0 || x >= self.width || y >= self.height {
             return;
         }
-        let d = &mut self.data[y as usize * self.width as usize + x as usize];
+        let (cx, cy) = (x - self.left, y - self.top);
+        if cx < 0 || cy < 0 || cx >= self.cols {
+            return;
+        }
+        let i = cy as usize * self.cols as usize + cx as usize;
+        let Some(d) = self.data.get_mut(i) else { return };
         // The 8-bit pipeline: coverage scales the opaque source to `c`, then `srcover` with `(v + 255) >> 8`.
         *d = (c as u32 + ((*d as u32 * (255 - c as u32) + 255) >> 8)) as u8;
+        if let Some(m) = &mut self.masked {
+            m[i] = via_mask;
+        }
     }
 
     pub fn blit_h(&mut self, x: i32, y: i32, width: i32) {
         for i in 0..width {
-            self.over(x + i, y, 255);
+            self.over(x + i, y, 255, false);
         }
     }
 
     /// `blitAntiH` with its runs expanded: one alpha a pixel from `x`.
     pub fn blit_anti_h(&mut self, x: i32, y: i32, alphas: &[u8]) {
+        // The pipeline blitter draws a full run with `blitRect`.
         for (i, &a) in alphas.iter().enumerate() {
-            self.over(x + i as i32, y, a);
+            self.over(x + i as i32, y, a, false);
         }
     }
 
+    /// `blitAntiH2`: two pixels through a mask, or as runs through `SkRectClipBlitter`'s `blitAntiH`.
+    pub fn blit_anti_h2(&mut self, x: i32, y: i32, a0: u8, a1: u8) {
+        let via_mask = !self.rect_clipped;
+        self.over(x, y, a0, via_mask);
+        self.over(x + 1, y, a1, via_mask);
+    }
+
+    /// `blitV`, which the pipeline blitter draws through a mask, at full coverage too.
     pub fn blit_v(&mut self, x: i32, y: i32, height: i32, alpha: u8) {
-        if alpha == 255 {
-            self.blit_rect(x, y, 1, height);
-        } else {
-            for i in 0..height {
-                self.over(x, y + i, alpha);
-            }
+        for i in 0..height {
+            self.over(x, y + i, alpha, true);
         }
     }
 
@@ -56,8 +104,30 @@ impl Target {
         }
     }
 
+    /// `blitAntiRect`, through `SkRectClipBlitter`'s when the blitter is wrapped in one.
+    pub fn blit_anti_rect(&mut self, x: i32, y: i32, width: i32, height: i32, left_alpha: u8, right_alpha: u8) {
+        if !self.rect_clipped {
+            return self.blit_anti_rect_unclipped(x, y, width, height, left_alpha, right_alpha);
+        }
+        // `SkRectClipBlitter::blitAntiRect`: the rectangle is `width + 2` wide; a side cut by the clip becomes 255.
+        let (l, t) = (x.max(0), y.max(0));
+        let (r, b) = ((x + width + 2).min(self.width), (y + height).min(self.height));
+        if l >= r || t >= b {
+            return;
+        }
+        let la = if l != x { 255 } else { left_alpha };
+        let ra = if r != x + width + 2 { 255 } else { right_alpha };
+        if la == 255 && ra == 255 {
+            self.blit_rect(l, t, r - l, b - t);
+        } else if r - l == 1 {
+            self.blit_v(l, t, b - t, if l == x { la } else { ra });
+        } else {
+            self.blit_anti_rect_unclipped(l, t, r - l - 2, b - t, la, ra);
+        }
+    }
+
     /// `SkBlitter::blitAntiRect`.
-    pub fn blit_anti_rect(&mut self, mut x: i32, y: i32, width: i32, height: i32, left_alpha: u8, right_alpha: u8) {
+    fn blit_anti_rect_unclipped(&mut self, mut x: i32, y: i32, width: i32, height: i32, left_alpha: u8, right_alpha: u8) {
         if left_alpha > 0 {
             self.blit_v(x, y, height, left_alpha);
         }
@@ -75,7 +145,7 @@ impl Target {
     pub fn blit_mask(&mut self, mask: &[u8], left: i32, top: i32, width: i32, height: i32, clip: IntRect) {
         for y in clip.top().max(top)..clip.bottom().min(top + height) {
             for x in clip.left().max(left)..clip.right().min(left + width) {
-                self.over(x, y, mask[((y - top) * width + (x - left)) as usize]);
+                self.over(x, y, mask[((y - top) * width + (x - left)) as usize], true);
             }
         }
     }

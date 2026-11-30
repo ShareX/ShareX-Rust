@@ -10,9 +10,9 @@
 //! - Bilinear (with mipmaps, built as `SkMipmap` builds them) and the cubics run in the float pipeline.
 //!
 //! The pixels drawn are Skia's too: for a rectangle, edges rounded half up without antialiasing and `antifillrect`'s
-//! 8-bit edges with it; for other shapes, the fixed-point edge walker without antialiasing and the exact covered area
-//! with it (Skia's analytic and supersampling rasterizers approximate that area, so antialiased edges of rotated
-//! images can be a few levels apart).
+//! 8-bit edges with it; for other shapes, the fixed-point edge walker without antialiasing and, with it, Skia's own
+//! path fill (`sharex_render::scan`: the analytic rasterizer, or 4 x 4 supersampling for small paths), including
+//! which fully covered pixels it hands the blitter through a mask.
 
 use sharex_l10n::{Key, photo_editor as s};
 use tiny_skia::Pixmap;
@@ -782,14 +782,22 @@ fn coverage(m: &Matrix, sw: i32, sh: i32, tw: i32, th: i32, aa: bool) -> Option<
     if !aa {
         return edge_fill(&aliased_polygon(poly, bounds, tw, th), tw, th);
     }
-    let poly = clip_to_target(&poly, tw, th);
-    if poly.len() < 3 {
-        return None;
+    // `draw_rect_as_path`: the image rectangle through the matrix as a path, filled by `SkScan::AntiFillPath` on the
+    // target (its analytic rasterizer or its supersampling one, as `ShouldUseAAA` picks), clipped to the target.
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(poly[0].0 as f32, poly[0].1 as f32);
+    for p in &poly[1..] {
+        pb.line_to(p.0 as f32, p.1 as f32);
     }
-    // `ShouldUseAAA`: the analytic rasterizer for a path of four points once its bounds pass 28 pixels, the 4 x 4
-    // supersampling one below that.
-    let (bw, bh) = ((bounds[2] - bounds[0]) as f32, (bounds[3] - bounds[1]) as f32);
-    if 4.0 < bw.max(bh) / 2.0 - 10.0 { area_fill(&poly, tw, th) } else { supersample_fill(&poly, tw, th) }
+    // Through perspective `SkPath::transform` rebuilds the path with `SkPath::Iter`, which closes the contour with
+    // an explicit line: one point more, which `ShouldUseAAA` counts.
+    if m.has_perspective() && poly[poly.len() - 1] != poly[0] {
+        pb.line_to(poly[0].0 as f32, poly[0].1 as f32);
+    }
+    pb.close();
+    let path = pb.finish()?;
+    let c = sharex_render::scan::fill_path_coverage(&path, tiny_skia::FillRule::Winding, true, tw as u32, th as u32)?;
+    Some(Coverage { x0: c.left, y0: c.top, w: c.width, h: c.height, data: c.alpha, fused: true, masked: c.masked })
 }
 
 /// `SkScan::FillRect`: the rectangle's edges rounded half up.
@@ -927,59 +935,6 @@ fn clip_axis(poly: &[(f64, f64)], axis: usize, value: f64, keep_above: bool) -> 
     out
 }
 
-fn polygon_area(poly: &[(f64, f64)]) -> f64 {
-    let mut sum = 0.0;
-    for i in 0..poly.len() {
-        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
-        sum += a.0 * b.1 - b.0 * a.1;
-    }
-    (sum * 0.5).abs()
-}
-
-/// Antialiased coverage of a convex polygon: the exact area inside each edge pixel, every pixel between the edges
-/// fully covered.
-fn area_fill(poly: &[(f64, f64)], tw: i32, th: i32) -> Option<Coverage> {
-    let ymin = poly.iter().map(|p| p.1).fold(f64::INFINITY, f64::min).floor().max(0.0) as i32;
-    let ymax = (poly.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max).ceil() as i32).min(th);
-    let xmin = poly.iter().map(|p| p.0).fold(f64::INFINITY, f64::min).floor().max(0.0) as i32;
-    let xmax = (poly.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max).ceil() as i32).min(tw);
-    let mut cov = Coverage::new(xmin, ymin, xmax, ymax)?;
-    let mut edge = vec![false; cov.w as usize];
-    for y in ymin..ymax {
-        let strip = clip_axis(&clip_axis(poly, 1, y as f64, true), 1, (y + 1) as f64, false);
-        if strip.len() < 3 {
-            continue;
-        }
-        edge.fill(false);
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for i in 0..strip.len() {
-            let (a, b) = (strip[i], strip[(i + 1) % strip.len()]);
-            lo = lo.min(a.0);
-            hi = hi.max(a.0);
-            // A horizontal edge on the strip's top or bottom lies along pixel edges; inside the strip it cuts pixels.
-            if a.1 == b.1 && (a.1 == y as f64 || a.1 == (y + 1) as f64) {
-                continue;
-            }
-            let (x0, x1) = ((a.0.min(b.0).floor() as i32).max(xmin), (a.0.max(b.0).floor() as i32).min(xmax - 1));
-            for x in x0..=x1 {
-                edge[(x - xmin) as usize] = true;
-            }
-        }
-        let (x0, x1) = ((lo.floor() as i32).max(xmin), (hi.ceil() as i32).min(xmax));
-        for x in x0..x1 {
-            let alpha = if edge[(x - xmin) as usize] {
-                let px = clip_axis(&clip_axis(&strip, 0, x as f64, true), 0, (x + 1) as f64, false);
-                if px.len() < 3 { 0 } else { (polygon_area(&px) * 255.0 + 0.5).min(255.0) as u8 }
-            } else {
-                255
-            };
-            cov.set(x, y, alpha);
-        }
-    }
-    Some(cov)
-}
-
 /// Skia's edge walker (`SkEdge::setLine`, `walk_convex_edges`) over scanlines `shift` bits finer than pixels:
 /// vertices truncated to 26.6 fixed point, scanlines whose center is inside an edge's rounded span, x stepped in
 /// 16.16 and rounded half up. Calls `span(y, left, right)` for each run, in the finer units.
@@ -1030,49 +985,6 @@ fn edge_fill(poly: &[(f64, f64)], tw: i32, th: i32) -> Option<Coverage> {
     walk_spans(poly, 0, tw, th, |y, l, r| {
         for x in l..r {
             cov.set(x, y, 255);
-        }
-    });
-    Some(cov)
-}
-
-/// Antialiased coverage from Skia's supersampling rasterizer (`SkScan_SAAPath`, `MaskSuperBlitter`): the edge
-/// walker on a grid four times finer, each sub-scanline adding 16 a sub-pixel to its pixel (64, or 63 on the last
-/// sub-scanline, for whole pixels). A rectangle's path only comes here while its bounds are at most 28 pixels, so it
-/// always fits `MaskSuperBlitter` (32 pixels wide, 1024 bytes); the run-length blitter is never needed.
-fn supersample_fill(poly: &[(f64, f64)], tw: i32, th: i32) -> Option<Coverage> {
-    const SHIFT: i32 = 2;
-    const SCALE: i32 = 1 << SHIFT;
-    const MASK: i32 = SCALE - 1;
-    let mut cov = Coverage::new(0, 0, tw, th)?;
-    let saturated = |v: u8, add: i32| {
-        let t = v as i32 + add;
-        (t - (t >> 8)) as u8
-    };
-    // `MaskSuperBlitter` hands its mask to `blitMask`, which scales every pixel, full ones too.
-    cov.fused = false;
-    let partial = |aa: i32| aa << (8 - 2 * SHIFT);
-    walk_spans(poly, SHIFT, tw << SHIFT, th << SHIFT, |y, start, stop| {
-        let iy = y >> SHIFT;
-        let max_value = (1 << (8 - SHIFT)) - (((y & MASK) + 1) >> SHIFT);
-        let (fb, fe) = (start & MASK, stop & MASK);
-        let n = (stop >> SHIFT) - (start >> SHIFT) - 1;
-        let mut x = start >> SHIFT;
-        if n < 0 {
-            let v = cov.get(x, iy);
-            cov.set(x, iy, saturated(v, partial(fe - fb)));
-            return;
-        }
-        let v = cov.get(x, iy);
-        cov.set(x, iy, saturated(v, partial(SCALE - fb)));
-        x += 1;
-        for _ in 0..n {
-            let v = cov.get(x, iy);
-            cov.set(x, iy, (v as i32 + max_value) as u8);
-            x += 1;
-        }
-        if fe != 0 && x < tw {
-            let v = cov.get(x, iy);
-            cov.set(x, iy, saturated(v, partial(fe)));
         }
     });
     Some(cov)

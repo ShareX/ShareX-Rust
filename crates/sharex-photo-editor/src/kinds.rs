@@ -363,26 +363,13 @@ impl SmartObjectContent {
         self.transform = self.transform.post_concat(&Matrix::translation(dx, dy));
     }
 
-    /// Draws the source through the transform with antialiased edges (`RenderContent`), resampled with the Mitchell
-    /// cubic as C# does: through tiny-skia for scaled, rotated and skewed transforms, through [`crate::sample`] for
-    /// moves (tiny-skia samples those with nearest neighbour) and perspective (tiny-skia has none).
+    /// Draws the source through the transform with antialiased edges (`RenderContent`: `DrawImage` with the render
+    /// context's Mitchell cubic and an antialiased paint), through the resampler, which draws as Skia does.
     pub fn render(&self, target: &mut Pixmap, offset: Transform) {
         let source = self.filtered_source();
-        let matrix = Matrix::translation(offset.tx, offset.ty).post_concat(&Matrix::IDENTITY);
-        let full_matrix = Matrix::concat(&matrix, &self.transform);
-        let v = &full_matrix.values;
-        let moves_only = v[0] == 1.0 && v[1] == 0.0 && v[3] == 0.0 && v[4] == 1.0;
-        let Some(t) = self.transform.to_transform().filter(|_| !moves_only) else {
-            crate::sample::draw_image(target, source.pixmap(), &full_matrix, None, true);
-            return;
-        };
-        let full = offset.pre_concat(t);
-        let (w, h) = (source.width() as f32, source.height() as f32);
-        let shader = Pattern::new(source.pixmap().as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, Transform::identity());
-        let paint = Paint { shader, anti_alias: true, ..Paint::default() };
-        if let Some(r) = tiny_skia::Rect::from_xywh(0.0, 0.0, w, h) {
-            target.fill_rect(r, &paint, full, None);
-        }
+        let offset = Matrix::new([offset.sx, offset.kx, offset.tx, offset.ky, offset.sy, offset.ty, 0.0, 0.0, 1.0]);
+        let full_matrix = Matrix::concat(&offset, &self.transform);
+        crate::resample::draw_image(target, source.pixmap(), &full_matrix, crate::resample::Sampling::MITCHELL, true);
     }
 }
 
