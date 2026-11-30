@@ -100,7 +100,10 @@ impl FormView {
         let subscription = cx.subscribe_in(&input, window, move |form: &mut FormView, input, e: &InputEvent, window, cx| match e {
             // Text that is a number takes the value, kept in the range (`NumericUpDown` coerces it).
             InputEvent::Change => {
-                if let Ok(n) = input.read(cx).value().trim().parse::<f64>() {
+                // C#'s decimal parse takes no NaN or infinity.
+                if let Ok(n) = input.read(cx).value().trim().parse::<f64>()
+                    && n.is_finite()
+                {
                     let n = n.round() as i64;
                     form.take_number(index, n, false, window, cx);
                 }
@@ -309,7 +312,7 @@ impl FormView {
 
     /// The width of the labels' column: the widest label.
     fn measure_labels(&mut self, window: &mut Window) {
-        let size = window.rem_size() * 0.75;
+        let size = window.text_style().font_size.to_pixels(window.rem_size());
         let font = window.text_style().font();
         let mut widest = 0.0f32;
         for label in self.rows.iter().filter_map(|r| r.label.clone()) {
