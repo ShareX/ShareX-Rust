@@ -39,7 +39,7 @@ you change FEATURES.md.
 | Platform | Verified | Built | Done | Partial | Not checked | Not started | Rows |
 |---|---|---|---|---|---|---|---|
 | Windows | 86% | 99% | 205 | 19 | 22 | 2 | 248 |
-| Linux | 15% | 97% | 18 | 36 | 185 | 8 | 247 |
+| Linux | 14% | 97% | 18 | 31 | 190 | 8 | 247 |
 | macOS | 2% | 96% | 0 | 9 | 228 | 10 | 247 |
 
 Counted on 2026-12-01. Linux rows are now compared with the C# app's cross-platform build (ShareX/ShareX `cross-platform`)
