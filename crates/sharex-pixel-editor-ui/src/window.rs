@@ -829,6 +829,12 @@ pub(crate) fn toolbar_width(two_columns: bool) -> f32 {
 
 impl Render for PixelEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `LostFocus` of the opacity slider: a dialog opened over the window (drawn with its blocker before the dialog
+        // exists) takes the pointer, so an opacity change waiting for its release is recorded now, a step of its own
+        // before anything the dialog does.
+        if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
+            self.record_opacity();
+        }
         self.update_native_title(window);
         self.open_requested_dialogs(window, cx);
         let theme = Theme::get(cx);

@@ -91,7 +91,7 @@ impl PixelEditorWindow {
     /// suggesting `name` and listing `types` under Save as type (none: GPUI's own dialog, All files); `then` gets the
     /// path chosen, or `None` when the dialog was cancelled.
     pub(crate) fn pick_save_path(
-        &self,
+        &mut self,
         name: &str,
         types: Vec<FileType>,
         window: &mut Window,
@@ -100,6 +100,8 @@ impl PixelEditorWindow {
     ) {
         let default_extension = Path::new(name).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
         let dir = self.start_folder();
+        // The picker takes the pointer (`LostFocus`): a pending opacity change is a step of its own.
+        self.record_opacity();
         sharex_photo_editor_ui::dialogs::system_dialog_opened();
         let receiver = save_dialog::prompt_for_new_path(&dir, Some(name), &types, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -111,7 +113,8 @@ impl PixelEditorWindow {
                 if with.exists() {
                     let dir = with.parent().map(Path::to_path_buf).unwrap_or_default();
                     let name = with.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    chosen = match this.update(cx, |_, cx| {
+                    chosen = match this.update(cx, |v, cx| {
+                        v.record_opacity();
                         sharex_photo_editor_ui::dialogs::system_dialog_opened();
                         save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx)
                     }) {
