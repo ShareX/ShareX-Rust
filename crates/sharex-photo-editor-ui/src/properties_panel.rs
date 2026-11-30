@@ -76,6 +76,8 @@ pub(crate) struct PropertiesPanel {
     open_combo: Option<&'static str>,
     /// The document and layer the controls were made for: another one gets new controls (`Refresh` rebuilds them).
     shown_for: Option<(u64, Option<sharex_photo_editor::layer::LayerId>, bool)>,
+    /// An adjustment layer's editor, made for the layer shown.
+    adjustment_form: Option<gpui::Entity<crate::form::FormView>>,
     /// The text layer's content box and its change subscription, made for the layer shown.
     text_area: Option<(gpui::Entity<gpui::component::input::TextareaState>, gpui::Subscription)>,
     /// `_pendingHistory`, recorded once no change came for [`SETTLE_MS`].
@@ -291,6 +293,7 @@ impl PhotoEditorWindow {
             self.properties.sliders.clear();
             self.properties.open_combo = None;
             self.properties.text_area = None;
+            self.properties.adjustment_form = None;
             let ids: Vec<&str> = NUMBERS.iter().map(|(id, ..)| *id).collect();
             self.drop_number_boxes(&ids);
         }
@@ -322,11 +325,7 @@ impl PhotoEditorWindow {
                         Some(3) => self.frame_properties(&mut items, window, cx),
                         // Adjustment layers come with the adjustment editors (part 8); text, shape and artboard
                         // layers with 5c2.
-                        Some(4) => {
-                            if let Some(LayerContent::Adjustment(a)) = self.active_doc().and_then(|d| d.active()).map(|l| &l.content) {
-                                items.push(header(a.settings.kind.name()));
-                            }
-                        }
+                        Some(4) => self.adjustment_properties(&mut items, window, cx),
                         Some(5) => self.artboard_properties(&mut items, window, cx),
                         Some(6) => self.text_properties(&mut items, window, cx),
                         Some(7) => self.shape_properties(&mut items, window, cx),
@@ -355,6 +354,46 @@ impl PhotoEditorWindow {
 
     fn properties_scroll(&self) -> gpui::ScrollHandle {
         self.dock.properties_scroll.clone()
+    }
+
+    /// `BuildAdjustment`: the kind's editor, its changes settling into "Modify {kind}", then Clip to Layer Below.
+    fn adjustment_properties(&mut self, items: &mut Vec<AnyElement>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        let doc_id = self.docs[i].id;
+        let Some(layer) = self.docs[i].doc.active() else { return };
+        let LayerContent::Adjustment(adjustment) = &layer.content else { return };
+        let (layer_id, settings, clipped) = (layer.id(), adjustment.settings.clone(), layer.is_clipped);
+        let kind = settings.kind;
+        items.push(header(kind.name()));
+        // The editors of Levels, Curves and the other kinds with editors of their own come with parts 8b and 8c.
+        if crate::adjustment_editor::PORTED_KINDS.contains(&kind) {
+            if self.properties.adjustment_form.is_none() {
+                let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+                // `Editor.View?.Composite`: the image as shown.
+                let histograms = self.docs[i].display.composite().map(crate::adjustment_editor::histograms_of);
+                let host = crate::adjustment_editor::Host { editor: handle, foreground: self.foreground, background: self.background };
+                let shared = Rc::new(std::cell::RefCell::new(settings));
+                let for_change = shared.clone();
+                let changed: crate::adjustment_editor::Changed = Rc::new(move |cx| {
+                    let settings = for_change.borrow().clone();
+                    let _ = handle.update(cx, move |v, window, cx| {
+                        let Some(entry) = v.docs.iter_mut().find(|e| e.id == doc_id) else { return };
+                        let Some(LayerContent::Adjustment(a)) = entry.doc.find_layer_mut(layer_id).map(|l| &mut l.content) else { return };
+                        a.settings = settings;
+                        let name = tr(s::PropertiesPanel_ModifyAdjustment).replacen("{0}", kind.name(), 1);
+                        v.property_changed(&name, window, cx);
+                    });
+                });
+                let form = crate::form::FormView::build(window, cx, move |form, window, cx| crate::adjustment_editor::build(form, shared, changed, histograms, host, window, cx));
+                self.properties.adjustment_form = Some(form);
+            }
+            if let Some(form) = self.properties.adjustment_form.clone() {
+                items.push(form.into_any_element());
+            }
+        }
+        items.push(self.property_check("pe-prop-clip", tr(s::PropertiesPanel_ClipToLayerBelow), clipped, |v, on, window, cx| {
+            v.commit_layer(s::PropertiesPanel_ClippingMask, move |l| l.is_clipped = on, window, cx);
+        }, cx));
     }
 
     /// `BuildDocument`.
