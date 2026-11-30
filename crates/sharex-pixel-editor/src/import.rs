@@ -82,6 +82,39 @@ pub fn load_image_bytes(bytes: &[u8], extension: &str, title: &str, layer_name: 
     Ok(Sprite::from_buffer(buffer, title, layer_name))
 }
 
+/// `SkiaImageHelpers.LoadImage`: the file's image (an animation's first frame), turned upright as Skia reads it.
+pub fn load_image(path: &Path) -> Result<PixelBuffer> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    match single_frame_webp(&bytes)? {
+        Some(buffer) => Ok(buffer),
+        None => codec::decode_image(&bytes, true).ok().flatten().context("the image cannot be opened"),
+    }
+}
+
+/// `file.importFrames`: one frame per image, in the order given, each centred on a canvas the size of the first; empty
+/// frames have no cel. The layer is `layer_name`. An error when there is no image or the first is larger than
+/// [`Sprite::MAX_SIZE`].
+pub fn from_frames(images: &[PixelBuffer], title: &str, layer_name: &str) -> Result<Sprite> {
+    let first = images.first().context("no image")?;
+    if first.width() > Sprite::MAX_SIZE || first.height() > Sprite::MAX_SIZE {
+        bail!("the image is larger than {0} x {0}", Sprite::MAX_SIZE);
+    }
+    let mut sprite = Sprite::new(first.width(), first.height());
+    sprite.title = title.to_owned();
+    let mut layer = sprite.create_pixel_layer(layer_name);
+    let mut cels = Vec::with_capacity(images.len());
+    for image in images {
+        let mut cel = PixelBuffer::new(sprite.width(), sprite.height());
+        cel.blit(image, (sprite.width() - image.width()) / 2, (sprite.height() - image.height()) / 2, false, 255);
+        cels.push(if cel.is_empty() { None } else { Some(Cel::new(sprite.add_image(CelImage::new(cel)))) });
+    }
+    layer.as_pixel_mut().expect("a pixel layer").cels = cels;
+    let mut root = GroupLayer::default();
+    root.children.push(layer);
+    sprite.adopt(root, vec![FrameInfo::default(); images.len()], Vec::new(), Vec::new());
+    Ok(sprite)
+}
+
 /// `LoadAnimation`: the frames of an animated GIF or WebP, composed onto the canvas as Skia's codec composes them, or
 /// `None` when the file has fewer than two frames, is larger than [`Sprite::MAX_SIZE`], or its first frame does not
 /// decode (the still image is opened instead). A frame that fails ends the animation there. The frames together may
@@ -474,6 +507,25 @@ pub fn from_sheet(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn imported_frames_are_centred_on_the_first_images_size() {
+        let mut big = PixelBuffer::new(4, 4);
+        big.fill(0xFF00_FF00);
+        let mut small = PixelBuffer::new(2, 2);
+        small.fill(0xFFFF_0000);
+        let empty = PixelBuffer::new(4, 4);
+        let sprite = from_frames(&[big, small, empty], "walk", "Layer 1").unwrap();
+        assert_eq!((sprite.width(), sprite.height(), sprite.frame_count(), sprite.title.as_str()), (4, 4, 3, "walk"));
+        let layer = sprite.pixel_layer_ids()[0];
+        assert_eq!(sprite.find_layer(layer).unwrap().name, "Layer 1");
+        let second = sprite.get_buffer(layer, 1).unwrap();
+        assert_eq!((second.get(0, 0), second.get(1, 1), second.get(2, 2), second.get(3, 3)), (0, 0xFFFF_0000, 0xFFFF_0000, 0));
+        // An empty image is a frame without a cel.
+        assert!(sprite.get_buffer(layer, 2).is_none());
+        assert!(sprite.frames.iter().all(|f| f.duration == 100));
+        assert!(from_frames(&[], "x", "L").is_err());
+    }
+
     use super::*;
 
     fn riff(kind: &[u8], body: &[u8]) -> Vec<u8> {

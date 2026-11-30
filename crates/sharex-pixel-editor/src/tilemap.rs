@@ -242,6 +242,75 @@ pub fn remove_unused(sprite: &mut Sprite, layer: LayerId) -> usize {
     removed
 }
 
+/// The columns `TilemapDialogs.ExportAsync` lays a tileset out in: as square a grid as holds the tiles (without the
+/// empty tile 0).
+pub fn export_columns(set: &Tileset) -> i32 {
+    let count = 1.max(set.tiles.len() as i32 - 1);
+    1.max((count as f64).sqrt().ceil() as i32)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JsonMap {
+    image: String,
+    tile_width: i32,
+    tile_height: i32,
+    tile_count: i32,
+    columns: i32,
+    map_width: i32,
+    map_height: i32,
+    frames: Vec<JsonMapFrame>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonMapFrame {
+    frame: usize,
+    duration: i32,
+    data: Vec<i32>,
+}
+
+/// The JSON `TilemapDialogs.ExportAsync` writes beside the tileset image `image_name` of tilemap layer `layer`: the
+/// tile size and count, the map's size in tiles and each frame's map. 0 is an empty cell; tile n is the n-th tile of
+/// the image, counting from 1, row by row. `None` when `layer` is not a tilemap layer.
+pub fn tilemap_json(sprite: &Sprite, layer: LayerId, image_name: &str) -> Option<String> {
+    let pixel = sprite.pixel_layer(layer)?;
+    let set = pixel.tileset.as_ref()?;
+    let (map_width, map_height) = (set.columns(sprite.width()), set.rows(sprite.height()));
+    let frames = sprite
+        .frames
+        .iter()
+        .enumerate()
+        .map(|(index, frame)| {
+            let map = pixel.cels.get(index).and_then(Option::as_ref).and_then(|c| sprite.image(c.image)).and_then(|i| i.map.clone());
+            JsonMapFrame { frame: index, duration: frame.duration, data: map.unwrap_or_else(|| vec![0; (map_width * map_height).max(0) as usize]) }
+        })
+        .collect();
+    let metadata = JsonMap {
+        image: image_name.to_owned(),
+        tile_width: set.tile_width,
+        tile_height: set.tile_height,
+        tile_count: set.tiles.len() as i32 - 1,
+        columns: export_columns(set),
+        map_width,
+        map_height,
+        frames,
+    };
+    serde_json::to_string_pretty(&metadata).ok()
+}
+
+/// `TilemapDialogs.ExportAsync`'s files: the tileset of tilemap layer `layer` as a PNG at `path`, and its maps as JSON
+/// beside it (the same name, `.json`).
+pub fn export_tilemap(sprite: &Sprite, layer: LayerId, path: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    let set = sprite.pixel_layer(layer).and_then(|p| p.tileset.as_ref()).context("not a tilemap layer")?;
+    let image = render_tileset(set, export_columns(set));
+    std::fs::write(path, crate::export::encode_image(&image, ".png", 100)?).with_context(|| format!("writing {}", path.display()))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let json = tilemap_json(sprite, layer, &name).context("not a tilemap layer")?;
+    let json_path = crate::export::sheet_json_path(path);
+    std::fs::write(&json_path, json).with_context(|| format!("writing {}", json_path.display()))
+}
+
 /// Lays the tiles (without the empty tile 0) out in rows on one image, for exporting a tileset.
 pub fn render_tileset(set: &Tileset, columns: i32) -> PixelBuffer {
     let count = 1.max(set.tiles.len() as i32 - 1);
@@ -253,4 +322,48 @@ pub fn render_tileset(set: &Tileset, columns: i32) -> PixelBuffer {
         sheet.blit(&set.tiles[i], n % columns * set.tile_width, n / columns * set.tile_height, false, 255);
     }
     sheet
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layers::Tileset;
+
+    #[test]
+    fn the_tilemap_json_names_its_fields_as_csharp_and_fills_frames_without_a_map() {
+        let mut sprite = Sprite::new(5, 3);
+        let mut layer = sprite.create_pixel_layer("T");
+        let id = layer.id;
+        let mut set = Tileset::new(2, 2);
+        set.tiles.push(Arc::new(PixelBuffer::new(2, 2)));
+        layer.as_pixel_mut().unwrap().tileset = Some(set);
+        sprite.add_layer(layer, None);
+        let json = tilemap_json(&sprite, id, "t-tiles.png").unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["image"], "t-tiles.png");
+        assert_eq!((value["tileWidth"].as_i64(), value["tileHeight"].as_i64(), value["tileCount"].as_i64()), (Some(2), Some(2), Some(1)));
+        assert_eq!((value["columns"].as_i64(), value["mapWidth"].as_i64(), value["mapHeight"].as_i64()), (Some(1), Some(3), Some(2)));
+        assert_eq!(value["frames"][0]["frame"], 0);
+        assert_eq!(value["frames"][0]["duration"], 100);
+        assert_eq!(value["frames"][0]["data"].as_array().unwrap().len(), 6);
+        let keys: Vec<&String> = value.as_object().unwrap().keys().collect();
+        assert_eq!(keys.len(), 8);
+        // Not a tilemap layer: nothing.
+        let plain = sprite.create_pixel_layer("P");
+        let plain_id = plain.id;
+        sprite.add_layer(plain, None);
+        assert!(tilemap_json(&sprite, plain_id, "x.png").is_none());
+    }
+
+    #[test]
+    fn a_tileset_exports_in_as_square_a_grid_as_holds_it() {
+        let mut set = Tileset::new(1, 1);
+        assert_eq!(export_columns(&set), 1);
+        for _ in 0..5 {
+            set.tiles.push(Arc::new(PixelBuffer::new(1, 1)));
+        }
+        assert_eq!(export_columns(&set), 3);
+        set.tiles.truncate(5);
+        assert_eq!(export_columns(&set), 2);
+    }
 }

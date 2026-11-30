@@ -92,6 +92,8 @@ pub struct PixelEditorWindow {
     pub(crate) clipboard: Option<crate::clipboard::Copied>,
     /// The command palette while it is open.
     pub(crate) palette: Option<crate::command_palette::Palette>,
+    /// Work running behind the busy layer (`RunBusyAsync`).
+    pub(crate) busy: crate::busy::BusyState,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -257,6 +259,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             menu_bar: Default::default(),
             clipboard: None,
             palette: None,
+            busy: Default::default(),
         });
         view.update(cx, |v, cx| {
             v.track_placement(window);
@@ -453,8 +456,8 @@ impl PixelEditorWindow {
     /// `OnClosing`: asks about each sprite with unsaved changes first (the window stays open while it asks), then
     /// saves the settings.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // A question is open already (the owner of a modal dialog doesn't close).
-        if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
+        // A question is open already (the owner of a modal dialog doesn't close), or work runs (`IsBusy`).
+        if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) || self.is_busy() {
             return false;
         }
         self.editor.commit_floating();
@@ -673,6 +676,11 @@ impl PixelEditorWindow {
     /// popup's keys through the window (measured in the C# app: Down changes the layer and Ctrl+S saves with the File
     /// menu open). What it leaves goes on to the menu.
     fn key_down_capture(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // While work runs the window swallows every key (`IsBusy`: `e.Handled = true`).
+        if self.is_busy() {
+            cx.stop_propagation();
+            return;
+        }
         // A dock splitter with the keyboard hears only what the window leaves (`OnKeyDownTunnel` comes first: Up and
         // Down are the layer commands, the arrows the Move tool's nudges).
         if !(self.menu_open() || self.splitter_has_keyboard(window)) || sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
@@ -803,7 +811,8 @@ impl Render for PixelEditorWindow {
             self.drop_menu();
         }
         let scale = window.scale_factor();
-        let accent = sharex_theme::photo_editor::palette(&theme.palette).accent_border;
+        let editor_palette = sharex_theme::photo_editor::palette(&theme.palette);
+        let accent = editor_palette.accent_border;
         // Windows sends no pointer exit when the pointer leaves the window from over the canvas.
         if sharex_ui::pointer_left_window(window) {
             self.canvas_pointer_left(cx);
@@ -943,6 +952,7 @@ impl Render for PixelEditorWindow {
             .children(self.menu_layer(cx))
             .children(dock_view::dock_menu_layer(self, cx))
             .children(self.palette_layer(window, cx))
+            .children(self.busy_layer(editor_palette.accent))
             // Where the system can't disable the window under a dialog, a layer takes its clicks.
             .children(sharex_photo_editor_ui::dialogs::owner_blocker(window.window_handle(), cx));
         // The brush previews no longer drawn leave the GPU.

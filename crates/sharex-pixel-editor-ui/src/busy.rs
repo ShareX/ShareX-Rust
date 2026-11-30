@@ -1,0 +1,120 @@
+//! `RunBusyAsync`: long work (exporting) runs on a background thread while a dark layer over the whole window shows
+//! what it does and how far it got (`_busy`: the text and a 260 wide `ProgressBar`). While it shows, the window takes
+//! no clicks, keys or commands and doesn't close (`IsBusy`).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use gpui::{AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, px, relative};
+use sharex_l10n::{pixel_editor as s, tr};
+use sharex_theme::Rgba8;
+use sharex_ui::hsla;
+
+use crate::window::PixelEditorWindow;
+
+/// `_busy`'s background: black at 120 of 255.
+const DIM: Rgba8 = Rgba8 { r: 0, g: 0, b: 0, a: 120 };
+/// Fluent's `ProgressBar` track (`SystemControlBackgroundBaseLowBrush` in the dark theme).
+const TRACK: Rgba8 = Rgba8 { r: 255, g: 255, b: 255, a: 0x33 };
+/// How often the layer redraws the progress while work runs.
+const TICK: Duration = Duration::from_millis(50);
+
+/// The work in progress: how many runs (`_busyCount`), the text of the last one and its progress (0 to 1, as `f32`
+/// bits, written by the worker).
+#[derive(Default)]
+pub(crate) struct BusyState {
+    count: usize,
+    text: String,
+    progress: Arc<AtomicU32>,
+}
+
+/// Reports progress, 0 to 1, from the worker thread (`IProgress<float>`).
+#[derive(Clone)]
+pub(crate) struct Progress(Arc<AtomicU32>);
+
+impl Progress {
+    pub(crate) fn report(&self, value: f32) {
+        self.0.store(value.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+}
+
+impl PixelEditorWindow {
+    /// `IsBusy`.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy.count > 0
+    }
+
+    /// `RunBusyAsync`: runs `work` on a background thread with the layer showing `text`, then `done` on the window with
+    /// what it returned; an error is shown as "The operation failed".
+    pub(crate) fn run_busy<T: Send + 'static>(
+        &mut self,
+        text: String,
+        work: impl FnOnce(Progress) -> anyhow::Result<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy.count += 1;
+        self.busy.text = text;
+        self.busy.progress = Arc::new(AtomicU32::new(0));
+        let progress = Progress(self.busy.progress.clone());
+        if self.busy.count == 1 {
+            // The bar moves as the worker reports.
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(TICK).await;
+                    let busy = this.update(cx, |v, cx| {
+                        cx.notify();
+                        v.is_busy()
+                    });
+                    if !matches!(busy, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        let task = cx.background_spawn(async move { work(progress) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                v.busy.count -= 1;
+                match result {
+                    Ok(value) => done(v, value, window, cx),
+                    Err(e) => v.show_message(tr(s::Message_OperationFailed).replace("{0}", &format!("{e:#}")), window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The layer over the window while work runs: the text and the bar, centred, 10 apart.
+    pub(crate) fn busy_layer(&self, accent: Rgba8) -> Option<AnyElement> {
+        if !self.is_busy() {
+            return None;
+        }
+        let value = f32::from_bits(self.busy.progress.load(Ordering::Relaxed));
+        let bar = div()
+            .w(px(260.0))
+            .h(px(4.0))
+            .rounded(px(3.0))
+            .bg(hsla(TRACK))
+            .overflow_hidden()
+            .child(div().h_full().w(relative(value)).rounded(px(3.0)).bg(hsla(accent)));
+        Some(
+            div()
+                .id("px-busy")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(hsla(DIM))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().flex().flex_col().gap(px(10.0)).child(div().text_size(px(14.0)).text_color(gpui::white()).child(self.busy.text.clone())).child(bar))
+                .into_any_element(),
+        )
+    }
+}

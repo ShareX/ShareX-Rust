@@ -24,7 +24,7 @@ impl PixelEditorWindow {
             log::warn!("Pixel editor: no command {id}");
             return;
         };
-        if !commands::can_execute(id, &self.editor, self.command_host()) {
+        if self.is_busy() || !commands::can_execute(id, &self.editor, self.command_host()) {
             return;
         }
         sharex_pixel_editor::commands::prepare(&mut self.editor, &mut self.tools, command.keeps_floating, command.stops_playback);
@@ -146,6 +146,17 @@ impl PixelEditorWindow {
             "view.fullScreen" => window.toggle_fullscreen(),
             "frame.play" => self.toggle_playback(cx),
             "file.new" => self.new_sprite_dialog(window, cx),
+            "file.open" => self.open_dialog(window, cx),
+            "file.export" => self.export_dialog(window, cx),
+            "file.exportSheet" => self.export_sheet_dialog(window, cx),
+            "file.importSheet" => self.import_sheet(window, cx),
+            "file.importFrames" => self.import_frames(window, cx),
+            "file.exportTilemap" => self.export_tilemap(window, cx),
+            "layer.newTilemap" => self.new_tilemap_dialog(window, cx),
+            "layer.convertToTilemap" => self.convert_to_tilemap_dialog(window, cx),
+            "layer.importImage" => self.import_image(window, cx),
+            "palette.load" => self.load_palette(window, cx),
+            "palette.save" => self.save_palette(window, cx),
             "sprite.size" => self.sprite_size_dialog(window, cx),
             "sprite.canvas" => self.canvas_size_dialog(window, cx),
             "sprite.reduceColors" => self.reduce_colors_dialog(window, cx),
