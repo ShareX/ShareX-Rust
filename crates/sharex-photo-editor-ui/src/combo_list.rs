@@ -62,7 +62,8 @@ pub(crate) fn element(
                 cx.stop_propagation();
                 return;
             }
-            if !open && v.open_menu_is_none() {
+            // While a type layer is edited, Tab moves the keyboard on (the window's handler), not `TogglePanels`.
+            if !open && v.open_menu_is_none() && v.text_editing.is_none() {
                 cx.stop_propagation();
                 v.toggle_panels(cx);
             }
