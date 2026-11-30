@@ -243,9 +243,15 @@ pub fn header_text(index: usize) -> String {
 /// character on the current layout, and with Shift the shifted character without Shift (Ctrl+Shift+; comes as Ctrl
 /// and `:` on a US layout), which GPUI's keyboard mapper gives for the gesture too.
 pub fn command_for(keystroke: &gpui::Keystroke, editor: &PhotoEditorWindow, cx: &App) -> Option<&'static str> {
+    commands::find_by(&editor.settings.shortcuts, |g| keystroke_matches(g, keystroke, cx)).map(|c| c.id.as_str())
+}
+
+/// Whether a keystroke is a gesture, as [`command_for`] matches them (the Pixel editor matches its own commands with
+/// it too).
+pub fn keystroke_matches(g: &commands::Gesture, keystroke: &gpui::Keystroke, cx: &App) -> bool {
     let m = &keystroke.modifiers;
     let mapper = cx.keyboard_mapper().clone();
-    commands::find_by(&editor.settings.shortcuts, |g| {
+    {
         if commands::matches(g, &keystroke.key, m.control, m.shift, m.alt, m.platform) {
             return true;
         }
@@ -272,8 +278,7 @@ pub fn command_for(keystroke: &gpui::Keystroke, editor: &PhotoEditorWindow, cx: 
         // there need the key code, which GPUI doesn't give.)
         let unmapped = inner.key == gesture.key && inner.modifiers == gesture.modifiers;
         unmapped && g.shift && us_shifted(symbol).is_some_and(|c| keystroke.key.chars().eq([c])) && !m.shift && m.control == g.ctrl && m.alt == g.alt && m.platform == g.meta
-    })
-    .map(|c| c.id.as_str())
+    }
 }
 
 #[cfg(test)]

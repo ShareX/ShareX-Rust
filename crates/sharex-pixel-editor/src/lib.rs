@@ -15,6 +15,7 @@
 pub mod argb;
 pub mod buffer;
 pub mod codec;
+pub mod commands;
 pub mod compositor;
 pub mod editor;
 pub mod effects;

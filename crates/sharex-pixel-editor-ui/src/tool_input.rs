@@ -196,7 +196,7 @@ impl PixelEditorWindow {
     /// `OnKeyDownTunnel` past Space: while a stroke is in progress only Escape and Enter reach the tool; Tab hides
     /// the panels; the tool's own keys; Escape aborts a stroke; then the tool shortcuts. Returns whether the key was
     /// taken. The commands' shortcuts come with the commands (#125 part 5).
-    pub(crate) fn tool_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn tool_key(&mut self, k: &Keystroke, window: &mut gpui::Window, cx: &mut Context<Self>) -> bool {
         let Some(key) = key(k) else { return false };
         let m = modifiers(k.modifiers);
         if self.canvas.tool_down && !matches!(key, Key::Escape | Key::Enter) {
@@ -212,6 +212,11 @@ impl PixelEditorWindow {
         }
         if key == Key::Escape && self.canvas.tool_down {
             self.abort_tool(cx);
+            return true;
+        }
+        // `CommandRegistry.Match`, matched as the Photo editor matches its gestures (the layout's keys).
+        if let Some(command) = crate::commands::find_by(&self.editor.settings, |g| sharex_photo_editor_ui::commands::keystroke_matches(g, k, cx)) {
+            self.execute(command.id, window, cx);
             return true;
         }
         if self.tools.handle_shortcut(&mut self.editor, key, m) {
