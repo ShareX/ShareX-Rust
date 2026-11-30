@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWriteCreateFactory, IDWriteFactory, IDWriteFont, IDWriteFontCollection, IDWriteFontFace,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWriteCreateFactory, IDWriteFactory, IDWriteFactory3, IDWriteFont, IDWriteFontCollection, IDWriteFontFace,
     IDWriteFontFace5, IDWriteFontFile, IDWriteLocalFontFileLoader, IDWriteLocalizedStrings,
 };
 use windows::core::{BOOL, Interface, PCWSTR};
@@ -57,6 +57,19 @@ pub(crate) fn families() -> Option<Vec<String>> {
     }
 }
 
+/// The path of a font file, if it is a local file.
+fn file_path(file: &IDWriteFontFile) -> Option<PathBuf> {
+    unsafe {
+        let loader: IDWriteLocalFontFileLoader = file.GetLoader().ok()?.cast().ok()?;
+        let (mut key, mut key_size) = (std::ptr::null_mut(), 0u32);
+        file.GetReferenceKey(&mut key, &mut key_size).ok()?;
+        let len = loader.GetFilePathLengthFromKey(key, key_size).ok()?;
+        let mut path = vec![0u16; len as usize + 1];
+        loader.GetFilePathFromKey(key, key_size, &mut path).ok()?;
+        Some(PathBuf::from(String::from_utf16_lossy(&path[..len as usize])))
+    }
+}
+
 /// The file behind a font face, if it is a local file.
 fn face_file(face: &IDWriteFontFace) -> Option<PathBuf> {
     unsafe {
@@ -67,14 +80,7 @@ fn face_file(face: &IDWriteFontFace) -> Option<PathBuf> {
         }
         let mut files: Vec<Option<IDWriteFontFile>> = vec![None; count as usize];
         face.GetFiles(&mut count, Some(files.as_mut_ptr())).ok()?;
-        let file = files.into_iter().next()??;
-        let loader: IDWriteLocalFontFileLoader = file.GetLoader().ok()?.cast().ok()?;
-        let (mut key, mut key_size) = (std::ptr::null_mut(), 0u32);
-        file.GetReferenceKey(&mut key, &mut key_size).ok()?;
-        let len = loader.GetFilePathLengthFromKey(key, key_size).ok()?;
-        let mut path = vec![0u16; len as usize + 1];
-        loader.GetFilePathFromKey(key, key_size, &mut path).ok()?;
-        Some(PathBuf::from(String::from_utf16_lossy(&path[..len as usize])))
+        file_path(&files.into_iter().next()??)
     }
 }
 
@@ -97,18 +103,17 @@ fn system_face(font: &IDWriteFont) -> Option<SystemFace> {
     }
 }
 
-/// The files of every face in the collection (fonts installed by app packages too), each once.
+/// The files of every system font (fonts installed by app packages too), each once, from the system font set: the
+/// same fonts as the collection, without making a face of each.
 pub(crate) fn font_files() -> Vec<PathBuf> {
-    let Some(collection) = collection() else { return Vec::new() };
     let mut files: Vec<PathBuf> = Vec::new();
     unsafe {
-        for i in 0..collection.GetFontFamilyCount() {
-            let Ok(family) = collection.GetFontFamily(i) else { continue };
-            for j in 0..family.GetFontCount() {
-                let Some(path) = family.GetFont(j).ok().and_then(|f| f.CreateFontFace().ok()).and_then(|f| face_file(&f)) else { continue };
-                if !files.contains(&path) {
-                    files.push(path);
-                }
+        let Ok(factory) = DWriteCreateFactory::<IDWriteFactory3>(DWRITE_FACTORY_TYPE_SHARED) else { return files };
+        let Ok(set) = factory.GetSystemFontSet() else { return files };
+        for i in 0..set.GetFontCount() {
+            let Some(path) = set.GetFontFaceReference(i).ok().and_then(|r| r.GetFontFile().ok()).and_then(|f| file_path(&f)) else { continue };
+            if !files.contains(&path) {
+                files.push(path);
             }
         }
     }

@@ -522,3 +522,49 @@ fn push_reversed(pb: &mut PathBuilder, path: &Path) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_family_draws_with_its_own_face() {
+        // Each name the Type tools list resolves to a face of that family in every style the text layer asks for, not
+        // to the fallback: on Windows the DirectWrite names too (style words dropped from legacy names, typographic
+        // families, packaged fonts, variable fonts' named instances).
+        let names = families();
+        println!("{} families: {}", names.len(), names.join(" | "));
+        let missing: Vec<&String> = names.iter().filter(|n| !Font::resolves_family(n)).collect();
+        assert!(missing.is_empty(), "families that fall back: {missing:?}");
+    }
+
+    #[test]
+    fn named_instances_draw_at_their_own_axis_values() {
+        // Where DirectWrite lists a variable font's named instances as families (Segoe UI Variable on Windows 11),
+        // each draws with its instance's axes, so they measure apart, and bold measures apart from regular.
+        let names = families();
+        let (display, text) = ("Segoe UI Variable Display", "Segoe UI Variable Text");
+        if !names.iter().any(|n| n == display) || !names.iter().any(|n| n == text) {
+            return;
+        }
+        let width = |family: &str, bold: bool| Font::new(family, bold, false, 100.0).measure_text("Hamburgefonstiv");
+        assert_ne!(width(display, false), width(text, false));
+        assert_ne!(width(display, false), width(display, true));
+        assert!(!Font::new(display, false, false, 100.0).axes.is_empty());
+    }
+
+    #[test]
+    fn a_missing_family_falls_back_to_the_system_default() {
+        // Skia's default typeface: fontconfig's match for no family on Linux (DejaVu Sans on Ubuntu); Segoe UI and the
+        // fixed list elsewhere or without fontconfig.
+        let font = Font::new("No Such Family 7f3a", false, false, 12.0);
+        let name = font.face.and_then(|id| database().face(id)).map(|f| f.families.first().map(|(n, _)| n.clone()).unwrap_or_default());
+        println!("default face: {name:?}, fontconfig: {:?}", sys::default_face(false, false));
+        if let Some(system) = sys::default_face(false, false) {
+            assert_eq!(font.face, face_of(&system), "the face fontconfig gives");
+        }
+        if !database().is_empty() {
+            assert!(font.face.is_some());
+        }
+    }
+}
