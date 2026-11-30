@@ -189,7 +189,7 @@ impl Font {
     }
 
     /// Adds the outlines of `text` with its baseline origin at `origin` to `pb`, as `SKFont.GetTextPath` returns them:
-    /// with the fake italic skew, and with fake bold each glyph grown on its own ([`embolden`]). Skia builds text paths
+    /// with the fake italic skew, and with fake bold each glyph grown on its own (`embolden`). Skia builds text paths
     /// at 64 px and scales them (`setupForAsPaths`), so fake bold grows each glyph by the width for 64 px scaled back:
     /// a 32nd of the size, whatever the size. Drawing goes glyph by glyph through [`Self::for_each_glyph_path`], with
     /// [`Self::embolden_width`].
