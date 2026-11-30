@@ -144,6 +144,7 @@ impl PixelEditorWindow {
                 self.reset_panels();
             }
             "view.fullScreen" => window.toggle_fullscreen(),
+            "frame.play" => self.toggle_playback(cx),
             "frame.loop" => set.loop_playback = !set.loop_playback,
             "frame.playTagOnly" => set.play_tag_only = !set.play_tag_only,
             "palette.lock" => {

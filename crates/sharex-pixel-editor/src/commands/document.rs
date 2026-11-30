@@ -342,6 +342,25 @@ fn paste_frames(editor: &mut Editor) {
     }
 }
 
+/// `SetFrameDuration`: frames `from` to `to` shown for `duration` ms (1 to 65535), recorded when one changed.
+pub fn set_frame_duration(editor: &mut Editor, from: i32, to: i32, duration: i32) {
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let duration = duration.clamp(1, 65535);
+    let mut changed = false;
+    for f in from.max(0)..=to {
+        let Some(frame) = sprite.frames.get_mut(f as usize) else { break };
+        if frame.duration == duration {
+            continue;
+        }
+        frame.duration = duration;
+        changed = true;
+    }
+    if changed {
+        sprite.touch();
+        editor.commit(tr(text::History_FrameDuration));
+    }
+}
+
 /// `ToggleLayerVisible`: shows or hides a layer; with Alt (`solo`) shows only it (and the groups it is in, and what is
 /// in it when it is a group), or, when it is shown alone already, everything again.
 pub fn toggle_layer_visible(editor: &mut Editor, layer: LayerId, solo: bool) {
