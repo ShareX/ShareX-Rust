@@ -31,9 +31,9 @@ impl Preferences {
         Preferences {
             history_states: s.history_states,
             resample: Resample::ALL.iter().position(|r| *r == s.default_resample).unwrap_or(2),
-            // `Combo(items, selected)` selects the item whose value it is; none matches, none is selected, and OK keeps
-            // the value it had (here the nearest the box shows: Medium).
-            checker: CHECKER_SIZES.iter().position(|c| *c == s.checker_size).unwrap_or(1),
+            // `Combo(items, selected)` selects the item whose value it is, or the first (`Math.Max(0, FindIndex)`); a
+            // size it doesn't offer is kept until the combo changes (its handler is hooked after).
+            checker: CHECKER_SIZES.iter().position(|c| *c == s.checker_size).unwrap_or(0),
             grid_spacing: s.grid_spacing as f64,
             grid_subdivisions: s.grid_subdivisions,
             guide_color: s.guide_color.clone(),
@@ -71,20 +71,23 @@ impl PhotoEditorWindow {
         let subdivisions = Rc::new(Cell::new(p.grid_subdivisions));
         let guide = Rc::new(RefCell::new(p.guide_color.clone()));
         let remember = Rc::new(Cell::new(p.remember_window));
-        let form = (history.clone(), resample.clone(), checker.clone(), grid.clone(), subdivisions.clone(), guide.clone(), remember.clone());
+        let checker_changed = Rc::new(Cell::new(false));
+        let form = (history.clone(), resample.clone(), checker.clone(), grid.clone(), subdivisions.clone(), guide.clone(), remember.clone(), checker_changed.clone());
         crate::dialogs::show(
             handle.into(),
             tr(s::PreferencesDialog_Title).to_string(),
             move |window, cx| {
-                let (history, resample, checker, grid, subdivisions, guide, remember) = form;
+                let (history, resample, checker, grid, subdivisions, guide, remember, checker_changed) = form;
                 FormView::build(window, cx, move |form, window, cx| {
-                    form.slider(tr(s::PreferencesDialog_HistoryStatesColon), 5, 1000, history, window, cx);
+                    // `history = (int)v`: a typed fraction is cut off.
+                    form.slider_truncating(tr(s::PreferencesDialog_HistoryStatesColon), 5, 1000, history, window, cx);
                     let methods = ResampleMethod::ALL.iter().map(|m| tr(m.name_key()).into()).collect();
                     form.combo(tr(s::PreferencesDialog_ImageInterpolationColon), methods, resample);
                     let sizes = [s::Filters_OptionSmall, s::Filters_OptionMedium, s::Filters_OptionLarge].iter().map(|k| tr(*k).into()).collect();
-                    form.combo(tr(s::PreferencesDialog_TransparencyGridSizeColon), sizes, checker);
+                    let row = form.combo(tr(s::PreferencesDialog_TransparencyGridSizeColon), sizes, checker);
+                    form.on_change(row, move |_, _, _| checker_changed.set(true));
                     form.slider_decimal(tr(s::PreferencesDialog_GridlineEveryColon), 1.0, 2000.0, grid, 1.0, "0", window, cx);
-                    form.slider(tr(s::PreferencesDialog_GridSubdivisionsColon), 1, 100, subdivisions, window, cx);
+                    form.slider_truncating(tr(s::PreferencesDialog_GridSubdivisionsColon), 1, 100, subdivisions, window, cx);
                     form.text_field(tr(s::PreferencesDialog_GuideColorColon), guide, window, cx);
                     form.check(tr(s::PreferencesDialog_RememberWindow), remember);
                 })
@@ -106,7 +109,7 @@ impl PhotoEditorWindow {
                     remember_window: remember.get(),
                 };
                 let _ = handle.update(cx, |v, window, cx| {
-                    let checker_unchanged = odd_checker.filter(|_| chosen.checker == p.checker);
+                    let checker_unchanged = odd_checker.filter(|_| !checker_changed.get());
                     chosen.write(&mut v.settings, checker_unchanged);
                     // `History.MaxStates` of every open document.
                     for entry in &mut v.docs {
