@@ -82,9 +82,18 @@ pub fn stop_key_ups_while_blocked(_: &gpui::KeyUpEvent, window: &mut Window, cx:
     }
 }
 
-/// Brings the dialog open over `owner` to the front, if there is one.
+/// Brings the dialog open over `owner` to the front, if there is one: the top one, when that dialog has one of its
+/// own open (a colour picker over the gradient editor).
 fn activate_dialog_over(owner: AnyWindowHandle, cx: &mut App) {
-    let Some(dialog) = cx.try_global::<OpenDialogs>().and_then(|d| d.0.iter().find(|(o, _)| *o == owner).map(|d| d.1)) else { return };
+    let over = |w: AnyWindowHandle, cx: &App| cx.try_global::<OpenDialogs>().and_then(|d| d.0.iter().find(|(o, _)| *o == w).map(|d| d.1));
+    let Some(mut dialog) = over(owner, cx) else { return };
+    // Bounded by the number of dialogs open, in case of a cycle.
+    for _ in 0..cx.try_global::<OpenDialogs>().map_or(0, |d| d.0.len()) {
+        match over(dialog, cx) {
+            Some(top) => dialog = top,
+            None => break,
+        }
+    }
     cx.defer(move |cx| {
         let _ = dialog.update(cx, |_, w, _| w.activate_window());
     });
@@ -464,8 +473,8 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
         Ok(handle) => handle,
         Err(e) => {
             log::error!("opening the Photo editor's dialog failed: {e:#}");
-            // Without the blocker drawn when it was to open.
-            owner.refresh();
+            // Drawn again without the blocker it was drawn with to open, before the next press.
+            owner.draw(cx).clear(cx);
             // After the owner's update, which this runs inside, so that the owner can be reached.
             if let Some(on_closed) = pending.borrow_mut().take() {
                 cx.defer(move |cx| on_closed(None, cx));
