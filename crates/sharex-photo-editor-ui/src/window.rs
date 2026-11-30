@@ -68,7 +68,7 @@ pub struct PhotoEditorWindow {
     status_text: Option<String>,
     /// Set for a window opened by an after capture task (`TaskDocument`): closing it hands the image back.
     task: Option<TaskSlot>,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     title_icon: Option<(u32, Option<Arc<RenderImage>>)>,
     pub(crate) thumbnails: start_screen::Thumbnails,
     pub(crate) recent: start_screen::RecentList,
@@ -115,6 +115,29 @@ pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) 
     let text: SharedString = text.into();
     move |window, cx| sharex_ui::tooltip::Tooltip::view_styled(text.clone(), tooltip_style(), window, cx)
 }
+
+thread_local! {
+    /// While the editor being drawn shows one of its toolbar's or options bar's popups (set at the top of its
+    /// render, read while the same render builds the bars).
+    static BAR_TIPS_HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the bars' controls go without tooltips this frame.
+pub(crate) fn bar_tips_hidden() -> bool {
+    BAR_TIPS_HIDDEN.with(|h| h.get())
+}
+
+/// [`tooltip`] for the toolbar's and the options bar's controls, left out while one of their popups is open: a popup's
+/// light-dismiss layer keeps the pointer from the controls under it (and Avalonia closes a tooltip on a press), where
+/// GPUI would show the tooltip of the control the popup was opened from over the popup. With no tooltip on the
+/// element, GPUI drops a pending or shown one.
+pub(crate) trait BarTip: gpui::StatefulInteractiveElement + Sized {
+    fn bar_tip(self, text: impl Into<SharedString>) -> Self {
+        if bar_tips_hidden() { self } else { self.tooltip(tooltip(text)) }
+    }
+}
+
+impl<E: gpui::StatefulInteractiveElement + Sized> BarTip for E {}
 
 /// Opens a Photo editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen.
 pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &mut App) -> anyhow::Result<WindowHandle<PhotoEditorWindow>> {
@@ -205,6 +228,15 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
         });
         // `ApplyVisibility` refreshes the start screen as it first shows.
         view.update(cx, |v, _| v.refresh_start_screen());
+        // When the control with the keyboard goes (a flyout or the bar closing round it), the window takes the
+        // keyboard back, so its keys reach the editor again.
+        view.update(cx, |_, cx| {
+            cx.on_focus_lost(window, |v, window, cx| {
+                let root = v.focus.clone();
+                window.focus(&root, cx);
+            })
+            .detach();
+        });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
         let v = view.clone();
@@ -1269,10 +1301,15 @@ impl Render for PhotoEditorWindow {
         if !vis.toolbar {
             self.toolbar = Default::default();
         }
-        let toolbar = vis.toolbar.then(|| self.toolbar(toolbar_width(self.settings.toolbar_two_columns), cx));
         if !vis.options {
             self.close_options_popup();
         }
+        // A tool change resets the options bar first (its popups go with the old tool), then the bars know whether a
+        // popup of theirs is open while they are built.
+        let tool = self.active_tool();
+        self.options_for(tool);
+        BAR_TIPS_HIDDEN.with(|h| h.set(self.options_popup_open() || self.toolbar_flyout_open()));
+        let toolbar = vis.toolbar.then(|| self.toolbar(toolbar_width(self.settings.toolbar_two_columns), cx));
         let options_bar = vis.options.then(|| self.options_bar(window, cx));
         let body = div()
             .flex_1()

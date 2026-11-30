@@ -412,6 +412,46 @@ impl PhotoEditorWindow {
         self.with_tools(window, cx, |m, h| m.set_option(h, id, value));
     }
 
+    /// `ColorPickerDialog.ShowAsync(this, initial, title)`: the picker over the editor; `picked` gets the colour OK
+    /// chose, back in the editor's window. Nothing while a tool's slow work runs (the busy overlay is modal).
+    pub(crate) fn pick_color(
+        &mut self,
+        initial: sharex_photo_editor::color::Color,
+        title: &str,
+        picked: impl FnOnce(&mut Self, sharex_photo_editor::color::Color, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tools.busy {
+            return;
+        }
+        let (handle, view) = (window.window_handle(), cx.entity().downgrade());
+        // The editor is the picker's host: Add to Swatches adds to the editor's swatches (`RefreshPanels`).
+        let swatches = view.clone();
+        let add: std::rc::Rc<dyn Fn(sharex_photo_editor::color::Color, &mut gpui::App)> = std::rc::Rc::new(move |color, cx| {
+            let _ = swatches.update(cx, |v, cx| {
+                v.settings.swatches.push(crate::color_panels::setting_hex(color));
+                cx.notify();
+            });
+        });
+        crate::color_picker::pick_color_with_swatches(
+            handle,
+            initial,
+            title,
+            Some(add),
+            move |chosen, cx| {
+                let Some(color) = chosen else { return };
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = view.update(cx, |v, cx| {
+                        picked(v, color, window, cx);
+                        cx.notify();
+                    });
+                });
+            },
+            cx,
+        );
+    }
+
     /// `Tools.Select(tool)`, from the toolbar.
     pub(crate) fn select_tool(&mut self, id: ToolId, window: &mut Window, cx: &mut Context<Self>) {
         if self.tools.busy {
