@@ -664,7 +664,13 @@ impl PhotoEditorWindow {
         let fg = self.foreground;
         match command {
             EditorCommand::SelectSubject => self.execute("select.subject", window, cx),
-            EditorCommand::SelectAndMask => self.execute("select.selectAndMask", window, cx),
+            // The options bar's button calls `SelectAndMask` itself (not through `CanExecute`), so with no selection
+            // it says "Make a selection first".
+            EditorCommand::SelectAndMask => {
+                if !Self::dialog_open(window, cx) && !self.tools.busy {
+                    self.select_and_mask(window, cx);
+                }
+            }
             EditorCommand::AlignLayers(a) => {
                 if let Some(i) = self.active {
                     let outcome = self.docs[i].doc.align_layers(a);

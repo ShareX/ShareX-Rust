@@ -87,6 +87,16 @@ pub const PORTED: &[&str] = &[
     "edit.fade",
     "edit.defineBrush",
     "edit.definePattern",
+    "select.selectAndMask",
+    "select.modify.border",
+    "select.modify.smooth",
+    "select.modify.expand",
+    "select.modify.contract",
+    "select.modify.feather",
+    "select.transform",
+    "select.colorRange",
+    "view.newGuide",
+    "view.newGuideLayout",
 ];
 
 /// A View menu toggle of the settings (`Toggle`): what it reads and what it sets.
@@ -152,6 +162,9 @@ impl PhotoEditorWindow {
             "edit.fill" | "edit.fillForeground" | "edit.fillBackground" | "edit.defineBrush" | "edit.definePattern" => has_doc,
             "edit.stroke" | "edit.contentAwareFill" => doc.is_some_and(|d| d.selection().is_some()),
             "edit.fade" => doc.is_some_and(|d| d.history().previous().is_some()),
+            "select.selectAndMask" | "select.transform" => doc.is_some_and(|d| d.selection().is_some()),
+            _ if id.starts_with("select.modify.") => doc.is_some_and(|d| d.selection().is_some()),
+            "select.colorRange" | "view.newGuide" | "view.newGuideLayout" => has_doc,
             "file.revert" => doc.is_some_and(|d| d.file_path.is_some()),
             "file.upload" => has_doc && self.services.upload_image.is_some(),
             "file.runTasks" => has_doc && self.services.run_image_task.is_some(),
@@ -252,6 +265,16 @@ impl PhotoEditorWindow {
             "edit.fade" => self.fade(window, cx),
             "edit.defineBrush" => self.define_brush(window, cx),
             "edit.definePattern" => self.define_pattern(window, cx),
+            "select.selectAndMask" => self.select_and_mask(window, cx),
+            "select.transform" => self.transform_selection(window, cx),
+            "select.colorRange" => self.color_range(window, cx),
+            "view.newGuide" => self.new_guide(window, cx),
+            "view.newGuideLayout" => self.new_guide_layout(window, cx),
+            _ if crate::select_dialogs::Modify::from_id(id).is_some() => {
+                if let Some(modify) = crate::select_dialogs::Modify::from_id(id) {
+                    self.modify_selection(modify, window, cx);
+                }
+            }
             "file.newFromClipboard" => self.new_from_clipboard(window, cx),
             "file.newFromRegion" | "file.newFromScreen" => self.new_from_capture(id == "file.newFromScreen", window, cx),
             "file.close" => {
