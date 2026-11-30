@@ -17,12 +17,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder};
-use tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, Transform};
+use tiny_skia::{FillRule, PathBuilder, Pixmap, Transform};
 
 use crate::color::Color;
 use crate::font::{Font, embolden};
 use crate::geometry::{Matrix, Point};
-use crate::sys::{self, GlyphFace, GlyphImage, StrikeSpec, SystemStrike};
+use crate::sys::{self, GlyphFace, GlyphImage, OutlineVerb, StrikeSpec, SystemMetrics, SystemStrike};
 
 /// Draws a run of `text` with its baseline origin at `origin` (in the matrix's source space), as `canvas.DrawText`
 /// draws it; with `tracking`, a character at a time as C#'s `DrawRun` draws it, each `tracking` after the last.
@@ -68,8 +68,12 @@ fn should_draw_as_path(font: &Font, ctm: &Matrix) -> bool {
 
 /// `SkFontPriv::MakeTextMatrix`: the size, then the fake italic skew (`postSkew`).
 fn text_matrix(font: &Font) -> Matrix {
-    let m = Matrix::scale(font.size, font.size);
-    if font.skew_x != 0.0 { Matrix::concat(&Matrix::new([1.0, font.skew_x, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]), &m) } else { m }
+    text_matrix_of(font.size, font.skew_x)
+}
+
+fn text_matrix_of(size: f32, skew_x: f32) -> Matrix {
+    let m = Matrix::scale(size, size);
+    if skew_x != 0.0 { Matrix::concat(&Matrix::new([1.0, skew_x, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]), &m) } else { m }
 }
 
 /// `sk_relax`: a matrix value with ten fractional bits, as the strike key keeps the device matrix.
@@ -109,11 +113,73 @@ struct Strike {
     aliased: bool,
 }
 
-/// A system strike and the glyph masks made with it so far (before the pre-blend, which the blit applies for the
-/// text colour), as Skia's strike cache keeps them.
+/// A system strike and what it gave so far: glyph masks (before the pre-blend, which the blit applies for the text
+/// colour), advances and the font metrics, as Skia's strike cache keeps them.
 struct CachedStrike {
     system: SystemStrike,
     glyphs: Mutex<HashMap<GlyphKey, Option<Arc<GlyphMask>>>>,
+    advances: Mutex<HashMap<u16, f32>>,
+    metrics: OnceLock<Option<SystemMetrics>>,
+}
+
+/// The cached strike for a face and rec, made when it isn't cached.
+fn cached_strike(face: GlyphFace, real_size: f32, xform: [f32; 4], aliased: bool) -> Option<Arc<CachedStrike>> {
+    let key = (face, real_size.to_bits(), xform.map(f32::to_bits), aliased);
+    let mut cache = strikes().lock().unwrap();
+    if let Some(found) = cache.get(&key) {
+        return Some(found.clone());
+    }
+    let spec = StrikeSpec { real_size, xform, aliased };
+    let made = Arc::new(CachedStrike {
+        system: sys::strike(face, &spec)?,
+        glyphs: Mutex::new(HashMap::new()),
+        advances: Mutex::new(HashMap::new()),
+        metrics: OnceLock::new(),
+    });
+    if cache.len() >= MAX_STRIKES {
+        cache.clear();
+    }
+    cache.insert(key, made.clone());
+    Some(made)
+}
+
+/// The strike Skia measures a font with (`SkStrikeSpec::MakeCanonicalized`, which `MeasureText`, the metrics and
+/// `getPos` use, so text blobs too): the font with no device matrix, at 64 px when its text matrix is longer than
+/// 256 px (`setupForAsPaths`), with the scale back to the font's size.
+pub(crate) struct MeasureStrike {
+    cached: Arc<CachedStrike>,
+    /// `strikeToSourceScale`.
+    pub(crate) scale: f32,
+}
+
+/// The measuring strike of a font that has a system face; `None` without one.
+pub(crate) fn measure_strike(font: &Font) -> Option<MeasureStrike> {
+    let face = font.glyphs?;
+    let (size, scale) = if should_draw_as_path(font, &Matrix::IDENTITY) { (64.0, font.size / 64.0) } else { (font.size, 1.0) };
+    let (real_size, xform) = compute_matrices(&text_matrix_of(size, font.skew_x).values)?;
+    Some(MeasureStrike { cached: cached_strike(face, real_size, xform, font.aliased)?, scale })
+}
+
+impl MeasureStrike {
+    /// The font metrics, scaled to the font's size (`ScaleFontMetrics`).
+    pub(crate) fn metrics(&self) -> Option<SystemMetrics> {
+        let m = (*self.cached.metrics.get_or_init(|| self.cached.system.metrics()))?;
+        Some(if self.scale != 1.0 { SystemMetrics { ascent: m.ascent * self.scale, descent: m.descent * self.scale, leading: m.leading * self.scale } } else { m })
+    }
+
+    /// A glyph's advance in the strike, unscaled; 0 for a glyph the font doesn't have.
+    pub(crate) fn advance(&self, glyph: u16) -> f32 {
+        if let Some(&found) = self.cached.advances.lock().unwrap().get(&glyph) {
+            return found;
+        }
+        let advance = self.cached.system.advance(glyph).unwrap_or(0.0);
+        let mut advances = self.cached.advances.lock().unwrap();
+        if advances.len() >= MAX_GLYPHS_PER_STRIKE {
+            advances.clear();
+        }
+        advances.insert(glyph, advance);
+        advance
+    }
 }
 
 /// A glyph, its subpixel steps and whether it is emboldened.
@@ -140,22 +206,7 @@ impl Strike {
         let device = Matrix::new([post[0], post[1], 0.0, post[2], post[3], 0.0, 0.0, 0.0, 1.0]);
         let a = Matrix::concat(&device, &text_matrix(font)).values;
         let (real_size, xform) = compute_matrices(&a)?;
-        let key = (face, real_size.to_bits(), xform.map(f32::to_bits), font.aliased);
-        let cached = {
-            let mut cache = strikes().lock().unwrap();
-            match cache.get(&key) {
-                Some(found) => found.clone(),
-                None => {
-                    let spec = StrikeSpec { real_size, xform, aliased: font.aliased };
-                    let made = Arc::new(CachedStrike { system: sys::strike(face, &spec)?, glyphs: Mutex::new(HashMap::new()) });
-                    if cache.len() >= MAX_STRIKES {
-                        cache.clear();
-                    }
-                    cache.insert(key, made.clone());
-                    made
-                }
-            }
-        };
+        let cached = cached_strike(face, real_size, xform, font.aliased)?;
         // `computeAxisAlignmentForHText`, with `baselineSnap` on (SkFont's default): a baseline the device keeps
         // horizontal positions in subpixels along x, one it turns vertical along y, any other along both.
         const ROUND: f32 = 1.0 / 8.0;
@@ -227,14 +278,46 @@ impl Strike {
         made
     }
 
-    /// `internalGetPath` and `GenerateImageFromPath`: the outline at the render size through `fSkXform`, moved by the
-    /// subpixel step; with fake bold, stroked and filled by the frame width in the space before the device matrix;
-    /// then filled into a mask over its rounded-out bounds, anti-aliased unless the text is aliased.
+    /// `internalGetPath` and `GenerateImageFromPath`: the outline at the render size (the system scaler context's,
+    /// or the font's own where it gives none) through `fSkXform`, moved by the subpixel step; with fake bold, stroked
+    /// and filled by the frame width in the space before the device matrix; then filled into a mask over its
+    /// rounded-out bounds, anti-aliased unless the text is aliased.
     fn outline_mask(&self, face: &Face, glyph: GlyphId, sub: (f32, f32)) -> Option<GlyphMask> {
-        let size = self.cached.system.render_size();
         let mut pb = PathBuilder::new();
-        let mut sink = XformSink { pb: &mut pb, scale: size / face.units_per_em() as f32, m: self.xform, dx: sub.0, dy: sub.1 };
-        face.outline_glyph(glyph, &mut sink);
+        if let Some(verbs) = self.cached.system.outline(glyph.0) {
+            let m = self.xform;
+            let identity = m == [1.0, 0.0, 0.0, 1.0];
+            // `path->transform(fSkXform)`, then `path.offset(subpixel)`.
+            let p = |x: f32, y: f32| {
+                let (x, y) = if identity { (x, y) } else { (x * m[0] + y * m[2], x * m[1] + y * m[3]) };
+                (x + sub.0, y + sub.1)
+            };
+            for verb in verbs {
+                match verb {
+                    OutlineVerb::Move(x, y) => {
+                        let (x, y) = p(x, y);
+                        pb.move_to(x, y);
+                    }
+                    OutlineVerb::Line(x, y) => {
+                        let (x, y) = p(x, y);
+                        pb.line_to(x, y);
+                    }
+                    OutlineVerb::Quad(x1, y1, x, y) => {
+                        let ((x1, y1), (x, y)) = (p(x1, y1), p(x, y));
+                        pb.quad_to(x1, y1, x, y);
+                    }
+                    OutlineVerb::Cubic(x1, y1, x2, y2, x, y) => {
+                        let ((x1, y1), (x2, y2), (x, y)) = (p(x1, y1), p(x2, y2), p(x, y));
+                        pb.cubic_to(x1, y1, x2, y2, x, y);
+                    }
+                    OutlineVerb::Close => pb.close(),
+                }
+            }
+        } else {
+            let size = self.cached.system.render_size();
+            let mut sink = XformSink { pb: &mut pb, scale: size / face.units_per_em() as f32, m: self.xform, dx: sub.0, dy: sub.1 };
+            face.outline_glyph(glyph, &mut sink);
+        }
         let mut path = pb.finish()?;
         if let Some(width) = self.frame {
             let p = self.post;
@@ -252,10 +335,13 @@ impl Strike {
             return None;
         }
         let (width, height) = ((right - left) as u32, (bottom - top) as u32);
-        let mut mask = Mask::new(width, height)?;
-        mask.fill_path(&path, FillRule::Winding, !self.aliased, Transform::from_translate(-left as f32, -top as f32));
-        // `packA8ToA1` keeps each value's top bit.
-        let coverage = if self.aliased { mask.data().iter().map(|&a| if a >> 7 != 0 { 255 } else { 0 }).collect() } else { mask.data().to_vec() };
+        // Drawn into the mask with Skia's own scan converters (`sharex_render::scan`), as `SkDraw::drawPath` does.
+        let moved = path.transform(Transform::from_translate(-left as f32, -top as f32))?;
+        let mut coverage = sharex_render::scan::fill_path_mask(Some(&moved), FillRule::Winding, false, !self.aliased, width, height);
+        if self.aliased {
+            // `packA8ToA1` keeps each value's top bit.
+            coverage.iter_mut().for_each(|a| *a = if *a >> 7 != 0 { 255 } else { 0 });
+        }
         Some(GlyphMask { left, top, width, height, bw: self.aliased, coverage })
     }
 }

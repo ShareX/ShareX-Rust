@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_IMAGE_FORMATS_COLR, DWRITE_GLYPH_IMAGE_FORMATS_JPEG, DWRITE_GLYPH_IMAGE_FORMATS_PNG,
+    DWRITE_FONT_METRICS, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_IMAGE_FORMATS_COLR, DWRITE_GLYPH_IMAGE_FORMATS_JPEG, DWRITE_GLYPH_IMAGE_FORMATS_PNG,
     DWRITE_GLYPH_IMAGE_FORMATS_PREMULTIPLIED_B8G8R8A8, DWRITE_GLYPH_IMAGE_FORMATS_SVG, DWRITE_GLYPH_IMAGE_FORMATS_TIFF, DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN,
     DWRITE_GRID_FIT_MODE, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MATRIX, DWRITE_MEASURING_MODE, DWRITE_MEASURING_MODE_GDI_CLASSIC,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE, DWRITE_RENDERING_MODE_ALIASED, DWRITE_RENDERING_MODE_NATURAL, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
@@ -20,9 +20,14 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteFontCollection, IDWriteFontFace, IDWriteFontFace2, IDWriteFontFace4, IDWriteFontFace5, IDWriteFontFile, IDWriteLocalFontFileLoader,
     IDWriteLocalizedStrings,
 };
-use windows::core::{BOOL, Interface, PCWSTR};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN, D2D1_FIGURE_END, D2D1_FILL_MODE, D2D1_PATH_SEGMENT, ID2D1SimplifiedGeometrySink,
+    ID2D1SimplifiedGeometrySink_Impl,
+};
+use windows::core::{AsImpl, BOOL, Interface, PCWSTR, implement};
+use windows_numerics::Vector2;
 
-use super::{GlyphFace, GlyphImage, StrikeSpec, SystemFace};
+use super::{GlyphFace, GlyphImage, OutlineVerb, StrikeSpec, SystemFace, SystemMetrics};
 
 /// The system font collection, made once per call (DirectWrite caches it itself).
 fn collection() -> Option<IDWriteFontCollection> {
@@ -189,6 +194,8 @@ pub(crate) struct Strike {
     color: Option<IDWriteFontFace4>,
     xform: [f32; 4],
     render_size: f32,
+    /// The size advances are measured at (`fTextSizeMeasure`).
+    measure_size: f32,
     rendering: DWRITE_RENDERING_MODE,
     measuring: DWRITE_MEASURING_MODE,
     grid_fit: DWRITE_GRID_FIT_MODE,
@@ -241,6 +248,7 @@ impl Strike {
             color,
             xform: spec.xform,
             render_size,
+            measure_size: if spec.aliased { gdi } else { real },
             rendering,
             measuring,
             grid_fit: DWRITE_GRID_FIT_MODE_ENABLED,
@@ -252,6 +260,49 @@ impl Strike {
 
     pub(crate) fn render_size(&self) -> f32 {
         self.render_size
+    }
+
+    /// The font's metrics (`generateFontMetrics`): DirectWrite's GDI compatible metrics at the render size through the
+    /// strike's matrix in the GDI measuring modes, its design metrics otherwise, scaled to the render size.
+    pub(crate) fn metrics(&self) -> Option<SystemMetrics> {
+        let mut m = DWRITE_FONT_METRICS::default();
+        unsafe {
+            if self.measuring == DWRITE_MEASURING_MODE_NATURAL {
+                self.face.GetMetrics(&mut m);
+            } else {
+                let x = &self.xform;
+                let xform = DWRITE_MATRIX { m11: x[0], m12: x[1], m21: x[2], m22: x[3], dx: 0.0, dy: 0.0 };
+                self.face.GetGdiCompatibleMetrics(self.render_size, 1.0, Some(&xform), &mut m).ok()?;
+            }
+        }
+        let upem = m.designUnitsPerEm as f32;
+        let size = self.render_size;
+        Some(SystemMetrics { ascent: -size * m.ascent as f32 / upem, descent: size * m.descent as f32 / upem, leading: size * m.lineGap as f32 / upem })
+    }
+
+    /// A glyph's advance (`setAdvance`): DirectWrite's GDI compatible advance, rounded to whole pixels, in the GDI
+    /// measuring modes, its design advance otherwise, at the measuring size and through the strike's matrix. `None`
+    /// for a glyph the font doesn't have.
+    pub(crate) fn advance(&self, glyph: u16) -> Option<f32> {
+        if glyph >= self.glyph_count {
+            return None;
+        }
+        let mut gm = DWRITE_GLYPH_METRICS::default();
+        let mut m = DWRITE_FONT_METRICS::default();
+        unsafe {
+            if self.measuring == DWRITE_MEASURING_MODE_NATURAL {
+                self.face.GetDesignGlyphMetrics(&glyph, 1, &mut gm, false).ok()?;
+            } else {
+                self.face.GetGdiCompatibleGlyphMetrics(self.measure_size, 1.0, None, false, &glyph, 1, &mut gm, false).ok()?;
+            }
+            self.face.GetMetrics(&mut m);
+        }
+        let mut advance = self.measure_size * gm.advanceWidth as f32 / m.designUnitsPerEm as f32;
+        if self.measuring != DWRITE_MEASURING_MODE_NATURAL {
+            advance = round(advance);
+        }
+        // `fSkXform.mapVectors`, of which only the x scale moves a horizontal advance along x.
+        Some(self.xform[0] * advance)
     }
 
     /// A glyph's image (`generateMetrics`, then `generateImage`): DirectWrite's mask in the strike's mode; when
@@ -330,6 +381,123 @@ impl Strike {
             bits
         };
         Some(GlyphImage::Mask { left: bounds.left, top: bounds.top, width, height, bw, coverage })
+    }
+}
+
+impl Strike {
+    /// A glyph's outline at the render size, y down, as DirectWrite's `GetGlyphRunOutline` gives it to Skia's
+    /// geometry sink (`generatePath`, before `fSkXform`); `None` for a glyph the font doesn't have.
+    pub(crate) fn outline(&self, glyph: u16) -> Option<Vec<OutlineVerb>> {
+        if glyph >= self.glyph_count {
+            return None;
+        }
+        let sink: ID2D1SimplifiedGeometrySink = GeometrySink::default().into();
+        unsafe {
+            self.face.GetGlyphRunOutline(self.render_size, &glyph, None, None, 1, false, false, &sink).ok()?;
+            Some(std::mem::take(&mut *AsImpl::<GeometrySink>::as_impl(&sink).verbs.borrow_mut()))
+        }
+    }
+}
+
+/// `SkDWriteGeometrySink`: DirectWrite's figures as path verbs, a figure's move only once it draws something, each
+/// cubic that is an elevated quadratic (to 10 ULPs) turned back into a quadratic.
+#[implement(ID2D1SimplifiedGeometrySink)]
+#[derive(Default)]
+struct GeometrySink {
+    verbs: std::cell::RefCell<Vec<OutlineVerb>>,
+    started: std::cell::Cell<bool>,
+    current: std::cell::Cell<(f32, f32)>,
+}
+
+impl GeometrySink {
+    fn current_is_not(&self, p: &Vector2) -> bool {
+        let c = self.current.get();
+        c.0 != p.X || c.1 != p.Y
+    }
+
+    fn going_to(&self, p: &Vector2) {
+        if !self.started.get() {
+            self.started.set(true);
+            let c = self.current.get();
+            self.verbs.borrow_mut().push(OutlineVerb::Move(c.0, c.1));
+        }
+        self.current.set((p.X, p.Y));
+    }
+}
+
+/// `SkFloatingPoint<float, 10>::AlmostEquals`: within 10 units in the last place, comparing sign and magnitude.
+fn almost_equal(a: f32, b: f32) -> bool {
+    if a.is_nan() || b.is_nan() {
+        return false;
+    }
+    let biased = |v: f32| {
+        let bits = v.to_bits();
+        if bits & 0x8000_0000 != 0 { (!bits).wrapping_add(1) } else { bits | 0x8000_0000 }
+    };
+    biased(a).abs_diff(biased(b)) <= 10
+}
+
+/// `check_quadratic`: the quadratic's control point when the cubic is an elevated quadratic.
+fn check_quadratic(c: &[(f32, f32); 4]) -> Option<(f32, f32)> {
+    let dx10 = c[1].0 - c[0].0;
+    let dx23 = c[2].0 - c[3].0;
+    let mid_x = c[0].0 + dx10 * 3.0 / 2.0;
+    if !almost_equal(mid_x, (dx23 * 3.0 / 2.0) + c[3].0) {
+        return None;
+    }
+    let dy10 = c[1].1 - c[0].1;
+    let dy23 = c[2].1 - c[3].1;
+    let mid_y = c[0].1 + dy10 * 3.0 / 2.0;
+    if !almost_equal(mid_y, (dy23 * 3.0 / 2.0) + c[3].1) {
+        return None;
+    }
+    Some((mid_x, mid_y))
+}
+
+impl ID2D1SimplifiedGeometrySink_Impl for GeometrySink_Impl {
+    fn SetFillMode(&self, _: D2D1_FILL_MODE) {}
+
+    fn SetSegmentFlags(&self, _: D2D1_PATH_SEGMENT) {}
+
+    fn BeginFigure(&self, start: &Vector2, _: D2D1_FIGURE_BEGIN) {
+        self.started.set(false);
+        self.current.set((start.X, start.Y));
+    }
+
+    fn AddLines(&self, points: *const Vector2, count: u32) {
+        let points = unsafe { std::slice::from_raw_parts(points, count as usize) };
+        for p in points {
+            if self.current_is_not(p) {
+                self.going_to(p);
+                self.verbs.borrow_mut().push(OutlineVerb::Line(p.X, p.Y));
+            }
+        }
+    }
+
+    fn AddBeziers(&self, beziers: *const D2D1_BEZIER_SEGMENT, count: u32) {
+        let beziers = unsafe { std::slice::from_raw_parts(beziers, count as usize) };
+        for b in beziers {
+            if self.current_is_not(&b.point1) || self.current_is_not(&b.point2) || self.current_is_not(&b.point3) {
+                let c = self.current.get();
+                let cubic = [c, (b.point1.X, b.point1.Y), (b.point2.X, b.point2.Y), (b.point3.X, b.point3.Y)];
+                self.going_to(&b.point3);
+                let verb = match check_quadratic(&cubic) {
+                    Some((qx, qy)) => OutlineVerb::Quad(qx, qy, b.point3.X, b.point3.Y),
+                    None => OutlineVerb::Cubic(b.point1.X, b.point1.Y, b.point2.X, b.point2.Y, b.point3.X, b.point3.Y),
+                };
+                self.verbs.borrow_mut().push(verb);
+            }
+        }
+    }
+
+    fn EndFigure(&self, _: D2D1_FIGURE_END) {
+        if self.started.get() {
+            self.verbs.borrow_mut().push(OutlineVerb::Close);
+        }
+    }
+
+    fn Close(&self) -> windows::core::Result<()> {
+        Ok(())
     }
 }
 

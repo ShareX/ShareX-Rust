@@ -60,6 +60,24 @@ pub(crate) fn strike(face: GlyphFace, spec: &StrikeSpec) -> Option<SystemStrike>
     }
 }
 
+/// A path verb of a glyph outline from the system scaler context, in pixels, y down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum OutlineVerb {
+    Move(f32, f32),
+    Line(f32, f32),
+    Quad(f32, f32, f32, f32),
+    Cubic(f32, f32, f32, f32, f32, f32),
+    Close,
+}
+
+/// Font metrics from the system scaler context, in pixels (`SkFontMetrics`: the ascent is negative).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SystemMetrics {
+    pub ascent: f32,
+    pub descent: f32,
+    pub leading: f32,
+}
+
 /// A strike of the system scaler context.
 pub(crate) struct SystemStrike(#[cfg(windows)] directwrite::Strike, #[cfg(not(windows))] ());
 
@@ -70,6 +88,37 @@ impl SystemStrike {
         return self.0.render_size();
         #[cfg(not(windows))]
         0.0
+    }
+
+    /// The font's metrics in this strike (`generateFontMetrics`).
+    pub(crate) fn metrics(&self) -> Option<SystemMetrics> {
+        #[cfg(windows)]
+        return self.0.metrics();
+        #[cfg(not(windows))]
+        None
+    }
+
+    /// A glyph's advance in this strike (`setAdvance`); `None` for a glyph the font doesn't have.
+    pub(crate) fn advance(&self, glyph: u16) -> Option<f32> {
+        #[cfg(windows)]
+        return self.0.advance(glyph);
+        #[cfg(not(windows))]
+        {
+            let _ = glyph;
+            None
+        }
+    }
+
+    /// A glyph's outline at the render size, y down, as the system scaler context builds it (`generatePath` before
+    /// `fSkXform`); `None` for a glyph the font doesn't have, or where the core reads outlines from the font.
+    pub(crate) fn outline(&self, glyph: u16) -> Option<Vec<OutlineVerb>> {
+        #[cfg(windows)]
+        return self.0.outline(glyph);
+        #[cfg(not(windows))]
+        {
+            let _ = glyph;
+            None
+        }
     }
 
     /// A glyph's image at a subpixel offset (quarters of a pixel).

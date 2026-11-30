@@ -17,6 +17,7 @@ use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 use tiny_skia::{Path, PathBuilder, Stroke};
 
 use crate::geometry::Point;
+use crate::glyphs::MeasureStrike;
 use crate::sys::{self, GlyphFace, SystemFace};
 
 fn database() -> &'static Database {
@@ -216,8 +217,12 @@ impl Font {
         self.size / face.units_per_em() as f32
     }
 
-    /// `SKFont.Metrics`.
+    /// `SKFont.Metrics`: from the system's scaler context where Skia measures through it (DirectWrite on Windows),
+    /// otherwise from the font's tables as DirectWrite reads them.
     pub fn metrics(&self) -> FontMetrics {
+        if let Some(m) = self.measurer().and_then(|m| m.metrics()) {
+            return FontMetrics { ascent: m.ascent, descent: m.descent };
+        }
         self.with_face(|face| {
             let s = self.scale(face);
             let (ascent, descent) = match face.tables().os2 {
@@ -246,6 +251,9 @@ impl Font {
     /// ascent and descent (the `hhea` line gap itself when they agree, as in most fonts), never negative. Aliased text
     /// has it in whole pixels at the GDI pixel size, held in design units and scaled back, as [`Self::metrics`] does.
     pub fn leading(&self) -> f32 {
+        if let Some(m) = self.measurer().and_then(|m| m.metrics()) {
+            return m.leading;
+        }
         self.with_face(|face| {
             let hhea = face.tables().hhea;
             let line = hhea.ascender as f32 - hhea.descender as f32 + hhea.line_gap as f32;
@@ -286,11 +294,33 @@ impl Font {
         hdmx(face, ppem, glyph).unwrap_or_else(|| (design * ppem as f32 / face.units_per_em() as f32).round())
     }
 
-    /// `SKFont.MeasureText`: the sum of the characters' advances.
+    /// The strike Skia measures this font with, where it measures through the system's scaler context.
+    fn measurer(&self) -> Option<MeasureStrike> {
+        crate::glyphs::measure_strike(self)
+    }
+
+    /// A glyph's advance as Skia positions glyphs (`getPos`): the measuring strike's advance times its scale back to
+    /// the size, or the font's own as above.
+    fn advance_in(&self, measurer: Option<&MeasureStrike>, face: &Face, glyph: GlyphId, scale: f32) -> f32 {
+        match measurer {
+            Some(m) => m.advance(glyph.0) * m.scale,
+            None => self.advance(face, glyph, scale),
+        }
+    }
+
+    /// `SKFont.MeasureText`: the sum of the characters' advances, scaled back to the size after the sum when the
+    /// measuring strike is a 64 px one.
     pub fn measure_text(&self, text: &str) -> f32 {
-        self.with_face(|face| {
-            let s = self.scale(face);
-            text.chars().map(|c| self.advance(face, Self::glyph(face, c), s)).sum()
+        let measurer = self.measurer();
+        self.with_face(|face| match &measurer {
+            Some(m) => {
+                let width: f32 = text.chars().map(|c| m.advance(Self::glyph(face, c).0)).sum();
+                if m.scale != 1.0 { width * m.scale } else { width }
+            }
+            None => {
+                let s = self.scale(face);
+                text.chars().map(|c| self.advance(face, Self::glyph(face, c), s)).sum()
+            }
         })
         .unwrap_or(0.0)
     }
@@ -314,6 +344,7 @@ impl Font {
     /// `foreach (char c in text)` draws: each half of a surrogate pair draws nothing and adds the space on its own.
     /// The face is opened once for the whole text.
     pub fn for_each_glyph_path(&self, text: &str, origin: Point, bold_width: f32, tracking: Option<f32>, mut f: impl FnMut(Path)) {
+        let measurer = self.measurer();
         self.with_face(|face| {
             let s = self.scale(face);
             let mut x = origin.x;
@@ -332,7 +363,7 @@ impl Font {
                 if let Some(path) = one.finish() {
                     f(if self.embolden { embolden(&path, bold_width) } else { path });
                 }
-                x += self.advance(face, glyph, s) + tracking.unwrap_or(0.0);
+                x += self.advance_in(measurer.as_ref(), face, glyph, s) + tracking.unwrap_or(0.0);
             }
         });
     }
@@ -343,6 +374,8 @@ impl Font {
     /// draws nothing and adds the tracking on its own.
     pub(crate) fn glyph_run(&self, face: &Face, text: &str, origin: Point, tracking: Option<f32>) -> Vec<(GlyphId, Point, Point)> {
         let s = self.scale(face);
+        let measurer = self.measurer();
+        let m = measurer.as_ref();
         let mut glyphs = Vec::with_capacity(text.len());
         match tracking {
             None => {
@@ -350,7 +383,7 @@ impl Font {
                 for c in text.chars() {
                     let glyph = Self::glyph(face, c);
                     glyphs.push((glyph, origin, Point::new(x, 0.0)));
-                    x += self.advance(face, glyph, s);
+                    x += self.advance_in(m, face, glyph, s);
                 }
             }
             Some(extra) => {
@@ -363,7 +396,7 @@ impl Font {
                     }
                     let glyph = Self::glyph(face, c);
                     glyphs.push((glyph, Point::new(x, origin.y), Point::new(0.0, 0.0)));
-                    x += self.advance(face, glyph, s) + extra;
+                    x += self.advance_in(m, face, glyph, s) + extra;
                 }
             }
         }
@@ -371,6 +404,7 @@ impl Font {
     }
 
     fn append_glyphs(&self, pb: &mut PathBuilder, text: &str, origin: Point, bold_width: f32) {
+        let measurer = self.measurer();
         self.with_face(|face| {
             let s = self.scale(face);
             let mut x = origin.x;
@@ -387,7 +421,7 @@ impl Font {
                     let mut sink = Sink { pb: &mut *pb, x, y: origin.y, scale: s, skew: self.skew_x };
                     face.outline_glyph(glyph, &mut sink);
                 }
-                x += self.advance(face, glyph, s);
+                x += self.advance_in(measurer.as_ref(), face, glyph, s);
             }
         });
     }
