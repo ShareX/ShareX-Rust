@@ -278,7 +278,7 @@ impl PixelEditorWindow {
         for request in std::mem::take(&mut self.requests) {
             match request {
                 EditorRequest::SliceProperties { slice, list } => cx.defer_in(window, move |v, window, cx| v.slice_dialog(slice, list, window, cx)),
-                other => log::warn!("Pixel editor: {other:?} needs a dialog that is not ported yet"),
+                EditorRequest::TextDialog { x, y } => cx.defer_in(window, move |v, window, cx| v.text_dialog(x, y, window, cx)),
             }
         }
     }
