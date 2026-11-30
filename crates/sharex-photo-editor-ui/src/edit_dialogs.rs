@@ -137,7 +137,7 @@ impl PhotoEditorWindow {
         let current = self.pattern().or_else(|| patterns.first().cloned());
         let pattern_index = current.as_ref().and_then(|p| patterns.iter().position(|q| std::sync::Arc::ptr_eq(&q.tile, &p.tile))).unwrap_or(0);
         let modes = blend::paint_modes();
-        let (contents, pattern, mode, opacity, preserve) = (cell(0usize), cell(pattern_index), cell(0usize), cell(100), cell(false));
+        let (contents, pattern, mode, opacity, preserve) = (cell(0usize), cell(pattern_index), cell(0usize), cell(100.0), cell(false));
         let form = (contents.clone(), pattern.clone(), mode.clone(), opacity.clone(), preserve.clone(), patterns.clone(), modes.clone());
         dialogs::show(
             handle.into(),
@@ -159,7 +159,8 @@ impl PhotoEditorWindow {
                     form.combo(tr(s::FillDialog_ContentsColon), choices.iter().map(|k| tr(*k).into()).collect(), contents);
                     form.combo(tr(s::FillDialog_PatternColon), patterns.iter().map(|p| p.name.clone().into()).collect(), pattern);
                     form.combo(tr(s::EditorCommands_ModeColon), modes.iter().map(|m| m.name().into()).collect(), mode);
-                    form.slider(tr(s::FillDialog_OpacityPercentColon), 0, 100, opacity, window, cx);
+                    // `v => result.Opacity = (float)v / 100`: a typed fraction counts.
+                    form.slider_decimal(tr(s::FillDialog_OpacityPercentColon), 0.0, 100.0, opacity, 1.0, "0", window, cx);
                     form.check(tr(s::FillDialog_PreserveTransparency), preserve);
                 })
                 .into()
@@ -291,7 +292,7 @@ impl PhotoEditorWindow {
         if self.docs[i].doc.selection().is_none() {
             return;
         }
-        let (width, color, position, opacity) = (cell(3), cell(self.foreground), cell(1usize), cell(100));
+        let (width, color, position, opacity) = (cell(3.0), cell(self.foreground), cell(1usize), cell(100.0));
         let form = (width.clone(), color.clone(), position.clone(), opacity.clone());
         dialogs::show(
             handle.into(),
@@ -299,12 +300,12 @@ impl PhotoEditorWindow {
             move |window, cx| {
                 let (width, color, position, opacity) = form;
                 FormView::build(window, cx, move |form, window, cx| {
-                    form.slider(tr(s::EditorCommands_WidthColon), 1, 250, width, window, cx);
+                    form.slider_decimal(tr(s::EditorCommands_WidthColon), 1.0, 250.0, width, 1.0, "0", window, cx);
                     let title: SharedString = tr(s::EditorCommands_StrokeColor).into();
                     form.row(tr(s::EditorCommands_ColorColon), move |_, _, cx| div().flex().child(color_button("pe-stroke-color", color.clone(), title.clone(), handle, cx)).into_any_element());
                     let locations = [s::EditorCommands_Inside, s::EditorCommands_Center, s::EditorCommands_Outside];
                     form.combo(tr(s::EditorCommands_LocationColon), locations.iter().map(|k| tr(*k).into()).collect(), position);
-                    form.slider(tr(s::EditorCommands_OpacityColon), 1, 100, opacity, window, cx);
+                    form.slider_decimal(tr(s::EditorCommands_OpacityColon), 1.0, 100.0, opacity, 1.0, "0", window, cx);
                 })
                 .into()
             },
@@ -349,7 +350,7 @@ impl PhotoEditorWindow {
         let after = layer_on_canvas(now, doc.width(), doc.height());
         let name = doc.history().current().map(|e| e.name.clone()).unwrap_or_default();
         let modes = blend::layer_modes();
-        let (opacity, mode) = (cell(100), cell(0usize));
+        let (opacity, mode) = (cell(100.0), cell(0usize));
         let form = (opacity.clone(), mode.clone(), modes.clone());
         dialogs::show(
             handle.into(),
@@ -357,7 +358,7 @@ impl PhotoEditorWindow {
             move |window, cx| {
                 let (opacity, mode, modes) = form;
                 FormView::build(window, cx, move |form, window, cx| {
-                    form.slider(tr(s::EditorCommands_OpacityColon), 0, 100, opacity, window, cx);
+                    form.slider_decimal(tr(s::EditorCommands_OpacityColon), 0.0, 100.0, opacity, 1.0, "0", window, cx);
                     form.combo(tr(s::EditorCommands_ModeColon), modes.iter().map(|m| m.name().into()).collect(), mode);
                 })
                 .into()
