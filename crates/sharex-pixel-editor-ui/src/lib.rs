@@ -19,6 +19,7 @@ mod color_panel;
 mod layers_panel;
 mod palette_panel;
 mod panels;
+mod sprite_dialogs;
 mod timeline;
 mod timeline_input;
 mod preview_panel;
