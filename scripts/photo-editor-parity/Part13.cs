@@ -856,6 +856,16 @@ static class Part13Bench
             d.ActivePath = new NamedPath(ShareX.PhotoEditor.Localization.Strings.PathNames_WorkPath, d.WorkPath);
             typeof(PathSelectionTool).GetMethod("Combine", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(t, [SKPathOp.Union]);
         });
+        foreach (var (name, mode, kind) in new[] { ("rectangle in pixels", ShapeToolMode.Pixels, ToolId.Rectangle), ("ellipse in pixels", ShapeToolMode.Pixels, ToolId.Ellipse), ("gear as a shape layer", ShapeToolMode.Shape, ToolId.CustomShape) })
+        {
+            Tool($"{name}, 1600 x 900", kind, (t, at) =>
+            {
+                ShapeTool.Mode = mode;
+                if (kind == ToolId.CustomShape) ((ShapeTool)t).Custom = CustomShape.Defaults[8];
+                t.PointerDown(at(160, 90, 0)); t.PointerMove(at(1760, 990, 0)); t.PointerUp(at(1760, 990, 0));
+            });
+        }
+        ShapeTool.Mode = ShapeToolMode.Shape;
         Tool("artboard around the layer", ToolId.Artboard, (t, at) =>
         {
             t.PointerDown(at(0, 0, 0)); t.PointerMove(at(1920, 1080, 0)); t.PointerUp(at(1920, 1080, 0));
