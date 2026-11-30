@@ -243,7 +243,12 @@ impl PixelEditorWindow {
             let _ = view.update(cx, |v, cx| {
                 let Some(sprite) = v.editor.sprite_mut() else { return };
                 let Some(layer) = sprite.active_layer().and_then(|l| sprite.find_layer_mut(l)) else { return };
-                layer.opacity = value.round() as i32;
+                // `ValueChanged`: only a new value counts (a drag on past the end changes nothing).
+                let opacity = value.round() as i32;
+                if layer.opacity == opacity {
+                    return;
+                }
+                layer.opacity = opacity;
                 sprite.touch();
                 v.layers_panel.opacity_changed = true;
                 v.editor.invalidate_canvas(None);

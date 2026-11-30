@@ -100,6 +100,7 @@ impl PixelEditorWindow {
     ) {
         let default_extension = Path::new(name).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
         let dir = self.start_folder();
+        sharex_photo_editor_ui::dialogs::system_dialog_opened();
         let receiver = save_dialog::prompt_for_new_path(&dir, Some(name), &types, cx);
         cx.spawn_in(window, async move |this, cx| {
             let mut chosen = receiver.await.ok().and_then(|r| r.ok()).flatten();

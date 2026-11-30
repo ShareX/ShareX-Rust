@@ -43,6 +43,12 @@ pub fn opened() -> u64 {
     OPENED.with(Cell::get)
 }
 
+/// Counts a system dialog (a file picker) as opened: it takes the pointer from its owner too, so a drag under way
+/// there ends ([`opened`]).
+pub fn system_dialog_opened() {
+    OPENED.with(|o| o.set(o.get() + 1));
+}
+
 /// Whether an editor dialog over `owner` is open.
 pub fn blocks(owner: AnyWindowHandle, cx: &App) -> bool {
     OPENING.with(|o| o.borrow().contains(&owner)) || cx.try_global::<OpenDialogs>().is_some_and(|d| d.0.iter().any(|(o, _)| *o == owner))
