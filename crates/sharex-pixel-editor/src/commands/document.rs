@@ -672,6 +672,23 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_to_a_full_history_still_moves_its_revision() {
+        // The panels' pictures are keyed on the revision: the index stops moving once the oldest states are dropped.
+        let mut editor = Editor::new(crate::settings::EditorSettings::default());
+        let mut tools = ToolManager::new();
+        tools.open_sprite(&mut editor, Sprite::create(4, 4, "s", "A", 0), None);
+        let max = editor.sprite().unwrap().history().max_states();
+        for _ in 0..max + 5 {
+            editor.commit("step");
+        }
+        let (index, revision) = { let h = editor.sprite().unwrap().history(); (h.index(), h.revision()) };
+        editor.commit("step");
+        let h = editor.sprite().unwrap().history();
+        assert_eq!(h.index(), index);
+        assert_ne!(h.revision(), revision);
+    }
+
+    #[test]
     fn alt_on_an_eye_shows_only_that_layer_then_all_again() {
         let mut editor = Editor::new(crate::settings::EditorSettings::default());
         let mut tools = ToolManager::new();

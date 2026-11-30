@@ -91,7 +91,7 @@ impl PixelEditorWindow {
                 sequence[self.preview_panel.index.min(sequence.len() - 1)]
             }
             .clamp(0, sprite.frame_count() - 1);
-            let version = (self.editor.view().map_or(0, |v| v.id()), sprite.version() ^ ((sprite.history().index() as u64) << 40));
+            let version = (self.editor.view().map_or(0, |v| v.id()), crate::layers_panel::key_of(&(sprite.version(), sprite.history().revision())));
             let fresh = !matches!(&self.preview_panel.shown, Some((v, f, _)) if *v == version && *f == frame);
             if fresh {
                 self.preview_panel.shown = Some((version, frame, Arc::new(compositor::flatten(sprite, frame, false, None))));
@@ -101,7 +101,7 @@ impl PixelEditorWindow {
             let (w, h) = ((sprite.width() as f64 * zoom) as f32, (sprite.height() as f64 * zoom) as f32);
             let percent = format!("{}%", (zoom * 100.0).round());
             info = if fixed > 0 { percent } else { tr(s::Preview_Fit).replace("{0}", &percent) };
-            let image = self.thumbs.get(&flat, w, h, scale, version.0 << 52 ^ version.1 ^ ((frame as u64) << 48));
+            let image = self.thumbs.get(&flat, w, h, scale, crate::layers_panel::key_of(&(version, frame)));
             picture = Some(
                 div()
                     .relative()
