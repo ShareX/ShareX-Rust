@@ -38,6 +38,8 @@ pub struct PhotoEditorWindow {
     menu_headers: Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     /// The recent files that exist, read when a menu opens (`RecentFiles` checks them as its submenu opens).
     pub(crate) menu_recent: Vec<std::path::PathBuf>,
+    /// The dock's groups and what it keeps between frames.
+    pub(crate) dock: crate::dock_view::DockState,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
     closing_confirmed: bool,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
@@ -130,6 +132,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
     };
     cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        let settings_panels = settings.panels.clone();
         let view = cx.new(|cx| PhotoEditorWindow {
             services,
             settings,
@@ -154,6 +157,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             menu_headers: Default::default(),
             menu_recent: Vec::new(),
             closing_confirmed: false,
+            dock: crate::dock_view::DockState::new(&settings_panels),
             outline: None,
             ants: Default::default(),
             pending_selection: None,
@@ -236,11 +240,13 @@ impl PhotoEditorWindow {
             return;
         }
         self.active = Some(index);
+        // `ActivateView` ends with `ApplyVisibility`.
+        self.apply_visibility();
         cx.notify();
     }
 
-    /// `CloseViewAsync`: closes a document, taking the task document's image first, and activates its neighbour.
-    /// (A document only gets unsaved changes once editing commands exist, which bring the save prompt with them.)
+    /// `CloseViewAsync` after its save prompt ([`Self::request_close`]): closes a document, taking the task
+    /// document's image first, and activates its neighbour (or applies visibility for the empty workspace).
     pub(crate) fn close_view(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.docs.len() {
             return;
@@ -258,11 +264,17 @@ impl PhotoEditorWindow {
         if let Some((_, _, image)) = self.zoomed.take_if(|(k, _, _)| k.doc == entry.id) {
             let _ = window.drop_image(image);
         }
+        let was_active = self.active == Some(index);
         self.active = match self.active {
             Some(a) if a == index => documents::next_after_close(index, self.docs.len()),
             Some(a) if a > index => Some(a - 1),
             other => other,
         };
+        // Another document becomes the active one (`ActivateDocument` applies visibility); closing one in the
+        // background leaves the dock as it is.
+        if was_active {
+            self.apply_visibility();
+        }
         if self.active.is_none() {
             self.refresh_start_screen();
             // The canvas isn't laid out while the start screen shows; the next document fits against its next layout.
@@ -271,7 +283,7 @@ impl PhotoEditorWindow {
         cx.notify();
     }
 
-    /// `ShowMessage`. The editor's own message dialog comes with its dialogs; until then ShareX's message box.
+    /// `ShowMessage`.
     pub(crate) fn show_message(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         // `DialogBuilder.ShowMessageAsync`, titled with the editor's name.
         crate::dialogs::message(window.window_handle(), tr(s::PhotoEditorWindow_PhotoEditor).to_string(), text, |_| {}, cx);
@@ -312,9 +324,16 @@ impl PhotoEditorWindow {
         cx.notify();
     }
 
+    /// `ApplyVisibility`'s dock column: back to the clamped setting, which only a save changes (a drag of its
+    /// splitter lasts until then).
+    pub(crate) fn apply_visibility(&mut self) {
+        self.dock.live_width = None;
+    }
+
     /// `TogglePanels` (Tab): the toolbar, options bar and dock hide and come back.
     pub(crate) fn toggle_panels(&mut self, cx: &mut Context<Self>) {
         self.panels_hidden = !self.panels_hidden;
+        self.apply_visibility();
         cx.notify();
     }
 
@@ -326,6 +345,8 @@ impl PhotoEditorWindow {
     /// Opens the menu under header `index` (closing it when it is the one open); from the keyboard (an access key)
     /// with its first item selected, as `Open(item, selectFirst: true)`.
     fn open_menu_at(&mut self, index: usize, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A tab menu of the dock goes as a main menu opens (the access keys reach the window past it).
+        self.dock.menu = None;
         if self.open_menu.as_ref().is_some_and(|(i, _)| *i == index) {
             self.close_menu(cx);
             return;
@@ -442,6 +463,13 @@ impl PhotoEditorWindow {
                 layout::save_window_state(&mut self.settings, WindowShown::Maximized);
             }
             WindowBounds::Fullscreen(_) => layout::save_window_state(&mut self.settings, WindowShown::Other),
+        }
+        // `Panels.SaveLayout`.
+        self.settings.panels = self.dock.saved_layout();
+        // `RightDockWidth = _dockColumn.ActualWidth` while the dock shows.
+        let vis = layout::visibility(self.screen_mode, self.panels_hidden, &self.settings, self.active.is_some());
+        if vis.dock {
+            self.settings.right_dock_width = self.dock.live_width.unwrap_or(self.settings.dock_width()) as f64;
         }
         self.settings.save(self.services.settings_file_path.as_deref());
     }
@@ -1072,12 +1100,22 @@ impl Render for PhotoEditorWindow {
             // No headers to press or point at while the title bar is hidden.
             self.menu_headers.borrow_mut().clear();
         }
-        let dock_width = self.settings.dock_width();
+        // A splitter that isn't drawn can't keep the keyboard, or the keys would go past the editor's handlers: the
+        // window takes it back, as Avalonia's does when the focused control goes (Tab hiding the dock, a group
+        // closed). The dock's own splitter and one between each two groups are drawn with the dock.
+        let drawn = if vis.dock { self.dock.layout.len().max(1) } else { 0 };
+        if self.dock.focus_on_retired_splitter(window) | self.dock.focus_on_hidden_splitter(drawn, window) {
+            cx.defer_in(window, |v, window, cx| window.focus(&v.focus, cx));
+        }
+        let dock_width = self.dock.live_width.unwrap_or(self.settings.dock_width());
         let canvas_area = div().flex_1().min_h_0().relative().map(|d| {
             if vis.start_screen { d.child(start_screen::render(self, cx)) } else { d.flex().flex_col().child(self.canvas_area(vis.rulers, cx)) }
         });
         let tabs = self.tabs(cx);
+        let center_width = self.dock.center_width();
         let center = div()
+            .relative()
+            .child(gpui::canvas(move |b, _, _| center_width.set(f32::from(b.size.width)), |_, _, _, _| {}).absolute().inset_0())
             .flex_1()
             .min_w_0()
             .flex()
@@ -1093,16 +1131,21 @@ impl Render for PhotoEditorWindow {
             None => (String::new(), String::new()),
         };
         let cursor_info = if self.active.is_some() { self.cursor_info.clone() } else { String::new() };
+        // Built only while shown, so a hidden dock measures nothing; hiding it ends a splitter's drag where it got to
+        // (the splitter loses the pointer, `DragCompleted`).
+        if !vis.dock {
+            self.dock.end_drags();
+        }
+        let dock = vis.dock.then(|| (self.dock_gutter(dock_width, cx), self.dock_view(cx)));
         let body = div()
             .flex_1()
             .min_h_0()
             .flex()
             .when(vis.toolbar, |d| d.child(div().flex_none().w(px(toolbar_width(self.settings.toolbar_two_columns))).mr(px(m::TOOLBAR_MARGIN_RIGHT)).bg(hsla(c::CHROME))))
             .child(center)
-            .when(vis.dock, |d| {
-                d.child(div().flex_none().w(px(m::DOCK_SPLITTER_WIDTH)).bg(hsla(c::GUTTER))).child(div().flex_none().w(px(dock_width)).bg(hsla(c::CHROME)))
-            });
+            .when_some(dock, |d, (gutter, dock)| d.child(gutter).child(div().flex_none().w(px(dock_width)).h_full().child(dock)));
         let menu_layer = self.menu_layer(cx);
+        let dock_menu = self.dock_menu_layer(cx);
         div()
             .id("photo-editor")
             .track_focus(&self.focus)
@@ -1116,6 +1159,10 @@ impl Render for PhotoEditorWindow {
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(c::TEXT))
             .on_key_down(cx.listener(Self::on_key_down))
+            // A tab's right press opens its menu on the release, wherever in the window that is; a release outside
+            // it forgets the press.
+            .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| v.right_release(e.position, window, cx)))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(|v, _: &gpui::MouseUpEvent, _, _| v.dock.forget_right_press()))
             // Tab is the window's focus action (`TogglePanels` in the reference, which takes it before focus moves).
             .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, _, cx| {
                 if v.open_menu.is_none() {
@@ -1153,6 +1200,7 @@ impl Render for PhotoEditorWindow {
             .child(body)
             .child(status_bar(zoom, info, cursor_info, self.status_text.clone().unwrap_or_default(), line_height))
             .children(menu_layer)
+            .children(dock_menu)
             // While a dialog is open, a press anywhere brings it to the front.
             .children(crate::dialogs::owner_blocker(window.window_handle(), cx))
             .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
