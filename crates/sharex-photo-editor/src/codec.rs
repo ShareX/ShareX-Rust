@@ -97,7 +97,7 @@ fn decode_whole(bytes: &[u8], format: Option<image::ImageFormat>, orient: bool) 
 /// Straight RGBA into `pixmap` (from the top, as far as `rgba` goes) premultiplied as Skia's codecs do, or copied for
 /// a TIFF whose alpha is already associated.
 fn premultiply_into(pixmap: &mut Pixmap, rgba: &[u8], premultiplied: bool, webp: bool) {
-    for (dst, src) in pixmap.data_mut().chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+    for (dst, src) in pixmap.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(rgba.as_chunks::<4>().0) {
         let a = src[3] as u32;
         if premultiplied {
             dst.copy_from_slice(&[src[0].min(src[3]), src[1].min(src[3]), src[2].min(src[3]), src[3]]);
@@ -235,7 +235,7 @@ fn reaches_first_idat(bytes: &[u8]) -> bool {
 /// The PNG reader's output as the image `image` makes of it.
 fn raw_png_image(color: png::ColorType, depth: png::BitDepth, w: u32, h: u32, raw: Vec<u8>) -> Option<image::DynamicImage> {
     use image::{DynamicImage as D, ImageBuffer};
-    let wide = |raw: &[u8]| raw.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]])).collect::<Vec<u16>>();
+    let wide = |raw: &[u8]| raw.as_chunks::<2>().0.iter().map(|&b| u16::from_be_bytes(b)).collect::<Vec<u16>>();
     Some(match (color, depth) {
         (png::ColorType::Grayscale, png::BitDepth::Eight) => D::ImageLuma8(ImageBuffer::from_raw(w, h, raw)?),
         (png::ColorType::GrayscaleAlpha, png::BitDepth::Eight) => D::ImageLumaA8(ImageBuffer::from_raw(w, h, raw)?),
@@ -311,7 +311,7 @@ fn decode_palette_tiff(bytes: &[u8]) -> Option<Result<Pixmap, String>> {
     let colour = |i: usize| [(map[i] / 257) as u8, (map[n + i] / 257) as u8, (map[2 * n + i] / 257) as u8, 255];
     for (y, out) in pixmap.data_mut().chunks_exact_mut(w as usize * 4).enumerate() {
         let Some(row) = data.get(y * row_bytes..(y + 1) * row_bytes) else { return Some(Err(UNSUPPORTED.into())) };
-        for (x, px) in out.chunks_exact_mut(4).enumerate() {
+        for (x, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let index = if bits == 8 {
                 row[x * samples] as usize
             } else {
