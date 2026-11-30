@@ -110,6 +110,9 @@ pub struct Editor {
     selected_tile: i32,
     floating: Option<Floating>,
     playing: bool,
+    /// The frames playback steps through (`_playSequence`) and the step shown (`_playIndex`).
+    play_sequence: Vec<i32>,
+    play_index: usize,
     status: Option<String>,
     requests: Vec<EditorRequest>,
     canvas_revision: u64,
@@ -131,6 +134,8 @@ impl Editor {
             selected_tile: 1,
             floating: None,
             playing: false,
+            play_sequence: Vec::new(),
+            play_index: 0,
             status: None,
             requests: Vec::new(),
             canvas_revision: 0,
@@ -289,6 +294,66 @@ impl Editor {
     /// Starts or stops the playing state. The frame timer is the window's.
     pub fn set_playing(&mut self, playing: bool) {
         self.playing = playing;
+    }
+
+    /// `StartPlayback`: from the active frame's place in the playback sequence (the start when it isn't in it), for a
+    /// sprite of two frames or more. Returns how long the first frame shows, in milliseconds (at least 10), or `None`
+    /// when it doesn't start.
+    pub fn start_playback(&mut self) -> Option<u64> {
+        let sprite = self.sprite()?;
+        if sprite.frame_count() < 2 {
+            return None;
+        }
+        self.commit_floating();
+        let sprite = self.sprite()?;
+        let sequence = crate::sprite_ops::playback_sequence(sprite, self.settings.play_tag_only);
+        if sequence.is_empty() {
+            return None;
+        }
+        let index = sequence.iter().position(|&f| f == sprite.active_frame()).unwrap_or(0);
+        let frame = sequence[index].clamp(0, sprite.frame_count() - 1);
+        let duration = Self::frame_interval(sprite, frame);
+        self.play_sequence = sequence;
+        self.play_index = index;
+        self.playing = true;
+        if let Some(view) = self.view_mut() {
+            view.play_frame = Some(frame);
+        }
+        self.invalidate_canvas(None);
+        Some(duration)
+    }
+
+    /// `AdvancePlayback`: the next step of the sequence, back to its start when playback loops, else playback stops
+    /// at its end. Returns how long that frame shows, or `None` when playback stopped (or wasn't running).
+    pub fn advance_playback(&mut self) -> Option<u64> {
+        if !self.playing {
+            return None;
+        }
+        if self.sprite().is_none() || self.play_sequence.is_empty() {
+            self.stop_playback();
+            return None;
+        }
+        self.play_index += 1;
+        if self.play_index >= self.play_sequence.len() {
+            if !self.settings.loop_playback {
+                self.stop_playback();
+                return None;
+            }
+            self.play_index = 0;
+        }
+        let sprite = self.sprite()?;
+        let frame = self.play_sequence[self.play_index].clamp(0, sprite.frame_count() - 1);
+        let duration = Self::frame_interval(sprite, frame);
+        if let Some(view) = self.view_mut() {
+            view.play_frame = Some(frame);
+        }
+        self.invalidate_canvas(None);
+        Some(duration)
+    }
+
+    /// `Math.Max(10, Duration)`: a frame's time on screen while playing.
+    fn frame_interval(sprite: &Sprite, frame: i32) -> u64 {
+        sprite.frames[frame as usize].duration.max(10) as u64
     }
 
     pub fn stop_playback(&mut self) {
@@ -681,6 +746,43 @@ mod tests {
         let i = e.add_sprite(sprite, None);
         e.set_active_view(Some(i));
         e
+    }
+
+    #[test]
+    fn playback_steps_through_the_frames_with_their_durations() {
+        let mut sprite = Sprite::new(4, 4);
+        sprite.insert_frame(1, None, false);
+        sprite.insert_frame(2, None, false);
+        sprite.frames[0].duration = 100;
+        sprite.frames[1].duration = 5;
+        sprite.frames[2].duration = 250;
+        sprite.set_active_frame(1, false);
+        let mut e = editor_with(sprite);
+        e.settings.loop_playback = true;
+        // From the active frame; a duration under 10 counts as 10.
+        assert_eq!(e.start_playback(), Some(10));
+        assert!(e.is_playing());
+        assert_eq!(e.view().unwrap().shown_frame(), 1);
+        assert_eq!(e.advance_playback(), Some(250));
+        assert_eq!(e.advance_playback(), Some(100));
+        assert_eq!(e.view().unwrap().shown_frame(), 0);
+        // The active frame stays where it was.
+        assert_eq!(e.sprite().unwrap().active_frame(), 1);
+        // Without looping it stops at the end and shows the active frame again.
+        e.settings.loop_playback = false;
+        assert_eq!(e.advance_playback(), Some(10));
+        assert_eq!(e.advance_playback(), Some(250));
+        assert_eq!(e.advance_playback(), None);
+        assert!(!e.is_playing());
+        assert_eq!(e.view().unwrap().shown_frame(), 1);
+        assert_eq!(e.advance_playback(), None);
+    }
+
+    #[test]
+    fn one_frame_doesnt_play() {
+        let mut e = editor_with(Sprite::new(4, 4));
+        assert_eq!(e.start_playback(), None);
+        assert!(!e.is_playing());
     }
 
     #[test]

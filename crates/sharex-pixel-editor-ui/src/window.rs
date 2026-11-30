@@ -68,10 +68,14 @@ pub struct PixelEditorWindow {
     pub(crate) thumbs: crate::thumbs::Thumbs,
     pub(crate) layers_panel: crate::layers_panel::LayersState,
     pub(crate) preview_panel: crate::preview_panel::PreviewState,
+    /// The timeline and the playback timer.
+    pub(crate) timeline: crate::timeline::TimelineState,
     /// The dock (`PanelDock`), shared with the Photo editor.
     pub(crate) dock: DockState,
     /// The dock's width in the last frame while it showed (`_dockColumn.ActualWidth`), for `SaveSettings`.
     dock_drawn_width: Option<f32>,
+    /// The timeline's height in the last frame while it showed (`_timelineRow.ActualHeight`).
+    timeline_drawn_height: Option<f32>,
     /// The sprite shown in the last frame: a change applies the visibility again (`ActivateView`).
     shown_view: Option<u64>,
     /// A guide being dragged out of a ruler (`Ruler._dragging`) or by the Move tool (`CanvasView._guideDrag`).
@@ -238,8 +242,10 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             thumbs: Default::default(),
             layers_panel: Default::default(),
             preview_panel: Default::default(),
+            timeline: Default::default(),
             dock: DockState::new(crate::panels::from_settings(&editor_settings_panels)),
             dock_drawn_width: None,
+            timeline_drawn_height: None,
             shown_view: None,
             ruler_drag: None,
             spring_return: None,
@@ -419,6 +425,10 @@ impl PixelEditorWindow {
         self.editor.settings.panels = crate::panels::to_settings(&self.dock.saved_layout());
         if let Some(width) = self.dock_drawn_width.filter(|w| *w > 0.0) {
             self.editor.settings.right_dock_width = width as f64;
+        }
+        // `TimelineHeight = _timelineRow.ActualHeight` while the timeline shows.
+        if let Some(height) = self.timeline_drawn_height.filter(|h| *h > 0.0) {
+            self.editor.settings.timeline_height = height as f64;
         }
         self.placement.save(self.editor.settings.remember_window_state, &mut self.window_state);
         let file = SettingsFile { editor: self.editor.settings.clone(), window_state: self.window_state };
@@ -662,7 +672,7 @@ impl PixelEditorWindow {
     fn key_down_capture(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // A dock splitter with the keyboard hears only what the window leaves (`OnKeyDownTunnel` comes first: Up and
         // Down are the layer commands, the arrows the Move tool's nudges).
-        if !(self.menu_open() || self.dock.splitter_focused(window)) || sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
+        if !(self.menu_open() || self.splitter_has_keyboard(window)) || sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
         if self.route_key(e, window, cx) {
@@ -678,7 +688,7 @@ impl PixelEditorWindow {
             return;
         }
         // An open menu, or a dock splitter, had its turn in the capture phase; what's left is theirs.
-        if self.menu_open() || self.dock.splitter_focused(window) {
+        if self.menu_open() || self.splitter_has_keyboard(window) {
             return;
         }
         if self.route_key(e, window, cx) {
@@ -706,7 +716,8 @@ impl PixelEditorWindow {
         }
         // Text boxes keep their keys (`IsTextInput`); a number box spins on Up and Down.
         if self.typing_in_text_box(window, cx) {
-            if matches!(e.keystroke.key.as_str(), "up" | "down") && self.spin_number_box(e.keystroke.key == "up", None, window, cx) {
+            let up = e.keystroke.key == "up";
+            if matches!(e.keystroke.key.as_str(), "up" | "down") && (self.spin_number_box(up, None, window, cx) || self.spin_duration(up, window, cx)) {
                 return true;
             }
             return title_bar && self.menu_access_key(&e.keystroke, window, cx);
@@ -739,10 +750,16 @@ impl PixelEditorWindow {
         cx.notify();
     }
 
+    /// Whether a splitter (the dock's or the timeline's) has the keyboard: the window's keys go first.
+    fn splitter_has_keyboard(&self, window: &Window) -> bool {
+        self.dock.splitter_focused(window) || self.timeline.splitter_focus.as_ref().is_some_and(|f| f.is_focused(window))
+    }
+
     /// `ApplyVisibility`'s dock column: back to the clamped setting, which only a save changes (a drag of its
     /// splitter lasts until then).
     pub(crate) fn apply_visibility(&mut self) {
         self.dock.live_width = None;
+        self.timeline.live_height = None;
     }
 
     /// `OnKeyUpTunnel`'s Space.
@@ -823,12 +840,21 @@ impl Render for PixelEditorWindow {
             canvas.into_any_element()
         };
         // The canvas under the start screen (`canvasStack`), so it has its size when a sprite opens.
+        let canvas_height = self.timeline.canvas_height.clone();
         let canvas_area = div()
             .flex_1()
             .min_h_0()
             .relative()
+            .child(gpui::canvas(move |b, _, _| canvas_height.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().inset_0())
             .child(div().absolute().inset_0().child(with_rulers))
             .when(vis.start_screen, |d| d.child(div().absolute().inset_0().child(start_screen::render(self, scale, cx))));
+        // The timeline, built only while shown; hiding it ends its splitter's drag.
+        if !vis.timeline {
+            self.timeline_hidden();
+        }
+        let timeline_height = self.timeline.live_height.unwrap_or(vis.timeline_height as f32);
+        self.timeline_drawn_height = vis.timeline.then_some(timeline_height);
+        let timeline = vis.timeline.then(|| (self.timeline_splitter(timeline_height, cx), self.timeline(window, cx)));
         let center_width = self.dock.center_width();
         let center = div()
             .relative()
@@ -839,9 +865,7 @@ impl Render for PixelEditorWindow {
             .flex_col()
             .when(vis.tabs, |d| d.child(self.tabs(accent, cx)))
             .child(canvas_area)
-            .when(vis.timeline, |d| {
-                d.child(div().flex_none().h(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().h(px(vis.timeline_height as f32)).bg(hsla(c::CHROME)))
-            });
+            .when_some(timeline, |d, (splitter, timeline)| d.child(splitter).child(div().flex_none().h(px(timeline_height)).child(timeline)));
         let toolbar = vis.toolbar.then(|| self.toolbar(cx));
         // `ApplyVisibility` runs as the sprite shown changes (`ActivateView`, the last one closed).
         let shown_view = self.editor.view().map(|v| v.id());
@@ -852,7 +876,8 @@ impl Render for PixelEditorWindow {
         // A splitter that isn't drawn can't keep the keyboard, or the keys would go past the window's handlers: the
         // window takes it back. The dock's own splitter and one between each two groups are drawn with the dock.
         let drawn = if vis.dock { self.dock.layout.len().max(1) } else { 0 };
-        if self.dock.focus_on_retired_splitter(window) | self.dock.focus_on_hidden_splitter(drawn, window) {
+        let timeline_splitter_hidden = !vis.timeline && self.timeline.splitter_focus.as_ref().is_some_and(|f| f.is_focused(window));
+        if self.dock.focus_on_retired_splitter(window) | self.dock.focus_on_hidden_splitter(drawn, window) | timeline_splitter_hidden {
             cx.defer_in(window, |v, window, cx| window.focus(&v.focus, cx));
         }
         // Built only while shown, so a hidden dock measures nothing; hiding it ends a splitter's drag where it got to.
