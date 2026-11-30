@@ -17,7 +17,7 @@ use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 use tiny_skia::{Path, PathBuilder, Stroke};
 
 use crate::geometry::Point;
-use crate::glyphs::MeasureStrike;
+use crate::glyphs::{MeasureStrike, PathStrike};
 use crate::sys::{self, GlyphFace, SystemFace};
 
 fn database() -> &'static Database {
@@ -277,6 +277,31 @@ impl Font {
         face.glyph_index(c).unwrap_or(GlyphId(0))
     }
 
+    /// A character's glyph as Skia finds it: through the system font manager where it maps characters (DirectWrite on
+    /// Windows, which maps a symbol font's characters onto its symbol range), else from the font's `cmap`.
+    fn glyph_of(&self, face: &Face, c: char) -> GlyphId {
+        match self.glyphs.and_then(|f| crate::glyphs::glyph_index(f, c)) {
+            Some(glyph) => GlyphId(glyph),
+            None => Self::glyph(face, c),
+        }
+    }
+
+    /// A glyph's path with its baseline origin at `at`, grown by `bold_width` with fake bold. Where Skia builds paths
+    /// through the system scaler context (DirectWrite on Windows, whose outlines carry its simulated bold and oblique),
+    /// from the 64 px path strike scaled to the size (`SkFont::getPaths`); otherwise from the font's own outline at
+    /// the size.
+    fn glyph_path(&self, paths: Option<&PathStrike>, face: &Face, glyph: GlyphId, at: Point, bold_width: f32) -> Option<Path> {
+        if let Some(ps) = paths {
+            let path = ps.glyph_path(glyph.0, self.embolden.then(|| bold_width / ps.scale))?;
+            return path.transform(tiny_skia::Transform::from_row(ps.scale, 0.0, 0.0, ps.scale, at.x, at.y));
+        }
+        let mut one = PathBuilder::new();
+        let mut sink = Sink { pb: &mut one, x: at.x, y: at.y, scale: self.scale(face), skew: self.skew_x };
+        face.outline_glyph(glyph, &mut sink);
+        let path = one.finish()?;
+        Some(if self.embolden { embolden(&path, bold_width) } else { path })
+    }
+
     /// The whole pixel size GDI's classic mode works at: the size rounded half up.
     fn gdi_ppem(&self) -> u16 {
         (self.size + 0.5).floor().max(1.0) as u16
@@ -314,12 +339,12 @@ impl Font {
         let measurer = self.measurer();
         self.with_face(|face| match &measurer {
             Some(m) => {
-                let width: f32 = text.chars().map(|c| m.advance(Self::glyph(face, c).0)).sum();
+                let width: f32 = text.chars().map(|c| m.advance(self.glyph_of(face, c).0)).sum();
                 if m.scale != 1.0 { width * m.scale } else { width }
             }
             None => {
                 let s = self.scale(face);
-                text.chars().map(|c| self.advance(face, Self::glyph(face, c), s)).sum()
+                text.chars().map(|c| self.advance(face, self.glyph_of(face, c), s)).sum()
             }
         })
         .unwrap_or(0.0)
@@ -345,6 +370,7 @@ impl Font {
     /// The face is opened once for the whole text.
     pub fn for_each_glyph_path(&self, text: &str, origin: Point, bold_width: f32, tracking: Option<f32>, mut f: impl FnMut(Path)) {
         let measurer = self.measurer();
+        let paths = crate::glyphs::path_strike(self);
         self.with_face(|face| {
             let s = self.scale(face);
             let mut x = origin.x;
@@ -356,12 +382,9 @@ impl Font {
                     x += extra;
                     continue;
                 }
-                let glyph = Self::glyph(face, c);
-                let mut one = PathBuilder::new();
-                let mut sink = Sink { pb: &mut one, x, y: origin.y, scale: s, skew: self.skew_x };
-                face.outline_glyph(glyph, &mut sink);
-                if let Some(path) = one.finish() {
-                    f(if self.embolden { embolden(&path, bold_width) } else { path });
+                let glyph = self.glyph_of(face, c);
+                if let Some(path) = self.glyph_path(paths.as_ref(), face, glyph, Point::new(x, origin.y), bold_width) {
+                    f(path);
                 }
                 x += self.advance_in(measurer.as_ref(), face, glyph, s) + tracking.unwrap_or(0.0);
             }
@@ -381,7 +404,7 @@ impl Font {
             None => {
                 let mut x = 0f32;
                 for c in text.chars() {
-                    let glyph = Self::glyph(face, c);
+                    let glyph = self.glyph_of(face, c);
                     glyphs.push((glyph, origin, Point::new(x, 0.0)));
                     x += self.advance_in(m, face, glyph, s);
                 }
@@ -394,7 +417,7 @@ impl Font {
                         x += extra;
                         continue;
                     }
-                    let glyph = Self::glyph(face, c);
+                    let glyph = self.glyph_of(face, c);
                     glyphs.push((glyph, Point::new(x, origin.y), Point::new(0.0, 0.0)));
                     x += self.advance_in(m, face, glyph, s) + extra;
                 }
@@ -405,21 +428,14 @@ impl Font {
 
     fn append_glyphs(&self, pb: &mut PathBuilder, text: &str, origin: Point, bold_width: f32) {
         let measurer = self.measurer();
+        let paths = crate::glyphs::path_strike(self);
         self.with_face(|face| {
             let s = self.scale(face);
             let mut x = origin.x;
             for c in text.chars() {
-                let glyph = Self::glyph(face, c);
-                if self.embolden {
-                    let mut one = PathBuilder::new();
-                    let mut sink = Sink { pb: &mut one, x, y: origin.y, scale: s, skew: self.skew_x };
-                    face.outline_glyph(glyph, &mut sink);
-                    if let Some(path) = one.finish() {
-                        pb.push_path(&embolden(&path, bold_width));
-                    }
-                } else {
-                    let mut sink = Sink { pb: &mut *pb, x, y: origin.y, scale: s, skew: self.skew_x };
-                    face.outline_glyph(glyph, &mut sink);
+                let glyph = self.glyph_of(face, c);
+                if let Some(path) = self.glyph_path(paths.as_ref(), face, glyph, Point::new(x, origin.y), bold_width) {
+                    pb.push_path(&path);
                 }
                 x += self.advance_in(measurer.as_ref(), face, glyph, s);
             }

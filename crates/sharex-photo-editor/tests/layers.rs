@@ -359,7 +359,8 @@ fn ink(alpha: &[u8], width: usize, threshold: u8) -> (Option<(usize, usize, usiz
 
 /// The text cases drawn as C# draws them. Where the system draws glyph masks as C#'s Skia does (DirectWrite on
 /// Windows), every case matches C#'s alpha exactly except underlines and strikethroughs: Skia fills a stroked line as
-/// a rectangle with its analytic anti-aliasing, tiny-skia with supersampling (#732), measured 12 levels on 77 pixels.
+/// a rectangle with its analytic anti-aliasing, tiny-skia with supersampling (#732), measured 12 levels on 77 pixels;
+/// and the cases where DirectWrite itself varies from run to run (`directwrite_variation`).
 /// Elsewhere the glyph outlines are filled unhinted, so only the box around the solidly inked pixels (within 1 px of
 /// C#'s) and the total ink (0.85 to 1.30 times C#'s) are checked.
 #[test]
@@ -386,7 +387,9 @@ fn text_renders_close_to_csharp() {
         };
         println!("text/{name}: box {box_off} px off, ink {:.3} of C#, alpha max {} in {} pixels", ratio, d.max, d.channels);
         if glyph_masks_available() {
-            let allowed = if name == "underline_strike" { (12, 77) } else { (0, 0) };
+            let line = if name == "underline_strike" { (12, 77) } else { (0, 0) };
+            let varies = directwrite_variation(&format!("text/{name}"));
+            let allowed = (line.0.max(varies.0), line.1.max(varies.1));
             if d.max > allowed.0 || d.channels > allowed.1 {
                 failures.push(format!("text/{name}: alpha max {} in {} pixels, allowed {} in {}", d.max, d.channels, allowed.0, allowed.1));
             }
@@ -511,12 +514,13 @@ fn glyphs_render_as_csharp() {
             }
         }
         compared += 1;
-        let outlines = case.text.faux_bold || case.name.starts_with("path/") || case.name == "transform/perspective";
+        let outlines = case.text.faux_bold || case.name.starts_with("path/") || case.name.ends_with("_path") || case.name == "transform/perspective";
         println!("{}: max {} in {} channels{}", case.name, d.max, d.channels, if outlines { " (outlines)" } else { "" });
         if !glyph_masks_available() {
             continue;
         }
-        let allowed = if outlines { glyph_outline_tolerance(&case.name) } else { (0, 0) };
+        let (outline, varies) = (if outlines { glyph_outline_tolerance(&case.name) } else { (0, 0) }, directwrite_variation(&case.name));
+        let allowed = (outline.0.max(varies.0), outline.1.max(varies.1));
         if d.max > allowed.0 || d.channels > allowed.1 {
             failures.push(format!("{}: max {} in {} channels, allowed {} in {}", case.name, d.max, d.channels, allowed.0, allowed.1));
         }
@@ -530,6 +534,33 @@ fn glyph_masks_available() -> bool {
     cfg!(windows)
 }
 
+/// The cases where DirectWrite's mask for a glyph differs from one C# run to the next, even with each case drawn in a
+/// process of its own: a pixel or a few edge pixels of one glyph, by the amount the two C# runs differ (measured, the
+/// largest channel difference and the number of channels). C#'s Skia draws through DirectWrite's shared factory,
+/// whose caches other processes share; ours draws through an isolated one, so it always lands on the same one of the
+/// two.
+fn directwrite_variation(name: &str) -> (u8, usize) {
+    match name {
+        "text/center" => (51, 3),
+        "text/vertical_box" => (29, 1),
+        "gasp/impact/21" => (24, 1),
+        "nogasp/lucida/20" => (25, 1),
+        "family/Times New Roman/13" => (35, 1),
+        "family/Times New Roman/31" => (51, 61),
+        "family/Courier New/13" => (29, 2),
+        "family/Courier New/31" => (74, 83),
+        "family/Consolas/31" => (15, 1),
+        "family/Georgia/31" => (54, 68),
+        "family/Tahoma/13" => (21, 1),
+        "family/Verdana/13" => (25, 3),
+        "family/Verdana/31" => (51, 60),
+        "family/Calibri/31" => (51, 27),
+        "simulated/lucida_italic" => (21, 1),
+        "simulated/lucida_bold_italic_faux_italic" => (11, 1),
+        _ => (0, 0),
+    }
+}
+
 /// The largest channel difference and the most channels that may differ where Skia fills outlines, measured. Faux
 /// bold glyphs are made from DirectWrite's outlines with the port of Skia's scan converters and match exactly. Text
 /// drawn from paths is filled by tiny-skia, which supersamples: exact where Skia supersamples too (faux bold and
@@ -539,6 +570,7 @@ fn glyph_outline_tolerance(name: &str) -> (u8, usize) {
         "path/smooth/257" => (79, 1123),
         "path/faux_italic/250" => (63, 1162),
         "transform/perspective" => (48, 164),
+        "simulated/impact_bold_path" => (63, 855),
         _ => (0, 0),
     }
 }
@@ -603,3 +635,4 @@ fn vector_sample() -> VectorPath {
 fn paths_follow_history_as_in_csharp() {
     assert_eq!(produce_paths(), read_text("paths.txt"));
 }
+

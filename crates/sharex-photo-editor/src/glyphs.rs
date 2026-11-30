@@ -119,8 +119,107 @@ struct CachedStrike {
     system: SystemStrike,
     glyphs: Mutex<HashMap<GlyphKey, Option<Arc<GlyphMask>>>>,
     advances: Mutex<HashMap<u16, f32>>,
-    metrics: OnceLock<Option<SystemMetrics>>,
+    metrics: OnceLock<Option<SystemMetrics>>,    outlines: Mutex<HashMap<u16, Option<Arc<Outline>>>>,
 }
+
+/// A glyph outline from the system scaler context, and whether it fills even-odd.
+type Outline = (Vec<OutlineVerb>, bool);
+
+impl CachedStrike {
+    /// A glyph's outline at the render size (`generatePath` before `fSkXform`), cached.
+    fn outline(&self, glyph: u16) -> Option<Arc<Outline>> {
+        if let Some(found) = self.outlines.lock().unwrap().get(&glyph) {
+            return found.clone();
+        }
+        let made = self.system.outline(glyph).map(Arc::new);
+        let mut outlines = self.outlines.lock().unwrap();
+        if outlines.len() >= MAX_GLYPHS_PER_STRIKE {
+            outlines.clear();
+        }
+        outlines.insert(glyph, made.clone());
+        made
+    }
+}
+
+/// A system outline through `fSkXform`, moved by an offset (`path->transform(fSkXform)`, then `path.offset`).
+fn outline_path(outline: &Outline, m: [f32; 4], offset: (f32, f32)) -> Option<tiny_skia::Path> {
+    let identity = m == [1.0, 0.0, 0.0, 1.0];
+    let p = |x: f32, y: f32| {
+        let (x, y) = if identity { (x, y) } else { (x * m[0] + y * m[2], x * m[1] + y * m[3]) };
+        (x + offset.0, y + offset.1)
+    };
+    let mut pb = PathBuilder::new();
+    for verb in &outline.0 {
+        match *verb {
+            OutlineVerb::Move(x, y) => {
+                let (x, y) = p(x, y);
+                pb.move_to(x, y);
+            }
+            OutlineVerb::Line(x, y) => {
+                let (x, y) = p(x, y);
+                pb.line_to(x, y);
+            }
+            OutlineVerb::Quad(x1, y1, x, y) => {
+                let ((x1, y1), (x, y)) = (p(x1, y1), p(x, y));
+                pb.quad_to(x1, y1, x, y);
+            }
+            OutlineVerb::Cubic(x1, y1, x2, y2, x, y) => {
+                let ((x1, y1), (x2, y2), (x, y)) = (p(x1, y1), p(x2, y2), p(x, y));
+                pb.cubic_to(x1, y1, x2, y2, x, y);
+            }
+            OutlineVerb::Close => pb.close(),
+        }
+    }
+    pb.finish()
+}
+
+/// A character's glyph as the system font manager maps it (`SkTypeface::unicharsToGlyphs`), cached; `None` where the
+/// core reads the font's `cmap` itself.
+pub(crate) fn glyph_index(face: GlyphFace, c: char) -> Option<u16> {
+    static GLYPHS: OnceLock<Mutex<HashMap<(GlyphFace, char), Option<u16>>>> = OnceLock::new();
+    let cache = GLYPHS.get_or_init(Default::default);
+    if let Some(&found) = cache.lock().unwrap().get(&(face, c)) {
+        return found;
+    }
+    let found = sys::glyph_index(face, c);
+    let mut cache = cache.lock().unwrap();
+    if cache.len() >= MAX_GLYPHS_PER_STRIKE * 4 {
+        cache.clear();
+    }
+    cache.insert((face, c), found);
+    found
+}
+
+/// The strike Skia builds glyph paths with (`SkFont::getPaths`, and the path drawing in `drawForBitmapDevice`): the
+/// font at 64 px (`setupForAsPaths`) with its fake italic skew, whose glyph paths are scaled back to the font's size.
+pub(crate) struct PathStrike {
+    cached: Arc<CachedStrike>,
+    xform: [f32; 4],
+    /// `textSize / kCanonicalTextSizeForPaths`.
+    pub(crate) scale: f32,
+}
+
+/// The path strike of a font that has a system face; `None` without one.
+pub(crate) fn path_strike(font: &Font) -> Option<PathStrike> {
+    let face = font.glyphs?;
+    let (real_size, xform) = compute_matrices(&text_matrix_of(64.0, font.skew_x).values)?;
+    Some(PathStrike { cached: cached_strike(face, real_size, xform, font.aliased)?, xform, scale: font.size / 64.0 })
+}
+
+impl PathStrike {
+    /// A glyph's path at 64 px, its origin at (0, 0): the system's outline through `fSkXform`, and with `frame` (the
+    /// fake bold width at 64 px) stroked and filled as `internalGetPath` does. `None` for an empty glyph or one the
+    /// system gives no outline for.
+    pub(crate) fn glyph_path(&self, glyph: u16, frame: Option<f32>) -> Option<tiny_skia::Path> {
+        let outline = self.cached.outline(glyph)?;
+        let path = outline_path(&outline, self.xform, (0.0, 0.0))?;
+        Some(match frame {
+            Some(width) => embolden(&path, width),
+            None => path,
+        })
+    }
+}
+
 
 /// The cached strike for a face and rec, made when it isn't cached.
 fn cached_strike(face: GlyphFace, real_size: f32, xform: [f32; 4], aliased: bool) -> Option<Arc<CachedStrike>> {
@@ -135,6 +234,7 @@ fn cached_strike(face: GlyphFace, real_size: f32, xform: [f32; 4], aliased: bool
         glyphs: Mutex::new(HashMap::new()),
         advances: Mutex::new(HashMap::new()),
         metrics: OnceLock::new(),
+        outlines: Mutex::new(HashMap::new()),
     });
     if cache.len() >= MAX_STRIKES {
         cache.clear();
@@ -283,46 +383,22 @@ impl Strike {
     /// and filled by the frame width in the space before the device matrix; then filled into a mask over its
     /// rounded-out bounds, anti-aliased unless the text is aliased.
     fn outline_mask(&self, face: &Face, glyph: GlyphId, sub: (f32, f32)) -> Option<GlyphMask> {
-        let mut pb = PathBuilder::new();
         let mut rule = FillRule::Winding;
-        if let Some((verbs, even_odd)) = self.cached.system.outline(glyph.0) {
-            if even_odd {
-                rule = FillRule::EvenOdd;
-            }
-            let m = self.xform;
-            let identity = m == [1.0, 0.0, 0.0, 1.0];
-            // `path->transform(fSkXform)`, then `path.offset(subpixel)`.
-            let p = |x: f32, y: f32| {
-                let (x, y) = if identity { (x, y) } else { (x * m[0] + y * m[2], x * m[1] + y * m[3]) };
-                (x + sub.0, y + sub.1)
-            };
-            for verb in verbs {
-                match verb {
-                    OutlineVerb::Move(x, y) => {
-                        let (x, y) = p(x, y);
-                        pb.move_to(x, y);
-                    }
-                    OutlineVerb::Line(x, y) => {
-                        let (x, y) = p(x, y);
-                        pb.line_to(x, y);
-                    }
-                    OutlineVerb::Quad(x1, y1, x, y) => {
-                        let ((x1, y1), (x, y)) = (p(x1, y1), p(x, y));
-                        pb.quad_to(x1, y1, x, y);
-                    }
-                    OutlineVerb::Cubic(x1, y1, x2, y2, x, y) => {
-                        let ((x1, y1), (x2, y2), (x, y)) = (p(x1, y1), p(x2, y2), p(x, y));
-                        pb.cubic_to(x1, y1, x2, y2, x, y);
-                    }
-                    OutlineVerb::Close => pb.close(),
+        let mut path = match self.cached.outline(glyph.0) {
+            Some(outline) => {
+                if outline.1 {
+                    rule = FillRule::EvenOdd;
                 }
+                outline_path(&outline, self.xform, sub)?
             }
-        } else {
-            let size = self.cached.system.render_size();
-            let mut sink = XformSink { pb: &mut pb, scale: size / face.units_per_em() as f32, m: self.xform, dx: sub.0, dy: sub.1 };
-            face.outline_glyph(glyph, &mut sink);
-        }
-        let mut path = pb.finish()?;
+            None => {
+                let mut pb = PathBuilder::new();
+                let size = self.cached.system.render_size();
+                let mut sink = XformSink { pb: &mut pb, scale: size / face.units_per_em() as f32, m: self.xform, dx: sub.0, dy: sub.1 };
+                face.outline_glyph(glyph, &mut sink);
+                pb.finish()?
+            }
+        };
         if let Some(width) = self.frame {
             // The stroke-and-fill outline winds as one shape (`SkStroke` makes a winding path).
             rule = FillRule::Winding;
