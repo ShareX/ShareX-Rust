@@ -65,6 +65,9 @@ pub(crate) struct Host {
     pub source: Option<Rc<tiny_skia::Pixmap>>,
     /// What Match Color reads of the editor, for that kind only.
     pub match_color: Option<Rc<MatchContext>>,
+    /// The editor is the Properties panel's, whose `Composite` C# repaints in place: Replace Color samples the image
+    /// as shown at the press, not `source`.
+    pub live: bool,
 }
 
 /// What Match Color's editor reads of the editor (`IEditorHost`): the target document, its active layer and selection,
@@ -987,7 +990,7 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
     }
     let mode = Rc::new(Cell::new(SampleMode::Replace));
     let show_image = Rc::new(Cell::new(false));
-    let source = host.source.clone();
+    let (source, live) = (host.source.clone(), host.live);
     let thumbnail = source.as_ref().map(|s| {
         let (w, h) = replace_preview_size(s.width() as i32, s.height() as i32);
         Rc::new(sharex_photo_editor::transforms::resize_image_pixels(s, w, h, sharex_photo_editor::resample::ResampleMethod::Bilinear))
@@ -1094,7 +1097,7 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
     form.section(1);
     add_slider(form, s::EditorCommands_FuzzinessColon, "fuzziness", 0.0, 200.0, 40.0, window, cx);
     if let (Some(source), Some(thumbnail)) = (source, thumbnail.clone()) {
-        let (settings, mode, update, refresh, shown, show_image, focus) = (settings.clone(), mode.clone(), update.clone(), refresh.clone(), shown.clone(), show_image.clone(), focus.clone());
+        let (settings, mode, update, refresh, shown, show_image, focus, editor) = (settings.clone(), mode.clone(), update.clone(), refresh.clone(), shown.clone(), show_image.clone(), focus.clone(), host.editor);
         let bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>> = Rc::default();
         form.full(move |_, window, cx| {
             let (w, h) = (thumbnail.width() as f32, thumbnail.height() as f32);
@@ -1115,11 +1118,22 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
                 .children(shown.borrow().current().map(|image| gpui::img(gpui::ImageSource::Render(image)).absolute().inset_0().w(px(w)).h(px(h))))
                 .on_any_mouse_down(cx.listener(move |_, e: &gpui::MouseDownEvent, _, cx| {
                     let b = bounds.get();
-                    let (x, y) = (f32::from(e.position.x - b.origin.x), f32::from(e.position.y - b.origin.y));
+                    let (x, y, w, h) = (f32::from(e.position.x - b.origin.x), f32::from(e.position.y - b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
                     let this = if e.modifiers.shift { SampleMode::Add } else if e.modifiers.alt { SampleMode::Subtract } else { mode.get() };
-                    apply_sample(&mut settings.borrow_mut(), sample_at(&source, x, y, f32::from(b.size.width), f32::from(b.size.height)), this);
-                    update(cx);
                     cx.stop_propagation();
+                    if !live {
+                        apply_sample(&mut settings.borrow_mut(), sample_at(&source, x, y, w, h), this);
+                        update(cx);
+                        return;
+                    }
+                    // The Properties panel: the active document's image as shown now, read from the editor after the
+                    // event (its window is busy with it).
+                    let (settings, update, source, form_view) = (settings.clone(), update.clone(), source.clone(), cx.entity().downgrade());
+                    cx.defer(move |cx| {
+                        let shown = editor.update(cx, |v, _, _| v.active.and_then(|i| v.docs[i].display.composite().map(|c| sample_at(c, x, y, w, h)))).ok().flatten();
+                        apply_sample(&mut settings.borrow_mut(), shown.unwrap_or_else(|| sample_at(&source, x, y, w, h)), this);
+                        let _ = form_view.update(cx, |_, cx| update(cx));
+                    });
                 }));
             let radio = |id: &'static str, label: Key, on: bool, image: bool, cx: &mut Context<FormView>| {
                 let (show_image, refresh) = (show_image.clone(), refresh.clone());
@@ -1372,7 +1386,7 @@ impl PhotoEditorWindow {
         let Some(doc) = self.active_doc() else { return };
         let name = kind.name().to_string();
         let match_color = if kind == AdjustmentKind::MatchColor { self.match_context(false) } else { None };
-        let mut host = Host { editor: handle, foreground: self.foreground, background: self.background, source: None, match_color };
+        let mut host = Host { editor: handle, foreground: self.foreground, background: self.background, source: None, match_color, live: false };
         let settings = Rc::new(RefCell::new(AdjustmentSettings::new(kind)));
         let layer = doc.active();
         // An adjustment layer of the kind is edited in the Properties panel.
