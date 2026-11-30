@@ -123,6 +123,8 @@ pub struct FormView {
     open_combo: Option<usize>,
     /// The first text box takes the keyboard with its text selected when the form first shows.
     focus_first: Option<Entity<InputState>>,
+    /// A box that takes the keyboard when the form first shows, its text left as it is (`box.Focus()`).
+    focus_on_open: Option<Entity<InputState>>,
     /// The same for a multi-line first box.
     focus_first_area: Option<Entity<TextareaState>>,
     label_width: f32,
@@ -132,7 +134,7 @@ impl FormView {
     /// A form filled by `build`, in the dialog's window.
     pub fn build(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut FormView, &mut Window, &mut Context<FormView>)) -> Entity<FormView> {
         cx.new(|cx| {
-            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_first_area: None, label_width: 0.0 };
+            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_width: 0.0 };
             build(&mut form, window, cx);
             form
         })
@@ -193,8 +195,8 @@ impl FormView {
         self.slider_row(label, min, max, value, true, window, cx)
     }
 
-    /// [`slider`](Self::slider) whose value is taken with `(int)v`, as `DialogBuilder.SliderNumber`'s callers in the
-    /// Photo editor do: typed fractions are cut off.
+    /// [`slider`](Self::slider) whose value is taken with `(int)v`, as the `DialogBuilder.SliderNumber` callers that
+    /// cut it off do (Export As's qualities, New Guide Layout's columns and rows): typed fractions are cut off.
     pub fn slider_truncating(&mut self, label: impl Into<SharedString>, min: i32, max: i32, value: Rc<Cell<i32>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
         self.slider_row(label, min, max, value, false, window, cx)
     }
@@ -207,6 +209,25 @@ impl FormView {
         let number = Number { input, value, min, max, increment: 1.0, width: 58.0, spinner: false, rounds, _subscription: subscription };
         let focus = cx.focus_handle().tab_stop(true);
         self.push(Some(label.into()), Control::Slider { number, slider: Default::default(), focus })
+    }
+
+    /// `AddRow(label, DialogBuilder.SliderNumber(min, max, value, changed, step, format))` whose value is the box's
+    /// decimal, as the callers that keep `v` (or `(float)v`) take it: the slider moves in `step`s (`Math.Round(v)`,
+    /// or to the nearest `step` below 1), the box shows the .NET `format` and takes typed fractions as they are.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slider_decimal(&mut self, label: impl Into<SharedString>, min: f64, max: f64, value: Rc<Cell<f64>>, step: f64, format: &'static str, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        let value = NumberValue::Decimal(value, format);
+        let (input, subscription) = self.number_state(&value, min, max, window, cx);
+        let number = Number { input, value, min, max, increment: step, width: 58.0, spinner: false, rounds: false, _subscription: subscription };
+        let focus = cx.focus_handle().tab_stop(true);
+        self.push(Some(label.into()), Control::Slider { number, slider: Default::default(), focus })
+    }
+
+    /// Number row `row`'s box takes the keyboard when the form first shows (`AttachedToVisualTree += box.Focus()`).
+    pub fn focus_on_open(&mut self, row: usize) {
+        if let Some(number) = self.number_at(row) {
+            self.focus_on_open = Some(number.input.clone());
+        }
     }
 
     /// `AddFull(CheckBox)`.
@@ -449,10 +470,10 @@ impl FormView {
             Control::Number(number) => number_box(index, number, window, cx).into_any_element(),
             Control::Slider { number, slider, focus } => {
                 let value = number.value.get() as f32;
-                let (min, max) = (number.min as f32, number.max as f32);
+                let (min, max, step) = (number.min as f32, number.max as f32, number.increment);
                 let view = cx.entity().downgrade();
                 let slider = controls::slider(id("slider"), focus, slider, value, min, max, move |v, window, cx| {
-                    let _ = view.update(cx, |form, cx| form.take_number(index, v.round() as f64, true, window, cx));
+                    let _ = view.update(cx, |form, cx| form.take_number(index, slider_step(v as f64, step), true, window, cx));
                 }, cx);
                 // `SliderNumber`'s `*,Auto` grid stretches over the column.
                 div()
@@ -602,6 +623,11 @@ impl FormView {
     }
 }
 
+/// `SliderNumber`'s slider value: `Math.Round(v)` (half to even) for steps of 1 or more, else the nearest `step`.
+pub(crate) fn slider_step(v: f64, step: f64) -> f64 {
+    if step >= 1.0 { v.round_ties_even() } else { (v / step).round_ties_even() * step }
+}
+
 /// A label's width as Avalonia measures it: the sum of HarfBuzz's unhinted advances, which cosmic-text's shaping gives
 /// too. DirectWrite's (GPUI's) are a fraction wider, enough to round a column up a pixel more than the reference's.
 /// Where cosmic-text doesn't have the font it falls back to another and is far off; GPUI's width stays then.
@@ -708,6 +734,9 @@ impl Render for FormView {
                 s.focus(window, cx);
                 s.select_all(window, cx);
             });
+        }
+        if let Some(input) = self.focus_on_open.take() {
+            input.update(cx, |s, cx| s.focus(window, cx));
         }
         self.measure_labels(window);
         let label_width = self.label_width;
