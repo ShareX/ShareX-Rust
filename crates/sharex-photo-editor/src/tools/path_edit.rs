@@ -860,7 +860,7 @@ pub(crate) fn pair_like_pathops(contours: Vec<kurbo::BezPath>) -> Vec<kurbo::Bez
 /// Re-pairs the edges at points where contours touch (see [`pair_like_pathops`]); the contours as they are when the
 /// angles don't settle it.
 fn repair_touching(contours: Vec<kurbo::BezPath>) -> Vec<kurbo::BezPath> {
-    use kurbo::{ParamCurve, ParamCurveDeriv, PathSeg, Point as KPoint, Shape, Vec2};
+    use kurbo::{ParamCurve, PathSeg, Point as KPoint, Shape, Vec2};
     use std::collections::HashMap;
     let key = |p: KPoint| (p.x.to_bits(), p.y.to_bits());
     // Every edge, and the next one along its contour.
@@ -868,7 +868,12 @@ fn repair_touching(contours: Vec<kurbo::BezPath>) -> Vec<kurbo::BezPath> {
     let mut next: Vec<usize> = Vec::new();
     for c in &contours {
         let first = edges.len();
-        edges.extend(c.segments().filter(|s| s.start() != s.end() || !matches!(s, PathSeg::Line(_))));
+        // Drop segments that don't move at all (every control point on the start).
+        edges.extend(c.segments().filter(|s| match s {
+            PathSeg::Line(l) => l.p0 != l.p1,
+            PathSeg::Quad(q) => !(q.p0 == q.p1 && q.p1 == q.p2),
+            PathSeg::Cubic(c) => !(c.p0 == c.p1 && c.p1 == c.p2 && c.p2 == c.p3),
+        }));
         let n = edges.len() - first;
         next.extend((0..n).map(|i| first + (i + 1) % n));
     }
@@ -882,19 +887,19 @@ fn repair_touching(contours: Vec<kurbo::BezPath>) -> Vec<kurbo::BezPath> {
     // Which side of the edges is filled: the largest contour is an outline.
     let Some(outline) = contours.iter().max_by(|a, b| a.area().abs().total_cmp(&b.area().abs())) else { return contours };
     let fill_left = outline.area() > 0.0;
-    // The direction an edge leaves its start along, and arrives at its end from (first non-zero derivative).
+    // The direction an edge leaves its start along, and arrives at its end from: toward the first control point that
+    // isn't on that end (a curve from a corner anchor has its first handle on the anchor), else the chord.
     let tangent = |e: &PathSeg, at_end: bool| -> Vec2 {
-        let t = if at_end { 1.0 } else { 0.0 };
-        let d = match e {
-            PathSeg::Line(l) => l.p1 - l.p0,
-            PathSeg::Quad(q) => q.deriv().eval(t).to_vec2(),
-            PathSeg::Cubic(c) => c.deriv().eval(t).to_vec2(),
+        let mut pts: Vec<KPoint> = match e {
+            PathSeg::Line(l) => vec![l.p0, l.p1],
+            PathSeg::Quad(q) => vec![q.p0, q.p1, q.p2],
+            PathSeg::Cubic(c) => vec![c.p0, c.p1, c.p2, c.p3],
         };
-        if d.hypot2() > 0.0 {
-            return d;
+        if at_end {
+            pts.reverse();
         }
-        // A control point on the end: the chord's direction.
-        e.end() - e.start()
+        let d = pts[1..].iter().map(|&p| p - pts[0]).find(|d| d.hypot2() > 0.0).unwrap_or(e.end() - e.start());
+        if at_end { -d } else { d }
     };
     let mut paired = next.clone();
     let mut incoming: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
@@ -902,28 +907,31 @@ fn repair_touching(contours: Vec<kurbo::BezPath>) -> Vec<kurbo::BezPath> {
         incoming.entry(key(e.end())).or_default().push(i);
     }
     for (point, outs) in leaving.iter().filter(|(_, v)| v.len() > 1) {
+        // A point the angles don't settle keeps linesweeper's pairing, which is one to one there too.
         let ins = incoming.get(point).cloned().unwrap_or_default();
         if ins.len() != outs.len() {
-            return contours;
+            continue;
         }
         // Every edge at the point by angle, outgoing ones along their direction, incoming ones back along theirs.
         let mut around: Vec<(f64, bool, usize)> = outs.iter().map(|&o| (tangent(&edges[o], false).atan2(), true, o)).collect();
-        around.extend(ins.iter().map(|&i| ((-tangent(&edges[i], true)).atan2(), false, i)));
+        around.extend(ins.iter().map(|&i| (tangent(&edges[i], true).atan2(), false, i)));
         around.sort_by(|a, b| a.0.total_cmp(&b.0));
         if around.windows(2).any(|w| w[0].0 == w[1].0) {
-            return contours;
+            continue;
         }
+        // The next edge from each incoming one toward its unfilled side (counterclockwise when the fill is on the
+        // left), which must leave the point.
         let n = around.len();
-        for (k, &(_, out, edge)) in around.iter().enumerate() {
-            if out {
-                continue;
-            }
-            // The next edge from the incoming one toward its unfilled side (counterclockwise when the fill is on the
-            // left), which must leave the point.
-            let (_, to_out, to) = if fill_left { around[(k + 1) % n] } else { around[(k + n - 1) % n] };
-            if !to_out {
-                return contours;
-            }
+        let choice: Option<Vec<(usize, usize)>> = around
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !a.1)
+            .map(|(k, a)| {
+                let (_, to_out, to) = if fill_left { around[(k + 1) % n] } else { around[(k + n - 1) % n] };
+                to_out.then_some((a.2, to))
+            })
+            .collect();
+        for (edge, to) in choice.unwrap_or_default() {
             paired[edge] = to;
         }
     }
@@ -958,15 +966,17 @@ fn repair_touching(contours: Vec<kurbo::BezPath>) -> Vec<kurbo::BezPath> {
     out
 }
 
-/// Contours top first: by their topmost point (the least y, then the least x at it), as PathOps starts each contour
-/// at the topmost span left (`FindSortableTop`).
-fn order_top_first(mut contours: Vec<kurbo::BezPath>) -> Vec<kurbo::BezPath> {
+/// Contours top first, by their topmost point (the least y, then the least x at it). PathOps starts each contour at
+/// the first span not yet done in its own top-down order (`FindSortableTop`), which comes to the same order in the
+/// cases measured; this is that approximation, not its walk.
+fn order_top_first(contours: Vec<kurbo::BezPath>) -> Vec<kurbo::BezPath> {
     use kurbo::ParamCurve;
     let top = |c: &kurbo::BezPath| {
         c.segments().map(|s| s.start()).fold((f64::INFINITY, f64::INFINITY), |t, p| if (p.y, p.x) < t { (p.y, p.x) } else { t })
     };
-    contours.sort_by(|a, b| top(a).partial_cmp(&top(b)).unwrap_or(std::cmp::Ordering::Equal));
-    contours
+    let mut keyed: Vec<((f64, f64), kurbo::BezPath)> = contours.into_iter().map(|c| (top(&c), c)).collect();
+    keyed.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    keyed.into_iter().map(|(_, c)| c).collect()
 }
 
 #[cfg(test)]
