@@ -1,0 +1,823 @@
+//! The account card at the top of a Destination settings page (`DestinationSettingsAccounts`): the sign-in and login rows
+//! of each provider.
+//!
+//! Every account is the one of `UploadersConfig`, which the uploaders read for a destination chosen without routes, and
+//! which `UploadersConfig.json` keeps as C# ShareX does. Nothing here reads or writes destination instances, routes or
+//! the secret store.
+//!
+//! C# ShareX has its API keys built in. This port has none for the OAuth providers, so a sign-in uses the client ID and
+//! secret the account in `UploadersConfig` already holds, and Disconnect removes the tokens but keeps that client, so
+//! the account can be connected again. Without a client ID the sign-in reports "Authorization failed".
+
+use crate::destination_pages::{self as pages, Step};
+use crate::destination_settings::{DestinationUiState, status_row};
+use crate::state::AppState;
+use gpui::{App, Entity};
+use serde_json::Value;
+use sharex_l10n::{tr, uploaders as s};
+use sharex_ui::settings::{Card, Row};
+use sharex_uploaders::instance_oauth::{self, PendingCode};
+use sharex_uploaders::oauth::{OAuth2Info, OAuthInfo, OAuthUserInfo};
+use sharex_uploaders::{Job, UploadersConfig, box_storage, file_hosts, image_hosts, imgur, mega, onedrive, shorteners, text_hosts};
+use std::rc::Rc;
+use std::time::Duration;
+
+/// How long a browser sign-in waits for the provider's redirect before it gives up.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// A sign-in that opened the authorization page and waits for the code. Nothing is stored until it succeeds.
+#[derive(Clone)]
+pub(crate) enum Pending {
+    Code(Box<PendingCode>),
+    Bitly(OAuth2Info),
+    OAuth1(OAuthInfo),
+}
+
+/// A provider that signs in by showing a code to paste (`BasicOAuth2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CodeProvider {
+    Imgur,
+    Gist,
+    Dropbox,
+    OneDrive,
+    Box,
+    Bitly,
+}
+
+impl CodeProvider {
+    fn account(self, config: &mut UploadersConfig) -> &mut Option<OAuth2Info> {
+        match self {
+            Self::Imgur => &mut config.imgur_oauth2_info,
+            Self::Gist => &mut config.gist_oauth2_info,
+            Self::Dropbox => &mut config.dropbox_oauth2_info,
+            Self::OneDrive => &mut config.onedrive_v2_oauth2_info,
+            Self::Box => &mut config.box_oauth2_info,
+            Self::Bitly => &mut config.bitly_oauth2_info,
+        }
+    }
+
+    fn account_ref(self, config: &UploadersConfig) -> Option<&OAuth2Info> {
+        match self {
+            Self::Imgur => config.imgur_oauth2_info.as_ref(),
+            Self::Gist => config.gist_oauth2_info.as_ref(),
+            Self::Dropbox => config.dropbox_oauth2_info.as_ref(),
+            Self::OneDrive => config.onedrive_v2_oauth2_info.as_ref(),
+            Self::Box => config.box_oauth2_info.as_ref(),
+            Self::Bitly => config.bitly_oauth2_info.as_ref(),
+        }
+    }
+
+    /// The uploader id [`instance_oauth`] knows; bit.ly has its own code exchange.
+    fn uploader(self) -> &'static str {
+        match self {
+            Self::Imgur => "Imgur",
+            Self::Gist => "Gist",
+            Self::Dropbox => "Dropbox",
+            Self::OneDrive => "OneDrive",
+            Self::Box => "Box",
+            Self::Bitly => "Bitly",
+        }
+    }
+}
+
+/// A Google account, signed in through the loopback redirect (`LoopbackOAuth`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GoogleProvider {
+    Drive,
+    YouTube,
+    CloudStorage,
+}
+
+impl GoogleProvider {
+    fn uploader(self) -> &'static str {
+        match self {
+            Self::Drive => "GoogleDrive",
+            Self::YouTube => "YouTube",
+            Self::CloudStorage => "GoogleCloudStorage",
+        }
+    }
+
+    fn account(self, config: &UploadersConfig) -> (Option<&OAuth2Info>, Option<&OAuthUserInfo>) {
+        match self {
+            Self::Drive => (config.google_drive_oauth2_info.as_ref(), config.google_drive_user_info.as_ref()),
+            Self::YouTube => (config.youtube_oauth2_info.as_ref(), config.youtube_user_info.as_ref()),
+            Self::CloudStorage => (config.google_cloud_storage_oauth2_info.as_ref(), config.google_cloud_storage_user_info.as_ref()),
+        }
+    }
+
+    /// `setAccount`.
+    pub(crate) fn set_account(self, config: &mut UploadersConfig, info: Option<OAuth2Info>, user: Option<OAuthUserInfo>) {
+        match self {
+            Self::Drive => (config.google_drive_oauth2_info, config.google_drive_user_info) = (info, user),
+            Self::YouTube => (config.youtube_oauth2_info, config.youtube_user_info) = (info, user),
+            Self::CloudStorage => (config.google_cloud_storage_oauth2_info, config.google_cloud_storage_user_info) = (info, user),
+        }
+    }
+
+    /// The client of this account, else of another Google account: C# signs all three in with one client.
+    fn client(self, config: &UploadersConfig) -> Option<(String, String)> {
+        [self, Self::Drive, Self::YouTube, Self::CloudStorage].into_iter().find_map(|p| client_of(p.account(config).0))
+    }
+}
+
+fn client_of(info: Option<&OAuth2Info>) -> Option<(String, String)> {
+    info.filter(|i| !i.client_id.is_empty()).map(|i| (i.client_id.clone(), i.client_secret.clone()))
+}
+
+/// Disconnect: the account without its tokens, with the client it signs in with.
+pub(crate) fn signed_out(info: Option<&OAuth2Info>) -> Option<OAuth2Info> {
+    client_of(info).map(|(id, secret)| OAuth2Info::new(id, secret))
+}
+
+/// Disconnect for an OAuth 1.0a account: the consumer key and secret stay.
+pub(crate) fn signed_out_v1(info: Option<&OAuthInfo>) -> Option<OAuthInfo> {
+    info.filter(|i| !i.consumer_key.is_empty()).map(|i| OAuthInfo::new(i.consumer_key.clone(), i.consumer_secret.clone()))
+}
+
+fn connected_text(connected: bool) -> &'static str {
+    tr(if connected { s::DestinationSettings_Connected } else { s::DestinationSettings_Not_connected })
+}
+
+/// What a connect or login reports: the status line and whether it is a success.
+type Report = (String, Option<bool>);
+
+fn success(ok: bool, failure: sharex_l10n::Key) -> Report {
+    (if ok { tr(s::DestinationSettings_Connected).into() } else { tr(failure).into() }, Some(ok))
+}
+
+/// The first error of a request, else the C# failure text.
+fn failed(errors: Vec<String>, failure: sharex_l10n::Key) -> Report {
+    (errors.into_iter().next().unwrap_or_else(|| tr(failure).into()), Some(false))
+}
+
+fn job(cx: &App, ui: &Entity<DestinationUiState>, page: &'static str) -> Job {
+    Job { proxy: crate::upload::job_proxy(&AppState::get(cx).config), cancel: ui.read(cx).cancel_flag(page), ..Default::default() }
+}
+
+/// Runs `work` off the UI thread and hands its result to `apply`, which stores what it signed in and says what the status
+/// line shows. A result of a request the user has since replaced or disconnected is dropped.
+fn run<T: Send + 'static>(
+    ui: &Entity<DestinationUiState>,
+    page: &'static str,
+    cx: &mut App,
+    work: impl FnOnce(Job) -> T + Send + 'static,
+    apply: impl FnOnce(T, &mut App) -> Report + 'static,
+) {
+    let generation = ui.update(cx, |ui, _| ui.restart(page));
+    let job = job(cx, ui, page);
+    let work = cx.background_executor().spawn(async move { work(job) });
+    let ui = ui.clone();
+    cx.spawn(async move |cx| {
+        let result = work.await;
+        let _ = cx.update(|cx| {
+            if !ui.read(cx).is_current(page, generation) {
+                return;
+            }
+            let (text, connected) = apply(result, cx);
+            ui.update(cx, |ui, cx| {
+                ui.set_status(page, text, connected);
+                cx.notify();
+            });
+            // The window may have closed, and saved, while the request ran.
+            if ui.read(cx).closed() {
+                AppState::get_mut(cx).save_uploaders();
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+fn report(ui: &Entity<DestinationUiState>, page: &'static str, text: impl Into<String>, connected: Option<bool>, cx: &mut App) {
+    let text = text.into();
+    ui.update(cx, |ui, cx| {
+        ui.set_status(page, text, connected);
+        cx.notify();
+    });
+    cx.refresh_windows();
+}
+
+/// A button of a card.
+type Button = (gpui::SharedString, Rc<dyn Fn(&mut gpui::Window, &mut App)>);
+
+fn button(label: sharex_l10n::Key, action: impl Fn(&mut App) + 'static) -> Button {
+    (tr(label).into(), Rc::new(move |_, cx| action(cx)))
+}
+
+fn open_button(label: sharex_l10n::Key, url: impl Fn(&App) -> Option<String> + 'static) -> Button {
+    button(label, move |cx| {
+        if let Some(url) = url(cx) {
+            sharex_core::shell::open_url(&url);
+        }
+    })
+}
+
+/// A text box over one of the window's own values, which the settings do not keep (a code, a user name, a password).
+fn own_box(ui: &Entity<DestinationUiState>, page: &'static str, field: &'static str, label: sharex_l10n::Key) -> Row {
+    let (get, set) = (ui.clone(), ui.clone());
+    Row::text(
+        tr(label),
+        move |cx| get.read(cx).field(page, field),
+        move |value, cx| set.update(cx, |ui, _| ui.set_field(page, field, value)),
+    )
+}
+
+/// A text box over a setting.
+fn setting_box(label: sharex_l10n::Key, path: Vec<Step>) -> Row {
+    let get = path.clone();
+    Row::text(
+        tr(label),
+        move |cx| pages::get_text(&AppState::get(cx).uploaders, &get),
+        move |value, cx| {
+            if let Err(e) = pages::set(&mut AppState::get_mut(cx).uploaders, &path, Value::String(value)) {
+                log::warn!("destination settings: {e}");
+            }
+        },
+    )
+}
+
+/// The account card of page `page`, if it has one.
+pub(crate) fn card(page: &'static str, ui: &Entity<DestinationUiState>, config: &UploadersConfig) -> Option<Card> {
+    Some(match page {
+        "imgur" => code_card(page, CodeProvider::Imgur, ui),
+        "gist" => code_card(page, CodeProvider::Gist, ui),
+        "dropbox" => code_card(page, CodeProvider::Dropbox, ui),
+        "onedrive" => code_card(page, CodeProvider::OneDrive, ui),
+        "box" => code_card(page, CodeProvider::Box, ui),
+        "bitly" => code_card(page, CodeProvider::Bitly, ui),
+        "google-drive" => google_card(page, GoogleProvider::Drive, ui),
+        "youtube" => google_card(page, GoogleProvider::YouTube, ui),
+        "google-cloud-storage" => google_card(page, GoogleProvider::CloudStorage, ui),
+        "flickr" => oauth1_card(page, false, ui),
+        "photobucket" => oauth1_card(page, true, ui),
+        "mega" => mega_card(page, ui),
+        "imageshack" => imageshack_card(page, ui),
+        "pastebin" => pastebin_card(page, ui),
+        "paste-ee" => Card::new(
+            tr(s::DestinationSettings_Account),
+            vec![Row::buttons(vec![open_button(s::DestinationSettings_Get_user_key, |_| {
+                Some(format!("https://paste.ee/account/api/authorize/{}", option_env!("SHAREX_PASTE_EE_KEY").unwrap_or("")))
+            })])],
+        ),
+        "puush" => key_login_card(page, "puush", vec![Step::Key("PuushAPIKey")], ui),
+        "lobfile" => key_login_card(page, "LobFile", vec![Step::Key("LithiioSettings"), Step::Key("UserAPIKey")], ui),
+        "pushbullet" => pushbullet_card(page, ui, config),
+        _ => return None,
+    })
+    .map(|c| c.label_width(crate::destination_settings::LABEL_WIDTH))
+}
+
+fn code_card(page: &'static str, provider: CodeProvider, ui: &Entity<DestinationUiState>) -> Card {
+    let status = status_row(ui, page, s::DestinationSettings_Status, move |cx| {
+        let connected = provider.account_ref(&AppState::get(cx).uploaders).is_some_and(OAuth2Info::is_authorized);
+        (connected_text(connected).into(), Some(connected))
+    });
+    let (open, complete, refresh, clear) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
+    Card::new(
+        tr(s::DestinationSettings_Account),
+        vec![
+            status,
+            own_box(ui, page, "code", s::DestinationSettings_Authorization_code),
+            Row::buttons(vec![
+                button(s::DestinationSettings_Open_authorization_page, move |cx| open_code_page(&open, page, provider, cx)),
+                button(s::DestinationSettings_Complete_authorization, move |cx| complete_code(&complete, page, provider, cx)),
+                button(s::DestinationSettings_Refresh_token, move |cx| refresh_token(&refresh, page, provider, cx)),
+                button(s::DestinationSettings_Disconnect, move |cx| {
+                    let config = &mut AppState::get_mut(cx).uploaders;
+                    let account = provider.account(config);
+                    *account = signed_out(account.as_ref());
+                    clear.update(cx, |ui, _| ui.forget(page));
+                    cx.refresh_windows();
+                }),
+            ]),
+        ],
+    )
+}
+
+/// The pending sign-in of a pasted-code provider and the page to open, from the client the account holds.
+pub(crate) fn begin_code(provider: CodeProvider, config: &UploadersConfig) -> Result<(Pending, String), String> {
+    let client = client_of(provider.account_ref(config)).ok_or_else(|| tr(s::DestinationSettings_Authorization_failed).to_string())?;
+    if provider == CodeProvider::Bitly {
+        let url = shorteners::bitly_authorization_url(&client.0);
+        return Ok((Pending::Bitly(OAuth2Info::new(client.0, client.1)), url));
+    }
+    let oauth = instance_oauth::oauth2_client_config_for(provider.uploader()).ok_or("no OAuth client configuration")?;
+    let pending = instance_oauth::begin_pasted_code(provider.uploader(), client, &oauth)?;
+    let url = pending.url.clone();
+    Ok((Pending::Code(Box::new(pending)), url))
+}
+
+fn open_code_page(ui: &Entity<DestinationUiState>, page: &'static str, provider: CodeProvider, cx: &mut App) {
+    match begin_code(provider, &AppState::get(cx).uploaders) {
+        Ok((pending, url)) => {
+            ui.update(cx, |ui, _| {
+                ui.restart(page);
+                ui.set_pending(page, pending);
+            });
+            sharex_core::shell::open_url(&url);
+            report(ui, page, tr(s::DestinationSettings_Authorization_page_opened), None, cx);
+        }
+        Err(e) => report(ui, page, e, Some(false), cx),
+    }
+}
+
+fn complete_code(ui: &Entity<DestinationUiState>, page: &'static str, provider: CodeProvider, cx: &mut App) {
+    let code = ui.read(cx).field(page, "code").trim().to_string();
+    let pending = ui.read(cx).pending(page);
+    let Some(pending) = pending.filter(|_| !code.is_empty()) else {
+        return report(ui, page, tr(s::DestinationSettings_Authorization_failed), Some(false), cx);
+    };
+    run(
+        ui,
+        page,
+        cx,
+        move |job| match pending {
+            Pending::Code(pending) => instance_oauth::complete_pasted_code(&job, &pending, &code).map(|signed| signed.into_account()),
+            Pending::Bitly(mut info) => {
+                let mut errors = Vec::new();
+                if shorteners::bitly_exchange_code(&job, &mut errors, &mut info, &code) {
+                    Ok(info)
+                } else {
+                    Err(failed(errors, s::DestinationSettings_Authorization_failed).0)
+                }
+            }
+            Pending::OAuth1(_) => Err(tr(s::DestinationSettings_Authorization_failed).into()),
+        },
+        move |result, cx| match result {
+            Ok(info) => {
+                *provider.account(&mut AppState::get_mut(cx).uploaders) = Some(info);
+                success(true, s::DestinationSettings_Authorization_failed)
+            }
+            Err(e) => (e, Some(false)),
+        },
+    );
+}
+
+/// `Refresh token`: only Imgur, OneDrive and Box have one (`IOAuth2`); the others report the failure C# does.
+fn refresh_token(ui: &Entity<DestinationUiState>, page: &'static str, provider: CodeProvider, cx: &mut App) {
+    let account = provider.account_ref(&AppState::get(cx).uploaders).cloned();
+    let Some(mut info) = account.filter(|_| matches!(provider, CodeProvider::Imgur | CodeProvider::OneDrive | CodeProvider::Box)) else {
+        return report(ui, page, tr(s::DestinationSettings_Token_refresh_failed), Some(false), cx);
+    };
+    run(
+        ui,
+        page,
+        cx,
+        move |job| {
+            let mut errors = Vec::new();
+            let ok = match provider {
+                CodeProvider::Imgur => imgur::refresh_access_token(&job, &mut errors, &mut info),
+                CodeProvider::OneDrive => onedrive::refresh_token(&job, &mut errors, &mut info),
+                _ => box_storage::refresh_token(&job, &mut errors, &mut info),
+            };
+            if ok { Ok(info) } else { Err(failed(errors, s::DestinationSettings_Token_refresh_failed).0) }
+        },
+        move |result, cx| match result {
+            Ok(info) => {
+                *provider.account(&mut AppState::get_mut(cx).uploaders) = Some(info);
+                success(true, s::DestinationSettings_Token_refresh_failed)
+            }
+            Err(e) => (e, Some(false)),
+        },
+    );
+}
+
+fn google_card(page: &'static str, provider: GoogleProvider, ui: &Entity<DestinationUiState>) -> Card {
+    let status = status_row(ui, page, s::DestinationSettings_Status, move |cx| {
+        let (info, user) = provider.account(&AppState::get(cx).uploaders);
+        let connected = info.is_some_and(OAuth2Info::is_authorized);
+        let name = user.map(|u| u.name.trim()).filter(|n| connected && !n.is_empty());
+        let text = match name {
+            Some(name) => tr(s::DestinationSettings_Connected_as).replace("{0}", name),
+            None => connected_text(connected).into(),
+        };
+        (text, Some(connected))
+    });
+    let (connect, disconnect) = (ui.clone(), ui.clone());
+    Card::new(
+        tr(s::DestinationSettings_Account),
+        vec![
+            status,
+            Row::buttons(vec![
+                button(s::DestinationSettings_Connect_account, move |cx| connect_google(&connect, page, provider, cx)),
+                button(s::DestinationSettings_Disconnect, move |cx| {
+                    let config = &mut AppState::get_mut(cx).uploaders;
+                    let info = signed_out(provider.account(config).0);
+                    provider.set_account(config, info, None);
+                    // Also stops a sign-in that waits for the browser.
+                    disconnect.update(cx, |ui, _| ui.forget(page));
+                    cx.refresh_windows();
+                }),
+            ]),
+        ],
+    )
+}
+
+fn connect_google(ui: &Entity<DestinationUiState>, page: &'static str, provider: GoogleProvider, cx: &mut App) {
+    let client = provider.client(&AppState::get(cx).uploaders);
+    let (Some(client), Some(oauth)) = (client, instance_oauth::oauth2_client_config_for(provider.uploader())) else {
+        return report(ui, page, tr(s::DestinationSettings_Authorization_failed), Some(false), cx);
+    };
+    run(
+        ui,
+        page,
+        cx,
+        move |job| {
+            instance_oauth::authorize_instance(&job, provider.uploader(), client, &oauth, sharex_core::shell::open_url, SIGN_IN_TIMEOUT)
+                .map(|signed| {
+                    let user = OAuthUserInfo { name: signed.who.clone(), ..Default::default() };
+                    (signed.into_account(), user)
+                })
+        },
+        move |result, cx| match result {
+            Ok((info, user)) => {
+                let name = user.name.clone();
+                provider.set_account(&mut AppState::get_mut(cx).uploaders, Some(info), Some(user));
+                let text = if name.trim().is_empty() {
+                    tr(s::DestinationSettings_Connected).into()
+                } else {
+                    tr(s::DestinationSettings_Connected_as).replace("{0}", &name)
+                };
+                (text, Some(true))
+            }
+            Err(e) => (e, Some(false)),
+        },
+    );
+    report(ui, page, tr(s::DestinationSettings_Authorization_page_opened), None, cx);
+}
+
+/// Flickr and Photobucket (OAuth 1.0a).
+fn oauth1_card(page: &'static str, photobucket: bool, ui: &Entity<DestinationUiState>) -> Card {
+    let status = status_row(ui, page, s::DestinationSettings_Status, move |cx| {
+        let config = &AppState::get(cx).uploaders;
+        let info = if photobucket { &config.photobucket_oauth_info } else { &config.flickr_oauth_info };
+        let connected = info.as_ref().is_some_and(OAuthInfo::is_authorized);
+        (connected_text(connected).into(), Some(connected))
+    });
+    let (open, complete, clear) = (ui.clone(), ui.clone(), ui.clone());
+    Card::new(
+        tr(s::DestinationSettings_Account),
+        vec![
+            status,
+            own_box(ui, page, "code", s::DestinationSettings_Verification_code),
+            Row::buttons(vec![
+                button(s::DestinationSettings_Open_authorization_page, move |cx| open_oauth1_page(&open, page, photobucket, cx)),
+                button(s::DestinationSettings_Complete_authorization, move |cx| complete_oauth1(&complete, page, photobucket, cx)),
+                button(s::DestinationSettings_Disconnect, move |cx| {
+                    let config = &mut AppState::get_mut(cx).uploaders;
+                    if photobucket {
+                        config.photobucket_oauth_info = signed_out_v1(config.photobucket_oauth_info.as_ref());
+                        config.photobucket_account_info = None;
+                    } else {
+                        config.flickr_oauth_info = signed_out_v1(config.flickr_oauth_info.as_ref());
+                    }
+                    clear.update(cx, |ui, _| ui.forget(page));
+                    cx.refresh_windows();
+                }),
+            ]),
+        ],
+    )
+}
+
+fn open_oauth1_page(ui: &Entity<DestinationUiState>, page: &'static str, photobucket: bool, cx: &mut App) {
+    let config = &AppState::get(cx).uploaders;
+    let account = if photobucket { &config.photobucket_oauth_info } else { &config.flickr_oauth_info };
+    let Some(mut info) = signed_out_v1(account.as_ref()) else {
+        return report(ui, page, tr(s::DestinationSettings_Authorization_failed), Some(false), cx);
+    };
+    let pending = ui.clone();
+    run(
+        ui,
+        page,
+        cx,
+        move |job| {
+            let mut errors = Vec::new();
+            let url = if photobucket {
+                image_hosts::photobucket_authorization_url(&job, &mut errors, &mut info)
+            } else {
+                image_hosts::flickr_authorization_url(&job, &mut errors, &mut info)
+            };
+            url.map(|url| (info, url)).ok_or(errors)
+        },
+        move |result, cx| match result {
+            Ok((info, url)) => {
+                pending.update(cx, |ui, _| ui.set_pending(page, Pending::OAuth1(info)));
+                sharex_core::shell::open_url(&url);
+                (tr(s::DestinationSettings_Authorization_page_opened).into(), None)
+            }
+            Err(errors) => failed(errors, s::DestinationSettings_Authorization_failed),
+        },
+    );
+}
+
+fn complete_oauth1(ui: &Entity<DestinationUiState>, page: &'static str, photobucket: bool, cx: &mut App) {
+    let code = ui.read(cx).field(page, "code").trim().to_string();
+    let Some(Pending::OAuth1(mut info)) = ui.read(cx).pending(page) else {
+        return report(ui, page, tr(s::DestinationSettings_Authorization_failed), Some(false), cx);
+    };
+    run(
+        ui,
+        page,
+        cx,
+        move |job| {
+            let mut errors = Vec::new();
+            if photobucket {
+                match image_hosts::photobucket_access_token(&job, &mut errors, &mut info, &code) {
+                    Some(account) => Ok((info, Some(account))),
+                    None => Err(errors),
+                }
+            } else if image_hosts::flickr_access_token(&job, &mut errors, &mut info, &code) {
+                Ok((info, None))
+            } else {
+                Err(errors)
+            }
+        },
+        move |result, cx| match result {
+            Ok((info, account)) => {
+                let config = &mut AppState::get_mut(cx).uploaders;
+                if photobucket {
+                    config.photobucket_oauth_info = Some(info);
+                    config.photobucket_account_info = account;
+                } else {
+                    config.flickr_oauth_info = Some(info);
+                }
+                success(true, s::DestinationSettings_Authorization_failed)
+            }
+            Err(errors) => failed(errors, s::DestinationSettings_Authorization_failed),
+        },
+    );
+}
+
+/// A change of the MEGA user name or password signs the account out, as the C# boxes do.
+pub(crate) fn disconnect_mega(config: &mut UploadersConfig) {
+    config.mega_session_id.clear();
+    config.mega_master_key.clear();
+    config.mega_selected_folder = Default::default();
+}
+
+fn mega_box(ui: &Entity<DestinationUiState>, page: &'static str, label: sharex_l10n::Key, password: bool) -> Row {
+    let ui = ui.clone();
+    let row = Row::text(
+        tr(label),
+        move |cx| {
+            let config = &AppState::get(cx).uploaders;
+            if password { config.mega_password.clone() } else { config.mega_email.clone() }
+        },
+        move |value, cx| {
+            let config = &mut AppState::get_mut(cx).uploaders;
+            let stored = if password { &mut config.mega_password } else { &mut config.mega_email };
+            if *stored != value {
+                *stored = value;
+                disconnect_mega(config);
+                ui.update(cx, |ui, _| ui.forget(page));
+            }
+        },
+    );
+    if password { row.password() } else { row }
+}
+
+fn mega_card(page: &'static str, ui: &Entity<DestinationUiState>) -> Card {
+    let status = status_row(ui, page, s::DestinationSettings_Status, |cx| {
+        let config = &AppState::get(cx).uploaders;
+        let connected = !config.mega_session_id.trim().is_empty() && !config.mega_master_key.trim().is_empty();
+        (connected_text(connected).into(), Some(connected))
+    });
+    let (login, disconnect) = (ui.clone(), ui.clone());
+    Card::new(
+        tr(s::DestinationSettings_Account),
+        vec![
+            mega_box(ui, page, s::DestinationSettings_Field_Email, false),
+            mega_box(ui, page, s::DestinationSettings_Field_Password, true),
+            Row::buttons(vec![
+                button(s::DestinationSettings_Log_in, move |cx| log_in_mega(&login, page, cx)),
+                button(s::DestinationSettings_Disconnect, move |cx| {
+                    disconnect_mega(&mut AppState::get_mut(cx).uploaders);
+                    disconnect.update(cx, |ui, _| ui.forget(page));
+                    cx.refresh_windows();
+                }),
+            ]),
+            status,
+        ],
+    )
+}
+
+fn log_in_mega(ui: &Entity<DestinationUiState>, page: &'static str, cx: &mut App) {
+    let config = &AppState::get(cx).uploaders;
+    let (email, password) = (config.mega_email.clone(), config.mega_password.clone());
+    let prompt = crate::upload_dialogs::AppInteraction::new(cx);
+    run(
+        ui,
+        page,
+        cx,
+        move |job| match mega::login(&job, &email, &password, None) {
+            // `MegaApiException` -26: the account asks for a two-factor code.
+            Err(e) if e == mega::mega_api_error_message(-26) => {
+                use sharex_uploaders::Interaction as _;
+                match prompt.input_box(tr(s::DestinationSettings_Enter_current_two_factor_authentication_code), "") {
+                    Some(code) => mega::login(&job, &email, &password, Some(&code)),
+                    None => Err(e),
+                }
+            }
+            result => result,
+        },
+        |result, cx| match result {
+            Ok(session) => {
+                let config = &mut AppState::get_mut(cx).uploaders;
+                // C# empties the password box once it has a session.
+                config.mega_password.clear();
+                disconnect_mega(config);
+                config.mega_session_id = session.session_id;
+                config.mega_master_key = session.master_key;
+                success(true, s::DestinationSettings_Login_failed)
+            }
+            Err(e) => (e, Some(false)),
+        },
+    );
+}
+
+fn imageshack_card(page: &'static str, ui: &Entity<DestinationUiState>) -> Card {
+    let status = status_row(ui, page, s::DestinationSettings_Status, |cx| {
+        let connected = AppState::get(cx).uploaders.image_shack_settings.auth_token.as_deref().is_some_and(|t| !t.is_empty());
+        (connected_text(connected).into(), Some(connected))
+    });
+    let login = ui.clone();
+    Card::new(
+        tr(s::DestinationSettings_Account),
+        vec![
+            status,
+            Row::buttons(vec![
+                button(s::DestinationSettings_Log_in, move |cx| {
+                    let mut options = AppState::get(cx).uploaders.image_shack_settings.clone();
+                    run(
+                        &login,
+                        page,
+                        cx,
+                        move |job| {
+                            let mut errors = Vec::new();
+                            let ok = image_hosts::imageshack_authenticate(&job, &mut errors, &mut options);
+                            if ok { Ok(options.auth_token) } else { Err(errors) }
+                        },
+                        |result, cx| match result {
+                            Ok(token) => {
+                                AppState::get_mut(cx).uploaders.image_shack_settings.auth_token = token;
+                                success(true, s::DestinationSettings_Login_failed)
+                            }
+                            Err(errors) => failed(errors, s::DestinationSettings_Login_failed),
+                        },
+                    );
+                }),
+                open_button(s::DestinationSettings_Public_profile, |cx| {
+                    let name = AppState::get(cx).uploaders.image_shack_settings.username.clone().filter(|n| !n.trim().is_empty())?;
+                    Some(format!("https://imageshack.com/user/{name}"))
+                }),
+                open_button(s::DestinationSettings_My_images, |_| Some("https://imageshack.com/my/images".into())),
+            ]),
+        ],
+    )
+}
+
+fn pastebin_card(page: &'static str, ui: &Entity<DestinationUiState>) -> Card {
+    let status = status_row(ui, page, s::DestinationSettings_Status, |cx| {
+        let connected = AppState::get(cx).uploaders.pastebin_settings.user_key.as_deref().is_some_and(|k| !k.is_empty());
+        (connected_text(connected).into(), Some(connected))
+    });
+    let login = ui.clone();
+    Card::new(
+        tr(s::DestinationSettings_Account),
+        vec![
+            status,
+            Row::buttons(vec![
+                button(s::DestinationSettings_Log_in, move |cx| {
+                    let mut settings = AppState::get(cx).uploaders.pastebin_settings.clone();
+                    run(
+                        &login,
+                        page,
+                        cx,
+                        move |job| {
+                            let mut errors = Vec::new();
+                            let key = option_env!("SHAREX_PASTEBIN_KEY").unwrap_or("");
+                            let ok = text_hosts::pastebin_login(&job, &mut errors, key, &mut settings);
+                            if ok { Ok(settings.user_key) } else { Err(errors) }
+                        },
+                        |result, cx| match result {
+                            Ok(key) => {
+                                AppState::get_mut(cx).uploaders.pastebin_settings.user_key = key;
+                                success(true, s::DestinationSettings_Login_failed)
+                            }
+                            Err(errors) => failed(errors, s::DestinationSettings_Login_failed),
+                        },
+                    );
+                }),
+                open_button(s::DestinationSettings_Register, |_| Some("https://pastebin.com/signup".into())),
+            ]),
+        ],
+    )
+}
+
+/// puush and LobFile: log in with a user name and password to fetch the API key (`UserPasswordLogin`).
+fn key_login_card(page: &'static str, service: &'static str, key_path: Vec<Step>, ui: &Entity<DestinationUiState>) -> Card {
+    let status = status_row(ui, page, s::DestinationSettings_Status, |_| {
+        (tr(s::DestinationSettings_Enter_credentials_to_retrieve_API_key).into(), None)
+    });
+    let (login, path) = (ui.clone(), key_path.clone());
+    Card::new(
+        tr(s::DestinationSettings_Service_account).replace("{0}", service),
+        vec![
+            own_box(ui, page, "username", s::DestinationSettings_Email_or_username),
+            own_box(ui, page, "password", s::DestinationSettings_Password).password(),
+            setting_box(s::DestinationSettings_API_key, key_path).password(),
+            Row::buttons(vec![button(s::DestinationSettings_Log_in, move |cx| {
+                let username = login.read(cx).field(page, "username");
+                let password = login.read(cx).field(page, "password");
+                let (path, ui) = (path.clone(), login.clone());
+                run(
+                    &login,
+                    page,
+                    cx,
+                    move |job| {
+                        if service == "puush" {
+                            file_hosts::puush_login(&job, &username, &password).ok_or_else(|| tr(s::DestinationSettings_Login_failed).to_string())
+                        } else {
+                            file_hosts::lobfile_fetch_api_key_at(&job, &username, &password, file_hosts::LOBFILE_API_URL)
+                        }
+                    },
+                    move |result, cx| match result {
+                        Ok(key) if !key.trim().is_empty() => match pages::set(&mut AppState::get_mut(cx).uploaders, &path, Value::String(key)) {
+                            Ok(()) => {
+                                ui.update(cx, |ui, _| ui.set_field(page, "password", String::new()));
+                                (tr(s::DestinationSettings_API_key_retrieved).into(), Some(true))
+                            }
+                            Err(e) => (e, Some(false)),
+                        },
+                        Ok(_) => (tr(s::DestinationSettings_Login_failed).into(), Some(false)),
+                        Err(e) => (e, Some(false)),
+                    },
+                );
+            })]),
+            status,
+        ],
+    )
+}
+
+fn pushbullet_card(page: &'static str, ui: &Entity<DestinationUiState>, config: &UploadersConfig) -> Card {
+    let refresh = ui.clone();
+    let count = status_row(ui, page, s::DestinationSettings_Status, |cx| {
+        let count = AppState::get(cx).uploaders.pushbullet_settings.device_list.len();
+        let text = match count {
+            0 => tr(s::DestinationSettings_No_devices_loaded).to_string(),
+            1 => tr(s::DestinationSettings_Device_count_singular).replace("{0}", "1"),
+            n => tr(s::DestinationSettings_Device_count_plural).replace("{0}", &n.to_string()),
+        };
+        (text, None)
+    });
+    Card::new(
+        tr(s::DestinationSettings_Account_and_devices),
+        vec![
+            setting_box(s::DestinationSettings_API_key, vec![Step::Key("PushbulletSettings"), Step::Key("UserAPIKey")]).password(),
+            Row::combo(
+                tr(s::DestinationSettings_Device),
+                device_names(config),
+                |cx| usize::try_from(AppState::get(cx).uploaders.pushbullet_settings.selected_device).unwrap_or(0),
+                |index, cx| AppState::get_mut(cx).uploaders.pushbullet_settings.selected_device = index as i32,
+            ),
+            Row::buttons(vec![button(s::DestinationSettings_Refresh_devices, move |cx| {
+                let key = AppState::get(cx).uploaders.pushbullet_settings.user_api_key.clone();
+                run(
+                    &refresh,
+                    page,
+                    cx,
+                    move |job| file_hosts::pushbullet_get_devices(&job, &key),
+                    |result, cx| match result {
+                        Ok(devices) => {
+                            let settings = &mut AppState::get_mut(cx).uploaders.pushbullet_settings;
+                            if usize::try_from(settings.selected_device).ok().is_none_or(|i| i >= devices.len()) {
+                                settings.selected_device = if devices.is_empty() { -1 } else { 0 };
+                            }
+                            settings.device_list = devices;
+                            let count = settings.device_list.len();
+                            let key = if count == 1 { s::DestinationSettings_Device_count_singular } else { s::DestinationSettings_Device_count_plural };
+                            let text = if count == 0 { tr(s::DestinationSettings_No_devices_loaded).into() } else { tr(key).replace("{0}", &count.to_string()) };
+                            (text, None)
+                        }
+                        Err(e) => (e, Some(false)),
+                    },
+                );
+            })]),
+            count,
+        ],
+    )
+}
+
+/// The names of the Pushbullet devices, for the drop-down.
+fn device_names(config: &UploadersConfig) -> Vec<gpui::SharedString> {
+    config
+        .pushbullet_settings
+        .device_list
+        .iter()
+        .map(|d| d.name.clone().unwrap_or_else(|| tr(s::DestinationSettings_Unnamed_device).into()).into())
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "destination_accounts_tests.rs"]
+mod tests;
