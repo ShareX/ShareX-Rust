@@ -113,6 +113,8 @@ struct Row {
     hidden: bool,
     /// The label's measured width, once measured.
     label_width: Option<f32>,
+    /// `IsEnabled = false`: a check row's label dims and takes no click, a combo row's box takes no click or key.
+    disabled: bool,
     /// The label column the row's label is in: 0 is the form's, another a nested `Form()`'s (`AddFull(form, inner)`),
     /// as wide as its own widest label.
     section: usize,
@@ -323,7 +325,7 @@ impl FormView {
 
     fn push(&mut self, label: Option<SharedString>, control: Control) -> usize {
         let gap_before = std::mem::take(&mut self.next_gap);
-        self.rows.push(Row { label, control, listeners: Vec::new(), hidden: false, label_width: None, section: self.section, gap_before });
+        self.rows.push(Row { label, control, listeners: Vec::new(), hidden: false, disabled: false, label_width: None, section: self.section, gap_before });
         self.rows.len() - 1
     }
 
@@ -364,6 +366,32 @@ impl FormView {
             && r.hidden == visible
         {
             r.hidden = !visible;
+            cx.notify();
+        }
+    }
+
+    /// Enables or disables row `row` (`IsEnabled`); a disabled combo's list closes.
+    pub fn set_enabled(&mut self, row: usize, enabled: bool, cx: &mut Context<FormView>) {
+        if let Some(r) = self.rows.get_mut(row)
+            && r.disabled == enabled
+        {
+            r.disabled = !enabled;
+            if !enabled && self.open_combo == Some(row) {
+                self.open_combo = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Combo row `row`'s items made again, the first chosen (a new `Combo(items, null)` in the row's place); no change
+    /// runs.
+    pub fn set_items(&mut self, row: usize, items: Vec<SharedString>, cx: &mut Context<FormView>) {
+        if let Some(Control::Combo(combo)) = self.rows.get_mut(row).map(|r| &mut r.control) {
+            combo.items = items;
+            combo.selected.set(0);
+            if self.open_combo == Some(row) {
+                self.open_combo = None;
+            }
             cx.notify();
         }
     }
@@ -508,6 +536,7 @@ impl FormView {
 
     fn control(&mut self, index: usize, window: &mut Window, cx: &mut Context<FormView>) -> AnyElement {
         let id = |kind: &str| SharedString::from(format!("form-{kind}-{index}"));
+        let enabled = !self.rows[index].disabled;
         match &self.rows[index].control {
             Control::Number(number) => number_box(index, number, window, cx).into_any_element(),
             Control::Slider { number, slider, focus } => {
@@ -530,16 +559,16 @@ impl FormView {
             Control::Check { label, value } => {
                 let (label, checked, value) = (label.clone(), value.get(), value.clone());
                 let view = cx.entity().downgrade();
-                // Fluent's `CheckBox` is at least 32 high in a form.
-                div()
-                    .min_h(px(32.0))
-                    .flex()
-                    .items_center()
-                    .child(controls::check_box(id("check"), label, checked, move |now, window, cx| {
+                let check = if enabled {
+                    controls::check_box(id("check"), label, checked, move |now, window, cx| {
                         value.set(now);
                         let _ = view.update(cx, |form, cx| form.changed_row(index, window, cx));
-                    }))
-                    .into_any_element()
+                    })
+                } else {
+                    controls::check_box_disabled(id("check"), label, checked)
+                };
+                // Fluent's `CheckBox` is at least 32 high in a form.
+                div().min_h(px(32.0)).flex().items_center().child(check).into_any_element()
             }
             Control::Combo(combo) => {
                 // `DialogBuilder.Combo`: the editor's `ComboBox` with its list under it (`combo_list`), at least 160
@@ -551,7 +580,7 @@ impl FormView {
                     selected: Some(selected),
                     text: combo.items.get(selected).cloned().unwrap_or_default(),
                     open: self.open_combo == Some(index),
-                    enabled: true,
+                    enabled,
                     min_width: combo.min_width,
                     fluent_glyph: true,
                 };

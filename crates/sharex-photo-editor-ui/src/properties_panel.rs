@@ -380,7 +380,8 @@ impl PhotoEditorWindow {
                 // `Editor.View?.Composite`: the image as shown.
                 let histograms = self.docs[i].display.composite().map(crate::adjustment_editor::histograms_of);
                 let source = self.docs[i].display.composite().map(|c| Rc::new(c.clone()));
-                let host = crate::adjustment_editor::Host { editor: handle, foreground: self.foreground, background: self.background, source };
+                let match_color = if kind == sharex_photo_editor::adjustment::AdjustmentKind::MatchColor { self.match_context() } else { None };
+                let host = crate::adjustment_editor::Host { editor: handle, foreground: self.foreground, background: self.background, source, match_color };
                 let shared = Rc::new(std::cell::RefCell::new(settings));
                 let (for_change, kept) = (shared.clone(), shared.clone());
                 let changed: crate::adjustment_editor::Changed = Rc::new(move |cx| {
