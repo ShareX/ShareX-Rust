@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use cosmic_text::fontdb::{self, Database, Family, Query, Stretch, Style, Weight};
 use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
-use tiny_skia::PathBuilder;
+use tiny_skia::{Path, PathBuilder, Stroke};
 
 use crate::geometry::Point;
 
@@ -189,15 +189,25 @@ impl Font {
     }
 
     /// Adds the outlines of `text` with its baseline origin at `origin` to `pb` (`SKFont.GetTextPath`), with the
-    /// fake italic skew. Fake bold is added by the caller, which strokes the outline (`TextContent::text_path`).
+    /// fake italic skew, and with fake bold each glyph grown on its own, as Skia's scaler context grows each glyph
+    /// path ([`embolden`]).
     pub fn append_text_path(&self, pb: &mut PathBuilder, text: &str, origin: Point) {
         self.with_face(|face| {
             let s = self.scale(face);
             let mut x = origin.x;
             for c in text.chars() {
                 let glyph = Self::glyph(face, c);
-                let mut sink = Sink { pb: &mut *pb, x, y: origin.y, scale: s, skew: self.skew_x };
-                face.outline_glyph(glyph, &mut sink);
+                if self.embolden {
+                    let mut one = PathBuilder::new();
+                    let mut sink = Sink { pb: &mut one, x, y: origin.y, scale: s, skew: self.skew_x };
+                    face.outline_glyph(glyph, &mut sink);
+                    if let Some(path) = one.finish() {
+                        pb.push_path(&embolden(&path, self.embolden_width()));
+                    }
+                } else {
+                    let mut sink = Sink { pb: &mut *pb, x, y: origin.y, scale: s, skew: self.skew_x };
+                    face.outline_glyph(glyph, &mut sink);
+                }
                 x += self.advance(face, glyph, s);
             }
         });
@@ -295,4 +305,76 @@ fn vdmx(face: &Face, ppem: u16) -> Option<(f32, f32)> {
         let at = group + 4 + i * 6;
         (u16_at(at)? == ppem).then(|| Some((i16_at(at + 2)? as f32, -(i16_at(at + 4)? as f32)))).flatten()
     })
+}
+
+/// A glyph outline grown by a stroke of `width`, as Skia's stroke-and-fill emboldening builds it (`SkStroke` with
+/// `strokeAndFill`): the stroke's outline, then the outline itself, reversed first when its first direction is
+/// counter-clockwise (CFF glyphs) so that the two wind the same way and fill as one shape.
+fn embolden(path: &Path, width: f32) -> Path {
+    let stroke = Stroke { width, ..Stroke::default() };
+    let Some(outline) = path.stroke(&stroke, 1.0) else { return path.clone() };
+    let mut both = PathBuilder::new();
+    both.push_path(&outline);
+    match first_direction_clockwise(path) {
+        Some(false) => push_reversed(&mut both, path),
+        _ => both.push_path(path),
+    }
+    both.finish().unwrap_or_else(|| path.clone())
+}
+
+/// One contour's start, its segments as (controls, end) and whether it closes.
+type Contour = (tiny_skia::Point, Vec<(Vec<tiny_skia::Point>, tiny_skia::Point)>, bool);
+
+fn contours(path: &Path) -> Vec<Contour> {
+    let mut list: Vec<Contour> = Vec::new();
+    for segment in path.segments() {
+        match segment {
+            tiny_skia::PathSegment::MoveTo(p) => list.push((p, Vec::new(), false)),
+            tiny_skia::PathSegment::LineTo(p) => list.last_mut().unwrap().1.push((Vec::new(), p)),
+            tiny_skia::PathSegment::QuadTo(c, p) => list.last_mut().unwrap().1.push((vec![c], p)),
+            tiny_skia::PathSegment::CubicTo(c1, c2, p) => list.last_mut().unwrap().1.push((vec![c1, c2], p)),
+            tiny_skia::PathSegment::Close => list.last_mut().unwrap().2 = true,
+        }
+    }
+    list
+}
+
+/// `SkPathPriv::ComputeFirstDirection`: the direction of the contour holding the path's largest y (a hole may come
+/// first), from the sign of its area in y-down coordinates; `None` for a flat path.
+fn first_direction_clockwise(path: &Path) -> Option<bool> {
+    let mut best: Option<(f32, f64)> = None;
+    for (start, segments, _) in contours(path) {
+        let points: Vec<tiny_skia::Point> = std::iter::once(start).chain(segments.iter().flat_map(|(c, p)| c.iter().copied().chain(std::iter::once(*p)))).collect();
+        let max_y = points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+        let area: f64 = (0..points.len())
+            .map(|i| {
+                let (a, b) = (points[i], points[(i + 1) % points.len()]);
+                a.x as f64 * b.y as f64 - b.x as f64 * a.y as f64
+            })
+            .sum();
+        if area != 0.0 && best.is_none_or(|(y, _)| max_y > y) {
+            best = Some((max_y, area));
+        }
+    }
+    best.map(|(_, area)| area > 0.0)
+}
+
+/// `SkPath::reverseAddPath`: the contours last to first, each traced backwards.
+fn push_reversed(pb: &mut PathBuilder, path: &Path) {
+    for (start, segments, closed) in contours(path).into_iter().rev() {
+        let end = segments.last().map_or(start, |(_, p)| *p);
+        pb.move_to(end.x, end.y);
+        for i in (0..segments.len()).rev() {
+            let to = if i == 0 { start } else { segments[i - 1].1 };
+            match segments[i].0.as_slice() {
+                [] => pb.line_to(to.x, to.y),
+                [c] => pb.quad_to(c.x, c.y, to.x, to.y),
+                [c1, c2] => pb.cubic_to(c2.x, c2.y, c1.x, c1.y, to.x, to.y),
+                _ => unreachable!(),
+            }
+        }
+        if closed {
+            pb.close();
+        }
+    }
 }

@@ -2006,3 +2006,36 @@ fn faux_bold_cff_stems_are_solid() {
     let runs = row.windows(2).filter(|p| p[0] == 0 && p[1] > 0).count() + (row[0] > 0) as usize;
     assert_eq!(runs, 1, "row {y}: {:?}", row.iter().map(|&a| (a > 0) as u8).collect::<Vec<_>>());
 }
+
+/// Faux bold grows each glyph on its own, as Skia does: a glyph that winds the other way (Cyrillic Э in Arial) does not
+/// turn the next one's outline round, so the I's stem is as solid beside it as alone.
+#[test]
+fn faux_bold_grows_each_glyph_on_its_own() {
+    if !sharex_photo_editor::font::Font::family_exists("Arial") {
+        println!("Arial is not installed: skipping the faux bold glyphs");
+        return;
+    }
+    let first_run = |text: &str| {
+        let t = TextContent {
+            text: text.into(),
+            font_family: "Arial".into(),
+            font_size: 140.0,
+            faux_bold: true,
+            anti_alias: sharex_photo_editor::text::TextAntiAlias::None,
+            position: Point::new(8.0, 8.0),
+            ..TextContent::default()
+        };
+        let mut target = Pixmap::new(260, 200).unwrap();
+        t.render(&mut target, 0, 0);
+        let w = target.width() as usize;
+        let alpha: Vec<u8> = target.data().chunks_exact(4).map(|p| p[3]).collect();
+        // The middle of the I's stem.
+        let rows: Vec<usize> = (0..target.height() as usize).filter(|&y| alpha[y * w..y * w + 40].iter().any(|&a| a > 0)).collect();
+        let y = rows[rows.len() / 2];
+        let row: Vec<bool> = alpha[y * w..(y + 1) * w].iter().map(|&a| a > 0).collect();
+        let start = row.iter().position(|&a| a).unwrap();
+        let end = start + row[start..].iter().position(|&a| !a).unwrap();
+        (y, start, end)
+    };
+    assert_eq!(first_run("I\u{42D}"), first_run("I"));
+}
