@@ -1,7 +1,7 @@
 //! The system's own font manager, where C#'s `SKFontManager.Default` uses one the font database (`fontdb`) can't stand
 //! in for: DirectWrite on Windows (the family list, and the face a family name and style give) and fontconfig on Linux
 //! (the default face for a family that isn't installed). Elsewhere, and when these aren't there, `crate::font` uses
-//! the font database alone. macOS (CoreText) is not done (#878).
+//! the font database alone. macOS, where C# uses CoreText's names, keeps the font database's (#878).
 
 use std::path::PathBuf;
 
