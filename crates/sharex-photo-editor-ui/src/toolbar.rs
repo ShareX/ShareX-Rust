@@ -416,8 +416,27 @@ impl PhotoEditorWindow {
             .my(px(4.0))
             .w(px(COLOR_WIDGET.0))
             .h(px(COLOR_WIDGET.1))
-            .child(swatch("pe-bg-swatch", Rgba8 { r: bg.r, g: bg.g, b: bg.b, a: 255 }, tr(s::ToolbarControl_SetBackgroundColor).to_owned()).absolute().left(px(17.0)).top(px(17.0)))
-            .child(swatch("pe-fg-swatch", Rgba8 { r: fg.r, g: fg.g, b: fg.b, a: 255 }, tr(s::ToolbarControl_SetForegroundColor).to_owned()).absolute().left(px(2.0)).top(px(1.0)))
+            // A press on a swatch opens the picker (`PointerPressed`, `ColorPickerDialog.ShowAsync`).
+            .child(
+                swatch("pe-bg-swatch", Rgba8 { r: bg.r, g: bg.g, b: bg.b, a: 255 }, tr(s::ToolbarControl_SetBackgroundColor).to_owned())
+                    .absolute()
+                    .left(px(17.0))
+                    .top(px(17.0))
+                    .on_any_mouse_down(cx.listener(move |v, _, window, cx| {
+                        cx.stop_propagation();
+                        v.pick_color(bg, tr(s::ColorPanel_BackgroundColor), |v, c, _, _| v.set_background(c), window, cx);
+                    })),
+            )
+            .child(
+                swatch("pe-fg-swatch", Rgba8 { r: fg.r, g: fg.g, b: fg.b, a: 255 }, tr(s::ToolbarControl_SetForegroundColor).to_owned())
+                    .absolute()
+                    .left(px(2.0))
+                    .top(px(1.0))
+                    .on_any_mouse_down(cx.listener(move |v, _, window, cx| {
+                        cx.stop_propagation();
+                        v.pick_color(fg, tr(s::ColorPanel_ForegroundColor), |v, c, _, _| v.set_foreground(c), window, cx);
+                    })),
+            )
             .child(
                 widget_button("pe-swap-colors", tr(s::ToolbarControl_SwitchColorsTip).to_owned(), (11.0, 11.0), swap_icon())
                     .absolute()

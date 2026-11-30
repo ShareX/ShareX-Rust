@@ -482,7 +482,6 @@ impl PhotoEditorWindow {
                 out.push(self.text_field(id, value, width, window, cx));
             }
             ToolOption::ColorButton { id, tooltip: tip, value, allow_none, none } => {
-                // The colour picker comes with the dialogs (#122 part 7); the swatch shows the colour meanwhile.
                 let swatch = div()
                     .size(px(20.0))
                     .rounded(px(2.0))
@@ -495,7 +494,11 @@ impl PhotoEditorWindow {
                     .p(px(2.0))
                     .rounded(px(3.0))
                     .hover(|s| s.bg(hsla(c::HOVER)))
-                    .tooltip(tooltip(tip))
+                    .tooltip(tooltip(tip.clone()))
+                    // `ColorPickerDialog.ShowAsync(get(), tooltip)`; the chosen colour is `set`.
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        v.pick_color(value, &tip, move |v, color, window, cx| v.set_tool_option(id, OptionValue::Color(Some(color)), window, cx), window, cx);
+                    }))
                     .when(allow_none, |d| {
                         // `ContextRequested` comes with the right button's release.
                         d.on_mouse_up(MouseButton::Right, cx.listener(move |v, e: &gpui::MouseUpEvent, window, cx| {
