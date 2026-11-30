@@ -1314,4 +1314,3 @@ mod tests {
         assert_eq!(editor.sprite().unwrap().history().names().last(), Some("Ramp"));
     }
 }
-
