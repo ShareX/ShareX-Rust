@@ -898,8 +898,9 @@ fn repair_touching(contours: Vec<kurbo::BezPath>) -> Vec<kurbo::BezPath> {
         if at_end {
             pts.reverse();
         }
-        let d = pts[1..].iter().map(|&p| p - pts[0]).find(|d| d.hypot2() > 0.0).unwrap_or(e.end() - e.start());
-        if at_end { -d } else { d }
+        // Pointing away from the point in both cases: along the edge at its start, back along it at its end.
+        let chord = if at_end { e.start() - e.end() } else { e.end() - e.start() };
+        pts[1..].iter().map(|&p| p - pts[0]).find(|d| d.hypot2() > 0.0).unwrap_or(chord)
     };
     let mut paired = next.clone();
     let mut incoming: HashMap<(u64, u64), Vec<usize>> = HashMap::new();
