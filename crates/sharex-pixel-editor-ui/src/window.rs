@@ -71,6 +71,8 @@ pub struct PixelEditorWindow {
     pub(crate) menu_bar: crate::menus::MenuBarState,
     /// What the editor last put on the clipboard (`EditorCommands._clipboard`).
     pub(crate) clipboard: Option<crate::clipboard::Copied>,
+    /// The command palette while it is open.
+    pub(crate) palette: Option<crate::command_palette::Palette>,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -223,6 +225,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             toolbar: Default::default(),
             menu_bar: Default::default(),
             clipboard: None,
+            palette: None,
         });
         view.update(cx, |v, cx| {
             v.track_placement(window);
@@ -840,6 +843,7 @@ impl Render for PixelEditorWindow {
             .child(status_bar)
             .children(self.options_popup_layer(cx))
             .children(self.menu_layer(cx))
+            .children(self.palette_layer(window, cx))
             // Where the system can't disable the window under a dialog, a layer takes its clicks.
             .children(sharex_photo_editor_ui::dialogs::owner_blocker(window.window_handle(), cx));
         // The brush previews no longer drawn leave the GPU.
