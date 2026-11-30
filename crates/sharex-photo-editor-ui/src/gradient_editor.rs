@@ -30,14 +30,15 @@ fn color8(c: Color) -> Rgba8 {
     Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a }
 }
 
-/// The name a finished gradient keeps: blank is "Custom", and a foreground preset whose stops were edited becomes a
-/// fixed "Custom" one.
+/// The name a finished gradient keeps: the typed one (blank is "Custom"); named as a foreground preset whose stops
+/// don't follow the current colours, it becomes a fixed "Custom" one, as C# checks `IsDynamic` after naming it.
 pub(crate) fn finished_name(gradient: &GradientDefinition, typed: &str, foreground: Color, background: Color) -> String {
     let custom = tr(s::GradientEditorDialog_Custom).to_string();
     let name = if typed.trim().is_empty() { custom.clone() } else { typed.to_string() };
-    if gradient.is_dynamic() {
-        let expected = GradientDefinition { name: gradient.name.clone(), ..gradient.clone() }.resolve_colors(foreground, background).stops;
-        if gradient.stops != expected && !expected.is_empty() {
+    let named = GradientDefinition { name: name.clone(), ..gradient.clone() };
+    if named.is_dynamic() {
+        let expected = named.resolve_colors(foreground, background).stops;
+        if named.stops != expected && !expected.is_empty() {
             return custom;
         }
     }
@@ -54,6 +55,9 @@ pub(crate) struct GradientEditorView {
     name_form: Entity<FormView>,
     name: Rc<RefCell<String>>,
     sliders: Vec<(controls::SliderState, FocusHandle)>,
+    /// Each stop row's colour and Delete buttons' focus, and Add Stop's.
+    stop_focus: Vec<(FocusHandle, FocusHandle)>,
+    add_focus: FocusHandle,
     editor: WindowHandle<PhotoEditorWindow>,
 }
 
@@ -72,6 +76,8 @@ impl GradientEditorView {
             name_form,
             name,
             sliders: Vec::new(),
+            stop_focus: Vec::new(),
+            add_focus: cx.focus_handle().tab_stop(true),
             editor,
         })
     }
@@ -86,6 +92,9 @@ impl GradientEditorView {
         *self.name.borrow_mut() = preset.name.clone();
         let text = preset.name.clone();
         *self.gradient.borrow_mut() = preset;
+        // `RebuildStops`: new rows, so a drag under way on an old row's slider ends with it.
+        self.sliders.clear();
+        self.stop_focus.clear();
         self.name_form.update(cx, |form, cx| form.set_text(0, text, window, cx));
         cx.notify();
     }
@@ -162,12 +171,18 @@ impl GradientEditorView {
         while self.sliders.len() < stops.len() {
             self.sliders.push((Default::default(), cx.focus_handle().tab_stop(true)));
         }
+        while self.stop_focus.len() < stops.len() {
+            self.stop_focus.push((cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)));
+        }
+        let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
         let can_delete = stops.len() > 2;
         let mut rows = Vec::new();
         for (i, stop) in stops.iter().enumerate() {
             let (gradient, view, editor) = (self.gradient.clone(), cx.entity().downgrade(), self.editor);
             let swatch = div().w(px(28.0)).h(px(18.0)).border_1().border_color(hsla(GRAY)).bg(hsla(color8(stop.color)));
+            let (color_focus, delete_focus) = self.stop_focus[i].clone();
             let color = controls::button_frame(SharedString::from(format!("pe-gradient-stop-color-{i}")), tr(s::GradientEditorDialog_StopColor), None)
+                .track_focus(&color_focus)
                 .p(px(2.0))
                 .child(swatch)
                 .on_click(cx.listener(move |_, _, window, cx| {
@@ -200,15 +215,19 @@ impl GradientEditorView {
             // `IsEnabled = Stops.Count > 2`.
             let id = SharedString::from(format!("pe-gradient-stop-delete-{i}"));
             let delete = if can_delete {
-                controls::button(id, tr(s::EditorCommands_Delete), None).on_click(cx.listener(move |v, _, _, cx| {
+                let button = controls::button(id, tr(s::EditorCommands_Delete), None).track_focus(&delete_focus).on_click(cx.listener(move |v, _, _, cx| {
                     gradient.borrow_mut().stops.remove(i);
-                    v.sliders.truncate(i);
+                    // `RebuildStops`.
+                    v.sliders.clear();
+                    v.stop_focus.clear();
                     cx.notify();
-                }))
+                }));
+                sharex_ui::focus::tab_stop(button, true, &palette)
             } else {
                 controls::button_disabled(id, tr(s::EditorCommands_Delete))
             };
             let _ = window;
+            let color = sharex_ui::focus::tab_stop(color, true, &palette);
             rows.push(
                 div()
                     .flex()
@@ -230,7 +249,8 @@ impl Render for GradientEditorView {
         let list = self.preset_list(cx);
         let rows = self.stop_rows(window, cx);
         let gradient = self.gradient.clone();
-        let add = controls::button("pe-gradient-add-stop", tr(s::GradientEditorDialog_AddStop), None).on_click(cx.listener(move |v, _, _, cx| {
+        let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+        let add = controls::button("pe-gradient-add-stop", tr(s::GradientEditorDialog_AddStop), None).track_focus(&self.add_focus).on_click(cx.listener(move |v, _, _, cx| {
             // `new GradientStop(0.5f, gradient.Sample(0.5f))` at the end of the list.
             let mut g = gradient.borrow_mut();
             let color = g.sample(0.5);
@@ -248,7 +268,7 @@ impl Render for GradientEditorView {
             .child(self.name_form.clone())
             .child(self.preview())
             .child(div().flex().flex_col().gap(px(6.0)).children(rows))
-            .child(div().flex().child(add))
+            .child(div().flex().child(sharex_ui::focus::tab_stop(add, true, &palette)))
     }
 }
 
@@ -311,5 +331,9 @@ mod tests {
         let mut edited = dynamic.clone();
         edited.stops[1].color = Color::rgb(9, 9, 9);
         assert_eq!(finished_name(&edited, &edited.name, fg, bg), tr(s::GradientEditorDialog_Custom));
+        // The typed name decides: an edited foreground preset renamed keeps the name, and another gradient named as
+        // a foreground preset becomes "Custom" rather than following the colours.
+        assert_eq!(finished_name(&edited, "My Gradient", fg, bg), "My Gradient");
+        assert_eq!(finished_name(&preset, &dynamic.name, fg, bg), tr(s::GradientEditorDialog_Custom));
     }
 }
