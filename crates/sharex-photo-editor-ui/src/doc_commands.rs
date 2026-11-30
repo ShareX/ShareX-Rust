@@ -333,9 +333,10 @@ impl PhotoEditorWindow {
         let (foreground, background) = (self.foreground_color(), self.background_color());
         if let Some(kind) = adjustment_layer_kind(id) {
             if let Some(entry) = self.active_entry() {
-                // `NewAdjustmentLayer`; the Properties panel it shows comes with the panels (#122).
+                // `NewAdjustmentLayer`, then `ShowPanel("properties")`.
                 entry.doc.new_adjustment_layer(kind, foreground, background);
                 entry.doc.invalidate(None);
+                crate::dock::show(&mut self.dock.layout, "properties");
             }
             cx.notify();
             return;

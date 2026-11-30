@@ -8028,6 +8028,10 @@ dependencies = [
  "sharex-tools",
  "tiff",
  "tiny-skia",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-numerics 0.3.1",
+ "yeslogic-fontconfig-sys",
  "zip",
 ]
 

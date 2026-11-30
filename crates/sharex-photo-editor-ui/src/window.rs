@@ -58,6 +58,11 @@ pub struct PhotoEditorWindow {
     pub(crate) options: crate::options_bar::OptionsBar,
     /// The Brushes panel's form for the active painting tool.
     pub(crate) brushes: crate::brushes_panel::BrushesPanel,
+    pub(crate) properties: crate::properties_panel::PropertiesPanel,
+    /// The live preview of an adjustment or filter dialog, while one is open (`PreviewSession`).
+    pub(crate) preview_session: Option<crate::preview_session::PreviewSession>,
+    /// What Filter > Last Filter runs again (`RepeatLastFilter`).
+    pub(crate) last_filter: Option<crate::filter_commands::LastFilter>,
     /// `BrushPresets`: the built-in presets and the ones New Brush Preset added.
     pub(crate) brush_presets: Vec<sharex_photo_editor::resources::BrushPreset>,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
@@ -214,6 +219,9 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             toolbar: Default::default(),
             options: Default::default(),
             brushes: Default::default(),
+            properties: Default::default(),
+            preview_session: None,
+            last_filter: None,
             brush_presets: sharex_photo_editor::resources::BrushPreset::defaults(),
             foreground: sharex_photo_editor::color::Color::parse_hex(&settings_foreground).unwrap_or(sharex_photo_editor::color::Color::BLACK),
             background: sharex_photo_editor::color::Color::parse_hex(&settings_background).unwrap_or(sharex_photo_editor::color::Color::WHITE),
@@ -320,6 +328,7 @@ impl PhotoEditorWindow {
             return;
         }
         let mut entry = self.docs.remove(index);
+        self.release_properties_for(entry.id, window, cx);
         // The traced selection goes with its document (the start screen draws no canvas to drop it).
         self.outline = None;
         self.ants.borrow_mut().clear();
@@ -1171,7 +1180,7 @@ impl PhotoEditorWindow {
         }
         // `IsBusy`: while slow work runs, a key goes nowhere unless it is typed in a text or number box (`IsTextInput`
         // comes first, and there an access key still opens its menu, as in the reference).
-        if self.tools.busy && !(self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.options_typing(window, cx)) {
+        if self.tools.busy && !(self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.options_typing(window, cx) || self.properties_typing(window, cx)) {
             cx.stop_propagation();
             return;
         }
@@ -1196,7 +1205,7 @@ impl PhotoEditorWindow {
             return;
         }
         // `IsTextInput`: keys typed in a text or number box, or in an open combo list, are theirs.
-        if self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.layers.blend_open() || self.options_typing(window, cx) {
+        if self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.layers.blend_open() || self.options_typing(window, cx) || self.properties_typing(window, cx) {
             return;
         }
         if self.run_shortcut(e, window, cx) {
@@ -1351,9 +1360,13 @@ impl Render for PhotoEditorWindow {
         // The Layers panel says whether it was drawn; a drag or an open list there ends when it isn't.
         self.layers.drawn = false;
         self.brushes.begin_frame();
+        self.properties.begin_frame();
         let dock = vis.dock.then(|| (crate::dock_view::dock_gutter(self, dock_width, cx), crate::dock_view::dock_view(self, window, cx)));
         // A drag on a Brushes panel that isn't drawn this frame (hidden, another tab) ends there.
         self.brushes.end_frame();
+        if let Some(form) = self.properties.end_frame(vis.dock, cx) {
+            form.read(cx).release_images(window);
+        }
         if !self.layers.drawn {
             self.layers.hidden();
         }
@@ -1402,7 +1415,7 @@ impl Render for PhotoEditorWindow {
                     return;
                 }
                 // In a text box Tab moves the keyboard on (`IsTextInput`).
-                if v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) {
+                if v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) || v.properties_text_focused(window, cx) || v.properties_form_focused(window, cx) {
                     window.focus_next(cx);
                     sharex_ui::focus::moved_by_keyboard(window, cx);
                 } else if v.open_menu.is_none() {

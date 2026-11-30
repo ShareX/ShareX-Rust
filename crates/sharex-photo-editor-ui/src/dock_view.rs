@@ -175,6 +175,8 @@ pub struct DockState {
     width_drag: Option<(f32, f32, f32, Option<f32>)>,
     /// The Photo editor's History list's scroll position.
     pub(crate) history_scroll: gpui::ScrollHandle,
+    /// The Photo editor's Properties panel's scroll position.
+    pub(crate) properties_scroll: gpui::ScrollHandle,
     /// The history the History list last showed (the document and its history's revision), so a change brings the
     /// current state into view.
     pub(crate) history_shown: Option<(u64, u64)>,

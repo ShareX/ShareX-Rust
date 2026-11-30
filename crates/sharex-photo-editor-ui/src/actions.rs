@@ -178,6 +178,14 @@ impl PhotoEditorWindow {
         if id.starts_with("window.panel.") {
             return crate::dock::title(&id["window.panel.".len()..]).is_some();
         }
+        if crate::adjustment_editor::dialog_kind(id).is_some() || crate::filter_commands::filter_for_id(id).is_some() {
+            return self.active_doc().is_some();
+        }
+        match id {
+            "filter.last" => return self.last_filter.is_some() && self.active_doc().is_some(),
+            "filter.convertSmart" => return crate::doc_commands::can_execute("layer.smart.convert", self.active_doc()),
+            _ => {}
+        }
         if !PORTED.contains(&id) {
             return false;
         }
@@ -259,7 +267,7 @@ impl PhotoEditorWindow {
 
     fn execute_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_execute(id) {
-            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) && !id.starts_with("window.panel.") {
+            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) && !id.starts_with("window.panel.") && crate::adjustment_editor::dialog_kind(id).is_none() && !id.starts_with("filter.") {
                 log::warn!("Photo editor: the {id} command is not ported yet");
             }
             return;
@@ -284,6 +292,18 @@ impl PhotoEditorWindow {
         }
         if crate::doc_commands::ports(id) {
             return self.execute_document_command(id, window, cx);
+        }
+        if let Some(kind) = crate::adjustment_editor::dialog_kind(id) {
+            return self.adjustment_dialog(kind, window, cx);
+        }
+        if let Some(filter) = crate::filter_commands::filter_for_id(id) {
+            return self.run_filter(filter, None, window, cx);
+        }
+        match id {
+            "filter.last" => return self.repeat_last_filter(window, cx),
+            // `ConvertToSmartObject`, as Layer > Smart Objects > Convert to Smart Object.
+            "filter.convertSmart" => return self.execute_document_command("layer.smart.convert", window, cx),
+            _ => {}
         }
         match id {
             "file.open" => self.open_dialog(window, cx),

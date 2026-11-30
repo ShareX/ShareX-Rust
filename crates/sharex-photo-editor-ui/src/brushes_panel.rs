@@ -101,6 +101,9 @@ impl BrushesPanel {
 impl PhotoEditorWindow {
     /// A number box's new value: a Brushes panel row's goes to its brush, any other to the active tool's options.
     pub(crate) fn number_changed(&mut self, id: &'static str, value: f64, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::properties_panel::NUMBERS.iter().any(|(n, ..)| *n == id) {
+            return self.property_number(id, value, window, cx);
+        }
         match ROWS.iter().position(|(row_id, ..)| *row_id == id) {
             Some(row) => self.edit_panel_brush(window, cx, move |b| apply_row(b, row, value)),
             None => self.set_tool_option(id, OptionValue::Number(value), window, cx),

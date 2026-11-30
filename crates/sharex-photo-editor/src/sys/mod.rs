@@ -1,0 +1,188 @@
+//! The system's own font manager, where C#'s `SKFontManager.Default` uses one the font database (`fontdb`) can't stand
+//! in for: DirectWrite on Windows (the family list, and the face a family name and style give) and fontconfig on Linux
+//! (the default face for a family that isn't installed). Elsewhere, and when these aren't there, `crate::font` uses
+//! the font database alone. macOS, where C# uses CoreText's names, keeps the font database's (#878).
+
+use std::path::PathBuf;
+
+#[cfg(windows)]
+mod directwrite;
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+mod fontconfig;
+
+/// A face as the system font manager names it: its file, the face in a collection, a variable font's axis values
+/// for a named instance (OpenType tag bytes, value), and the system's own face where Skia draws glyphs through it
+/// (DirectWrite on Windows).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SystemFace {
+    pub path: PathBuf,
+    pub index: u32,
+    pub axes: Vec<([u8; 4], f32)>,
+    pub glyphs: Option<GlyphFace>,
+}
+
+/// A system font face Skia's scaler context draws glyph masks with (an `IDWriteFontFace` on Windows), by number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct GlyphFace(pub(crate) u32);
+
+/// What the system scaler context needs to know about a strike (`SkScalerContextRec` after `computeMatrices` with
+/// `kVertical`): the text size on the device, the rest of the matrix with that size taken out (`fSkXform`: scale x,
+/// skew y, skew x, scale y, as `DWRITE_MATRIX` holds them), and whether the mask is BW (aliased) or A8.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct StrikeSpec {
+    pub real_size: f32,
+    pub xform: [f32; 4],
+    pub aliased: bool,
+}
+
+/// A glyph's image from the system scaler context, with its bounds relative to the glyph's whole-pixel origin.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum GlyphImage {
+    /// Coverage, one byte a pixel, row by row; `bw` masks hold only 0 and 255 and get no pre-blend.
+    Mask { left: i32, top: i32, width: u32, height: u32, bw: bool, coverage: Vec<u8> },
+    /// Skia makes this glyph's image from its outline (`ScalerContextBits::PATH`).
+    Outline,
+    /// A colour glyph (COLR, SVG or bitmap), which Skia draws in colour; drawn from the outline here.
+    Color,
+    /// Nothing to draw.
+    Empty,
+}
+
+/// The system scaler context for a strike, where Skia draws glyph masks through the system (`SkScalerContext_DW` on
+/// Windows); `None` elsewhere, where the core fills the outlines.
+pub(crate) fn strike(face: GlyphFace, spec: &StrikeSpec) -> Option<SystemStrike> {
+    #[cfg(windows)]
+    return directwrite::Strike::new(face, spec).map(SystemStrike);
+    #[cfg(not(windows))]
+    {
+        let _ = (face, spec);
+        None
+    }
+}
+
+/// A path verb of a glyph outline from the system scaler context, in pixels, y down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum OutlineVerb {
+    Move(f32, f32),
+    Line(f32, f32),
+    Quad(f32, f32, f32, f32),
+    Cubic(f32, f32, f32, f32, f32, f32),
+    Close,
+}
+
+/// Font metrics from the system scaler context, in pixels (`SkFontMetrics`: the ascent is negative).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SystemMetrics {
+    pub ascent: f32,
+    pub descent: f32,
+    pub leading: f32,
+}
+
+/// A strike of the system scaler context.
+pub(crate) struct SystemStrike(#[cfg(windows)] directwrite::Strike, #[cfg(not(windows))] ());
+
+impl SystemStrike {
+    /// The size the glyphs are drawn at (`fTextSizeRender`), which their outlines are built at too.
+    pub(crate) fn render_size(&self) -> f32 {
+        #[cfg(windows)]
+        return self.0.render_size();
+        #[cfg(not(windows))]
+        0.0
+    }
+
+    /// The font's metrics in this strike (`generateFontMetrics`).
+    pub(crate) fn metrics(&self) -> Option<SystemMetrics> {
+        #[cfg(windows)]
+        return self.0.metrics();
+        #[cfg(not(windows))]
+        None
+    }
+
+    /// A glyph's advance in this strike (`setAdvance`); `None` for a glyph the font doesn't have.
+    pub(crate) fn advance(&self, glyph: u16) -> Option<f32> {
+        #[cfg(windows)]
+        return self.0.advance(glyph);
+        #[cfg(not(windows))]
+        {
+            let _ = glyph;
+            None
+        }
+    }
+
+    /// A glyph's outline at the render size, y down, as the system scaler context builds it (`generatePath` before
+    /// `fSkXform`), and whether it fills even-odd; `None` for a glyph the font doesn't have, or where the core reads
+    /// outlines from the font.
+    pub(crate) fn outline(&self, glyph: u16) -> Option<(Vec<OutlineVerb>, bool)> {
+        #[cfg(windows)]
+        return self.0.outline(glyph);
+        #[cfg(not(windows))]
+        {
+            let _ = glyph;
+            None
+        }
+    }
+
+    /// A glyph's image at a subpixel offset (quarters of a pixel).
+    pub(crate) fn image(&self, glyph: u16, sub_x: f32, sub_y: f32) -> GlyphImage {
+        #[cfg(windows)]
+        return self.0.image(glyph, sub_x, sub_y);
+        #[cfg(not(windows))]
+        {
+            let _ = (glyph, sub_x, sub_y);
+            GlyphImage::Outline
+        }
+    }
+}
+
+/// The families `SKFontManager.Default.FontFamilies` lists, in the font manager's order; `None` where the font
+/// database's list stands in.
+pub(crate) fn font_families() -> Option<Vec<String>> {
+    #[cfg(windows)]
+    return directwrite::families();
+    #[cfg(not(windows))]
+    None
+}
+
+/// Font files the system font manager uses that the font folders the font database reads may not hold: fonts installed
+/// by app packages on Windows, and fontconfig's default faces on Linux (its configuration can point anywhere).
+pub(crate) fn font_files() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    return directwrite::font_files();
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    return [(false, false), (true, false), (false, true), (true, true)].into_iter().filter_map(|(b, i)| fontconfig::default_face(b, i)).map(|f| f.path).collect();
+    #[cfg(not(any(windows, all(unix, not(target_vendor = "apple"), not(target_os = "android")))))]
+    Vec::new()
+}
+
+/// A font file's path as the system compares paths: ignoring case on Windows.
+pub(crate) fn path_key(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) { text.to_lowercase() } else { text.into_owned() }
+}
+
+/// The face the system font manager takes for a family in a style (`SKTypeface.FromFamilyName`): `Some(None)` when it
+/// has no such family, `None` where the font database matches families instead.
+pub(crate) fn match_face(family: &str, bold: bool, italic: bool) -> Option<Option<SystemFace>> {
+    #[cfg(windows)]
+    return Some(directwrite::match_face(family, bold, italic));
+    #[cfg(not(windows))]
+    {
+        let _ = (family, bold, italic);
+        None
+    }
+}
+
+/// The face Skia falls back to for a family that isn't installed, where the system decides it (fontconfig's match for
+/// no family on Linux); `None` elsewhere or without fontconfig.
+pub(crate) fn default_face(bold: bool, italic: bool) -> Option<SystemFace> {
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    return fontconfig::default_face(bold, italic);
+    #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+    {
+        let _ = (bold, italic);
+        None
+    }
+}
