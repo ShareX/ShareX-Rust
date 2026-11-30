@@ -54,6 +54,9 @@ pub(crate) const BLEND_NAMES: [Key; 19] = [
 pub(crate) struct LayersState {
     slider: SliderState,
     pub(crate) slider_focus: Option<gpui::FocusHandle>,
+    /// `_opacity.LostFocus`: records a pending opacity change when the slider's focus goes (the Command Palette's
+    /// search box, another window).
+    slider_blur: Option<gpui::Subscription>,
     opacity_changed: bool,
     drag: Option<RowDrag>,
     list_top: Rc<Cell<f32>>,
@@ -238,6 +241,9 @@ impl PixelEditorWindow {
             .when_some(active, |d, (current, _)| d.on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| v.open_blend_list(e.position(), current, window, cx))));
         let opacity = active.map_or(255, |(_, o)| o);
         let focus = self.layers_panel.slider_focus.get_or_insert_with(|| cx.focus_handle()).clone();
+        if self.layers_panel.slider_blur.is_none() {
+            self.layers_panel.slider_blur = Some(cx.on_blur(&focus, window, |v, _, _| v.record_opacity()));
+        }
         let view = cx.entity().downgrade();
         let slider = controls::slider("px-layers-opacity", &focus, &self.layers_panel.slider, opacity as f32, 0.0, 255.0, move |value, _, cx| {
             let _ = view.update(cx, |v, cx| {
