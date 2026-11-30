@@ -305,6 +305,7 @@ fn decode_palette_tiff(bytes: &[u8]) -> Option<Result<Pixmap, String>> {
     let read = || -> Result<(u32, u32, Vec<u8>), String> {
         let mut limits = tiff::decoder::Limits::default();
         limits.decoding_buffer_size = MAX_DECODE_BYTES as usize;
+        limits.intermediate_buffer_size = MAX_DECODE_BYTES as usize;
         let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(&grey)).map_err(|e| e.to_string())?.with_limits(limits);
         let (w, h) = decoder.dimensions().map_err(|e| e.to_string())?;
         if w as u64 * h as u64 * 4 > MAX_DECODE_BYTES {
