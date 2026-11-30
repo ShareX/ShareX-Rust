@@ -50,7 +50,8 @@ pub(crate) fn avalonia_key(key: &str) -> Option<String> {
         "'" => "OemQuotes",
         "[" => "OemOpenBrackets",
         "]" => "OemCloseBrackets",
-        "\\" => "OemPipe",
+        // The name the defaults and the key matching use for it (Edit Mask's Ctrl+OemBackslash).
+        "\\" => "OemBackslash",
         "`" => "OemTilde",
         // The keypad's, as X11 and Wayland name them (Windows reports the main keyboard's).
         "add" => "Add",
@@ -128,11 +129,19 @@ pub(crate) fn unshifted(key: &str) -> Option<&'static str> {
     })
 }
 
+/// What a press can mean, likeliest first: a shifted character read as its US key with Shift (what Windows, X11 and
+/// Wayland report for one), then the key as reported. The dialog keeps the first gesture the editor would run on the
+/// same press, so a layout where the character has a key of its own records that key.
+pub(crate) fn presses(key: &str, ctrl: bool, shift: bool, alt: bool, meta: bool) -> Vec<Press> {
+    let mut out = Vec::new();
+    if let Some(k) = unshifted(key) {
+        out.push(press(k, ctrl, true, alt, meta));
+    }
+    out.push(press(key, ctrl, shift, alt, meta));
+    out
+}
+
 pub(crate) fn press(key: &str, ctrl: bool, shift: bool, alt: bool, meta: bool) -> Press {
-    let (key, shift) = match unshifted(key) {
-        Some(k) => (k, true),
-        None => (key, shift),
-    };
     let plain = !(ctrl || shift || alt || meta);
     if key == "backspace" && plain {
         return Press::Clear;
@@ -196,7 +205,13 @@ impl ShortcutsView {
 
     fn key_down(&mut self, id: &str, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &e.keystroke.modifiers;
-        match press(&e.keystroke.key, m.control, m.shift, m.alt, m.platform) {
+        // The first meaning the editor would run on this very press (`menu_bar::keystroke_matches`, as the window
+        // matches its shortcuts), so the gesture recorded is one that works.
+        let chosen = presses(&e.keystroke.key, m.control, m.shift, m.alt, m.platform).into_iter().find(|p| match p {
+            Press::Record(g) => crate::menu_bar::keystroke_matches(g, &e.keystroke, cx),
+            _ => true,
+        });
+        match chosen.unwrap_or(Press::Ignore) {
             Press::Pass | Press::Ignore => {}
             Press::Clear => {
                 self.edits.borrow_mut().insert(id.to_string(), String::new());
@@ -321,9 +336,13 @@ mod tests {
         assert_eq!(press("backspace", false, false, false, false), Press::Clear);
         assert_eq!(press("backspace", true, false, false, false), Press::Record(Gesture { ctrl: true, shift: false, alt: false, meta: false, key: "Back".into() }));
         assert_eq!(press("tab", false, false, false, false), Press::Pass);
-        // A shifted character comes with Shift left out: its key, with Shift.
-        assert_eq!(press("<", true, false, false, false), Press::Record(Gesture { ctrl: true, shift: true, alt: false, meta: false, key: "OemComma".into() }));
-        assert_eq!(press("!", true, false, false, false), Press::Record(Gesture { ctrl: true, shift: true, alt: false, meta: false, key: "D1".into() }));
+        // A shifted character comes with Shift left out: first its US key, with Shift; then as reported.
+        let comma = presses("<", true, false, false, false);
+        assert_eq!(comma[0], Press::Record(Gesture { ctrl: true, shift: true, alt: false, meta: false, key: "OemComma".into() }));
+        assert_eq!(comma.len(), 2);
+        assert_eq!(presses("!", true, false, false, false)[0], Press::Record(Gesture { ctrl: true, shift: true, alt: false, meta: false, key: "D1".into() }));
+        assert_eq!(presses("a", true, false, false, false).len(), 1);
+        assert_eq!(avalonia_key("\\"), Some("OemBackslash".into()));
         assert_eq!(avalonia_key("add"), Some("Add".into()));
     }
 
