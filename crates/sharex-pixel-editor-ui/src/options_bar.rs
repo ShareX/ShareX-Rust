@@ -548,6 +548,7 @@ impl PixelEditorWindow {
             || self.color_panel.hex_has_keyboard(window, cx)
             || self.layers_panel.slider_focus.as_ref().is_some_and(|f| f.is_focused(window))
             || self.options_bar.inputs.iter().flatten().any(|n| n.state.read(cx).focus_handle(cx).is_focused(window))
+            || self.typing_duration(window, cx)
     }
 
     /// `NumericUpDown`'s spin (Up or Down in the focused box, or the wheel over box `only` while it has the keyboard):
