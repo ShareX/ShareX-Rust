@@ -20,6 +20,8 @@ mod layers_panel;
 mod palette_panel;
 mod panels;
 mod properties_dialogs;
+mod settings_dialogs;
+mod shortcuts_dialog;
 mod sprite_dialogs;
 mod timeline;
 mod timeline_input;
