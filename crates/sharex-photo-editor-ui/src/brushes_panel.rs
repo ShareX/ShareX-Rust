@@ -23,6 +23,9 @@ const ROWS: [(&str, sharex_l10n::Key, f64, f64); 7] = [
     ("panel-brush-scatter", s::BrushesPanel_Scatter, 0.0, 1000.0),
 ];
 
+/// A check of the panel: its id, its text, whether it is on, and what it sets on the brush.
+type CheckRow = (&'static str, &'static str, bool, fn(&mut BrushBase, bool));
+
 /// What the panel shows of the active painting tool.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BrushView {
@@ -108,7 +111,7 @@ impl PhotoEditorWindow {
             })
             .collect();
         let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
-        let checks: [(&'static str, &str, bool, fn(&mut BrushBase, bool)); 3] = [
+        let checks: [CheckRow; 3] = [
             ("pe-brush-square", tr(s::BrushesPanel_SquareTip), brush.square, |b, on| b.tip.shape = if on { BrushTipShape::Square } else { BrushTipShape::Round }),
             ("pe-brush-pressure-size", tr(s::BrushesPanel_PressureSize), brush.pressure_size, |b, on| b.tip.pressure_size = on),
             ("pe-brush-pressure-flow", tr(s::BrushesPanel_PressureFlow), brush.pressure_opacity, |b, on| b.tip.pressure_opacity = on),

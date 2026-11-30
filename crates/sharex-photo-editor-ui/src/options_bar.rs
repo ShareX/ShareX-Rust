@@ -836,7 +836,7 @@ impl PhotoEditorWindow {
             v.options.popup = open.then_some(Popup::Combo(id));
             cx.notify();
         });
-        let select: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(sharex_ui::fields::by_value(cx, move |v: &mut Self, j: usize, window, cx| {
+        let select: crate::combo_list::Select = Rc::new(sharex_ui::fields::by_value(cx, move |v: &mut Self, j: usize, window, cx| {
             v.options.popup = None;
             if j != selected {
                 v.set_tool_option(id, OptionValue::Index(j), window, cx);
