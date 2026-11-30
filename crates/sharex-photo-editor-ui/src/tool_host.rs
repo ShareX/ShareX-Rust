@@ -70,7 +70,7 @@ struct Effects {
 }
 
 /// The core's view of a document from the window's (`DocumentView` with the window's size and scaling).
-fn tool_view(v: &ViewState, ants_phase: u8) -> DocumentView {
+pub(crate) fn tool_view(v: &ViewState, ants_phase: u8) -> DocumentView {
     let mut out = DocumentView::new(v.doc_width as i32, v.doc_height as i32);
     out.zoom = v.zoom;
     out.rotation = v.rotation;
@@ -335,15 +335,66 @@ pub fn cursor_style(cursor: ToolCursor, outline_on_screen: f64, space_held: bool
     }
 }
 
+impl ToolState {
+    /// Whether the manager was made (a tool was used): until then there is no tool to switch documents for.
+    pub(crate) fn manager_made(&self) -> bool {
+        self.manager.is_some()
+    }
+}
+
+/// A toolbar slot: its tools with their names, the one it shows and that one's hint.
+pub(crate) struct ToolbarGroup {
+    pub tools: Vec<(ToolId, &'static str)>,
+    pub current: ToolId,
+    pub hint: &'static str,
+}
+
 impl PhotoEditorWindow {
     /// Runs `f` with the tool manager and the window as its host, then does what the tools asked for. The manager is
     /// made on first use (`new ToolManager(this)`).
     pub(crate) fn with_tools<R>(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut ToolManager, &mut dyn EditorHost) -> R) -> R {
+        if self.tools.manager.is_none() {
+            // Made before the event, so a tool the event selects counts as a change.
+            self.run_tools(None, |_, _| ());
+        }
         self.sync_tool_document(window, cx);
+        let before = self.tools.manager.as_ref().map(|m| m.active_id());
         let (result, fx) = self.run_tools(self.active, f);
         self.apply_tool_effects(fx, window, cx);
+        // `OnToolChanged`: another tool became the active one (`ActiveChanged` follows its `Activate`), so the status
+        // bar shows its hint.
+        let changed = self.tools.manager.as_ref().filter(|m| before != Some(m.active_id())).map(|m| m.active().hint());
+        if let Some(hint) = changed {
+            self.set_status(Some(hint.to_string()), cx);
+        }
         cx.notify();
         result
+    }
+
+    /// The toolbar's groups and the active tool, the manager made first when no event has made it yet.
+    pub(crate) fn tool_groups(&mut self) -> (Vec<ToolbarGroup>, ToolId) {
+        // Reading the groups asks nothing of the window: no effects to apply.
+        let (groups, _) = self.run_tools(None, |m, _| {
+            let groups = m
+                .groups()
+                .iter()
+                .map(|g| ToolbarGroup {
+                    tools: g.tools.iter().map(|&id| (id, m.get(id).map_or("", |t| t.name()))).collect(),
+                    current: g.current,
+                    hint: m.get(g.current).map_or("", |t| t.hint()),
+                })
+                .collect();
+            (groups, m.active_id())
+        });
+        groups
+    }
+
+    /// `Tools.Select(tool)`, from the toolbar.
+    pub(crate) fn select_tool(&mut self, id: ToolId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.busy {
+            return;
+        }
+        self.with_tools(window, cx, |m, h| m.select(h, id));
     }
 
     /// Runs `f` with the manager and the window as its host for document `doc`; what the tools asked for comes back.
@@ -459,6 +510,8 @@ impl PhotoEditorWindow {
                 // has nowhere to go.
                 if v.active.map(|i| v.docs[i].id) == started_on {
                     v.with_tools(window, cx, |m, h| m.busy_finished(h, tool, result));
+                } else {
+                    log::warn!("Photo editor: {tool:?}'s work finished after its document stopped being the active one; its result is dropped");
                 }
                 cx.notify();
             });
@@ -622,11 +675,8 @@ impl PhotoEditorWindow {
         if self.active.is_none() || self.tools.manager.is_none() {
             return (Vec::new(), 0.0);
         }
-        // A switch found while drawing draws again once it is done.
-        if self.tools.doc != self.active.map(|i| self.docs[i].id) {
-            self.sync_tool_document(window, cx);
-            cx.notify();
-        }
+        // `render` synced the tool's document before drawing (a notify while drawing schedules no frame).
+        let _ = (window, cx);
         // Built without the side effects of an event: nothing to apply.
         let ((items, outline), _) = self.run_tools(self.active, |m, h| {
             m.prepare_overlay(h);
@@ -636,6 +686,11 @@ impl PhotoEditorWindow {
         });
         let zoom = self.active.map_or(1.0, |i| self.docs[i].view.zoom);
         (items, outline * zoom)
+    }
+
+    /// The active tool (Move until the manager is made).
+    pub(crate) fn active_tool(&self) -> ToolId {
+        self.tools.manager.as_ref().map_or(ToolId::Move, |m| m.active_id())
     }
 
     /// The canvas's cursor (`UpdateCursor`).
