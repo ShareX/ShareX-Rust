@@ -451,6 +451,28 @@ impl PhotoEditorWindow {
     }
 }
 
+impl PhotoEditorWindow {
+    /// Edit > Define Custom Shape (`DefineShapeAsync`): the active shape layer's path, else the active path, named
+    /// in a prompt ("Shape {n}" after the custom shapes there are) and added after the custom shapes for the Custom
+    /// Shape tool. The path is the one there when the prompt opened.
+    pub(crate) fn define_shape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(doc) = self.active_doc() else { return };
+        let path = match doc.active().map(|l| &l.content) {
+            Some(sharex_photo_editor::layer::LayerContent::Shape(shape)) => Some(shape.path.clone()),
+            _ => crate::panel_commands::active_path(doc).cloned(),
+        };
+        let Some(path) = path.filter(|p| !p.is_empty()) else { return };
+        let initial = format(tr(s::EditorCommands_ShapeNumber), &[&(sharex_photo_editor::tools::custom_shape_count() + 1).to_string()]);
+        dialogs::prompt(handle.into(), tr(s::EditorCommands_ShapeName).to_string(), tr(s::EditorCommands_NameColon).to_string(), initial, move |name, cx| {
+            let Some(name) = name.filter(|n| !n.trim().is_empty()) else { return };
+            sharex_photo_editor::tools::define_custom_shape(name, &path);
+            // `RefreshOptions`: the Custom Shape tool's list shows it.
+            let _ = handle.update(cx, |_, _, cx| cx.notify());
+        }, cx);
+    }
+}
+
 /// Fill's mode, opacity and Preserve Transparency.
 #[derive(Clone, Copy)]
 struct FillOptions {

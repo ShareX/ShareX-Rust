@@ -122,6 +122,11 @@ pub const PORTED: &[&str] = &[
     "edit.transform.rotate90ccw",
     "edit.transform.flipH",
     "edit.transform.flipV",
+    "select.grow",
+    "select.similar",
+    "select.subject",
+    "view.guidesFromShape",
+    "edit.defineShape",
 ];
 
 /// A View menu toggle of the settings (`Toggle`): what it reads and what it sets.
@@ -189,7 +194,10 @@ impl PhotoEditorWindow {
             "edit.fade" => doc.is_some_and(|d| d.history().previous().is_some()),
             "select.selectAndMask" | "select.transform" => doc.is_some_and(|d| d.selection().is_some()),
             _ if id.starts_with("select.modify.") => doc.is_some_and(|d| d.selection().is_some()),
-            "select.colorRange" | "view.newGuide" | "view.newGuideLayout" => has_doc,
+            "select.colorRange" | "select.subject" | "view.newGuide" | "view.newGuideLayout" => has_doc,
+            "select.grow" | "select.similar" => doc.is_some_and(|d| d.selection().is_some()),
+            "view.guidesFromShape" => doc.is_some_and(|d| d.active().is_some()),
+            "edit.defineShape" => doc.is_some_and(|d| d.active_path.is_some() || d.active().is_some_and(|l| matches!(l.content, sharex_photo_editor::layer::LayerContent::Shape(_)))),
             "layer.style" => doc.is_some_and(|d| d.active().is_some()),
             "layer.fill.solid" | "layer.fill.pattern" | "layer.fill.gradient" => has_doc,
             "edit.cut" | "edit.copy" | "edit.copyMerged" | "edit.pasteInPlace" | "edit.clear" => has_doc,
@@ -228,7 +236,7 @@ impl PhotoEditorWindow {
             "window.options" => self.settings.options_visible,
             "window.dock" => self.settings.right_dock_visible,
             _ if id.starts_with("window.panel.") => crate::dock::is_visible(&self.dock.layout, &id["window.panel.".len()..]),
-            _ if id.starts_with("type.aa.") || id == "type.horizontal" || id == "type.vertical" => false,
+            _ if id.starts_with("type.aa.") => false,
             _ => return None,
         })
     }
@@ -236,7 +244,8 @@ impl PhotoEditorWindow {
     /// `Execute`: runs the command when it can run; one that fails (a bitmap too big to make, say) is reported with
     /// its text and why (`PhotoEditorWindow_CouldNotComplete`), as the reference's try/catch does.
     pub(crate) fn execute(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if Self::dialog_open(window, cx) || self.tools.busy {
+        // Nor while a tool drags (#909): the canvas holds the pointer until the release.
+        if Self::dialog_open(window, cx) || self.tools.busy || self.tools.pointer_down {
             return;
         }
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute_command(id, window, cx)));
@@ -298,6 +307,11 @@ impl PhotoEditorWindow {
             "select.selectAndMask" => self.select_and_mask(window, cx),
             "select.transform" => self.transform_selection(window, cx),
             "select.colorRange" => self.color_range(window, cx),
+            "select.grow" => self.grow_similar(true, window, cx),
+            "select.similar" => self.grow_similar(false, window, cx),
+            "select.subject" => self.select_subject(window, cx),
+            "view.guidesFromShape" => self.guides_from_shape(cx),
+            "edit.defineShape" => self.define_shape(window, cx),
             "view.newGuide" => self.new_guide(window, cx),
             "view.newGuideLayout" => self.new_guide_layout(window, cx),
             "layer.style" => self.layer_style(window, cx),

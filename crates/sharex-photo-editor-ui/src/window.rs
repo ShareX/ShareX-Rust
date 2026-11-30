@@ -1446,7 +1446,14 @@ impl Render for PhotoEditorWindow {
                 gpui::canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        let (moved, released) = (view.clone(), view.clone());
+                        let (moved, released, pressed) = (view.clone(), view.clone(), view.clone());
+                        // While a tool drags, the canvas holds the pointer (C#'s capture): a second button's press
+                        // reaches nothing else, neither a tab nor a panel (#909).
+                        window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, _, cx| {
+                            if phase == gpui::DispatchPhase::Capture && pressed.read_with(cx, |v, _| v.tools.pointer_down).unwrap_or(false) {
+                                cx.stop_propagation();
+                            }
+                        });
                         window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                             if phase == gpui::DispatchPhase::Capture {
                                 let _ = moved.update(cx, |v, cx| {
