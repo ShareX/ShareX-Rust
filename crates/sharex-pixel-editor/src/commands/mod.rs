@@ -28,7 +28,8 @@ pub fn prepare(editor: &mut Editor, tools: &mut ToolManager, keeps_floating: boo
     }
 }
 
-/// Runs command `id` when it is one of these; returns whether it was. The window's canvas drops its own stroke before
+/// Runs command `id` when it is one of these; returns whether it was. The caller checks that the command can run
+/// now (`CanExecute`, the window's `commands::can_execute`) first, as `Execute` does: these don't check it again. The window's canvas drops its own stroke before
 /// undo and redo (`AfterHistoryChange`).
 pub fn run(editor: &mut Editor, tools: &mut ToolManager, id: &str) -> bool {
     match id {
