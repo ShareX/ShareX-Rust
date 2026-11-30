@@ -1056,9 +1056,9 @@ fn in_scenario_with(name: &str, step: &str) -> bool {
 fn layer_tolerance(name: &str) -> (u8, usize) {
     if in_gradient_scenario(name) {
         (1, 400)
-    } else if in_scenario_with(name, "option mode 0 i:2") {
+    } else if in_scenario_with(name, "tool Ellipse; option mode 0 i:2;") {
         // The shape tools' Pixels mode fills the shape's path: an ellipse's antialiased edge is tiny-skia's, not
-        // Skia's (#765). Measured: 62 values up to 48 levels apart.
+        // Skia's (#765). Measured: 62 values up to 48 levels apart. The rectangle is exact.
         (56, 80)
     } else if in_scenario_with(name, "tool Crop; down 236 120") {
         // The case that drags the box round in the rotation band.

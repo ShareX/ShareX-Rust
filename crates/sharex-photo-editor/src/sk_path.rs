@@ -29,6 +29,15 @@ pub struct SkPath {
     needs_move: bool,
 }
 
+/// `SkMatrix::setRotate(degrees)`: float sine and cosine, each snapped to zero within 1/4096 (SkiaSharp's
+/// `CreateRotationDegrees`, `Matrix::rotation_degrees`, works in doubles and doesn't snap).
+fn sk_rotation(degrees: f32) -> Matrix {
+    let radians = degrees * (std::f32::consts::PI / 180.0);
+    let snap = |v: f32| if v.abs() <= 1.0 / 4096.0 { 0.0 } else { v };
+    let (sin, cos) = (snap(radians.sin()), snap(radians.cos()));
+    Matrix::new([cos, -sin, 0.0, sin, cos, 0.0, 0.0, 0.0, 1.0])
+}
+
 /// `sk_float_midpoint`: the midpoint in doubles.
 fn midpoint(a: f32, b: f32) -> f32 {
     ((a as f64 + b as f64) * 0.5) as f32
@@ -65,9 +74,13 @@ impl SkPath {
         self.last = p;
     }
 
-    /// `conicTo`: a weight of 1 is a quad; a weight that isn't positive and finite is a line.
+    /// `conicTo`: a weight of 1 is a quad, one that isn't positive a line, an infinite one two lines through the
+    /// control point.
     pub fn conic_to(&mut self, c: Point, p: Point, w: f32) {
-        if !(w > 0.0 && w.is_finite()) {
+        if w.is_nan() || w <= 0.0 {
+            self.line_to(p);
+        } else if !w.is_finite() {
+            self.line_to(c);
             self.line_to(p);
         } else if w == 1.0 {
             self.quad_to(c, p);
@@ -133,10 +146,10 @@ impl SkPath {
         self.close();
     }
 
-    /// `addRoundRect(rect, rx, ry)`: `SkRRect::setRectXY`, then `addRRect(rrect, kCW, 6)`.
+    /// `addRoundRect(rect, rx, ry)`: nothing for a negative radius, else `SkRRect::setRectXY` then
+    /// `addRRect(rrect, kCW, 6)` (a zero radius is the rectangle from 3).
     pub fn add_round_rect(&mut self, rect: Rect, rx: f32, ry: f32) {
-        if rx <= 0.0 || ry <= 0.0 {
-            self.add_rect(rect, 0);
+        if rx < 0.0 || ry < 0.0 {
             return;
         }
         let r = Rect::new(rect.left.min(rect.right), rect.top.min(rect.bottom), rect.left.max(rect.right), rect.top.max(rect.bottom));
@@ -258,7 +271,7 @@ impl SkPath {
         }
         let (mut rx, mut ry) = (rx.abs(), ry.abs());
         let mid = Point::new((start.x - end.x) * 0.5, (start.y - end.y) * 0.5);
-        let transformed = Matrix::rotation_degrees(-angle).map_point(mid);
+        let transformed = sk_rotation(-angle).map_point(mid);
         let (sq_rx, sq_ry) = (rx * rx, ry * ry);
         let (sq_x, sq_y) = (transformed.x * transformed.x, transformed.y * transformed.y);
         let mut radii_scale = sq_x / sq_rx + sq_y / sq_ry;
@@ -268,7 +281,7 @@ impl SkPath {
             ry *= radii_scale;
         }
         // setScale(1 / rx, 1 / ry) then preRotate(-angle): scale applied after the rotation.
-        let to_unit = Matrix::concat(&Matrix::scale(1.0 / rx, 1.0 / ry), &Matrix::rotation_degrees(-angle));
+        let to_unit = Matrix::concat(&Matrix::scale(1.0 / rx, 1.0 / ry), &sk_rotation(-angle));
         let mut u0 = to_unit.map_point(start);
         let mut u1 = to_unit.map_point(end);
         let mut delta = u1 - u0;
@@ -296,7 +309,7 @@ impl SkPath {
             return;
         }
         // setRotate(angle) then preScale(rx, ry).
-        let from_unit = Matrix::concat(&Matrix::rotation_degrees(angle), &Matrix::scale(rx, ry));
+        let from_unit = Matrix::concat(&sk_rotation(angle), &Matrix::scale(rx, ry));
         let segments = (theta_arc / (2.0 * pi / 3.0)).abs().ceil() as i32;
         let theta_width = theta_arc / segments as f32;
         let t = (0.5 * theta_width).tan();
@@ -321,7 +334,8 @@ impl SkPath {
             let mut mapped = [from_unit.map_point(p0), from_unit.map_point(p1)];
             if expect_integers {
                 for p in &mut mapped {
-                    *p = Point::new(p.x.round(), p.y.round());
+                    // `SkScalarRoundToScalar`: floor(x + 0.5).
+                    *p = Point::new((p.x + 0.5).floor(), (p.y + 0.5).floor());
                 }
             }
             self.conic_to(mapped[0], mapped[1], w);

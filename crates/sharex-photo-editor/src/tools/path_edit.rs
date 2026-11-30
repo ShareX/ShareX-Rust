@@ -289,6 +289,19 @@ pub(crate) fn sk_to_bez(path: &crate::sk_path::SkPath) -> kurbo::BezPath {
     out
 }
 
+/// A path filled even-odd as linesweeper's non-zero contours (outer ones one way, holes the other), so an operation
+/// on it keeps its holes, as PathOps honours each operand's fill type. `None` when that fails.
+pub(crate) fn even_odd_to_nonzero(path: &kurbo::BezPath) -> Option<kurbo::BezPath> {
+    let contours = std::panic::catch_unwind(|| linesweeper::binary_op(path, &kurbo::BezPath::new(), linesweeper::FillRule::EvenOdd, linesweeper::BinaryOp::Union))
+        .ok()?
+        .ok()?;
+    let mut out = kurbo::BezPath::new();
+    for contour in contours.contours() {
+        out.extend(contour.path.elements().iter().copied());
+    }
+    Some(out)
+}
+
 /// `VectorPath.FromSKPath` over a kurbo path: lines become corners, quadratics their cubic, and a closing anchor on
 /// the first one merges into it.
 pub(crate) fn from_bez(path: &kurbo::BezPath, fill_type: FillType) -> VectorPath {
@@ -798,5 +811,36 @@ impl Tool for DirectSelectionTool {
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PathOp, even_odd_to_nonzero, from_bez, path_op};
+    use crate::geometry::Point;
+    use crate::vector::FillType;
+
+    fn square(path: &mut kurbo::BezPath, x0: f64, y0: f64, x1: f64, y1: f64) {
+        path.move_to((x0, y0));
+        path.line_to((x1, y0));
+        path.line_to((x1, y1));
+        path.line_to((x0, y1));
+        path.close_path();
+    }
+
+    /// An even-odd path whose hole winds the same way as its outline keeps the hole through a combine, as PathOps
+    /// reads each operand with its own fill type.
+    #[test]
+    fn an_even_odd_operand_keeps_its_holes() {
+        let mut ring = kurbo::BezPath::new();
+        square(&mut ring, 0.0, 0.0, 20.0, 20.0);
+        square(&mut ring, 5.0, 5.0, 15.0, 15.0);
+        let mut far = kurbo::BezPath::new();
+        square(&mut far, 30.0, 0.0, 40.0, 10.0);
+        let ring = even_odd_to_nonzero(&ring).unwrap();
+        let combined = from_bez(&path_op(&ring, &far, PathOp::Union).unwrap(), FillType::EvenOdd);
+        assert!(combined.contains(Point::new(2.0, 2.0)));
+        assert!(!combined.contains(Point::new(10.0, 10.0)), "the hole");
+        assert!(combined.contains(Point::new(35.0, 5.0)));
     }
 }

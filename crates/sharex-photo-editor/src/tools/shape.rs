@@ -377,8 +377,13 @@ impl ShapeTool {
                 PathCombine::Exclude => PathOp::Xor,
                 _ => PathOp::Union,
             };
+            // PathOps reads the layer's path with its own fill type.
+            let mut current = super::path_edit::sk_to_bez(&path_to_sk(&existing.path));
+            if matches!(existing.path.fill_type, FillType::EvenOdd | FillType::InverseEvenOdd) {
+                current = super::path_edit::even_odd_to_nonzero(&current).unwrap_or(current);
+            }
             // C# keeps the path when the operation fails.
-            if let Some(combined) = path_op(&super::path_edit::sk_to_bez(&path_to_sk(&existing.path)), &super::path_edit::sk_to_bez(path), op) {
+            if let Some(combined) = path_op(&current, &super::path_edit::sk_to_bez(path), op) {
                 existing.path = super::path_edit::from_bez(&combined, FillType::EvenOdd);
             }
             push_history(host, history);
