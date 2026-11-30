@@ -28,14 +28,42 @@ fn cell<T>(value: T) -> Rc<Cell<T>> {
     Rc::new(Cell::new(value))
 }
 
+/// A value the dialog edits, with whether its control changed it: only those are written to the layer, as each
+/// control's `ValueChanged` sets just its own property (a group's Pass Through, which the blend list lacks, stays).
+#[derive(Clone)]
+struct Tracked<T: Copy> {
+    cell: Rc<Cell<T>>,
+    dirty: Rc<Cell<bool>>,
+}
+
+impl<T: Copy> Tracked<T> {
+    fn new(value: T) -> Self {
+        Tracked { cell: cell(value), dirty: cell(false) }
+    }
+
+    /// The control's value, if it changed it.
+    fn changed(&self) -> Option<T> {
+        self.dirty.get().then(|| self.cell.get())
+    }
+
+    fn set(&self, value: T) {
+        self.cell.set(value);
+        self.dirty.set(true);
+    }
+}
+
 /// A 0..1 amount as its box shows it (`value * 100` in floats).
-fn percent(v: f32) -> Rc<Cell<f64>> {
-    cell((v * 100.0) as f64)
+fn percent(v: f32) -> Tracked<f64> {
+    Tracked::new((v * 100.0) as f64)
+}
+
+fn plain(v: f32) -> Tracked<f64> {
+    Tracked::new(v as f64)
 }
 
 /// `(float)v / 100`.
-fn fraction(c: &Rc<Cell<f64>>) -> f32 {
-    c.get() as f32 / 100.0
+fn fraction(v: f64) -> f32 {
+    v as f32 / 100.0
 }
 
 /// The stroke position's name (`EnumNames.Get`).
@@ -50,102 +78,140 @@ fn position_name(p: StrokePosition) -> &'static str {
 /// Every value the dialog edits, as its controls hold them.
 #[derive(Clone)]
 struct Cells {
-    mode: Rc<Cell<usize>>,
-    opacity: Rc<Cell<f64>>,
-    fill: Rc<Cell<f64>>,
-    drop_shadow: Rc<Cell<bool>>,
-    shadow_color: Rc<Cell<Color>>,
-    shadow_opacity: Rc<Cell<f64>>,
-    shadow_angle: Rc<Cell<f64>>,
-    shadow_distance: Rc<Cell<f64>>,
-    shadow_size: Rc<Cell<f64>>,
-    inner_shadow: Rc<Cell<bool>>,
-    inner_color: Rc<Cell<Color>>,
-    inner_opacity: Rc<Cell<f64>>,
-    inner_distance: Rc<Cell<f64>>,
-    inner_size: Rc<Cell<f64>>,
-    outer_glow: Rc<Cell<bool>>,
-    glow_color: Rc<Cell<Color>>,
-    glow_opacity: Rc<Cell<f64>>,
-    glow_size: Rc<Cell<f64>>,
-    stroke: Rc<Cell<bool>>,
-    stroke_size: Rc<Cell<f64>>,
-    stroke_position: Rc<Cell<usize>>,
-    stroke_opacity: Rc<Cell<f64>>,
-    stroke_color: Rc<Cell<Color>>,
-    color_overlay: Rc<Cell<bool>>,
-    overlay_color: Rc<Cell<Color>>,
-    overlay_opacity: Rc<Cell<f64>>,
+    mode: Tracked<usize>,
+    opacity: Tracked<f64>,
+    fill: Tracked<f64>,
+    drop_shadow: Tracked<bool>,
+    shadow_color: Tracked<Color>,
+    shadow_opacity: Tracked<f64>,
+    shadow_angle: Tracked<f64>,
+    shadow_distance: Tracked<f64>,
+    shadow_size: Tracked<f64>,
+    inner_shadow: Tracked<bool>,
+    inner_color: Tracked<Color>,
+    inner_opacity: Tracked<f64>,
+    inner_distance: Tracked<f64>,
+    inner_size: Tracked<f64>,
+    outer_glow: Tracked<bool>,
+    glow_color: Tracked<Color>,
+    glow_opacity: Tracked<f64>,
+    glow_size: Tracked<f64>,
+    stroke: Tracked<bool>,
+    stroke_size: Tracked<f64>,
+    stroke_position: Tracked<usize>,
+    stroke_opacity: Tracked<f64>,
+    stroke_color: Tracked<Color>,
+    color_overlay: Tracked<bool>,
+    overlay_color: Tracked<Color>,
+    overlay_opacity: Tracked<f64>,
 }
 
 impl Cells {
     fn new(layer: &Layer, style: &LayerStyle, modes: &[LayerBlendMode]) -> Self {
         Cells {
-            mode: cell(modes.iter().position(|m| *m == layer.blend_mode).unwrap_or(0)),
+            // `Combo` shows the first mode for one the list lacks (Pass Through), without changing the layer.
+            mode: Tracked::new(modes.iter().position(|m| *m == layer.blend_mode).unwrap_or(0)),
             opacity: percent(layer.opacity),
             fill: percent(layer.fill_opacity),
-            drop_shadow: cell(style.drop_shadow),
-            shadow_color: cell(style.shadow_color),
+            drop_shadow: Tracked::new(style.drop_shadow),
+            shadow_color: Tracked::new(style.shadow_color),
             shadow_opacity: percent(style.shadow_opacity),
-            shadow_angle: cell(style.shadow_angle as f64),
-            shadow_distance: cell(style.shadow_distance as f64),
-            shadow_size: cell(style.shadow_size as f64),
-            inner_shadow: cell(style.inner_shadow),
-            inner_color: cell(style.inner_shadow_color),
+            shadow_angle: plain(style.shadow_angle),
+            shadow_distance: plain(style.shadow_distance),
+            shadow_size: plain(style.shadow_size),
+            inner_shadow: Tracked::new(style.inner_shadow),
+            inner_color: Tracked::new(style.inner_shadow_color),
             inner_opacity: percent(style.inner_shadow_opacity),
-            inner_distance: cell(style.inner_shadow_distance as f64),
-            inner_size: cell(style.inner_shadow_size as f64),
-            outer_glow: cell(style.outer_glow),
-            glow_color: cell(style.glow_color),
+            inner_distance: plain(style.inner_shadow_distance),
+            inner_size: plain(style.inner_shadow_size),
+            outer_glow: Tracked::new(style.outer_glow),
+            glow_color: Tracked::new(style.glow_color),
             glow_opacity: percent(style.glow_opacity),
-            glow_size: cell(style.glow_size as f64),
-            stroke: cell(style.stroke),
-            stroke_size: cell(style.stroke_size as f64),
-            stroke_position: cell(StrokePosition::ALL.iter().position(|p| *p == style.stroke_position).unwrap_or(0)),
+            glow_size: plain(style.glow_size),
+            stroke: Tracked::new(style.stroke),
+            stroke_size: plain(style.stroke_size),
+            stroke_position: Tracked::new(StrokePosition::ALL.iter().position(|p| *p == style.stroke_position).unwrap_or(0)),
             stroke_opacity: percent(style.stroke_opacity),
-            stroke_color: cell(style.stroke_color),
-            color_overlay: cell(style.color_overlay),
-            overlay_color: cell(style.overlay_color),
+            stroke_color: Tracked::new(style.stroke_color),
+            color_overlay: Tracked::new(style.color_overlay),
+            overlay_color: Tracked::new(style.overlay_color),
             overlay_opacity: percent(style.overlay_opacity),
         }
     }
 
-    /// The values onto the layer and its style (each control's `ValueChanged` sets its own; all at once is the same).
+    /// The values the controls changed onto the layer and its style; the rest stay as they are.
     fn write(&self, layer: &mut Layer, modes: &[LayerBlendMode]) {
-        layer.blend_mode = modes[self.mode.get().min(modes.len() - 1)];
-        layer.opacity = fraction(&self.opacity);
-        layer.fill_opacity = fraction(&self.fill);
+        if let Some(m) = self.mode.changed() {
+            layer.blend_mode = modes[m.min(modes.len() - 1)];
+        }
+        if let Some(v) = self.opacity.changed() {
+            layer.opacity = fraction(v);
+        }
+        if let Some(v) = self.fill.changed() {
+            layer.fill_opacity = fraction(v);
+        }
         let style = layer.style.get_or_insert_with(LayerStyle::default);
-        style.drop_shadow = self.drop_shadow.get();
-        style.shadow_color = self.shadow_color.get();
-        style.shadow_opacity = fraction(&self.shadow_opacity);
-        style.shadow_angle = self.shadow_angle.get() as f32;
-        style.shadow_distance = self.shadow_distance.get() as f32;
-        style.shadow_size = self.shadow_size.get() as f32;
-        style.inner_shadow = self.inner_shadow.get();
-        style.inner_shadow_color = self.inner_color.get();
-        style.inner_shadow_opacity = fraction(&self.inner_opacity);
-        style.inner_shadow_distance = self.inner_distance.get() as f32;
-        style.inner_shadow_size = self.inner_size.get() as f32;
-        style.outer_glow = self.outer_glow.get();
-        style.glow_color = self.glow_color.get();
-        style.glow_opacity = fraction(&self.glow_opacity);
-        style.glow_size = self.glow_size.get() as f32;
-        style.stroke = self.stroke.get();
-        style.stroke_size = self.stroke_size.get() as f32;
-        style.stroke_position = StrokePosition::ALL[self.stroke_position.get().min(2)];
-        style.stroke_opacity = fraction(&self.stroke_opacity);
-        style.stroke_color = self.stroke_color.get();
-        style.color_overlay = self.color_overlay.get();
-        style.overlay_color = self.overlay_color.get();
-        style.overlay_opacity = fraction(&self.overlay_opacity);
+        let set_f = |target: &mut f32, t: &Tracked<f64>, percent: bool| {
+            if let Some(v) = t.changed() {
+                *target = if percent { fraction(v) } else { v as f32 };
+            }
+        };
+        let set_b = |target: &mut bool, t: &Tracked<bool>| {
+            if let Some(v) = t.changed() {
+                *target = v;
+            }
+        };
+        let set_c = |target: &mut Color, t: &Tracked<Color>| {
+            if let Some(v) = t.changed() {
+                *target = v;
+            }
+        };
+        set_b(&mut style.drop_shadow, &self.drop_shadow);
+        set_c(&mut style.shadow_color, &self.shadow_color);
+        set_f(&mut style.shadow_opacity, &self.shadow_opacity, true);
+        set_f(&mut style.shadow_angle, &self.shadow_angle, false);
+        set_f(&mut style.shadow_distance, &self.shadow_distance, false);
+        set_f(&mut style.shadow_size, &self.shadow_size, false);
+        set_b(&mut style.inner_shadow, &self.inner_shadow);
+        set_c(&mut style.inner_shadow_color, &self.inner_color);
+        set_f(&mut style.inner_shadow_opacity, &self.inner_opacity, true);
+        set_f(&mut style.inner_shadow_distance, &self.inner_distance, false);
+        set_f(&mut style.inner_shadow_size, &self.inner_size, false);
+        set_b(&mut style.outer_glow, &self.outer_glow);
+        set_c(&mut style.glow_color, &self.glow_color);
+        set_f(&mut style.glow_opacity, &self.glow_opacity, true);
+        set_f(&mut style.glow_size, &self.glow_size, false);
+        set_b(&mut style.stroke, &self.stroke);
+        set_f(&mut style.stroke_size, &self.stroke_size, false);
+        if let Some(p) = self.stroke_position.changed() {
+            style.stroke_position = StrokePosition::ALL[p.min(2)];
+        }
+        set_f(&mut style.stroke_opacity, &self.stroke_opacity, true);
+        set_c(&mut style.stroke_color, &self.stroke_color);
+        set_b(&mut style.color_overlay, &self.color_overlay);
+        set_c(&mut style.overlay_color, &self.overlay_color);
+        set_f(&mut style.overlay_opacity, &self.overlay_opacity, true);
     }
+}
+
+/// A slider row whose changes mark its value changed.
+fn tracked_slider(form: &mut FormView, label: &'static str, min: f64, max: f64, t: &Tracked<f64>, window: &mut Window, cx: &mut Context<FormView>) {
+    let row = form.slider_decimal(label, min, max, t.cell.clone(), 1.0, "0", window, cx);
+    let dirty = t.dirty.clone();
+    form.on_change(row, move |_, _, _| dirty.set(true));
+}
+
+/// A combo row whose changes mark its value changed.
+fn tracked_combo(form: &mut FormView, label: &'static str, items: Vec<SharedString>, t: &Tracked<usize>) {
+    let row = form.combo(label, items, t.cell.clone());
+    let dirty = t.dirty.clone();
+    form.on_change(row, move |_, _, _| dirty.set(true));
 }
 
 /// One entry of the list: its title, its check (none for Blending Options) and its settings.
 struct Section {
     title: SharedString,
-    enabled: Option<Rc<Cell<bool>>>,
+    enabled: Option<Tracked<bool>>,
     form: Entity<FormView>,
 }
 
@@ -170,7 +236,7 @@ impl Render for LayerStyleView {
             let label: AnyElement = match &section.enabled {
                 Some(enabled) => {
                     let (enabled, view, changed) = (enabled.clone(), cx.entity().downgrade(), self.changed.clone());
-                    crate::controls::check_box(SharedString::from(format!("pe-style-check-{i}")), section.title.clone(), enabled.get(), move |now, _, cx| {
+                    crate::controls::check_box(SharedString::from(format!("pe-style-check-{i}")), section.title.clone(), enabled.cell.get(), move |now, _, cx| {
                         enabled.set(now);
                         changed(cx);
                         let _ = view.update(cx, |v, cx| {
@@ -327,18 +393,23 @@ impl LayerStyleView {
                 form.on_any_change(move |_, _, cx| changed(cx));
             })
         };
-        let color_row = |form: &mut FormView, id: &'static str, color: Rc<Cell<Color>>, title: sharex_l10n::Key| {
-            let (title, changed): (SharedString, _) = (tr(title).into(), changed.clone());
+        let color_row = |form: &mut FormView, id: &'static str, color: Tracked<Color>, title: sharex_l10n::Key| {
+            let title: SharedString = tr(title).into();
+            let (dirty, apply) = (color.dirty.clone(), changed.clone());
+            let changed: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+                dirty.set(true);
+                apply(cx);
+            });
             form.row(tr(s::EditorCommands_ColorColon), move |_, _, cx| {
-                div().flex().child(crate::edit_dialogs::color_button(id, color.clone(), title.clone(), editor, Some(changed.clone()), cx)).into_any_element()
+                div().flex().child(crate::edit_dialogs::color_button(id, color.cell.clone(), title.clone(), editor, Some(changed.clone()), cx)).into_any_element()
             });
         };
         let c = cells.clone();
         let blending = form(
             Box::new(move |form, window, cx| {
-                form.combo(tr(s::LayerStyleDialog_BlendModeColon), modes.iter().map(|m| m.name().into()).collect(), c.mode.clone());
-                form.slider_decimal(tr(s::EditorCommands_OpacityColon), 0.0, 100.0, c.opacity.clone(), 1.0, "0", window, cx);
-                form.slider_decimal(tr(s::LayerStyleDialog_FillOpacityColon), 0.0, 100.0, c.fill.clone(), 1.0, "0", window, cx);
+                tracked_combo(form, tr(s::LayerStyleDialog_BlendModeColon), modes.iter().map(|m| m.name().into()).collect(), &c.mode);
+                tracked_slider(form, tr(s::EditorCommands_OpacityColon), 0.0, 100.0, &c.opacity, window, cx);
+                tracked_slider(form, tr(s::LayerStyleDialog_FillOpacityColon), 0.0, 100.0, &c.fill, window, cx);
             }),
             window,
             cx,
@@ -348,9 +419,9 @@ impl LayerStyleView {
             let color_row = color_row.clone();
             form(
                 Box::new(move |form, window, cx| {
-                    form.slider_decimal(tr(s::PropertiesPanel_SizeColon), 1.0, 250.0, c.stroke_size.clone(), 1.0, "0", window, cx);
-                    form.combo(tr(s::LayerStyleDialog_PositionColon), StrokePosition::ALL.iter().map(|p| position_name(*p).into()).collect(), c.stroke_position.clone());
-                    form.slider_decimal(tr(s::EditorCommands_OpacityColon), 0.0, 100.0, c.stroke_opacity.clone(), 1.0, "0", window, cx);
+                    tracked_slider(form, tr(s::PropertiesPanel_SizeColon), 1.0, 250.0, &c.stroke_size, window, cx);
+                    tracked_combo(form, tr(s::LayerStyleDialog_PositionColon), StrokePosition::ALL.iter().map(|p| position_name(*p).into()).collect(), &c.stroke_position);
+                    tracked_slider(form, tr(s::EditorCommands_OpacityColon), 0.0, 100.0, &c.stroke_opacity, window, cx);
                     color_row(form, "pe-style-stroke-color", c.stroke_color.clone(), s::EditorCommands_StrokeColor);
                 }),
                 window,
@@ -363,9 +434,9 @@ impl LayerStyleView {
             form(
                 Box::new(move |form, window, cx| {
                     color_row(form, "pe-style-inner-color", c.inner_color.clone(), s::LayerStyleDialog_InnerShadowColor);
-                    form.slider_decimal(tr(s::EditorCommands_OpacityColon), 0.0, 100.0, c.inner_opacity.clone(), 1.0, "0", window, cx);
-                    form.slider_decimal(tr(s::LayerStyleDialog_DistanceColon), 0.0, 300.0, c.inner_distance.clone(), 1.0, "0", window, cx);
-                    form.slider_decimal(tr(s::PropertiesPanel_SizeColon), 0.0, 250.0, c.inner_size.clone(), 1.0, "0", window, cx);
+                    tracked_slider(form, tr(s::EditorCommands_OpacityColon), 0.0, 100.0, &c.inner_opacity, window, cx);
+                    tracked_slider(form, tr(s::LayerStyleDialog_DistanceColon), 0.0, 300.0, &c.inner_distance, window, cx);
+                    tracked_slider(form, tr(s::PropertiesPanel_SizeColon), 0.0, 250.0, &c.inner_size, window, cx);
                 }),
                 window,
                 cx,
@@ -377,7 +448,7 @@ impl LayerStyleView {
             form(
                 Box::new(move |form, window, cx| {
                     color_row(form, "pe-style-overlay-color", c.overlay_color.clone(), s::LayerStyleDialog_OverlayColor);
-                    form.slider_decimal(tr(s::EditorCommands_OpacityColon), 0.0, 100.0, c.overlay_opacity.clone(), 1.0, "0", window, cx);
+                    tracked_slider(form, tr(s::EditorCommands_OpacityColon), 0.0, 100.0, &c.overlay_opacity, window, cx);
                 }),
                 window,
                 cx,
@@ -389,8 +460,8 @@ impl LayerStyleView {
             form(
                 Box::new(move |form, window, cx| {
                     color_row(form, "pe-style-glow-color", c.glow_color.clone(), s::LayerStyleDialog_GlowColor);
-                    form.slider_decimal(tr(s::EditorCommands_OpacityColon), 0.0, 100.0, c.glow_opacity.clone(), 1.0, "0", window, cx);
-                    form.slider_decimal(tr(s::PropertiesPanel_SizeColon), 0.0, 250.0, c.glow_size.clone(), 1.0, "0", window, cx);
+                    tracked_slider(form, tr(s::EditorCommands_OpacityColon), 0.0, 100.0, &c.glow_opacity, window, cx);
+                    tracked_slider(form, tr(s::PropertiesPanel_SizeColon), 0.0, 250.0, &c.glow_size, window, cx);
                 }),
                 window,
                 cx,
@@ -400,15 +471,15 @@ impl LayerStyleView {
         let shadow = form(
             Box::new(move |form, window, cx| {
                 color_row(form, "pe-style-shadow-color", c.shadow_color.clone(), s::LayerStyleDialog_ShadowColor);
-                form.slider_decimal(tr(s::EditorCommands_OpacityColon), 0.0, 100.0, c.shadow_opacity.clone(), 1.0, "0", window, cx);
-                form.slider_decimal(tr(s::LayerStyleDialog_AngleColon), -180.0, 180.0, c.shadow_angle.clone(), 1.0, "0", window, cx);
-                form.slider_decimal(tr(s::LayerStyleDialog_DistanceColon), 0.0, 300.0, c.shadow_distance.clone(), 1.0, "0", window, cx);
-                form.slider_decimal(tr(s::PropertiesPanel_SizeColon), 0.0, 250.0, c.shadow_size.clone(), 1.0, "0", window, cx);
+                tracked_slider(form, tr(s::EditorCommands_OpacityColon), 0.0, 100.0, &c.shadow_opacity, window, cx);
+                tracked_slider(form, tr(s::LayerStyleDialog_AngleColon), -180.0, 180.0, &c.shadow_angle, window, cx);
+                tracked_slider(form, tr(s::LayerStyleDialog_DistanceColon), 0.0, 300.0, &c.shadow_distance, window, cx);
+                tracked_slider(form, tr(s::PropertiesPanel_SizeColon), 0.0, 250.0, &c.shadow_size, window, cx);
             }),
             window,
             cx,
         );
-        let section = |title: sharex_l10n::Key, enabled: Option<Rc<Cell<bool>>>, form: Entity<FormView>| Section { title: tr(title).into(), enabled, form };
+        let section = |title: sharex_l10n::Key, enabled: Option<Tracked<bool>>, form: Entity<FormView>| Section { title: tr(title).into(), enabled, form };
         let sections = vec![
             section(s::LayerStyleDialog_BlendingOptions, None, blending),
             section(s::EditorCommands_Stroke, Some(cells.stroke.clone()), stroke),
@@ -434,14 +505,18 @@ mod tests {
         let style = LayerStyle { drop_shadow: true, shadow_angle: 45.0, stroke_position: StrokePosition::Center, ..LayerStyle::default() };
         let modes = blend::layer_modes();
         let cells = Cells::new(&layer, &style, &modes);
-        assert_eq!(cells.opacity.get(), 75.0);
+        assert_eq!(cells.opacity.cell.get(), 75.0);
+        // Only what a control changed is written: here the opacity and the drop shadow's angle.
+        cells.opacity.set(40.0);
+        cells.shadow_angle.set(30.0);
         let mut copy = Layer::group("C");
+        copy.opacity = 0.9;
         cells.write(&mut copy, &modes);
-        assert_eq!((copy.opacity, copy.fill_opacity, copy.blend_mode), (0.75, 0.5, LayerBlendMode::Multiply));
+        assert_eq!((copy.opacity, copy.blend_mode), (0.4, LayerBlendMode::PassThrough));
         let written = copy.style.unwrap();
-        assert!(written.drop_shadow);
-        assert_eq!(written.shadow_angle, 45.0);
-        assert_eq!(written.stroke_position, StrokePosition::Center);
+        assert_eq!(written.shadow_angle, 30.0);
+        assert!(!written.drop_shadow);
+        assert_eq!(written.stroke_position, StrokePosition::Outside);
         assert_eq!(position_name(StrokePosition::Outside), tr(s::Enum_StrokePosition_Outside));
     }
 }
