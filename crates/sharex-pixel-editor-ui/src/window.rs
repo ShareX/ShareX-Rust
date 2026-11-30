@@ -730,7 +730,7 @@ impl Render for PixelEditorWindow {
         let (font, line_height) = (theme.font_family, theme.line_height);
         let full_screen = window.is_fullscreen();
         let vis = layout::visibility(&self.editor.settings, self.panels_hidden, full_screen, self.editor.sprite().is_some());
-        // A menu can't stay open without its header: it closes with the title bar (full screen, the panels hidden).
+        // A menu can't stay open without its header: it closes when full screen hides the title bar.
         if !vis.title_bar {
             self.drop_menu();
         }
@@ -808,9 +808,12 @@ impl Render for PixelEditorWindow {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key_down_capture))
             .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
-                // Tab with a menu open toggles the panels, as `OnKeyDownTunnel` has it before the menu.
+                // Tab with a menu open is the window's (`OnKeyDownTunnel` has it before the menu): it toggles the panels,
+                // but not during a stroke, whose other keys the window swallows too.
                 if v.menu_open() && !sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
-                    v.toggle_panels(cx);
+                    if !v.canvas.tool_down {
+                        v.toggle_panels(cx);
+                    }
                     cx.stop_propagation();
                 }
             }))
