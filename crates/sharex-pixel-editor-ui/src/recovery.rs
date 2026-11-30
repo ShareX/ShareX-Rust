@@ -397,7 +397,7 @@ impl crate::window::PixelEditorWindow {
                             if !item.title.is_empty() {
                                 sprite.title = item.title.clone();
                             }
-                            v.tools.open_sprite(&mut v.editor, sprite, Some(tr(s::History_Recovered)));
+                            v.open_sprite(sprite, Some(tr(s::History_Recovered)));
                             if let Some(sprite) = v.editor.sprite_mut() {
                                 sprite.history_mut().mark_modified();
                             }

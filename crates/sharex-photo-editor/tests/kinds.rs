@@ -243,8 +243,7 @@ fn produce() -> HashMap<String, Pixmap> {
 ///   sweep's start ray is exact, and rotated by 45 degrees one pixel of 4096 lands on the other side of the seam;
 /// - an ellipse frame: 3 levels on its antialiased edge (tiny-skia supersamples, Skia computes coverage); a frame at
 ///   its content's size: 1 level in up to 8 channels, also at a fractional position;
-/// - smart objects: 1 level in up to 40 channels (the cubic resampler); through perspective, 16 levels in 37
-///   channels on the antialiased edge, 8 in 99 across the horizon (coverage from 16 samples a pixel);
+/// - smart objects, through perspective and across the horizon too: the same pixels (drawn by the resampler);
 /// - outer glow, drop shadows and an inner shadow at the document's edge: 1 level in up to 126 channels.
 #[test]
 fn kinds_and_styles_match_csharp() {
@@ -255,10 +254,7 @@ fn kinds_and_styles_match_csharp() {
         "frame/ellipse" => Some((3, 250)),
         "frame/native" => Some((1, 4)),
         "frame/native_fractional" => Some((1, 10)),
-        "smart/perspective" => Some((16, 40)),
-        "smart/horizon" => Some((8, 100)),
         "style/inner_shadow_edge" => Some((1, 100)),
-        n if n.starts_with("smart/") => Some((1, 40)),
         "style/outer_glow" | "style/drop_shadow" | "style/drop_shadow_angle" | "style/shadow_half_pixel" | "style/all" | "style/on_base" => Some((1, 130)),
         _ => None,
     });

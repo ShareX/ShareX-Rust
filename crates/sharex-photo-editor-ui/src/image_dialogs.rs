@@ -693,6 +693,7 @@ impl PhotoEditorWindow {
 
     /// A folder picked in the system's dialog, then `done` with it.
     fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static) {
+        crate::dialogs::system_dialog_opened();
         let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(mut paths))) = receiver.await
@@ -762,6 +763,7 @@ impl PhotoEditorWindow {
 
     /// One image file picked in the system's dialog, then placed (`PlaceFile`).
     fn pick_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::dialogs::system_dialog_opened();
         let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await

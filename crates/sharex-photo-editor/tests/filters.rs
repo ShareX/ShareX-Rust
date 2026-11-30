@@ -122,13 +122,14 @@ fn tolerance(name: &str) -> Option<(u8, usize)> {
     if name.contains("Pointillize") {
         return Some((45, 1200));
     }
+    // A Gaussian Blur and a Hue/Saturation smart filter: the blur's rounding (#709), carried through the Hue/Saturation;
+    // the smart object's draw itself is exact. Measured: 2 levels in up to 89 channels.
+    if name.starts_with("smart/") {
+        return Some((2, 100));
+    }
     // Skia's radial gradient, evaluated here in floats.
     if name.contains("Lighting Vignette") {
         return Some((1, 400));
-    }
-    // A Gaussian Blur and a Hue/Saturation smart filter, then the smart object's Mitchell draw through tiny-skia.
-    if name.starts_with("smart/") {
-        return Some((2, 100));
     }
     None
 }
