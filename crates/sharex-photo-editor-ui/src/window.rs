@@ -54,6 +54,8 @@ pub struct PhotoEditorWindow {
     pub(crate) tools: crate::tool_host::ToolState,
     /// The toolbar's open flyout and held press.
     pub(crate) toolbar: crate::toolbar::ToolbarState,
+    /// The options bar's boxes, sliders and open popup.
+    pub(crate) options: crate::options_bar::OptionsBar,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
     closing_confirmed: bool,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
@@ -183,6 +185,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             colors: crate::color_panels::ColorPanels::new(window, cx),
             tools: Default::default(),
             toolbar: Default::default(),
+            options: Default::default(),
             foreground: sharex_photo_editor::color::Color::parse_hex(&settings_foreground).unwrap_or(sharex_photo_editor::color::Color::BLACK),
             background: sharex_photo_editor::color::Color::parse_hex(&settings_background).unwrap_or(sharex_photo_editor::color::Color::WHITE),
             outline: None,
@@ -1109,7 +1112,7 @@ impl PhotoEditorWindow {
             return;
         }
         // `IsTextInput`: keys typed in a text or number box, or in an open combo list, are theirs.
-        if self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.layers.blend_open() {
+        if self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.layers.blend_open() || self.options_typing(window, cx) {
             return;
         }
         if self.run_shortcut(e, window, cx) {
@@ -1267,6 +1270,10 @@ impl Render for PhotoEditorWindow {
             self.toolbar = Default::default();
         }
         let toolbar = vis.toolbar.then(|| self.toolbar(toolbar_width(self.settings.toolbar_two_columns), cx));
+        if !vis.options {
+            self.close_options_popup();
+        }
+        let options_bar = vis.options.then(|| self.options_bar(window, cx));
         let body = div()
             .flex_1()
             .min_h_0()
@@ -1277,6 +1284,7 @@ impl Render for PhotoEditorWindow {
         let menu_layer = self.menu_layer(cx);
         let dock_menu = crate::dock_view::dock_menu_layer(self, cx);
         let tool_flyout = self.toolbar_flyout_layer(cx);
+        let options_popup = self.options_popup_layer(cx);
         div()
             .id("photo-editor")
             .track_focus(&self.focus)
@@ -1362,12 +1370,16 @@ impl Render for PhotoEditorWindow {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_pan_release))
             .on_key_up(cx.listener(Self::on_key_up))
             .when(vis.title_bar, |d| d.child(self.title_bar(title_text, window, cx)))
-            .when(vis.options, |d| d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).bg(hsla(c::CHROME))))
+            .when_some(options_bar, |d, bar| {
+                // `_optionsHost`: 38 high with padding 6,3, 2 above the canvas area.
+                d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).px(px(6.0)).py(px(3.0)).bg(hsla(c::CHROME)).child(bar))
+            })
             .child(body)
             .child(status_bar(zoom, info, cursor_info, self.status_text.clone().unwrap_or_default(), line_height))
             .children(menu_layer)
             .children(dock_menu)
             .children(tool_flyout)
+            .children(options_popup)
             // While a dialog is open, a press anywhere brings it to the front.
             .children(crate::dialogs::owner_blocker(window.window_handle(), cx))
             .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))

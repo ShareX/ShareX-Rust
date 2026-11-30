@@ -1,0 +1,763 @@
+//! The options bar (`PhotoEditorWindow.RefreshOptions` with `OptionsBuilder`): the active tool's preset button with the
+//! other tools of its group, a divider, and the tool's options ([`ToolOption`]) left to right.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::{
+    canvas, deferred, div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, CursorStyle, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
+    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+};
+use sharex_icons::photo_editor as icons;
+use sharex_l10n::{photo_editor as s, tr};
+use sharex_photo_editor::imaging::SelectionMode;
+use sharex_photo_editor::tools::{OptionValue, ToolId, ToolOption};
+use sharex_theme::photo_editor::colors as c;
+use sharex_theme::Rgba8;
+use sharex_ui::{hsla, icon};
+
+use crate::controls;
+use crate::window::{tooltip, PhotoEditorWindow};
+
+/// A number box: its text and its format.
+struct NumberBox {
+    state: Entity<InputState>,
+    format: &'static str,
+    _subscription: Subscription,
+}
+
+/// A text box (`Text`): its state.
+struct TextBox {
+    state: Entity<InputState>,
+    _subscription: Subscription,
+}
+
+/// A press on a number's label being dragged (`caption.PointerPressed`): where it started and the value then.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Scrub {
+    id: &'static str,
+    start_x: f32,
+    start: f64,
+    min: f64,
+    max: f64,
+    increment: f64,
+}
+
+/// The open popup of the bar.
+enum Popup {
+    /// The preset button's menu of the group's tools.
+    Preset(Entity<sharex_ui::flyout::FlyoutMenu>),
+    /// A combo's list.
+    Combo(&'static str),
+    /// A number's slider flyout.
+    Slider(&'static str),
+}
+
+/// The bar's controls that keep state between frames, for the tool they were made for.
+#[derive(Default)]
+pub(crate) struct OptionsBar {
+    tool: Option<ToolId>,
+    numbers: HashMap<&'static str, NumberBox>,
+    texts: HashMap<&'static str, TextBox>,
+    sliders: HashMap<&'static str, (controls::SliderState, gpui::FocusHandle)>,
+    combo_widths: HashMap<&'static str, Rc<Cell<f32>>>,
+    popup: Option<Popup>,
+    scrub: Option<Scrub>,
+}
+
+/// .NET's `decimal.ToString(format)` for the formats the tools use: `0` digits that always show, `#` digits that show
+/// when they aren't trailing zeros; halves round away from zero.
+pub(crate) fn format_number(value: f64, format: &str) -> String {
+    let (required, optional) = match format.split_once('.') {
+        Some((_, frac)) => (frac.chars().filter(|c| *c == '0').count(), frac.chars().filter(|c| *c == '#').count()),
+        None => (0, 0),
+    };
+    let decimals = required + optional;
+    let scale = 10f64.powi(decimals as i32);
+    // Rounded on the decimal digits of the value (`decimal` holds them exactly), half away from zero.
+    let scaled: f64 = format!("{:.*}", decimals + 3, value * scale).parse().unwrap_or(value * scale);
+    let rounded = scaled.round() / scale;
+    let mut text = format!("{:.*}", decimals, rounded);
+    if optional > 0 {
+        let keep = text.len() - optional;
+        while text.len() > keep && text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+    }
+    if text == "-0" || text.starts_with("-0") && text.trim_start_matches(['-', '0', '.']).is_empty() {
+        text = text.trim_start_matches('-').to_owned();
+    }
+    text
+}
+
+/// .NET's `Math.Round`: halves go to the even neighbour.
+fn round_half_even(v: f64) -> f64 {
+    let r = v.round();
+    if (v - v.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - v.signum() } else { r }
+}
+
+/// The value a drag of `dx` pixels on a number's label gives (`PointerMoved`): a step per 2 pixels, 1 for ranges over
+/// 200 or else the box's increment, ten times that with Shift.
+pub(crate) fn scrub_value(start: f64, dx: f64, min: f64, max: f64, increment: f64, shift: bool) -> f64 {
+    let mut step = if max - min > 200.0 { 1.0 } else { increment };
+    if shift {
+        step *= 10.0;
+    }
+    (start + round_half_even(dx / 2.0) * step).clamp(min, max)
+}
+
+/// A slider's value as the box takes it (`Math.Round(NewValue / increment) * increment`).
+pub(crate) fn slider_step(value: f64, increment: f64) -> f64 {
+    round_half_even(value / increment) * increment
+}
+
+impl PhotoEditorWindow {
+    /// The bar's controls are made again for another tool (`RefreshOptions` builds them anew).
+    fn options_for(&mut self, tool: ToolId) {
+        if self.options.tool != Some(tool) {
+            self.options = OptionsBar { tool: Some(tool), ..Default::default() };
+        }
+    }
+
+    /// Closes the bar's open popup.
+    pub(crate) fn close_options_popup(&mut self) {
+        self.options.popup = None;
+    }
+
+    /// Whether a number or text box of the bar has the keyboard, or a combo's list is open (`IsTextInput`).
+    pub(crate) fn options_typing(&self, window: &Window, cx: &App) -> bool {
+        matches!(self.options.popup, Some(Popup::Combo(_)))
+            || self.options.numbers.values().any(|b| b.state.read(cx).focus_handle(cx).is_focused(window))
+            || self.options.texts.values().any(|b| b.state.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// The layer under the bar's open preset menu or slider flyout: a press outside closes it and goes no further
+    /// (`Popup` light dismiss). A combo's list has its own.
+    pub(crate) fn options_popup_layer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !matches!(self.options.popup, Some(Popup::Preset(_) | Popup::Slider(_))) {
+            return None;
+        }
+        let view = cx.entity().downgrade();
+        Some(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
+            let _ = view.update(cx, |v, cx| {
+                v.options.popup = None;
+                cx.notify();
+            });
+        }))
+    }
+
+    /// The bar: the preset button, a divider and the options, in a row that scrolls with its bar hidden.
+    pub(crate) fn options_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (tool, name, group, options) = self.tool_options();
+        self.options_for(tool);
+        let preset = self.preset_button(tool, name, group, cx);
+        let mut row: Vec<AnyElement> = vec![preset, controls::vsep().into_any_element()];
+        let mut built: Vec<AnyElement> = Vec::new();
+        for option in options {
+            self.option_elements(option, window, cx, &mut built);
+        }
+        row.push(div().flex().items_center().gap(px(4.0)).children(built).into_any_element());
+        let scrubbing = self.options.scrub.is_some();
+        div()
+            .id("pe-options")
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .h_full()
+            .overflow_x_scroll()
+            .children(row)
+            .when(scrubbing, |d| d.child(self.scrub_listener(cx)))
+    }
+
+    /// While a label is dragged, the window's moves change the value and its release ends the drag, wherever the
+    /// pointer is (the label captures it).
+    fn scrub_listener(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity().downgrade();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let (moved, released) = (view.clone(), view.clone());
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Capture {
+                        let _ = moved.update(cx, |v, cx| v.scrub_to(f32::from(e.position.x), e.modifiers.shift, window, cx));
+                    }
+                });
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Capture && e.button == MouseButton::Left {
+                        let _ = released.update(cx, |v, cx| {
+                            v.options.scrub = None;
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    fn scrub_to(&mut self, x: f32, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sc) = self.options.scrub else { return };
+        let value = scrub_value(sc.start, (x - sc.start_x) as f64, sc.min, sc.max, sc.increment, shift);
+        self.set_number(sc.id, value, window, cx);
+    }
+
+    /// `box.Value = value`: the box shows it, and a change is the tool's.
+    fn set_number(&mut self, id: &'static str, value: f64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(b) = self.options.numbers.get(id) {
+            let state = b.state.clone();
+            let text = format_number(value, b.format);
+            if state.read(cx).value().trim() != text {
+                state.update(cx, |s, cx| s.set_value(text, window, cx));
+            }
+        }
+        self.set_tool_option(id, OptionValue::Number(value), window, cx);
+    }
+
+    /// The preset button (`Button.icon`, padding 5,3): the tool's icon and a small chevron; with more tools in the
+    /// group, a click opens a menu of them.
+    fn preset_button(&mut self, tool: ToolId, name: &'static str, group: Vec<(ToolId, &'static str)>, cx: &mut Context<Self>) -> AnyElement {
+        let open = match &self.options.popup {
+            Some(Popup::Preset(menu)) => Some(menu.clone()),
+            _ => None,
+        };
+        let several = group.len() > 1;
+        sharex_ui::a11y::button(div().id("pe-options-preset"), name)
+            .relative()
+            .flex_none()
+            .px(px(5.0))
+            .py(px(3.0))
+            .rounded(px(3.0))
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .hover(|s| s.bg(hsla(c::HOVER)))
+            .tooltip(tooltip(name))
+            .when(several, |d| d.on_click(cx.listener(move |v, _, window, cx| v.open_preset_menu(group.clone(), window, cx))))
+            .child(icon(crate::toolbar::tool_icon(tool), 20.0, c::TEXT))
+            .child(icon(icons::CHEVRON_DOWN, 10.0, c::TEXT))
+            .when_some(open, |d, menu| {
+                // `Flyout`'s default placement, `Bottom`: centred under the button. The reference's menu is a window of
+                // its own that may go past the editor's left edge; drawn inside it here, it moves right to fit.
+                d.child(
+                    div()
+                        .absolute()
+                        .top_full()
+                        .left_1_2()
+                        .child(deferred(gpui::anchored().anchor(gpui::Anchor::TopCenter).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn open_preset_menu(&mut self, group: Vec<(ToolId, &'static str)>, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.options.popup, Some(Popup::Preset(_))) {
+            self.options.popup = None;
+            cx.notify();
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        let close = weak.clone();
+        let look = preset_menu_look(cx);
+        let handle = window.window_handle();
+        let menu = cx.new(move |_| {
+            sharex_ui::flyout::FlyoutMenu::new(
+                "pe-options-preset-menu",
+                move |_| {
+                    group
+                        .iter()
+                        .map(|&(tool, name)| {
+                            let weak = weak.clone();
+                            sharex_ui::flyout::FlyoutEntry::item(name, crate::toolbar::tool_icon(tool), move |cx| {
+                                let weak = weak.clone();
+                                cx.defer(move |cx| {
+                                    let _ = handle.update(cx, |_, window, cx| {
+                                        let _ = weak.update(cx, |v, cx| {
+                                            v.options.popup = None;
+                                            v.select_tool(tool, window, cx);
+                                        });
+                                    });
+                                });
+                            })
+                        })
+                        .collect()
+                },
+                move |_, cx| {
+                    let _ = close.update(cx, |v, cx| {
+                        v.options.popup = None;
+                        cx.notify();
+                    });
+                },
+            )
+            .look(look)
+            .priority(4)
+            // `ShowAt` focuses the first item, which shows highlighted.
+            .focused(0)
+        });
+        self.options.popup = Some(Popup::Preset(menu));
+        cx.notify();
+    }
+
+    /// The elements of one option.
+    fn option_elements(&mut self, option: ToolOption, window: &mut Window, cx: &mut Context<Self>, out: &mut Vec<AnyElement>) {
+        match option {
+            ToolOption::Label { text, tooltip: tip } => out.push(label(text, tip).into_any_element()),
+            ToolOption::Separator => out.push(controls::vsep().into_any_element()),
+            ToolOption::Number { id, label: caption, min, max, value, format, suffix, increment, width, tooltip: tip, enabled } => {
+                if !caption.is_empty() {
+                    out.push(self.scrub_label(id, caption, tip.clone(), min, max, increment, value, cx));
+                }
+                out.push(self.number_field(id, min, max, value, format, suffix, increment, width, tip, enabled, window, cx));
+            }
+            ToolOption::Combo { id, label: caption, items, selected, width, tooltip: tip } => {
+                if let Some(caption) = caption {
+                    out.push(label(caption, None).into_any_element());
+                }
+                out.push(self.option_combo(id, items, selected, width, tip, window, cx));
+            }
+            ToolOption::Check { id, text, value, tooltip: tip } => {
+                let view = cx.entity().downgrade();
+                let handle = window.window_handle();
+                let check = controls::check_box(ElementId::Name(format!("pe-opt-{id}").into()), text, value, move |on, _, cx| {
+                    let view = view.clone();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            let _ = view.update(cx, |v, cx| v.set_tool_option(id, OptionValue::Bool(on), window, cx));
+                        });
+                    });
+                })
+                .ml(px(4.0))
+                .when_some(tip, |d, t| d.tooltip(tooltip(t)));
+                out.push(check.into_any_element());
+            }
+            ToolOption::Button { id, text, tooltip: tip } => {
+                let button = controls::button(ElementId::Name(format!("pe-opt-{id}").into()), text, None)
+                    .mx(px(2.0))
+                    .when_some(tip, |d, t| d.tooltip(tooltip(t)))
+                    .on_click(cx.listener(move |v, _, window, cx| v.set_tool_option(id, OptionValue::Click, window, cx)));
+                out.push(button.into_any_element());
+            }
+            ToolOption::IconButton { id, icon: key, tooltip: tip, active } => {
+                let button = controls::icon_button(ElementId::Name(format!("pe-opt-{id}").into()), tip.clone(), key, 16.0, (26.0, 24.0), active)
+                    .tooltip(tooltip(tip))
+                    .on_click(cx.listener(move |v, _, window, cx| v.set_tool_option(id, OptionValue::Click, window, cx)));
+                out.push(button.into_any_element());
+            }
+            ToolOption::Text { id, label: caption, value, width } => {
+                if let Some(caption) = caption {
+                    out.push(label(caption, None).into_any_element());
+                }
+                out.push(self.text_field(id, value, width, window, cx));
+            }
+            ToolOption::ColorButton { id, tooltip: tip, value, none, .. } => {
+                // The colour picker comes with the dialogs (#122 part 7); the swatch shows the colour meanwhile.
+                let swatch = div()
+                    .size(px(20.0))
+                    .rounded(px(2.0))
+                    .border_1()
+                    .border_color(hsla(Rgba8::rgb(0x9A9A9A)))
+                    .when(!none, |d| d.bg(hsla(Rgba8 { r: value.r, g: value.g, b: value.b, a: value.a })))
+                    .when(none, |d| d.bg(hsla(Rgba8::rgb(0xFFFFFF))).child(no_color_stripe()));
+                let button = sharex_ui::a11y::button(div().id(ElementId::Name(format!("pe-opt-{id}").into())), tip.clone())
+                    .flex_none()
+                    .p(px(2.0))
+                    .rounded(px(3.0))
+                    .hover(|s| s.bg(hsla(c::HOVER)))
+                    .tooltip(tooltip(tip))
+                    .child(swatch);
+                out.push(button.into_any_element());
+            }
+            ToolOption::SelectionMode { id, value } => {
+                let modes = [
+                    (SelectionMode::Replace, icons::SELECTION_NEW, s::OptionsBuilder_NewSelectionTip),
+                    (SelectionMode::Add, icons::SELECTION_ADD, s::OptionsBuilder_AddToSelectionTip),
+                    (SelectionMode::Subtract, icons::SELECTION_SUBTRACT, s::OptionsBuilder_SubtractFromSelectionTip),
+                    (SelectionMode::Intersect, icons::SELECTION_INTERSECT, s::OptionsBuilder_IntersectWithSelectionTip),
+                ];
+                let buttons = modes.into_iter().enumerate().map(|(n, (mode, key, tip))| {
+                    controls::icon_button(ElementId::named_usize(format!("pe-opt-{id}"), n), tr(tip), key, 16.0, (26.0, 24.0), mode == value)
+                        .tooltip(tooltip(tr(tip)))
+                        .on_click(cx.listener(move |v, _, window, cx| v.set_tool_option(id, OptionValue::Selection(mode), window, cx)))
+                });
+                out.push(div().flex_none().flex().items_center().children(buttons).into_any_element());
+            }
+            ToolOption::BrushPicker { size, .. } => {
+                // The picker's flyout comes in the next part (#122 part 6c2); the button shows the size meanwhile.
+                let button = sharex_ui::a11y::button(div().id("pe-opt-brush"), tr(s::OptionsBuilder_BrushPresetPickerTip))
+                    .flex_none()
+                    .h(px(30.0))
+                    .px(px(4.0))
+                    .rounded(px(3.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .hover(|s| s.bg(hsla(c::HOVER)))
+                    .tooltip(tooltip(tr(s::OptionsBuilder_BrushPresetPickerTip)))
+                    .child(div().text_size(px(11.0)).child(format_number(size as f64, "0")))
+                    .child(icon(icons::CHEVRON_DOWN, 10.0, c::TEXT));
+                out.push(button.into_any_element());
+            }
+        }
+    }
+
+    /// A number's caption: the label's look with the left-right cursor; a press and drag changes the value.
+    #[allow(clippy::too_many_arguments)]
+    fn scrub_label(&mut self, id: &'static str, caption: String, tip: Option<String>, min: f64, max: f64, increment: f64, value: f64, cx: &mut Context<Self>) -> AnyElement {
+        label(caption, tip)
+            .id(ElementId::Name(format!("pe-opt-{id}-label").into()))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                if v.tools.busy {
+                    return;
+                }
+                v.options.scrub = Some(Scrub { id, start_x: f32::from(e.position.x), start: value, min, max, increment });
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// A `NumericUpDown` without its spinner: the field at the given width (padding 6,0, at least 22 high), the dim
+    /// suffix 2 after it, and for ranges up to 5000 a chevron that opens a 180 wide slider under it.
+    #[allow(clippy::too_many_arguments)]
+    fn number_field(
+        &mut self,
+        id: &'static str,
+        min: f64,
+        max: f64,
+        value: f64,
+        format: &'static str,
+        suffix: Option<String>,
+        increment: f64,
+        width: f64,
+        tip: Option<String>,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = self.number_state(id, min, max, format, window, cx);
+        let text = format_number(value, format);
+        let focus = state.read(cx).focus_handle(cx);
+        if !focus.is_focused(window) && state.read(cx).value().trim() != text {
+            state.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        sharex_ui::focus::skip_input(&state, !enabled, cx);
+        let step = cx.listener(move |v, e: &gpui::KeyDownEvent, window, cx| {
+            let up = match e.keystroke.key.as_str() {
+                "up" => true,
+                "down" => false,
+                _ => return,
+            };
+            cx.stop_propagation();
+            let next = (value + if up { increment } else { -increment }).clamp(min, max);
+            v.set_number(id, next, window, cx);
+        });
+        let field = controls::field(&focus, window, cx)
+            .id(ElementId::Name(format!("pe-opt-{id}").into()))
+            .flex_none()
+            .w(px(width as f32))
+            .h(px(22.0))
+            // Padding 6,0 from the outer edge (measured: the text starts 5 after the border).
+            .pl(px(5.0))
+            .pr(px(6.0))
+            .overflow_hidden()
+            .capture_key_down(step)
+            .on_scroll(cx.listener(move |v, e: &gpui::ScrollEvent, window, cx| {
+                // The wheel spins the box that has the keyboard.
+                let Some(b) = v.options.numbers.get(id) else { return };
+                if !b.state.read(cx).focus_handle(cx).is_focused(window) {
+                    return;
+                }
+                let (_, dy) = sharex_ui::wheel::notches(e.delta, e.modifiers.shift);
+                if dy != 0.0 {
+                    cx.stop_propagation();
+                    let next = (value + if dy > 0.0 { increment } else { -increment }).clamp(min, max);
+                    v.set_number(id, next, window, cx);
+                }
+            }))
+            .when_some(tip, |d, t| d.tooltip(tooltip(t)))
+            .child(sharex_ui::text_menu::input(
+                sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().h(px(20.0)).text_size(px(12.0)).disabled(!enabled), ""),
+                &state,
+            ));
+        let slider = (max - min <= 5000.0).then(|| self.slider_drop(id, min, max, value, increment, window, cx));
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(field)
+            .when_some(suffix, |d, s| d.child(div().text_color(hsla(c::TEXT_DIM)).whitespace_nowrap().child(s)))
+            .children(slider)
+            .into_any_element()
+    }
+
+    /// The number box's state, made with the subscription that hands typed numbers in the range to the tool.
+    fn number_state(&mut self, id: &'static str, min: f64, max: f64, format: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(b) = self.options.numbers.get(id) {
+            return b.state.clone();
+        }
+        let state = cx.new(|cx| InputState::new(window, cx));
+        let subscription = cx.subscribe_in(&state, window, move |v, state, e: &InputEvent, window, cx| match e {
+            // `NumericUpDown`: text that is a number in the range is the value at once.
+            InputEvent::Change => {
+                if let Ok(n) = state.read(cx).value().trim().parse::<f64>()
+                    && (min..=max).contains(&n)
+                {
+                    v.set_tool_option(id, OptionValue::Number(n), window, cx);
+                }
+            }
+            // Losing the keyboard shows the value again.
+            InputEvent::Blur => cx.notify(),
+            _ => {}
+        });
+        self.options.numbers.insert(id, NumberBox { state: state.clone(), format, _subscription: subscription });
+        state
+    }
+
+    /// The chevron (`Button.icon`, padding 2,4) and, while open, its flyout with a 180 wide slider placed under it
+    /// from its right edge.
+    #[allow(clippy::too_many_arguments)]
+    fn slider_drop(&mut self, id: &'static str, min: f64, max: f64, value: f64, increment: f64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let open = matches!(self.options.popup, Some(Popup::Slider(o)) if o == id);
+        let (state, focus) = self.options.sliders.entry(id).or_insert_with(|| (controls::SliderState::default(), cx.focus_handle())).clone();
+        let key: SharedString = format!("pe-opt-{id}-slider").into();
+        let flyout = open.then(|| {
+            let view = cx.entity().downgrade();
+            let handle = window.window_handle();
+            let slider = controls::slider(
+                ElementId::Name(format!("{key}-track").into()),
+                &focus,
+                &state,
+                value as f32,
+                min as f32,
+                max.min(min + 5000.0) as f32,
+                move |v, _, cx| {
+                    let view = view.clone();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            let _ = view.update(cx, |w, cx| w.set_number(id, slider_step(v as f64, increment), window, cx));
+                        });
+                    });
+                },
+                cx,
+            );
+            div().absolute().top_full().right_0().child(
+                deferred(
+                    gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(px(4.0)).child(
+                        div()
+                            .id(ElementId::Name(format!("{key}-flyout").into()))
+                            .occlude()
+                            .mt(px(1.0))
+                            .px(px(FLYOUT_PADDING.0))
+                            .py(px(FLYOUT_PADDING.1))
+                            .rounded(px(3.0))
+                            .border_1()
+                            .border_color(hsla(c::GUTTER))
+                            .bg(hsla(c::MENU))
+                            .child(div().w(px(180.0)).child(slider)),
+                    ),
+                )
+                .with_priority(4),
+            )
+        });
+        sharex_ui::a11y::button(div().id(ElementId::Name(key.clone())), "")
+            .relative()
+            .flex_none()
+            .px(px(2.0))
+            .py(px(4.0))
+            .rounded(px(3.0))
+            .hover(|s| s.bg(hsla(c::HOVER)))
+            // While open, the bar's dismiss layer is over the chevron: a press on it closes the flyout.
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.options.popup = Some(Popup::Slider(id));
+                cx.notify();
+            }))
+            .child(icon(icons::CHEVRON_DOWN, 10.0, c::TEXT))
+            .children(flyout)
+            .into_any_element()
+    }
+
+    /// A `Combo` at its width.
+    #[allow(clippy::too_many_arguments)]
+    fn option_combo(&mut self, id: &'static str, items: Vec<String>, selected: usize, width: f64, tip: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let open = matches!(self.options.popup, Some(Popup::Combo(o)) if o == id);
+        let names: Vec<SharedString> = items.iter().map(|i| SharedString::from(i.clone())).collect();
+        let text = names.get(selected).cloned().unwrap_or_default();
+        let set_open = sharex_ui::fields::by_value(cx, move |v: &mut Self, open: bool, _, cx| {
+            v.options.popup = open.then_some(Popup::Combo(id));
+            cx.notify();
+        });
+        let select: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(sharex_ui::fields::by_value(cx, move |v: &mut Self, j: usize, window, cx| {
+            v.options.popup = None;
+            if j != selected {
+                v.set_tool_option(id, OptionValue::Index(j), window, cx);
+            }
+            cx.notify();
+        }));
+        let spec = crate::combo_list::Combo {
+            key: format!("pe-opt-{id}").into(),
+            items: names,
+            selected: Some(selected),
+            text,
+            open,
+            enabled: true,
+            min_width: 0.0,
+            // The theme's glyph style doesn't take in the C# app: every combo shows Fluent's `ComboBoxIcon`.
+            fluent_glyph: true,
+        };
+        let width_store = self.options.combo_widths.entry(id).or_default().clone();
+        let combo = crate::combo_list::element(spec, width_store, set_open, select, window, cx).w_full();
+        div()
+            .id(ElementId::Name(format!("pe-opt-{id}-box").into()))
+            .flex_none()
+            .w(px(width as f32))
+            .child(combo)
+            .when_some(tip, |d, t| d.tooltip(tooltip(t)))
+            .into_any_element()
+    }
+
+    /// A `TextBox` at its width; every change is the tool's.
+    fn text_field(&mut self, id: &'static str, value: String, width: f64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let state = match self.options.texts.get(id) {
+            Some(b) => b.state.clone(),
+            None => {
+                let state = cx.new(|cx| InputState::new(window, cx));
+                state.update(cx, |s, cx| s.set_value(value.clone(), window, cx));
+                let subscription = cx.subscribe_in(&state, window, move |v, state, e: &InputEvent, window, cx| {
+                    if let InputEvent::Change = e {
+                        let text = state.read(cx).value().to_string();
+                        v.set_tool_option(id, OptionValue::Text(text), window, cx);
+                    }
+                });
+                self.options.texts.insert(id, TextBox { state: state.clone(), _subscription: subscription });
+                state
+            }
+        };
+        let focus = state.read(cx).focus_handle(cx);
+        if !focus.is_focused(window) && state.read(cx).value() != value {
+            state.update(cx, |s, cx| s.set_value(value, window, cx));
+        }
+        controls::field(&focus, window, cx)
+            .id(ElementId::Name(format!("pe-opt-{id}").into()))
+            .flex_none()
+            .w(px(width as f32))
+            .h(px(22.0))
+            .px(px(5.0))
+            .overflow_hidden()
+            .child(sharex_ui::text_menu::input(
+                sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().h(px(20.0)).text_size(px(12.0)), ""),
+                &state,
+            ))
+            .into_any_element()
+    }
+}
+
+/// The preset menu's look (a `MenuFlyout` of `MenuItem`s with a 16px icon, 24 high with the presenter's 6,2
+/// margins), measured on the C# menu: its text and its width (244 for the marquee tools).
+fn preset_menu_look(cx: &App) -> Rc<sharex_ui::flyout::MenuLook> {
+    let mut look = (*crate::menu_bar::menu_look(cx)).clone();
+    look.item_margin = (6.0, 2.0);
+    look.check_column = 0.0;
+    look.check_gap = 0.0;
+    look.icon_column = 16.0;
+    look.icon_size = 16.0;
+    look.icon_gap = 8.0;
+    look.gesture_margin = 0.0;
+    look.trailing_space = 30.0;
+    look.padding_y = 0.0;
+    Rc::new(look)
+}
+
+/// The slider flyout's padding round the 180 by 18 slider, measured on the C# flyout (196 by 38 with its border, 1
+/// under the chevron).
+const FLYOUT_PADDING: (f32, f32) = (7.0, 9.0);
+
+/// `Label`: a text block 4 from what's before it, with its tooltip.
+fn label(text: String, tip: Option<String>) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = format!("pe-opt-label-{text}").into();
+    div()
+        .id(ElementId::Name(id))
+        .flex_none()
+        .ml(px(4.0))
+        .whitespace_nowrap()
+        .child(text)
+        .when_some(tip, |d, t| d.tooltip(tooltip(t)))
+}
+
+/// The "no colour" look: a `LinearGradientBrush` from the bottom left to the top right, white to red at the middle
+/// (0.44, 0.5, 0.56) and back. Its lines run across that axis, so the red band goes from the top left to the bottom
+/// right, fading to white 6% of the axis's length either side. Painted on the swatch's 20 square, as the brush fills
+/// the border's background.
+fn no_color_stripe() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |bounds, _, window, _| {
+            // The child sits inside the 1px border: the gradient spans the 20 square round it.
+            let outer = bounds.dilate(px(1.0));
+            let (o, w, h) = (outer.origin, f32::from(outer.size.width), f32::from(outer.size.height));
+            let half_band = 0.06 * (w * w + h * h).sqrt();
+            let (nx, ny) = (std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2);
+            let red = Rgba8::rgb(0xE03030);
+            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                let steps = 8;
+                for k in -steps..=steps {
+                    let d = k as f32 / steps as f32 * half_band;
+                    let t = 1.0 - d.abs() / half_band;
+                    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+                    let color = Rgba8 { r: mix(255, red.r), g: mix(255, red.g), b: mix(255, red.b), a: 255 };
+                    let (dx, dy) = (nx * d, ny * d);
+                    let mut path = gpui::PathBuilder::stroke(px(half_band / steps as f32 + 0.05));
+                    path.move_to(gpui::point(o.x + px(dx), o.y + px(dy)));
+                    path.line_to(gpui::point(o.x + px(w + dx), o.y + px(h + dy)));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, hsla(color));
+                    }
+                }
+            });
+        },
+    )
+    .size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_show_as_dotnet_formats_them() {
+        assert_eq!(format_number(12.0, "0"), "12");
+        assert_eq!(format_number(2.5, "0"), "3");
+        assert_eq!(format_number(0.25, "0.#"), "0.3");
+        assert_eq!(format_number(1.0, "0.#"), "1");
+        assert_eq!(format_number(1.5, "0.##"), "1.5");
+        assert_eq!(format_number(1.0, "0.00"), "1.00");
+        assert_eq!(format_number(0.1, "0.0"), "0.1");
+        assert_eq!(format_number(-0.2, "0"), "0");
+    }
+
+    #[test]
+    fn a_label_drag_steps_every_two_pixels() {
+        // A small range steps by the increment, a large one by 1; Shift takes ten steps.
+        assert_eq!(scrub_value(10.0, 6.0, 0.0, 100.0, 1.0, false), 13.0);
+        assert_eq!(scrub_value(10.0, 6.0, 0.0, 1000.0, 5.0, false), 13.0);
+        assert_eq!(scrub_value(1.0, 4.0, 0.0, 10.0, 0.5, false), 2.0);
+        assert_eq!(scrub_value(10.0, 6.0, 0.0, 100.0, 1.0, true), 40.0);
+        assert_eq!(scrub_value(10.0, -100.0, 0.0, 100.0, 1.0, false), 0.0);
+        // Half steps go to the even count: 3 px is 1.5 steps, so 2.
+        assert_eq!(scrub_value(0.0, 3.0, 0.0, 100.0, 1.0, false), 2.0);
+        assert_eq!(scrub_value(0.0, 5.0, 0.0, 100.0, 1.0, false), 2.0);
+    }
+
+    #[test]
+    fn the_slider_rounds_to_the_increment() {
+        assert_eq!(slider_step(12.4, 1.0), 12.0);
+        assert_eq!(slider_step(12.6, 0.5), 12.5);
+        assert_eq!(slider_step(2.5, 1.0), 2.0);
+    }
+}

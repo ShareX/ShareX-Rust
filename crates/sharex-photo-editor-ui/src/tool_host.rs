@@ -389,6 +389,29 @@ impl PhotoEditorWindow {
         groups
     }
 
+    /// The options bar's content (`RefreshOptions`): the active tool, its name, its group's tools with their names
+    /// and its options.
+    pub(crate) fn tool_options(&mut self) -> (ToolId, &'static str, Vec<(ToolId, &'static str)>, Vec<sharex_photo_editor::tools::ToolOption>) {
+        // Reading the options asks nothing of the window: no effects to apply.
+        let (out, _) = self.run_tools(self.active, |m, h| {
+            let id = m.active_id();
+            let group = m
+                .find_group(id)
+                .map(|g| m.groups()[g].tools.iter().map(|&t| (t, m.get(t).map_or("", |t| t.name()))).collect())
+                .unwrap_or_default();
+            (id, m.active().name(), group, m.active().options(&*h))
+        });
+        out
+    }
+
+    /// A change in the options bar (`set` of an `OptionsBuilder` control).
+    pub(crate) fn set_tool_option(&mut self, id: &'static str, value: sharex_photo_editor::tools::OptionValue, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.busy {
+            return;
+        }
+        self.with_tools(window, cx, |m, h| m.set_option(h, id, value));
+    }
+
     /// `Tools.Select(tool)`, from the toolbar.
     pub(crate) fn select_tool(&mut self, id: ToolId, window: &mut Window, cx: &mut Context<Self>) {
         if self.tools.busy {

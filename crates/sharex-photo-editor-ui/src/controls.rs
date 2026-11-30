@@ -298,7 +298,9 @@ fn combo(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32
     sharex_ui::a11y::name(frame_without_hover(id), text.clone())
         .min_w(px(min_width))
         .h(px(22.0))
-        .pl(px(6.0))
+        // Fluent's template draws the border beside the content, not round it: the 6 of padding counts from the
+        // outer edge.
+        .pl(px(5.0))
         .pr(px(4.0))
         .flex()
         .items_center()
