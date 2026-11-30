@@ -78,11 +78,12 @@ impl Surface {
     }
 
     /// A weak reference to the pixels, which tells this surface apart from any later one without keeping it alive.
-    pub(crate) fn downgrade(&self) -> std::sync::Weak<Pixmap> {
+    pub fn downgrade(&self) -> std::sync::Weak<Pixmap> {
         Arc::downgrade(&self.0)
     }
 
-    pub(crate) fn is(&self, weak: &std::sync::Weak<Pixmap>) -> bool {
+    /// Whether these are the pixels `weak` was taken from.
+    pub fn is(&self, weak: &std::sync::Weak<Pixmap>) -> bool {
         std::ptr::eq(Arc::as_ptr(&self.0), weak.as_ptr())
     }
 
@@ -214,6 +215,16 @@ impl Mask {
 
     pub fn ptr_eq(&self, other: &Mask) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// A weak reference to the mask, which tells it apart from any later one without keeping it alive.
+    pub fn downgrade(&self) -> std::sync::Weak<MaskData> {
+        Arc::downgrade(&self.0)
+    }
+
+    /// Whether this is the mask `weak` was taken from.
+    pub fn is(&self, weak: &std::sync::Weak<MaskData>) -> bool {
+        std::ptr::eq(Arc::as_ptr(&self.0), weak.as_ptr())
     }
 
     pub(crate) fn addr(&self) -> usize {
