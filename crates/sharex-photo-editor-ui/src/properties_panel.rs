@@ -184,8 +184,13 @@ impl PhotoEditorWindow {
                 // `Doc.History.Push`: on the document active then, and `RefreshPanelsExcept(this)`: the panel's own
                 // editor stays as it is.
                 if let (Some(name), Some(i)) = (v.properties.pending.take(), v.active) {
+                    // Only a Match Color editor made for this document and up to date with it is kept: one waiting
+                    // to be made again (a selection changed while the panel was hidden) still is.
+                    let current = v.properties.adjustment_revision.is_some()
+                        && v.properties.shown_for.is_some_and(|(id, _, _)| id == v.docs[i].id)
+                        && v.properties.adjustment_revision == Some(match_key(&v.docs[i].doc));
                     v.docs[i].doc.commit(&name);
-                    if v.properties.adjustment_revision.is_some() {
+                    if current {
                         v.properties.adjustment_revision = Some(match_key(&v.docs[i].doc));
                     }
                 }

@@ -852,7 +852,16 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
         });
     }
     form.on_change(layer_row, move |form, _, cx| measure(form, cx));
-    measure_target(&mut settings.borrow_mut(), target.as_deref(), None, (0, 0), false);
+    if measures_target_when_made(context.as_deref()) {
+        measure_target(&mut settings.borrow_mut(), target.as_deref(), None, (0, 0), false);
+    }
+}
+
+/// Whether the editor measures the target as it is made (`MeasureTarget()` in the constructor). The Properties
+/// panel's doesn't (D090): it would measure the image the layer already adjusts and write over the layer's saved
+/// statistics with no history step; ticking Use Selection in Target measures it.
+fn measures_target_when_made(context: Option<&MatchContext>) -> bool {
+    !context.is_some_and(|c| c.live_target)
 }
 
 /// A `TextBlock.header`: semibold, #EDEDED.
@@ -1176,6 +1185,14 @@ mod tests {
         assert_eq!(trailing_gap(AdjustmentKind::HueSaturation), 0.0);
         assert_eq!(dialog_kind("image.adjust.Curves"), Some(AdjustmentKind::Curves));
         assert_eq!(dialog_kind("image.adjust.Invert"), None);
+    }
+
+    #[test]
+    fn the_panels_match_color_editor_keeps_the_layers_target_statistics() {
+        let context = |live_target| MatchContext { target_doc: 1, label: String::new(), target_has_selection: false, live_target, docs: Vec::new() };
+        assert!(measures_target_when_made(None));
+        assert!(measures_target_when_made(Some(&context(false))));
+        assert!(!measures_target_when_made(Some(&context(true))));
     }
 
     #[test]
