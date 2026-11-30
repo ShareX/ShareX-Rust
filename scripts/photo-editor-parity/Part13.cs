@@ -982,6 +982,26 @@ static class Part13Bench
             host.Editing.Invalidate();
             host.EndTextEditing(true);
         });
+        foreach (float tracking in new[] { 0f, 50f })
+        {
+            double best = double.MaxValue;
+            for (int r = 0; r < 4; r++)
+            {
+                PhotoDocument d = new(w, h, 72, createBackground: false);
+                d.Root.Add(new TextLayer("Text")
+                {
+                    Text = string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 22)),
+                    FontSize = 24,
+                    Tracking = tracking,
+                    Position = new SKPoint(100, 100),
+                    BoxSize = new SKSize(1600, 900)
+                });
+                Stopwatch sw = Stopwatch.StartNew();
+                using SKBitmap flat = Compositor.Flatten(d);
+                if (r > 0) best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
+            }
+            Console.WriteLine($"text layer, 990 characters at 24 px, tracking {tracking}, flattened: {best:0.0} ms");
+        }
         Tool("artboard around the layer", ToolId.Artboard, (t, at) =>
         {
             t.PointerDown(at(0, 0, 0)); t.PointerMove(at(1920, 1080, 0)); t.PointerUp(at(1920, 1080, 0));

@@ -252,43 +252,17 @@ impl TextContent {
             font.append_text_path_as_path(pb, text, origin);
             return;
         }
-        for (piece, at) in self.run_pieces(font, text, origin) {
-            font.append_text_path_as_path(pb, &piece, at);
-        }
+        font.for_each_glyph_path(text, origin, font.path_embolden_width(), Some(self.tracking_space()), |path| pb.push_path(&path));
     }
 
-    /// The glyphs `DrawRun` draws, each blended on its own as Skia blends each glyph of a `DrawText`: without tracking,
-    /// each character at the advances; with tracking, each UTF-16 unit (an empty piece for each half of a surrogate
-    /// pair draws nothing but still adds the tracking).
-    fn run_pieces(&self, font: &Font, text: &str, origin: Point) -> Vec<(String, Point)> {
-        if self.tracking == 0.0 {
-            let mut x = origin.x;
-            return text
-                .chars()
-                .map(|c| {
-                    let s = c.to_string();
-                    let at = Point::new(x, origin.y);
-                    x += font.measure_text(&s);
-                    (s, at)
-                })
-                .collect();
-        }
-        let mut pieces = Vec::new();
-        let mut x = origin.x;
-        let extra = self.font_size * self.tracking / 1000.0;
-        for s in utf16_units(text) {
-            let advance = font.measure_text(&s);
-            if !s.is_empty() {
-                pieces.push((s, Point::new(x, origin.y)));
-            }
-            x += advance + extra;
-        }
-        pieces
+    /// The space tracking adds after each character.
+    fn tracking_space(&self) -> f32 {
+        self.font_size * self.tracking / 1000.0
     }
 
     /// The text's outline in document coordinates with the layer transform (`GetTextPath`); with fake bold, each
-    /// glyph's stroke-and-fill outline, as Skia's ([`Font::append_text_path`]). Affine transforms only: a perspective
-    /// transform gives `None`.
+    /// glyph's stroke-and-fill outline, as Skia's ([`Font::append_text_path_as_path`]). Affine transforms only: a
+    /// perspective transform gives `None`.
     pub fn text_path(&self) -> Option<Path> {
         let font = self.font();
         let mut pb = PathBuilder::new();
@@ -357,14 +331,10 @@ impl TextContent {
         let mut fill = paint(self.color);
         fill.anti_alias = self.anti_alias != TextAntiAlias::None;
         for run in self.layout(&font) {
-            // Each glyph blends on its own, so overlapping characters build up, as in C#.
-            for (piece, at) in self.run_pieces(&font, &run.text, run.origin) {
-                let mut pb = PathBuilder::new();
-                font.append_text_path(&mut pb, &piece, at);
-                // Faux bold glyphs come grown from the font, each filled once as one shape with its stroke.
-                let Some(path) = pb.finish() else { continue };
-                fill_through(target, &path, &fill, transform);
-            }
+            // Each glyph blends on its own, so overlapping characters build up, as in C#; faux bold glyphs come grown,
+            // each filled once as one shape with its stroke.
+            let tracking = (self.tracking != 0.0).then(|| self.tracking_space());
+            font.for_each_glyph_path(&run.text, run.origin, font.embolden_width(), tracking, |path| fill_through(target, &path, &fill, transform));
             if !self.vertical && (self.underline || self.strikethrough) && run.width > 0.0 {
                 let thickness = (self.font_size / 15.0).max(1.0);
                 let line = Stroke { width: thickness, line_cap: LineCap::Butt, ..Stroke::default() };

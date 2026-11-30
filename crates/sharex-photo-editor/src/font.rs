@@ -199,7 +199,40 @@ impl Font {
     /// (`setupForAsPaths`), so fake bold grows each glyph by the width for 64 px scaled back: a 32nd of the size,
     /// whatever the size.
     pub fn append_text_path_as_path(&self, pb: &mut PathBuilder, text: &str, origin: Point) {
-        self.append_glyphs(pb, text, origin, self.size / 32.0);
+        self.append_glyphs(pb, text, origin, self.path_embolden_width());
+    }
+
+    /// The fake bold width of a text path ([`Self::append_text_path_as_path`]): a 32nd of the size.
+    pub fn path_embolden_width(&self) -> f32 {
+        self.size / 32.0
+    }
+
+    /// Each glyph's outline of `text` on its own, grown by `bold_width` with fake bold, for drawing glyph by glyph as
+    /// Skia blends each glyph. With `tracking`, the extra space comes after each UTF-16 unit, as C#'s
+    /// `foreach (char c in text)` draws: each half of a surrogate pair draws nothing and adds the space on its own.
+    /// The face is opened once for the whole text.
+    pub fn for_each_glyph_path(&self, text: &str, origin: Point, bold_width: f32, tracking: Option<f32>, mut f: impl FnMut(Path)) {
+        self.with_face(|face| {
+            let s = self.scale(face);
+            let mut x = origin.x;
+            for c in text.chars() {
+                if let Some(extra) = tracking
+                    && c.len_utf16() == 2
+                {
+                    x += extra;
+                    x += extra;
+                    continue;
+                }
+                let glyph = Self::glyph(face, c);
+                let mut one = PathBuilder::new();
+                let mut sink = Sink { pb: &mut one, x, y: origin.y, scale: s, skew: self.skew_x };
+                face.outline_glyph(glyph, &mut sink);
+                if let Some(path) = one.finish() {
+                    f(if self.embolden { embolden(&path, bold_width) } else { path });
+                }
+                x += self.advance(face, glyph, s) + tracking.unwrap_or(0.0);
+            }
+        });
     }
 
     fn append_glyphs(&self, pb: &mut PathBuilder, text: &str, origin: Point, bold_width: f32) {

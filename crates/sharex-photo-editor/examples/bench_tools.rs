@@ -372,6 +372,30 @@ fn main() {
         h.editing = Some(editing);
         h.end_text_editing(true);
     });
+    // A text layer of 990 characters at 24 px in a paragraph box, flattened, without and with tracking.
+    for tracking in [0.0f32, 50.0] {
+        let mut best = f64::MAX;
+        for r in 0..4 {
+            let mut doc = PhotoDocument::with_options(W, H, 72.0, false, None);
+            let root = doc.root().id();
+            let text = sharex_photo_editor::text::TextContent {
+                text: "The quick brown fox jumps over the lazy dog. ".repeat(22),
+                font_size: 24.0,
+                tracking,
+                position: Point::new(100.0, 100.0),
+                box_size: sharex_photo_editor::Size::new(1600.0, 900.0),
+                ..sharex_photo_editor::text::TextContent::default()
+            };
+            doc.add_to_group(root, Layer::text("Text", text), None);
+            let start = Instant::now();
+            let flat = compositor::flatten(&doc);
+            if r > 0 {
+                best = best.min(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            std::hint::black_box(flat);
+        }
+        println!("text layer, 990 characters at 24 px, tracking {tracking}, flattened: {best:.1} ms");
+    }
     tool(&image, "artboard around the layer", ToolId::Artboard, 3, &|t, h| {
         t.pointer_down(h, &at(0.0, 0.0));
         t.pointer_move(h, &at(1920.0, 1080.0));
