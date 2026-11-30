@@ -58,6 +58,11 @@ pub struct CanvasFrame {
     /// The selection's edges to draw (`DrawSelection`), in document pixel corners, when Show Selection Edges is on, a
     /// selection is made and Quick Mask is off.
     pub selection: Option<SelectionEdges>,
+    /// The document's artboards, slices, frames, notes, counts, samplers and active path.
+    pub items: crate::doc_items::DocItems,
+    /// The active tool's overlay (`Tools.Active.DrawOverlay`), and the accent its accent pens use.
+    pub overlay: Vec<sharex_photo_editor::tools::OverlayItem>,
+    pub accent: Rgba8,
 }
 
 /// The marching ants: the traced outline, its bounds, the dash phase (`AntsPhase`, still past
@@ -306,7 +311,7 @@ fn screen_rect(view: &ViewState, origin: gpui::Point<Pixels>, (x, y, w, h): (f64
 pub fn element(frame: Option<CanvasFrame>, geometry: Rc<Cell<CanvasGeometry>>) -> impl IntoElement {
     canvas(
         move |_, _, _| (),
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
             let scale = window.scale_factor();
             let now = CanvasGeometry {
                 x: f32::from(bounds.origin.x),
@@ -323,7 +328,12 @@ pub fn element(frame: Option<CanvasFrame>, geometry: Rc<Cell<CanvasGeometry>>) -
                 window.paint_quad(fill(bounds, rgba(PASTEBOARD)));
                 if let Some(mut frame) = frame.clone() {
                     frame.view.set_viewport(f32::from(bounds.size.width) as f64, f32::from(bounds.size.height) as f64, scale as f64);
-                    paint_document(&frame, bounds, window);
+                    paint_document(&frame, bounds, window, cx);
+                    crate::overlay::paint(&frame.overlay, bounds.origin, frame.accent, window, cx);
+                    // The guide being dragged out of a ruler goes over everything, as the reference draws it last.
+                    if let Some(g) = &frame.pending_guide {
+                        paint_guide(&frame, g, true, bounds, window);
+                    }
                 }
             });
         },
@@ -331,7 +341,7 @@ pub fn element(frame: Option<CanvasFrame>, geometry: Rc<Cell<CanvasGeometry>>) -
     .size_full()
 }
 
-fn paint_document(f: &CanvasFrame, bounds: Bounds<Pixels>, window: &mut Window) {
+fn paint_document(f: &CanvasFrame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut gpui::App) {
     let v = &f.view;
     let origin = bounds.origin;
     let doc = screen_rect(v, origin, (0.0, 0.0, v.doc_width, v.doc_height));
@@ -352,9 +362,11 @@ fn paint_document(f: &CanvasFrame, bounds: Bounds<Pixels>, window: &mut Window) 
     if f.show_pixel_grid && v.zoom >= 8.0 {
         paint_pixel_grid(v, doc, bounds, window);
     }
+    crate::doc_items::paint(&f.items.artboards, origin, f.accent, window, cx);
     if f.show_grid {
         paint_grid(f, origin, window);
     }
+    crate::doc_items::paint(&f.items.slices, origin, f.accent, window, cx);
     if f.show_guides {
         for g in &f.guides {
             paint_guide(f, g, false, bounds, window);
@@ -363,10 +375,7 @@ fn paint_document(f: &CanvasFrame, bounds: Bounds<Pixels>, window: &mut Window) 
     if let Some(edges) = &f.selection {
         paint_selection(f, edges, bounds, window);
     }
-    // The guide being dragged out of a ruler goes over everything, as the reference draws it last.
-    if let Some(g) = &f.pending_guide {
-        paint_guide(f, g, true, bounds, window);
-    }
+    crate::doc_items::paint(&f.items.items, origin, f.accent, window, cx);
 }
 
 /// The transparency checker: squares of `CheckerSize` screen pixels, anchored on the document's top left, white and

@@ -17,6 +17,9 @@ use sharex_photo_editor::resources::{FOREGROUND_TO_BACKGROUND, GradientDefinitio
 use sharex_photo_editor::items::AlphaChannel;
 use sharex_photo_editor::commands::LayerAlignment;
 use sharex_photo_editor::items::Guide;
+use sharex_photo_editor::document::ActivePath;
+use sharex_photo_editor::text::TextContent;
+use sharex_photo_editor::vector::{NamedPath, PathAnchor, SubPath, VectorPath};
 use sharex_photo_editor::{BrushPreset, Layer, LayerContent, Matrix, PhotoDocument, Point, PointI, RectI, compositor};
 
 fn d(v: f64) -> String {
@@ -63,6 +66,17 @@ struct TestHost {
     patterns: Vec<PatternDefinition>,
     timer: Option<ToolId>,
     settings: ToolSettings,
+    /// The window's in-place text editing.
+    editing: Option<TextEditing>,
+    /// The manager's active tool (`Tools.Active`), which ending the text editing reads.
+    active_tool: ToolId,
+    fonts: &'static [String],
+}
+
+/// C#'s font list on the machine that wrote the goldens (`tools_fonts.txt`).
+fn golden_fonts() -> &'static [String] {
+    static FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| read_text("tools_fonts.txt").lines().map(str::to_string).collect())
 }
 
 impl TestHost {
@@ -88,6 +102,9 @@ impl TestHost {
             patterns: vec![PatternDefinition { name: "Test".into(), tile: std::sync::Arc::new(pixmap(1, 7, 5)) }],
             timer: None,
             settings: ToolSettings::default(),
+            editing: None,
+            active_tool: ToolId::Move,
+            fonts: golden_fonts(),
         }
     }
 }
@@ -123,6 +140,11 @@ impl EditorHost for TestHost {
     }
     fn invalidate_canvas(&mut self, _area: Option<sharex_photo_editor::RectI>) {
         self.canvas += 1;
+        // As the window does when it redraws during the editing.
+        if let Some(mut editing) = self.editing.take() {
+            editing.sync(self);
+            self.editing = Some(editing);
+        }
     }
     fn invalidate_overlay(&mut self) {
         self.overlay += 1;
@@ -187,6 +209,26 @@ impl EditorHost for TestHost {
     }
     fn set_settings(&mut self, settings: ToolSettings) {
         self.settings = settings;
+    }
+    fn is_text_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+    /// As the window does: any editing ends first.
+    fn begin_text_editing(&mut self, layer: sharex_photo_editor::LayerId, is_new: bool) {
+        self.end_text_editing(true);
+        self.editing = TextEditing::begin(self, layer, is_new);
+        if self.editing.is_some() {
+            TextEditing::announce(self);
+        }
+    }
+    fn end_text_editing(&mut self, commit: bool) {
+        if let Some(e) = self.editing.take() {
+            let tool = self.active_tool;
+            e.end(self, tool, commit);
+        }
+    }
+    fn font_families(&self) -> &[String] {
+        self.fonts
     }
 }
 
@@ -292,9 +334,14 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
         let raw = raw.trim();
         let a: Vec<&str> = raw.split(' ').collect();
         let mut extra: Option<String> = None;
+        // Ending the text editing reads the manager's active tool, as C#'s window reads `Tools.Active`.
+        host.active_tool = manager.active_id();
         match a[0] {
             "doc" => {
                 let (w, h) = (a[1].parse().unwrap(), a[2].parse().unwrap());
+                // The shape and type tools share their settings, as C#'s statics; each case starts from their defaults.
+                set_shape_settings(ShapeSettings::default());
+                set_type_settings(TextContent::default());
                 let mut doc = PhotoDocument::with_options(w, h, 72.0, false, None);
                 doc.title = "Test".into();
                 let root = doc.root().id();
@@ -455,7 +502,23 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                 };
                 // A box set to the value it shows reports no change.
                 if matches!(value, OptionValue::Click | OptionValue::Selection(_)) || current(&options, a[1]) != Some(value.clone()) {
-                    manager.with_tool(&mut host, tool.unwrap(), |t, h| t.set_option(h, a[1], value));
+                    manager.with_tool(&mut host, tool.unwrap(), |t, h| t.set_option(h, a[1], value.clone()));
+                    // A box with a slider flyout (a range of at most 5000) moves its slider when the value is more than
+                    // 1e-6 from it, and the slider sets the box to `(decimal)Math.Round(v / step) * (decimal)step`: a
+                    // second change when that decimal differs from the one typed. `(decimal)step` is the double's exact
+                    // value to 28 digits, so for a step that is no short binary fraction (0.05) it always differs
+                    // (measured in C#: 2 in steps of 0.05 sets 2 twice, 9.5 in steps of 1 ends as 10).
+                    if let (OptionValue::Number(v), Some(ToolOption::Number { min, max, increment, value: shown, .. })) =
+                        (&value, options.iter().find(|o| matches!(o, ToolOption::Number { id, .. } if *id == a[1])))
+                        && max - min <= 5000.0
+                        && (shown.clamp(*min, max.min(min + 5000.0)) - v).abs() > 1e-6
+                    {
+                        let rounded = (v / increment).round_ties_even() * increment;
+                        let exact_step = (increment * 1_048_576.0).fract() == 0.0;
+                        if !exact_step || rounded != *v {
+                            manager.with_tool(&mut host, tool.unwrap(), |t, h| t.set_option(h, a[1], OptionValue::Number(rounded)));
+                        }
+                    }
                 }
             }
             "options" => {
@@ -519,6 +582,67 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                 doc.add_to_group(group_id, layer, None);
                 continue;
             }
+            "shapefill" | "shapestroke" => {
+                let color = (a[1] != "none").then(|| {
+                    let v = u32::from_str_radix(&a[1][1..], 16).unwrap();
+                    Color::rgba((v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8)
+                });
+                let mut settings = shape_settings();
+                if a[0] == "shapefill" {
+                    settings.fill = color;
+                } else {
+                    settings.stroke = color;
+                }
+                set_shape_settings(settings);
+                continue;
+            }
+            "dumppath" => {
+                let doc = host.document.as_ref().unwrap();
+                let active = match doc.active_path {
+                    None => "-".to_string(),
+                    Some(ActivePath::Work) => "Work".to_string(),
+                    Some(ActivePath::Saved(i)) => format!("Saved{i}"),
+                };
+                let shape = doc.active().and_then(|l| match &l.content {
+                    LayerContent::Shape(s) => Some(&s.path),
+                    _ => None,
+                });
+                extra = Some(format!(
+                    "paths work={} active={active} saved={} shape={}",
+                    describe_path(doc.work_path.as_ref()),
+                    doc.paths.len(),
+                    describe_path(shape)
+                ));
+            }
+            "dumpcombine" => {
+                // The combined path's anchors come from another library than C#'s PathOps, so the area they fill is
+                // compared instead, as a mask.
+                let doc = host.document.as_ref().unwrap();
+                let shape = doc.active().and_then(|l| match &l.content {
+                    LayerContent::Shape(s) => Some(&s.path),
+                    _ => None,
+                });
+                let path = doc.active_vector_path().or(shape).or(doc.work_path.as_ref()).unwrap();
+                let mask = mask_ops::from_path(path.to_path().as_ref(), path.fill_type, doc.width(), doc.height(), true);
+                masks.insert(format!("combine/{n}.{step}"), mask.data().to_vec());
+                extra = Some(format!("combine fill={}", path.fill_type.id()));
+            }
+            // The text box's TextChanged.
+            "typetext" => {
+                let text = raw[9..].replace("\\n", "\n").replace("\\s", " ");
+                let mut editing = host.editing.take().expect("typetext without editing");
+                editing.set_text(&mut host, &text);
+                host.editing = Some(editing);
+            }
+            "endtext" => host.end_text_editing(a[1] == "1"),
+            "redo" => host.document.as_mut().unwrap().redo(),
+            // The Layers panel's Delete Layer (`EditorCommands.DeleteLayers`), which leaves the text box open.
+            "deletelayer" => {
+                host.document.as_mut().unwrap().delete_layers();
+                host.invalidate_canvas(None);
+            }
+            "push" => host.document.as_mut().unwrap().commit(a[1]),
+            "needsfonts" => continue,
             "guide" => {
                 host.document.as_mut().unwrap().guides.push(Guide { horizontal: a[1] == "h", position: a[2].parse().unwrap() });
                 continue;
@@ -591,6 +715,19 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                         ft.interpolation.id(),
                         manager.active_id(),
                         manager.previous().map_or("-".to_string(), |p| format!("{p:?}"))
+                    )
+                } else if any.downcast_ref::<TypeTool>().is_some() {
+                    format!(
+                        "type editing={} new={} pending={} tool={:?} selected=[{}] settings={}",
+                        host.is_text_editing() as i32,
+                        host.editing.as_ref().is_some_and(|e| e.is_new()) as i32,
+                        t.has_pending_operation(&host) as i32,
+                        manager.active_id(),
+                        {
+                            let doc = host.document.as_ref().unwrap();
+                            doc.all_layers().iter().filter(|l| doc.selected_layer_ids.contains(&l.id())).map(|l| q(Some(&l.name))).collect::<Vec<_>>().join(",")
+                        },
+                        describe_text(&type_settings())
                     )
                 } else if any.downcast_ref::<MoveTool>().is_some() {
                     format!("move tool={:?} previous={}", manager.active_id(), manager.previous().map_or("-".to_string(), |p| format!("{p:?}")))
@@ -673,6 +810,27 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
     }
 }
 
+/// A vector path for `dumppath`: its fill type, then each sub-path (c closed, o open) as its anchors' point, in and
+/// out handles and smooth flag.
+fn describe_path(path: Option<&VectorPath>) -> String {
+    let Some(path) = path else { return "-".to_string() };
+    let subs: Vec<String> = path
+        .sub_paths
+        .iter()
+        .map(|s| {
+            let anchors: Vec<String> = s
+                .anchors
+                .iter()
+                .map(|a| {
+                    format!("{},{},{},{}", bits_all(&[a.point.x, a.point.y]), bits_all(&[a.r#in.x, a.r#in.y]), bits_all(&[a.out.x, a.out.y]), a.smooth as i32)
+                })
+                .collect();
+            format!("{}{}", if s.closed { "c" } else { "o" }, anchors.join(";"))
+        })
+        .collect();
+    format!("{}:{}", path.fill_type.id(), subs.join("|"))
+}
+
 /// The layer tree for `dumpdoc`: each layer's name and kind, with what the geometry tools change.
 fn tree(group: &Layer) -> String {
     format!("[{}]", group.children().iter().map(describe).collect::<Vec<_>>().join(","))
@@ -688,14 +846,43 @@ fn describe(layer: &Layer) -> String {
             let art = g.artboard_bounds.map_or("-".to_string(), |b| format!("{},{},{},{}", b.left, b.top, b.right, b.bottom));
             format!("group:{art}:{}:{:?}:{}", hex(g.artboard_background), layer.blend_mode, tree(layer))
         }
+        LayerContent::Shape(sh) => format!(
+            "shape:{}:{}:{}:{:?}:{}",
+            sh.fill_color.map_or("-".to_string(), hex),
+            sh.stroke_color.map_or("-".to_string(), hex),
+            bits(sh.stroke_width),
+            sh.stroke_alignment,
+            describe_path(Some(&sh.path))
+        ),
         LayerContent::Frame(f) => {
             let content = f.content.as_ref().map_or("-".to_string(), |c| format!("{}@{}x{}", hash(c.pixmap().data()), c.width(), c.height()));
             let (r, c) = (f.frame, f.content_rect);
             format!("frame:{}:{}:{content}:{}", bits_all(&[r.left, r.top, r.right, r.bottom]), f.ellipse as i32, bits_all(&[c.left, c.top, c.right, c.bottom]))
         }
+        LayerContent::Text(t) => format!("text:{}:{}", layer.visible as i32, describe_text(t)),
         _ => layer.kind().id().to_string(),
     };
     format!("{}:{what}", q(Some(&layer.name)))
+}
+
+/// A text layer's properties, as `Part13.DescribeText` writes them.
+fn describe_text(t: &TextContent) -> String {
+    let flags: String = [t.bold, t.italic, t.faux_bold, t.faux_italic, t.underline, t.strikethrough, t.all_caps].iter().map(|&b| if b { '1' } else { '0' }).collect();
+    format!(
+        "{}:{}:{flags}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        q(Some(&t.text)),
+        q(Some(&t.font_family)),
+        bits(t.font_size),
+        hex(t.color),
+        t.alignment.id(),
+        t.vertical as i32,
+        bits_all(&[t.position.x, t.position.y]),
+        bits_all(&[t.box_size.width, t.box_size.height]),
+        bits(t.tracking),
+        bits(t.leading),
+        t.anti_alias.id(),
+        t.transform.is_identity() as i32
+    )
 }
 
 /// A stand-in for a tool not ported yet, with C#'s name, for the manager's cases.
@@ -822,8 +1009,23 @@ fn tools_match_csharp() {
         }
     }
 
+    // The cases that draw text compare only where C#'s font, Segoe UI, is installed (Windows).
+    let fonts = sharex_photo_editor::font::Font::family_exists("Segoe UI");
+    let skipped: Vec<usize> = if fonts {
+        Vec::new()
+    } else {
+        read_text("tools_cases.txt").lines().filter(|l| l.starts_with("tools ") && l.contains("needsfonts;")).map(|l| l[6..l.find('|').unwrap()].parse().unwrap()).collect()
+    };
+    if !skipped.is_empty() {
+        println!("Segoe UI is not installed: skipping the text cases {skipped:?}");
+    }
+    let skip = |name: &str| {
+        let n = name.split(['/', ' ']).nth(1).and_then(|s| s.split('.').next()).and_then(|s| s.parse::<usize>().ok());
+        n.is_some_and(|n| skipped.contains(&n)) && (name.starts_with("tools") || name.starts_with("lmask/"))
+    };
+    masks.retain(|name, _| !skip(name));
     // The selections: exact, but for the gradients written into masks.
-    let goldens = read_pixels("tools_masks.bin");
+    let goldens: Vec<_> = read_pixels("tools_masks.bin").into_iter().filter(|(name, _)| !skip(name)).collect();
     let mut report = String::new();
     let mut close_masks = std::collections::HashSet::new();
     for (name, g) in &goldens {
@@ -857,6 +1059,7 @@ fn tools_match_csharp() {
 
     let (actual, expected): (Vec<&str>, Vec<&str>) = (out.lines().collect(), golden.lines().collect());
     let mut inexact = 0;
+    let (actual, expected): (Vec<&str>, Vec<&str>) = (actual.into_iter().filter(|l| !skip(l)).collect(), expected.into_iter().filter(|l| !skip(l)).collect());
     for (a, e) in actual.iter().zip(&expected) {
         if a == e || same_but_selection(a, e) {
             continue;
@@ -949,6 +1152,12 @@ fn mask_tolerance(name: &str) -> (u8, usize) {
     if in_gradient_scenario(name) {
         return (2, 200);
     }
+    // A second Combine over an Exclude result whose hole touches its outline at a point: C#'s PathOps keeps the hole
+    // as a contour, which the Combine fills back in; linesweeper splits it into two notched contours (#869).
+    // Measured: the 16 pixels of the hole.
+    if name.starts_with("combine/") && name.ends_with(".21") && in_scenario_with(name, "option exclude 3 click; dumpcombine; option combine 0 click; dumpcombine") {
+        return (255, 16);
+    }
     (0, 0)
 }
 
@@ -972,6 +1181,10 @@ fn in_scenario_with(name: &str, step: &str) -> bool {
 fn layer_tolerance(name: &str) -> (u8, usize) {
     if in_gradient_scenario(name) {
         (1, 400)
+    } else if in_scenario_with(name, "tool Ellipse; option mode 0 i:2;") {
+        // The shape tools' Pixels mode fills the shape's path: an ellipse's antialiased edge is tiny-skia's, not
+        // Skia's (#765). Measured: 62 values up to 48 levels apart. The rectangle is exact.
+        (56, 80)
     } else if in_scenario_with(name, "tool Crop; down 236 120") {
         // The case that drags the box round in the rotation band.
         (8, 128)
@@ -1392,4 +1605,432 @@ fn an_undo_abandons_a_transform_and_stops_a_move() {
     manager.pointer_move(&mut host, &at(12.0, 5.0));
     manager.pointer_up(&mut host, &at(12.0, 5.0));
     assert!(host.document.as_ref().unwrap().guides.is_empty());
+}
+
+/// The Make buttons are the window's commands (C#'s `EditorCommands.PathTo...`, which the harness can't run). The
+/// path overlay draws the path's segments, and an undo under a pen stroke leaves the pen nothing stale to write to.
+#[test]
+fn the_path_tools_make_through_the_window_and_survive_an_undo() {
+    let mut host = one_layer_host();
+    let mut view = DocumentView::new(32, 24);
+    (view.viewport_width, view.viewport_height, view.zoom) = (320.0, 240.0, 4.0);
+    host.view = Some(view);
+    let mut manager = ToolManager::new(&host);
+    manager.select(&mut host, ToolId::Pen);
+    for (id, command) in [("makeselection", EditorCommand::PathToSelection), ("makemask", EditorCommand::PathToVectorMask), ("makeshape", EditorCommand::PathToShape)] {
+        manager.set_option(&mut host, id, OptionValue::Click);
+        assert_eq!(host.commands.last(), Some(&command));
+    }
+    let at = |x: f32, y: f32| ToolInput { doc: Point::new(x, y), screen: ScreenPoint::new(96.0 + 4.0 * x as f64, 72.0 + 4.0 * y as f64), left_button: true, is_pressed: true, ..ToolInput::default() };
+    manager.pointer_down(&mut host, &at(4.0, 4.0));
+    manager.pointer_up(&mut host, &at(4.0, 4.0));
+    manager.pointer_down(&mut host, &at(12.0, 4.0));
+    manager.pointer_move(&mut host, &at(14.0, 8.0));
+    manager.pointer_up(&mut host, &at(14.0, 8.0));
+    let view = host.view.clone().unwrap();
+    let mut overlay = Overlay::new(&view);
+    manager.active().draw_overlay(&host, &mut overlay);
+    let Some(OverlayItem::Path { figures, pen: OverlayPen::Accent, fill: None }) = overlay.items.first() else { panic!("{:?}", overlay.items.first()) };
+    assert_eq!(figures.len(), 1);
+    assert!(matches!(figures[0].segments[..], [ScreenSegment::Cubic(..)]), "a smooth anchor makes a curve");
+    // Undo the whole path, then go on with the stroke: the pen starts again rather than writing to what is gone.
+    while host.document.as_ref().unwrap().history().can_undo() {
+        host.document.as_mut().unwrap().undo();
+    }
+    manager.pointer_down(&mut host, &at(20.0, 10.0));
+    manager.pointer_move(&mut host, &at(22.0, 12.0));
+    manager.pointer_up(&mut host, &at(22.0, 12.0));
+    manager.commit(&mut host);
+}
+
+fn path_host() -> TestHost {
+    let mut host = one_layer_host();
+    let mut view = DocumentView::new(32, 24);
+    (view.viewport_width, view.viewport_height, view.zoom) = (320.0, 240.0, 4.0);
+    host.view = Some(view);
+    host
+}
+
+fn corner_path(points: &[(f32, f32)], closed: bool) -> SubPath {
+    SubPath::new(points.iter().map(|&(x, y)| PathAnchor::corner(Point::new(x, y))).collect(), closed)
+}
+
+fn screen_at(x: f32, y: f32) -> ToolInput {
+    ToolInput { doc: Point::new(x, y), screen: ScreenPoint::new(96.0 + 4.0 * x as f64, 72.0 + 4.0 * y as f64), left_button: true, is_pressed: true, ..ToolInput::default() }
+}
+
+/// Combine closes an open sub-path with a straight edge, as Skia fills it, not with a curve through its end handles.
+#[test]
+fn combine_closes_an_open_curve_with_a_line() {
+    let mut host = path_host();
+    let doc = host.document.as_mut().unwrap();
+    let curve = SubPath::new(vec![
+            PathAnchor::new(Point::new(10.0, 10.0), Point::new(6.0, 20.0), Point::new(14.0, 20.0), true),
+            PathAnchor::new(Point::new(26.0, 10.0), Point::new(22.0, 20.0), Point::new(30.0, 20.0), true),
+        ], false);
+    doc.work_path = Some(VectorPath { sub_paths: vec![curve, corner_path(&[(1.0, 1.0), (3.0, 1.0), (3.0, 3.0), (1.0, 3.0)], true)], ..VectorPath::default() });
+    doc.active_path = Some(ActivePath::Work);
+    let mut manager = ToolManager::new(&host);
+    manager.select(&mut host, ToolId::PathSelection);
+    manager.set_option(&mut host, "combine", OptionValue::Click);
+    let doc = host.document.as_ref().unwrap();
+    let path = doc.work_path.as_ref().unwrap();
+    assert!(path.contains(Point::new(18.0, 14.0)), "between the curve and the closing line");
+    assert!(!path.contains(Point::new(28.0, 16.0)), "no lobe through the end handles");
+}
+
+/// Direct Selection keeps its anchor when another tool deletes one before it, as C# keeps the anchor object; and it
+/// doesn't reach into another document the window shows, nor show a selection an undo replaced.
+#[test]
+fn direct_selection_follows_its_anchor() {
+    let mut host = path_host();
+    let doc = host.document.as_mut().unwrap();
+    doc.work_path = Some(VectorPath { sub_paths: vec![corner_path(&[(4.0, 4.0), (10.0, 4.0), (16.0, 4.0), (22.0, 4.0)], false)], ..VectorPath::default() });
+    doc.active_path = Some(ActivePath::Work);
+    doc.commit("Path");
+    let mut manager = ToolManager::new(&host);
+    let anchors = |h: &TestHost| h.document.as_ref().unwrap().work_path.as_ref().unwrap().sub_paths[0].anchors.iter().map(|a| a.point.x).collect::<Vec<_>>();
+    manager.select(&mut host, ToolId::DirectSelection);
+    manager.pointer_down(&mut host, &screen_at(10.0, 4.0));
+    manager.pointer_up(&mut host, &screen_at(10.0, 4.0));
+    manager.select(&mut host, ToolId::DeleteAnchorPoint);
+    manager.pointer_down(&mut host, &screen_at(4.0, 4.0));
+    manager.pointer_up(&mut host, &screen_at(4.0, 4.0));
+    manager.select(&mut host, ToolId::DirectSelection);
+    manager.key_down(&mut host, Key::Right, Modifiers::default());
+    assert_eq!(anchors(&host), vec![11.0, 16.0, 22.0], "the anchor selected before moves");
+    // Another document at the same history generation: the selection isn't its.
+    let mut other = PhotoDocument::with_options(32, 24, 72.0, false, None);
+    other.work_path = Some(VectorPath { sub_paths: vec![corner_path(&[(11.0, 4.0), (16.0, 4.0)], false)], ..VectorPath::default() });
+    other.active_path = Some(ActivePath::Work);
+    let first = host.document.replace(other).unwrap();
+    assert!(!manager.key_down(&mut host, Key::Right, Modifiers::default()));
+    assert_eq!(anchors(&host), vec![11.0, 16.0]);
+    host.document = Some(first);
+    // After an undo the restored anchor isn't drawn selected.
+    manager.key_down(&mut host, Key::Right, Modifiers::default());
+    host.document.as_mut().unwrap().undo();
+    let view = host.view.clone().unwrap();
+    let mut overlay = Overlay::new(&view);
+    manager.active().draw_overlay(&host, &mut overlay);
+    assert!(overlay.items.iter().all(|i| !matches!(i, OverlayItem::Handle { filled: true, .. })));
+}
+
+/// The pens draw the path Path mode picks whatever their mode, as C#'s `DrawOverlay` does, and choosing a path tool
+/// makes a work path that nothing has made active the active one, as C#'s first draw does.
+#[test]
+fn the_pens_overlay_and_work_path_follow_csharp() {
+    let mut host = path_host();
+    let doc = host.document.as_mut().unwrap();
+    doc.work_path = Some(VectorPath { sub_paths: vec![corner_path(&[(2.0, 2.0), (20.0, 2.0)], false)], ..VectorPath::default() });
+    let mut manager = ToolManager::new(&host);
+    manager.select(&mut host, ToolId::Pen);
+    manager.prepare_overlay(&mut host);
+    assert_eq!(host.document.as_ref().unwrap().active_path, Some(ActivePath::Work));
+    // An undo that brings the work path back with nothing active: the next draw makes it active, as in C#.
+    let doc = host.document.as_mut().unwrap();
+    doc.commit("Work Path");
+    doc.work_path = None;
+    doc.active_path = None;
+    doc.commit("Delete Path");
+    doc.undo();
+    doc.active_path = None;
+    // The window draws through the manager, which prepares the overlay first.
+    let items = manager.draw_overlay(&mut host);
+    assert!(matches!(items.first(), Some(OverlayItem::Path { .. })));
+    assert_eq!(host.document.as_ref().unwrap().active_path, Some(ActivePath::Work));
+    // A shape layer active alongside the work path: Shape mode still overlays the work path.
+    let shape = Layer::shape("Shape 1", sharex_photo_editor::shape::ShapeContent::new(VectorPath { sub_paths: vec![corner_path(&[(8.0, 8.0), (12.0, 12.0)], false)], ..VectorPath::default() }));
+    let doc = host.document.as_mut().unwrap();
+    doc.add_layer(shape, None);
+    doc.active_path = Some(ActivePath::Work);
+    manager.set_option(&mut host, "mode", OptionValue::Index(0));
+    let view = host.view.clone().unwrap();
+    let mut overlay = Overlay::new(&view);
+    manager.active().draw_overlay(&host, &mut overlay);
+    let Some(OverlayItem::Path { figures, .. }) = overlay.items.first() else { panic!("{:?}", overlay.items.first()) };
+    assert_eq!(figures[0].start, view.doc_to_screen(Point::new(2.0, 2.0)));
+}
+
+/// Held anchors and sub-paths are found by identity, not by value: a coincident corner or an edited copy doesn't
+/// take their place.
+#[test]
+fn path_selections_hold_their_own_items() {
+    let mut host = path_host();
+    let doc = host.document.as_mut().unwrap();
+    // Two contours sharing a corner at (10, 4).
+    doc.work_path = Some(VectorPath {
+        sub_paths: vec![corner_path(&[(4.0, 4.0), (10.0, 4.0), (10.0, 10.0)], true), corner_path(&[(10.0, 4.0), (16.0, 4.0), (16.0, 10.0)], true)],
+        ..VectorPath::default()
+    });
+    doc.active_path = Some(ActivePath::Work);
+    let mut manager = ToolManager::new(&host);
+    let point = |h: &TestHost, s: usize, i: usize| h.document.as_ref().unwrap().work_path.as_ref().unwrap().sub_paths[s].anchors[i].point;
+    // Direct Selection takes the first contour's corner at (10, 4).
+    manager.select(&mut host, ToolId::DirectSelection);
+    manager.pointer_down(&mut host, &screen_at(10.0, 4.0));
+    manager.pointer_up(&mut host, &screen_at(10.0, 4.0));
+    // Path Selection moves that first contour away.
+    manager.select(&mut host, ToolId::PathSelection);
+    manager.pointer_down(&mut host, &screen_at(5.0, 5.0));
+    manager.pointer_move(&mut host, &screen_at(5.0, 7.0));
+    manager.pointer_up(&mut host, &screen_at(5.0, 7.0));
+    assert_eq!(point(&host, 0, 1), Point::new(10.0, 6.0));
+    // Back in Direct Selection, Right moves the corner it took, not the other contour's at (10, 4).
+    manager.select(&mut host, ToolId::DirectSelection);
+    manager.key_down(&mut host, Key::Right, Modifiers::default());
+    assert_eq!(point(&host, 0, 1), Point::new(11.0, 6.0));
+    assert_eq!(point(&host, 1, 0), Point::new(10.0, 4.0));
+    // Path Selection Alt-copies the second contour (selecting the copy), an anchor of the copy is deleted, and
+    // Delete removes the copy, not the original.
+    manager.select(&mut host, ToolId::PathSelection);
+    manager.pointer_down(&mut host, &screen_at(15.0, 5.0));
+    let alt = ToolInput { modifiers: Modifiers { alt: true, ..Modifiers::default() }, ..screen_at(15.0, 5.0) };
+    manager.pointer_down(&mut host, &alt);
+    manager.pointer_up(&mut host, &alt);
+    let doc = host.document.as_mut().unwrap();
+    let path = doc.work_path.as_mut().unwrap();
+    assert_eq!(path.sub_paths.len(), 3);
+    path.sub_paths[2].anchors.remove(2);
+    manager.key_down(&mut host, Key::Delete, Modifiers::default());
+    let path = host.document.as_ref().unwrap().work_path.as_ref().unwrap();
+    assert_eq!(path.sub_paths.len(), 2);
+    assert_eq!(path.sub_paths[1].anchors.len(), 3, "the original contour stays");
+}
+
+/// A held anchor follows its path when the path moves to another place in the document: the work path saved as a
+/// path, an earlier saved path deleted (C#'s tools hold the objects).
+#[test]
+fn a_held_anchor_follows_its_path_to_another_slot() {
+    let mut host = path_host();
+    let doc = host.document.as_mut().unwrap();
+    doc.work_path = Some(VectorPath { sub_paths: vec![corner_path(&[(4.0, 4.0), (10.0, 4.0)], false)], ..VectorPath::default() });
+    doc.active_path = Some(ActivePath::Work);
+    let mut manager = ToolManager::new(&host);
+    manager.select(&mut host, ToolId::DirectSelection);
+    manager.pointer_down(&mut host, &screen_at(10.0, 4.0));
+    manager.pointer_up(&mut host, &screen_at(10.0, 4.0));
+    // Save the work path behind another saved path, as Paths > Save Path does with the same path.
+    let doc = host.document.as_mut().unwrap();
+    let work = doc.work_path.take().unwrap();
+    doc.paths.push(NamedPath { name: "Other".into(), path: VectorPath { sub_paths: vec![corner_path(&[(20.0, 20.0), (24.0, 20.0)], false)], ..VectorPath::default() } });
+    doc.paths.push(NamedPath { name: "Path 1".into(), path: work });
+    doc.active_path = Some(ActivePath::Saved(1));
+    assert!(manager.key_down(&mut host, Key::Right, Modifiers::default()));
+    assert_eq!(host.document.as_ref().unwrap().paths[1].path.sub_paths[0].anchors[1].point, Point::new(11.0, 4.0));
+    // Delete the earlier saved path: the one held moves to index 0.
+    let doc = host.document.as_mut().unwrap();
+    doc.paths.remove(0);
+    doc.active_path = Some(ActivePath::Saved(0));
+    assert!(manager.key_down(&mut host, Key::Right, Modifiers::default()));
+    assert_eq!(host.document.as_ref().unwrap().paths[0].path.sub_paths[0].anchors[1].point, Point::new(12.0, 4.0));
+}
+
+/// The Type tools' overlay: the drag's rectangle once it is longer than 4 pixels, and the paragraph box in the accent
+/// colour while its text is edited.
+#[test]
+fn type_tool_overlay() {
+    let mut host = path_host();
+    let mut manager = ToolManager::new(&host);
+    manager.select(&mut host, ToolId::HorizontalType);
+    let lines = |manager: &mut ToolManager, host: &mut TestHost| -> Vec<OverlayPen> {
+        manager.draw_overlay(host).into_iter().map(|i| match i {
+            OverlayItem::Line { pen, .. } => pen,
+            other => panic!("{other:?}"),
+        }).collect()
+    };
+    manager.pointer_down(&mut host, &screen_at(2.0, 2.0));
+    manager.pointer_move(&mut host, &screen_at(4.0, 4.0));
+    assert!(lines(&mut manager, &mut host).is_empty(), "under 4 pixels");
+    manager.pointer_move(&mut host, &screen_at(20.0, 14.0));
+    assert_eq!(lines(&mut manager, &mut host), vec![OverlayPen::Light; 4]);
+    manager.pointer_up(&mut host, &screen_at(20.0, 14.0));
+    assert!(host.is_text_editing());
+    assert_eq!(lines(&mut manager, &mut host), vec![OverlayPen::Accent; 4]);
+    // Committing through the manager (another tool, or Enter) ends the editing; the empty layer goes.
+    manager.commit(&mut host);
+    assert!(!host.is_text_editing());
+    assert!(lines(&mut manager, &mut host).is_empty());
+    assert_eq!(host.document.as_ref().unwrap().root().children().len(), 1);
+}
+
+/// `finish_mask_editing` on its own, as the window calls it: a committed text becomes the selection and its layer
+/// goes; a blank one only goes.
+#[test]
+fn type_mask_finishes_into_the_selection() {
+    let mut host = one_layer_host();
+    let text = TextContent { text: "W".into(), font_size: 20.0, position: Point::new(2.0, 2.0), box_size: sharex_photo_editor::Size::new(28.0, 20.0), ..TextContent::default() };
+    let add = |host: &mut TestHost, text: TextContent| {
+        let layer = Layer::text("Mask", text);
+        let id = layer.id();
+        host.document.as_mut().unwrap().add_layer(layer, None);
+        id
+    };
+    assert!(!finish_mask_editing(&mut TestHost::new(), 1, true), "no document");
+    let base = host.document.as_ref().unwrap().active_layer.unwrap();
+    assert!(!finish_mask_editing(&mut host, base, true), "not a text layer");
+    assert!(host.document.as_ref().unwrap().find_layer(base).is_some());
+    let id = add(&mut host, TextContent { text: "  \n ".into(), ..text.clone() });
+    assert!(finish_mask_editing(&mut host, id, true));
+    let doc = host.document.as_ref().unwrap();
+    assert!(doc.find_layer(id).is_none() && doc.selection().is_none());
+    assert_eq!(doc.history().entries().len(), 1);
+
+    if sharex_photo_editor::font::families().is_empty() {
+        println!("no font is installed: skipping the type mask's selection");
+        return;
+    }
+    let id = add(&mut host, text);
+    assert!(finish_mask_editing(&mut host, id, true));
+    let doc = host.document.as_ref().unwrap();
+    assert!(doc.find_layer(id).is_none());
+    let selection = doc.selection().expect("a selection");
+    assert!(selection.data().contains(&255));
+    assert_eq!(doc.history().current().unwrap().name, sharex_l10n::tr(sharex_l10n::photo_editor::TypeTools_TypeMask));
+}
+
+/// Editing only text layers; after an undo the edited layer is no longer the document's, and the editing keeps the
+/// box's text to itself (C#'s detached layer object) instead of writing into the layer the undo brought back.
+#[test]
+fn text_editing_lets_go_of_a_replaced_layer() {
+    let mut host = one_layer_host();
+    let base = host.document.as_ref().unwrap().active_layer.unwrap();
+    assert!(TextEditing::begin(&mut host, base, false).is_none(), "not a text layer");
+
+    let layer = Layer::text("Note", TextContent { text: "Old".into(), ..TextContent::default() });
+    let id = layer.id();
+    let doc = host.document.as_mut().unwrap();
+    doc.add_layer(layer, None);
+    doc.commit("Add");
+    let mut editing = TextEditing::begin(&mut host, id, false).unwrap();
+    assert!(!host.document.as_ref().unwrap().find_layer(id).unwrap().visible, "inline editing hides the layer");
+    editing.set_text(&mut host, "New");
+    host.document.as_mut().unwrap().undo();
+    host.document.as_mut().unwrap().redo();
+    editing.set_text(&mut host, "Newer");
+    editing.end(&mut host, ToolId::HorizontalType, true);
+    let doc = host.document.as_ref().unwrap();
+    let layer = doc.find_layer(id).unwrap();
+    // The layer the redo brought back is as it was when its state was captured.
+    let LayerContent::Text(t) = &layer.content else { panic!() };
+    assert_eq!((t.text.as_str(), layer.visible), ("Old", true));
+    assert_eq!(doc.history().current().unwrap().name, sharex_l10n::tr(sharex_l10n::photo_editor::PropertiesPanel_EditTypeLayer));
+}
+
+/// How the edited layer left the document decides what a cancel does, as C#'s `RemoveLayer` on its old object: a
+/// layer deleted on its own has no parent, so nothing happens; one deleted with its group is still in that group, so
+/// its id leaves the selected layers.
+#[test]
+fn text_editing_ends_by_how_the_layer_left() {
+    for with_group in [false, true] {
+        let mut host = one_layer_host();
+        let doc = host.document.as_mut().unwrap();
+        let root = doc.root().id();
+        let group = Layer::group("Group");
+        let group_id = group.id();
+        doc.add_to_group(root, group, None);
+        let layer = Layer::text("Note", TextContent { text: "Abc".into(), ..TextContent::default() });
+        let id = layer.id();
+        doc.add_to_group(group_id, layer, None);
+        doc.active_layer = Some(id);
+        let mut editing = TextEditing::begin(&mut host, id, true).unwrap();
+        let doc = host.document.as_mut().unwrap();
+        doc.remove_layer(if with_group { group_id } else { id });
+        doc.selected_layer_ids.insert(id);
+        // The window's invalidation after the command.
+        editing.sync(&mut host);
+        editing.end(&mut host, ToolId::HorizontalType, false);
+        let doc = host.document.as_ref().unwrap();
+        assert_eq!(doc.selected_layer_ids.contains(&id), !with_group, "with_group={with_group}");
+        assert_eq!(doc.root().children().len(), if with_group { 1 } else { 2 });
+    }
+}
+
+/// With tracking C# draws each character with its own `DrawText`, so characters the tracking makes overlap build up:
+/// two coinciding letters at half alpha reach three quarters, where one fill of their outline stays at half.
+#[test]
+fn tracked_characters_blend_one_by_one() {
+    if sharex_photo_editor::font::families().is_empty() {
+        println!("no font is installed: skipping the tracked text");
+        return;
+    }
+    let base = TextContent { text: "H".into(), font_size: 40.0, color: Color::rgba(0, 0, 0, 128), position: Point::new(4.0, 4.0), ..TextContent::default() };
+    let advance = base.font().measure_text("H");
+    let max_alpha = |t: &TextContent| {
+        let mut target = Pixmap::new(80, 80).unwrap();
+        t.render(&mut target, 0, 0);
+        target.data().chunks_exact(4).map(|p| p[3]).max().unwrap()
+    };
+    let single = max_alpha(&base);
+    // The second H lands on the first: the tracking takes back its whole advance.
+    let doubled = max_alpha(&TextContent { text: "HH".into(), tracking: -advance * 1000.0 / 40.0, ..base.clone() });
+    assert!((127..=129).contains(&single), "{single}");
+    assert!((190..=193).contains(&doubled), "{doubled}");
+    // Faux bold grows each glyph, filled once: still two blends where they overlap, as in Skia.
+    let bold = TextContent { faux_bold: true, ..base.clone() };
+    let bold_doubled = max_alpha(&TextContent { text: "HH".into(), tracking: -bold.font().measure_text("H") * 1000.0 / 40.0, ..bold.clone() });
+    assert!((127..=129).contains(&max_alpha(&bold)), "{}", max_alpha(&bold));
+    assert!((190..=193).contains(&bold_doubled), "{bold_doubled}");
+}
+
+/// Faux bold on a CFF font, whose outlines wind counter-clockwise: the outline is reversed before it joins its stroke,
+/// as Skia's stroke-and-fill does, so the grown stem is solid; unreversed, the two cancel along the stroke's inside.
+#[test]
+fn faux_bold_cff_stems_are_solid() {
+    if !sharex_photo_editor::font::Font::family_exists("Source Han Sans JP") {
+        println!("Source Han Sans JP is not installed: skipping the CFF faux bold stem");
+        return;
+    }
+    let text = TextContent {
+        text: "I".into(),
+        font_family: "Source Han Sans JP".into(),
+        font_size: 96.0,
+        faux_bold: true,
+        anti_alias: sharex_photo_editor::text::TextAntiAlias::None,
+        position: Point::new(8.0, 8.0),
+        ..TextContent::default()
+    };
+    let mut target = Pixmap::new(140, 160).unwrap();
+    text.render(&mut target, 0, 0);
+    let w = target.width() as usize;
+    let alpha: Vec<u8> = target.data().chunks_exact(4).map(|p| p[3]).collect();
+    let rows: Vec<usize> = (0..target.height() as usize).filter(|&y| alpha[y * w..(y + 1) * w].iter().any(|&a| a > 0)).collect();
+    assert!(!rows.is_empty(), "no ink");
+    let y = rows[rows.len() / 2];
+    let row = &alpha[y * w..(y + 1) * w];
+    let runs = row.windows(2).filter(|p| p[0] == 0 && p[1] > 0).count() + (row[0] > 0) as usize;
+    assert_eq!(runs, 1, "row {y}: {:?}", row.iter().map(|&a| (a > 0) as u8).collect::<Vec<_>>());
+}
+
+/// Faux bold grows each glyph on its own, as Skia does: a glyph that winds the other way (Cyrillic Э in Arial) does not
+/// turn the next one's outline round, so the I's stem is as solid beside it as alone.
+#[test]
+fn faux_bold_grows_each_glyph_on_its_own() {
+    if !sharex_photo_editor::font::Font::family_exists("Arial") {
+        println!("Arial is not installed: skipping the faux bold glyphs");
+        return;
+    }
+    let first_run = |text: &str| {
+        let t = TextContent {
+            text: text.into(),
+            font_family: "Arial".into(),
+            font_size: 140.0,
+            faux_bold: true,
+            anti_alias: sharex_photo_editor::text::TextAntiAlias::None,
+            position: Point::new(8.0, 8.0),
+            ..TextContent::default()
+        };
+        let mut target = Pixmap::new(260, 200).unwrap();
+        t.render(&mut target, 0, 0);
+        let w = target.width() as usize;
+        let alpha: Vec<u8> = target.data().chunks_exact(4).map(|p| p[3]).collect();
+        // The middle of the I's stem.
+        let rows: Vec<usize> = (0..target.height() as usize).filter(|&y| alpha[y * w..y * w + 40].iter().any(|&a| a > 0)).collect();
+        let y = rows[rows.len() / 2];
+        let row: Vec<bool> = alpha[y * w..(y + 1) * w].iter().map(|&a| a > 0).collect();
+        let start = row.iter().position(|&a| a).unwrap();
+        let end = start + row[start..].iter().position(|&a| !a).unwrap();
+        (y, start, end)
+    };
+    assert_eq!(first_run("I\u{42D}"), first_run("I"));
 }

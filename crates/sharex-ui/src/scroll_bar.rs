@@ -68,6 +68,9 @@ pub struct Geometry {
     /// The thumb's start from the bar's start and its length, or none when it doesn't fit the track (`Track` hides
     /// it then).
     pub thumb: Option<(f32, f32)>,
+    /// A line's and a page's step (`SmallChange`, `LargeChange`) when the viewer sets them ([`ScrollBar::steps`]);
+    /// otherwise [`SMALL_CHANGE`] and the viewport.
+    pub steps: Option<(f32, f32)>,
 }
 
 impl Geometry {
@@ -83,7 +86,13 @@ impl Geometry {
         let track = (len - 2.0 * SIZE).max(0.0);
         let thumb_len = (track * viewport / extent).max(SIZE);
         let thumb = (thumb_len <= track).then(|| (SIZE + (track - thumb_len) * offset / range, thumb_len));
-        Some(Geometry { len, viewport, extent, offset, thumb })
+        Some(Geometry { len, viewport, extent, offset, thumb, steps: None })
+    }
+
+    /// The bar with its viewer's own line and page steps, when it has them.
+    pub fn with_steps(mut self, steps: Option<(f32, f32)>) -> Geometry {
+        self.steps = steps;
+        self
     }
 
     fn range(&self) -> f32 {
@@ -124,13 +133,15 @@ impl Geometry {
         (offset + moved * self.range() / travel).clamp(0.0, self.range())
     }
 
-    /// The offset after one click of `part` at `offset`: a line is [`SMALL_CHANGE`], a page the viewport.
+    /// The offset after one click of `part` at `offset`: a line is [`SMALL_CHANGE`], a page the viewport, unless the
+    /// viewer set its own steps.
     pub fn step(&self, part: Part, offset: f32) -> f32 {
+        let (line, page) = self.steps.unwrap_or((SMALL_CHANGE, self.viewport));
         let delta = match part {
-            Part::LineBack => -SMALL_CHANGE,
-            Part::LineForward => SMALL_CHANGE,
-            Part::PageBack => -self.viewport,
-            Part::PageForward => self.viewport,
+            Part::LineBack => -line,
+            Part::LineForward => line,
+            Part::PageBack => -page,
+            Part::PageForward => page,
             Part::Thumb => 0.0,
         };
         (offset + delta).clamp(0.0, self.range())
@@ -492,12 +503,14 @@ struct BarState {
     reserved: bool,
     /// The open context menu and where it opened.
     menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
+    /// The viewer's line and page steps, as its last frame set them ([`ScrollBar::steps`]).
+    steps: Option<(f32, f32)>,
 }
 
 impl BarState {
     fn new() -> Self {
         let now = Instant::now();
-        Self { axes: [AxisState::new(now), AxisState::new(now)], presses: 0, reserved: false, menu: None }
+        Self { axes: [AxisState::new(now), AxisState::new(now)], presses: 0, reserved: false, menu: None, steps: None }
     }
 }
 
@@ -537,12 +550,14 @@ pub struct ScrollBar {
     padding_top: Option<f32>,
     /// Whether the viewer was laid out with space for an always-expanded bar ([`ScrollBar::reserved_in_layout`]).
     reserved_in_layout: Option<bool>,
+    /// The line and page steps, in the handle's offset units ([`ScrollBar::steps`]).
+    steps: Option<(f32, f32)>,
 }
 
 impl ScrollBar {
     #[track_caller]
     fn new<H: ScrollbarHandle + Clone>(handle: &H, vertical: bool, horizontal: bool) -> Self {
-        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0, padding_top: None, reserved_in_layout: None }
+        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0, padding_top: None, reserved_in_layout: None, steps: None }
     }
 
     /// Places the bar's zero-size layout anchor so that GPUI measures the content of a bordered viewer with `top`
@@ -560,6 +575,13 @@ impl ScrollBar {
     /// Puts the bar inside a viewer's border `width` wide, as the template puts the `ScrollViewer` inside the `Border`.
     pub fn inside_border(mut self, width: f32) -> Self {
         self.border = width;
+        self
+    }
+
+    /// A line's and a page's step, in the handle's offset units, for a viewer with its own `SmallChange` and
+    /// `LargeChange` (a standalone `ScrollBar`); the arrows, the track and the menu step by them.
+    pub fn steps(mut self, line: f32, page: f32) -> Self {
+        self.steps = Some((line, page));
         self
     }
 
@@ -761,6 +783,8 @@ impl Element for ScrollBar {
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Prepaint {
         let state = window.use_state(cx, |_, _| BarState::new());
+        let steps = self.steps;
+        state.update(cx, |s, _| s.steps = steps);
         // The viewer's own prepaint, which runs before its children's and before a later sibling's, has just set
         // these for this frame.
         let b = px(self.border);
@@ -783,7 +807,7 @@ impl Element for ScrollBar {
                     Orientation::Vertical => (b.size.height, viewport.size.height, content.height),
                     Orientation::Horizontal => (b.size.width, viewport.size.width, content.width),
                 };
-                Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), orientation.offset(&*self.handle))
+                Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), orientation.offset(&*self.handle)).map(|g| g.with_steps(steps))
             });
             let expansion = state.update(cx, |s, _| {
                 let a = &mut s.axes[i];
@@ -912,14 +936,14 @@ fn open_menu(state: &Entity<BarState>, i: usize, o: Orientation, handle: Rc<dyn 
 /// Runs a menu entry on bar `i` as it is now.
 #[allow(clippy::too_many_arguments)]
 fn run_command(state: &WeakEntity<BarState>, i: usize, o: Orientation, handle: &dyn ScrollbarHandle, command: Command, along: f32, view: gpui::EntityId, cx: &mut App) {
-    let Some(bounds) = state.upgrade().and_then(|s| s.read(cx).axes[i].frame) else { return };
+    let Some((bounds, steps)) = state.upgrade().and_then(|s| s.read(cx).axes[i].frame.map(|f| (f, s.read(cx).steps))) else { return };
     let viewport = handle.viewport_bounds().size;
     let content = handle.content_size();
     let (len, viewport, extent) = match o {
         Orientation::Vertical => (bounds.size.height, viewport.height, content.height),
         Orientation::Horizontal => (bounds.size.width, viewport.width, content.width),
     };
-    let Some(g) = Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), o.offset(handle)) else { return };
+    let Some(g) = Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), o.offset(handle)).map(|g| g.with_steps(steps)) else { return };
     if let Some(offset) = g.command(command, along) {
         o.set_offset(handle, offset);
         cx.notify(view);
@@ -1151,6 +1175,7 @@ fn start_repeat(state: &Entity<BarState>, o: Orientation, handle: Rc<dyn Scrollb
                     return false;
                 }
                 let Some(bounds) = a.frame else { return false };
+                let steps = state.read(cx).steps;
                 // The thumb has moved since the press: read where it is now.
                 let offset = o.offset(&*handle);
                 let viewport = handle.viewport_bounds().size;
@@ -1159,7 +1184,7 @@ fn start_repeat(state: &Entity<BarState>, o: Orientation, handle: Rc<dyn Scrollb
                     Orientation::Vertical => (bounds.size.height, viewport.height, content.height),
                     Orientation::Horizontal => (bounds.size.width, viewport.width, content.width),
                 };
-                let Some(g) = Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), offset) else { return false };
+                let Some(g) = Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), offset).map(|g| g.with_steps(steps)) else { return false };
                 let (along, across) = o.along_across(bounds.origin, window.mouse_position());
                 if g.part_at(along, across, 1.0) == Some(part) {
                     o.set_offset(&*handle, g.step(part, offset));
@@ -1345,6 +1370,10 @@ mod tests {
         assert_eq!(g.step(Part::PageForward, 0.0), 300.0);
         assert_eq!(g.step(Part::PageForward, 600.0), 700.0);
         assert_eq!(g.step(Part::PageBack, 200.0), 0.0);
+        // A viewer's own steps.
+        let g = g.with_steps(Some((24.0, 276.0)));
+        assert_eq!(g.step(Part::LineForward, 0.0), 24.0);
+        assert_eq!(g.step(Part::PageForward, 0.0), 276.0);
     }
 
     #[test]

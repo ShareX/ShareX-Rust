@@ -12,9 +12,25 @@
 //! ([`layout`]), what the start screen offers ([`start`]), the canvas's picture ([`picture`]) and the texts of the
 //! tabs and the status bar ([`documents`]).
 
+mod brush_library;
 mod canvas;
+mod clipboard;
+mod color_panel;
+mod layers_panel;
+mod palette_panel;
+mod panels;
+mod sprite_dialogs;
+mod timeline;
+mod timeline_input;
+mod preview_panel;
+mod thumbs;
+mod tiles_panel;
+mod command_palette;
+mod command_run;
+pub mod commands;
 pub mod documents;
 pub mod layout;
+mod menus;
 mod options;
 mod options_bar;
 mod overlays;
@@ -26,6 +42,7 @@ pub mod start;
 mod start_screen;
 mod tool_input;
 mod tool_overlays;
+mod toolbar;
 mod window;
 
 pub use window::PixelEditorWindow;

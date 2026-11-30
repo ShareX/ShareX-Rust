@@ -4,6 +4,9 @@
 
 mod table;
 
+/// Matching a keystroke to a gesture, for the window's key dispatch (the Pixel editor uses it too).
+pub use crate::menu_bar::keystroke_matches;
+
 use sharex_l10n::{photo_editor as s, tr, Key};
 use sharex_photo_editor::text::TextAntiAlias;
 use sharex_photo_editor::AdjustmentKind;
@@ -337,7 +340,19 @@ pub fn gpui_key(key: &str) -> String {
 /// Whether a keystroke is the gesture: the same key and exactly the same modifiers (`gesture.KeyModifiers ==
 /// modifiers`).
 pub fn matches(g: &Gesture, key: &str, ctrl: bool, shift: bool, alt: bool, meta: bool) -> bool {
-    g.ctrl == ctrl && g.shift == shift && g.alt == alt && g.meta == meta && gpui_key(&g.key) == key
+    g.ctrl == ctrl && g.shift == shift && g.alt == alt && g.meta == meta && (gpui_key(&g.key) == key || keypad_key(&g.key) == Some(key))
+}
+
+/// The name X11 and Wayland give a keypad key of Avalonia's (GPUI uses the keysym's: `KP_Add` is `add`).
+fn keypad_key(key: &str) -> Option<&'static str> {
+    match key {
+        "Add" => Some("add"),
+        "Subtract" => Some("subtract"),
+        "Multiply" => Some("multiply"),
+        "Divide" => Some("divide"),
+        "Decimal" => Some("decimal"),
+        _ => None,
+    }
 }
 
 /// `CommandRegistry.GetGesture`: the user's gesture for a command (an empty one removes it), else its default.

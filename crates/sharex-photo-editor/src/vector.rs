@@ -1,5 +1,7 @@
 //! Editable bezier paths for the pen tools, shape layers and saved paths (`Core/VectorPath.cs`).
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use tiny_skia::{Path, PathBuilder, PathSegment};
 
 use crate::geometry::{Matrix, Point, Rect};
@@ -45,24 +47,51 @@ impl FillType {
     }
 }
 
+/// The source of anchor and sub-path ids.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A path anchor with absolute in and out handles; a handle equal to the point means no handle (`PathAnchor`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// Each anchor has an id no other anchor made in this process has, which copies keep: the tools hold anchors by it,
+/// as C#'s hold the objects. Equality leaves it out, and the project file doesn't store it.
+#[derive(Clone, Copy, Debug)]
 pub struct PathAnchor {
     pub point: Point,
     pub r#in: Point,
     pub out: Point,
     /// Smooth anchors keep their handles collinear when one handle moves.
     pub smooth: bool,
+    id: u64,
+}
+
+impl PartialEq for PathAnchor {
+    fn eq(&self, other: &Self) -> bool {
+        self.point == other.point && self.r#in == other.r#in && self.out == other.out && self.smooth == other.smooth
+    }
 }
 
 impl PathAnchor {
     /// An anchor without handles.
     pub fn corner(point: Point) -> Self {
-        Self { point, r#in: point, out: point, smooth: false }
+        Self { point, r#in: point, out: point, smooth: false, id: next_id() }
     }
 
     pub fn new(point: Point, in_handle: Point, out_handle: Point, smooth: bool) -> Self {
-        Self { point, r#in: in_handle, out: out_handle, smooth }
+        Self { point, r#in: in_handle, out: out_handle, smooth, id: next_id() }
+    }
+
+    /// The anchor's identity (see the type's notes).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The same anchor as a new object (`Clone()`): another id.
+    pub fn duplicate(&self) -> Self {
+        Self { id: next_id(), ..*self }
     }
 
     pub fn has_in(&self) -> bool {
@@ -86,14 +115,42 @@ impl PathAnchor {
     }
 }
 
-/// One open or closed run of anchors (`SubPath`).
-#[derive(Clone, Debug, Default, PartialEq)]
+/// One open or closed run of anchors (`SubPath`). Like [`PathAnchor`], it has an id that copies keep and equality
+/// leaves out.
+#[derive(Clone, Debug)]
 pub struct SubPath {
     pub anchors: Vec<PathAnchor>,
     pub closed: bool,
+    id: u64,
+}
+
+impl Default for SubPath {
+    fn default() -> Self {
+        Self::new(Vec::new(), false)
+    }
+}
+
+impl PartialEq for SubPath {
+    fn eq(&self, other: &Self) -> bool {
+        self.anchors == other.anchors && self.closed == other.closed
+    }
 }
 
 impl SubPath {
+    pub fn new(anchors: Vec<PathAnchor>, closed: bool) -> Self {
+        Self { anchors, closed, id: next_id() }
+    }
+
+    /// The sub-path's identity.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The same sub-path as new objects (`SubPath.Clone()`): another id for it and for each anchor.
+    pub fn duplicate(&self) -> Self {
+        Self { anchors: self.anchors.iter().map(PathAnchor::duplicate).collect(), closed: self.closed, id: next_id() }
+    }
+
     pub fn segment_count(&self) -> usize {
         match self.anchors.len() {
             0 | 1 => 0,
@@ -171,7 +228,7 @@ impl VectorPath {
         let mut current: Option<usize> = None;
         let mut last = Point::default();
         let start_sub = |result: &mut VectorPath, start: Point| {
-            result.sub_paths.push(SubPath { anchors: vec![PathAnchor::corner(start)], closed: false });
+            result.sub_paths.push(SubPath::new(vec![PathAnchor::corner(start)], false));
             result.sub_paths.len() - 1
         };
         let p = |pt: tiny_skia::Point| Point::new(pt.x, pt.y);
@@ -367,7 +424,7 @@ impl VectorPath {
     /// A smooth sub-path through every point, as the curvature pen builds it (`FromCurvaturePoints`).
     pub fn from_curvature_points(points: &[Point], closed: bool) -> SubPath {
         let n = points.len();
-        let mut sub = SubPath { anchors: Vec::with_capacity(n), closed };
+        let mut sub = SubPath::new(Vec::with_capacity(n), closed);
         for (i, &p) in points.iter().enumerate() {
             if n < 3 {
                 sub.anchors.push(PathAnchor::corner(p));

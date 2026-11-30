@@ -229,6 +229,19 @@ pub fn system_crosshair() -> gpui::CursorStyle {
     }
 }
 
+/// No cursor (`StandardCursorType.None`), as the Photo editor's canvas shows while it draws the brush outline. GPUI
+/// cannot hide the cursor; outside Windows the crosshair stands in for it.
+pub fn hidden() -> gpui::CursorStyle {
+    #[cfg(windows)]
+    {
+        windows::HIDDEN
+    }
+    #[cfg(not(windows))]
+    {
+        gpui::CursorStyle::Crosshair
+    }
+}
+
 /// The four-way move cursor (`StandardCursorType.SizeAll`) of the toolbar drag handles. GPUI cannot name it; outside
 /// Windows the open hand stands in for it.
 pub fn size_all() -> gpui::CursorStyle {

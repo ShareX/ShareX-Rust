@@ -195,8 +195,14 @@ pub fn vsep() -> gpui::Div {
 /// `Button`: flat, a thin outline, radius 4, padding 10,2, at least 24 high, 12px text; the hover fill with a lighter
 /// outline, the pressed fill. A primary button's outline is the accent's border colour.
 pub fn button(id: impl Into<ElementId>, text: impl Into<SharedString>, accent_border: Option<Rgba8>) -> gpui::Stateful<gpui::Div> {
+    let text = text.into();
+    button_frame(id, text.clone(), accent_border).child(text)
+}
+
+/// [`button`] without its text, for a button that shows something else (named `name` for screen readers).
+pub fn button_frame(id: impl Into<ElementId>, name: impl Into<SharedString>, accent_border: Option<Rgba8>) -> gpui::Stateful<gpui::Div> {
     let border = accent_border.unwrap_or(BUTTON_BORDER);
-    sharex_ui::a11y::button(div().id(id), text.into())
+    sharex_ui::a11y::button(div().id(id), name.into())
         .flex_none()
         .min_h(px(24.0))
         .px(px(10.0))
@@ -235,6 +241,11 @@ pub fn icon_button(id: impl Into<ElementId>, tip: impl Into<SharedString>, key: 
 /// The frame of a `ComboBox` (and a field without focus of its own): the field fill, its outline, radius 2, at least
 /// 22 high; the outline lighter when hovered. A text box is [`field`], which shows the focus.
 pub fn frame(id: impl Into<ElementId>) -> gpui::Stateful<gpui::Div> {
+    frame_without_hover(id).hover(|s| s.border_color(hsla(FIELD_BORDER_HOVER)))
+}
+
+/// [`frame`] without its hover style, for a control that sets its own (GPUI takes one hover style per element).
+fn frame_without_hover(id: impl Into<ElementId>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_none()
@@ -245,30 +256,64 @@ pub fn frame(id: impl Into<ElementId>) -> gpui::Stateful<gpui::Div> {
         .bg(hsla(c::FIELD))
         .text_size(px(12.0))
         .text_color(hsla(c::TEXT))
-        .hover(|s| s.border_color(hsla(FIELD_BORDER_HOVER)))
 }
 
 /// A `ComboBox` closed: the field with the chosen text (padding 6,0,4,0) and the 8px drop-down glyph in the dim text
 /// colour, 6 from the right; hovered, a darker fill.
 pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32) -> gpui::Stateful<gpui::Div> {
+    // Fluent's glyph in an 8px box draws about 10 wide; the icon set's chevron has room round it, so 12.
+    combo(id, text, min_width, icon(sharex_icons::app::CHEVRON_DOWN, 12.0, c::TEXT_DIM).into_any_element())
+}
+
+/// [`combo_box`] with Fluent's own drop-down glyph, as the Layers panel's blend combo shows it: `ComboBoxIcon` in a
+/// 12 by 12 box (12 wide, its strokes under a pixel), in the dim text colour.
+pub fn combo_box_fluent(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32) -> gpui::Stateful<gpui::Div> {
+    combo(id, text, min_width, fluent_combo_glyph(c::TEXT_DIM).into_any_element())
+}
+
+/// Fluent's `ComboBoxIcon` (`M1939 486L2029 576L1024 1581L19 576L109 486L1024 1401Z`) fitted in 12 by 12, centred.
+fn fluent_combo_glyph(color: Rgba8) -> impl IntoElement {
+    const POINTS: [(f32, f32); 6] = [(1939.0, 486.0), (2029.0, 576.0), (1024.0, 1581.0), (19.0, 576.0), (109.0, 486.0), (1024.0, 1401.0)];
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let scale = 12.0 / 2010.0;
+            // Measured on the reference at 100%: the chevron sits half a pixel further right and higher
+            // than centring it in the box gives.
+            let top = (12.0 - 1095.0 * scale) / 2.0 - 0.5;
+            let (x0, y0) = (f32::from(bounds.origin.x) + 0.5, f32::from(bounds.origin.y));
+            let points = POINTS.map(|(x, y)| gpui::point(px(x0 + (x - 19.0) * scale), px(y0 + top + (y - 486.0) * scale)));
+            let mut path = gpui::PathBuilder::fill();
+            path.add_polygon(&points, true);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, hsla(color));
+            }
+        },
+    )
+    .size(px(12.0))
+}
+
+fn combo(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32, glyph: gpui::AnyElement) -> gpui::Stateful<gpui::Div> {
     let text: SharedString = text.into();
-    sharex_ui::a11y::name(frame(id), text.clone())
+    sharex_ui::a11y::name(frame_without_hover(id), text.clone())
         .min_w(px(min_width))
         .h(px(22.0))
-        .pl(px(6.0))
+        // Fluent's template draws the border beside the content, not round it: the 6 of padding counts from the
+        // outer edge.
+        .pl(px(5.0))
         .pr(px(4.0))
         .flex()
         .items_center()
         .gap(px(4.0))
-        .hover(|s| s.bg(hsla(COMBO_HOVER)))
+        .hover(|s| s.bg(hsla(COMBO_HOVER)).border_color(hsla(FIELD_BORDER_HOVER)))
         .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(text))
-        // Fluent's glyph in an 8px box draws about 10 wide; the icon set's chevron has room round it, so 12.
-        .child(div().mr(px(6.0)).child(icon(sharex_icons::app::CHEVRON_DOWN, 12.0, c::TEXT_DIM)))
+        .child(div().flex_none().mr(px(6.0)).child(glyph))
 }
 
 /// `CheckBox`: a 20px box (radius 2, the field fill and a grey outline; checked, light with a dark check) in a 20 high
 /// row, 6 before the 12px label. The theme's 14px `NormalRectangle` doesn't take in the C# app: captured, the box is 20
-/// square, Fluent's own size.
+/// square, Fluent's own size. A checked box's label is white (`CheckBoxForegroundChecked`, measured on the reference:
+/// the options bar's and the dialogs' checked labels are 255, unchecked ones the text colour).
 pub fn check_box(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
     let label: SharedString = label.into();
     let boxed = div().flex_none().size(px(20.0)).rounded(px(2.0)).border_1().flex().items_center().justify_center();
@@ -286,7 +331,7 @@ pub fn check_box(id: impl Into<ElementId>, label: impl Into<SharedString>, check
         .gap(px(6.0))
         .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
-        .text_color(hsla(c::TEXT))
+        .text_color(hsla(if checked { c::WHITE } else { c::TEXT }))
         .cursor_pointer()
         .child(boxed)
         .child(div().whitespace_nowrap().child(label))

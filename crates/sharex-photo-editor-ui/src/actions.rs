@@ -66,6 +66,7 @@ pub const PORTED: &[&str] = &[
     "window.options",
     "window.dock",
     "window.workspace.reset",
+    "layer.rename",
     "window.workspace.save",
     "window.nextDocument",
     "window.previousDocument",
@@ -170,7 +171,7 @@ impl PhotoEditorWindow {
     /// `Execute`: runs the command when it can run; one that fails (a bitmap too big to make, say) is reported with
     /// its text and why (`PhotoEditorWindow_CouldNotComplete`), as the reference's try/catch does.
     pub(crate) fn execute(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if Self::dialog_open(window, cx) {
+        if Self::dialog_open(window, cx) || self.tools.busy {
             return;
         }
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute_command(id, window, cx)));
@@ -220,6 +221,7 @@ impl PhotoEditorWindow {
                 }
             }
             "file.closeAll" => self.close_all(Box::new(|_, _, _, _| {}), window, cx),
+            "layer.rename" => self.rename_layer(None, sharex_l10n::photo_editor::EditorCommands_LayerProperties, window, cx),
             "file.save" | "file.saveAs" => self.save_document(id == "file.saveAs", Box::new(|_, _, _, _| {}), window, cx),
             "file.saveCopy" => self.save_copy(window, cx),
             "file.revert" => self.revert(window, cx),
@@ -242,13 +244,15 @@ impl PhotoEditorWindow {
                 cx.notify();
             }
             "color.swap" => {
-                std::mem::swap(&mut self.settings.foreground, &mut self.settings.background);
+                let (fg, bg) = (self.foreground, self.background);
+                self.set_foreground(bg);
+                self.set_background(fg);
                 cx.notify();
             }
             "color.reset" => {
                 // `ResetColors`: black and white.
-                self.settings.foreground = "#000000".into();
-                self.settings.background = "#FFFFFF".into();
+                self.set_foreground(sharex_photo_editor::color::Color::BLACK);
+                self.set_background(sharex_photo_editor::color::Color::WHITE);
                 cx.notify();
             }
             "view.screenMode" => self.cycle_screen_mode(window, cx),

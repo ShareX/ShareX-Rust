@@ -40,6 +40,22 @@ pub struct PhotoEditorWindow {
     pub(crate) menu_recent: Vec<std::path::PathBuf>,
     /// The dock's groups and what it keeps between frames.
     pub(crate) dock: crate::dock_view::DockState,
+    /// The Layers panel's state.
+    pub(crate) layers: crate::layers_panel::LayersPanel,
+    /// The Channels, Paths, Navigator and Info panels' state.
+    pub(crate) side: crate::side_panels::SidePanels,
+    /// The Color and Adjustments panels' state.
+    pub(crate) colors: crate::color_panels::ColorPanels,
+    /// The foreground and background colours with their alpha (`_foreground`, `_background`); the settings keep
+    /// their hex.
+    pub(crate) foreground: sharex_photo_editor::color::Color,
+    pub(crate) background: sharex_photo_editor::color::Color,
+    /// The tools and what the canvas keeps for them.
+    pub(crate) tools: crate::tool_host::ToolState,
+    /// The toolbar's open flyout and held press.
+    pub(crate) toolbar: crate::toolbar::ToolbarState,
+    /// The options bar's boxes, sliders and open popup.
+    pub(crate) options: crate::options_bar::OptionsBar,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
     closing_confirmed: bool,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
@@ -64,8 +80,8 @@ pub struct PhotoEditorWindow {
     pan_last: Option<(f32, f32)>,
     space_held: bool,
     /// The pointer's document position (`LastDocPoint`), shown in the status bar and the rulers.
-    last_doc_point: (f64, f64),
-    cursor_info: String,
+    pub(crate) last_doc_point: (f64, f64),
+    pub(crate) cursor_info: String,
     /// The flattened task document, taken when it closed (`TaskResult`).
     task_result: Option<image::RgbaImage>,
     window_title: String,
@@ -133,6 +149,12 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
     cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         let settings_panels = settings.panels.clone();
+        let (settings_foreground, settings_background) = (settings.foreground.clone(), settings.background.clone());
+        // `Settings.Swatches.AddRange(DefaultSwatches)` when the window opens with none.
+        let mut settings = settings;
+        if settings.swatches.is_empty() {
+            settings.swatches.extend(crate::color_panels::DEFAULT_SWATCHES.iter().map(|s| s.to_string()));
+        }
         let view = cx.new(|cx| PhotoEditorWindow {
             services,
             settings,
@@ -157,7 +179,15 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             menu_headers: Default::default(),
             menu_recent: Vec::new(),
             closing_confirmed: false,
-            dock: crate::dock_view::DockState::new(&settings_panels),
+            dock: crate::dock_view::DockState::new(crate::dock::from_settings(&settings_panels)),
+            layers: crate::layers_panel::LayersPanel::new(window, cx),
+            side: Default::default(),
+            colors: crate::color_panels::ColorPanels::new(window, cx),
+            tools: Default::default(),
+            toolbar: Default::default(),
+            options: Default::default(),
+            foreground: sharex_photo_editor::color::Color::parse_hex(&settings_foreground).unwrap_or(sharex_photo_editor::color::Color::BLACK),
+            background: sharex_photo_editor::color::Color::parse_hex(&settings_background).unwrap_or(sharex_photo_editor::color::Color::WHITE),
             outline: None,
             ants: Default::default(),
             pending_selection: None,
@@ -258,7 +288,7 @@ impl PhotoEditorWindow {
         if entry.task {
             self.task_result = Some(entry.flattened());
         }
-        for image in entry.display.take_all() {
+        for image in entry.display.take_all().into_iter().chain(entry.thumbs.take_all()).chain(entry.panel_thumbs.take_all()) {
             let _ = window.drop_image(image);
         }
         if let Some((_, _, image)) = self.zoomed.take_if(|(k, _, _)| k.doc == entry.id) {
@@ -477,7 +507,8 @@ impl PhotoEditorWindow {
     /// `OnClosing`: saves the settings, takes the task document's flattened image (`CaptureTaskResult`) and hands it
     /// back to the task.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if Self::dialog_open(window, cx) {
+        // `OnClosing` cancels while a tool's slow work runs (`IsBusy`).
+        if Self::dialog_open(window, cx) || self.tools.busy {
             return false;
         }
         // `OnClosing`: changed documents are asked about first, one by one; the window closes once they all closed.
@@ -499,7 +530,7 @@ impl PhotoEditorWindow {
             self.task_result = Some(entry.flattened());
         }
         for entry in &mut self.docs {
-            for image in entry.display.take_all() {
+            for image in entry.display.take_all().into_iter().chain(entry.thumbs.take_all()).chain(entry.panel_thumbs.take_all()) {
                 let _ = window.drop_image(image);
             }
         }
@@ -852,7 +883,20 @@ impl PhotoEditorWindow {
     }
 
     /// The canvas with the rulers above and to its left (`canvasGrid`), and the corner between them.
-    fn canvas_area(&mut self, rulers: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn canvas_area(&mut self, rulers: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (overlay, outline) = self.tool_overlay(window, cx);
+        let cursor = self.tool_cursor(outline);
+        // `OverlayContext.AccentBrush` is the ShareX accent (`ShareX.Color.Accent.Start`), its labels `AccentTextBrush`.
+        let palette = sharex_theme::photo_editor::palette(&Theme::get(cx).palette);
+        let accent = palette.accent_start;
+        let item_options = crate::doc_items::ItemOptions {
+            show_slices: self.settings.show_slices,
+            show_notes: self.settings.show_notes,
+            show_count: self.settings.show_count,
+            active_tool: self.active_tool(),
+            accent,
+            accent_text: palette.accent_text,
+        };
         let selection = self.pending_selection.take();
         let entry = self.active.map(|i| &self.docs[i]);
         let frame = entry.map(|e| CanvasFrame {
@@ -869,6 +913,9 @@ impl PhotoEditorWindow {
             pending_guide: None,
             zoomed: self.zoomed.as_ref().filter(|(k, _, _)| k.doc == e.id).map(|(_, r, image)| (*r, image.clone())),
             selection,
+            items: crate::doc_items::build(&e.doc, &crate::tool_host::tool_view(&e.view, e.ants_phase), &item_options),
+            overlay,
+            accent,
         });
         let marker = accent_border(cx);
         let ruler = |horizontal: bool| {
@@ -883,6 +930,7 @@ impl PhotoEditorWindow {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_pan_press))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_press))
             .on_mouse_move(cx.listener(Self::on_canvas_move))
+            .when(self.pan_last.is_none(), |d| d.cursor(cursor))
             .child(canvas::element(frame, self.canvas.clone()));
         let (h, v) = (ruler(true), ruler(false));
         let size = px(crate::ruler::SIZE);
@@ -950,7 +998,12 @@ impl PhotoEditorWindow {
                     .bg(hsla(if active { c::CHROME } else { c::TAB_INACTIVE }))
                     .when(active, |d| d.border_t_2().border_color(hsla(accent)))
                     .tooltip(tooltip(tip))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| v.activate(i, cx)))
+                    // The busy overlay is modal: a tool's slow work belongs to the document shown.
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| {
+                        if !v.tools.busy {
+                            v.activate(i, cx);
+                        }
+                    }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, window, cx| v.request_close(i, Box::new(|_, _, _, _| {}), window, cx)))
                     .child(div().whitespace_nowrap().text_color(hsla(if active { c::WHITE } else { c::TAB_INACTIVE_TEXT })).child(documents::tab_text(&entry.doc, entry.view.zoom)))
                     .child(close)
@@ -988,13 +1041,15 @@ impl PhotoEditorWindow {
         }
     }
 
-    /// `OnPointerPressed` with the left button: panning while Space is held; the tools come with the toolbar.
+    /// `OnPointerPressed` with the left button: panning while Space is held, else the tool's press.
     fn on_left_press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         if self.active.is_some() && self.space_held {
             self.pan_last = Some(self.canvas_point(e.position));
             cx.notify();
+            return;
         }
+        self.tool_press(e, window, cx);
     }
 
     fn on_pan_release(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -1018,15 +1073,16 @@ impl PhotoEditorWindow {
 
     /// `OnPointerMoved` over the canvas: the pointer's document position for the status bar and the rulers
     /// (`UpdateStatusForPointer`).
-    fn on_canvas_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(i) = self.active else { return };
-        if self.pan_last.is_some() {
+    fn on_canvas_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.is_none() {
             return;
         }
-        let (x, y) = self.canvas_point(e.position);
-        let doc = self.docs[i].view.screen_to_doc((x as f64, y as f64));
-        self.last_doc_point = doc;
-        self.cursor_info = documents::cursor_info(doc);
+        // A press being dragged hears the window's moves (below).
+        if self.pan_last.is_some() || self.tools.pointer_down {
+            return;
+        }
+        // The tool's move sets the snapped point for the status bar (`UpdateStatusForPointer`).
+        self.tool_move(e, window, cx);
         cx.notify();
     }
 
@@ -1055,35 +1111,103 @@ impl PhotoEditorWindow {
         if self.open_menu.is_some() {
             return;
         }
+        // `IsTextInput`: keys typed in a text or number box, or in an open combo list, are theirs.
+        if self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.layers.blend_open() || self.options_typing(window, cx) {
+            return;
+        }
+        if self.run_shortcut(e, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// The document point under the pointer last (`Canvas.LastDocPoint`).
+    pub(crate) fn last_doc_point(&self) -> (f64, f64) {
+        self.last_doc_point
+    }
+
+    /// The canvas's top left in the window.
+    pub(crate) fn canvas_geometry(&self) -> (f32, f32) {
+        let g = self.canvas.get();
+        (g.x, g.y)
+    }
+
+    /// Whether Space is held (`SpaceHeld`).
+    pub(crate) fn space_held(&self) -> bool {
+        self.space_held
+    }
+
+    /// Whether no main menu is open.
+    pub(crate) fn open_menu_is_none(&self) -> bool {
+        self.open_menu.is_none()
+    }
+
+    /// `OnKeyDownTunnel` past the text input check: Space starts a pan and a command's gesture runs it. Returns
+    /// whether the key was taken.
+    pub(crate) fn run_shortcut(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // `IsBusy`: no keys while a tool's slow work runs.
+        if self.tools.busy {
+            return true;
+        }
+        // While a stroke or drag is on, only modifier keys, Space, Escape and Enter reach the tool; commands wait.
+        if self.tools.pointer_down && !matches!(e.keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "space" | "escape" | "enter") {
+            return true;
+        }
         if e.keystroke.key == "space" {
             if !self.space_held {
                 self.space_held = true;
                 cx.notify();
             }
-            cx.stop_propagation();
-            return;
+            return true;
+        }
+        // `Tools.Active.KeyDown`, before the editor's commands.
+        if self.tool_key_down(e, window, cx) {
+            return true;
         }
         if let Some(id) = crate::menu_bar::command_for(&e.keystroke, self, cx) {
             // `Match` takes the key whether or not the command can run now.
-            cx.stop_propagation();
             if self.can_execute(id) {
                 self.execute(id, window, cx);
             }
+            return true;
         }
+        // `Tools.HandleShortcut`: a tool's letter, without Ctrl or Alt, selects it (Shift cycles its group).
+        is_tool_shortcut(&e.keystroke, &self.settings.hidden_tools) && self.tool_shortcut(&e.keystroke, window, cx)
     }
 
-    fn on_key_up(&mut self, e: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_up(&mut self, e: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if e.keystroke.key == "space" {
             self.space_held = false;
             cx.notify();
         }
+        self.tool_key_up(&e.keystroke, window, cx);
     }
+}
+
+/// Whether a key is a tool's one-letter shortcut (`ToolManager.HandleShortcut`): a letter some tool on the toolbar has
+/// (not one of the `HiddenTools`), without Ctrl or Alt.
+fn is_tool_shortcut(k: &gpui::Keystroke, hidden: &[String]) -> bool {
+    if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+        return false;
+    }
+    let mut chars = k.key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return false };
+    let letter = c.to_ascii_uppercase();
+    letter.is_ascii_uppercase()
+        && sharex_photo_editor::tools::default_layout()
+            .iter()
+            .flat_map(|(_, tools)| tools.iter())
+            .filter(|t| !hidden.iter().any(|h| *h == format!("{t:?}")))
+            .any(|t| sharex_photo_editor::tools::shortcut(*t) == Some(letter))
 }
 
 impl Render for PhotoEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let (font, line_height) = (theme.font_family, theme.line_height);
+        // `ActivateView`'s Deactivate and Activate, before anything is drawn for the document now active.
+        if self.tools.manager_made() {
+            self.sync_tool_document(window, cx);
+        }
         self.update_active(window);
         // The selection's edges for this frame; an overlay they no longer need leaves the GPU atlas now, also when
         // the last document closed.
@@ -1109,7 +1233,7 @@ impl Render for PhotoEditorWindow {
         }
         let dock_width = self.dock.live_width.unwrap_or(self.settings.dock_width());
         let canvas_area = div().flex_1().min_h_0().relative().map(|d| {
-            if vis.start_screen { d.child(start_screen::render(self, cx)) } else { d.flex().flex_col().child(self.canvas_area(vis.rulers, cx)) }
+            if vis.start_screen { d.child(start_screen::render(self, cx)) } else { d.flex().flex_col().child(self.canvas_area(vis.rulers, window, cx)) }
         });
         let tabs = self.tabs(cx);
         let center_width = self.dock.center_width();
@@ -1136,16 +1260,31 @@ impl Render for PhotoEditorWindow {
         if !vis.dock {
             self.dock.end_drags();
         }
-        let dock = vis.dock.then(|| (self.dock_gutter(dock_width, cx), self.dock_view(cx)));
+        // The Layers panel says whether it was drawn; a drag or an open list there ends when it isn't.
+        self.layers.drawn = false;
+        let dock = vis.dock.then(|| (crate::dock_view::dock_gutter(self, dock_width, cx), crate::dock_view::dock_view(self, window, cx)));
+        if !self.layers.drawn {
+            self.layers.hidden();
+        }
+        if !vis.toolbar {
+            self.toolbar = Default::default();
+        }
+        let toolbar = vis.toolbar.then(|| self.toolbar(toolbar_width(self.settings.toolbar_two_columns), cx));
+        if !vis.options {
+            self.close_options_popup();
+        }
+        let options_bar = vis.options.then(|| self.options_bar(window, cx));
         let body = div()
             .flex_1()
             .min_h_0()
             .flex()
-            .when(vis.toolbar, |d| d.child(div().flex_none().w(px(toolbar_width(self.settings.toolbar_two_columns))).mr(px(m::TOOLBAR_MARGIN_RIGHT)).bg(hsla(c::CHROME))))
+            .when_some(toolbar, |d, toolbar| d.child(div().flex_none().mr(px(m::TOOLBAR_MARGIN_RIGHT)).h_full().child(toolbar)))
             .child(center)
             .when_some(dock, |d, (gutter, dock)| d.child(gutter).child(div().flex_none().w(px(dock_width)).h_full().child(dock)));
         let menu_layer = self.menu_layer(cx);
-        let dock_menu = self.dock_menu_layer(cx);
+        let dock_menu = crate::dock_view::dock_menu_layer(self, cx);
+        let tool_flyout = self.toolbar_flyout_layer(cx);
+        let options_popup = self.options_popup_layer(cx);
         div()
             .id("photo-editor")
             .track_focus(&self.focus)
@@ -1161,11 +1300,18 @@ impl Render for PhotoEditorWindow {
             .on_key_down(cx.listener(Self::on_key_down))
             // A tab's right press opens its menu on the release, wherever in the window that is; a release outside
             // it forgets the press.
-            .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| v.right_release(e.position, window, cx)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| crate::dock_view::right_release(v, e.position, window, cx)))
             .on_mouse_up_out(MouseButton::Right, cx.listener(|v, _: &gpui::MouseUpEvent, _, _| v.dock.forget_right_press()))
             // Tab is the window's focus action (`TogglePanels` in the reference, which takes it before focus moves).
-            .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, _, cx| {
-                if v.open_menu.is_none() {
+            .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
+                // No Tab while a dialog is open, a tool's slow work runs or a press is dragged.
+                if Self::dialog_open(window, cx) || v.tools.busy || v.tools.pointer_down {
+                    return;
+                }
+                // In a text box Tab moves the keyboard on (`IsTextInput`).
+                if v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) {
+                    window.focus_next(cx);
+                } else if v.open_menu.is_none() {
                     v.toggle_panels(cx);
                 }
             }))
@@ -1190,17 +1336,50 @@ impl Render for PhotoEditorWindow {
                     .size_0(),
                 )
             })
+            // A tool's press keeps the pointer until it is released, wherever it goes: the window's moves and its
+            // release, heard on every frame (a release may come before the frame after the press is drawn) and before
+            // anything else can stop them.
+            .child({
+                let view = cx.entity().downgrade();
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        let (moved, released) = (view.clone(), view.clone());
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Capture {
+                                let _ = moved.update(cx, |v, cx| {
+                                    if v.tools.pointer_down {
+                                        v.tool_move(e, window, cx);
+                                    }
+                                });
+                            }
+                        });
+                        window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Capture && e.button == MouseButton::Left {
+                                let _ = released.update(cx, |v, cx| v.tool_release(e, window, cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            })
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_pan_release))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_pan_release))
             .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::on_pan_release))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_pan_release))
             .on_key_up(cx.listener(Self::on_key_up))
             .when(vis.title_bar, |d| d.child(self.title_bar(title_text, window, cx)))
-            .when(vis.options, |d| d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).bg(hsla(c::CHROME))))
+            .when_some(options_bar, |d, bar| {
+                // `_optionsHost`: 38 high with padding 6,3, 2 above the canvas area.
+                d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).px(px(6.0)).py(px(3.0)).bg(hsla(c::CHROME)).child(bar))
+            })
             .child(body)
             .child(status_bar(zoom, info, cursor_info, self.status_text.clone().unwrap_or_default(), line_height))
             .children(menu_layer)
             .children(dock_menu)
+            .children(tool_flyout)
+            .children(options_popup)
             // While a dialog is open, a press anywhere brings it to the front.
             .children(crate::dialogs::owner_blocker(window.window_handle(), cx))
             .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
@@ -1209,6 +1388,17 @@ impl Render for PhotoEditorWindow {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tools_letter_is_a_shortcut_unless_the_tool_is_hidden() {
+        let key = |k: &'static str| gpui::Keystroke::parse(k).unwrap();
+        assert!(super::is_tool_shortcut(&key("s"), &[]));
+        assert!(super::is_tool_shortcut(&key("shift-s"), &[]));
+        assert!(!super::is_tool_shortcut(&key("ctrl-s"), &[]));
+        assert!(!super::is_tool_shortcut(&key("x"), &[]), "no tool has X");
+        let hidden = ["CloneStamp".to_string(), "PatternStamp".to_string()];
+        assert!(!super::is_tool_shortcut(&key("s"), &hidden));
+    }
+
     #[test]
     fn toolbar_width_follows_the_columns() {
         assert_eq!(super::toolbar_width(true), 76.0);

@@ -85,7 +85,15 @@ pub struct PhotoDocument {
     changes: Changes,
     state_generation: u64,
     layers_generation: u64,
+    id: u64,
+    /// The layer the in-place text editing watches, and the layer generation in which [`Self::remove_layer`] took it
+    /// out, if it did: in C# such a layer object has no parent any more, which the editing needs to know once its layer
+    /// is gone.
+    watched: Option<(LayerId, Option<u64>)>,
 }
+
+/// The source of [`PhotoDocument::id`].
+static NEXT_DOCUMENT: AtomicU64 = AtomicU64::new(1);
 
 impl PhotoDocument {
     /// A document with a white Background layer (`new PhotoDocument(width, height)`).
@@ -130,6 +138,8 @@ impl PhotoDocument {
             changes: Changes::default(),
             state_generation: 0,
             layers_generation: 0,
+            id: NEXT_DOCUMENT.fetch_add(1, Ordering::Relaxed),
+            watched: None,
         };
         if create_background {
             let fill = background.unwrap_or(Color::WHITE);
@@ -188,6 +198,11 @@ impl PhotoDocument {
     /// The layer structure, the selection or other non-pixel state changed (`NotifyStructureChanged`).
     pub fn notify_structure_changed(&mut self) {
         self.changes.structure = true;
+    }
+
+    /// Whether anything changed since [`Self::take_changes`] last took it.
+    pub fn has_changes(&self) -> bool {
+        self.changes.structure || self.changes.pixels.is_some()
     }
 
     /// What changed since the last call.
@@ -358,6 +373,7 @@ impl PhotoDocument {
         let (parent, index) = self.location(id)?;
         let active_goes = self.active_layer.is_some_and(|a| a == id || self.is_descendant(a, id));
         let layer = self.children_mut(parent)?.remove(index);
+        self.note_removed(id);
         if active_goes {
             let children = self.children_of(parent);
             self.active_layer = if !children.is_empty() {
@@ -389,11 +405,36 @@ impl PhotoDocument {
         result
     }
 
+    /// A number no other document in this process has: what a tool keeps to tell its document from another one the
+    /// window shows (C#'s tools hold the objects themselves).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Goes up whenever a captured state replaces the document's: an undo, redo, history jump or snapshot restore
     /// ([`Self::restore_state`]). In C# that swaps in new layer and channel objects, so anything a tool held from
     /// before (a brush stroke's surface) no longer belongs to the document.
     pub fn state_generation(&self) -> u64 {
         self.state_generation
+    }
+
+    /// Records a layer as taken out itself (also one C# removes from a group that is already gone), if it is watched.
+    pub(crate) fn note_removed(&mut self, id: LayerId) {
+        if let Some((watched, removed)) = &mut self.watched
+            && *watched == id
+        {
+            *removed = Some(self.layers_generation);
+        }
+    }
+
+    /// Starts or stops watching a layer for [`Self::removed_in`].
+    pub(crate) fn watch_removal(&mut self, id: Option<LayerId>) {
+        self.watched = id.map(|id| (id, None));
+    }
+
+    /// The layer generation in which [`Self::remove_layer`] took the watched layer out, if it did.
+    pub(crate) fn removed_in(&self, id: LayerId) -> Option<u64> {
+        self.watched.filter(|(watched, _)| *watched == id).and_then(|(_, removed)| removed)
     }
 
     /// Goes up whenever the layer tree is replaced: with the state ([`Self::restore_state`]) or on its own

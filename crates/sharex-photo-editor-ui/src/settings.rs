@@ -140,7 +140,7 @@ pub enum Resample {
 }
 
 impl Resample {
-    const ALL: [Resample; 6] = [Resample::NearestNeighbor, Resample::Bilinear, Resample::Bicubic, Resample::BicubicSmoother, Resample::BicubicSharper, Resample::Lanczos];
+    pub(crate) const ALL: [Resample; 6] = [Resample::NearestNeighbor, Resample::Bilinear, Resample::Bicubic, Resample::BicubicSmoother, Resample::BicubicSharper, Resample::Lanczos];
     const NAMES: [&'static str; 6] = ["NearestNeighbor", "Bilinear", "Bicubic", "BicubicSmoother", "BicubicSharper", "Lanczos"];
 }
 

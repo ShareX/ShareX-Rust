@@ -7,6 +7,7 @@
 //! The parts land one pull request at a time; so far there is the window shell (title bar, menu bar, the empty
 //! toolbar, options bar, dock and status bar, the start screen) and its settings file.
 
+pub mod color_picker;
 pub mod commands;
 pub mod controls;
 pub mod dialogs;
@@ -14,12 +15,25 @@ mod file_commands;
 pub mod display;
 pub mod dock;
 mod doc_commands;
-mod dock_view;
+pub mod dock_view;
+pub mod form;
+mod history_panel;
+mod layers_panel;
+mod panel_commands;
+mod side_panels;
+mod color_panels;
+mod combo_list;
+mod doc_items;
+mod options_bar;
+mod overlay;
+mod tool_host;
+mod toolbar;
 pub mod documents;
 pub mod layout;
 pub mod ruler;
 pub mod settings;
 pub mod text_image;
+pub mod thumbnails;
 pub mod view;
 pub mod wheel;
 mod actions;

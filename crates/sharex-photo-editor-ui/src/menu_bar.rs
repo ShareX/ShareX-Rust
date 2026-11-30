@@ -38,6 +38,14 @@ pub fn menu_look(cx: &App) -> Rc<MenuLook> {
         hover_accent: true,
         check: palette.accent_icon,
         check_column: 16.0,
+        check_column_when_checked: false,
+        icon_column: 0.0,
+        icon_size: 16.0,
+        icon_gap: 0.0,
+        item_margin: (0.0, 0.0),
+        radio_dot: 8.0,
+        min_width: 0.0,
+        trailing_space: 0.0,
         check_gap: 8.0,
         gesture: over(0.6),
         gesture_size: 11.0,
@@ -143,7 +151,11 @@ fn dynamic_items(dynamic: Dynamic, editor: &PhotoEditorWindow, view: &WeakEntity
             .docs
             .iter()
             .enumerate()
-            .map(|(i, e)| FlyoutEntry::item(e.doc.display_name(), "", on(Rc::new(move |v, _, cx| v.activate(i, cx)))))
+            .map(|(i, e)| FlyoutEntry::item(e.doc.display_name(), "", on(Rc::new(move |v, _, cx| {
+                if !v.tools.busy {
+                    v.activate(i, cx);
+                }
+            }))))
             .collect(),
         // The effects library comes with the Filter menu's effects (#122, part 8): its header, empty for now.
         Dynamic::EffectsLibrary => vec![FlyoutEntry::parent(access_text(tr(s::EditorCommands_EffectsLibrary)).0, "", |_| Vec::new()).enabled(false)],
@@ -235,9 +247,15 @@ pub fn header_text(index: usize) -> String {
 /// character on the current layout, and with Shift the shifted character without Shift (Ctrl+Shift+; comes as Ctrl
 /// and `:` on a US layout), which GPUI's keyboard mapper gives for the gesture too.
 pub fn command_for(keystroke: &gpui::Keystroke, editor: &PhotoEditorWindow, cx: &App) -> Option<&'static str> {
+    commands::find_by(&editor.settings.shortcuts, |g| keystroke_matches(g, keystroke, cx)).map(|c| c.id.as_str())
+}
+
+/// Whether a keystroke is a gesture, as [`command_for`] matches them (the Pixel editor matches its own commands with
+/// it too).
+pub fn keystroke_matches(g: &commands::Gesture, keystroke: &gpui::Keystroke, cx: &App) -> bool {
     let m = &keystroke.modifiers;
     let mapper = cx.keyboard_mapper().clone();
-    commands::find_by(&editor.settings.shortcuts, |g| {
+    {
         if commands::matches(g, &keystroke.key, m.control, m.shift, m.alt, m.platform) {
             return true;
         }
@@ -264,8 +282,7 @@ pub fn command_for(keystroke: &gpui::Keystroke, editor: &PhotoEditorWindow, cx: 
         // there need the key code, which GPUI doesn't give.)
         let unmapped = inner.key == gesture.key && inner.modifiers == gesture.modifiers;
         unmapped && g.shift && us_shifted(symbol).is_some_and(|c| keystroke.key.chars().eq([c])) && !m.shift && m.control == g.ctrl && m.alt == g.alt && m.platform == g.meta
-    })
-    .map(|c| c.id.as_str())
+    }
 }
 
 #[cfg(test)]

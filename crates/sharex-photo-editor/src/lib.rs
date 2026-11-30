@@ -47,6 +47,7 @@ pub mod skia;
 pub mod style;
 pub mod transforms;
 pub mod shape;
+pub mod sk_path;
 pub mod surface;
 pub mod text;
 pub mod tools;
