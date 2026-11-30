@@ -15,6 +15,10 @@ sharex-imaging.workspace = true
 sharex-render.workspace = true
 # The project file (.sxpe, a zip of document.json and PNGs) and image import and export.
 image.workspace = true
+# Opening images as the C# app does where `image` stops short: a cut-off PNG's complete rows (`png`'s row reader) and
+# palette TIFFs (`tiff`, which `image` doesn't expand). The versions `image` already builds, so no new code.
+png = { version = "0.18", default-features = false }
+tiff = { version = "0.11", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
