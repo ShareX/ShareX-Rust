@@ -16,7 +16,7 @@ use sharex_theme::photo_editor::colors as c;
 use sharex_ui::{hsla, icon};
 
 use crate::controls;
-use crate::window::PhotoEditorWindow;
+use crate::window::{BarTip, PhotoEditorWindow};
 
 /// A `SliderNumber` row's slider (its number box is one of the bar's, [`PhotoEditorWindow::number_box`]).
 struct Row {
@@ -134,7 +134,7 @@ impl PhotoEditorWindow {
             .items_center()
             .gap(px(2.0))
             .hover(|s| s.bg(hsla(c::HOVER)))
-            .tooltip(crate::window::bar_tooltip(tr(s::OptionsBuilder_BrushPresetPickerTip)))
+            .bar_tip(tr(s::OptionsBuilder_BrushPresetPickerTip))
             .on_click(cx.listener(|v, _, window, cx| {
                 if v.tools.busy {
                     return;
@@ -262,7 +262,7 @@ impl PhotoEditorWindow {
                             // offset, so they start at the top.
                             .justify_start()
                             .hover(|s| s.bg(hsla(c::HOVER)))
-                            .tooltip(crate::window::bar_tooltip(name))
+                            .tooltip(crate::window::tooltip(name))
                             .on_click(cx.listener(move |v, _, window, cx| {
                                 // `set(preset.Clone())`, its size, then the flyout hides.
                                 v.close_brush_picker_in(window, cx);

@@ -116,24 +116,28 @@ pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) 
     move |window, cx| sharex_ui::tooltip::Tooltip::view_styled(text.clone(), tooltip_style(), window, cx)
 }
 
-/// The editor windows with one of their popups open (the options bar's or the toolbar's flyouts and menus).
-#[derive(Default)]
-struct PopupWindows(std::collections::HashSet<gpui::AnyWindowHandle>);
-
-impl gpui::Global for PopupWindows {}
-
-/// Whether `window` shows one of the editor's popups.
-pub(crate) fn popup_open_in(window: &Window, cx: &App) -> bool {
-    cx.try_global::<PopupWindows>().is_some_and(|p| p.0.contains(&window.window_handle()))
+thread_local! {
+    /// While the editor being drawn shows one of its toolbar's or options bar's popups (set at the top of its
+    /// render, read while the same render builds the bars).
+    static BAR_TIPS_HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// [`tooltip`] for the toolbar's and the options bar's controls: none while one of their popups is open. A popup's
-/// light-dismiss layer keeps the pointer from the controls under it (and Avalonia closes a tooltip on a press),
-/// where GPUI would show the tooltip of the control the popup was opened from over the popup.
-pub(crate) fn bar_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
-    let shown = tooltip(text);
-    move |window, cx| if popup_open_in(window, cx) { cx.new(|_| gpui::Empty).into() } else { shown(window, cx) }
+/// Whether the bars' controls go without tooltips this frame.
+pub(crate) fn bar_tips_hidden() -> bool {
+    BAR_TIPS_HIDDEN.with(|h| h.get())
 }
+
+/// [`tooltip`] for the toolbar's and the options bar's controls, left out while one of their popups is open: a popup's
+/// light-dismiss layer keeps the pointer from the controls under it (and Avalonia closes a tooltip on a press), where
+/// GPUI would show the tooltip of the control the popup was opened from over the popup. With no tooltip on the
+/// element, GPUI drops a pending or shown one.
+pub(crate) trait BarTip: gpui::StatefulInteractiveElement + Sized {
+    fn bar_tip(self, text: impl Into<SharedString>) -> Self {
+        if bar_tips_hidden() { self } else { self.tooltip(tooltip(text)) }
+    }
+}
+
+impl<E: gpui::StatefulInteractiveElement + Sized> BarTip for E {}
 
 /// Opens a Photo editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen.
 pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &mut App) -> anyhow::Result<WindowHandle<PhotoEditorWindow>> {
@@ -1297,18 +1301,15 @@ impl Render for PhotoEditorWindow {
         if !vis.toolbar {
             self.toolbar = Default::default();
         }
-        let toolbar = vis.toolbar.then(|| self.toolbar(toolbar_width(self.settings.toolbar_two_columns), cx));
         if !vis.options {
             self.close_options_popup();
         }
-        let popup = self.options_popup_open() || self.toolbar_flyout_open();
-        let here = window.window_handle();
-        let set = &mut cx.default_global::<PopupWindows>().0;
-        if popup {
-            set.insert(here);
-        } else {
-            set.remove(&here);
-        }
+        // A tool change resets the options bar first (its popups go with the old tool), then the bars know whether a
+        // popup of theirs is open while they are built.
+        let tool = self.active_tool();
+        self.options_for(tool);
+        BAR_TIPS_HIDDEN.with(|h| h.set(self.options_popup_open() || self.toolbar_flyout_open()));
+        let toolbar = vis.toolbar.then(|| self.toolbar(toolbar_width(self.settings.toolbar_two_columns), cx));
         let options_bar = vis.options.then(|| self.options_bar(window, cx));
         let body = div()
             .flex_1()

@@ -15,7 +15,7 @@ use sharex_theme::photo_editor::colors as c;
 use sharex_theme::Rgba8;
 use sharex_ui::{hsla, icon};
 
-use crate::window::PhotoEditorWindow;
+use crate::window::{BarTip, PhotoEditorWindow};
 
 /// A tool button's cell (`ButtonWidth`, `ButtonHeight`: the wrap panel's item size) and the button in it.
 const CELL: (f32, f32) = (34.0, 31.0);
@@ -195,7 +195,7 @@ impl PhotoEditorWindow {
                 .py(px(2.0))
                 .rounded(px(3.0))
                 .hover(|s| s.bg(hsla(c::HOVER)))
-                .tooltip(crate::window::bar_tooltip(tip))
+                .bar_tip(tip)
                 .on_click(cx.listener(|v, _, window, cx| {
                     if !v.tools.busy {
                         v.execute("window.toolsTwoColumns", window, cx);
@@ -250,7 +250,7 @@ impl PhotoEditorWindow {
             .justify_center()
             .when(checked, |d| d.bg(hsla(c::SELECTED)))
             .when(!checked, |d| d.hover(|s| s.bg(hsla(c::HOVER))))
-            .tooltip(crate::window::bar_tooltip(tip))
+            .bar_tip(tip)
             .on_click(cx.listener(move |v, _, window, cx| {
                 if v.can_execute(command) {
                     v.execute(command, window, cx);
@@ -297,13 +297,7 @@ impl PhotoEditorWindow {
             .justify_center()
             .when(checked, |d| d.bg(hsla(c::SELECTED)))
             .when(!checked, |d| d.hover(|s| s.bg(hsla(c::HOVER))))
-            .tooltip(move |window, cx| {
-                if crate::window::popup_open_in(window, cx) {
-                    cx.new(|_| gpui::Empty).into()
-                } else {
-                    cx.new(|_| ToolTip { title: title.clone(), hint: hint.clone() }).into()
-                }
-            })
+            .when(!crate::window::bar_tips_hidden(), |d| d.tooltip(move |_, cx| cx.new(|_| ToolTip { title: title.clone(), hint: hint.clone() }).into()))
             .on_click(cx.listener(move |v, _, window, cx| {
                 v.toolbar.hold = None;
                 if v.toolbar.flyout.is_none() {
@@ -500,13 +494,13 @@ fn swatch(id: &'static str, color: Rgba8, tip: String) -> gpui::Stateful<gpui::D
         .border_1()
         .border_color(hsla(SWATCH_OUTLINE))
         .cursor_pointer()
-        .tooltip(crate::window::bar_tooltip(tip))
+        .bar_tip(tip)
         .child(div().border_1().border_color(hsla(Rgba8::rgb(0xFFFFFF))).child(div().size(px(22.0)).bg(hsla(color))))
 }
 
 /// `CreateWidgetButton`: just the glyph, no chrome (`Button.swatch-icon`).
 fn widget_button(id: &'static str, tip: String, (w, h): (f32, f32), glyph: AnyElement) -> gpui::Stateful<gpui::Div> {
-    sharex_ui::a11y::button(div().id(id), tip.clone()).w(px(w)).h(px(h)).tooltip(crate::window::bar_tooltip(tip)).child(glyph)
+    sharex_ui::a11y::button(div().id(id), tip.clone()).w(px(w)).h(px(h)).bar_tip(tip).child(glyph)
 }
 
 /// `CreateSwapIcon`: two arrow heads and the curve between them on an 11px grid, in the text colour.
