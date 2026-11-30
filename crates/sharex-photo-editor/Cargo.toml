@@ -37,7 +37,7 @@ kurbo.workspace = true
 windows = { version = "0.62", features = ["Win32_Globalization", "Win32_Graphics_DirectWrite"] }
 
 # The default font of C#'s `SKTypeface.Default` on Linux: fontconfig's match for no family (`src/sys/fontconfig.rs`).
-# The binding GPUI's font-kit already builds, with `dlopen` so the library is loaded at run time: a system without
-# fontconfig still runs and keeps the fixed fallback list.
+# The binding GPUI's font-kit already builds, linked as font-kit links it: its `dlopen` feature would remove the linked
+# functions font-kit calls, and the app already needs libfontconfig through GPUI.
 [target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
-yeslogic-fontconfig-sys = { version = "6.0", features = ["dlopen"] }
+yeslogic-fontconfig-sys = "6.0"
