@@ -271,7 +271,8 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             v.track_placement(window);
             // `Opened`: the auto-save timer starts, then the question about sprites left by an editor that crashed.
             v.restart_auto_save(cx);
-            cx.defer_in(window, |v, window, cx| v.restore_recovered(window, cx));
+            let this = cx.entity();
+            window.on_next_frame(move |window, cx| this.update(cx, |v, cx| v.restore_recovered(window, cx)));
             cx.observe_window_bounds(window, |v, window, _| v.track_placement(window)).detach();
             cx.subscribe_in(&zoom_box, window, |v, _, e: &InputEvent, window, cx| v.zoom_box_event(e, window, cx)).detach();
             // `_antsTimer`: the selection's marching ants move every 160 ms while the window is open.

@@ -61,8 +61,10 @@ pub(crate) struct Recovery {
     session: Option<PathBuf>,
     lock: Option<File>,
     next: u32,
-    /// The copies being written, and the names of those that failed once it ends.
-    writing: Option<JoinHandle<Vec<String>>>,
+    /// The copies being written: the thread (giving the names of those that failed) and the names it writes.
+    writing: Option<(JoinHandle<Vec<String>>, Vec<String>)>,
+    /// Copies removed while they were being written, deleted once the writing ends (the thread would make them again).
+    removed: Vec<String>,
     /// How long a session folder without a lock yet counts as just made (30 seconds).
     fresh: Duration,
 }
@@ -106,12 +108,13 @@ impl Recovery {
     }
 
     fn in_folder(root: PathBuf) -> Self {
-        Self { root, entries: HashMap::new(), session: None, lock: None, next: 0, writing: None, fresh: Duration::from_secs(30) }
+        Self { root, entries: HashMap::new(), session: None, lock: None, next: 0, writing: None, removed: Vec::new(), fresh: Duration::from_secs(30) }
     }
 
-    /// The copies still being written have ended: those that failed are written again next time.
+    /// The copies still being written have ended (waiting at most `wait`): those that failed, or all of them when the
+    /// thread panicked, are written again next time, and the copies removed meanwhile are deleted now.
     fn finish_writing(&mut self, wait: Duration) -> bool {
-        let Some(handle) = self.writing.as_ref() else { return true };
+        let Some((handle, _)) = self.writing.as_ref() else { return true };
         let deadline = Instant::now() + wait;
         while !handle.is_finished() {
             if Instant::now() >= deadline {
@@ -119,11 +122,23 @@ impl Recovery {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let failed = self.writing.take().and_then(|h| h.join().ok()).unwrap_or_default();
-        for entry in self.entries.values_mut().filter(|e| failed.contains(&e.name)) {
-            entry.state = None;
+        if let Some((handle, names)) = self.writing.take() {
+            let failed = handle.join().unwrap_or(names);
+            for entry in self.entries.values_mut().filter(|e| failed.contains(&e.name)) {
+                entry.state = None;
+            }
+        }
+        for name in std::mem::take(&mut self.removed) {
+            self.delete_copy(&name);
         }
         true
+    }
+
+    /// Deletes a copy and its note.
+    fn delete_copy(&self, name: &str) {
+        let Some(session) = &self.session else { return };
+        let _ = std::fs::remove_file(session.join(format!("{name}{PROJECT_SUFFIX}")));
+        let _ = std::fs::remove_file(session.join(format!("{name}{INFO_SUFFIX}")));
     }
 
     /// `Backup`: writes a copy of every sprite whose changes aren't saved and changed since its last copy, and removes
@@ -158,6 +173,7 @@ impl Recovery {
             jobs.push(Job { name, state: state.clone(), title: sprite.title.clone(), file_path: sprite.file_path.clone(), info });
         }
         let Some(session) = self.session.clone().filter(|_| !jobs.is_empty()) else { return };
+        let names: Vec<String> = jobs.iter().map(|j| j.name.clone()).collect();
         self.writing = std::thread::Builder::new()
             .name("pixel-editor-recovery".into())
             .spawn(move || {
@@ -170,27 +186,37 @@ impl Recovery {
                 }
                 failed
             })
-            .ok();
+            .ok()
+            .map(|handle| (handle, names));
     }
 
-    /// Waits for copies still being written (`Flush`), at most ten seconds.
-    pub(crate) fn flush(&mut self) {
+    /// Waits for copies still being written (`Flush`), at most ten seconds; [`Self::dispose`] waits the same way.
+    #[cfg(test)]
+    fn flush(&mut self) {
         self.finish_writing(Duration::from_secs(10));
     }
 
-    /// `Remove`: deletes the copy of a sprite that was saved or closed.
+    /// `Remove`: deletes the copy of a sprite that was saved or closed; while copies are being written, once they are
+    /// (names only grow, so a late delete never meets a newer copy).
     pub(crate) fn remove(&mut self, id: u64) {
-        let Some(session) = self.session.clone() else { return };
+        if self.session.is_none() {
+            return;
+        }
         let Some(entry) = self.entries.remove(&id) else { return };
-        let _ = std::fs::remove_file(session.join(format!("{}{PROJECT_SUFFIX}", entry.name)));
-        let _ = std::fs::remove_file(session.join(format!("{}{INFO_SUFFIX}", entry.name)));
+        if self.finish_writing(Duration::ZERO) {
+            self.delete_copy(&entry.name);
+        } else {
+            self.removed.push(entry.name);
+        }
     }
 
-    /// `FindAbandoned`: the copies written by editors that are no longer running.
-    pub(crate) fn find_abandoned(&self) -> Vec<RecoveredSprite> {
+    /// `FindAbandoned`: the copies written by editors that are no longer running, and the folders they were found in
+    /// (to discard just those, [`Self::discard_abandoned`]).
+    pub(crate) fn find_abandoned(&self) -> (Vec<RecoveredSprite>, Vec<PathBuf>) {
         let mut found = Vec::new();
-        for folder in self.abandoned_sessions() {
-            let Ok(files) = std::fs::read_dir(&folder) else { continue };
+        let folders = self.abandoned_sessions();
+        for folder in &folders {
+            let Ok(files) = std::fs::read_dir(folder) else { continue };
             let mut projects: Vec<PathBuf> = files.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(PROJECT_SUFFIX)).collect();
             projects.sort();
             for project in projects {
@@ -204,24 +230,42 @@ impl Recovery {
                 found.push(RecoveredSprite { project_path: project, original_path: info.original_path.filter(|p| !p.is_empty()), title: info.title, saved_at });
             }
         }
-        found
+        (found, folders)
     }
 
-    /// `DiscardAbandoned`: deletes the folders of editors that are no longer running.
-    pub(crate) fn discard_abandoned(&self) {
-        for folder in self.abandoned_sessions() {
-            let _ = std::fs::remove_dir_all(folder);
+    /// `DiscardAbandoned`, for the folders that were offered: each is deleted unless an editor holds it by now. A
+    /// folder that became abandoned while the question was open is left for the next start, which offers it.
+    pub(crate) fn discard_abandoned(&self, folders: &[PathBuf]) {
+        for folder in folders {
+            if !crate::sys::is_locked(&folder.join(LOCK_NAME)) {
+                let _ = std::fs::remove_dir_all(folder);
+            }
         }
     }
 
-    /// `Dispose`: ends the session after a normal close; nothing needs recovering.
+    /// `Dispose`: ends the session after a normal close; nothing needs recovering. Copies still being written after
+    /// ten seconds are left to their thread, which deletes the session (still locked) once it ends.
     pub(crate) fn dispose(&mut self) {
-        self.flush();
-        self.lock = None;
+        let finished = self.finish_writing(Duration::from_secs(10));
+        let lock = self.lock.take();
         if let Some(session) = self.session.take() {
-            let _ = std::fs::remove_dir_all(session);
+            match self.writing.take() {
+                Some((handle, _)) if !finished => {
+                    let _ = std::thread::Builder::new().name("pixel-editor-recovery-end".into()).spawn(move || {
+                        let _ = handle.join();
+                        let _ = std::fs::remove_dir_all(&session);
+                        drop(lock);
+                    });
+                }
+                _ => {
+                    // The lock first: Windows deletes it as its handle closes, and the folder can't go before it.
+                    drop(lock);
+                    let _ = std::fs::remove_dir_all(session);
+                }
+            }
         }
         self.entries.clear();
+        self.removed.clear();
     }
 
     /// The session folders under the root that no running editor holds: not this one, its lock not held, and not
@@ -252,7 +296,14 @@ impl Recovery {
         }
         let session = self.root.join(session_name());
         std::fs::create_dir_all(&session).ok()?;
-        self.lock = Some(crate::sys::hold_lock(&session.join(LOCK_NAME)).ok()?);
+        match crate::sys::hold_lock(&session.join(LOCK_NAME)) {
+            Ok(lock) => self.lock = Some(lock),
+            // A folder without its lock would be taken as abandoned.
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&session);
+                return None;
+            }
+        }
         self.session = Some(session.clone());
         Some(session)
     }
@@ -305,8 +356,10 @@ impl crate::window::PixelEditorWindow {
     /// either way their copies go, unless the question is cancelled.
     pub(crate) fn restore_recovered(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
         use sharex_l10n::{pixel_editor as s, tr};
-        let found = self.recovery.find_abandoned();
+        let (found, folders) = self.recovery.find_abandoned();
         if found.is_empty() {
+            // Folders left with no copy (every sprite was saved or closed before the crash) go quietly.
+            self.recovery.discard_abandoned(&folders);
             return;
         }
         let names: Vec<String> = found
@@ -348,7 +401,7 @@ impl crate::window::PixelEditorWindow {
                             restored += 1;
                         }
                     }
-                    v.recovery.discard_abandoned();
+                    v.recovery.discard_abandoned(&folders);
                     if restored > 0 {
                         v.after_tool(cx);
                         v.backup_sprites();
@@ -410,20 +463,23 @@ mod tests {
         first.flush();
         assert_eq!(std::fs::metadata(session.join("001.sxpixel")).unwrap().modified().unwrap(), written);
         // While this editor runs, its own session isn't abandoned, to it or to another.
-        assert!(first.find_abandoned().is_empty());
+        assert!(first.find_abandoned().0.is_empty());
         let mut other = Recovery::in_folder(root.clone());
-        assert!(other.find_abandoned().is_empty());
+        assert!(other.find_abandoned().0.is_empty());
         // (The folder was just made; on Windows the lock file goes with its handle.)
         other.fresh = Duration::ZERO;
         // A crash: the lock goes with the process; the copies stay.
         first.lock = None;
-        let found = other.find_abandoned();
+        let (found, folders) = other.find_abandoned();
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].title.as_str(), found[0].original_path.as_deref()), ("Sketch", None));
         let restored = project::load_project(&found[0].project_path).unwrap();
         assert_eq!((restored.width(), restored.height()), (4, 4));
-        other.discard_abandoned();
-        assert!(!session.exists());
+        // A folder abandoned after the question was asked isn't discarded with the ones it offered.
+        let late = root.join("20261130-000000-late");
+        std::fs::create_dir_all(&late).unwrap();
+        other.discard_abandoned(&folders);
+        assert!(!session.exists() && late.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -450,6 +506,28 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_removed_while_it_is_being_written_is_deleted_once_the_writing_ends() {
+        let root = temp_root("race");
+        let mut recovery = Recovery::in_folder(root.clone());
+        let session = recovery.ensure_session().unwrap();
+        recovery.entries.insert(1, Entry { name: "001".into(), state: None });
+        // A writer that is still busy when the sprite is closed, then writes its copy.
+        let s2 = session.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            std::fs::write(s2.join("001.sxpixel"), b"x").unwrap();
+            std::fs::write(s2.join("001.json"), b"{}").unwrap();
+            Vec::new()
+        });
+        recovery.writing = Some((handle, vec!["001".into()]));
+        recovery.remove(1);
+        recovery.flush();
+        assert!(!session.join("001.sxpixel").exists() && !session.join("001.json").exists());
+        recovery.dispose();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn the_note_is_newtonsofts_and_reads_back() {
         let at = DateTime::parse_from_rfc3339("2026-11-30T07:42:10.5+00:00").unwrap().with_timezone(&Local);
         let json = info_json(Some(Path::new("C:/art/cat.png")), "cat", at);
@@ -462,6 +540,10 @@ mod tests {
         // C#'s note without a fraction, and one with no offset.
         assert!(parse_date("2026-11-30T07:42:10+01:00").is_some());
         assert!(parse_date("2026-11-30T07:42:10.1234567").is_some());
+        // A note as C# writes it (Newtonsoft, seven fraction digits and the offset, CRLF).
+        let csharp: Info = serde_json::from_str("{\r\n  \"OriginalPath\": \"C:\\\\art\\\\cat.png\",\r\n  \"Title\": \"cat\",\r\n  \"SavedAt\": \"2026-11-30T07:42:10.1234567+01:00\"\r\n}").unwrap();
+        assert_eq!((csharp.original_path.as_deref(), csharp.title.as_str()), (Some("C:\\art\\cat.png"), "cat"));
+        assert!(parse_date(csharp.saved_at.as_deref().unwrap()).is_some());
         let none: Info = serde_json::from_str(r#"{"OriginalPath":null,"Title":"x","SavedAt":"2026-11-30T07:42:10Z"}"#).unwrap();
         assert_eq!(none.original_path, None);
     }
