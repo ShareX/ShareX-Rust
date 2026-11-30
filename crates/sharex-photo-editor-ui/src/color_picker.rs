@@ -556,6 +556,8 @@ impl ColorPickerView {
             .items_center()
             .gap(px(4.0))
             .cursor_pointer()
+            // A radio button's label is white, checked or not (measured on the reference: 255 against the text's 217).
+            .text_color(hsla(c::WHITE))
             .child(glyph)
             .child(label)
             .on_click(cx.listener(move |v, _, _, cx| {
@@ -786,11 +788,13 @@ impl Render for ColorPickerView {
         // The values: H S B / R G B with their radio buttons, L a b, C M Y K, the hex.
         let row = |cells: Vec<AnyElement>| div().flex().items_center().gap(px(3.0)).children(cells);
         let unit = |text: &'static str, w: f32| div().flex_none().w(px(w)).child(text).into_any_element();
-        let mode_cell = |v: &Self, label: &'static str, mode: PickMode, id: BoxId, u: &'static str, window: &mut Window, cx: &mut Context<Self>| -> Vec<AnyElement> {
-            vec![div().flex_none().w(px(31.0)).child(v.radio(label, mode, cx)).into_any_element(), v.number_box(id, 48.0, window, cx), unit(u, 18.0)]
+        // The grid's columns (`Auto,Auto,18,12,Auto,Auto,Auto`, 3 apart), the auto ones as wide as they measure on the
+        // reference at 100%: the first 34, the fifth 32.
+        let mode_cell = |v: &Self, label: &'static str, mode: PickMode, id: BoxId, u: &'static str, width: f32, window: &mut Window, cx: &mut Context<Self>| -> Vec<AnyElement> {
+            vec![div().flex_none().w(px(width)).pl(px(4.0)).child(v.radio(label, mode, cx)).into_any_element(), v.number_box(id, 48.0, window, cx), unit(u, 18.0)]
         };
         let ink_cell = |v: &Self, label: &'static str, id: BoxId, window: &mut Window, cx: &mut Context<Self>| -> Vec<AnyElement> {
-            vec![div().flex_none().w(px(34.0)).flex().justify_end().pr(px(4.0)).child(label).into_any_element(), v.number_box(id, 48.0, window, cx), unit("%", 12.0)]
+            vec![div().flex_none().w(px(32.0)).flex().justify_end().pr(px(4.0)).child(label).into_any_element(), v.number_box(id, 48.0, window, cx), unit("%", 12.0)]
         };
         let gap = || div().flex_none().w(px(12.0)).into_any_element();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -799,16 +803,17 @@ impl Render for ColorPickerView {
             (("S:", PickMode::Saturation, BoxId::S, "%"), ("a:", PickMode::LabA, BoxId::LabA)),
             (("B:", PickMode::Brightness, BoxId::V, "%"), ("b:", PickMode::LabB, BoxId::LabB)),
         ] {
-            let mut cells = mode_cell(self, left.0, left.1, left.2, left.3, window, cx);
+            let mut cells = mode_cell(self, left.0, left.1, left.2, left.3, 34.0, window, cx);
             cells.push(gap());
-            let mut r = mode_cell(self, right.0, right.1, right.2, "", window, cx);
+            let mut r = mode_cell(self, right.0, right.1, right.2, "", 32.0, window, cx);
             r.pop();
             cells.extend(r);
             rows.push(row(cells).into_any_element());
         }
-        rows.push(div().h(px(4.0)).into_any_element());
+        // The 8 high row between the blocks.
+        rows.push(div().h(px(8.0)).into_any_element());
         for (left, ink) in [(("R:", PickMode::Red, BoxId::R), ("C:", BoxId::C)), (("G:", PickMode::Green, BoxId::G), ("M:", BoxId::M)), (("B:", PickMode::Blue, BoxId::B), ("Y:", BoxId::Y))] {
-            let mut cells = mode_cell(self, left.0, left.1, left.2, "", window, cx);
+            let mut cells = mode_cell(self, left.0, left.1, left.2, "", 34.0, window, cx);
             cells.push(gap());
             cells.extend(ink_cell(self, ink.0, ink.1, window, cx));
             rows.push(row(cells).into_any_element());
@@ -821,7 +826,7 @@ impl Render for ColorPickerView {
             .overflow_hidden()
             .child(sharex_ui::text_menu::input(gpui::component::Sizable::with_size(sharex_ui::fields::input(&self.hex), gpui::component::Size::XSmall), &self.hex));
         let mut last = vec![
-            div().flex_none().w(px(31.0)).flex().justify_end().pr(px(4.0)).child("#").into_any_element(),
+            div().flex_none().w(px(34.0)).flex().justify_end().pr(px(4.0)).child("#").into_any_element(),
             div().flex_none().w(px(48.0 + 3.0 + 18.0 + 3.0 + 12.0)).child(hex).into_any_element(),
         ];
         last.extend(ink_cell(self, "K:", BoxId::K, window, cx));
