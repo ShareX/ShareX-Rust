@@ -29,6 +29,12 @@
 //! a horizontal wheel, or the wheel with Shift, when the lines are wider than the room (`ScrollContentPresenter`
 //! swaps the delta for Shift); the plain wheel goes on to the section. Measured on the reference (#673): with lines
 //! wider than the room, the collapsed thumb at y=589..590 in the box 298..597, and the expanded row at y=577..592.
+//!
+//! Every box clips its text at that `PART_ScrollViewer`, inside its padding, and draws its bars there too, so a line
+//! that runs off sideways stops at the padding ([`clipped`], #726). Measured on the reference: History statistics
+//! (padding 8) clips at x=358..940 in the box 349..950, the Debug log (padding 9) at 23..826 in 13..836, and the
+//! syntax test's Response text (padding 7) at 225..890, its horizontal bar 225..890 and its thumb at the end reaching
+//! the end of its track.
 
 use crate::fields::text_box_for;
 use gpui::base::input::EditorScrollbarContext;

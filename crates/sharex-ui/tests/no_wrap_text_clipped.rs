@@ -29,7 +29,8 @@ fn state_name(line: &str) -> Option<&str> {
     let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
     let (name, after) = rest.split_at(end);
     let after = after.trim_start();
-    (!name.is_empty() && (after.starts_with('=') || after.starts_with(':'))).then_some(name)
+    let assigns = (after.starts_with('=') && !after.starts_with("==")) || (after.starts_with(':') && !after.starts_with("::"));
+    (!name.is_empty() && assigns).then_some(name)
 }
 
 /// The no-wrap states a file makes, by name, and the line each is on; centred boxes clip themselves.
