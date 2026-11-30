@@ -1977,3 +1977,32 @@ fn tracked_characters_blend_one_by_one() {
     assert!((127..=129).contains(&max_alpha(&bold)), "{}", max_alpha(&bold));
     assert!((190..=193).contains(&bold_doubled), "{bold_doubled}");
 }
+
+/// Faux bold on a CFF font, whose outlines wind counter-clockwise: the outline is reversed before it joins its stroke,
+/// as Skia's stroke-and-fill does, so the grown stem is solid; unreversed, the two cancel along the stroke's inside.
+#[test]
+fn faux_bold_cff_stems_are_solid() {
+    if !sharex_photo_editor::font::Font::family_exists("Source Han Sans JP") {
+        println!("Source Han Sans JP is not installed: skipping the CFF faux bold stem");
+        return;
+    }
+    let text = TextContent {
+        text: "I".into(),
+        font_family: "Source Han Sans JP".into(),
+        font_size: 96.0,
+        faux_bold: true,
+        anti_alias: sharex_photo_editor::text::TextAntiAlias::None,
+        position: Point::new(8.0, 8.0),
+        ..TextContent::default()
+    };
+    let mut target = Pixmap::new(140, 160).unwrap();
+    text.render(&mut target, 0, 0);
+    let w = target.width() as usize;
+    let alpha: Vec<u8> = target.data().chunks_exact(4).map(|p| p[3]).collect();
+    let rows: Vec<usize> = (0..target.height() as usize).filter(|&y| alpha[y * w..(y + 1) * w].iter().any(|&a| a > 0)).collect();
+    assert!(!rows.is_empty(), "no ink");
+    let y = rows[rows.len() / 2];
+    let row = &alpha[y * w..(y + 1) * w];
+    let runs = row.windows(2).filter(|p| p[0] == 0 && p[1] > 0).count() + (row[0] > 0) as usize;
+    assert_eq!(runs, 1, "row {y}: {:?}", row.iter().map(|&a| (a > 0) as u8).collect::<Vec<_>>());
+}

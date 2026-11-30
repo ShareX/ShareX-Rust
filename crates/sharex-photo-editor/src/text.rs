@@ -273,9 +273,7 @@ impl TextContent {
     }
 
     /// The text's outline in document coordinates with the layer transform (`GetTextPath`); with fake bold, Skia's
-    /// stroke-and-fill outline. Affine transforms only: a perspective transform gives `None`. Skia reverses an
-    /// outline that winds counter-clockwise before adding the stroke; TrueType glyphs (Segoe UI, Arial) never do, so
-    /// this does not, and fake bold on a CFF font's path keeps a hole along the inside of the stroke.
+    /// stroke-and-fill outline ([`embolden`]). Affine transforms only: a perspective transform gives `None`.
     pub fn text_path(&self) -> Option<Path> {
         let font = self.font();
         let mut pb = PathBuilder::new();
@@ -286,13 +284,7 @@ impl TextContent {
         }
         let mut path = pb.finish()?;
         if font.embolden {
-            let stroke = Stroke { width: font.embolden_width(), ..Stroke::default() };
-            if let Some(outline) = path.stroke(&stroke, 1.0) {
-                let mut both = PathBuilder::new();
-                both.push_path(&path);
-                both.push_path(&outline);
-                path = both.finish()?;
-            }
+            path = embolden(&path, font.embolden_width());
         }
         if self.transform.is_identity() { Some(path) } else { path.transform(self.transform_around_block().to_transform()?) }
     }
@@ -352,7 +344,7 @@ impl TextContent {
         let font = self.font();
         let mut fill = paint(self.color);
         fill.anti_alias = self.anti_alias != TextAntiAlias::None;
-        let bold = font.embolden.then(|| Stroke { width: font.embolden_width(), ..Stroke::default() });
+        let bold = font.embolden.then(|| font.embolden_width());
         for run in self.layout(&font) {
             // Each `DrawText` call blends on its own, so with tracking overlapping characters build up, as in C#.
             for (piece, at) in self.run_pieces(&font, &run.text, run.origin) {
@@ -361,15 +353,8 @@ impl TextContent {
                 let Some(mut path) = pb.finish() else { continue };
                 // Faux bold is the glyph's outline grown by a stroke, filled once as one shape (Skia emboldens the
                 // glyph path), so the fill and the stroke do not blend twice.
-                if let Some(stroke) = &bold
-                    && let Some(outline) = path.stroke(stroke, 1.0)
-                {
-                    let mut both = PathBuilder::new();
-                    both.push_path(&path);
-                    both.push_path(&outline);
-                    if let Some(grown) = both.finish() {
-                        path = grown;
-                    }
+                if let Some(width) = bold {
+                    path = embolden(&path, width);
                 }
                 fill_through(target, &path, &fill, transform);
             }
@@ -488,4 +473,76 @@ fn map_perspective(path: &Path, matrix: &Matrix) -> Option<Path> {
         pb.close();
     }
     pb.finish()
+}
+
+/// A glyph outline grown by a stroke of `width`, as Skia's stroke-and-fill emboldening builds it (`SkStroke` with
+/// `strokeAndFill`): the stroke's outline, then the outline itself, reversed first when its first direction is
+/// counter-clockwise (CFF glyphs) so that the two wind the same way and fill as one shape.
+fn embolden(path: &Path, width: f32) -> Path {
+    let stroke = Stroke { width, ..Stroke::default() };
+    let Some(outline) = path.stroke(&stroke, 1.0) else { return path.clone() };
+    let mut both = PathBuilder::new();
+    both.push_path(&outline);
+    match first_direction_clockwise(path) {
+        Some(false) => push_reversed(&mut both, path),
+        _ => both.push_path(path),
+    }
+    both.finish().unwrap_or_else(|| path.clone())
+}
+
+/// One contour's start, its segments as (controls, end) and whether it closes.
+type Contour = (tiny_skia::Point, Vec<(Vec<tiny_skia::Point>, tiny_skia::Point)>, bool);
+
+fn contours(path: &Path) -> Vec<Contour> {
+    let mut list: Vec<Contour> = Vec::new();
+    for segment in path.segments() {
+        match segment {
+            tiny_skia::PathSegment::MoveTo(p) => list.push((p, Vec::new(), false)),
+            tiny_skia::PathSegment::LineTo(p) => list.last_mut().unwrap().1.push((Vec::new(), p)),
+            tiny_skia::PathSegment::QuadTo(c, p) => list.last_mut().unwrap().1.push((vec![c], p)),
+            tiny_skia::PathSegment::CubicTo(c1, c2, p) => list.last_mut().unwrap().1.push((vec![c1, c2], p)),
+            tiny_skia::PathSegment::Close => list.last_mut().unwrap().2 = true,
+        }
+    }
+    list
+}
+
+/// `SkPathPriv::ComputeFirstDirection`: the direction of the contour holding the path's largest y (a hole may come
+/// first), from the sign of its area in y-down coordinates; `None` for a flat path.
+fn first_direction_clockwise(path: &Path) -> Option<bool> {
+    let mut best: Option<(f32, f64)> = None;
+    for (start, segments, _) in contours(path) {
+        let points: Vec<tiny_skia::Point> = std::iter::once(start).chain(segments.iter().flat_map(|(c, p)| c.iter().copied().chain(std::iter::once(*p)))).collect();
+        let max_y = points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+        let area: f64 = (0..points.len())
+            .map(|i| {
+                let (a, b) = (points[i], points[(i + 1) % points.len()]);
+                a.x as f64 * b.y as f64 - b.x as f64 * a.y as f64
+            })
+            .sum();
+        if area != 0.0 && best.is_none_or(|(y, _)| max_y > y) {
+            best = Some((max_y, area));
+        }
+    }
+    best.map(|(_, area)| area > 0.0)
+}
+
+/// `SkPath::reverseAddPath`: the contours last to first, each traced backwards.
+fn push_reversed(pb: &mut PathBuilder, path: &Path) {
+    for (start, segments, closed) in contours(path).into_iter().rev() {
+        let end = segments.last().map_or(start, |(_, p)| *p);
+        pb.move_to(end.x, end.y);
+        for i in (0..segments.len()).rev() {
+            let to = if i == 0 { start } else { segments[i - 1].1 };
+            match segments[i].0.as_slice() {
+                [] => pb.line_to(to.x, to.y),
+                [c] => pb.quad_to(c.x, c.y, to.x, to.y),
+                [c1, c2] => pb.cubic_to(c2.x, c2.y, c1.x, c1.y, to.x, to.y),
+                _ => unreachable!(),
+            }
+        }
+        if closed {
+            pb.close();
+        }
+    }
 }
