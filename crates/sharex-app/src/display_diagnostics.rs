@@ -968,7 +968,7 @@ pub fn suggested_file_name(now: &chrono::DateTime<chrono::Local>) -> String {
 }
 
 /// The GPUI Kit version the workspace pins (`gpui-kit = "=…"` in the root `Cargo.toml`).
-pub const GPUI_KIT_VERSION: &str = "0.10.0";
+pub const GPUI_KIT_VERSION: &str = "0.12.0";
 
 #[cfg(test)]
 mod tests {
@@ -1080,7 +1080,7 @@ mod tests {
             "  Version:                      22.4 Dev",
             "  Build:                        Debug",
             "  Elevated:                     No",
-            "  GPUI Kit:                     0.10.0",
+            "  GPUI Kit:                     0.12.0",
             "  Process architecture:         X64",
             "  Language:                     en",
             "",

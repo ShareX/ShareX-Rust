@@ -9,8 +9,10 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-# UI. GPUI Kit pins the exact GPUI snapshot it was built against; pin GPUI Kit exactly as well.
-gpui = { package = "gpui-kit", version = "=0.10.0", default-features = false, features = ["component"] }
+# UI. GPUI Kit pins the exact GPUI snapshot it was built against; pin GPUI Kit exactly as well. With its default
+# features off, the engine (`gpui-pre`) and Linux X11 (`x11`) must be asked for. Its source, for debugging:
+# docs/rust/DEVELOPMENT.md, "GPUI Kit source".
+gpui = { package = "gpui-kit", version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "x11"] }
 
 # Internal crates.
 sharex-theme = { path = "crates/sharex-theme" }

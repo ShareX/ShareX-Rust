@@ -125,14 +125,6 @@ impl RoundedText {
     }
 }
 
-impl IntoElement for RoundedText {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for RoundedText {
     type RequestLayoutState = ();
     type PrepaintState = ();

@@ -200,14 +200,6 @@ pub struct TextClip {
     child: AnyElement,
 }
 
-impl IntoElement for TextClip {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for TextClip {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -317,14 +309,6 @@ struct SidewaysBar {
     reserved: bool,
 }
 
-impl IntoElement for SidewaysBar {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for SidewaysBar {
     type RequestLayoutState = ();
     type PrepaintState = Option<AnyElement>;
@@ -395,14 +379,6 @@ fn caret_line(caret: Bounds<Pixels>, text_area: Bounds<Pixels>) -> Bounds<Pixels
 /// child, so the text area has been laid out for this frame when it runs.
 struct CaretReveal {
     state: Entity<TextareaState>,
-}
-
-impl IntoElement for CaretReveal {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for CaretReveal {

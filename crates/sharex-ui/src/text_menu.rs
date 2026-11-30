@@ -440,14 +440,6 @@ pub struct FrameTarget {
     drop_down: f32,
 }
 
-impl IntoElement for FrameTarget {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for FrameTarget {
     type RequestLayoutState = ();
     type PrepaintState = (Hitbox, Rc<RefCell<Option<Link>>>);
@@ -643,14 +635,6 @@ impl TextBoxMenu {
     /// closes it. An entry inserts its pattern where the selection starts and gives the box the focus (`InsertText`).
     pub fn code_menu(mut self, entries: Vec<CodeEntry>) -> Self {
         self.kind = Kind::Code(Rc::new(entries));
-        self
-    }
-}
-
-impl IntoElement for TextBoxMenu {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
         self
     }
 }

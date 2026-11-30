@@ -787,14 +787,6 @@ impl ScrollbarHandle for TextAreaBars {
     }
 }
 
-impl IntoElement for ScrollBar {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 /// One bar as prepainted.
 struct BarFrame {
     orientation: Orientation,
