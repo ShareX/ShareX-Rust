@@ -25,7 +25,8 @@ use crate::window::PhotoEditorWindow;
 pub(crate) type Changed = Rc<dyn Fn(&mut App)>;
 
 /// The kinds whose editor is ported.
-pub(crate) const PORTED_KINDS: [AdjustmentKind; 19] = [
+pub(crate) const PORTED_KINDS: [AdjustmentKind; 20] = [
+    AdjustmentKind::ReplaceColor,
     AdjustmentKind::MatchColor,
     AdjustmentKind::HdrToning,
     AdjustmentKind::Levels,
@@ -64,6 +65,9 @@ pub(crate) struct Host {
     pub source: Option<Rc<tiny_skia::Pixmap>>,
     /// What Match Color reads of the editor, for that kind only.
     pub match_color: Option<Rc<MatchContext>>,
+    /// The editor is the Properties panel's, whose `Composite` C# repaints in place: Replace Color samples the image
+    /// as shown at the press, not `source`.
+    pub live: bool,
 }
 
 /// What Match Color's editor reads of the editor (`IEditorHost`): the target document, its active layer and selection,
@@ -711,6 +715,7 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
                     .into_any_element()
             });
         }
+        AdjustmentKind::ReplaceColor => replace_color_editor(form, settings.clone(), changed.clone(), &host, window, cx),
         AdjustmentKind::MatchColor => {
             // `MatchColorEditor`: the destination, the image options and the statistics, each its own form.
             let context = host.match_color.clone();
@@ -878,6 +883,309 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
 /// measures it.
 fn measures_target_when_made(context: Option<&MatchContext>, settings: &AdjustmentSettings) -> bool {
     !context.is_some_and(|c| c.live_target) || settings.get("target.meanL", f32::NAN).is_nan()
+}
+
+/// How a sampled colour changes the samples (`ReplaceColorEditor.SampleMode`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SampleMode {
+    Replace,
+    Add,
+    Subtract,
+}
+
+/// `ReplaceColorEditor.ApplySample`: a colour sampled in `mode` into the settings' samples and excluded colours.
+fn apply_sample(settings: &mut AdjustmentSettings, color: Color, mode: SampleMode) {
+    // `List.Remove`: the first equal one.
+    let remove = |list: &mut Vec<Color>| {
+        if let Some(i) = list.iter().position(|c| *c == color) {
+            list.remove(i);
+        }
+    };
+    match mode {
+        SampleMode::Add => {
+            remove(&mut settings.excluded_colors);
+            settings.sample_colors.push(color);
+        }
+        SampleMode::Subtract => {
+            remove(&mut settings.sample_colors);
+            if settings.sample_colors.is_empty() {
+                settings.sample_colors.push(color);
+            } else {
+                settings.excluded_colors.push(color);
+            }
+        }
+        SampleMode::Replace => {
+            settings.sample_colors.clear();
+            settings.excluded_colors.clear();
+            settings.sample_colors.push(color);
+        }
+    }
+}
+
+/// The Result swatch: the last sample shifted by the hue, saturation and lightness (`RefreshVisuals`).
+fn replace_result(settings: &AdjustmentSettings) -> Color {
+    let sample = settings.sample_colors.last().copied().unwrap_or(Color::BLACK);
+    let (r, g, b) = adjustments::shift_hsl(
+        sample.r as f32 / 255.0,
+        sample.g as f32 / 255.0,
+        sample.b as f32 / 255.0,
+        settings.get("hue", 0.0),
+        settings.get("saturation", 0.0) / 100.0,
+        settings.get("lightness", 0.0) / 100.0,
+    );
+    // `(byte)Math.Clamp(value * 255 + 0.5f, 0, 255)`.
+    let byte = |v: f32| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+    Color::rgb(byte(r), byte(g), byte(b))
+}
+
+/// `ReplaceColorEditor.CreateMask`: the affected area in grey, white fully replaced, black untouched.
+fn replace_mask(image: &tiny_skia::Pixmap, settings: &AdjustmentSettings) -> tiny_skia::Pixmap {
+    let mut mask = tiny_skia::Pixmap::new(image.width(), image.height()).expect("the thumbnail has a size");
+    let range = settings.get("fuzziness", 40.0);
+    // `Math.Max(1, v)` on floats: NaN wins.
+    let range = if range.is_nan() { range } else { range.max(1.0) };
+    let (samples, excluded) = (&settings.sample_colors, &settings.excluded_colors);
+    for (source, target) in image.data().chunks_exact(4).zip(mask.data_mut().chunks_exact_mut(4)) {
+        let pixel = sharex_photo_editor::color::load(source);
+        let coverage = if pixel >> 24 != 0 {
+            let (r, g, b, _) = sharex_photo_editor::color::unpack(pixel);
+            adjustments::replace_coverage(r, g, b, samples, excluded, range)
+        } else {
+            0.0
+        };
+        let gray = (coverage * 255.0) as u32;
+        sharex_photo_editor::color::store(target, 0xFF00_0000 | gray << 16 | gray << 8 | gray);
+    }
+    mask
+}
+
+/// The colour under a press at `(x, y)` in a `width` x `height` frame showing `source` (`GetPixel(...).WithAlpha(255)`).
+fn sample_at(source: &tiny_skia::Pixmap, x: f32, y: f32, width: f32, height: f32) -> Color {
+    let (sw, sh) = (source.width() as i32, source.height() as i32);
+    // In doubles, as Avalonia's `Point` is: in floats a whole-number product can land a column short.
+    let px = ((x as f64 / width as f64 * sw as f64) as i32).clamp(0, sw - 1);
+    let py = ((y as f64 / height as f64 * sh as f64) as i32).clamp(0, sh - 1);
+    // `SKBitmap.GetPixel`: Skia's own unpremultiply table, which rounds differently from tiny-skia's `demultiply`.
+    let i = (py as usize * source.width() as usize + px as usize) * 4;
+    let c = sharex_photo_editor::imaging::filter_ops::skia_unpremultiply(sharex_photo_editor::color::load(&source.data()[i..i + 4]));
+    Color::rgb(c.r, c.g, c.b)
+}
+
+/// The Replace Color preview's size: at most 240 on a side, never up, at least 1.
+fn replace_preview_size(width: i32, height: i32) -> (i32, i32) {
+    let scale = (240.0 / width.max(height) as f32).min(1.0);
+    (((width as f32 * scale) as i32).max(1), ((height as f32 * scale) as i32).max(1))
+}
+
+/// A 40 x 18 swatch with a grey outline (`ReplaceColorEditor.Swatch`).
+fn swatch(color: Color) -> gpui::Div {
+    div().flex_none().w(px(40.0)).h(px(18.0)).border_1().border_color(hsla(sharex_theme::Rgba8::rgb(0x808080))).bg(hsla(sharex_theme::Rgba8 { r: color.r, g: color.g, b: color.b, a: color.a }))
+}
+
+/// `ReplaceColorEditor`: the sampling tools and colour, Fuzziness, the preview of the selection or the image (which
+/// takes samples), then the replacement's hue, saturation and lightness and its result.
+fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings>>, changed: Changed, host: &Host, window: &mut Window, cx: &mut Context<FormView>) {
+    if settings.borrow().sample_colors.is_empty() {
+        settings.borrow_mut().sample_colors.push(host.foreground);
+    }
+    let mode = Rc::new(Cell::new(SampleMode::Replace));
+    let show_image = Rc::new(Cell::new(false));
+    let (source, live) = (host.source.clone(), host.live);
+    let thumbnail = source.as_ref().map(|s| {
+        let (w, h) = replace_preview_size(s.width() as i32, s.height() as i32);
+        Rc::new(sharex_photo_editor::transforms::resize_image_pixels(s, w, h, sharex_photo_editor::resample::ResampleMethod::Bilinear))
+    });
+    // The image the preview shows, made again on every change (`RefreshPreview`).
+    let shown: Rc<RefCell<crate::form::FormImage>> = Rc::default();
+    form.keep_image(shown.clone());
+    let refresh: Rc<dyn Fn(&mut Context<FormView>)> = {
+        let (settings, thumbnail, shown, show_image) = (settings.clone(), thumbnail.clone(), shown.clone(), show_image.clone());
+        Rc::new(move |cx| {
+            if let Some(thumbnail) = &thumbnail {
+                let image = if show_image.get() { crate::thumbnails::to_image(thumbnail) } else { crate::thumbnails::to_image(&replace_mask(thumbnail, &settings.borrow())) };
+                shown.borrow_mut().set(Some(image));
+            }
+            cx.notify();
+        })
+    };
+    // `Update`: the visuals, then `_changed()`.
+    let update: Rc<dyn Fn(&mut Context<FormView>)> = {
+        let (refresh, changed) = (refresh.clone(), changed.clone());
+        Rc::new(move |cx| {
+            refresh(cx);
+            changed(cx);
+        })
+    };
+    let add_slider = |form: &mut FormView, label: Key, key: &'static str, min: f64, max: f64, default: f64, window: &mut Window, cx: &mut Context<FormView>| {
+        let cell = Rc::new(Cell::new(settings.borrow().get(key, default as f32) as f64));
+        let row = form.slider_decimal(tr(label), min, max, cell.clone(), 1.0, "0", window, cx);
+        let (settings, update) = (settings.clone(), update.clone());
+        form.on_change(row, move |_, _, cx| {
+            settings.borrow_mut().set(key, cell.get() as f32);
+            update(cx);
+        });
+    };
+
+    // The buttons and radio buttons are tab stops, in this order: the three eyedroppers, the colour, Selection, Image.
+    let focus: Rc<[gpui::FocusHandle; 6]> = Rc::new(std::array::from_fn(|_| cx.focus_handle().tab_stop(true)));
+    form.full(|_, _, _| header_row(tr(s::ReplaceColorEditor_Selection)));
+    // The sample row: the three eyedroppers, then the colour, which opens the picker.
+    {
+        let (settings, mode, update, editor, focus) = (settings.clone(), mode.clone(), update.clone(), host.editor, focus.clone());
+        form.full(move |_, _, cx| {
+            let current = mode.get();
+            let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+            let tool = |id: &'static str, tip: Key, suffix: Option<&'static str>, this: SampleMode, cx: &mut Context<FormView>| {
+                let mode = mode.clone();
+                // `Button.icon`: the 16 px eyedropper (and its sign) with 4 around it, the checked one filled.
+                let button = div()
+                    .id(id)
+                    .track_focus(&focus[this as usize])
+                    .flex_none()
+                    .h(px(24.0))
+                    .px(px(4.0))
+                    .rounded(px(3.0))
+                    .flex()
+                    .items_center()
+                    .text_color(hsla(sharex_theme::photo_editor::colors::TEXT))
+                    .when(current == this, |d| d.bg(hsla(sharex_theme::photo_editor::colors::SELECTED)))
+                    .when(current != this, |d| d.hover(|s| s.bg(hsla(sharex_theme::photo_editor::colors::HOVER))))
+                    .tooltip(crate::window::tooltip(tr(tip)))
+                    .child(sharex_ui::icon(sharex_icons::photo_editor::EYEDROPPER, 16.0, sharex_theme::photo_editor::colors::TEXT))
+                    .children(suffix)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        mode.set(this);
+                        cx.notify();
+                    }));
+                sharex_ui::focus::tab_stop(button, true, &palette)
+            };
+            let sample = settings.borrow().sample_colors.last().copied().unwrap_or(Color::BLACK);
+            let (for_pick, update) = (settings.clone(), update.clone());
+            let color = crate::controls::button_frame("pe-replace-sample", tr(s::ReplaceColorEditor_SelectColorTip), None)
+                .track_focus(&focus[3])
+                .px(px(2.0))
+                .tooltip(crate::window::tooltip(tr(s::ReplaceColorEditor_SelectColorTip)))
+                .child(swatch(sample))
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    let (owner, view, settings, update) = (window.window_handle(), cx.entity().downgrade(), for_pick.clone(), update.clone());
+                    let add: Rc<dyn Fn(Color, &mut App)> = Rc::new(move |c, cx| {
+                        let _ = editor.update(cx, |v, _, cx| {
+                            v.settings.swatches.push(crate::color_panels::setting_hex(c));
+                            cx.notify();
+                        });
+                    });
+                    let initial = settings.borrow().sample_colors.last().copied().unwrap_or(Color::BLACK);
+                    crate::color_picker::pick_color_with_swatches(owner, initial, tr(s::EditorCommands_Color), Some(add), move |picked, cx| {
+                        let Some(c) = picked else { return };
+                        apply_sample(&mut settings.borrow_mut(), c, SampleMode::Replace);
+                        let _ = view.update(cx, |_, cx| update(cx));
+                    }, cx);
+                }));
+            let color = sharex_ui::focus::tab_stop(color, true, &palette);
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(tool("pe-replace-pick", s::ReplaceColorEditor_EyedropperTip, None, SampleMode::Replace, cx))
+                .child(tool("pe-replace-add", s::ReplaceColorEditor_AddToSampleTip, Some("+"), SampleMode::Add, cx))
+                .child(tool("pe-replace-subtract", s::ReplaceColorEditor_SubtractFromSampleTip, Some("-"), SampleMode::Subtract, cx))
+                .child(div().ml(px(12.0)).mr(px(2.0)).child(tr(s::EditorCommands_ColorColon)))
+                .child(color)
+                .into_any_element()
+        });
+    }
+    form.section(1);
+    add_slider(form, s::EditorCommands_FuzzinessColon, "fuzziness", 0.0, 200.0, 40.0, window, cx);
+    if let (Some(source), Some(thumbnail)) = (source, thumbnail.clone()) {
+        let (settings, mode, update, refresh, shown, show_image, focus, editor) = (settings.clone(), mode.clone(), update.clone(), refresh.clone(), shown.clone(), show_image.clone(), focus.clone(), host.editor);
+        let bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>> = Rc::default();
+        form.full(move |_, window, cx| {
+            let (w, h) = (thumbnail.width() as f32, thumbnail.height() as f32);
+            shown.borrow_mut().release(window);
+            let for_bounds = bounds.clone();
+            let (settings, mode, update, source, bounds) = (settings.clone(), mode.clone(), update.clone(), source.clone(), bounds.clone());
+            // The frame: black under the image, the cross cursor; a press samples (Shift adds, Alt subtracts).
+            let frame = div()
+                .id("pe-replace-preview")
+                .relative()
+                .flex_none()
+                .w(px(w))
+                .h(px(h))
+                .bg(gpui::black())
+                .cursor(gpui::CursorStyle::Crosshair)
+                .tooltip(crate::window::tooltip(tr(s::ReplaceColorEditor_ClickToSample)))
+                .child(gpui::canvas(move |b, _, _| for_bounds.set(b), |_, _, _, _| {}).absolute().size_full())
+                .children(shown.borrow().current().map(|image| gpui::img(gpui::ImageSource::Render(image)).absolute().inset_0().w(px(w)).h(px(h))))
+                .on_any_mouse_down(cx.listener(move |_, e: &gpui::MouseDownEvent, _, cx| {
+                    let b = bounds.get();
+                    let (x, y, w, h) = (f32::from(e.position.x - b.origin.x), f32::from(e.position.y - b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+                    let this = if e.modifiers.shift { SampleMode::Add } else if e.modifiers.alt { SampleMode::Subtract } else { mode.get() };
+                    cx.stop_propagation();
+                    if !live {
+                        apply_sample(&mut settings.borrow_mut(), sample_at(&source, x, y, w, h), this);
+                        update(cx);
+                        return;
+                    }
+                    // The Properties panel: the active document's image as shown now, read from the editor after the
+                    // event (its window is busy with it).
+                    let (settings, update, source, form_view) = (settings.clone(), update.clone(), source.clone(), cx.entity().downgrade());
+                    cx.defer(move |cx| {
+                        let shown = editor.update(cx, |v, _, _| v.active.and_then(|i| v.docs[i].display.composite().map(|c| sample_at(c, x, y, w, h)))).ok().flatten();
+                        apply_sample(&mut settings.borrow_mut(), shown.unwrap_or_else(|| sample_at(&source, x, y, w, h)), this);
+                        let _ = form_view.update(cx, |_, cx| update(cx));
+                    });
+                }));
+            let radio = |id: &'static str, label: Key, on: bool, image: bool, cx: &mut Context<FormView>| {
+                let (show_image, refresh) = (show_image.clone(), refresh.clone());
+                let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+                let accent = palette.accent_border;
+                let glyph = div().flex_none().size(px(14.0)).rounded_full().flex().items_center().justify_center().map(|d| {
+                    if on { d.bg(hsla(accent)).child(div().size(px(6.0)).rounded_full().bg(gpui::black())) } else { d.border_1().border_color(hsla(sharex_theme::Rgba8::rgb(0x8A8A8A))) }
+                });
+                // A radio button 22 high, its 14 px circle centred in a 20 px box 2 before the text (measured).
+                let radio = div()
+                    .id(id)
+                    .track_focus(&focus[if image { 5 } else { 4 }])
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .text_color(hsla(sharex_theme::photo_editor::colors::WHITE))
+                    .child(div().flex_none().w(px(20.0)).flex().justify_center().child(glyph))
+                    .child(tr(label))
+                    // `IsCheckedChanged` of Image: a press on the checked one changes nothing.
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        if show_image.get() != image {
+                            show_image.set(image);
+                            refresh(cx);
+                        }
+                    }));
+                sharex_ui::focus::tab_stop(radio, true, &palette)
+            };
+            let on_image = show_image.get();
+            // `StackPanel { Spacing = 6 }`: the frame, then the two radio buttons centred 16 apart.
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.0))
+                .child(frame)
+                .child(div().flex().gap(px(16.0)).child(radio("pe-replace-selection", s::ReplaceColorEditor_Selection, !on_image, false, cx)).child(radio("pe-replace-image", s::ReplaceColorEditor_Image, on_image, true, cx)))
+                .into_any_element()
+        });
+    }
+    form.full(|_, _, _| hsep_row());
+    form.full(|_, _, _| header_row(tr(s::ReplaceColorEditor_Replacement)));
+    form.section(2);
+    add_slider(form, s::AdjustmentEditor_HueColon, "hue", -180.0, 180.0, 0.0, window, cx);
+    add_slider(form, s::AdjustmentEditor_SaturationColon, "saturation", -100.0, 100.0, 0.0, window, cx);
+    add_slider(form, s::AdjustmentEditor_LightnessColon, "lightness", -100.0, 100.0, 0.0, window, cx);
+    {
+        let settings = settings.clone();
+        form.row(tr(s::ReplaceColorEditor_ResultColon), move |_, _, _| div().flex().items_center().child(swatch(replace_result(&settings.borrow()))).into_any_element());
+    }
+    refresh(cx);
 }
 
 /// A `TextBlock.header`: semibold, #EDEDED.
@@ -1078,7 +1386,7 @@ impl PhotoEditorWindow {
         let Some(doc) = self.active_doc() else { return };
         let name = kind.name().to_string();
         let match_color = if kind == AdjustmentKind::MatchColor { self.match_context(false) } else { None };
-        let mut host = Host { editor: handle, foreground: self.foreground, background: self.background, source: None, match_color };
+        let mut host = Host { editor: handle, foreground: self.foreground, background: self.background, source: None, match_color, live: false };
         let settings = Rc::new(RefCell::new(AdjustmentSettings::new(kind)));
         let layer = doc.active();
         // An adjustment layer of the kind is edited in the Properties panel.
@@ -1215,6 +1523,64 @@ mod tests {
         assert!(measures_target_when_made(None, &s));
         assert!(measures_target_when_made(Some(&context(false)), &s));
         assert!(!measures_target_when_made(Some(&context(true)), &s));
+    }
+
+    #[test]
+    fn replace_color_samples_replace_add_and_subtract() {
+        let (red, blue, green) = (Color::rgb(255, 0, 0), Color::rgb(0, 0, 255), Color::rgb(0, 255, 0));
+        let mut s = AdjustmentSettings::new(AdjustmentKind::ReplaceColor);
+        apply_sample(&mut s, red, SampleMode::Replace);
+        apply_sample(&mut s, blue, SampleMode::Add);
+        assert_eq!((s.sample_colors.clone(), s.excluded_colors.clone()), (vec![red, blue], vec![]));
+        // Subtracting drops the colour from the samples and, while samples are left, excludes it.
+        apply_sample(&mut s, blue, SampleMode::Subtract);
+        apply_sample(&mut s, green, SampleMode::Subtract);
+        assert_eq!((s.sample_colors.clone(), s.excluded_colors.clone()), (vec![red], vec![blue, green]));
+        // Adding an excluded colour takes it out of the excluded ones.
+        apply_sample(&mut s, green, SampleMode::Add);
+        assert_eq!((s.sample_colors.clone(), s.excluded_colors.clone()), (vec![red, green], vec![blue]));
+        // Subtracting the last sample keeps it as the only one.
+        let mut one = AdjustmentSettings::new(AdjustmentKind::ReplaceColor);
+        apply_sample(&mut one, red, SampleMode::Subtract);
+        assert_eq!((one.sample_colors.clone(), one.excluded_colors.clone()), (vec![red], vec![]));
+        apply_sample(&mut s, blue, SampleMode::Replace);
+        assert_eq!((s.sample_colors.clone(), s.excluded_colors.clone()), (vec![blue], vec![]));
+        assert_eq!(dialog_kind("image.adjust.ReplaceColor"), Some(AdjustmentKind::ReplaceColor));
+    }
+
+    #[test]
+    fn replace_color_result_mask_and_sampling() {
+        let mut s = AdjustmentSettings::new(AdjustmentKind::ReplaceColor);
+        s.sample_colors.push(Color::rgb(255, 0, 0));
+        assert_eq!(replace_result(&s), Color::rgb(255, 0, 0));
+        s.set("hue", 120.0);
+        assert_eq!(replace_result(&s), Color::rgb(0, 255, 0));
+        s.set("hue", 0.0);
+        s.set("lightness", -100.0);
+        assert_eq!(replace_result(&s), Color::rgb(0, 0, 0));
+        let mut image = tiny_skia::Pixmap::new(3, 1).unwrap();
+        image.pixels_mut()[0] = tiny_skia::PremultipliedColorU8::from_rgba(255, 0, 0, 255).unwrap();
+        image.pixels_mut()[1] = tiny_skia::PremultipliedColorU8::from_rgba(0, 0, 255, 255).unwrap();
+        let mask = replace_mask(&image, &s);
+        // The sample white, another colour and a transparent pixel black, all opaque.
+        assert_eq!(mask.pixel(0, 0).unwrap().red(), 255);
+        assert_eq!(mask.pixel(1, 0).unwrap().red(), 0);
+        assert_eq!((mask.pixel(2, 0).unwrap().red(), mask.pixel(2, 0).unwrap().alpha()), (0, 255));
+        // A press maps the frame onto the image, kept inside it.
+        assert_eq!(sample_at(&image, 0.5, 0.5, 3.0, 1.0), Color::rgb(255, 0, 0));
+        assert_eq!(sample_at(&image, 1.5, 0.2, 3.0, 1.0), Color::rgb(0, 0, 255));
+        assert_eq!(sample_at(&image, 9.0, 9.0, 3.0, 1.0), Color::rgb(0, 0, 0));
+        // A semi-transparent pixel unpremultiplied as `GetPixel` does it (Skia's table): 11 at alpha 22 is 127, where
+        // rounding the division gives 128.
+        let mut faint = tiny_skia::Pixmap::new(1, 1).unwrap();
+        faint.pixels_mut()[0] = tiny_skia::PremultipliedColorU8::from_rgba(11, 11, 11, 22).unwrap();
+        assert_eq!(sample_at(&faint, 0.0, 0.0, 1.0, 1.0), Color::rgb(127, 127, 127));
+        // 63 of 240 over 480 columns is column 126 in doubles (125 in floats).
+        let mut wide = tiny_skia::Pixmap::new(480, 1).unwrap();
+        wide.pixels_mut()[126] = tiny_skia::PremultipliedColorU8::from_rgba(255, 255, 255, 255).unwrap();
+        assert_eq!(sample_at(&wide, 63.0, 0.0, 240.0, 1.0), Color::rgb(255, 255, 255));
+        assert_eq!(replace_preview_size(640, 400), (240, 150));
+        assert_eq!(replace_preview_size(100, 50), (100, 50));
     }
 
     #[test]
