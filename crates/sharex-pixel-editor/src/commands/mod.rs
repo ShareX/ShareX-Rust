@@ -122,7 +122,7 @@ pub fn run(editor: &mut Editor, tools: &mut ToolManager, id: &str) -> bool {
     true
 }
 
-pub use document::{CopiedFrames, LayerProperties, SliceProperties, TAG_COLORS, TagProperties, drop_cels, preview_cel_opacity, set_layer_properties, set_slice_properties, set_tag, drop_frames, drop_layer, new_sprite, reduce_colors, remap_to_palette, resize_canvas, resize_sprite, select_tag, set_frame_duration, toggle_layer_locked, toggle_layer_visible, paste_floating, remove_palette_color, replace_palette_color, set_palette, new_tilemap_layer, convert_to_tilemap};
+pub use document::{CopiedFrames, LayerProperties, SliceProperties, TAG_COLORS, TagProperties, drop_cels, preview_cel_opacity, set_layer_properties, set_slice_properties, set_tag, drop_frames, drop_layer, new_sprite, reduce_colors, remap_to_palette, resize_canvas, resize_sprite, select_tag, set_frame_duration, toggle_layer_locked, toggle_layer_visible, paste_floating, remove_palette_color, replace_palette_color, set_palette, new_tilemap_layer, convert_to_tilemap, preview_effect, add_ramp};
 
 /// `Clear`: erases the selected pixels of the active cel, or the whole cel without a selection.
 pub fn clear(editor: &mut Editor, name: &str) {
