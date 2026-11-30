@@ -41,19 +41,13 @@ fn pt(x: f32, y: f32) -> Point {
 }
 
 pub fn sample_path() -> VectorPath {
-    let a = SubPath {
-        closed: true,
-        anchors: vec![
+    let a = SubPath::new(vec![
             PathAnchor::corner(pt(2.0, 3.0)),
             PathAnchor::new(pt(20.0, 4.0), pt(16.0, 1.0), pt(24.0, 8.0), true),
             PathAnchor::corner(pt(18.0, 22.0)),
             PathAnchor::new(pt(5.0, 19.0), pt(9.0, 23.0), pt(5.0, 19.0), false),
-        ],
-    };
-    let b = SubPath {
-        closed: false,
-        anchors: vec![PathAnchor::corner(pt(26.0, 26.0)), PathAnchor::new(pt(30.0, 12.0), pt(31.0, 20.0), pt(29.0, 6.0), true)],
-    };
+        ], true);
+    let b = SubPath::new(vec![PathAnchor::corner(pt(26.0, 26.0)), PathAnchor::new(pt(30.0, 12.0), pt(31.0, 20.0), pt(29.0, 6.0), true)], false);
     VectorPath { sub_paths: vec![a, b], fill_type: FillType::Winding }
 }
 

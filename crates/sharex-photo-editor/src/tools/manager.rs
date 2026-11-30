@@ -10,7 +10,7 @@ use super::{
     CloneStampKind, ContentAwareMoveTool, HealingBrushTool, HistoryBrushKind, MixerKind, PatchTool, PatternStampKind, RedEyeTool, SpotHealingTool, Painting, PencilTool, SharpenKind, SmudgeTool, SpongeTool,
     ColorSamplerTool, CountTool, EyedropperTool, GradientTool, HandTool, MagicEraserTool, PaintBucketTool, LassoTool, MagicWandTool, MagneticLassoTool, MarqueeTool, NoteTool, ObjectSelectionTool,
     PolygonalLassoTool, QuickSelectionTool, RotateViewTool, SelectionBrushTool, SingleLineMarqueeTool, ZoomTool, ArtboardTool, CropTool,
-    FrameTool, MoveTool, PerspectiveCropTool, RulerTool, SliceSelectTool, SliceTool,
+    FrameTool, MoveTool, PerspectiveCropTool, PenTool, FreeformPenTool, CurvaturePenTool, AnchorPointTool, PathSelectionTool, DirectSelectionTool, RulerTool, SliceSelectTool, SliceTool,
 };
 
 /// A toolbar slot: one or more tools sharing a flyout (`ToolGroup`).
@@ -131,6 +131,14 @@ fn create_all(host: &dyn EditorHost) -> Vec<Box<dyn Tool>> {
         Box::new(RulerTool::default()),
         Box::new(ArtboardTool::default()),
         Box::new(MoveTool::default()),
+        Box::new(PenTool::default()),
+        Box::new(FreeformPenTool::default()),
+        Box::new(CurvaturePenTool::default()),
+        Box::new(AnchorPointTool::new(ToolId::AddAnchorPoint)),
+        Box::new(AnchorPointTool::new(ToolId::DeleteAnchorPoint)),
+        Box::new(AnchorPointTool::new(ToolId::ConvertPoint)),
+        Box::new(PathSelectionTool::default()),
+        Box::new(DirectSelectionTool::default()),
         Box::new(TransformTool::default()),
         Box::new(EyedropperTool::default()),
         Box::new(GradientTool::default()),
@@ -417,6 +425,21 @@ impl ToolManager {
 
     pub fn key_up(&mut self, host: &mut dyn EditorHost, key: Key, modifiers: Modifiers) -> bool {
         self.with_tool(host, self.active, |t, h| t.key_up(h, key, modifiers)).unwrap_or(false)
+    }
+
+    /// Call just before drawing the active tool's overlay ([`Tool::prepare_overlay`]).
+    pub fn prepare_overlay(&mut self, host: &mut dyn EditorHost) {
+        self.with_tool(host, self.active, |t, h| t.prepare_overlay(h));
+    }
+
+    /// The active tool's overlay for this frame (`DrawOverlay`): [`Self::prepare_overlay`], then
+    /// [`Tool::draw_overlay`] over the host's view. The window draws with this.
+    pub fn draw_overlay(&mut self, host: &mut dyn EditorHost) -> Vec<super::OverlayItem> {
+        self.prepare_overlay(host);
+        let Some(view) = host.view().cloned() else { return Vec::new() };
+        let mut overlay = super::Overlay::new(&view);
+        self.active().draw_overlay(host, &mut overlay);
+        overlay.items
     }
 
     /// A change in the active tool's options bar.
