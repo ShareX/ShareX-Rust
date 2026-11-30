@@ -654,7 +654,9 @@ impl PhotoEditorWindow {
             EditorCommand::PathToSelection => self.run_panel(crate::panel_commands::path_to_selection, window, cx),
             EditorCommand::PathToShape => self.run_panel(|d| Ok(crate::panel_commands::path_to_shape(d, fg)), window, cx),
             EditorCommand::PathToVectorMask => self.run_panel(|d| Ok(crate::panel_commands::path_to_vector_mask(d)), window, cx),
-            // The gradient editor, Rotate Canvas or Layer and Place into Frame open dialogs (#122 part 7).
+            EditorCommand::RotateCanvasOrLayer { degrees, canvas } => self.rotate_canvas_or_layer(degrees, canvas, window, cx),
+            EditorCommand::PlaceIntoFrame => self.place_into_frame(window, cx),
+            // The gradient editor comes with #122 part 7c.
             other => log::warn!("Photo editor: {other:?} needs a dialog that is not ported yet"),
         }
     }

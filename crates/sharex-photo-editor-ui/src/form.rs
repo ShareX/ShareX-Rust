@@ -37,13 +37,45 @@ pub type Listener = Rc<dyn Fn(&mut FormView, &mut Window, &mut Context<FormView>
 /// Draws a row's own element.
 pub type Build = Rc<dyn Fn(&mut FormView, &mut Window, &mut Context<FormView>) -> AnyElement>;
 
+/// Where a number box keeps its value: a whole number (`Form.Number`'s `int`) or the box's decimal
+/// (`DialogBuilder.Number`'s `NumericUpDown.Value`), shown with a .NET format string.
+#[derive(Clone)]
+enum NumberValue {
+    Whole(Rc<Cell<i32>>),
+    Decimal(Rc<Cell<f64>>, &'static str),
+}
+
+impl NumberValue {
+    fn get(&self) -> f64 {
+        match self {
+            NumberValue::Whole(v) => v.get() as f64,
+            NumberValue::Decimal(v, _) => v.get(),
+        }
+    }
+
+    fn set(&self, value: f64) {
+        match self {
+            NumberValue::Whole(v) => v.set(value as i32),
+            NumberValue::Decimal(v, _) => v.set(value),
+        }
+    }
+
+    /// The value as the box shows it (`FormatString`).
+    fn text(&self) -> String {
+        match self {
+            NumberValue::Whole(v) => v.get().to_string(),
+            NumberValue::Decimal(v, format) => crate::options_bar::format_number(v.get(), format),
+        }
+    }
+}
+
 /// A number box: its text, value cell and range.
 struct Number {
     input: Entity<InputState>,
-    value: Rc<Cell<i32>>,
-    min: i32,
-    max: i32,
-    increment: i32,
+    value: NumberValue,
+    min: f64,
+    max: f64,
+    increment: f64,
     width: f32,
     spinner: bool,
     _subscription: Subscription,
@@ -72,6 +104,8 @@ struct Row {
     label: Option<SharedString>,
     control: Control,
     listeners: Vec<Listener>,
+    /// `IsVisible = false`: the row takes no room, and its label doesn't widen the column.
+    hidden: bool,
 }
 
 /// The form (`DialogBuilder.Form()`): an `Auto,*` grid, the labels in the first column.
@@ -95,9 +129,9 @@ impl FormView {
         })
     }
 
-    fn number_state(&mut self, value: Rc<Cell<i32>>, min: i32, max: i32, window: &mut Window, cx: &mut Context<FormView>) -> (Entity<InputState>, Subscription) {
+    fn number_state(&mut self, value: &NumberValue, min: f64, max: f64, window: &mut Window, cx: &mut Context<FormView>) -> (Entity<InputState>, Subscription) {
         value.set(value.get().clamp(min, max));
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(value.get().to_string()));
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(value.text()));
         let index = self.rows.len();
         let subscription = cx.subscribe_in(&input, window, move |form: &mut FormView, input, e: &InputEvent, window, cx| match e {
             // Text that is a number takes the value, kept in the range (`NumericUpDown` coerces it).
@@ -105,13 +139,13 @@ impl FormView {
                 // Text that is a number in the range is the value; other text (C#'s decimal parse takes no NaN or
                 // infinity, `NumericUpDown` no value out of its range) leaves it.
                 if let Some(n) = form.parse_number(index, input.read(cx).value().trim()) {
-                    form.take_number(index, n as i64, false, window, cx);
+                    form.take_number(index, n, false, window, cx);
                 }
             }
             // `OnLostFocus` shows the value again over text that wasn't one, or was out of the range.
             InputEvent::Blur => {
                 if let Some(number) = form.number_at(index) {
-                    let shown = number.value.get().to_string();
+                    let shown = number.value.text();
                     if input.read(cx).value().trim() != shown {
                         input.update(cx, |s, cx| s.set_value(shown, window, cx));
                     }
@@ -127,15 +161,29 @@ impl FormView {
     /// right or without it (`ShowButtonSpinner`). Returns the row.
     #[allow(clippy::too_many_arguments)]
     pub fn number(&mut self, label: impl Into<SharedString>, min: i32, max: i32, value: Rc<Cell<i32>>, increment: i32, width: f32, spinner: bool, window: &mut Window, cx: &mut Context<FormView>) -> usize {
-        let (input, subscription) = self.number_state(value.clone(), min, max, window, cx);
+        let value = NumberValue::Whole(value);
+        let (min, max, increment) = (min as f64, max as f64, increment as f64);
+        let (input, subscription) = self.number_state(&value, min, max, window, cx);
         self.push(Some(label.into()), Control::Number(Number { input, value, min, max, increment, width, spinner, _subscription: subscription }))
+    }
+
+    /// `AddRow(label, DialogBuilder.Number(min, max, value, increment, format))`: the editor's number box, 90 wide
+    /// without a spinner (the editor's theme hides it), holding a decimal shown with the .NET `format` (`"0"`,
+    /// `"0.##"`, `"0.00"`). Returns the row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decimal(&mut self, label: impl Into<SharedString>, min: f64, max: f64, value: Rc<Cell<f64>>, increment: f64, format: &'static str, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        let value = NumberValue::Decimal(value, format);
+        let (input, subscription) = self.number_state(&value, min, max, window, cx);
+        self.push(Some(label.into()), Control::Number(Number { input, value, min, max, increment, width: 90.0, spinner: false, _subscription: subscription }))
     }
 
     /// `AddRow(label, SliderNumber(min, max, value))`: a slider (at least 100, 6 in) and a 58 wide number box without
     /// a spinner, 8 apart, kept in step; the slider rounds to whole numbers.
     pub fn slider(&mut self, label: impl Into<SharedString>, min: i32, max: i32, value: Rc<Cell<i32>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
-        let (input, subscription) = self.number_state(value.clone(), min, max, window, cx);
-        let number = Number { input, value, min, max, increment: 1, width: 58.0, spinner: false, _subscription: subscription };
+        let value = NumberValue::Whole(value);
+        let (min, max) = (min as f64, max as f64);
+        let (input, subscription) = self.number_state(&value, min, max, window, cx);
+        let number = Number { input, value, min, max, increment: 1.0, width: 58.0, spinner: false, _subscription: subscription };
         let focus = cx.focus_handle().tab_stop(true);
         self.push(Some(label.into()), Control::Slider { number, slider: Default::default(), focus })
     }
@@ -190,8 +238,18 @@ impl FormView {
     }
 
     fn push(&mut self, label: Option<SharedString>, control: Control) -> usize {
-        self.rows.push(Row { label, control, listeners: Vec::new() });
+        self.rows.push(Row { label, control, listeners: Vec::new(), hidden: false });
         self.rows.len() - 1
+    }
+
+    /// Shows or hides row `row` (`IsVisible`); a hidden row takes no room.
+    pub fn set_visible(&mut self, row: usize, visible: bool, cx: &mut Context<FormView>) {
+        if let Some(r) = self.rows.get_mut(row)
+            && r.hidden == visible
+        {
+            r.hidden = !visible;
+            cx.notify();
+        }
     }
 
     /// Runs `f` when row `row` changes (`ValueChanged`, `IsCheckedChanged`, `SelectionChanged`).
@@ -213,21 +271,46 @@ impl FormView {
         }
     }
 
-    /// Text as number row `row`'s value: a finite number, rounded, within its range.
-    fn parse_number(&self, row: usize, text: &str) -> Option<i32> {
+    /// Text as number row `row`'s value: a finite number within its range; a whole-number row's rounded.
+    fn parse_number(&self, row: usize, text: &str) -> Option<f64> {
         let number = self.number_at(row)?;
         let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
-        if n < number.min as f64 || n > number.max as f64 {
+        if n < number.min || n > number.max {
             return None;
+        }
+        if matches!(number.value, NumberValue::Decimal(..)) {
+            return Some(n);
         }
         // `Form.Number`'s `(int)(box.Value ?? value)` truncates a fraction; `Form.Slider` rounds it (`Math.Round`).
         let slider = matches!(self.rows.get(row).map(|r| &r.control), Some(Control::Slider { .. }));
-        Some(if slider { n.round_ties_even() } else { n.trunc() } as i32)
+        Some(if slider { n.round_ties_even() } else { n.trunc() })
     }
 
-    /// A number row's value.
+    /// A number row's value; a decimal one's whole part, as `(int)box.Value` takes it.
     pub fn number_value(&self, row: usize) -> i32 {
-        self.number_at(row).map_or(0, |n| n.value.get())
+        self.number_at(row).map_or(0, |n| n.value.get() as i32)
+    }
+
+    /// A number row's value as the box holds it.
+    pub fn decimal_value(&self, row: usize) -> f64 {
+        self.number_at(row).map_or(0.0, |n| n.value.get())
+    }
+
+    /// Sets a decimal number row (`box.Value = v`), kept in its range; a change runs its listeners.
+    pub fn set_decimal(&mut self, row: usize, value: f64, window: &mut Window, cx: &mut Context<FormView>) {
+        self.take_number(row, value, true, window, cx);
+    }
+
+    /// `Minimum` and `Maximum` of number row `row`: its value is kept in the new range, which is a change when it
+    /// moves it.
+    pub fn set_range(&mut self, row: usize, min: f64, max: f64, window: &mut Window, cx: &mut Context<FormView>) {
+        let Some(Control::Number(number) | Control::Slider { number, .. }) = self.rows.get_mut(row).map(|r| &mut r.control) else { return };
+        number.min = min;
+        number.max = max;
+        let value = number.value.get();
+        if value < min || value > max {
+            self.take_number(row, value, true, window, cx);
+        }
     }
 
     /// A check row's value.
@@ -240,19 +323,19 @@ impl FormView {
 
     /// Sets a number row (`box.Value = v`), kept in its range; a change runs its listeners.
     pub fn set_number(&mut self, row: usize, value: i32, window: &mut Window, cx: &mut Context<FormView>) {
-        self.take_number(row, value as i64, true, window, cx);
+        self.take_number(row, value as f64, true, window, cx);
     }
 
     /// A number row takes `value` (clamped): its cell, its text when `show` (or when it was set from elsewhere), and
     /// its listeners when it changed.
-    fn take_number(&mut self, row: usize, value: i64, show: bool, window: &mut Window, cx: &mut Context<FormView>) {
+    fn take_number(&mut self, row: usize, value: f64, show: bool, window: &mut Window, cx: &mut Context<FormView>) {
         let Some(number) = self.number_at(row) else { return };
-        let value = value.clamp(number.min as i64, number.max as i64) as i32;
+        let value = value.clamp(number.min, number.max);
         let changed = number.value.get() != value;
         number.value.set(value);
         if show {
-            let input = number.input.clone();
-            input.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+            let (input, text) = (number.input.clone(), number.value.text());
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
         }
         if changed {
             self.changed_row(row, window, cx);
@@ -276,7 +359,8 @@ impl FormView {
     fn spin(&mut self, row: usize, up: bool, window: &mut Window, cx: &mut Context<FormView>) {
         let Some(number) = self.number_at(row) else { return };
         let delta = if up { number.increment } else { -number.increment };
-        let next = number.value.get() as i64 + delta as i64;
+        // `decimal` adds exactly: 0.1 steps don't drift.
+        let next = ((number.value.get() + delta) * 1e9).round() / 1e9;
         self.take_number(row, next, true, window, cx);
     }
 
@@ -334,7 +418,7 @@ impl FormView {
         let size = window.text_style().font_size.to_pixels(window.rem_size());
         let font = window.text_style().font();
         let mut widest = 0.0f32;
-        for label in self.rows.iter().filter_map(|r| r.label.clone()) {
+        for label in self.rows.iter().filter(|r| !r.hidden).filter_map(|r| r.label.clone()) {
             let run = gpui::TextRun { len: label.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
             let line = window.text_system().shape_line(label, size, &[run], None);
             widest = widest.max(f32::from(line.width));
@@ -351,7 +435,7 @@ impl FormView {
                 let (min, max) = (number.min as f32, number.max as f32);
                 let view = cx.entity().downgrade();
                 let slider = controls::slider(id("slider"), focus, slider, value, min, max, move |v, window, cx| {
-                    let _ = view.update(cx, |form, cx| form.take_number(index, v.round() as i64, true, window, cx));
+                    let _ = view.update(cx, |form, cx| form.take_number(index, v.round() as f64, true, window, cx));
                 }, cx);
                 // `SliderNumber`'s `*,Auto` grid stretches over the column.
                 div()
@@ -482,10 +566,10 @@ fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Conte
                 "enter" => {
                     let Some(number) = form.number_at(index) else { return };
                     let input = number.input.clone();
-                    let value = number.value.get();
+                    let shown = number.value.text();
                     if form.parse_number(index, input.read(cx).value().trim()).is_none() {
                         cx.stop_propagation();
-                        input.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+                        input.update(cx, |s, cx| s.set_value(shown, window, cx));
                     }
                     return;
                 }
@@ -548,7 +632,9 @@ impl Render for FormView {
         }
         self.measure_labels(window);
         let label_width = self.label_width;
-        let rows: Vec<AnyElement> = (0..self.rows.len())
+        let shown: Vec<usize> = (0..self.rows.len()).filter(|i| !self.rows[*i].hidden).collect();
+        let rows: Vec<AnyElement> = shown
+            .into_iter()
             .map(|i| {
                 let control = self.control(i, window, cx);
                 match self.rows[i].label.clone() {

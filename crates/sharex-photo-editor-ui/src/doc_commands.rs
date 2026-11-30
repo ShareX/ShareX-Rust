@@ -199,7 +199,7 @@ pub fn is_checked(id: &str, doc: Option<&PhotoDocument>) -> Option<bool> {
 }
 
 /// The reason the reference gives when a bitmap can't be made (SkiaSharp's `SKBitmap` constructor).
-const ALLOC_FAILED: &str = "Unable to allocate pixels for the bitmap.";
+pub(crate) const ALLOC_FAILED: &str = "Unable to allocate pixels for the bitmap.";
 
 /// Whether a bitmap of `width` x `height` can be made (tiny-skia's limits: a row and the whole image within
 /// `i32::MAX` bytes); past them the reference's allocation fails and the command says so.
@@ -208,7 +208,7 @@ pub fn fits_bitmap(width: i32, height: i32) -> bool {
 }
 
 /// `EditorCommands_CouldNotActionReason` for a bitmap that can't be made, as a whole-document edit reports it.
-fn could_not(action: &str) -> String {
+pub(crate) fn could_not(action: &str) -> String {
     tr(s::EditorCommands_CouldNotActionReason).replacen("{0}", action, 1).replacen("{1}", ALLOC_FAILED, 1)
 }
 
@@ -473,11 +473,7 @@ impl PhotoEditorWindow {
                         "image.rotate90cw" => 90.0,
                         _ => -90.0,
                     };
-                    let history = format1(tr(s::EditorCommands_RotateCanvasDegrees), &degrees.to_string());
-                    return self.edit_document(tr(s::EditorCommands_ActionRotateCanvas), &history, move |d| {
-                        transforms::rotate(d, degrees, background);
-                        Ok(true)
-                    }, window, cx);
+                    return self.rotate_canvas(degrees, window, cx);
                 }
                 "image.flipH" | "image.flipV" => {
                     let horizontal = id == "image.flipH";
@@ -578,7 +574,7 @@ impl PhotoEditorWindow {
     /// `EditDocumentAsync`: a whole-document edit on a copy, swapped in only when it did something, the view fitted to
     /// the result. `edit` returns false when it found nothing to do. (The reference runs documents of 3 million layer
     /// pixels or more on a background thread behind its busy overlay, which comes with the dialogs, #122.)
-    fn edit_document(&mut self, action: &str, history: &str, edit: impl FnOnce(&mut PhotoDocument) -> Result<bool, String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn edit_document(&mut self, action: &str, history: &str, edit: impl FnOnce(&mut PhotoDocument) -> Result<bool, String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.active_entry() else { return };
         let doc = &mut entry.doc;
         let before = doc.capture_state();
@@ -613,6 +609,17 @@ impl PhotoEditorWindow {
         entry.view.fit_on_screen();
         entry.doc.commit(history);
         cx.notify();
+    }
+
+    /// `RotateCanvasAsync`: the whole canvas turned by `degrees` (clockwise), the corners it uncovers in the
+    /// background colour, recorded as "Rotate Canvas {degrees}°".
+    pub(crate) fn rotate_canvas(&mut self, degrees: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let background = self.background;
+        let history = format1(tr(s::EditorCommands_RotateCanvasDegrees), &degrees.to_string());
+        self.edit_document(tr(s::EditorCommands_ActionRotateCanvas), &history, move |d| {
+            transforms::rotate(d, degrees, background);
+            Ok(true)
+        }, window, cx);
     }
 
     /// `DuplicateDocument`: a new document with copies of the layers, the selection and the channels, titled "{name}

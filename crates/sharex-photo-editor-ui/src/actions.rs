@@ -70,6 +70,15 @@ pub const PORTED: &[&str] = &[
     "window.workspace.save",
     "window.nextDocument",
     "window.previousDocument",
+    "file.new",
+    "file.exportAs",
+    "file.exportLayers",
+    "file.exportSlices",
+    "file.place",
+    "image.imageSize",
+    "image.canvasSize",
+    "image.rotateArbitrary",
+    "image.trim",
 ];
 
 /// A View menu toggle of the settings (`Toggle`): what it reads and what it sets.
@@ -130,6 +139,8 @@ impl PhotoEditorWindow {
             "file.newFromRegion" => self.services.capture_region.is_some(),
             "file.newFromScreen" => self.services.capture_fullscreen.is_some(),
             "file.close" | "file.closeAll" | "file.save" | "file.saveAs" | "file.saveCopy" | "file.quickExport" => has_doc,
+            "file.exportAs" | "file.exportLayers" | "file.place" | "image.imageSize" | "image.canvasSize" | "image.rotateArbitrary" | "image.trim" => has_doc,
+            "file.exportSlices" => doc.is_some_and(|d| !d.slices.is_empty()),
             "file.revert" => doc.is_some_and(|d| d.file_path.is_some()),
             "file.upload" => has_doc && self.services.upload_image.is_some(),
             "file.runTasks" => has_doc && self.services.run_image_task.is_some(),
@@ -213,6 +224,15 @@ impl PhotoEditorWindow {
         }
         match id {
             "file.open" => self.open_dialog(window, cx),
+            "file.new" => self.new_document(window, cx),
+            "file.exportAs" => self.export_as(window, cx),
+            "file.exportLayers" => self.export_layers(window, cx),
+            "file.exportSlices" => self.export_slices(window, cx),
+            "file.place" => self.place(window, cx),
+            "image.imageSize" => self.image_size(window, cx),
+            "image.canvasSize" => self.canvas_size(window, cx),
+            "image.rotateArbitrary" => self.rotate_arbitrary(window, cx),
+            "image.trim" => self.trim(window, cx),
             "file.newFromClipboard" => self.new_from_clipboard(window, cx),
             "file.newFromRegion" | "file.newFromScreen" => self.new_from_capture(id == "file.newFromScreen", window, cx),
             "file.close" => {
