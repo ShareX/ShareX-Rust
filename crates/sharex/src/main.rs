@@ -215,7 +215,6 @@ fn main() {
             sharex_app::show_forwarded_startup_errors(detected, cx);
             return;
         }
-        log::info!("{}", sharex_app::display_diagnostics::gpui_kit_log_line());
         match command {
             Command::ImageEditor(path) => {
                 sharex_ui::Theme::init(cx, ThemeKind::Dark);

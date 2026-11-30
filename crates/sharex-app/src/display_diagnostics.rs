@@ -970,12 +970,6 @@ pub fn suggested_file_name(now: &chrono::DateTime<chrono::Local>) -> String {
 /// The GPUI Kit version the workspace pins (`gpui-kit = "=…"` in the root `Cargo.toml`).
 pub const GPUI_KIT_VERSION: &str = "0.12.0";
 
-/// The debug log's line naming it, written as ShareX starts, so the Debug log window shows what a running copy was built
-/// with (D091).
-pub fn gpui_kit_log_line() -> String {
-    format!("GPUI Kit: {GPUI_KIT_VERSION}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1275,11 +1269,6 @@ mod tests {
         assert!(report.text.contains("  Main taskbar:                 Left, X=0 Y=0 W=48 H=1080, auto-hide, on monitor 1"));
         assert!(report.text.contains("  HDR:                          On, SDR content brightness 240 nits, 8 bits per channel"));
         assert!(report.text.ends_with(&format!("Capture settings{NL}  Not loaded.{NL}")));
-    }
-
-    #[test]
-    fn the_debug_log_line_names_the_gpui_kit_version() {
-        assert_eq!(gpui_kit_log_line().strip_prefix("GPUI Kit: "), Some(GPUI_KIT_VERSION));
     }
 
     #[test]
