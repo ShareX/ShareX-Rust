@@ -350,6 +350,11 @@ pub(crate) struct ToolbarGroup {
 }
 
 impl PhotoEditorWindow {
+    /// The active tool's hint, once the tools are made.
+    pub(crate) fn tool_hint(&self) -> Option<String> {
+        self.tools.manager.as_ref().map(|m| m.active().hint().to_string())
+    }
+
     /// Runs `f` with the tool manager and the window as its host, then does what the tools asked for. The manager is
     /// made on first use (`new ToolManager(this)`).
     pub(crate) fn with_tools<R>(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut ToolManager, &mut dyn EditorHost) -> R) -> R {

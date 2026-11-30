@@ -13,12 +13,11 @@ use std::rc::Rc;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString,
+    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use sharex_theme::Rgba8;
 use sharex_theme::photo_editor::colors as c;
-use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu, Toggle};
 use sharex_ui::{hsla, icon};
 
 use crate::controls;
@@ -81,11 +80,12 @@ struct Number {
     _subscription: Subscription,
 }
 
-/// A combo box's items and chosen one.
+/// A combo box's items and chosen one, and its drawn width (for its list).
 struct Combo {
     items: Vec<SharedString>,
     selected: Rc<Cell<usize>>,
     min_width: f32,
+    width: Rc<Cell<f32>>,
 }
 
 enum Control {
@@ -93,7 +93,8 @@ enum Control {
     Slider { number: Number, slider: controls::SliderState, focus: gpui::FocusHandle },
     Check { label: SharedString, value: Rc<Cell<bool>> },
     Combo(Combo),
-    Text { input: Entity<InputState>, _subscription: Subscription },
+    /// A text box `height` high.
+    Text { input: Entity<InputState>, height: f32, _subscription: Subscription },
     Note(SharedString),
     /// A colour (ARGB) and the picker's title.
     Color { value: Rc<Cell<u32>>, title: SharedString },
@@ -106,14 +107,16 @@ struct Row {
     listeners: Vec<Listener>,
     /// `IsVisible = false`: the row takes no room, and its label doesn't widen the column.
     hidden: bool,
+    /// The label's measured width, once measured.
+    label_width: Option<f32>,
 }
 
 /// The form (`DialogBuilder.Form()`): an `Auto,*` grid, the labels in the first column.
 pub struct FormView {
     rows: Vec<Row>,
     changed: Vec<Listener>,
-    /// The open combo list and its row.
-    menu: Option<(usize, Point<Pixels>, Entity<FlyoutMenu>)>,
+    /// The row whose combo list is open.
+    open_combo: Option<usize>,
     /// The first text box takes the keyboard with its text selected when the form first shows.
     focus_first: Option<Entity<InputState>>,
     label_width: f32,
@@ -123,7 +126,7 @@ impl FormView {
     /// A form filled by `build`, in the dialog's window.
     pub fn build(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut FormView, &mut Window, &mut Context<FormView>)) -> Entity<FormView> {
         cx.new(|cx| {
-            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), menu: None, focus_first: None, label_width: 0.0 };
+            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, label_width: 0.0 };
             build(&mut form, window, cx);
             form
         })
@@ -196,11 +199,28 @@ impl FormView {
     /// `AddRow(label, Combo(items, selected))`: at least 160 wide, stretched over the column.
     pub fn combo(&mut self, label: impl Into<SharedString>, items: Vec<SharedString>, selected: Rc<Cell<usize>>) -> usize {
         selected.set(selected.get().min(items.len().saturating_sub(1)));
-        self.push(Some(label.into()), Control::Combo(Combo { items, selected, min_width: 160.0 }))
+        self.push(Some(label.into()), Control::Combo(Combo { items, selected, min_width: 160.0, width: Rc::new(Cell::new(0.0)) }))
     }
 
     /// `AddRow(label, TextBox)` on one line: the first text box of a form takes the keyboard with its text selected.
     pub fn text(&mut self, label: impl Into<SharedString>, value: Rc<RefCell<String>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        if self.rows.is_empty() {
+            let row = self.text_box(label, value, 20.0, window, cx);
+            if let Some(Control::Text { input, .. }) = self.rows.get(row).map(|r| &r.control) {
+                self.focus_first = Some(input.clone());
+            }
+            return row;
+        }
+        self.text_box(label, value, 20.0, window, cx)
+    }
+
+    /// `AddRow(label, new TextBox())` in the Photo editor's dialogs: the theme's box, 22 high (`MinHeight`), which
+    /// doesn't take the keyboard when the dialog opens.
+    pub fn text_field(&mut self, label: impl Into<SharedString>, value: Rc<RefCell<String>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        self.text_box(label, value, 22.0, window, cx)
+    }
+
+    fn text_box(&mut self, label: impl Into<SharedString>, value: Rc<RefCell<String>>, height: f32, window: &mut Window, cx: &mut Context<FormView>) -> usize {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(value.borrow().clone()));
         let index = self.rows.len();
         let subscription = cx.subscribe_in(&input, window, move |form: &mut FormView, input, e: &InputEvent, window, cx| {
@@ -209,10 +229,7 @@ impl FormView {
                 form.changed_row(index, window, cx);
             }
         });
-        if self.rows.is_empty() {
-            self.focus_first = Some(input.clone());
-        }
-        self.push(Some(label.into()), Control::Text { input, _subscription: subscription })
+        self.push(Some(label.into()), Control::Text { input, height, _subscription: subscription })
     }
 
     /// `Form.Color`: a 48 by 22 swatch of the colour (ARGB) over a checker, which opens the colour picker titled with
@@ -238,7 +255,7 @@ impl FormView {
     }
 
     fn push(&mut self, label: Option<SharedString>, control: Control) -> usize {
-        self.rows.push(Row { label, control, listeners: Vec::new(), hidden: false });
+        self.rows.push(Row { label, control, listeners: Vec::new(), hidden: false, label_width: None });
         self.rows.len() - 1
     }
 
@@ -364,52 +381,15 @@ impl FormView {
         self.take_number(row, next, true, window, cx);
     }
 
-    /// Opens the combo list of row `row` under its box.
-    fn open_combo(&mut self, row: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<FormView>) {
-        let handle = window.window_handle();
-        let Some(Control::Combo(combo)) = self.rows.get(row).map(|r| &r.control) else { return };
-        let selected = combo.selected.get();
-        let view = cx.entity().downgrade();
-        let entries: Vec<FlyoutEntry> = combo
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, text)| {
-                let view = view.clone();
-                FlyoutEntry::item(text.to_string(), "", move |cx: &mut App| {
-                    let view = view.clone();
-                    cx.defer(move |cx| {
-                        let _ = handle.update(cx, |_, window, cx| {
-                            let _ = view.update(cx, |form, cx| {
-                                form.menu = None;
-                                if let Some(Control::Combo(combo)) = form.rows.get(row).map(|r| &r.control)
-                                    && combo.selected.get() != i
-                                {
-                                    combo.selected.set(i);
-                                    form.changed_row(row, window, cx);
-                                }
-                                cx.notify();
-                            });
-                        });
-                    });
-                })
-                .toggle(Toggle::Radio(i == selected))
-            })
-            .collect();
-        let close = view.clone();
-        let look = crate::menu_bar::menu_look(cx);
-        let menu = cx.new(move |_| {
-            FlyoutMenu::new("form-combo-list", move |_| entries.clone(), move |_, cx| {
-                let _ = close.update(cx, |form, cx| {
-                    form.menu = None;
-                    cx.notify();
-                });
-            })
-            .look(look)
-            .focused(selected)
-            .priority(4)
-        });
-        self.menu = Some((row, at, menu));
+    /// Picks item `i` of combo row `row` (a change when it's another item) and closes its list.
+    fn pick(&mut self, row: usize, i: usize, window: &mut Window, cx: &mut Context<FormView>) {
+        self.open_combo = None;
+        if let Some(Control::Combo(combo)) = self.rows.get(row).map(|r| &r.control)
+            && combo.selected.get() != i
+        {
+            combo.selected.set(i);
+            self.changed_row(row, window, cx);
+        }
         cx.notify();
     }
 
@@ -418,11 +398,12 @@ impl FormView {
         let size = window.text_style().font_size.to_pixels(window.rem_size());
         let font = window.text_style().font();
         let mut widest = 0.0f32;
-        for label in self.rows.iter().filter(|r| !r.hidden).filter_map(|r| r.label.clone()) {
-            let run = gpui::TextRun { len: label.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-            let line = window.text_system().shape_line(label, size, &[run], None);
-            widest = widest.max(f32::from(line.width));
+        for row in self.rows.iter_mut().filter(|r| !r.hidden) {
+            let Some(label) = row.label.clone() else { continue };
+            let width = *row.label_width.get_or_insert_with(|| label_width(label, &font, size, window));
+            widest = widest.max(width);
         }
+        // The column is as wide as its widest label, rounded up to whole pixels (layout rounding).
         self.label_width = widest.ceil();
     }
 
@@ -462,22 +443,43 @@ impl FormView {
                     .into_any_element()
             }
             Control::Combo(combo) => {
-                let text = combo.items.get(combo.selected.get()).cloned().unwrap_or_default();
-                controls::combo_box_fluent(id("combo"), text, combo.min_width)
-                    .w_full()
-                    .on_click(cx.listener(move |form, e: &gpui::ClickEvent, window, cx| {
-                        let at = e.position();
-                        form.open_combo(index, gpui::point(at.x, at.y), window, cx);
-                    }))
-                    .into_any_element()
+                // `DialogBuilder.Combo`: the editor's `ComboBox` with its list under it (`combo_list`), at least 160
+                // wide, stretched over the column.
+                let selected = combo.selected.get();
+                let spec = crate::combo_list::Combo {
+                    key: id("combo"),
+                    items: combo.items.clone(),
+                    selected: Some(selected),
+                    text: combo.items.get(selected).cloned().unwrap_or_default(),
+                    open: self.open_combo == Some(index),
+                    enabled: true,
+                    min_width: combo.min_width,
+                    fluent_glyph: true,
+                };
+                let width = combo.width.clone();
+                let view = cx.entity().downgrade();
+                let set_open: crate::combo_list::SetOpen = Rc::new({
+                    let view = view.clone();
+                    move |open, _, cx| {
+                        let _ = view.update(cx, |form, cx| {
+                            form.open_combo = open.then_some(index);
+                            cx.notify();
+                        });
+                    }
+                });
+                let select: crate::combo_list::Select = Rc::new(move |i, window, cx| {
+                    let _ = view.update(cx, |form, cx| form.pick(index, i, window, cx));
+                });
+                crate::combo_list::combo(spec, width, set_open, select, window, cx).flex_1().into_any_element()
             }
-            Control::Text { input, .. } => {
-                // Fluent's `TextBox` as the prompt draws it: 20 high, a 1px outline, a 2px accent one with the keyboard.
+            Control::Text { input, height, .. } => {
+                // Fluent's `TextBox`: 20 high as the prompt draws it (or the theme's 22), a 1px outline, a 2px accent
+                // one with the keyboard.
                 let focused = input.read(cx).focus_handle(cx).is_focused(window);
                 let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
                 div()
                     .w_full()
-                    .h(px(20.0))
+                    .h(px(*height))
                     .rounded(px(2.0))
                     .bg(hsla(c::FIELD))
                     .text_color(hsla(c::TEXT))
@@ -541,6 +543,21 @@ impl FormView {
                 build(self, window, cx)
             }
         }
+    }
+}
+
+/// A label's width as Avalonia measures it: the sum of HarfBuzz's unhinted advances, which cosmic-text's shaping gives
+/// too. DirectWrite's (GPUI's) are a fraction wider, enough to round a column up a pixel more than the reference's.
+/// Where cosmic-text doesn't have the font it falls back to another and is far off; GPUI's width stays then.
+fn label_width(label: SharedString, font: &gpui::Font, size: Pixels, window: &mut Window) -> f32 {
+    let run = gpui::TextRun { len: label.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    let gpui_width = f32::from(window.text_system().shape_line(label.clone(), size, &[run], None).width);
+    let bold = font.weight >= gpui::FontWeight::SEMIBOLD;
+    let spec = sharex_render::text::TextSpec { text: &label, family: &font.family, size: f32::from(size), bold, italic: false };
+    let shaped = sharex_render::text::engine().lock().ok().map(|mut e| e.measure(&spec).0);
+    match shaped {
+        Some(w) if (w - gpui_width).abs() <= 1.5 => w,
+        _ => gpui_width,
     }
 }
 
@@ -649,27 +666,6 @@ impl Render for FormView {
                 }
             })
             .collect();
-        let menu = self.menu.clone();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(ROW_GAP))
-            .children(rows)
-            .when_some(menu, |d, (_, at, menu)| {
-                let view = cx.entity().downgrade();
-                d.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
-                            let _ = view.update(cx, |form, cx| {
-                                form.menu = None;
-                                cx.notify();
-                            });
-                        }))
-                        .child(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)),
-                )
-            })
+        div().flex().flex_col().gap(px(ROW_GAP)).children(rows)
     }
 }

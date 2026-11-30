@@ -277,7 +277,7 @@ impl PhotoEditorWindow {
             move |window, cx| {
                 let (name, width, height, resolution, preset, fill) = form;
                 FormView::build(window, cx, move |form, window, cx| {
-                    form.text(tr(s::EditorCommands_NameColon), name, window, cx);
+                    form.text_field(tr(s::EditorCommands_NameColon), name, window, cx);
                     let sizes: Vec<(i32, i32)> = presets.iter().map(|p| p.1).collect();
                     let preset_row = form.combo(tr(s::HdrToningEditor_PresetColon), presets.into_iter().map(|p| p.0.into()).collect(), preset.clone());
                     let w = form.decimal(tr(s::EditorCommands_WidthPxColon), 1.0, 30000.0, width, 1.0, "0", window, cx);
@@ -892,4 +892,5 @@ mod tests {
         assert_eq!(slice_file_name("  ", 3), "slice_03");
         assert_eq!(slice_file_name("Header", 3), "Header");
     }
+
 }

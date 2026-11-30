@@ -116,17 +116,19 @@ pub fn slider(
         }
     };
     let track = div().absolute().left(px(6.0)).right(px(6.0)).top(px(8.0)).h(px(2.0)).rounded(px(1.0)).bg(hsla(SLIDER_TRACK));
-    // The thumb at `fraction` of the room the track leaves it.
-    let thumb = div()
-        .absolute()
-        .top(px(3.0))
-        .left(relative(fraction))
-        .ml(px(-fraction * THUMB))
-        .size(px(THUMB))
-        .rounded_full()
-        .border_1()
-        .border_color(hsla(SLIDER_THUMB_RING))
-        .bg(hsla(SLIDER_THUMB));
+    // The thumb at `fraction` of the room the track leaves it: one offset, rounded once as `Track` arranges it (a
+    // relative left and a margin round apart, a pixel off).
+    let thumb = div().absolute().top(px(3.0)).left_0().right(px(THUMB)).h(px(THUMB)).child(
+        div()
+            .absolute()
+            .top_0()
+            .left(relative(fraction))
+            .size(px(THUMB))
+            .rounded_full()
+            .border_1()
+            .border_color(hsla(SLIDER_THUMB_RING))
+            .bg(hsla(SLIDER_THUMB)),
+    );
     let element = div()
         .id(id)
         .track_focus(focus)

@@ -1431,7 +1431,14 @@ impl Render for PhotoEditorWindow {
                 d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).px(px(6.0)).py(px(3.0)).bg(hsla(c::CHROME)).child(bar))
             })
             .child(body)
-            .child(status_bar(zoom, info, cursor_info, self.status_text.clone().unwrap_or_default(), line_height))
+            // No message of its own (`SetStatus(null)`, and at the start): the active tool's hint.
+            .child(status_bar(
+                zoom,
+                info,
+                cursor_info,
+                self.status_text.clone().or_else(|| self.tool_hint()).unwrap_or_default(),
+                line_height,
+            ))
             .children(menu_layer)
             .children(dock_menu)
             .children(tool_flyout)
