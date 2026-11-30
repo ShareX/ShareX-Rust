@@ -1133,6 +1133,12 @@ impl PhotoEditorWindow {
             cx.stop_propagation();
             return;
         }
+        // `IsBusy`: while slow work runs, a key goes nowhere (not to a menu's access key either), unless it is typed
+        // in a text or number box (`IsTextInput` comes first).
+        if self.tools.busy && !(self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.options_typing(window, cx)) {
+            cx.stop_propagation();
+            return;
+        }
         // An access key opens its menu (`_File`: Alt+F), also from another open menu, which passes Alt keys on; not
         // while the menu isn't shown (full screen), as the access keys skip what isn't visible.
         let k = &e.keystroke.modifiers;

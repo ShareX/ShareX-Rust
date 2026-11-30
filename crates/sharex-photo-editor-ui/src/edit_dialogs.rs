@@ -87,7 +87,7 @@ fn layer_on_canvas(raster: &RasterContent, width: i32, height: i32) -> Pixmap {
 }
 
 /// A colour button (`Button` holding a 40 by 16 `Border` of the colour). Its picker is the editor's, with Add to
-/// Swatches adding to the editor's swatches (`host` is the editor).
+/// Swatches adding to the editor's swatches (`editor`, C#'s `host`).
 fn color_button(id: &'static str, color: Rc<Cell<Color>>, title: SharedString, editor: gpui::WindowHandle<PhotoEditorWindow>, cx: &mut Context<FormView>) -> AnyElement {
     let c = color.get();
     crate::controls::button_frame(id, title.clone(), None)
