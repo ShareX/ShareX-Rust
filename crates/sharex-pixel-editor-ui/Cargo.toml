@@ -20,5 +20,7 @@ sharex-l10n.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+# Reading the clipboard's image through the same backend ShareX writes it with (sharex_core::clipboard).
+arboard.workspace = true
 log.workspace = true
 
