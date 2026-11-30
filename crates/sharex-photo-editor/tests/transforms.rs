@@ -271,6 +271,20 @@ fn produce() -> (Images, String) {
     let big = pixmap(0, 40, 40);
     add_pixmap(im, "large/skew".into(), &transforms::transform_image(&big, &skew_matrix(), 64, 48, ResampleMethod::Bicubic));
     add_pixmap(im, "large/perspective".into(), &transforms::transform_image(&big, &warp_matrix(), 64, 48, ResampleMethod::Bicubic));
+    // The same warp leaving the target on every side, so Skia clips its edges (and wraps its blitter in a clip), with
+    // the bilinear sampler of the window's view.
+    let wide_quad = [Point::new(-9.0, -6.0), Point::new(58.0, 4.0), Point::new(70.0, 52.0), Point::new(3.0, 41.0)];
+    let wide_warp = transforms::rect_to_quad(Rect::from_xywh(0.0, 0.0, 40.0, 40.0), &wide_quad);
+    add_pixmap(im, "large/perspective_clipped".into(), &transforms::transform_image(&big, &wide_warp, 56, 44, ResampleMethod::Bilinear));
+    // A rotation cut by the target's left and bottom edges only.
+    let left = rotation_about(33.0, 20.0, 20.0).post_concat(&Matrix::translation(-8.0, 9.0));
+    add_pixmap(im, "large/rotate_clipped".into(), &transforms::transform_image(&big, &left, 48, 44, ResampleMethod::Bilinear));
+    // Bounds just past 28 pixels but at most 32 wide: Skia's analytic rasterizer with its small mask blitter.
+    let mid = rotation_about(15.0, 13.0, 6.0).post_concat(&Matrix::translation(3.3, 5.6));
+    add_pixmap(im, "large/mid_rotate".into(), &transforms::transform_image(&pixmap(1, 26, 12), &mid, 36, 28, ResampleMethod::Bicubic));
+    // A rotated mask leaving the canvas on the right.
+    let off = rotation_about(-25.0, 32.0, 22.0).post_concat(&Matrix::translation(14.5, 0.25));
+    add_mask(im, "large/mask_clipped".into(), &transforms::transform_mask(&mask_sized(0, 64, 44), &off, 64, 44, true));
     case(im, &mut s, "rotate/90/translucent", |d| transforms::rotate(d, 90.0, Color::rgba(200, 100, 50, 128)));
     case(im, &mut s, "in_place/horizon", |d| {
         let m = Matrix::new([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -0.08, 0.0, 1.0]);
@@ -371,88 +385,18 @@ fn warp_matrix() -> Matrix {
     transforms::rect_to_quad(Rect::from_xywh(0.0, 0.0, 40.0, 40.0), &warp)
 }
 
-/// `transforms::rotate`'s matrix for the 64 x 44 document.
-fn large_rotation() -> Matrix {
-    let radians = 30.0f32 * std::f32::consts::PI / 180.0;
-    let (cos, sin) = (radians.cos().abs(), radians.sin().abs());
-    let (width, height) = ((64.0 * cos + 44.0 * sin).round_ties_even(), (64.0 * sin + 44.0 * cos).round_ties_even());
-    Matrix::translation(-32.0, -22.0).post_concat(&Matrix::rotation_degrees(30.0)).post_concat(&Matrix::translation(width / 2.0, height / 2.0))
-}
-
-/// `transforms::crop_rotated`'s matrix for the 40 x 26 crop at -20 degrees.
-fn large_crop() -> Matrix {
-    Matrix::translation(-32.0, -22.0).post_concat(&Matrix::rotation_degrees(20.0)).post_concat(&Matrix::translation(20.0, 13.0))
-}
-
-/// For the images Skia antialiases with its analytic rasterizer (#732), the drawn rectangles whose edges may differ:
-/// each a matrix and the source size.
-fn analytic_edges(name: &str) -> Option<Vec<(Matrix, i32, i32)>> {
-    let paint = |m: Matrix| Matrix::translation(10.0, 6.0).post_concat(&m);
-    Some(match name {
-        "large/rotate/Background" => vec![(large_rotation(), 64, 44)],
-        "large/rotate/Paint" => vec![(paint(large_rotation()), 40, 30)],
-        "large/crop_rotated/Background" => vec![(large_crop(), 64, 44)],
-        "large/crop_rotated/Paint" => vec![(paint(large_crop()), 40, 30)],
-        "large/mask" => vec![(rotation_about(25.0, 32.0, 22.0), 64, 44)],
-        "large/skew" => vec![(skew_matrix(), 40, 40)],
-        "large/perspective" => vec![(warp_matrix(), 40, 40)],
-        // Drawn into the kept-overflow surface at (10, 6), across the horizon.
-        "in_place/horizon/Paint" => vec![(
-            Matrix::translation(6.0, 4.0)
-                .post_concat(&Matrix::new([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -0.08, 0.0, 1.0]))
-                .post_concat(&Matrix::translation(-10.0, -6.0)),
-            9,
-            7,
-        )],
-        _ => return None,
-    })
-}
-
-/// Whether a pixel lies within a pixel of one of the drawn rectangles' edges.
-fn near_edge(rects: &[(Matrix, i32, i32)], x: i32, y: i32) -> bool {
-    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-    rects.iter().any(|(m, w, h)| {
-        let (w, h) = (*w as f32, *h as f32);
-        // The rectangle in front of the perspective horizon, as Skia clips it, then mapped.
-        let v = &m.values;
-        let wv = |p: Point| v[6] * p.x + v[7] * p.y + v[8];
-        let plane = 1.0 / 16384.0;
-        let corners = [Point::new(0.0, 0.0), Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)];
-        let mut front = Vec::new();
-        for i in 0..4 {
-            let (a, b) = (corners[i], corners[(i + 1) % 4]);
-            if wv(a) > plane {
-                front.push(a);
-            }
-            if (wv(a) > plane) != (wv(b) > plane) {
-                let t = (plane - wv(a)) / (wv(b) - wv(a));
-                front.push(Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
-            }
-        }
-        let c: Vec<Point> = front.into_iter().map(|p| m.map_point(p)).collect();
-        (0..c.len()).any(|i| {
-            let (a, b) = (c[i], c[(i + 1) % c.len()]);
-            let (dx, dy) = (b.x - a.x, b.y - a.y);
-            let t = (((px - a.x) * dx + (py - a.y) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-            let (ex, ey) = (a.x + t * dx - px, a.y + t * dy - py);
-            (ex * ex + ey * ey).sqrt() <= 1.0
-        })
-    })
-}
-
-/// The largest channel difference an image may have from C#, and in how many channels. The analytic-rasterizer
-/// cases may differ only on their antialiased edges (checked separately); measured, up to 34 levels. In
-/// `tile/seam_perspective` Skia divides by the perspective divisor with an approximate reciprocal (`rcp_precise`:
-/// the CPU's `rcpps` and one Newton step, whose last bits depend on the processor) where the resampler divides
-/// exactly; around x = 8000 that moves a few pixel centres across a texel edge (measured: 10 channels). The smaller
-/// perspective cases are exact.
+/// The largest channel difference an image may have from C#, and in how many channels. Through perspective Skia
+/// divides by the divisor with an approximate reciprocal (`rcp_precise`: the CPU's `rcpps` and one Newton step, whose
+/// last bits depend on the processor) where the resampler divides exactly; that moves a few sample positions by a
+/// last bit. Measured: in `tile/seam_perspective`, around x = 8000, a few pixel centres cross a texel edge (10
+/// channels); in `large/perspective_clipped` one alpha a level apart. Emulating `rcpps` makes both exact on the x64
+/// machine that wrote the goldens, but not on every processor. The rest, the antialiased edges of rotated, skewed
+/// and perspective draws included, is exact.
 fn tolerance(name: &str) -> (u8, usize) {
-    if analytic_edges(name).is_some() {
-        (40, usize::MAX)
-    } else if name == "tile/seam_perspective" {
-        (255, 16)
-    } else {
-        (0, 0)
+    match name {
+        "tile/seam_perspective" => (255, 16),
+        "large/perspective_clipped" => (1, 4),
+        _ => (0, 0),
     }
 }
 
@@ -508,16 +452,6 @@ fn transforms_match_the_csharp_core() {
         }
         if d.max > allowed || d.channels > channels {
             failures.push(format!("{name}: max {} in {} of {} channels, allowed {allowed} in {channels}", d.max, d.channels, data.len()));
-        }
-        if let Some(rects) = analytic_edges(name) {
-            let ch = data.len() / (*w * *h) as usize;
-            for (i, (a, e)) in data.iter().zip(&g.rgba).enumerate() {
-                let (x, y) = ((i / ch) as i32 % w, (i / ch) as i32 / w);
-                if a != e && !near_edge(&rects, x, y) {
-                    failures.push(format!("{name}: pixel {x},{y} differs away from the edges: {a} (C# {e})"));
-                    break;
-                }
-            }
         }
     }
     assert_eq!(goldens.len(), images.len(), "number of images");
