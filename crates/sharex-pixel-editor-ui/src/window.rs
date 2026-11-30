@@ -670,8 +670,9 @@ impl PixelEditorWindow {
             cx.notify();
             return true;
         }
-        // The command palette's box keeps its keys, menu access keys too (its own keys come first, captured).
-        if self.palette_has_keyboard(window, cx) {
+        // While the command palette is open the window's keys stay off, menu access keys too: its box has them (its own
+        // keys come first, captured), or its text menu does.
+        if self.palette.is_some() {
             return false;
         }
         // Text boxes keep their keys (`IsTextInput`); a number box spins on Up and Down.

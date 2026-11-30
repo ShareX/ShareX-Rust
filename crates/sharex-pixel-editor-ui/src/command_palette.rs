@@ -231,13 +231,14 @@ impl PixelEditorWindow {
             }
         });
         let entries = entries(&self.editor.settings, &self.tools);
-        // S3: open menus and popups close; their dismiss layers would sit over the palette.
+        // What had the keyboard: a menu holding it borrowed it from something, which is what gets it back.
+        let return_focus = if sharex_ui::flyout::has_focus(window) { sharex_ui::flyout::focus_to_give_back(window, cx) } else { window.focused(cx) };
+        // Open menus and popups close; their dismiss layers would sit over the palette.
         self.close_menu(cx);
         self.close_brush_menu();
         self.close_toolbar_flyout();
         self.options_bar.preset_menu = None;
         self.options_bar.open_combo = None;
-        let return_focus = window.focused(cx);
         self.palette = Some(Palette { query: query.clone(), return_focus, entries, results: Vec::new(), selected: 0, scroll: ScrollHandle::new(), _subscription: subscription });
         self.filter_palette(cx);
         query.update(cx, |q, cx| q.focus(window, cx));
@@ -405,7 +406,7 @@ impl PixelEditorWindow {
             .shadow(vec![gpui::BoxShadow { color: hsla(pc::PALETTE_SHADOW), offset: gpui::point(px(0.0), px(10.0)), blur_radius: px(28.0), spread_radius: px(0.0), inset: false }])
             .flex()
             .flex_col()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .capture_key_down(cx.listener(Self::palette_key))
             .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, _, cx| {
                 v.move_palette(1, cx);
@@ -440,7 +441,8 @@ impl PixelEditorWindow {
                 .items_start()
                 .font_weight(FontWeight::NORMAL)
                 .occlude()
-                .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+                // A press of any button on the backdrop closes the palette.
+                .on_any_mouse_down(move |e, window, cx| {
                     cx.stop_propagation();
                     close(e, window, cx);
                 })
