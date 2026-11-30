@@ -468,6 +468,21 @@ impl PhotoEditorWindow {
         view
     }
 
+    /// The Brush tool's tip, size, opacity and flow (`Tools.Get<BrushTool>()`), for Stroke Path.
+    pub(crate) fn brush_tool_settings(&mut self) -> sharex_photo_editor::tools::BrushBase {
+        let (base, _) = self.run_tools(None, |m, _| {
+            m.get(ToolId::Brush).and_then(|t| t.brush()).map(|b| {
+                let mut base = sharex_photo_editor::tools::BrushBase::default();
+                base.tip = b.tip.clone();
+                base.size = b.size;
+                base.opacity = b.opacity;
+                base.flow = b.flow;
+                base
+            })
+        });
+        base.unwrap_or_default()
+    }
+
     /// The active painting tool's tip and size (`tool.Tip.Clone()`, `tool.Size`).
     pub(crate) fn active_brush_tip(&mut self) -> Option<(BrushPreset, f32)> {
         let (tip, _) = self.run_tools(self.active, |m, _| m.active().brush().map(|b| (b.tip.clone(), b.size)));

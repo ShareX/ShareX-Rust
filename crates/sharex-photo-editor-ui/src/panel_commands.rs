@@ -87,6 +87,15 @@ pub fn fill_path(doc: &mut PhotoDocument, color: Color) -> Result<CommandOutcome
     Ok(committed(doc, s::EditorCommands_FillPath))
 }
 
+/// `StrokePath`: the Brush tool's tip, size, opacity and flow in `color` along the current path on the active raster
+/// layer, recorded even when nothing was painted (C# commits whatever the walk did).
+pub fn stroke_path(doc: &mut PhotoDocument, brush: &sharex_photo_editor::tools::BrushBase, color: Color) -> Result<CommandOutcome, String> {
+    let Some(path) = current_path(doc) else { return Ok(CommandOutcome::Nothing) };
+    let layer = crate::doc_commands::editable_raster(doc, tr(s::EditorCommands_ActionStrokePath))?;
+    sharex_photo_editor::tools::stroke_path(doc, layer, &path, brush, color);
+    Ok(committed(doc, s::EditorCommands_StrokePath))
+}
+
 /// `PathToShape` (the panel's Add Vector Mask button): a shape layer "Shape {n}" from the active or work path, filled
 /// with `color`.
 pub fn path_to_shape(doc: &mut PhotoDocument, color: Color) -> CommandOutcome {
