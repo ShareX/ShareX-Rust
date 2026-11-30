@@ -114,6 +114,8 @@ impl PhotoEditorWindow {
 
     /// `EndTextEditing`'s box: gone, and the keyboard back on the canvas (`Canvas.Focus()`).
     pub(crate) fn close_text_box(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        // `RefreshOptions` makes the options bar again, which closes its lists and menus.
+        self.close_options_popup();
         if let Some(window) = window {
             window.focus(&self.focus, cx);
         }

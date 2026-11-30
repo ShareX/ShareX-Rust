@@ -1253,6 +1253,10 @@ impl PhotoEditorWindow {
         if self.tools.busy {
             return true;
         }
+        // `OnKeyDownTunnel` returns while `IsTextEditing`: no shortcut runs, wherever the keyboard is.
+        if self.text_editing.is_some() {
+            return false;
+        }
         // While a stroke or drag is on, only modifier keys, Space, Escape and Enter reach the tool; commands wait.
         if self.tools.pointer_down && !matches!(e.keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "space" | "escape" | "enter") {
             return true;
