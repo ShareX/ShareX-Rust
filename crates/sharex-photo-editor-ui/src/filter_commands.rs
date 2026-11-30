@@ -193,7 +193,8 @@ fn parameter_rows(form: &mut FormView, values: Rc<RefCell<Values>>, changed: Rc<
 impl PhotoEditorWindow {
     /// `FilterTarget`: the active smart object, else the active layer if its pixels can be edited (else C#'s message).
     fn filter_target(&self) -> Result<(u64, Option<sharex_photo_editor::layer::LayerId>, Option<sharex_photo_editor::layer::LayerId>), String> {
-        let Some(i) = self.active else { return Err(String::new()) };
+        // `EditableRaster` with no document: no active layer.
+        let Some(i) = self.active else { return Err(tr(s::EditorCommands_CannotActionNoActiveLayer).replacen("{0}", tr(s::EditorCommands_ActionRunFilter), 1)) };
         let doc = &self.docs[i].doc;
         if let Some(layer) = doc.active().filter(|l| matches!(l.content, LayerContent::SmartObject(_))) {
             return Ok((self.docs[i].id, Some(layer.id()), None));

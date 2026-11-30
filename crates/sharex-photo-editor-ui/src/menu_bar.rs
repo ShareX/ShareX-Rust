@@ -170,7 +170,12 @@ fn dynamic_items(dynamic: Dynamic, editor: &PhotoEditorWindow, view: &WeakEntity
         Dynamic::EffectsLibrary => {
             let mut groups: Vec<(&'static str, Vec<FlyoutEntry>)> = Vec::new();
             for (ty, definition) in crate::filter_commands::library_effects() {
-                let item = FlyoutEntry::item(crate::filter_commands::browser_label(definition), "", on(Rc::new(move |v, window, cx| v.run_library_effect(ty, None, window, cx))));
+                let item = FlyoutEntry::item(crate::filter_commands::browser_label(definition), "", on(Rc::new(move |v, window, cx| {
+                    // Not while slow work runs: a commit under way keeps the one preview session.
+                    if !v.tools.busy {
+                        v.run_library_effect(ty, None, window, cx);
+                    }
+                })));
                 match groups.last_mut() {
                     Some((category, items)) if *category == definition.category.name() => items.push(item),
                     _ => groups.push((definition.category.name(), vec![item])),
