@@ -41,8 +41,33 @@ pub(crate) fn decode_oriented(bytes: &[u8]) -> Result<Pixmap, String> {
 }
 
 fn decode(bytes: &[u8], orient: bool) -> Result<Pixmap, String> {
-    use image::ImageDecoder;
     let format = image::guess_format(bytes).ok();
+    // C# opens TIFF through GDI+, which expands a colour map; `image` refuses palette TIFFs.
+    if format == Some(image::ImageFormat::Tiff)
+        && let Some(result) = decode_palette_tiff(bytes)
+    {
+        return result;
+    }
+    // Skia keeps the high byte of a 16-bit PNG's samples (libpng's `png_set_strip_16` for grey, its swizzler for
+    // colour), where `image` rounds.
+    let png = format == Some(image::ImageFormat::Png);
+    // Neither decoder may allocate past the limit: `image` sizes a PNG's buffer from its header before reading.
+    if png && png_over_limit(bytes) {
+        return Err("the image is too large to decode".into());
+    }
+    let wide = png && png_strips_16(bytes);
+    if wide && let Some(pixmap) = decode_cut_png(bytes) {
+        return Ok(pixmap);
+    }
+    match decode_whole(bytes, format, orient) {
+        // Skia's PNG codec opens a file cut off part way with the rows it read.
+        Err(e) if png && !wide => decode_cut_png(bytes).ok_or(e),
+        result => result,
+    }
+}
+
+fn decode_whole(bytes: &[u8], format: Option<image::ImageFormat>, orient: bool) -> Result<Pixmap, String> {
+    use image::ImageDecoder;
     // Skia opens an icon at its largest entry; the `image` crate would choose by the directory's bit counts.
     let icon;
     let bytes = if format == Some(image::ImageFormat::Ico) {
@@ -68,7 +93,14 @@ fn decode(bytes: &[u8], orient: bool) -> Result<Pixmap, String> {
     let decoded = image.into_rgba8();
     let (w, h) = decoded.dimensions();
     let mut pixmap = Pixmap::new(w, h).ok_or("the image has no pixels")?;
-    for (dst, src) in pixmap.data_mut().chunks_exact_mut(4).zip(decoded.as_raw().chunks_exact(4)) {
+    premultiply_into(&mut pixmap, decoded.as_raw(), premultiplied, webp);
+    Ok(pixmap)
+}
+
+/// Straight RGBA into `pixmap` (from the top, as far as `rgba` goes) premultiplied as Skia's codecs do, or copied for
+/// a TIFF whose alpha is already associated.
+fn premultiply_into(pixmap: &mut Pixmap, rgba: &[u8], premultiplied: bool, webp: bool) {
+    for (dst, src) in pixmap.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(rgba.as_chunks::<4>().0) {
         let a = src[3] as u32;
         if premultiplied {
             dst.copy_from_slice(&[src[0].min(src[3]), src[1].min(src[3]), src[2].min(src[3]), src[3]]);
@@ -78,7 +110,250 @@ fn decode(bytes: &[u8], orient: bool) -> Result<Pixmap, String> {
         let premultiply = if webp { |c: u32, a: u32| ((c * a * 0x8081) >> 23) as u8 } else { premultiply_channel };
         dst.copy_from_slice(&[premultiply(src[0] as u32, a), premultiply(src[1] as u32, a), premultiply(src[2] as u32, a), src[3]]);
     }
-    Ok(pixmap)
+}
+
+// --- Cut-off PNGs ----------------------------------------------------------------------------------------------------
+
+/// Adam7: each pass's first column and row and their steps.
+const ADAM7: [(usize, usize, usize, usize); 7] = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
+/// The block a pixel of each pass fills in libpng's progressive "blocky" display (`png_combine_row` with display 1
+/// over the row `png_do_read_interlace` replicated), and the rows each of its rows is handed over for.
+const ADAM7_BLOCK: [(usize, usize); 7] = [(8, 8), (4, 8), (4, 4), (2, 4), (2, 2), (1, 2), (1, 1)];
+
+/// A PNG cut off part way, as `SkiaImageHelpers.Decode` opens it: Skia's codec returns `IncompleteInput` and keeps the
+/// rows it read, the rest transparent. The codec exists once libpng has read the first IDAT chunk's header; before
+/// that, or when the data is damaged rather than cut short, this gives `None`. An interlaced file is read as
+/// `SkPngInterlacedDecoder` reads it: each row handed over by libpng's progressive reader fills its pixels' blocks
+/// (the "blocky" display), and the rows the first pass has reached are kept.
+fn decode_cut_png(bytes: &[u8]) -> Option<Pixmap> {
+    if !reaches_first_idat(bytes) {
+        return None;
+    }
+    let be = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    let (w, h) = (be(16)?, be(20)?);
+    if png_over_limit(bytes) {
+        return None;
+    }
+    let rows = read_png_rows(bytes, w, h)?;
+    let mut pixmap = Pixmap::new(w, h)?;
+    if rows.kept > 0 {
+        let rgba = raw_png_image(rows.color, rows.depth, w, h, rows.raw)?.into_rgba8();
+        premultiply_into(&mut pixmap, &rgba.as_raw()[..rows.kept * w as usize * 4], false, false);
+    }
+    Some(pixmap)
+}
+
+/// The rows of a PNG read as far as they go, in the `png` reader's output format.
+struct PngRows {
+    color: png::ColorType,
+    depth: png::BitDepth,
+    raw: Vec<u8>,
+    /// The image rows filled from the top.
+    kept: usize,
+}
+
+/// Reads `file`'s rows until it ends: an interlaced file's rows fill their pixels' blocks as in libpng's progressive
+/// "blocky" display, and the rows its first pass has reached are kept. `None` when the data is damaged rather than cut
+/// short. (zlib hands libpng every byte whose bits have arrived, where `png`'s inflater holds the last symbols back
+/// until more input comes: on the very byte that completes a row of a compressed file, that row comes a byte later
+/// here.)
+fn read_png_rows(file: &[u8], w: u32, h: u32) -> Option<PngRows> {
+    let (wu, hu) = (w as usize, h as usize);
+    let mut decoder = png::Decoder::new_with_limits(std::io::Cursor::new(file), png::Limits { bytes: MAX_DECODE_BYTES as usize });
+    // As `image` reads PNGs (low bit depths and palettes expanded), with 16-bit samples cut to their high byte as Skia
+    // does.
+    let strip = if png_strips_16(file) { png::Transformations::STRIP_16 } else { png::Transformations::IDENTITY };
+    decoder.set_transformations(png::Transformations::EXPAND | strip);
+    let cut = |e: &png::DecodingError| matches!(e, png::DecodingError::IoError(e) if e.kind() == std::io::ErrorKind::UnexpectedEof);
+    let mut reader = match decoder.read_info() {
+        Ok(reader) => reader,
+        // Cut before the first row.
+        Err(e) if cut(&e) => return Some(PngRows { color: png::ColorType::Rgba, depth: png::BitDepth::Eight, raw: Vec::new(), kept: 0 }),
+        Err(_) => return None,
+    };
+    let (color, depth) = reader.output_color_type();
+    let bpp = color.samples() * if depth == png::BitDepth::Sixteen { 2 } else { 1 };
+    let stride = wu.checked_mul(bpp)?;
+    let mut raw = vec![0u8; stride.checked_mul(hu)?];
+    let mut kept = 0;
+    let interlaced = reader.info().interlaced;
+    // The rows of each pass in the order they come: pass, image row, first column and column step.
+    let mut passes = (0..7usize).flat_map(|p| {
+        let (x0, y0, dx, dy) = ADAM7[p];
+        let rows = if x0 < wu { (y0..hu).step_by(dy).collect::<Vec<_>>() } else { Vec::new() };
+        rows.into_iter().map(move |y| (p, y, x0, dx))
+    });
+    loop {
+        let row = match reader.next_row() {
+            Ok(Some(row)) => row,
+            Ok(None) => break,
+            Err(e) if cut(&e) => break,
+            Err(_) => return None,
+        };
+        let data = row.data();
+        if !interlaced {
+            if kept >= hu || data.len() != stride {
+                break;
+            }
+            raw[kept * stride..(kept + 1) * stride].copy_from_slice(data);
+            kept += 1;
+            continue;
+        }
+        let Some((pass, y, x0, dx)) = passes.next() else { break };
+        let (bw, bh) = ADAM7_BLOCK[pass];
+        for (i, px) in data.chunks_exact(bpp).enumerate() {
+            let x = x0 + i * dx;
+            for yy in y..(y + bh).min(hu) {
+                for xx in x..(x + bw).min(wu) {
+                    raw[yy * stride + xx * bpp..][..bpp].copy_from_slice(px);
+                }
+            }
+        }
+        if pass == 0 {
+            kept = (y + 8).min(hu);
+        }
+    }
+    Some(PngRows { color, depth, raw, kept })
+}
+
+/// Whether a PNG's header asks for more than the decode limit: its pixels at the bytes the largest buffer holds them
+/// in, `image`'s 16-bit samples or RGBA at 8 bits.
+fn png_over_limit(bytes: &[u8]) -> bool {
+    let be = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as u64);
+    let (Some(w), Some(h)) = (be(16), be(20)) else { return false };
+    let samples = match bytes.get(25) {
+        Some(0) => 1,
+        Some(4) => 2,
+        Some(2) => 3,
+        _ => 4,
+    };
+    let per_pixel = if bytes.get(24) == Some(&16) { (samples * 2).max(4) } else { 4 };
+    w.saturating_mul(h).saturating_mul(per_pixel) > MAX_DECODE_BYTES
+}
+
+/// Whether a PNG has 16-bit samples, which Skia cuts to their high byte: libpng's `png_set_strip_16` for grey, and
+/// for colour its swizzler, which reads the first byte of each sample.
+fn png_strips_16(bytes: &[u8]) -> bool {
+    bytes.get(24) == Some(&16)
+}
+
+/// Whether the file goes as far as the end of its first IDAT chunk's header (length and type).
+fn reaches_first_idat(bytes: &[u8]) -> bool {
+    let mut at = 8usize;
+    while let Some(head) = bytes.get(at..at + 8) {
+        if &head[4..8] == b"IDAT" {
+            return true;
+        }
+        let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        at = match at.checked_add(12).and_then(|a| a.checked_add(length)) {
+            Some(next) => next,
+            None => return false,
+        };
+    }
+    false
+}
+
+/// The PNG reader's output as the image `image` makes of it.
+fn raw_png_image(color: png::ColorType, depth: png::BitDepth, w: u32, h: u32, raw: Vec<u8>) -> Option<image::DynamicImage> {
+    use image::{DynamicImage as D, ImageBuffer};
+    let wide = |raw: &[u8]| raw.as_chunks::<2>().0.iter().map(|&b| u16::from_be_bytes(b)).collect::<Vec<u16>>();
+    Some(match (color, depth) {
+        (png::ColorType::Grayscale, png::BitDepth::Eight) => D::ImageLuma8(ImageBuffer::from_raw(w, h, raw)?),
+        (png::ColorType::GrayscaleAlpha, png::BitDepth::Eight) => D::ImageLumaA8(ImageBuffer::from_raw(w, h, raw)?),
+        (png::ColorType::Rgb, png::BitDepth::Eight) => D::ImageRgb8(ImageBuffer::from_raw(w, h, raw)?),
+        (png::ColorType::Rgba, png::BitDepth::Eight) => D::ImageRgba8(ImageBuffer::from_raw(w, h, raw)?),
+        (png::ColorType::Grayscale, png::BitDepth::Sixteen) => D::ImageLuma16(ImageBuffer::from_raw(w, h, wide(&raw))?),
+        (png::ColorType::GrayscaleAlpha, png::BitDepth::Sixteen) => D::ImageLumaA16(ImageBuffer::from_raw(w, h, wide(&raw))?),
+        (png::ColorType::Rgb, png::BitDepth::Sixteen) => D::ImageRgb16(ImageBuffer::from_raw(w, h, wide(&raw))?),
+        (png::ColorType::Rgba, png::BitDepth::Sixteen) => D::ImageRgba16(ImageBuffer::from_raw(w, h, wide(&raw))?),
+        _ => return None,
+    })
+}
+
+// --- Palette TIFFs ---------------------------------------------------------------------------------------------------
+
+/// A palette TIFF as GDI+ opens it (`DecodeWithSystemDrawing`): 1-, 2-, 4- or 8-bit indices, at 8 bits with extra
+/// samples too (ignored), through the first `3 << bits` entries of the colour map, each 16-bit entry made 8-bit by
+/// dividing by 257, opaque. GDI+ refuses other palette layouts and a colour map shorter than that. `None` when the file
+/// isn't a palette TIFF. The indices are read by the TIFF decoder as greyscale samples of the same layout.
+fn decode_palette_tiff(bytes: &[u8]) -> Option<Result<Pixmap, String>> {
+    const UNSUPPORTED: &str = "this palette TIFF layout is not supported";
+    let le = bytes.starts_with(b"II");
+    let u16_at = |i: usize| bytes.get(i..i + 2).map(|b| if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) });
+    let u32_at = |i: usize| bytes.get(i..i + 4).map(|b| if le { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) });
+    let ifd = u32_at(4)? as usize;
+    let count = u16_at(ifd)? as usize;
+    let entry = |tag: u16| (0..count).map(|i| ifd + 2 + i * 12).find(|&at| u16_at(at) == Some(tag));
+    // The photometric interpretation (one SHORT in the entry): 3 is a palette.
+    let photometric = entry(262)?;
+    if u16_at(photometric + 2) != Some(3) || u16_at(photometric + 8) != Some(3) {
+        return None;
+    }
+    // SHORT values: in the entry when they fit in four bytes, else at the offset it holds.
+    let shorts = |tag: u16| -> Option<Vec<u16>> {
+        let at = entry(tag)?;
+        if u16_at(at + 2) != Some(3) {
+            return None;
+        }
+        let n = u32_at(at + 4)? as usize;
+        let start = if n <= 2 { at + 8 } else { u32_at(at + 8)? as usize };
+        (0..n).map(|i| u16_at(start + i * 2)).collect()
+    };
+    // A tag's first value, its default when it is missing; `None` when it is there but not SHORT.
+    let first = |tag: u16, default: u16| if entry(tag).is_some() { shorts(tag)?.first().copied() } else { Some(default) };
+    let (Some(bits), Some(samples), Some(planar)) = (first(258, 1), first(277, 1), first(284, 1)) else {
+        return Some(Err(UNSUPPORTED.into()));
+    };
+    let samples = samples as usize;
+    let map = shorts(320).unwrap_or_default();
+    let supported = match (bits, samples) {
+        (1 | 2 | 4 | 8, 1) => true,
+        // Extra samples stored in planes of their own aren't read here.
+        (8, s) => s > 1 && planar == 1,
+        _ => false,
+    };
+    let n = 1usize << bits.min(15);
+    if !supported || map.len() < 3 * n {
+        return Some(Err(UNSUPPORTED.into()));
+    }
+    // The same file read as greyscale.
+    let mut grey = bytes.to_vec();
+    let value = photometric + 8;
+    grey[value..value + 2].copy_from_slice(&if le { 1u16.to_le_bytes() } else { 1u16.to_be_bytes() });
+    let read = || -> Result<(u32, u32, Vec<u8>), String> {
+        let mut limits = tiff::decoder::Limits::default();
+        limits.decoding_buffer_size = MAX_DECODE_BYTES as usize;
+        limits.intermediate_buffer_size = MAX_DECODE_BYTES as usize;
+        let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(&grey)).map_err(|e| e.to_string())?.with_limits(limits);
+        let (w, h) = decoder.dimensions().map_err(|e| e.to_string())?;
+        if w as u64 * h as u64 * 4 > MAX_DECODE_BYTES {
+            return Err("the image is too large".into());
+        }
+        match decoder.read_image().map_err(|e| e.to_string())? {
+            tiff::decoder::DecodingResult::U8(data) => Ok((w, h, data)),
+            _ => Err(UNSUPPORTED.into()),
+        }
+    };
+    let (w, h, data) = match read() {
+        Ok(v) => v,
+        Err(e) => return Some(Err(e)),
+    };
+    let Some(mut pixmap) = Pixmap::new(w, h) else { return Some(Err("the image has no pixels".into())) };
+    let row_bytes = (w as usize * bits as usize * samples).div_ceil(8);
+    let colour = |i: usize| [(map[i] / 257) as u8, (map[n + i] / 257) as u8, (map[2 * n + i] / 257) as u8, 255];
+    for (y, out) in pixmap.data_mut().chunks_exact_mut(w as usize * 4).enumerate() {
+        let Some(row) = data.get(y * row_bytes..(y + 1) * row_bytes) else { return Some(Err(UNSUPPORTED.into())) };
+        for (x, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let index = if bits == 8 {
+                row[x * samples] as usize
+            } else {
+                let bit = x * bits as usize;
+                ((row[bit / 8] >> (8 - bits as usize - bit % 8)) as usize) & (n - 1)
+            };
+            px.copy_from_slice(&colour(index));
+        }
+    }
+    Some(Ok(pixmap))
 }
 
 /// `SkIcoCodec`'s choice of entry: the entries in file order, the one whose decoded pixels take the most bytes (the
@@ -188,9 +463,14 @@ mod tests {
 
     /// A 1 x 1 PNG whose header says it is `width` x `height` (the header's CRC fixed up).
     fn png_claiming(width: u32, height: u32) -> Vec<u8> {
+        png_claiming_depth(width, height, 8)
+    }
+
+    fn png_claiming_depth(width: u32, height: u32, depth: u8) -> Vec<u8> {
         let mut png = encode_png(&Pixmap::new(1, 1).unwrap()).unwrap();
         png[16..20].copy_from_slice(&width.to_be_bytes());
         png[20..24].copy_from_slice(&height.to_be_bytes());
+        png[24] = depth;
         let mut crc = !0u32;
         for &byte in &png[12..29] {
             crc ^= byte as u32;
@@ -204,8 +484,13 @@ mod tests {
 
     #[test]
     fn an_image_over_the_decode_limit_does_not_open() {
-        // 40000 x 40000 RGBA is 6.4 GB: the header reads, the limit refuses it before anything is allocated.
+        // 40000 x 40000 RGBA is 6.4 GB: the header reads, the limit refuses it before anything is allocated, also when
+        // the file goes on to be read row by row (as a cut-off or 16-bit file is).
         assert!(decode_premultiplied(&png_claiming(40_000, 40_000)).is_err());
+        assert!(decode_premultiplied(&png_claiming_depth(40_000, 40_000, 16)).is_err());
+        assert!(decode_cut_png(&png_claiming(40_000, 40_000)).is_none());
+        // A header past what u64 holds is over the limit, not a panic.
+        assert!(decode_premultiplied(&png_claiming_depth(u32::MAX, u32::MAX, 16)).is_err());
         // Under the limit the header is fine; the missing pixel data is what fails.
         assert!(decode_premultiplied(&png_claiming(300, 300)).is_err());
         assert!(decode_premultiplied(&png_claiming(1, 1)).is_ok());

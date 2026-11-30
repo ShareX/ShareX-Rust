@@ -235,3 +235,115 @@ fn tiff_saves_on_every_platform() {
     let csharp = &goldens.iter().find(|(n, _)| n == "decode/cs_tiff.tif").expect("golden").1;
     assert_eq!(back.data(), &csharp.rgba[..]);
 }
+
+/// The fixtures `Part14` writes for files C# opens past a plain decoder (#754): palette TIFFs and PNGs to cut short.
+fn open_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/open")
+}
+
+/// An image decodes here to C#'s pixels, or, where C# couldn't open it, fails to open with C#'s message.
+fn check_outcome(path: &Path, outcome: &str, golden: Option<&Golden>, failures: &mut Vec<String>) {
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    let label = format!("{name} ({} bytes)", std::fs::metadata(path).map(|m| m.len()).unwrap_or(0));
+    if outcome != "opened" {
+        match image_io::open(path) {
+            Ok(_) => failures.push(format!("{label}: opens here, C# says {outcome}")),
+            Err(e) if e.to_string() != outcome => failures.push(format!("{label}: {e}, C# says {outcome}")),
+            Err(_) => {}
+        }
+        return;
+    }
+    let golden = golden.unwrap_or_else(|| panic!("no golden for {label}"));
+    let Some(decoded) = image_io::decode_image(path) else {
+        failures.push(format!("{label}: does not decode here"));
+        return;
+    };
+    if (decoded.width() as i32, decoded.height() as i32) != (golden.width, golden.height) {
+        failures.push(format!("{label}: {}x{}, C# {}x{}", decoded.width(), decoded.height(), golden.width, golden.height));
+        return;
+    }
+    let d = diff(decoded.data(), &golden.rgba);
+    if d.max > 0 {
+        failures.push(format!("{label}: max {} in {} channels", d.max, d.channels));
+    }
+}
+
+/// Palette TIFFs open as GDI+ opens them in C#: 1, 2, 4 and 8 bits, extra samples at 8 bits, GDI+'s own LZW files, and
+/// the layouts it refuses fail with C#'s message.
+///
+/// The damaged PNGs (a wrong CRC, broken deflate data) open in C# on Windows only, through its GDI+ fallback after
+/// Skia's codec reports an error; they still fail here (#923), and this checks they do.
+#[test]
+fn palette_tiffs_open_as_in_csharp() {
+    let goldens = read_pixels("open.bin");
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for line in read_text("open.txt").lines().filter_map(|l| l.strip_prefix("file ")) {
+        let (file, outcome) = line.split_once(": ").expect("a file line");
+        if file.starts_with("damaged_") {
+            assert_eq!(outcome, "opened", "{file}: C# no longer opens it");
+            assert!(image_io::decode_image(&open_dir().join(file)).is_none(), "{file}: opens here (#923)");
+            continue;
+        }
+        let golden = goldens.iter().find(|(n, _)| *n == format!("file/{file}")).map(|(_, g)| g);
+        check_outcome(&open_dir().join(file), outcome, golden, &mut failures);
+        checked += 1;
+    }
+    assert!(checked >= 15, "{checked} palette TIFFs checked");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Every prefix of each PNG opens as `SKCodec` opens it in C# (`IncompleteInput`): nothing before the first IDAT
+/// chunk's header, then the rows read so far with the rest transparent, interlaced files as libpng displays them
+/// progressively. Plain, opaque, palette, 16-bit, interlaced and compressed files.
+///
+/// One measured exception: zlib hands libpng every byte whose bits have arrived, where `png`'s inflater holds its
+/// last symbols back until more input comes. So a compressed file cut on the very byte that completes a row shows
+/// that row from the next byte on here; at that one length it opens as C# opens it one byte shorter (3 of the 274
+/// lengths of `compressed.png`). The stored-block files never differ.
+#[test]
+fn cut_off_pngs_open_as_in_csharp() {
+    let goldens = read_pixels("open.bin");
+    let dir = std::env::temp_dir().join(format!("photo-editor-cut-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut failures = Vec::new();
+    let (mut checked, mut a_byte_late) = (0, 0);
+    let mut previous: Option<(String, Option<&Golden>)> = None;
+    for line in read_text("open.txt").lines().filter_map(|l| l.strip_prefix("cut ")) {
+        let (head, outcome) = line.split_once(": ").expect("a cut line");
+        let (file, range) = head.split_once(' ').expect("a file and its lengths");
+        let (from, to) = range.split_once('-').expect("a range");
+        let (from, to): (usize, usize) = (from.parse().unwrap(), to.parse().unwrap());
+        let bytes = std::fs::read(open_dir().join(file)).unwrap();
+        let golden = goldens.iter().find(|(n, _)| *n == format!("cut/{file}/{from}")).map(|(_, g)| g);
+        let path = dir.join(file);
+        for n in from..=to {
+            std::fs::write(&path, &bytes[..n]).unwrap();
+            let mut found = Vec::new();
+            check_outcome(&path, outcome, golden, &mut found);
+            if !found.is_empty()
+                && n == from
+                && file == "compressed.png"
+                && let Some((ref f, Some(before))) = previous
+                && f == file
+            {
+                // The row this byte completes comes a byte later here: the image C# gives one byte shorter.
+                let mut late = Vec::new();
+                check_outcome(&path, "opened", Some(before), &mut late);
+                if late.is_empty() {
+                    a_byte_late += 1;
+                    found.clear();
+                }
+            }
+            failures.extend(found);
+            checked += 1;
+        }
+        previous = Some((file.to_string(), golden));
+    }
+    println!("{a_byte_late} lengths show their last row a byte late");
+    assert!(a_byte_late <= 3, "{a_byte_late} lengths show their last row a byte late, 3 measured");
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("{checked} cut-off files");
+    assert!(checked > 1000, "only {checked} cut-off files checked");
+    assert!(failures.is_empty(), "{} of {checked}:\n{}", failures.len(), failures.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
+}
