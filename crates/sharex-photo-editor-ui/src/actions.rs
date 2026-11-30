@@ -182,6 +182,7 @@ impl PhotoEditorWindow {
             return self.active_doc().is_some();
         }
         match id {
+            "image.adjust.shadowsHighlights" => return self.active_doc().is_some(),
             "filter.last" => return self.last_filter.is_some() && self.active_doc().is_some(),
             "filter.convertSmart" => return crate::doc_commands::can_execute("layer.smart.convert", self.active_doc()),
             _ => {}
@@ -267,7 +268,7 @@ impl PhotoEditorWindow {
 
     fn execute_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_execute(id) {
-            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) && !id.starts_with("window.panel.") && crate::adjustment_editor::dialog_kind(id).is_none() && !id.starts_with("filter.") {
+            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) && !id.starts_with("window.panel.") && crate::adjustment_editor::dialog_kind(id).is_none() && !id.starts_with("filter.") && id != "image.adjust.shadowsHighlights" {
                 log::warn!("Photo editor: the {id} command is not ported yet");
             }
             return;
@@ -300,6 +301,7 @@ impl PhotoEditorWindow {
             return self.run_filter(filter, None, window, cx);
         }
         match id {
+            "image.adjust.shadowsHighlights" => return self.shadows_highlights(window, cx),
             "filter.last" => return self.repeat_last_filter(window, cx),
             // `ConvertToSmartObject`, as Layer > Smart Objects > Convert to Smart Object.
             "filter.convertSmart" => return self.execute_document_command("layer.smart.convert", window, cx),
