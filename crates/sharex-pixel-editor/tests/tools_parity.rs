@@ -248,6 +248,10 @@ fn run(fixture: &str, steps: &[Value]) -> Value {
             "commitFloating" => e.commit_floating(),
             "frame" => e.go_to_frame(step["frame"].as_i64().unwrap() as i32, false),
             "snap" => snaps.push(snapshot(e, &tools)),
+            "replacePalette" => {
+                let color = u32::from_str_radix(step["color"].as_str().unwrap(), 16).unwrap();
+                commands::replace_palette_color(e, step["index"].as_u64().unwrap() as usize, color);
+            }
             "range" => {
                 let n = |k: &str| step[k].as_i64().unwrap() as i32;
                 e.sprite_mut().unwrap().set_range(n("from"), n("to"), n("active"));

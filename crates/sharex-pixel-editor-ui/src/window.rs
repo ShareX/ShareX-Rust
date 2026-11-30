@@ -61,6 +61,11 @@ pub struct PixelEditorWindow {
     alt_held: bool,
     /// The status bar's zoom box (`_zoomBox`): Enter zooms to the percentage typed.
     pub(crate) zoom_box: Entity<InputState>,
+    pub(crate) color_panel: crate::color_panel::ColorPanel,
+    pub(crate) palette_panel: crate::palette_panel::PaletteState,
+    pub(crate) thumbs: crate::thumbs::Thumbs,
+    pub(crate) layers_panel: crate::layers_panel::LayersState,
+    pub(crate) preview_panel: crate::preview_panel::PreviewState,
     /// A guide being dragged out of a ruler (`Ruler._dragging`) or by the Move tool (`CanvasView._guideDrag`).
     pub(crate) ruler_drag: Option<crate::rulers::GuideDrag>,
     /// The painting tool Alt switched away from, to go back to when it is let go (`_springReturn`).
@@ -219,6 +224,11 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             closing_confirmed: false,
             alt_held: false,
             zoom_box: zoom_box.clone(),
+            color_panel: crate::color_panel::ColorPanel::new(window, cx),
+            palette_panel: Default::default(),
+            thumbs: Default::default(),
+            layers_panel: Default::default(),
+            preview_panel: Default::default(),
             ruler_drag: None,
             spring_return: None,
             options_bar: Default::default(),
@@ -804,6 +814,10 @@ impl Render for PixelEditorWindow {
                 d.child(div().flex_none().h(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().h(px(vis.timeline_height as f32)).bg(hsla(c::CHROME)))
             });
         let toolbar = vis.toolbar.then(|| self.toolbar(cx));
+        let dock = vis.dock.then(|| self.panels(window, cx));
+        if dock.is_none() {
+            self.preview_panel_hidden();
+        }
         let body = div()
             .flex_1()
             .min_h_0()
@@ -811,7 +825,7 @@ impl Render for PixelEditorWindow {
             .children(toolbar.map(|t| div().flex_none().h_full().mr(px(m::TOOLBAR_MARGIN_RIGHT)).child(t)))
             .child(center)
             .when(vis.dock, |d| {
-                d.child(div().flex_none().w(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().w(px(vis.dock_width as f32)).bg(hsla(c::CHROME)))
+                d.child(div().flex_none().w(px(pm::SPLITTER_SIZE)).bg(hsla(c::GUTTER))).child(div().flex_none().w(px(vis.dock_width as f32)).h_full().bg(hsla(c::CHROME)).children(dock))
             });
         let status_bar = self.status_bar(window, cx);
         let root = div()
@@ -853,6 +867,7 @@ impl Render for PixelEditorWindow {
             .children(sharex_photo_editor_ui::dialogs::owner_blocker(window.window_handle(), cx));
         // The brush previews no longer drawn leave the GPU.
         self.options_bar.previews.end_frame(window);
+        self.thumbs.end_frame(window);
         root
     }
 }
