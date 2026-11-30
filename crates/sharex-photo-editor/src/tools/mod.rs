@@ -388,7 +388,7 @@ pub trait EditorHost {
     /// Whether a text layer is being edited in place (`IsTextEditing`).
     fn is_text_editing(&self) -> bool;
     /// Opens the in-place text editor on a text layer, ending any editing first (`BeginTextEditing`). The window keeps
-    /// a [`TextEditing`] for the document side.
+    /// a [`TextEditing`] for the document side, and calls its `sync` from `invalidate_canvas` while the editor is open.
     fn begin_text_editing(&mut self, layer: crate::layer::LayerId, is_new: bool);
     /// Closes the text editor, keeping the text or putting it back (`EndTextEditing`); nothing when none is open. The
     /// window ends its [`TextEditing`] with the active tool, which a Type Mask tool needs.

@@ -639,6 +639,7 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
             // The Layers panel's Delete Layer (`EditorCommands.DeleteLayers`), which leaves the text box open.
             "deletelayer" => {
                 host.document.as_mut().unwrap().delete_layers();
+                host.invalidate_canvas(None);
             }
             "push" => host.document.as_mut().unwrap().commit(a[1]),
             "needsfonts" => continue,
@@ -1919,4 +1920,33 @@ fn text_editing_lets_go_of_a_replaced_layer() {
     let LayerContent::Text(t) = &layer.content else { panic!() };
     assert_eq!((t.text.as_str(), layer.visible), ("Old", true));
     assert_eq!(doc.history().current().unwrap().name, sharex_l10n::tr(sharex_l10n::photo_editor::PropertiesPanel_EditTypeLayer));
+}
+
+/// How the edited layer left the document decides what a cancel does, as C#'s `RemoveLayer` on its old object: a
+/// layer deleted on its own has no parent, so nothing happens; one deleted with its group is still in that group, so
+/// its id leaves the selected layers.
+#[test]
+fn text_editing_ends_by_how_the_layer_left() {
+    for with_group in [false, true] {
+        let mut host = one_layer_host();
+        let doc = host.document.as_mut().unwrap();
+        let root = doc.root().id();
+        let group = Layer::group("Group");
+        let group_id = group.id();
+        doc.add_to_group(root, group, None);
+        let layer = Layer::text("Note", TextContent { text: "Abc".into(), ..TextContent::default() });
+        let id = layer.id();
+        doc.add_to_group(group_id, layer, None);
+        doc.active_layer = Some(id);
+        let mut editing = TextEditing::begin(&mut host, id, true).unwrap();
+        let doc = host.document.as_mut().unwrap();
+        doc.remove_layer(if with_group { group_id } else { id });
+        doc.selected_layer_ids.insert(id);
+        // The window's invalidation after the command.
+        editing.sync(&mut host);
+        editing.end(&mut host, ToolId::HorizontalType, false);
+        let doc = host.document.as_ref().unwrap();
+        assert_eq!(doc.selected_layer_ids.contains(&id), !with_group, "with_group={with_group}");
+        assert_eq!(doc.root().children().len(), if with_group { 1 } else { 2 });
+    }
 }

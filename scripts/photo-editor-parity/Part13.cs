@@ -305,6 +305,8 @@ static class Part13
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool HorizontalType; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext Abc; option size 4 n:6; deletelayer; dumpdoc; typetext Abcd; endtext 1; dumpdoc; dumptool",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; needsfonts; activate HorizontalTypeMask; tool HorizontalTypeMask; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext AB; option size 4 n:14; deletelayer; typetext ABC; endtext 1; dumpdoc; dumptool",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; needsfonts; activate HorizontalTypeMask; tool HorizontalTypeMask; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext AB; option size 4 n:14; option fauxbold 19 click; endtext 1; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; activate HorizontalTypeMask; tool HorizontalTypeMask; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext Abc; push Snap; deletelayer; undo; dumptool; endtext 0; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool HorizontalType; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext Abc; push Snap; deletelayer; undo; endtext 0; dumpdoc; dumptool",
         // The path tools.
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Pen; options; down 112 88 - 1 1; up 112 88 - 1 1; down 144 88 - 1 1; move 152 104 - 1 1; up 152 104 - 1 1; down 144 132 S 1 1; up 144 132 S 1 1; dumppath; down 114 88 - 1 1; move 104 96 - 1 1; up 104 96 - 1 1; dumppath; key Enter -; dumppath; down 176 88 - 1 1; up 176 88 - 1 1; down 208 88 - 1 1; up 208 88 - 1 1; key Escape -; dumppath",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Pen; down 112 88 - 1 1; up 112 88 - 1 1; down 176 88 - 1 1; up 176 88 - 1 1; down 144 144 - 1 1; move 160 152 - 1 1; up 160 152 - 1 1; down 112 88 - 1 1; up 112 88 - 1 1; dumppath; down 144 88 - 1 1; up 144 88 - 1 1; dumppath; down 144 88 - 1 1; up 144 88 - 1 1; dumppath; down 144 144 A 1 1; up 144 144 A 1 1; dumppath; down 176 88 A 1 1; move 184 80 A 1 1; up 184 80 A 1 1; dumppath; down 184 80 C 1 1; move 192 72 C 1 1; up 192 72 C 1 1; down 176 88 C 1 1; move 180 96 CA 1 1; up 180 96 CA 1 1; dumppath; option autoadddelete 2 b:0; option rubberband 3 b:0; options; down 144 88 - 1 1; up 144 88 - 1 1; dumppath",
@@ -617,6 +619,7 @@ static class Part13
                         List<Layer> selected = doc.SelectedLayers.ToList();
                         foreach (Layer gone in selected) doc.RemoveLayer(gone);
                         doc.History.Push(selected.Count > 1 ? ShareX.PhotoEditor.Localization.Strings.EditorCommands_DeleteLayers : ShareX.PhotoEditor.Localization.Strings.EditorCommands_DeleteLayer);
+                        host.InvalidateCanvas();
                         break;
                     }
                 case "push": host.Document!.History.Push(a[1]); break;

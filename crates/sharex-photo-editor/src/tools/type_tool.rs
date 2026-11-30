@@ -93,34 +93,49 @@ pub fn finish_mask_editing(host: &mut dyn EditorHost, layer: LayerId, commit: bo
     let Some(doc) = host.document_mut() else { return false };
     let Some(LayerContent::Text(text)) = doc.find_layer(layer).map(|l| &l.content) else { return false };
     let text = text.clone();
-    finish_mask(host, layer, true, &text, commit);
+    finish_mask(host, layer, None, &text, commit);
     true
 }
 
-/// [`finish_mask_editing`] with the text it reads, for a layer in the document or one an undo or redo replaced.
-fn finish_mask(host: &mut dyn EditorHost, layer: LayerId, attached: bool, text: &TextContent, commit: bool) {
+/// [`finish_mask_editing`] with the text it reads, for a layer in the document (`left` is `None`) or one that left it.
+fn finish_mask(host: &mut dyn EditorHost, layer: LayerId, left: Option<Departure>, text: &TextContent, commit: bool) {
     let doc = host.document_mut().unwrap();
     if commit && !text.text.trim().is_empty() {
         let path = text.text_path();
         let mask = mask_ops::from_path(path.as_ref(), FillType::Winding, doc.width(), doc.height(), text.anti_alias != TextAntiAlias::None);
-        remove_edited(doc, layer, attached);
+        remove_edited(doc, layer, left);
         doc.set_selection(mask_ops::combine(doc.selection(), &mask, SelectionMode::Replace));
         push_history(host, tr(s::TypeTools_TypeMask));
     } else {
-        remove_edited(doc, layer, attached);
+        remove_edited(doc, layer, left);
     }
     host.invalidate_canvas(None);
 }
 
-/// `RemoveLayer` on the edited layer. While it is the document's, it goes. One an undo or redo replaced is C#'s old
-/// object, which goes from its old parent: the document's tree stays as it is, and only the id, which the history's
-/// copies share, leaves the selected layers.
-fn remove_edited(doc: &mut crate::document::PhotoDocument, layer: LayerId, attached: bool) {
-    if attached {
-        doc.remove_layer(layer);
-    } else {
-        doc.selected_layer_ids.remove(&layer);
-        doc.notify_structure_changed();
+/// How the edited layer left the document while its text box was open; C#'s layer object then still exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Departure {
+    /// Removed from its group (Delete Layer): C#'s object has no parent any more.
+    Removed,
+    /// Removed with a group above it: C#'s object is still in that group, which is no longer the document's.
+    WithGroup,
+    /// An undo, redo or history jump swapped in new layer objects: C#'s object is still in the old tree.
+    Replaced,
+}
+
+/// `RemoveLayer` on the edited layer. While it is the document's (`left` is `None`), it goes. Once it has left, C#'s
+/// object goes from the parent it still has: a layer removed on its own has none, so nothing happens; otherwise the
+/// document's tree stays as it is and only the id, which the history's copies share, leaves the selected layers.
+fn remove_edited(doc: &mut crate::document::PhotoDocument, layer: LayerId, left: Option<Departure>) {
+    match left {
+        None => {
+            doc.remove_layer(layer);
+        }
+        Some(Departure::Removed) => {}
+        Some(Departure::WithGroup | Departure::Replaced) => {
+            doc.selected_layer_ids.remove(&layer);
+            doc.notify_structure_changed();
+        }
     }
 }
 
@@ -350,8 +365,9 @@ impl Tool for TypeTool {
 /// C# holds the layer object. After an undo or redo, which swap in new layer objects, or after Delete Layer, which
 /// leaves the box open, its edits go to a layer that is no longer in the document. This holds the layer's id with the
 /// document's layer generation, and does the same: it then keeps the text to itself and ends as C# does with a
-/// detached layer. So that a detached Type Mask still draws with the options changed while editing, the window calls
-/// [`Self::sync`] whenever it redraws the canvas while the box is open (every option change redraws it).
+/// detached layer. The window calls [`Self::sync`] from [`EditorHost::invalidate_canvas`], before that returns (not at
+/// the next paint), while the box is open: every change to the document invalidates the canvas, so the editing sees
+/// the layer's options as they were changed, and how the layer left the document, before anything else happens.
 #[derive(Clone, Debug)]
 pub struct TextEditing {
     layer: LayerId,
@@ -363,6 +379,10 @@ pub struct TextEditing {
     generation: u64,
     /// The layer as last seen in the document, with the box's text: what C#'s object holds once the layer is gone.
     live: TextContent,
+    /// The group holding the layer when last seen.
+    parent: LayerId,
+    /// How the layer left the document, once it has.
+    left: Option<Departure>,
 }
 
 impl TextEditing {
@@ -372,9 +392,10 @@ impl TextEditing {
     pub fn begin(host: &mut dyn EditorHost, layer: LayerId, is_new: bool) -> Option<TextEditing> {
         let doc = host.document_mut()?;
         let (document, generation) = (doc.id(), doc.layers_generation());
+        let parent = doc.parent_of(layer)?;
         let l = doc.find_layer_mut(layer)?;
         let LayerContent::Text(text) = &l.content else { return None };
-        let editing = TextEditing { layer, is_new, original: text.clone(), was_visible: l.visible, document, generation, live: text.clone() };
+        let editing = TextEditing { layer, is_new, original: text.clone(), was_visible: l.visible, document, generation, live: text.clone(), parent, left: None };
         if Self::is_inline(text) {
             l.visible = false;
         }
@@ -403,10 +424,10 @@ impl TextEditing {
         self.is_new
     }
 
-    /// The text box's text, or `None` when the layer is no longer in the document.
+    /// The layer's text properties, or `None` once it has left the document.
     fn attached<'a>(&self, host: &'a mut dyn EditorHost) -> Option<&'a mut TextContent> {
         let doc = host.document_mut()?;
-        if doc.id() != self.document || doc.layers_generation() != self.generation {
+        if self.left.is_some() || doc.id() != self.document || doc.layers_generation() != self.generation {
             return None;
         }
         match &mut doc.find_layer_mut(self.layer)?.content {
@@ -425,19 +446,35 @@ impl TextEditing {
         host.invalidate_canvas(None);
     }
 
-    /// Takes in the layer's properties while it is the document's, for when it no longer is. The window calls this
-    /// when it redraws the canvas during the editing.
+    /// Takes in the layer's properties while it is the document's, and how it left once it has. The window calls this
+    /// from [`EditorHost::invalidate_canvas`] while the box is open.
     pub fn sync(&mut self, host: &mut dyn EditorHost) {
         if let Some(t) = self.attached(host) {
             self.live = t.clone();
+            let doc = host.document().unwrap();
+            self.parent = doc.parent_of(self.layer).unwrap_or(self.parent);
+            return;
         }
+        if self.left.is_some() {
+            return;
+        }
+        let Some(doc) = host.document() else { return };
+        self.left = Some(if doc.id() != self.document || doc.layers_generation() != self.generation {
+            Departure::Replaced
+        } else if self.parent == doc.root().id() || doc.find_layer(self.parent).is_some() {
+            Departure::Removed
+        } else {
+            Departure::WithGroup
+        });
     }
 
     /// `EndTextEditing`'s document side, with the tool active then (`Tools.Active`): a Type Mask tool turns the text
     /// into the selection; otherwise a cancel puts the layer back as it was (a new one goes), and a commit names a
     /// new layer after its first line and adds a history entry (a blank new layer goes).
-    pub fn end(self, host: &mut dyn EditorHost, active_tool: ToolId, commit: bool) {
+    pub fn end(mut self, host: &mut dyn EditorHost, active_tool: ToolId, commit: bool) {
+        self.sync(host);
         let attached = self.attached(host).is_some();
+        let left = self.left;
         if attached && let Some(layer) = host.document_mut().and_then(|d| d.find_layer_mut(self.layer)) {
             layer.visible = self.was_visible;
         }
@@ -450,17 +487,17 @@ impl TextEditing {
                     Some(self.live.clone())
                 };
                 if let Some(text) = text {
-                    finish_mask(host, self.layer, attached, &text, commit);
+                    finish_mask(host, self.layer, left, &text, commit);
                 }
             } else if !commit {
                 if self.is_new {
-                    remove_edited(host.document_mut().unwrap(), self.layer, attached);
+                    remove_edited(host.document_mut().unwrap(), self.layer, left);
                 } else if let Some(t) = self.attached(host) {
                     *t = self.original.clone();
                 }
             } else if self.current_text(host).trim().is_empty() {
                 if self.is_new {
-                    remove_edited(host.document_mut().unwrap(), self.layer, attached);
+                    remove_edited(host.document_mut().unwrap(), self.layer, left);
                 } else {
                     push_entry(host, s::PropertiesPanel_EditTypeLayer);
                 }
