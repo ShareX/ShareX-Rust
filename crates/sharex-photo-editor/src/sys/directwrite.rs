@@ -120,7 +120,6 @@ fn system_face(font: &IDWriteFont) -> Option<SystemFace> {
 /// the face `CreateFontFace` made from the matched font (with its simulations).
 struct Faces(Vec<IDWriteFontFace>);
 
-
 fn faces() -> &'static Mutex<Faces> {
     static FACES: OnceLock<Mutex<Faces>> = OnceLock::new();
     FACES.get_or_init(|| Mutex::new(Faces(Vec::new())))
@@ -504,8 +503,6 @@ impl ID2D1SimplifiedGeometrySink_Impl for GeometrySink_Impl {
         Ok(())
     }
 }
-
-
 
 /// The files of every system font (fonts installed by app packages too), each once, from the system font set: the
 /// same fonts as the collection, without making a face of each.
