@@ -75,6 +75,9 @@ pub(crate) struct MatchContext {
     /// Whether the target has a selection (Use Selection in Target is enabled); the selection itself is read when
     /// measured, as `SelectionAt` reads it.
     pub target_has_selection: bool,
+    /// The target is the document as shown now (the Properties panel's editor, whose `Composite` C# repaints in place),
+    /// not the image the dialog was opened on.
+    pub live_target: bool,
     /// `editor.Views`, in tab order.
     pub docs: Vec<MatchDoc>,
 }
@@ -89,8 +92,9 @@ pub(crate) struct MatchDoc {
 }
 
 impl PhotoEditorWindow {
-    /// Match Color's context from the active document, `None` with no document.
-    pub(crate) fn match_context(&self) -> Option<Rc<MatchContext>> {
+    /// Match Color's context from the active document, `None` with no document; `live_target` for the Properties
+    /// panel's editor.
+    pub(crate) fn match_context(&self, live_target: bool) -> Option<Rc<MatchContext>> {
         let entry = &self.docs[self.active?];
         let doc = &entry.doc;
         let target_layer = doc.active().map(|l| l.id());
@@ -112,7 +116,7 @@ impl PhotoEditorWindow {
                     .collect(),
             })
             .collect();
-        Some(Rc::new(MatchContext { target_doc: entry.id, label, target_has_selection: doc.has_selection(), docs }))
+        Some(Rc::new(MatchContext { target_doc: entry.id, label, target_has_selection: doc.has_selection(), live_target, docs }))
     }
 }
 
@@ -812,17 +816,24 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
     }
     {
         let (settings, changed, target, use_target) = (settings.clone(), changed.clone(), target.clone(), use_target.clone());
-        let target_doc = context.as_ref().map(|c| c.target_doc);
+        let (target_doc, live) = (context.as_ref().map(|c| c.target_doc), context.as_ref().is_some_and(|c| c.live_target));
         form.on_change(target_row, move |_, _, cx| {
-            // The document's selection as it is now, read from the editor after the event.
+            // The document's selection as it is now (and, in the Properties panel, the image as shown now), read from the
+            // editor after the event.
             let (settings, changed, target, use_target) = (settings.clone(), changed.clone(), target.clone(), use_target.clone());
             cx.defer(move |cx| {
-                let selection = editor
-                    .update(cx, |v, _, _| v.docs.iter().find(|e| Some(e.id) == target_doc).map(|e| (e.doc.selection().cloned(), (e.doc.width(), e.doc.height()))))
+                let read = editor
+                    .update(cx, |v, _, _| {
+                        v.docs.iter().find(|e| Some(e.id) == target_doc).map(|e| {
+                            let shown = if live { e.display.composite().map(|c| Rc::new(c.clone())) } else { None };
+                            (e.doc.selection().cloned(), (e.doc.width(), e.doc.height()), shown)
+                        })
+                    })
                     .ok()
                     .flatten();
-                let (mask, size) = selection.unwrap_or((None, (0, 0)));
-                measure_target(&mut settings.borrow_mut(), target.as_deref(), mask.as_ref(), size, use_target.get());
+                let (mask, size, shown) = read.unwrap_or((None, (0, 0), None));
+                let image = shown.or_else(|| target.clone());
+                measure_target(&mut settings.borrow_mut(), image.as_deref(), mask.as_ref(), size, use_target.get());
                 changed(cx);
             });
         });
@@ -1041,7 +1052,7 @@ impl PhotoEditorWindow {
         let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
         let Some(doc) = self.active_doc() else { return };
         let name = kind.name().to_string();
-        let match_color = if kind == AdjustmentKind::MatchColor { self.match_context() } else { None };
+        let match_color = if kind == AdjustmentKind::MatchColor { self.match_context(false) } else { None };
         let mut host = Host { editor: handle, foreground: self.foreground, background: self.background, source: None, match_color };
         let settings = Rc::new(RefCell::new(AdjustmentSettings::new(kind)));
         let layer = doc.active();

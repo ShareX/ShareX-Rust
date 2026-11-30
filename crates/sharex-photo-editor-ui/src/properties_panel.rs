@@ -78,9 +78,10 @@ pub(crate) struct PropertiesPanel {
     shown_for: Option<(u64, Option<sharex_photo_editor::layer::LayerId>, bool)>,
     /// An adjustment layer's editor, made for the layer shown, and the settings it edits.
     adjustment_form: Option<(gpui::Entity<crate::form::FormView>, Rc<std::cell::RefCell<sharex_photo_editor::adjustment::AdjustmentSettings>>)>,
-    /// Whether the document had a selection when Match Color's editor was made: a selection made or dropped makes it
-    /// again (Use Selection in Target follows it), as C#'s `Refresh` after the selection's history step does.
-    adjustment_selection: Option<bool>,
+    /// The document's history step and whether it had a selection when Match Color's editor was made: another step
+    /// (a selection made or changed, the panel's own change recorded) makes it again, as C#'s `Commit` refreshes the
+    /// panels.
+    adjustment_revision: Option<(u64, bool)>,
     /// The text layer's content box and its change subscription, made for the layer shown.
     text_area: Option<(gpui::Entity<gpui::component::input::TextareaState>, gpui::Subscription)>,
     /// `_pendingHistory`, recorded once no change came for [`SETTLE_MS`].
@@ -107,14 +108,17 @@ impl PropertiesPanel {
         self.drawn = false;
     }
 
-    /// A panel not drawn this frame ends its sliders' drags and closes its list.
-    pub(crate) fn end_frame(&mut self) {
+    /// A panel not drawn this frame ends its sliders' drags and closes its list, and hands back an adjustment editor
+    /// to drop: shown again, it is made anew, as C#'s panel refreshes when its tab shows.
+    pub(crate) fn end_frame(&mut self) -> Option<gpui::Entity<crate::form::FormView>> {
         if !self.drawn {
             for (slider, _) in self.sliders.values() {
                 slider.end_drag();
             }
             self.open_combo = None;
+            return self.adjustment_form.take().map(|(form, _)| form);
         }
+        None
     }
 }
 
@@ -387,22 +391,22 @@ impl PhotoEditorWindow {
         if crate::adjustment_editor::PORTED_KINDS.contains(&kind) {
             // Settings changed elsewhere (an undo, the History panel): the editor is made again from the layer's, as
             // `Refresh` builds it. Not while the panel's own change waits to be recorded.
-            let selection = Some(self.docs[i].doc.has_selection());
+            let revision = Some((self.docs[i].doc.history().revision(), self.docs[i].doc.has_selection()));
             let stale_settings = self.properties.pending.is_none() && self.properties.adjustment_form.as_ref().is_some_and(|(_, shared)| *shared.borrow() != settings);
             // Match Color's editor reads the selection (Use Selection in Target and its measure).
-            let stale_selection = kind == sharex_photo_editor::adjustment::AdjustmentKind::MatchColor && selection != self.properties.adjustment_selection;
+            let stale_selection = kind == sharex_photo_editor::adjustment::AdjustmentKind::MatchColor && revision != self.properties.adjustment_revision;
             if (stale_settings || stale_selection)
                 && let Some((form, _)) = self.properties.adjustment_form.take()
             {
                 form.read(cx).release_images(window);
             }
-            self.properties.adjustment_selection = selection;
+            self.properties.adjustment_revision = revision;
             if self.properties.adjustment_form.is_none() {
                 let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
                 // `Editor.View?.Composite`: the image as shown.
                 let histograms = self.docs[i].display.composite().map(crate::adjustment_editor::histograms_of);
                 let source = self.docs[i].display.composite().map(|c| Rc::new(c.clone()));
-                let match_color = if kind == sharex_photo_editor::adjustment::AdjustmentKind::MatchColor { self.match_context() } else { None };
+                let match_color = if kind == sharex_photo_editor::adjustment::AdjustmentKind::MatchColor { self.match_context(true) } else { None };
                 let host = crate::adjustment_editor::Host { editor: handle, foreground: self.foreground, background: self.background, source, match_color };
                 let shared = Rc::new(std::cell::RefCell::new(settings));
                 let (for_change, kept) = (shared.clone(), shared.clone());
