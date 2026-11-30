@@ -50,6 +50,8 @@ pub struct PhotoEditorWindow {
     /// their hex.
     pub(crate) foreground: sharex_photo_editor::color::Color,
     pub(crate) background: sharex_photo_editor::color::Color,
+    /// The tools and what the canvas keeps for them.
+    pub(crate) tools: crate::tool_host::ToolState,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
     closing_confirmed: bool,
     /// The traced edges of the selection last drawn, by its mask (`_outlineSource`, `_outline`).
@@ -74,8 +76,8 @@ pub struct PhotoEditorWindow {
     pan_last: Option<(f32, f32)>,
     space_held: bool,
     /// The pointer's document position (`LastDocPoint`), shown in the status bar and the rulers.
-    last_doc_point: (f64, f64),
-    cursor_info: String,
+    pub(crate) last_doc_point: (f64, f64),
+    pub(crate) cursor_info: String,
     /// The flattened task document, taken when it closed (`TaskResult`).
     task_result: Option<image::RgbaImage>,
     window_title: String,
@@ -177,6 +179,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             layers: crate::layers_panel::LayersPanel::new(window, cx),
             side: Default::default(),
             colors: crate::color_panels::ColorPanels::new(window, cx),
+            tools: Default::default(),
             foreground: sharex_photo_editor::color::Color::parse_hex(&settings_foreground).unwrap_or(sharex_photo_editor::color::Color::BLACK),
             background: sharex_photo_editor::color::Color::parse_hex(&settings_background).unwrap_or(sharex_photo_editor::color::Color::WHITE),
             outline: None,
@@ -873,7 +876,10 @@ impl PhotoEditorWindow {
     }
 
     /// The canvas with the rulers above and to its left (`canvasGrid`), and the corner between them.
-    fn canvas_area(&mut self, rulers: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn canvas_area(&mut self, rulers: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (overlay, outline) = self.tool_overlay(window, cx);
+        let cursor = self.tool_cursor(outline);
+        let accent = accent_border(cx);
         let selection = self.pending_selection.take();
         let entry = self.active.map(|i| &self.docs[i]);
         let frame = entry.map(|e| CanvasFrame {
@@ -890,6 +896,8 @@ impl PhotoEditorWindow {
             pending_guide: None,
             zoomed: self.zoomed.as_ref().filter(|(k, _, _)| k.doc == e.id).map(|(_, r, image)| (*r, image.clone())),
             selection,
+            overlay,
+            accent,
         });
         let marker = accent_border(cx);
         let ruler = |horizontal: bool| {
@@ -904,6 +912,7 @@ impl PhotoEditorWindow {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_pan_press))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_press))
             .on_mouse_move(cx.listener(Self::on_canvas_move))
+            .when(self.pan_last.is_none(), |d| d.cursor(cursor))
             .child(canvas::element(frame, self.canvas.clone()));
         let (h, v) = (ruler(true), ruler(false));
         let size = px(crate::ruler::SIZE);
@@ -1009,13 +1018,15 @@ impl PhotoEditorWindow {
         }
     }
 
-    /// `OnPointerPressed` with the left button: panning while Space is held; the tools come with the toolbar.
+    /// `OnPointerPressed` with the left button: panning while Space is held, else the tool's press.
     fn on_left_press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         if self.active.is_some() && self.space_held {
             self.pan_last = Some(self.canvas_point(e.position));
             cx.notify();
+            return;
         }
+        self.tool_press(e, window, cx);
     }
 
     fn on_pan_release(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -1039,11 +1050,13 @@ impl PhotoEditorWindow {
 
     /// `OnPointerMoved` over the canvas: the pointer's document position for the status bar and the rulers
     /// (`UpdateStatusForPointer`).
-    fn on_canvas_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_canvas_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.active else { return };
-        if self.pan_last.is_some() {
+        // A press being dragged hears the window's moves (below).
+        if self.pan_last.is_some() || self.tools.pointer_down {
             return;
         }
+        self.tool_move(e, window, cx);
         let (x, y) = self.canvas_point(e.position);
         let doc = self.docs[i].view.screen_to_doc((x as f64, y as f64));
         self.last_doc_point = doc;
@@ -1090,6 +1103,17 @@ impl PhotoEditorWindow {
         self.last_doc_point
     }
 
+    /// The canvas's top left in the window.
+    pub(crate) fn canvas_geometry(&self) -> (f32, f32) {
+        let g = self.canvas.get();
+        (g.x, g.y)
+    }
+
+    /// Whether Space is held (`SpaceHeld`).
+    pub(crate) fn space_held(&self) -> bool {
+        self.space_held
+    }
+
     /// Whether no main menu is open.
     pub(crate) fn open_menu_is_none(&self) -> bool {
         self.open_menu.is_none()
@@ -1098,11 +1122,23 @@ impl PhotoEditorWindow {
     /// `OnKeyDownTunnel` past the text input check: Space starts a pan and a command's gesture runs it. Returns
     /// whether the key was taken.
     pub(crate) fn run_shortcut(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // `IsBusy`: no keys while a tool's slow work runs.
+        if self.tools.busy {
+            return true;
+        }
+        // While a stroke or drag is on, only modifier keys, Space, Escape and Enter reach the tool; commands wait.
+        if self.tools.pointer_down && !matches!(e.keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "space" | "escape" | "enter") {
+            return true;
+        }
         if e.keystroke.key == "space" {
             if !self.space_held {
                 self.space_held = true;
                 cx.notify();
             }
+            return true;
+        }
+        // `Tools.Active.KeyDown`, before the editor's commands.
+        if self.tool_key_down(e, window, cx) {
             return true;
         }
         if let Some(id) = crate::menu_bar::command_for(&e.keystroke, self, cx) {
@@ -1112,16 +1148,16 @@ impl PhotoEditorWindow {
             }
             return true;
         }
-        // `Tools.HandleShortcut`: a tool's letter, without Ctrl or Alt, is the toolbar's. Picking the tool comes with
-        // the toolbar (#122 part 6); the key is taken already, so it doesn't reach a focused control.
-        is_tool_shortcut(&e.keystroke, &self.settings.hidden_tools)
+        // `Tools.HandleShortcut`: a tool's letter, without Ctrl or Alt, selects it (Shift cycles its group).
+        is_tool_shortcut(&e.keystroke, &self.settings.hidden_tools) && self.tool_shortcut(&e.keystroke, window, cx)
     }
 
-    fn on_key_up(&mut self, e: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_up(&mut self, e: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if e.keystroke.key == "space" {
             self.space_held = false;
             cx.notify();
         }
+        self.tool_key_up(&e.keystroke, window, cx);
     }
 }
 
@@ -1171,7 +1207,7 @@ impl Render for PhotoEditorWindow {
         }
         let dock_width = self.dock.live_width.unwrap_or(self.settings.dock_width());
         let canvas_area = div().flex_1().min_h_0().relative().map(|d| {
-            if vis.start_screen { d.child(start_screen::render(self, cx)) } else { d.flex().flex_col().child(self.canvas_area(vis.rulers, cx)) }
+            if vis.start_screen { d.child(start_screen::render(self, cx)) } else { d.flex().flex_col().child(self.canvas_area(vis.rulers, window, cx)) }
         });
         let tabs = self.tabs(cx);
         let center_width = self.dock.center_width();
@@ -1255,6 +1291,30 @@ impl Render for PhotoEditorWindow {
                             window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                                 if phase == gpui::DispatchPhase::Bubble {
                                     let _ = view.update(cx, |v, cx| v.on_pan_move(e, window, cx));
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
+            // A tool's press keeps the pointer until it is released, wherever it goes.
+            .when(self.tools.pointer_down, |d| {
+                let view = cx.entity().downgrade();
+                d.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            let (moved, released) = (view.clone(), view.clone());
+                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Bubble {
+                                    let _ = moved.update(cx, |v, cx| v.tool_move(e, window, cx));
+                                }
+                            });
+                            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Bubble && e.button == MouseButton::Left {
+                                    let _ = released.update(cx, |v, cx| v.tool_release(e, window, cx));
                                 }
                             });
                         },

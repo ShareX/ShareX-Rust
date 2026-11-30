@@ -19,6 +19,8 @@ mod layers_panel;
 mod panel_commands;
 mod side_panels;
 mod color_panels;
+mod overlay;
+mod tool_host;
 pub mod documents;
 pub mod layout;
 pub mod ruler;

@@ -1,0 +1,652 @@
+//! The window as the tools' host (`PhotoEditorWindow : IEditorHost`, `CanvasView`'s pointer handling): the core's
+//! [`ToolManager`] gets the canvas's presses, moves and releases, keys and shortcut letters, and draws its overlay;
+//! what a tool asks of the window (a message, a prompt, a command, slow work, a timer) is done after the event.
+//!
+//! Tools see the core's [`DocumentView`]; the window keeps its own [`ViewState`] for the canvas (the same maths, both
+//! ports of `DocumentView`), so a tool's view is set from it before each event and read back after (a tool may pan or
+//! zoom, the Hand and Zoom tools do).
+
+use crate::view::ViewState;
+use crate::window::PhotoEditorWindow;
+use gpui::{Context, CursorStyle, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Task, Window};
+use sharex_photo_editor::color::Color;
+use sharex_photo_editor::document::PhotoDocument;
+use sharex_photo_editor::geometry::{Point, RectI};
+use sharex_photo_editor::layer::LayerId;
+use sharex_photo_editor::resample::ResampleMethod;
+use sharex_photo_editor::resources::{BrushPreset, GradientDefinition, PatternDefinition, FOREGROUND_TO_BACKGROUND};
+use sharex_photo_editor::tools::view::{DocumentView, ScreenPoint};
+use sharex_photo_editor::tools::{
+    BusyJob, EditorCommand, EditorHost, Key, Modifiers, OverlayItem, TextPrompt, ToolCursor, ToolId, ToolInput, ToolManager, ToolSettings,
+};
+use std::collections::HashMap;
+use tiny_skia::Pixmap;
+
+/// What the window keeps for the tools: the manager (taken out while it handles an event), whether a press is being
+/// dragged (`_toolPointerDown`) and where it was last, the airbrush timers, and the gradient and patterns tools fill
+/// with.
+pub(crate) struct ToolState {
+    manager: Option<ToolManager>,
+    pub(crate) pointer_down: bool,
+    last_doc: Point,
+    timers: HashMap<ToolId, Task<()>>,
+    gradient: GradientDefinition,
+    pattern: Option<PatternDefinition>,
+    patterns: Vec<PatternDefinition>,
+    /// Slow work of a tool is running (`IsBusy`): the canvas takes no input meanwhile.
+    pub(crate) busy: bool,
+}
+
+impl Default for ToolState {
+    fn default() -> Self {
+        ToolState {
+            manager: None,
+            pointer_down: false,
+            last_doc: Point::default(),
+            timers: HashMap::new(),
+            // `GradientDefinition.CreateDefault(foreground, background)`, resolved with the colours when read.
+            gradient: GradientDefinition::two_color(Color::BLACK, Color::WHITE, FOREGROUND_TO_BACKGROUND),
+            pattern: None,
+            // The built-in patterns (`PatternDefinition.CreateDefaults`) come with the options bar's pattern picker.
+            patterns: Vec::new(),
+            busy: false,
+        }
+    }
+}
+
+/// What tools asked for during one event, done once it is over.
+#[derive(Default)]
+struct Effects {
+    messages: Vec<String>,
+    prompts: Vec<TextPrompt>,
+    commands: Vec<EditorCommand>,
+    busy: Vec<BusyJob>,
+    start_timers: Vec<(ToolId, u32)>,
+    stop_timers: Vec<ToolId>,
+    status: Option<Option<String>>,
+}
+
+/// The core's view of a document from the window's (`DocumentView` with the window's size and scaling).
+fn tool_view(v: &ViewState, ants_phase: u8) -> DocumentView {
+    let mut out = DocumentView::new(v.doc_width as i32, v.doc_height as i32);
+    out.zoom = v.zoom;
+    out.rotation = v.rotation;
+    out.pan = ScreenPoint::new(v.pan.0, v.pan.1);
+    out.viewport_width = v.viewport.0;
+    out.viewport_height = v.viewport.1;
+    out.render_scaling = v.render_scaling;
+    out.ants_phase = ants_phase as f64;
+    out.needs_fit = v.needs_fit;
+    out
+}
+
+/// What a tool changed of the view, back into the window's; the document's size is the document's.
+fn read_back(core: &DocumentView, v: &mut ViewState, doc: &PhotoDocument) {
+    v.zoom = core.zoom;
+    v.rotation = core.rotation;
+    v.pan = (core.pan.x, core.pan.y);
+    v.needs_fit = core.needs_fit;
+    v.doc_width = doc.width() as f64;
+    v.doc_height = doc.height() as f64;
+}
+
+/// `ResampleMethod` from the settings' name for it.
+fn resample_method(r: crate::settings::Resample) -> ResampleMethod {
+    let i = crate::settings::Resample::ALL.iter().position(|x| *x == r).unwrap_or(2);
+    ResampleMethod::ALL[i]
+}
+
+fn resample_setting(m: ResampleMethod) -> crate::settings::Resample {
+    let i = ResampleMethod::ALL.iter().position(|x| *x == m).unwrap_or(2);
+    crate::settings::Resample::ALL[i]
+}
+
+/// The window, as a tool sees it during one event.
+struct Host<'a> {
+    w: &'a mut PhotoEditorWindow,
+    views: &'a mut Option<DocumentView>,
+    fx: &'a mut Effects,
+}
+
+impl EditorHost for Host<'_> {
+    fn document(&self) -> Option<&PhotoDocument> {
+        self.w.active.map(|i| &self.w.docs[i].doc)
+    }
+
+    fn document_mut(&mut self) -> Option<&mut PhotoDocument> {
+        self.w.active.map(|i| &mut self.w.docs[i].doc)
+    }
+
+    fn view(&self) -> Option<&DocumentView> {
+        self.views.as_ref()
+    }
+
+    fn view_mut(&mut self) -> Option<&mut DocumentView> {
+        self.views.as_mut()
+    }
+
+    fn composite(&self) -> Option<&Pixmap> {
+        self.w.active.and_then(|i| self.w.docs[i].display.composite())
+    }
+
+    fn foreground(&self) -> Color {
+        self.w.foreground
+    }
+
+    fn set_foreground(&mut self, color: Color) {
+        self.w.set_foreground(color);
+    }
+
+    fn background(&self) -> Color {
+        self.w.background
+    }
+
+    fn set_background(&mut self, color: Color) {
+        self.w.set_background(color);
+    }
+
+    /// `InvalidateCanvas`: the area, 2 pixels larger, drawn again (all of it with none).
+    fn invalidate_canvas(&mut self, area: Option<RectI>) {
+        if let Some(i) = self.w.active {
+            let area = area.map(|mut r| {
+                r.inflate(2, 2);
+                r
+            });
+            self.w.docs[i].doc.invalidate(area);
+        }
+    }
+
+    fn invalidate_overlay(&mut self) {}
+
+    fn refresh_panels(&mut self) {}
+
+    /// The options bar comes with #122 part 6c; it reads the active tool's options each frame.
+    fn refresh_options(&mut self) {}
+
+    fn set_status(&mut self, text: Option<String>) {
+        self.fx.status = Some(text);
+    }
+
+    /// `GetSampleImage`: all visible layers, or the active pixel layer where it lies, or the active layer drawn.
+    fn sample_image(&self, all_layers: bool) -> Pixmap {
+        let Some(i) = self.w.active else { return Pixmap::new(1, 1).expect("1 by 1") };
+        let entry = &self.w.docs[i];
+        let doc = &entry.doc;
+        let composite = || entry.display.composite().cloned().unwrap_or_else(|| sharex_photo_editor::compositor::flatten(doc));
+        if all_layers {
+            return composite();
+        }
+        match doc.active() {
+            Some(layer) if layer.is_raster() => {
+                let raster = layer.as_raster().expect("raster");
+                let mut out = Pixmap::new(doc.width().max(1) as u32, doc.height().max(1) as u32).expect("document size");
+                sharex_photo_editor::skia::draw(&mut out, raster.surface.pixmap(), raster.offset.x, raster.offset.y, sharex_photo_editor::skia::SkBlend::SrcOver, 255);
+                out
+            }
+            Some(layer) if !layer.is_adjustment() => sharex_photo_editor::compositor::render_layer(doc, layer, true),
+            _ => composite(),
+        }
+    }
+
+    fn show_message(&mut self, text: String) {
+        self.fx.messages.push(text);
+    }
+
+    fn prompt_text(&mut self, prompt: TextPrompt) {
+        self.fx.prompts.push(prompt);
+    }
+
+    /// `Environment.UserName`.
+    fn user_name(&self) -> String {
+        std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default()
+    }
+
+    fn run_command(&mut self, command: EditorCommand) {
+        self.fx.commands.push(command);
+    }
+
+    /// `Gradient`: the foreground presets follow the current colours.
+    fn gradient(&self) -> GradientDefinition {
+        self.w.tools.gradient.resolve_colors(self.w.foreground, self.w.background)
+    }
+
+    fn set_gradient(&mut self, gradient: GradientDefinition) {
+        self.w.tools.gradient = gradient;
+    }
+
+    fn pattern(&self) -> Option<PatternDefinition> {
+        self.w.tools.pattern.clone()
+    }
+
+    fn set_pattern(&mut self, pattern: Option<PatternDefinition>) {
+        self.w.tools.pattern = pattern;
+    }
+
+    fn patterns(&self) -> &[PatternDefinition] {
+        &self.w.tools.patterns
+    }
+
+    fn brush_presets(&self) -> Vec<BrushPreset> {
+        BrushPreset::defaults()
+    }
+
+    fn start_timer(&mut self, tool: ToolId, interval_ms: u32) {
+        self.fx.start_timers.push((tool, interval_ms));
+    }
+
+    fn stop_timer(&mut self, tool: ToolId) {
+        self.fx.stop_timers.push(tool);
+    }
+
+    fn run_busy(&mut self, job: BusyJob) {
+        self.fx.busy.push(job);
+    }
+
+    fn settings(&self) -> ToolSettings {
+        let s = &self.w.settings;
+        ToolSettings {
+            show_guides: s.show_guides,
+            lock_guides: s.lock_guides,
+            move_auto_select: s.move_auto_select,
+            move_auto_select_groups: s.move_auto_select_groups,
+            move_show_transform_controls: s.move_show_transform_controls,
+            default_resample: resample_method(s.default_resample),
+        }
+    }
+
+    fn set_settings(&mut self, settings: ToolSettings) {
+        let s = &mut self.w.settings;
+        s.show_guides = settings.show_guides;
+        s.lock_guides = settings.lock_guides;
+        s.move_auto_select = settings.move_auto_select;
+        s.move_auto_select_groups = settings.move_auto_select_groups;
+        s.move_show_transform_controls = settings.move_show_transform_controls;
+        s.default_resample = resample_setting(settings.default_resample);
+    }
+
+    /// Editing text in place comes with #122 part 9.
+    fn is_text_editing(&self) -> bool {
+        false
+    }
+
+    fn begin_text_editing(&mut self, _layer: LayerId, _is_new: bool) {
+        log::warn!("Photo editor: editing text in place is not ported yet");
+    }
+
+    fn end_text_editing(&mut self, _commit: bool) {}
+}
+
+/// `ToolInput.Modifiers`.
+pub fn modifiers(m: &gpui::Modifiers) -> Modifiers {
+    Modifiers { shift: m.shift, control: m.control, alt: m.alt, meta: m.platform }
+}
+
+/// The key a tool or shortcut sees for a keystroke (Avalonia's `Key`, the ones C# uses).
+pub fn tool_key(k: &Keystroke) -> Key {
+    let key = k.key.as_str();
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphabetic() => return Key::Letter(c.to_ascii_uppercase()),
+        (Some(c), None) if c.is_ascii_digit() => return Key::Digit(c as u8 - b'0'),
+        (Some('['), None) => return Key::OpenBracket,
+        (Some(']'), None) => return Key::CloseBracket,
+        _ => {}
+    }
+    match key {
+        "backspace" => Key::Back,
+        "delete" => Key::Delete,
+        "enter" => Key::Enter,
+        "escape" => Key::Escape,
+        "left" => Key::Left,
+        "right" => Key::Right,
+        "up" => Key::Up,
+        "down" => Key::Down,
+        _ => Key::Other,
+    }
+}
+
+/// `UpdateCursor`: the hand while Space is held, none while the brush outline shows (its size on screen 3 or more),
+/// else the tool's.
+pub fn cursor_style(cursor: ToolCursor, outline_on_screen: f64, space_held: bool) -> CursorStyle {
+    if space_held {
+        return CursorStyle::PointingHand;
+    }
+    if outline_on_screen >= 3.0 {
+        return sharex_ui::cursor::hidden();
+    }
+    match cursor {
+        ToolCursor::Arrow => CursorStyle::Arrow,
+        ToolCursor::Move | ToolCursor::SizeAll => sharex_ui::cursor::size_all(),
+        ToolCursor::Hand | ToolCursor::Rotate => CursorStyle::PointingHand,
+        // `StandardCursorType.DragMove`.
+        ToolCursor::Grab => sharex_ui::cursor::size_all(),
+        ToolCursor::Text => CursorStyle::IBeam,
+        ToolCursor::NotAllowed => CursorStyle::OperationNotAllowed,
+        _ => sharex_ui::cursor::system_crosshair(),
+    }
+}
+
+impl PhotoEditorWindow {
+    /// Runs `f` with the tool manager and the window as its host, then does what the tools asked for. The manager is
+    /// made on first use (`new ToolManager(this)`).
+    pub(crate) fn with_tools<R>(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut ToolManager, &mut dyn EditorHost) -> R) -> R {
+        let mut views = self.active.map(|i| tool_view(&self.docs[i].view, self.docs[i].ants_phase));
+        let mut fx = Effects::default();
+        let manager = self.tools.manager.take();
+        let (manager, result) = {
+            let mut host = Host { w: self, views: &mut views, fx: &mut fx };
+            let mut manager = manager.unwrap_or_else(|| ToolManager::new(&host));
+            let result = f(&mut manager, &mut host);
+            (manager, result)
+        };
+        self.tools.manager = Some(manager);
+        if let (Some(i), Some(core)) = (self.active, views.as_ref()) {
+            let entry = &mut self.docs[i];
+            read_back(core, &mut entry.view, &entry.doc);
+        }
+        self.apply_tool_effects(fx, window, cx);
+        cx.notify();
+        result
+    }
+
+    fn apply_tool_effects(&mut self, fx: Effects, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = fx.status {
+            // `SetStatus(null)` shows the tool's hint.
+            let text = text.or_else(|| self.tools.manager.as_ref().map(|m| m.active().hint().to_string()));
+            self.set_status(text, cx);
+        }
+        for text in fx.messages {
+            self.show_message(text, window, cx);
+        }
+        for prompt in fx.prompts {
+            self.prompt_tool_text(prompt, window, cx);
+        }
+        for command in fx.commands {
+            self.run_tool_command(command, window, cx);
+        }
+        for tool in fx.stop_timers {
+            self.tools.timers.remove(&tool);
+        }
+        for (tool, interval) in fx.start_timers {
+            // The airbrush: `ToolManager.TimerTick` every `interval` while the timer runs.
+            let task = cx.spawn_in(window, async move |this, cx| loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(interval.max(1) as u64)).await;
+                if this.update_in(cx, |v, window, cx| v.with_tools(window, cx, |m, h| m.timer_tick(h, tool))).is_err() {
+                    break;
+                }
+            });
+            self.tools.timers.insert(tool, task);
+        }
+        for job in fx.busy {
+            self.run_tool_busy(job, window, cx);
+        }
+    }
+
+    /// `PromptText`: the editor's prompt, its answer back to the tool.
+    fn prompt_tool_text(&mut self, prompt: TextPrompt, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let tool = prompt.tool;
+        crate::dialogs::prompt(window.window_handle(), prompt.title, prompt.label, prompt.initial, move |answer, cx| {
+            let _ = handle.update(cx, |v, window, cx| v.with_tools(window, cx, |m, h| m.answer_prompt(h, tool, answer)));
+        }, cx);
+    }
+
+    /// `RunBusyAsync`: the work off this thread, the result back to the tool; no input meanwhile. (The busy overlay
+    /// with its progress comes with the dialogs, #122 part 7.)
+    fn run_tool_busy(&mut self, job: BusyJob, window: &mut Window, cx: &mut Context<Self>) {
+        let BusyJob { tool, work, .. } = job;
+        self.tools.busy = true;
+        let task = cx.background_executor().spawn(async move { work(&mut |_| {}) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                v.tools.busy = false;
+                v.with_tools(window, cx, |m, h| m.busy_finished(h, tool, result));
+            });
+        })
+        .detach();
+    }
+
+    /// What a tool asks the window to run (`RunCommand`).
+    fn run_tool_command(&mut self, command: EditorCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let fg = self.foreground;
+        match command {
+            EditorCommand::SelectSubject => self.execute("select.subject", window, cx),
+            EditorCommand::SelectAndMask => self.execute("select.selectAndMask", window, cx),
+            EditorCommand::AlignLayers(a) => {
+                if let Some(i) = self.active {
+                    let outcome = self.docs[i].doc.align_layers(a);
+                    if matches!(outcome, sharex_photo_editor::commands::CommandOutcome::Committed(_)) {
+                        self.docs[i].doc.invalidate(None);
+                    }
+                }
+            }
+            EditorCommand::PathToSelection => {
+                if let Some(i) = self.active
+                    && let Err(text) = crate::panel_commands::path_to_selection(&mut self.docs[i].doc)
+                {
+                    self.show_message(text, window, cx);
+                }
+            }
+            EditorCommand::PathToShape => {
+                if let Some(i) = self.active {
+                    crate::panel_commands::path_to_shape(&mut self.docs[i].doc, fg);
+                }
+            }
+            EditorCommand::PathToVectorMask => {
+                if let Some(i) = self.active {
+                    crate::panel_commands::path_to_vector_mask(&mut self.docs[i].doc);
+                }
+            }
+            // The gradient editor, Rotate Canvas or Layer and Place into Frame open dialogs (#122 part 7).
+            other => log::warn!("Photo editor: {other:?} needs a dialog that is not ported yet"),
+        }
+    }
+
+    /// `CreateInput`: the pointer on the canvas, in screen units and in the document (snapped).
+    fn tool_input(&mut self, position: gpui::Point<gpui::Pixels>, buttons: (bool, bool), pressed: bool, m: &gpui::Modifiers, click_count: usize) -> Option<ToolInput> {
+        let i = self.active?;
+        let g = self.canvas_geometry();
+        let screen = ((f32::from(position.x) - g.0) as f64, (f32::from(position.y) - g.1) as f64);
+        let d = self.docs[i].view.screen_to_doc(screen);
+        let doc = self.snap(Point::new(d.0 as f32, d.1 as f32));
+        self.tools.last_doc = doc;
+        Some(ToolInput {
+            doc,
+            screen: ScreenPoint::new(screen.0, screen.1),
+            pressure: 1.0,
+            left_button: buttons.0,
+            right_button: buttons.1,
+            is_pressed: pressed,
+            modifiers: modifiers(m),
+            click_count: click_count as i32,
+        })
+    }
+
+    /// `Snap`: within 6 screen pixels of a guide, a grid line or the document's edges, as the settings ask.
+    pub(crate) fn snap(&self, p: Point) -> Point {
+        let (Some(i), s) = (self.active, &self.settings) else { return p };
+        if !s.snap {
+            return p;
+        }
+        let doc = &self.docs[i].doc;
+        let tolerance = 6.0 / self.docs[i].view.zoom as f32;
+        let axis = |value: f32, horizontal: bool| {
+            let (mut best, mut distance) = (value, tolerance);
+            let mut try_at = |c: f32| {
+                let d = (c - value).abs();
+                if d < distance {
+                    distance = d;
+                    best = c;
+                }
+            };
+            if s.snap_to_guides && s.show_guides {
+                for g in doc.guides.iter().filter(|g| g.horizontal == horizontal) {
+                    try_at(g.position);
+                }
+            }
+            if s.snap_to_grid && s.show_grid {
+                let step = (s.grid_spacing / s.grid_subdivisions.max(1) as f32).max(1.0);
+                try_at((value / step).round() * step);
+            }
+            if s.snap_to_document {
+                try_at(0.0);
+                try_at(if horizontal { doc.height() } else { doc.width() } as f32);
+            }
+            best
+        };
+        Point::new(axis(p.x, false), axis(p.y, true))
+    }
+
+    /// `OnPointerPressed` with the left button (no Space): the tool's press, the pointer kept until it is released.
+    pub(crate) fn tool_press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.busy {
+            return;
+        }
+        let Some(input) = self.tool_input(e.position, (true, false), true, &e.modifiers, e.click_count) else { return };
+        self.tools.pointer_down = true;
+        self.with_tools(window, cx, |m, h| m.pointer_down(h, &input));
+        self.cursor_info = crate::documents::cursor_info((input.doc.x as f64, input.doc.y as f64));
+    }
+
+    /// `OnPointerMoved`: the tool's move, with the button held or not; a move with no button down while a press is
+    /// being dragged ends it, as losing the pointer does (`OnPointerCaptureLost`).
+    pub(crate) fn tool_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.busy || self.active.is_none() {
+            return;
+        }
+        if self.tools.pointer_down && e.pressed_button != Some(MouseButton::Left) {
+            self.tool_capture_lost(window, cx);
+            return;
+        }
+        let down = self.tools.pointer_down;
+        let Some(input) = self.tool_input(e.position, (down, e.pressed_button == Some(MouseButton::Right)), down, &e.modifiers, 1) else { return };
+        self.with_tools(window, cx, |m, h| m.pointer_move(h, &input));
+        self.cursor_info = crate::documents::cursor_info((input.doc.x as f64, input.doc.y as f64));
+        self.last_doc_point = (input.doc.x as f64, input.doc.y as f64);
+    }
+
+    /// `OnPointerReleased`: the tool's release after its press.
+    pub(crate) fn tool_release(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.tools.pointer_down, false) {
+            return;
+        }
+        let Some(input) = self.tool_input(e.position, (true, false), false, &e.modifiers, 1) else { return };
+        self.with_tools(window, cx, |m, h| m.pointer_up(h, &input));
+    }
+
+    /// `OnPointerCaptureLost`: the drag ends at the last document point.
+    pub(crate) fn tool_capture_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.tools.pointer_down, false) {
+            return;
+        }
+        let Some(i) = self.active else { return };
+        let doc = self.tools.last_doc;
+        let s = self.docs[i].view.doc_to_screen_point((doc.x as f64, doc.y as f64));
+        let input = ToolInput { doc, screen: ScreenPoint::new(s.0, s.1), is_pressed: false, ..Default::default() };
+        self.with_tools(window, cx, |m, h| m.pointer_up(h, &input));
+    }
+
+    /// `Tools.Active.KeyDown`, before the editor's commands; returns whether the tool took the key.
+    pub(crate) fn tool_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.tools.busy || self.active.is_none() {
+            return false;
+        }
+        let (key, m) = (tool_key(&e.keystroke), modifiers(&e.keystroke.modifiers));
+        self.with_tools(window, cx, |t, h| t.key_down(h, key, m))
+    }
+
+    /// `Tools.Active.KeyUp`.
+    pub(crate) fn tool_key_up(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.busy || self.active.is_none() {
+            return;
+        }
+        let (key, m) = (tool_key(k), modifiers(&k.modifiers));
+        self.with_tools(window, cx, |t, h| t.key_up(h, key, m));
+    }
+
+    /// `Tools.HandleShortcut`: a tool's letter selects it (Shift cycles its group).
+    pub(crate) fn tool_shortcut(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (key, m) = (tool_key(k), modifiers(&k.modifiers));
+        self.with_tools(window, cx, |t, h| t.handle_shortcut(h, key, m))
+    }
+
+    /// The tool's overlay this frame (`Tools.Active.DrawOverlay`), and the brush outline's diameter on screen.
+    pub(crate) fn tool_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (Vec<OverlayItem>, f64) {
+        if self.active.is_none() || self.tools.manager.is_none() {
+            return (Vec::new(), 0.0);
+        }
+        // Built without the side effects of an event: no notify, nothing to apply.
+        let mut views = self.active.map(|i| tool_view(&self.docs[i].view, self.docs[i].ants_phase));
+        let mut fx = Effects::default();
+        let mut manager = self.tools.manager.take().expect("manager");
+        let (items, outline) = {
+            let mut host = Host { w: self, views: &mut views, fx: &mut fx };
+            manager.prepare_overlay(&mut host);
+            let items = manager.draw_overlay(&mut host);
+            let outline = manager.active().brush_outline_size(&host) as f64;
+            (items, outline)
+        };
+        self.tools.manager = Some(manager);
+        let _ = (window, cx);
+        let zoom = self.active.map_or(1.0, |i| self.docs[i].view.zoom);
+        (items, outline * zoom)
+    }
+
+    /// The canvas's cursor (`UpdateCursor`).
+    pub(crate) fn tool_cursor(&self, outline_on_screen: f64) -> CursorStyle {
+        let cursor = self.tools.manager.as_ref().map_or(ToolCursor::default(), |m| m.active().cursor());
+        cursor_style(cursor, outline_on_screen, self.space_held())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_reach_tools_as_avalonia_names_them() {
+        let k = |s: &'static str| Keystroke::parse(s).unwrap();
+        assert_eq!(tool_key(&k("b")), Key::Letter('B'));
+        assert_eq!(tool_key(&k("shift-b")), Key::Letter('B'));
+        assert_eq!(tool_key(&k("5")), Key::Digit(5));
+        assert_eq!(tool_key(&k("[")), Key::OpenBracket);
+        assert_eq!(tool_key(&k("escape")), Key::Escape);
+        assert_eq!(tool_key(&k("f5")), Key::Other);
+    }
+
+    #[test]
+    fn the_cursor_follows_space_the_brush_outline_and_the_tool() {
+        assert_eq!(cursor_style(ToolCursor::Brush, 10.0, true), CursorStyle::PointingHand);
+        assert_eq!(cursor_style(ToolCursor::Brush, 3.0, false), sharex_ui::cursor::hidden());
+        assert_eq!(cursor_style(ToolCursor::Brush, 2.9, false), sharex_ui::cursor::system_crosshair());
+        assert_eq!(cursor_style(ToolCursor::Text, 0.0, false), CursorStyle::IBeam);
+        assert_eq!(cursor_style(ToolCursor::Move, 0.0, false), sharex_ui::cursor::size_all());
+    }
+
+    #[test]
+    fn a_tools_view_is_the_windows_and_comes_back() {
+        let mut v = ViewState::new(400, 300);
+        v.set_viewport(800.0, 600.0, 1.25);
+        v.zoom = 2.0;
+        v.pan = (10.0, -5.0);
+        let mut core = tool_view(&v, 3);
+        assert_eq!((core.document_width, core.zoom, core.pan.x, core.viewport_width, core.render_scaling, core.ants_phase), (400, 2.0, 10.0, 800.0, 1.25, 3.0));
+        // The same matrix.
+        let p = core.doc_to_screen(Point::new(7.0, 9.0));
+        let q = v.doc_to_screen_point((7.0, 9.0));
+        assert!((p.x - q.0).abs() < 1e-9 && (p.y - q.1).abs() < 1e-9);
+        core.zoom = 4.0;
+        core.pan = ScreenPoint::new(1.0, 2.0);
+        let doc = PhotoDocument::new(400, 300);
+        read_back(&core, &mut v, &doc);
+        assert_eq!((v.zoom, v.pan), (4.0, (1.0, 2.0)));
+    }
+
+    #[test]
+    fn resample_names_match() {
+        for (n, r) in crate::settings::Resample::ALL.iter().enumerate() {
+            assert_eq!(resample_setting(resample_method(*r)), *r, "{n}");
+        }
+    }
+}

@@ -58,6 +58,9 @@ pub struct CanvasFrame {
     /// The selection's edges to draw (`DrawSelection`), in document pixel corners, when Show Selection Edges is on, a
     /// selection is made and Quick Mask is off.
     pub selection: Option<SelectionEdges>,
+    /// The active tool's overlay (`Tools.Active.DrawOverlay`), and the accent its accent pens use.
+    pub overlay: Vec<sharex_photo_editor::tools::OverlayItem>,
+    pub accent: Rgba8,
 }
 
 /// The marching ants: the traced outline, its bounds, the dash phase (`AntsPhase`, still past
@@ -306,7 +309,7 @@ fn screen_rect(view: &ViewState, origin: gpui::Point<Pixels>, (x, y, w, h): (f64
 pub fn element(frame: Option<CanvasFrame>, geometry: Rc<Cell<CanvasGeometry>>) -> impl IntoElement {
     canvas(
         move |_, _, _| (),
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
             let scale = window.scale_factor();
             let now = CanvasGeometry {
                 x: f32::from(bounds.origin.x),
@@ -324,6 +327,7 @@ pub fn element(frame: Option<CanvasFrame>, geometry: Rc<Cell<CanvasGeometry>>) -
                 if let Some(mut frame) = frame.clone() {
                     frame.view.set_viewport(f32::from(bounds.size.width) as f64, f32::from(bounds.size.height) as f64, scale as f64);
                     paint_document(&frame, bounds, window);
+                    crate::overlay::paint(&frame.overlay, bounds.origin, frame.accent, window, cx);
                 }
             });
         },
