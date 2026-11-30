@@ -346,7 +346,7 @@ impl PhotoEditorWindow {
         }
         // `ValueChanged` only when the value changes.
         if held.replace(value) != value {
-            self.set_tool_option(id, OptionValue::Number(value), window, cx);
+            self.number_changed(id, value, window, cx);
         }
     }
 
@@ -678,6 +678,62 @@ impl PhotoEditorWindow {
         self.options.numbers.get(id).map(|b| b.state.read(cx).focus_handle(cx))
     }
 
+    /// A `Form()` row of `SliderNumber` (`DialogBuilder.SliderNumber`, step 1): the label in a `label_width` column, 10
+    /// before a slider (6 in, at least 100 wide) and a 58 wide number box 8 after it, both on the box `id`'s value.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn slider_number_row(
+        &mut self,
+        id: &'static str,
+        label: &str,
+        label_width: f32,
+        value: f64,
+        min: f64,
+        max: f64,
+        slider_state: &controls::SliderState,
+        slider_focus: &gpui::FocusHandle,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let number = self.number_box(id, min, max, value, "0", 1.0, 58.0, enabled, label, window, cx);
+        let view = cx.entity().downgrade();
+        let handle = window.window_handle();
+        let slider = controls::slider(ElementId::Name(format!("{id}-slider").into()), slider_focus, slider_state, value.clamp(min, max) as f32, min as f32, max as f32, move |v, _, cx| {
+            // `SliderNumber` rounds to whole numbers (`Math.Round`, halves to even) and the box shows it.
+            let v = slider_step(v as f64, 1.0);
+            let view = view.clone();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = view.update(cx, |w, cx| w.set_number(id, v, window, cx));
+                });
+            });
+        }, cx);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(div().flex_none().w(px(label_width)).whitespace_nowrap().child(label.to_owned()))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w(px(100.0))
+                            .ml(px(6.0))
+                            .child(slider)
+                            // Disabled (the busy overlay is modal): a press doesn't reach the slider.
+                            .when(!enabled, |d| d.child(div().id(ElementId::Name(format!("{id}-off").into())).absolute().inset_0().occlude())),
+                    )
+                    .child(number),
+            )
+            .into_any_element()
+    }
+
     /// Forgets number boxes (a flyout's, when it closes), so they are made again with the tool's values.
     pub(crate) fn drop_number_boxes(&mut self, ids: &[&str]) {
         self.options.numbers.retain(|id, _| !ids.contains(id));
@@ -701,7 +757,7 @@ impl PhotoEditorWindow {
                         && !v.tools.busy
                         && held.replace(n) != n
                     {
-                        v.set_tool_option(id, OptionValue::Number(n), window, cx);
+                        v.number_changed(id, n, window, cx);
                     }
                 }
                 // Enter commits the text (`CommitInput`): the box shows its value in its format.
@@ -797,7 +853,7 @@ impl PhotoEditorWindow {
             v.options.popup = open.then_some(Popup::Combo(id));
             cx.notify();
         });
-        let select: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(sharex_ui::fields::by_value(cx, move |v: &mut Self, j: usize, window, cx| {
+        let select: crate::combo_list::Select = Rc::new(sharex_ui::fields::by_value(cx, move |v: &mut Self, j: usize, window, cx| {
             v.options.popup = None;
             if j != selected {
                 v.set_tool_option(id, OptionValue::Index(j), window, cx);

@@ -428,7 +428,7 @@ impl PhotoEditorWindow {
             v.layers.blend_open = open;
             cx.notify();
         });
-        let select: Rc<dyn Fn(usize, &mut Window, &mut gpui::App)> = Rc::new(sharex_ui::fields::by_value(cx, move |v: &mut Self, j: usize, _, cx| {
+        let select: crate::combo_list::Select = Rc::new(sharex_ui::fields::by_value(cx, move |v: &mut Self, j: usize, _, cx| {
             v.layers.blend_open = false;
             if let Some(m) = blend_items().get(j).copied() {
                 v.set_blend_mode(m, group, cx);

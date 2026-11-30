@@ -378,8 +378,11 @@ impl PhotoEditorWindow {
             .child(footer_button("pe-paths-fill", icons::FILL_PATH, s::PathsPanel_FillPathTip).on_click(cx.listener(move |v, _, window, cx| {
                 v.run_panel(|d| panel_commands::fill_path(d, fg), window, cx)
             })))
-            // Stroke Path strokes with the Brush tool's tip and settings, which come with the toolbar (#122 part 6).
-            .child(footer_button("pe-paths-stroke", icons::STROKE_PATH, s::PathsPanel_StrokePathTip))
+            // `StrokePath` with the Brush tool's tip and settings.
+            .child(footer_button("pe-paths-stroke", icons::STROKE_PATH, s::PathsPanel_StrokePathTip).on_click(cx.listener(move |v, _, window, cx| {
+                let brush = v.brush_tool_settings();
+                v.run_panel(|d| panel_commands::stroke_path(d, &brush, fg), window, cx)
+            })))
             .child(footer_button("pe-paths-selection", icons::SELECTION, s::PathsPanel_LoadAsSelectionTip).on_click(cx.listener(|v, _, window, cx| {
                 v.run_panel(panel_commands::path_to_selection, window, cx)
             })))

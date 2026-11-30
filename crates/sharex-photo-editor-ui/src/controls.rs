@@ -63,6 +63,13 @@ pub struct SliderState {
     dragging: Rc<Cell<bool>>,
 }
 
+impl SliderState {
+    /// Ends a drag (the slider went away or stopped taking input): moves no longer change the value.
+    pub fn end_drag(&self) {
+        self.dragging.set(false);
+    }
+}
+
 /// `Slider:horizontal` in the editor theme: 18 high, a 2px #5A5A5A track 6px in from each end (radius 1), and a 12px
 /// round #E6E6E6 thumb with a 1px #262626 ring placed along the track by the value. A press moves the thumb there and
 /// a drag follows the pointer, outside the slider too; the keys move it as [`slider_key_value`] says. `on_change` gets
@@ -137,6 +144,14 @@ pub fn slider(
                     if !dragging.get() {
                         return;
                     }
+                    // The release ends it wherever it comes (the slider's own `on_mouse_up` only hears it over the
+                    // slider), so a later press elsewhere doesn't drag it.
+                    let released = dragging.clone();
+                    window.on_mouse_event(move |e: &gpui::MouseUpEvent, phase, _, _| {
+                        if phase == gpui::DispatchPhase::Capture && e.button == MouseButton::Left {
+                            released.set(false);
+                        }
+                    });
                     let (dragging, set_at) = (dragging.clone(), set_at.clone());
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Bubble || !dragging.get() {
@@ -158,6 +173,11 @@ pub fn slider(
             window.refresh();
         })
         .on_mouse_up(MouseButton::Left, {
+            let dragging = dragging.clone();
+            move |_, _, _| dragging.set(false)
+        })
+        // A release off the slider ends the drag too, also one that comes before the frame after the press.
+        .on_mouse_up_out(MouseButton::Left, {
             let dragging = dragging.clone();
             move |_, _, _| dragging.set(false)
         })

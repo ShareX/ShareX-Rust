@@ -13,6 +13,9 @@ use sharex_ui::hsla;
 use crate::controls;
 use crate::window::PhotoEditorWindow;
 
+/// What a picked item's index goes to.
+pub(crate) type Select = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
 /// What a combo shows. `key` names it: its keyboard state, its items and its popup take ids from it.
 pub(crate) struct Combo {
     pub key: SharedString,
@@ -33,7 +36,7 @@ pub(crate) fn element(
     spec: Combo,
     width: Rc<Cell<f32>>,
     set_open: impl Fn(bool, &mut Window, &mut App) + 'static,
-    select: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+    select: Select,
     window: &mut Window,
     cx: &mut Context<PhotoEditorWindow>,
 ) -> gpui::Div {

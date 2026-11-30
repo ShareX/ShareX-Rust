@@ -236,7 +236,7 @@ impl EditorHost for Host<'_> {
     }
 
     fn brush_presets(&self) -> Vec<BrushPreset> {
-        BrushPreset::defaults()
+        self.w.brush_presets.clone()
     }
 
     fn start_timer(&mut self, tool: ToolId, interval_ms: u32) {
@@ -450,6 +450,61 @@ impl PhotoEditorWindow {
             },
             cx,
         );
+    }
+
+    /// The active painting tool's brush as the Brushes panel shows it (`Tools.Active is BrushToolBase`).
+    pub(crate) fn active_brush(&mut self) -> Option<crate::brushes_panel::BrushView> {
+        let (view, _) = self.run_tools(self.active, |m, _| {
+            let tool = m.active();
+            tool.brush().map(|b| crate::brushes_panel::BrushView {
+                tool: tool.id(),
+                name: tool.name(),
+                values: crate::brushes_panel::row_values(b),
+                square: b.tip.shape == sharex_photo_editor::resources::BrushTipShape::Square,
+                pressure_size: b.tip.pressure_size,
+                pressure_opacity: b.tip.pressure_opacity,
+            })
+        });
+        view
+    }
+
+    /// The Brush tool's tip, size, opacity and flow (`Tools.Get<BrushTool>()`), for Stroke Path.
+    pub(crate) fn brush_tool_settings(&mut self) -> sharex_photo_editor::tools::BrushBase {
+        let (base, _) = self.run_tools(None, |m, _| {
+            m.get(ToolId::Brush).and_then(|t| t.brush()).map(|b| {
+                let mut base = sharex_photo_editor::tools::BrushBase::default();
+                base.tip = b.tip.clone();
+                base.size = b.size;
+                base.opacity = b.opacity;
+                base.flow = b.flow;
+                base
+            })
+        });
+        base.unwrap_or_default()
+    }
+
+    /// The active painting tool's tip and size (`tool.Tip.Clone()`, `tool.Size`).
+    pub(crate) fn active_brush_tip(&mut self) -> Option<(BrushPreset, f32)> {
+        let (tip, _) = self.run_tools(self.active, |m, _| m.active().brush().map(|b| (b.tip.clone(), b.size)));
+        tip
+    }
+
+    /// Changes the active painting tool's brush from the Brushes panel; the options bar and the outline follow
+    /// (`RefreshOptions`, `InvalidateOverlay`).
+    pub(crate) fn edit_active_brush(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut sharex_photo_editor::tools::BrushBase)) {
+        if self.tools.busy {
+            return;
+        }
+        self.with_tools(window, cx, |m, h| {
+            let id = m.active_id();
+            m.with_tool(h, id, |t, h| {
+                if let Some(b) = t.brush_mut() {
+                    f(b);
+                    h.refresh_options();
+                    h.invalidate_overlay();
+                }
+            });
+        });
     }
 
     /// `Tools.Select(tool)`, from the toolbar.
