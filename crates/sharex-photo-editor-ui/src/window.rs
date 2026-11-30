@@ -260,7 +260,8 @@ impl PhotoEditorWindow {
 
     /// `ActivateView`.
     pub(crate) fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.active == Some(index) || index >= self.docs.len() {
+        // The busy overlay is modal (a tool's slow work belongs to this document).
+        if self.active == Some(index) || index >= self.docs.len() || self.tools.busy {
             return;
         }
         self.active = Some(index);
@@ -1057,6 +1058,11 @@ impl PhotoEditorWindow {
             return;
         }
         self.tool_move(e, window, cx);
+        if self.active.is_some() {
+            // The tool's move set the snapped point for the status bar.
+            cx.notify();
+            return;
+        }
         let (x, y) = self.canvas_point(e.position);
         let doc = self.docs[i].view.screen_to_doc((x as f64, y as f64));
         self.last_doc_point = doc;
@@ -1268,7 +1274,8 @@ impl Render for PhotoEditorWindow {
             .on_mouse_up_out(MouseButton::Right, cx.listener(|v, _: &gpui::MouseUpEvent, _, _| v.dock.forget_right_press()))
             // Tab is the window's focus action (`TogglePanels` in the reference, which takes it before focus moves).
             .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
-                if Self::dialog_open(window, cx) {
+                // No Tab while a dialog is open, a tool's slow work runs or a press is dragged.
+                if Self::dialog_open(window, cx) || v.tools.busy || v.tools.pointer_down {
                     return;
                 }
                 // In a text box Tab moves the keyboard on (`IsTextInput`).
@@ -1299,29 +1306,33 @@ impl Render for PhotoEditorWindow {
                     .size_0(),
                 )
             })
-            // A tool's press keeps the pointer until it is released, wherever it goes.
-            .when(self.tools.pointer_down, |d| {
+            // A tool's press keeps the pointer until it is released, wherever it goes: the window's moves and its
+            // release, heard on every frame (a release may come before the frame after the press is drawn) and before
+            // anything else can stop them.
+            .child({
                 let view = cx.entity().downgrade();
-                d.child(
-                    gpui::canvas(
-                        |_, _, _| (),
-                        move |_, _, window, _| {
-                            let (moved, released) = (view.clone(), view.clone());
-                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
-                                if phase == gpui::DispatchPhase::Bubble {
-                                    let _ = moved.update(cx, |v, cx| v.tool_move(e, window, cx));
-                                }
-                            });
-                            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
-                                if phase == gpui::DispatchPhase::Bubble && e.button == MouseButton::Left {
-                                    let _ = released.update(cx, |v, cx| v.tool_release(e, window, cx));
-                                }
-                            });
-                        },
-                    )
-                    .absolute()
-                    .size_0(),
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        let (moved, released) = (view.clone(), view.clone());
+                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Capture {
+                                let _ = moved.update(cx, |v, cx| {
+                                    if v.tools.pointer_down {
+                                        v.tool_move(e, window, cx);
+                                    }
+                                });
+                            }
+                        });
+                        window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Capture && e.button == MouseButton::Left {
+                                let _ = released.update(cx, |v, cx| v.tool_release(e, window, cx));
+                            }
+                        });
+                    },
                 )
+                .absolute()
+                .size_0()
             })
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_pan_release))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_pan_release))

@@ -27,13 +27,15 @@ use tiny_skia::Pixmap;
 /// with.
 pub(crate) struct ToolState {
     manager: Option<ToolManager>,
+    /// The document the active tool was activated on (`ActivateView`'s Deactivate and Activate follow it).
+    doc: Option<u64>,
     pub(crate) pointer_down: bool,
     last_doc: Point,
     timers: HashMap<ToolId, Task<()>>,
     gradient: GradientDefinition,
     pattern: Option<PatternDefinition>,
     patterns: Vec<PatternDefinition>,
-    /// Slow work of a tool is running (`IsBusy`): the canvas takes no input meanwhile.
+    /// Slow work of a tool is running (`IsBusy`): the window takes no input meanwhile.
     pub(crate) busy: bool,
 }
 
@@ -41,6 +43,7 @@ impl Default for ToolState {
     fn default() -> Self {
         ToolState {
             manager: None,
+            doc: None,
             pointer_down: false,
             last_doc: Point::default(),
             timers: HashMap::new(),
@@ -104,17 +107,19 @@ fn resample_setting(m: ResampleMethod) -> crate::settings::Resample {
 /// The window, as a tool sees it during one event.
 struct Host<'a> {
     w: &'a mut PhotoEditorWindow,
+    /// The document the event is for: the active one, or the one a tool is being deactivated on.
+    doc: Option<usize>,
     views: &'a mut Option<DocumentView>,
     fx: &'a mut Effects,
 }
 
 impl EditorHost for Host<'_> {
     fn document(&self) -> Option<&PhotoDocument> {
-        self.w.active.map(|i| &self.w.docs[i].doc)
+        self.doc.map(|i| &self.w.docs[i].doc)
     }
 
     fn document_mut(&mut self) -> Option<&mut PhotoDocument> {
-        self.w.active.map(|i| &mut self.w.docs[i].doc)
+        self.doc.map(|i| &mut self.w.docs[i].doc)
     }
 
     fn view(&self) -> Option<&DocumentView> {
@@ -126,7 +131,7 @@ impl EditorHost for Host<'_> {
     }
 
     fn composite(&self) -> Option<&Pixmap> {
-        self.w.active.and_then(|i| self.w.docs[i].display.composite())
+        self.doc.and_then(|i| self.w.docs[i].display.composite())
     }
 
     fn foreground(&self) -> Color {
@@ -147,7 +152,7 @@ impl EditorHost for Host<'_> {
 
     /// `InvalidateCanvas`: the area, 2 pixels larger, drawn again (all of it with none).
     fn invalidate_canvas(&mut self, area: Option<RectI>) {
-        if let Some(i) = self.w.active {
+        if let Some(i) = self.doc {
             let area = area.map(|mut r| {
                 r.inflate(2, 2);
                 r
@@ -169,9 +174,10 @@ impl EditorHost for Host<'_> {
 
     /// `GetSampleImage`: all visible layers, or the active pixel layer where it lies, or the active layer drawn.
     fn sample_image(&self, all_layers: bool) -> Pixmap {
-        let Some(i) = self.w.active else { return Pixmap::new(1, 1).expect("1 by 1") };
+        let Some(i) = self.doc else { return Pixmap::new(1, 1).expect("1 by 1") };
         let entry = &self.w.docs[i];
         let doc = &entry.doc;
+        // The display was brought up to date before the event (`_view.Update(false)`).
         let composite = || entry.display.composite().cloned().unwrap_or_else(|| sharex_photo_editor::compositor::flatten(doc));
         if all_layers {
             return composite();
@@ -330,23 +336,67 @@ impl PhotoEditorWindow {
     /// Runs `f` with the tool manager and the window as its host, then does what the tools asked for. The manager is
     /// made on first use (`new ToolManager(this)`).
     pub(crate) fn with_tools<R>(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut ToolManager, &mut dyn EditorHost) -> R) -> R {
-        let mut views = self.active.map(|i| tool_view(&self.docs[i].view, self.docs[i].ants_phase));
+        self.sync_tool_document(window, cx);
+        let (result, fx) = self.run_tools(self.active, f);
+        self.apply_tool_effects(fx, window, cx);
+        cx.notify();
+        result
+    }
+
+    /// Runs `f` with the manager and the window as its host for document `doc`; what the tools asked for comes back.
+    fn run_tools<R>(&mut self, doc: Option<usize>, f: impl FnOnce(&mut ToolManager, &mut dyn EditorHost) -> R) -> (R, Effects) {
+        // `_view.Update(false)`: the composite tools sample is up to date when the event starts.
+        if let Some(i) = doc {
+            let entry = &mut self.docs[i];
+            entry.take_changes();
+            entry.update_display();
+        }
+        // The document's size is the document's (a crop changes it before the canvas is drawn again).
+        let mut views = doc.map(|i| {
+            let entry = &self.docs[i];
+            let mut v = tool_view(&entry.view, entry.ants_phase);
+            v.document_width = entry.doc.width();
+            v.document_height = entry.doc.height();
+            v
+        });
         let mut fx = Effects::default();
         let manager = self.tools.manager.take();
         let (manager, result) = {
-            let mut host = Host { w: self, views: &mut views, fx: &mut fx };
-            let mut manager = manager.unwrap_or_else(|| ToolManager::new(&host));
+            let mut host = Host { w: self, doc, views: &mut views, fx: &mut fx };
+            let mut manager = manager.unwrap_or_else(|| {
+                // `new ToolManager(this)` then `ApplyLayout(Settings)`.
+                let mut m = ToolManager::new(&host);
+                let toolbar: Vec<Vec<String>> = host.w.settings.toolbar.iter().map(|g| g.tools.clone()).collect();
+                m.apply_layout(&toolbar, &host.w.settings.hidden_tools);
+                m
+            });
             let result = f(&mut manager, &mut host);
             (manager, result)
         };
         self.tools.manager = Some(manager);
-        if let (Some(i), Some(core)) = (self.active, views.as_ref()) {
+        if let (Some(i), Some(core)) = (doc, views.as_ref()) {
             let entry = &mut self.docs[i];
             read_back(core, &mut entry.view, &entry.doc);
         }
-        self.apply_tool_effects(fx, window, cx);
-        cx.notify();
-        result
+        (result, fx)
+    }
+
+    /// `ActivateView`: when another document became the active one, the tool is deactivated on the one it was
+    /// activated on (if it is still open) and activated on the new one, before the tool hears anything else.
+    pub(crate) fn sync_tool_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.active.map(|i| self.docs[i].id);
+        if self.tools.doc == now {
+            return;
+        }
+        if let Some(old) = self.tools.doc.take().and_then(|id| self.docs.iter().position(|e| e.id == id)) {
+            let (_, fx) = self.run_tools(Some(old), |m, h| m.active_mut().deactivate(h));
+            self.apply_tool_effects(fx, window, cx);
+        }
+        if self.active.is_some() {
+            let (_, fx) = self.run_tools(self.active, |m, h| m.active_mut().activate(h));
+            self.apply_tool_effects(fx, window, cx);
+        }
+        self.tools.doc = now;
     }
 
     fn apply_tool_effects(&mut self, fx: Effects, window: &mut Window, cx: &mut Context<Self>) {
@@ -396,12 +446,18 @@ impl PhotoEditorWindow {
     fn run_tool_busy(&mut self, job: BusyJob, window: &mut Window, cx: &mut Context<Self>) {
         let BusyJob { tool, work, .. } = job;
         self.tools.busy = true;
+        let started_on = self.active.map(|i| self.docs[i].id);
         let task = cx.background_executor().spawn(async move { work(&mut |_| {}) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |v, window, cx| {
                 v.tools.busy = false;
-                v.with_tools(window, cx, |m, h| m.busy_finished(h, tool, result));
+                // The window took no input meanwhile, so the document is still the active one; if it went, the result
+                // has nowhere to go.
+                if v.active.map(|i| v.docs[i].id) == started_on {
+                    v.with_tools(window, cx, |m, h| m.busy_finished(h, tool, result));
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -421,23 +477,9 @@ impl PhotoEditorWindow {
                     }
                 }
             }
-            EditorCommand::PathToSelection => {
-                if let Some(i) = self.active
-                    && let Err(text) = crate::panel_commands::path_to_selection(&mut self.docs[i].doc)
-                {
-                    self.show_message(text, window, cx);
-                }
-            }
-            EditorCommand::PathToShape => {
-                if let Some(i) = self.active {
-                    crate::panel_commands::path_to_shape(&mut self.docs[i].doc, fg);
-                }
-            }
-            EditorCommand::PathToVectorMask => {
-                if let Some(i) = self.active {
-                    crate::panel_commands::path_to_vector_mask(&mut self.docs[i].doc);
-                }
-            }
+            EditorCommand::PathToSelection => self.run_panel(crate::panel_commands::path_to_selection, window, cx),
+            EditorCommand::PathToShape => self.run_panel(|d| Ok(crate::panel_commands::path_to_shape(d, fg)), window, cx),
+            EditorCommand::PathToVectorMask => self.run_panel(|d| Ok(crate::panel_commands::path_to_vector_mask(d)), window, cx),
             // The gradient editor, Rotate Canvas or Layer and Place into Frame open dialogs (#122 part 7).
             other => log::warn!("Photo editor: {other:?} needs a dialog that is not ported yet"),
         }
@@ -522,6 +564,7 @@ impl PhotoEditorWindow {
         let down = self.tools.pointer_down;
         let Some(input) = self.tool_input(e.position, (down, e.pressed_button == Some(MouseButton::Right)), down, &e.modifiers, 1) else { return };
         self.with_tools(window, cx, |m, h| m.pointer_move(h, &input));
+        // `UpdateStatusForPointer` with the snapped point.
         self.cursor_info = crate::documents::cursor_info((input.doc.x as f64, input.doc.y as f64));
         self.last_doc_point = (input.doc.x as f64, input.doc.y as f64);
     }
@@ -576,19 +619,14 @@ impl PhotoEditorWindow {
         if self.active.is_none() || self.tools.manager.is_none() {
             return (Vec::new(), 0.0);
         }
-        // Built without the side effects of an event: no notify, nothing to apply.
-        let mut views = self.active.map(|i| tool_view(&self.docs[i].view, self.docs[i].ants_phase));
-        let mut fx = Effects::default();
-        let mut manager = self.tools.manager.take().expect("manager");
-        let (items, outline) = {
-            let mut host = Host { w: self, views: &mut views, fx: &mut fx };
-            manager.prepare_overlay(&mut host);
-            let items = manager.draw_overlay(&mut host);
-            let outline = manager.active().brush_outline_size(&host) as f64;
+        self.sync_tool_document(window, cx);
+        // Built without the side effects of an event: nothing to apply.
+        let ((items, outline), _) = self.run_tools(self.active, |m, h| {
+            m.prepare_overlay(h);
+            let items = m.draw_overlay(h);
+            let outline = m.active().brush_outline_size(&*h) as f64;
             (items, outline)
-        };
-        self.tools.manager = Some(manager);
-        let _ = (window, cx);
+        });
         let zoom = self.active.map_or(1.0, |i| self.docs[i].view.zoom);
         (items, outline * zoom)
     }

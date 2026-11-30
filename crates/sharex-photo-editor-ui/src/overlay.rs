@@ -192,7 +192,10 @@ pub fn paint(items: &[OverlayItem], origin: Point<Pixels>, accent: Rgba8, window
             }
             OverlayItem::Handle { center, filled, size: s } => {
                 let fill = if *filled { accent } else { WHITE };
-                let b = Bounds::new(point(origin.x + px((center.x - s / 2.0) as f32), origin.y + px((center.y - s / 2.0) as f32)), size(px(*s as f32), px(*s as f32)));
+                // Avalonia's pen straddles the rectangle's edge; GPUI draws a border inside the bounds, so half a unit
+                // larger each way.
+                let (x, y, w) = ((center.x - s / 2.0 - 0.5) as f32, (center.y - s / 2.0 - 0.5) as f32, (*s + 1.0) as f32);
+                let b = Bounds::new(point(origin.x + px(x), origin.y + px(y)), size(px(w), px(w)));
                 window.paint_quad(gpui::quad(b, Corners::default(), hsla(fill), px(1.0), hsla(halo(fill)), gpui::BorderStyle::Solid));
             }
             OverlayItem::Circle { center, radius, pen: p, fill } => {

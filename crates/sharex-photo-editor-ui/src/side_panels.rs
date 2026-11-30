@@ -157,7 +157,7 @@ impl PhotoEditorWindow {
     }
 
     /// Runs a panel command on the active document.
-    fn run_panel(&mut self, f: impl FnOnce(&mut PhotoDocument) -> Result<CommandOutcome, String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_panel(&mut self, f: impl FnOnce(&mut PhotoDocument) -> Result<CommandOutcome, String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.active else { return };
         let outcome = f(&mut self.docs[i].doc);
         self.panel_outcome(outcome, window, cx);
