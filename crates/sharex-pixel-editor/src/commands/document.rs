@@ -1,0 +1,426 @@
+//! The sprite, layer, frame, cel, palette and instant effect commands of `EditorCommands` that need no dialog or file.
+
+use std::collections::HashSet;
+
+use sharex_l10n::{pixel_editor as text, tr};
+
+use crate::editor::{Editor, format};
+use crate::layers::{CelImageId, Layer, LayerId, LayerKind};
+use crate::palettes::{self, SortBy};
+use crate::sprite::Sprite;
+use crate::sprite_ops::{self, CelScope};
+use crate::{effects, tilemap};
+
+/// Runs command `id` when it is one of these; returns whether it was.
+pub(super) fn run(editor: &mut Editor, id: &str) -> bool {
+    match id {
+        // ---------------------------------------------------------------- sprite
+        "sprite.crop" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let Some(area) = sprite.selection.as_ref().map(|s| s.bounds()) else { return true };
+            sprite_ops::crop(sprite, area);
+            sprite.selection = None;
+            commit_and_fit(editor, tr(text::Command_Crop));
+        }
+        "sprite.trim" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let Some(bounds) = sprite_ops::content_bounds(sprite).filter(|&b| b != sprite.bounds()) else { return true };
+            sprite_ops::crop(sprite, bounds);
+            commit_and_fit(editor, tr(text::Command_Trim));
+        }
+        "sprite.rotateCW" => whole(editor, tr(text::Command_Rotate90CW), |s| sprite_ops::rotate(s, 1)),
+        "sprite.rotateCCW" => whole(editor, tr(text::Command_Rotate90CCW), |s| sprite_ops::rotate(s, 3)),
+        "sprite.rotate180" => whole(editor, tr(text::Command_Rotate180), |s| sprite_ops::rotate(s, 2)),
+        "sprite.flipHorizontal" => whole(editor, tr(text::Command_FlipHorizontal), |s| sprite_ops::flip(s, true)),
+        "sprite.flipVertical" => whole(editor, tr(text::Command_FlipVertical), |s| sprite_ops::flip(s, false)),
+        // ---------------------------------------------------------------- layers
+        "layer.new" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let layer = sprite.create_pixel_layer(&unique_layer_name(sprite, tr(text::Layer_DefaultName)));
+            let new = layer.id;
+            let active = sprite.active_layer();
+            sprite.add_layer(layer, active);
+            sprite.set_active_layer(Some(new));
+            editor.commit(tr(text::Command_NewLayer));
+        }
+        "layer.newGroup" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let group = sprite.create_group(&unique_layer_name(sprite, tr(text::Layer_GroupName)));
+            let group_id = group.id;
+            let active = sprite.active_layer();
+            sprite.add_layer(group, active);
+            // The active layer moves into the new group.
+            match active {
+                Some(active) => {
+                    sprite.move_layer(active, group_id, 0);
+                    sprite.set_active_layer(Some(active));
+                }
+                None => sprite.set_active_layer(Some(group_id)),
+            }
+            editor.commit(tr(text::Command_NewGroup));
+        }
+        "layer.duplicate" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let Some(active) = sprite.active_layer() else { return true };
+            let name = sprite.find_layer(active).map(|l| l.name.clone()).unwrap_or_default();
+            sprite_ops::duplicate(sprite, active, &format(tr(text::Layer_CopyName), &[&name]));
+            editor.commit(tr(text::Command_DuplicateLayer));
+        }
+        "layer.convertToPixels" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let Some(layer) = sprite.active_layer() else { return true };
+            let Some(pixel) = sprite.pixel_layer_mut(layer).filter(|p| p.tileset.is_some()) else { return true };
+            pixel.tileset = None;
+            let images: Vec<CelImageId> = pixel.cels.iter().flatten().map(|c| c.image).collect();
+            for image in images {
+                if let Some(image) = sprite.image_mut(image) {
+                    image.map = None;
+                    image.rendered = None;
+                }
+            }
+            editor.commit(tr(text::Command_ConvertToPixelLayer));
+        }
+        "tiles.removeUnused" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let Some(layer) = sprite.active_layer().filter(|&l| sprite.pixel_layer(l).is_some_and(|p| p.tileset.is_some())) else { return true };
+            let removed = tilemap::remove_unused(sprite, layer);
+            let tiles = sprite.pixel_layer(layer).and_then(|p| p.tileset.as_ref()).map_or(0, |t| t.tiles.len() as i32);
+            let selected = editor.selected_tile().min(tiles - 1);
+            editor.set_selected_tile(selected);
+            if removed > 0 {
+                editor.commit(tr(text::Command_RemoveUnusedTiles));
+            }
+            editor.set_status(Some(format(tr(text::Status_TilesRemoved), &[&removed])));
+        }
+        "layer.viaCopy" => layer_via_selection(editor, false),
+        "layer.viaCut" => layer_via_selection(editor, true),
+        "layer.delete" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let Some(layer) = sprite.active_layer() else { return true };
+            let index = sprite.root().rows(true).iter().position(|l| l.id == layer).unwrap_or(0);
+            sprite.remove_layer(layer);
+            let remaining: Vec<LayerId> = sprite.root().rows(true).iter().map(|l| l.id).collect();
+            let next = (!remaining.is_empty()).then(|| remaining[index.min(remaining.len() - 1)]);
+            sprite.set_active_layer(next);
+            editor.commit(tr(text::Command_DeleteLayer));
+        }
+        "layer.visible" => {
+            // `ToggleLayerVisible` without Alt (Alt+click in the Layers panel shows only that layer).
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let Some(layer) = sprite.active_layer().and_then(|l| sprite.find_layer_mut(l)) else { return true };
+            layer.visible = !layer.visible;
+            let visible = layer.visible;
+            sprite.touch();
+            editor.commit(tr(if visible { text::History_ShowLayer } else { text::History_HideLayer }));
+        }
+        "layer.lock" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let Some(layer) = sprite.active_layer().and_then(|l| sprite.find_layer_mut(l)) else { return true };
+            layer.locked = !layer.locked;
+            let locked = layer.locked;
+            editor.commit(tr(if locked { text::History_LockLayer } else { text::History_UnlockLayer }));
+        }
+        "layer.reference" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let Some(pixel) = sprite.active_layer().and_then(|l| sprite.pixel_layer_mut(l)) else { return true };
+            pixel.is_reference = !pixel.is_reference;
+            sprite.touch();
+            editor.commit(tr(text::Command_LayerReference));
+        }
+        "layer.mergeDown" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let Some(layer) = sprite.active_layer() else { return true };
+            let merged = if sprite.find_layer(layer).is_some_and(Layer::is_group) {
+                sprite_ops::flatten_group(sprite, layer);
+                true
+            } else {
+                sprite_ops::merge_down(sprite, layer).is_some()
+            };
+            if merged {
+                editor.commit(tr(text::Command_MergeDown));
+            } else {
+                editor.set_status(Some(tr(text::Status_NothingToMerge).to_owned()));
+            }
+        }
+        "layer.flatten" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            sprite_ops::flatten(sprite, tr(text::Layer_Flattened));
+            editor.commit(tr(text::Command_Flatten));
+        }
+        "layer.moveUp" => move_layer(editor, 1, false),
+        "layer.moveDown" => move_layer(editor, -1, false),
+        "layer.moveToTop" => move_layer(editor, 1, true),
+        "layer.moveToBottom" => move_layer(editor, -1, true),
+        // ---------------------------------------------------------------- frames, cels and tags
+        "frame.new" => new_frame(editor, true, false, tr(text::Command_NewFrame)),
+        "frame.newEmpty" => new_frame(editor, false, false, tr(text::Command_NewEmptyFrame)),
+        "frame.newLinked" => new_frame(editor, true, true, tr(text::Command_NewLinkedFrame)),
+        "frame.delete" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let (from, to) = (sprite.range_from(), sprite.range_to());
+            sprite.remove_frames(from, to);
+            editor.commit(tr(text::Command_DeleteFrame));
+        }
+        "frame.reverse" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let (from, to) = (sprite.range_from(), sprite.range_to());
+            sprite.reverse_frames(from, to);
+            editor.commit(tr(text::Command_ReverseFrames));
+        }
+        "frame.moveLeft" => move_frames(editor, -1),
+        "frame.moveRight" => move_frames(editor, 1),
+        "frame.removeTag" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let Some(tag) = sprite.tag_at(sprite.active_frame()).map(|t| t as *const _) else { return true };
+            if let Some(index) = sprite.tags.iter().position(|t| std::ptr::eq(t, tag)) {
+                sprite.tags.remove(index);
+            }
+            editor.commit(tr(text::Command_RemoveTag));
+        }
+        "cel.clear" => {
+            let Some(layer) = editor.editable_layer(false) else { return true };
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            for frame in sprite.range_from()..=sprite.range_to() {
+                sprite.set_buffer(layer, frame, None);
+            }
+            editor.commit(tr(text::Command_ClearCel));
+        }
+        "cel.link" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let Some(layer) = sprite.active_pixel_layer() else { return true };
+            let (from, to) = (sprite.range_from(), sprite.range_to());
+            sprite_ops::link(sprite, layer, from, to);
+            editor.commit(tr(text::Command_LinkCels));
+        }
+        "cel.unlink" => {
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            let Some(layer) = sprite.active_pixel_layer() else { return true };
+            for frame in sprite.range_from()..=sprite.range_to() {
+                sprite_ops::unlink(sprite, layer, frame);
+            }
+            editor.commit(tr(text::Command_UnlinkCels));
+        }
+        // ---------------------------------------------------------------- effects without a dialog
+        "fx.invert" => instant(editor, tr(text::Command_Invert), effects::invert),
+        "fx.grayscale" => instant(editor, tr(text::Command_Grayscale), effects::grayscale),
+        // ---------------------------------------------------------------- palette
+        "palette.addForeground" => {
+            let color = editor.foreground();
+            let Some(sprite) = editor.sprite_mut() else { return true };
+            if sprite.palette.contains(&color) {
+                return true;
+            }
+            sprite.palette.push(color);
+            editor.commit(tr(text::Palette_AddColor));
+        }
+        "palette.removeForeground" => {
+            let color = editor.foreground();
+            if let Some(index) = editor.sprite().and_then(|s| s.palette.iter().position(|&c| c == color)) {
+                remove_palette_color(editor, index);
+            }
+        }
+        "palette.fromSprite" => {
+            let Some(sprite) = editor.sprite() else { return true };
+            let colors = palettes::from_images(cel_buffers(sprite), 256);
+            if !colors.is_empty() {
+                set_palette(editor, colors, tr(text::Palette_FromSprite));
+            }
+        }
+        "palette.sortHue" => sort_palette(editor, SortBy::Hue, tr(text::Palette_SortHue)),
+        "palette.sortBrightness" => sort_palette(editor, SortBy::Luma, tr(text::Palette_SortBrightness)),
+        "palette.sortSaturation" => sort_palette(editor, SortBy::Saturation, tr(text::Palette_SortSaturation)),
+        "palette.reverse" => sort_palette(editor, SortBy::Reverse, tr(text::Palette_Reverse)),
+        "palette.removeUnused" => {
+            let Some(sprite) = editor.sprite() else { return true };
+            let used: HashSet<u32> = cel_buffers(sprite).flat_map(|b| b.pixels().iter().filter(|&&p| p >> 24 != 0).map(|&p| p & 0xFF_FFFF)).collect();
+            let kept: Vec<u32> = sprite.palette.iter().copied().filter(|c| used.contains(&(c & 0xFF_FFFF))).collect();
+            if kept.len() != sprite.palette.len() {
+                set_palette(editor, kept, tr(text::Palette_RemoveUnused));
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// `UniqueLayerName`: the base name with the lowest number no layer has (`Layer 3`).
+fn unique_layer_name(sprite: &Sprite, base: &str) -> String {
+    let names: HashSet<String> = sprite.all_layers().iter().map(|l| l.name.clone()).collect();
+    (1..).map(|i| format!("{base} {i}")).find(|n| !names.contains(n)).expect("a free name")
+}
+
+/// Commits a change to the whole sprite; the view fits it again (`NeedsFit`).
+fn commit_and_fit(editor: &mut Editor, name: &str) {
+    editor.commit(name);
+    if let Some(view) = editor.view_mut() {
+        view.needs_fit = true;
+    }
+}
+
+/// `Whole`: an operation on the whole sprite.
+fn whole(editor: &mut Editor, name: &str, action: impl FnOnce(&mut Sprite)) {
+    let Some(sprite) = editor.sprite_mut() else { return };
+    action(sprite);
+    commit_and_fit(editor, name);
+}
+
+/// `LayerViaSelection`: copies, or moves, the selected pixels of the active cel to a new layer above it.
+fn layer_via_selection(editor: &mut Editor, cut: bool) {
+    let Some(sprite) = editor.sprite() else { return };
+    let (Some(selection), Some(source)) = (sprite.selection.clone(), sprite.active_pixel_layer()) else { return };
+    if cut && editor.editable_layer(false).is_none() {
+        return;
+    }
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let frame = sprite.active_frame();
+    let buffer = sprite.get_buffer(source, frame).cloned();
+    let layer = sprite.create_pixel_layer(&unique_layer_name(sprite, tr(text::Layer_DefaultName)));
+    let new = layer.id;
+    sprite.add_layer(layer, Some(source));
+    if let Some(buffer) = buffer {
+        let mut copy = (*buffer).clone();
+        for (i, &selected) in selection.data().iter().enumerate() {
+            if !selected {
+                copy.pixels_mut()[i] = 0;
+            }
+        }
+        sprite.set_buffer(new, frame, Some(copy));
+        if cut {
+            let target = sprite.get_writable(source, frame);
+            for (i, &selected) in selection.data().iter().enumerate() {
+                if selected {
+                    target.pixels_mut()[i] = 0;
+                }
+            }
+        }
+    }
+    sprite.set_active_layer(Some(new));
+    editor.commit(tr(if cut { text::Command_LayerViaCut } else { text::Command_LayerViaCopy }));
+}
+
+/// The children of a group, bottom to top, with whether each is an open group.
+fn children(sprite: &Sprite, group: LayerId) -> Vec<(LayerId, bool)> {
+    let list = if group == LayerId::ROOT {
+        Some(&sprite.root().children)
+    } else {
+        sprite.find_layer(group).and_then(|l| match &l.kind {
+            LayerKind::Group(g) => Some(&g.children),
+            LayerKind::Pixel(_) => None,
+        })
+    };
+    list.map(|c| c.iter().map(|l| (l.id, matches!(&l.kind, LayerKind::Group(g) if !g.collapsed))).collect()).unwrap_or_default()
+}
+
+/// `MoveLayer`: one step up or down the stack (at a group's edge it leaves the group, next to an open group it enters
+/// it), or to the top or bottom of its group.
+fn move_layer(editor: &mut Editor, direction: i32, to_end: bool) {
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let Some(layer) = sprite.active_layer() else { return };
+    let Some(parent) = sprite.parent_of(layer) else { return };
+    let siblings = children(sprite, parent);
+    let Some(index) = siblings.iter().position(|&(id, _)| id == layer).map(|i| i as i32) else { return };
+    let count = siblings.len() as i32;
+    if to_end {
+        let target = if direction > 0 { count - 1 } else { 0 };
+        if target == index {
+            return;
+        }
+        sprite.move_layer(layer, parent, target);
+    } else {
+        let target = index + direction;
+        if target < 0 || target >= count {
+            // Out of the group, just above or below it.
+            if parent == LayerId::ROOT {
+                return;
+            }
+            let Some(grand) = sprite.parent_of(parent) else { return };
+            let Some(group_index) = children(sprite, grand).iter().position(|&(id, _)| id == parent).map(|i| i as i32) else { return };
+            sprite.move_layer(layer, grand, if direction > 0 { group_index + 1 } else { group_index });
+        } else {
+            match siblings[target as usize] {
+                (group, true) if group != layer => {
+                    let inside = children(sprite, group).len() as i32;
+                    sprite.move_layer(layer, group, if direction > 0 { 0 } else { inside });
+                }
+                _ => {
+                    sprite.move_layer(layer, parent, target);
+                }
+            }
+        }
+    }
+    sprite.touch();
+    editor.commit(tr(text::History_ReorderLayer));
+}
+
+/// `NewFrame`: a frame after the active one, empty or a copy (linked or not) of it, which becomes active.
+fn new_frame(editor: &mut Editor, copy: bool, linked: bool, name: &str) {
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let index = sprite.active_frame() + 1;
+    let active = sprite.active_frame();
+    sprite.insert_frame(index, copy.then_some(active), linked);
+    sprite.set_active_frame(index, false);
+    editor.commit(name);
+    editor.go_to_frame(index, false);
+}
+
+/// `MoveFrames`: the selected frames one step left or right, still selected.
+fn move_frames(editor: &mut Editor, direction: i32) {
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let (from, to) = (sprite.range_from(), sprite.range_to());
+    let active = sprite.active_frame() - from;
+    sprite.move_frames(from, to, from + direction);
+    sprite.set_range(from + direction, to + direction, from + direction + active);
+    editor.commit(tr(text::History_MoveFrames));
+}
+
+/// `Instant`: a colour effect with no dialog, on the selected frames when there are several, else on the cel.
+fn instant(editor: &mut Editor, name: &str, map: fn(u32) -> u32) {
+    if editor.editable_layer(false).is_none() {
+        return;
+    }
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let scope = if sprite.range_to() > sprite.range_from() { CelScope::SelectedFrames } else { CelScope::Cel };
+    if sprite_ops::apply(sprite, scope, |b, mask| effects::map(b, mask, map)) {
+        editor.commit(name);
+    }
+}
+
+/// The distinct buffers of the pixel layers' cels (linked cels share one).
+fn cel_buffers(sprite: &Sprite) -> impl Iterator<Item = &crate::PixelBuffer> {
+    let mut seen = HashSet::new();
+    let images: Vec<CelImageId> = sprite
+        .pixel_layer_ids()
+        .into_iter()
+        .filter_map(|l| sprite.pixel_layer(l))
+        .flat_map(|p| p.cels.iter().flatten().map(|c| c.image))
+        .filter(|&i| seen.insert(i))
+        .collect();
+    images.into_iter().filter_map(move |i| sprite.image(i)).map(|i| i.buffer.as_ref())
+}
+
+/// `SetPalette`: the colours without repeats, recorded under `name` (without its ellipsis).
+pub fn set_palette(editor: &mut Editor, colors: Vec<u32>, name: &str) {
+    editor.commit_floating();
+    let Some(sprite) = editor.sprite_mut() else { return };
+    let mut seen = HashSet::new();
+    sprite.palette = colors.into_iter().filter(|c| seen.insert(*c)).collect();
+    editor.commit(&name.replace("...", ""));
+}
+
+/// `RemovePaletteColor`.
+pub fn remove_palette_color(editor: &mut Editor, index: usize) {
+    if editor.sprite().is_none_or(|s| index >= s.palette.len()) {
+        return;
+    }
+    editor.commit_floating();
+    if let Some(sprite) = editor.sprite_mut() {
+        sprite.palette.remove(index);
+    }
+    editor.commit(tr(text::Palette_RemoveColor));
+}
+
+fn sort_palette(editor: &mut Editor, by: SortBy, name: &str) {
+    let Some(sprite) = editor.sprite() else { return };
+    let sorted = palettes::sort(&sprite.palette, by);
+    set_palette(editor, sorted, name);
+}

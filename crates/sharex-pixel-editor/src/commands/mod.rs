@@ -1,5 +1,8 @@
-//! The commands of `EditorCommands` that only change the document and the tools, with no dialog, file or window:
+//! The commands of `EditorCommands` that only change the document and the tools, with no dialog, file or window
+//! (the sprite, layer, frame and palette ones in [`document`]):
 //! the window's `Execute` runs them here (`run`), after its own steps (`prepare`). The window keeps the rest.
+
+mod document;
 
 use std::sync::Arc;
 
@@ -113,10 +116,12 @@ pub fn run(editor: &mut Editor, tools: &mut ToolManager, id: &str) -> bool {
             let mask = buffer.map(|b| SelectionMask::new(sprite.width(), sprite.height(), b.pixels().iter().map(|p| p >> 24 != 0).collect()));
             editor.set_selection(mask.filter(|m| !m.is_empty()).map(Arc::new));
         }
-        _ => return false,
+        _ => return document::run(editor, id),
     }
     true
 }
+
+pub use document::{remove_palette_color, set_palette};
 
 /// `Clear`: erases the selected pixels of the active cel, or the whole cel without a selection.
 fn clear(editor: &mut Editor, name: &str) {
