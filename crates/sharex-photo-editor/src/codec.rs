@@ -216,13 +216,19 @@ fn read_png_rows(file: &[u8], w: u32, h: u32) -> Option<PngRows> {
     Some(PngRows { color, depth, raw, kept })
 }
 
-/// Whether a PNG's header asks for more than the decode limit: its pixels at up to eight bytes each (16-bit RGBA, as
-/// `image` and the row reader hold them).
+/// Whether a PNG's header asks for more than the decode limit: its pixels at the bytes the largest buffer holds them
+/// in, `image`'s 16-bit samples or RGBA at 8 bits.
 fn png_over_limit(bytes: &[u8]) -> bool {
     let be = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as u64);
     let (Some(w), Some(h)) = (be(16), be(20)) else { return false };
-    let per_pixel = if bytes.get(24) == Some(&16) { 8 } else { 4 };
-    w * h * per_pixel > MAX_DECODE_BYTES
+    let samples = match bytes.get(25) {
+        Some(0) => 1,
+        Some(4) => 2,
+        Some(2) => 3,
+        _ => 4,
+    };
+    let per_pixel = if bytes.get(24) == Some(&16) { (samples * 2).max(4) } else { 4 };
+    w.saturating_mul(h).saturating_mul(per_pixel) > MAX_DECODE_BYTES
 }
 
 /// Whether a PNG has 16-bit samples, which Skia cuts to their high byte: libpng's `png_set_strip_16` for grey, and
@@ -483,6 +489,8 @@ mod tests {
         assert!(decode_premultiplied(&png_claiming(40_000, 40_000)).is_err());
         assert!(decode_premultiplied(&png_claiming_depth(40_000, 40_000, 16)).is_err());
         assert!(decode_cut_png(&png_claiming(40_000, 40_000)).is_none());
+        // A header past what u64 holds is over the limit, not a panic.
+        assert!(decode_premultiplied(&png_claiming_depth(u32::MAX, u32::MAX, 16)).is_err());
         // Under the limit the header is fine; the missing pixel data is what fails.
         assert!(decode_premultiplied(&png_claiming(300, 300)).is_err());
         assert!(decode_premultiplied(&png_claiming(1, 1)).is_ok());
