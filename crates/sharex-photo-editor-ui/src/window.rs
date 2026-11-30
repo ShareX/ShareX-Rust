@@ -61,6 +61,8 @@ pub struct PhotoEditorWindow {
     pub(crate) properties: crate::properties_panel::PropertiesPanel,
     /// The live preview of an adjustment or filter dialog, while one is open (`PreviewSession`).
     pub(crate) preview_session: Option<crate::preview_session::PreviewSession>,
+    /// What Filter > Last Filter runs again (`RepeatLastFilter`).
+    pub(crate) last_filter: Option<crate::filter_commands::LastFilter>,
     /// `BrushPresets`: the built-in presets and the ones New Brush Preset added.
     pub(crate) brush_presets: Vec<sharex_photo_editor::resources::BrushPreset>,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
@@ -219,6 +221,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             brushes: Default::default(),
             properties: Default::default(),
             preview_session: None,
+            last_filter: None,
             brush_presets: sharex_photo_editor::resources::BrushPreset::defaults(),
             foreground: sharex_photo_editor::color::Color::parse_hex(&settings_foreground).unwrap_or(sharex_photo_editor::color::Color::BLACK),
             background: sharex_photo_editor::color::Color::parse_hex(&settings_background).unwrap_or(sharex_photo_editor::color::Color::WHITE),
