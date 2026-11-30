@@ -26,8 +26,9 @@
 //! line ([`SidewaysBar`]). With "Always expand scroll bars" off it lies over the room's bottom 16px and the lines stay
 //! centred in the whole room; with it on, the bar takes a 16px row of its own (`AllowAutoHide=False`), so the lines are
 //! centred above it and a box that grew is 16px taller. The wheel over the room scrolls sideways as over the lines:
-//! a horizontal wheel, or the wheel with Shift, when the lines are wider than the room (`ScrollContentPresenter`
-//! swaps the delta for Shift); the plain wheel goes on to the section. Measured on the reference (#673): with lines
+//! a horizontal wheel, or the wheel with Shift and no other modifier, when the lines are wider than the room
+//! (`ScrollContentPresenter` swaps the delta only when `KeyModifiers == Shift`); the plain wheel, Ctrl+wheel and
+//! Ctrl+Shift+wheel go on to the section, 50px a notch ([`sideways_wheel`], #918). Measured on the reference (#673): with lines
 //! wider than the room, the collapsed thumb at y=589..590 in the box 298..597, and the expanded row at y=577..592.
 //!
 //! Every box clips its text at that `PART_ScrollViewer`, inside its padding, and draws its bars there too, so a line
@@ -149,14 +150,18 @@ pub fn text_area_box(
                             let Some(bars) = wheel_bars.as_ref().and_then(|b| b.borrow().clone()) else { return };
                             let Some(line_height) = wheel_state.read(cx).line_height() else { return };
                             let delta = e.delta.pixel_delta(line_height);
+                            let step = WheelStep {
+                                delta: (f32::from(delta.x), f32::from(delta.y)),
+                                lines: matches!(e.delta, gpui::ScrollDelta::Lines(_)),
+                                shift: e.modifiers.shift,
+                                shift_only: e.modifiers == gpui::Modifiers::shift(),
+                            };
+                            // On the live offset, as GPUI Kit's own wheel and the bar do, so the steps of one frame add up.
                             let offset = bars.offset();
-                            if let Some(x) = sideways_wheel(f32::from(offset.x), (f32::from(delta.x), f32::from(delta.y)), Sideways::range(&bars)) {
+                            if let Some(x) = sideways_wheel(f32::from(offset.x), step, Sideways::range(&bars)) {
                                 cx.stop_propagation();
-                                // On the live offset, as GPUI Kit's own wheel and the bar do, so the steps of one frame add up.
-                                if px(x) != offset.x {
-                                    bars.set_offset(point(px(x), offset.y));
-                                    wheel_state.update(cx, |_, cx| cx.notify());
-                                }
+                                bars.set_offset(point(px(x), offset.y));
+                                wheel_state.update(cx, |_, cx| cx.notify());
                             }
                         }),
                 )
@@ -235,16 +240,37 @@ impl Element for TextClip {
     }
 }
 
-/// The sideways offset after a wheel step `delta` (GPUI's, x then y, Shift already turned into x) over a centred box
-/// whose text scrolls `range` pixels sideways, scrolled by `offset` (0 or less); none when the step isn't the box's:
-/// the text fits, or the step is mostly up or down, which goes on to the section. A step at the end of the text is
-/// still the box's, as GPUI Kit keeps it over the lines.
-fn sideways_wheel(offset: f32, delta: (f32, f32), range: f32) -> Option<f32> {
-    let (dx, dy) = delta;
+/// A wheel step as GPUI hands it out: its pixels (x then y, from its lines or a touchpad's pixels), whether it came in
+/// lines (a wheel's notches), and the modifiers held.
+#[derive(Clone, Copy, Debug)]
+struct WheelStep {
+    delta: (f32, f32),
+    lines: bool,
+    shift: bool,
+    shift_only: bool,
+}
+
+/// The sideways offset after a wheel `step` over a centred box whose text scrolls `range` pixels sideways, scrolled by
+/// `offset` (0 or less); none when the step isn't the box's and goes on to the section around it.
+///
+/// The box's `PART_ScrollViewer` never scrolls up and down (the box grows), so it takes only a sideways step that moves
+/// its text (`ScrollContentPresenter.OnPointerWheelChanged`): a horizontal wheel, or the wheel with Shift and no other
+/// modifier, which Avalonia turns sideways. GPUI moves every vertical notch made with Shift onto x, other modifiers held
+/// or not, so a line step on x with Shift and another modifier (Ctrl+Shift) is a vertical notch, which the section
+/// takes. A notch at the end of the text, or any step over text that fits, leaves the event unhandled, and the section
+/// takes it. A touchpad's step at the end stays the box's, as GPUI Kit keeps it over the lines: the section would take
+/// its sideways pixels as up or down. The step is GPUI's pixels; the box's bar then makes a notch 50px
+/// ([`crate::scroll_bar`]).
+fn sideways_wheel(offset: f32, step: WheelStep, range: f32) -> Option<f32> {
+    let (dx, dy) = step.delta;
+    if step.lines && step.shift && !step.shift_only && dy == 0.0 {
+        return None;
+    }
     if range <= 0.0 || dy.abs() >= dx.abs() {
         return None;
     }
-    Some((offset + dx).clamp(-range, 0.0))
+    let next = (offset + dx).clamp(-range, 0.0);
+    (next != offset || !step.lines).then_some(next)
 }
 
 /// A centred box's horizontal scroll: the text area's own range (GPUI Kit's), with the bar along the bottom of the
@@ -498,16 +524,45 @@ mod tests {
         assert_eq!(editor_range(700.0, 782.0), 0.0);
     }
 
+    /// A wheel notch down as GPUI hands it out on Windows: 3 lines of 16px, moved onto x with Shift (3 characters).
+    fn notch(shift: bool, ctrl: bool) -> WheelStep {
+        let delta = if shift { (-48.0, 0.0) } else { (0.0, -48.0) };
+        WheelStep { delta, lines: true, shift, shift_only: shift && !ctrl }
+    }
+
     #[test]
     fn the_wheel_scrolls_sideways_over_the_room_only_when_the_text_is_wider() {
         // A horizontal step (or Shift, which GPUI turns into one) of 48px, with text that scrolls 819px.
-        assert_eq!(sideways_wheel(0.0, (-48.0, 0.0), 819.0), Some(-48.0));
-        assert_eq!(sideways_wheel(-48.0, (48.0, 0.0), 819.0), Some(0.0));
-        // Clamped at both ends, and still the box's there.
-        assert_eq!(sideways_wheel(0.0, (48.0, 0.0), 819.0), Some(0.0));
-        assert_eq!(sideways_wheel(-800.0, (-48.0, 0.0), 819.0), Some(-819.0));
-        // The plain wheel goes on to the section, and so does any step while the text fits.
-        assert_eq!(sideways_wheel(0.0, (0.0, -48.0), 819.0), None);
-        assert_eq!(sideways_wheel(0.0, (-48.0, 0.0), 0.0), None);
+        let tilt = |dx| WheelStep { delta: (dx, 0.0), lines: true, shift: false, shift_only: false };
+        assert_eq!(sideways_wheel(0.0, tilt(-48.0), 819.0), Some(-48.0));
+        assert_eq!(sideways_wheel(-48.0, tilt(48.0), 819.0), Some(0.0));
+        assert_eq!(sideways_wheel(0.0, notch(true, false), 819.0), Some(-48.0));
+        // Clamped at the end.
+        assert_eq!(sideways_wheel(-800.0, tilt(-48.0), 819.0), Some(-819.0));
+        // A step that moves nothing at either end goes on to the section, as Avalonia leaves it unhandled.
+        assert_eq!(sideways_wheel(0.0, tilt(48.0), 819.0), None);
+        assert_eq!(sideways_wheel(-819.0, notch(true, false), 819.0), None);
+        // Any step while the text fits goes on to the section.
+        assert_eq!(sideways_wheel(0.0, tilt(-48.0), 0.0), None);
+        assert_eq!(sideways_wheel(0.0, notch(true, false), 0.0), None);
+    }
+
+    #[test]
+    fn only_shift_alone_turns_the_wheel_sideways() {
+        // Text that scrolls 819px, scrolled 100px: which of the box (Some) and the section (None) takes a notch down.
+        // The plain wheel and Ctrl+wheel are vertical: the section.
+        assert_eq!(sideways_wheel(-100.0, notch(false, false), 819.0), None);
+        assert_eq!(sideways_wheel(-100.0, notch(false, true), 819.0), None);
+        // Shift alone: the box, sideways.
+        assert_eq!(sideways_wheel(-100.0, notch(true, false), 819.0), Some(-148.0));
+        // Ctrl+Shift: GPUI put it on x, but `KeyModifiers == Shift` doesn't hold, so it stays vertical: the section
+        // (#918).
+        assert_eq!(sideways_wheel(-100.0, notch(true, true), 819.0), None);
+        assert_eq!(sideways_wheel(0.0, notch(true, true), 819.0), None);
+        // A touchpad's sideways swipe with Ctrl+Shift is still sideways: only a line step was moved by GPUI.
+        let swipe = WheelStep { delta: (-30.0, 2.0), lines: false, shift: true, shift_only: false };
+        assert_eq!(sideways_wheel(-100.0, swipe, 819.0), Some(-130.0));
+        // At the end it stays the box's, so the section doesn't take its pixels as up or down.
+        assert_eq!(sideways_wheel(-819.0, swipe, 819.0), Some(-819.0));
     }
 }
