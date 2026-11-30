@@ -559,8 +559,78 @@ pub fn replace_palette_color(editor: &mut Editor, index: usize, color: u32) {
     editor.commit(tr(text::History_EditPaletteColor));
 }
 
+/// `LayersPanel.DropLayer`: a dragged layer goes to a slot between the listed rows: above the row at that slot (in
+/// that row's group), or below everything at the root's bottom. Dropping it on itself, into itself, or just below
+/// itself in the same group leaves it. Returns whether it moved.
+pub fn drop_layer(editor: &mut Editor, layer: LayerId, slot: usize) -> bool {
+    let Some(sprite) = editor.sprite() else { return false };
+    if sprite.find_layer(layer).is_none() {
+        return false;
+    }
+    let rows: Vec<LayerId> = sprite.root().rows(false).iter().map(|l| l.id).collect();
+    let target = rows.get(slot).copied();
+    let is_group = sprite.find_layer(layer).is_some_and(Layer::is_group);
+    if target == Some(layer) || target.is_some_and(|t| is_group && sprite.is_descendant_of(t, layer)) {
+        return false;
+    }
+    if slot > 0 && rows[slot - 1] == layer && target.is_none_or(|t| sprite.parent_of(t) == sprite.parent_of(layer)) {
+        return false;
+    }
+    editor.commit_floating();
+    let Some(sprite) = editor.sprite_mut() else { return false };
+    let (parent, index) = match target {
+        None => (LayerId::ROOT, 0),
+        Some(t) => {
+            let parent = sprite.parent_of(t).unwrap_or(LayerId::ROOT);
+            // The target's place without the dragged layer, as C# finds it after `RemoveLayer`.
+            let index = children(sprite, parent).iter().filter(|&&(id, _)| id != layer).position(|&(id, _)| id == t).map_or(0, |i| i as i32 + 1);
+            (parent, index)
+        }
+    };
+    sprite.move_layer(layer, parent, index);
+    sprite.set_active_layer(Some(layer));
+    editor.commit(tr(text::History_ReorderLayer));
+    true
+}
+
 fn sort_palette(editor: &mut Editor, by: SortBy, name: &str) {
     let Some(sprite) = editor.sprite() else { return };
     let sorted = palettes::sort(&sprite.palette, by);
     set_palette(editor, sorted, name);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::ToolManager;
+
+    fn names(editor: &Editor) -> Vec<String> {
+        editor.sprite().unwrap().root().rows(false).iter().map(|l| l.name.clone()).collect()
+    }
+
+    #[test]
+    fn a_dropped_layer_goes_above_the_row_at_its_slot() {
+        let mut editor = Editor::new(crate::settings::EditorSettings::default());
+        let mut tools = ToolManager::new();
+        tools.open_sprite(&mut editor, Sprite::create(4, 4, "s", "A", 0), None);
+        for name in ["B", "C"] {
+            let sprite = editor.sprite_mut().unwrap();
+            let layer = sprite.create_pixel_layer(name);
+            let id = layer.id;
+            let active = sprite.active_layer();
+            sprite.add_layer(layer, active);
+            sprite.set_active_layer(Some(id));
+        }
+        // Rows top to bottom: C, B, A.
+        assert_eq!(names(&editor), ["C", "B", "A"]);
+        let a = editor.sprite().unwrap().root().rows(false)[2].id;
+        // Slot 0: above C.
+        assert!(drop_layer(&mut editor, a, 0));
+        assert_eq!(names(&editor), ["A", "C", "B"]);
+        // Just below itself: stays.
+        assert!(!drop_layer(&mut editor, a, 1));
+        // Past the last row: the bottom.
+        assert!(drop_layer(&mut editor, a, 3));
+        assert_eq!(names(&editor), ["C", "B", "A"]);
+    }
 }
