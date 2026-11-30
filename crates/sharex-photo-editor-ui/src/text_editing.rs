@@ -63,12 +63,13 @@ pub(crate) fn placement(text: &TextContent, doc_to_screen: impl Fn(f32, f32) -> 
 
 impl PhotoEditorWindow {
     /// The text layer being edited, as the document has it now.
+    /// The layer as the document has it, or as last seen once it has left the document (C#'s box stays).
     fn edited_text(&self) -> Option<&TextContent> {
         let editor = self.text_editing.as_ref()?;
         let doc = &self.docs[self.active?].doc;
-        match &doc.find_layer(editor.core.layer())?.content {
-            LayerContent::Text(t) => Some(t),
-            _ => None,
+        match doc.find_layer(editor.core.layer()).map(|l| &l.content) {
+            Some(LayerContent::Text(t)) => Some(t),
+            _ => Some(editor.core.live()),
         }
     }
 
@@ -158,17 +159,8 @@ impl PhotoEditorWindow {
             .border_color(hsla(accent))
             .text_size(px(place.font_size))
             .text_color(hsla(foreground))
-            // Escape cancels, Ctrl+Enter commits (`OnKeyDownTunnel` while `IsTextEditing`), before the box sees them.
-            .capture_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, window, cx| {
-                let k = &e.keystroke;
-                if k.key == "escape" && !k.modifiers.modified() {
-                    cx.stop_propagation();
-                    v.end_text_editing_now(false, window, cx);
-                } else if k.key == "enter" && k.modifiers.control {
-                    cx.stop_propagation();
-                    v.end_text_editing_now(true, window, cx);
-                }
-            }));
+            // The box takes its presses (caret, selection, its menu): the canvas under it sees none.
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation());
         if place.inline {
             boxed = boxed.font_family(family).when(bold, |d| d.font_weight(gpui::FontWeight::BOLD)).when(italic, |d| d.italic());
             if let Some(h) = place.line_height {

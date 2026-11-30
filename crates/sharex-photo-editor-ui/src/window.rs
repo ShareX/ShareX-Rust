@@ -1416,6 +1416,20 @@ impl Render for PhotoEditorWindow {
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(c::TEXT))
             .on_key_down(cx.listener(Self::on_key_down))
+            // `OnKeyDownTunnel` while `IsTextEditing`, wherever the keyboard is: Escape cancels, Ctrl+Enter commits.
+            .capture_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| {
+                if v.text_editing.is_none() || Self::dialog_open(window, cx) {
+                    return;
+                }
+                let k = &e.keystroke;
+                if k.key == "escape" {
+                    cx.stop_propagation();
+                    v.end_text_editing_now(false, window, cx);
+                } else if k.key == "enter" && k.modifiers.control {
+                    cx.stop_propagation();
+                    v.end_text_editing_now(true, window, cx);
+                }
+            }))
             // A tab's right press opens its menu on the release, wherever in the window that is; a release outside
             // it forgets the press.
             .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| crate::dock_view::right_release(v, e.position, window, cx)))
@@ -1427,7 +1441,8 @@ impl Render for PhotoEditorWindow {
                     return;
                 }
                 // In a text box Tab moves the keyboard on (`IsTextInput`).
-                if v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) || v.properties_text_focused(window, cx) || v.properties_form_focused(window, cx) {
+                // While a type layer is edited, Tab is the keyboard's, not `TogglePanels` (the tunnel returns first).
+                if v.text_editing.is_some() || v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) || v.properties_text_focused(window, cx) || v.properties_form_focused(window, cx) {
                     window.focus_next(cx);
                     sharex_ui::focus::moved_by_keyboard(window, cx);
                 } else if v.open_menu.is_none() {

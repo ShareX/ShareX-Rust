@@ -419,6 +419,12 @@ impl TextEditing {
         self.layer
     }
 
+    /// The layer's text properties as last seen, with the box's text: still there once the layer has left the
+    /// document, as C#'s object is.
+    pub fn live(&self) -> &TextContent {
+        &self.live
+    }
+
     pub fn is_new(&self) -> bool {
         self.is_new
     }
