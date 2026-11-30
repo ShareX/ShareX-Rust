@@ -75,7 +75,13 @@ impl PixelEditorWindow {
             })
             .detach();
         }
-        let task = cx.background_spawn(async move { work(progress) });
+        // `RunBusyAsync` catches whatever the work throws: a panic is an error too, so the count always goes down.
+        let task = cx.background_spawn(async move {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(progress))).unwrap_or_else(|panic| {
+                let text = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
+                Err(anyhow::anyhow!("{text}"))
+            })
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |v, window, cx| {

@@ -705,6 +705,13 @@ mod tests {
     }
 
     #[test]
+    fn a_sheet_too_large_says_why_in_its_info_line() {
+        let s = Sprite::new(Sprite::MAX_SIZE, Sprite::MAX_SIZE);
+        let values = SheetValues { layout: SheetLayout::Horizontal, columns: 8, padding: 0, spacing: 0, scale: 8, smooth: false, trim: false, merge: false, metadata: true };
+        assert!(sheet_info(&s, &[0], values).contains("too large"));
+    }
+
+    #[test]
     fn formats_round_trip_through_the_setting() {
         for kind in KINDS {
             assert_eq!(Kind::from_setting(kind.setting()), kind);

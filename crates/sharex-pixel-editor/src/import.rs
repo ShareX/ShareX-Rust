@@ -91,14 +91,11 @@ pub fn load_image(path: &Path) -> Result<PixelBuffer> {
     }
 }
 
-/// `file.importFrames`: one frame per image, in the order given, each centred on a canvas the size of the first; empty
-/// frames have no cel. The layer is `layer_name`. An error when there is no image or the first is larger than
-/// [`Sprite::MAX_SIZE`].
+/// `file.importFrames`: one frame per image, in the order given, each centred on a canvas the size of the first (at
+/// most [`Sprite::MAX_SIZE`] each way, as `new Sprite` clamps it, so a larger image keeps its middle); empty frames
+/// have no cel. The layer is `layer_name`. An error when there is no image.
 pub fn from_frames(images: &[PixelBuffer], title: &str, layer_name: &str) -> Result<Sprite> {
     let first = images.first().context("no image")?;
-    if first.width() > Sprite::MAX_SIZE || first.height() > Sprite::MAX_SIZE {
-        bail!("the image is larger than {0} x {0}", Sprite::MAX_SIZE);
-    }
     let mut sprite = Sprite::new(first.width(), first.height());
     sprite.title = title.to_owned();
     let mut layer = sprite.create_pixel_layer(layer_name);
@@ -524,6 +521,15 @@ mod tests {
         assert!(sprite.get_buffer(layer, 2).is_none());
         assert!(sprite.frames.iter().all(|f| f.duration == 100));
         assert!(from_frames(&[], "x", "L").is_err());
+        // Wider than a sprite can be: the middle of it, as C# clamps the size and blits centred.
+        let mut wide = PixelBuffer::new(Sprite::MAX_SIZE + 2, 1);
+        wide.set(0, 0, 0xFF00_0000);
+        wide.set(1, 0, 0xFF11_1111);
+        wide.set(Sprite::MAX_SIZE + 1, 0, 0xFF22_2222);
+        let sprite = from_frames(&[wide], "wide", "L").unwrap();
+        assert_eq!((sprite.width(), sprite.height()), (Sprite::MAX_SIZE, 1));
+        let cel = sprite.get_buffer(sprite.pixel_layer_ids()[0], 0).unwrap();
+        assert_eq!((cel.get(0, 0), cel.get(Sprite::MAX_SIZE - 1, 0)), (0xFF11_1111, 0));
     }
 
     use super::*;
