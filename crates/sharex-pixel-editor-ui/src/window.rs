@@ -64,6 +64,7 @@ pub struct PixelEditorWindow {
     pub(crate) color_panel: crate::color_panel::ColorPanel,
     pub(crate) palette_panel: crate::palette_panel::PaletteState,
     pub(crate) thumbs: crate::thumbs::Thumbs,
+    pub(crate) layers_panel: crate::layers_panel::LayersState,
     /// A guide being dragged out of a ruler (`Ruler._dragging`) or by the Move tool (`CanvasView._guideDrag`).
     pub(crate) ruler_drag: Option<crate::rulers::GuideDrag>,
     /// The painting tool Alt switched away from, to go back to when it is let go (`_springReturn`).
@@ -225,6 +226,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             color_panel: crate::color_panel::ColorPanel::new(window, cx),
             palette_panel: Default::default(),
             thumbs: Default::default(),
+            layers_panel: Default::default(),
             ruler_drag: None,
             spring_return: None,
             options_bar: Default::default(),

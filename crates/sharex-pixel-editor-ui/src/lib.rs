@@ -16,6 +16,7 @@ mod brush_library;
 mod canvas;
 mod clipboard;
 mod color_panel;
+mod layers_panel;
 mod palette_panel;
 mod panels;
 mod thumbs;

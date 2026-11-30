@@ -144,7 +144,7 @@ impl PixelEditorWindow {
 }
 
 /// `Ui.Checker(0xFF8C8C8C, 0xFFA6A6A6, 4)` behind a tile.
-fn paint_checker_dark(window: &mut Window, b: gpui::Bounds<gpui::Pixels>) {
+pub(crate) fn paint_checker_dark(window: &mut Window, b: gpui::Bounds<gpui::Pixels>) {
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     for y in 0..(h / 4.0).ceil() as i32 {
         for x in 0..(w / 4.0).ceil() as i32 {

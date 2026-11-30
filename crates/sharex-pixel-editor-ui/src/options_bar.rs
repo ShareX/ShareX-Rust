@@ -571,18 +571,19 @@ impl PixelEditorWindow {
 
     /// A press outside the open preset menu or combo list closes it and goes no further (`Popup` light dismiss).
     pub(crate) fn options_popup_layer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.options_bar.preset_menu.is_none() && self.options_bar.open_combo.is_none() && self.options_bar.brush_menu.is_none() && self.palette_panel.menu.is_none() && !self.toolbar_flyout_open() {
+        if self.options_bar.preset_menu.is_none() && self.options_bar.open_combo.is_none() && self.options_bar.brush_menu.is_none() && self.palette_panel.menu.is_none() && self.layers_panel.menu.is_none() && !self.toolbar_flyout_open() {
             return None;
         }
         let view = cx.entity().downgrade();
         // The brush menu is a `ContextMenu`, which passes the press that closes it on; the others are popups.
-        let kind = if self.options_bar.brush_menu.is_some() || self.palette_panel.menu.is_some() { sharex_ui::dismiss::Kind::ContextMenu } else { sharex_ui::dismiss::Kind::Popup };
+        let kind = if self.options_bar.brush_menu.is_some() || self.palette_panel.menu.is_some() || self.layers_panel.menu.is_some() { sharex_ui::dismiss::Kind::ContextMenu } else { sharex_ui::dismiss::Kind::Popup };
         Some(sharex_ui::flyout::dismiss_layer(kind, move |_, cx| {
             let _ = view.update(cx, |v, cx| {
                 v.options_bar.preset_menu = None;
                 v.options_bar.open_combo = None;
                 v.close_brush_menu();
                 v.palette_panel.menu = None;
+                v.layers_panel.menu = None;
                 v.close_toolbar_flyout();
                 cx.notify();
             });
