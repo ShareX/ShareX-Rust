@@ -63,6 +63,13 @@ pub struct SliderState {
     dragging: Rc<Cell<bool>>,
 }
 
+impl SliderState {
+    /// Ends a drag (the slider went away or stopped taking input): moves no longer change the value.
+    pub fn end_drag(&self) {
+        self.dragging.set(false);
+    }
+}
+
 /// `Slider:horizontal` in the editor theme: 18 high, a 2px #5A5A5A track 6px in from each end (radius 1), and a 12px
 /// round #E6E6E6 thumb with a 1px #262626 ring placed along the track by the value. A press moves the thumb there and
 /// a drag follows the pointer, outside the slider too; the keys move it as [`slider_key_value`] says. `on_change` gets

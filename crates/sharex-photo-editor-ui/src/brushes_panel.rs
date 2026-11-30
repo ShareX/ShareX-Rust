@@ -67,6 +67,30 @@ pub(crate) struct BrushesPanel {
     sliders: Vec<(controls::SliderState, FocusHandle)>,
     checks: Vec<FocusHandle>,
     list: Option<FocusHandle>,
+    /// The preset row the keyboard is on (the last one put on the tool from the list).
+    list_row: Option<usize>,
+    list_scroll: gpui::ScrollHandle,
+    /// Whether the panel was drawn this frame.
+    drawn: bool,
+}
+
+impl BrushesPanel {
+    pub(crate) fn begin_frame(&mut self) {
+        self.drawn = false;
+    }
+
+    /// A panel not drawn this frame ends its sliders' drags.
+    pub(crate) fn end_frame(&mut self) {
+        if !self.drawn {
+            self.end_drags();
+        }
+    }
+
+    fn end_drags(&self) {
+        for (slider, _) in &self.sliders {
+            slider.end_drag();
+        }
+    }
 }
 
 impl PhotoEditorWindow {
@@ -98,9 +122,15 @@ impl PhotoEditorWindow {
                 sliders: (0..ROWS.len()).map(|_| (controls::SliderState::default(), cx.focus_handle().tab_stop(true))).collect(),
                 checks: (0..3).map(|_| cx.focus_handle().tab_stop(true)).collect(),
                 list: Some(cx.focus_handle().tab_stop(true)),
+                ..Default::default()
             };
         }
+        self.brushes.drawn = true;
         let enabled = !self.tools.busy;
+        if !enabled {
+            // The busy overlay is modal: a drag under way ends.
+            self.brushes.end_drags();
+        }
         let family = sharex_ui::Theme::get(cx).font_family;
         let label_width = ROWS.iter().map(|(_, l, ..)| crate::brush_picker::text_width(tr(*l), family, window)).fold(0.0, f32::max).ceil();
         let rows: Vec<AnyElement> = (0..ROWS.len())
@@ -179,6 +209,7 @@ impl PhotoEditorWindow {
     pub(crate) fn brush_preset_list(&mut self, selectable: bool, cx: &mut Context<Self>) -> AnyElement {
         let presets = self.brush_presets.clone();
         let count = presets.len();
+        let active_row = if selectable { self.brushes.list_row } else { None };
         let rows = presets.into_iter().enumerate().map(|(n, p)| {
             let text = format!("{} ({} px)", p.name, sharex_photo_editor::tools::dotnet_fixed(p.size, 0));
             // `ListBoxItem`: at least 22 high, padding 8,2, the text centred; Avalonia places it a pixel higher than
@@ -192,13 +223,21 @@ impl PhotoEditorWindow {
                 .flex()
                 .items_center()
                 .whitespace_nowrap()
-                .when(selectable, |d| d.hover(|s| s.bg(hsla(c::HOVER))).on_click(cx.listener(move |v, _, window, cx| v.put_preset(n, window, cx))))
+                .when(active_row == Some(n), |d| d.bg(hsla(c::ROW_SELECTED)))
+                .when(selectable && active_row != Some(n), |d| d.hover(|s| s.bg(hsla(c::HOVER))))
+                .when(selectable, |d| {
+                    d.on_click(cx.listener(move |v, _, window, cx| {
+                        v.brushes.list_row = Some(n);
+                        v.put_preset(n, window, cx);
+                    }))
+                })
                 .child(text)
         });
         let list = div()
             .id("pe-brush-presets")
             .max_h(px(260.0))
             .overflow_y_scroll()
+            .track_scroll(&self.brushes.list_scroll)
             .border_1()
             .border_color(hsla(c::FIELD_BORDER))
             .bg(hsla(c::DEEP))
@@ -209,31 +248,19 @@ impl PhotoEditorWindow {
                 list.relative()
                     .track_focus(&focus)
                     .child(sharex_ui::focus::adorner_for(&focus, &palette))
+                    // The list's keys (`SelectingItemsControl`): Up, Down, Home and End move to a row, which goes on the
+                    // tool (`SelectionChanged`) and comes into view.
                     .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, window, cx| {
-                        let step: isize = match e.keystroke.key.as_str() {
-                            "down" => 1,
-                            "up" => -1,
-                            _ => return,
-                        };
+                        let Some(next) = sharex_ui::focus::list_step(e.keystroke.key.as_str(), false, count, v.brushes.list_row) else { return };
                         cx.stop_propagation();
-                        if count == 0 {
-                            return;
-                        }
-                        let at = v.active_preset_index().map_or(if step > 0 { -1 } else { count as isize }, |i| i as isize);
-                        let next = (at + step).clamp(0, count as isize - 1);
-                        v.put_preset(next as usize, window, cx);
+                        v.brushes.list_row = Some(next);
+                        v.brushes.list_scroll.scroll_to_item(next);
+                        v.put_preset(next, window, cx);
                     }))
                     .into_any_element()
             }
             _ => list.into_any_element(),
         }
-    }
-
-    /// The preset the tool wears now, if one of the list's (its tip at its size).
-    fn active_preset_index(&mut self) -> Option<usize> {
-        let (mut tip, size) = self.active_brush_tip()?;
-        tip.size = size;
-        self.brush_presets.iter().position(|p| *p == tip)
     }
 
     /// `tool.Tip = preset.Clone(); tool.Size = preset.Size`.

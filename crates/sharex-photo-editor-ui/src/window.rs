@@ -1247,6 +1247,10 @@ impl Render for PhotoEditorWindow {
             self.sync_tool_document(window, cx);
         }
         self.update_active(window);
+        // A tool change resets the options bar's controls first (its popups and boxes go with the old tool), before
+        // the bars and the dock make the new tool's.
+        let tool = self.active_tool();
+        self.options_for(tool);
         // The selection's edges for this frame; an overlay they no longer need leaves the GPU atlas now, also when
         // the last document closed.
         self.pending_selection = self.selection_edges();
@@ -1300,7 +1304,10 @@ impl Render for PhotoEditorWindow {
         }
         // The Layers panel says whether it was drawn; a drag or an open list there ends when it isn't.
         self.layers.drawn = false;
+        self.brushes.begin_frame();
         let dock = vis.dock.then(|| (crate::dock_view::dock_gutter(self, dock_width, cx), crate::dock_view::dock_view(self, window, cx)));
+        // A drag on a Brushes panel that isn't drawn this frame (hidden, another tab) ends there.
+        self.brushes.end_frame();
         if !self.layers.drawn {
             self.layers.hidden();
         }
@@ -1310,10 +1317,7 @@ impl Render for PhotoEditorWindow {
         if !vis.options {
             self.close_options_popup();
         }
-        // A tool change resets the options bar first (its popups go with the old tool), then the bars know whether a
-        // popup of theirs is open while they are built.
-        let tool = self.active_tool();
-        self.options_for(tool);
+        // The bars know whether a popup of theirs is open while they are built.
         BAR_TIPS_HIDDEN.with(|h| h.set(self.options_popup_open() || self.toolbar_flyout_open()));
         let toolbar = vis.toolbar.then(|| self.toolbar(toolbar_width(self.settings.toolbar_two_columns), cx));
         let options_bar = vis.options.then(|| self.options_bar(window, cx));
@@ -1354,9 +1358,18 @@ impl Render for PhotoEditorWindow {
                 // In a text box Tab moves the keyboard on (`IsTextInput`).
                 if v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) {
                     window.focus_next(cx);
+                    sharex_ui::focus::moved_by_keyboard(window, cx);
                 } else if v.open_menu.is_none() {
                     v.toggle_panels(cx);
                 }
+            }))
+            // Shift+Tab isn't `TogglePanels`: it moves the keyboard back, as Avalonia's navigation does.
+            .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusPreviousControl, window, cx| {
+                if Self::dialog_open(window, cx) || v.tools.busy || v.tools.pointer_down || v.open_menu.is_some() {
+                    return;
+                }
+                window.focus_prev(cx);
+                sharex_ui::focus::moved_by_keyboard(window, cx);
             }))
             // A pan holds the pointer until the button comes up, wherever it goes (`Pointer.Capture`). The platform
             // captures the mouse while a button is down, but an element only hears moves over it, so while a pan is on

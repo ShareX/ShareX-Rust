@@ -713,7 +713,24 @@ impl PhotoEditorWindow {
             .items_center()
             .gap(px(10.0))
             .child(div().flex_none().w(px(label_width)).whitespace_nowrap().child(label.to_owned()))
-            .child(div().flex_1().flex().items_center().gap(px(8.0)).child(div().flex_1().min_w(px(100.0)).ml(px(6.0)).child(slider)).child(number))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w(px(100.0))
+                            .ml(px(6.0))
+                            .child(slider)
+                            // Disabled (the busy overlay is modal): a press doesn't reach the slider.
+                            .when(!enabled, |d| d.child(div().id(ElementId::Name(format!("{id}-off").into())).absolute().inset_0().occlude())),
+                    )
+                    .child(number),
+            )
             .into_any_element()
     }
 
