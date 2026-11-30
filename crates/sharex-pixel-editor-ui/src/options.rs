@@ -469,11 +469,12 @@ fn slice_options(editor: &Editor, tools: &ToolManager, out: &mut Vec<Item>) {
             cx.notify();
         }),
     });
+    // `Rename`: the slice's properties (`SliceDialog`).
+    let slice_list = list.unwrap_or_default();
     out.push(Item::Button {
         text: tr(s::Slice_Properties).into(),
         primary: false,
-        // `Rename` opens the slice's properties (`SliceDialog`, #125 part 8).
-        click: Rc::new(|_, _, _| log::warn!("Pixel editor: the slice properties dialog is not ported yet")),
+        click: Rc::new(move |w, window, cx| w.slice_dialog(index, slice_list, window, cx)),
     });
     out.push(Item::Button {
         text: tr(s::Command_Delete).into(),

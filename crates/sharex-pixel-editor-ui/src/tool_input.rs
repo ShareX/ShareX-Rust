@@ -52,11 +52,10 @@ impl PixelEditorWindow {
         Some(ToolPointer::at(x, y, right, modifiers(m)))
     }
 
-    /// After the tool acted: the dialogs it asked for (they come with the dialogs, #125 part 8) and a redraw.
+    /// After the tool acted: the dialogs it asked for, opened from the next frame (`open_requested_dialogs`), and a
+    /// redraw.
     pub(crate) fn after_tool(&mut self, cx: &mut Context<Self>) {
-        for request in self.editor.take_requests() {
-            log::warn!("Pixel editor: {request:?} needs a dialog that is not ported yet");
-        }
+        self.requests.extend(self.editor.take_requests());
         cx.notify();
     }
 

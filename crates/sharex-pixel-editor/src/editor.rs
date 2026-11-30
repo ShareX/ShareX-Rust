@@ -486,6 +486,28 @@ impl Editor {
         self.panels_changed();
     }
 
+    /// [`Editor::commit`] on view `view`'s sprite, active or not (a dialog that outlived a switch of sprite).
+    pub fn commit_in(&mut self, view: u64, history_name: &str) {
+        if self.view().is_some_and(|v| v.id() == view) {
+            self.commit(history_name);
+            return;
+        }
+        let share = self.settings.tile_edits_shared;
+        let Some(v) = self.view_by_id_mut(view) else { return };
+        tilemap::sync(&mut v.sprite, share);
+        v.sprite.push_history(history_name);
+        v.mark_dirty(None);
+        self.panels_changed();
+    }
+
+    /// [`Editor::revert_edit`] on view `view`'s sprite, active or not.
+    pub fn revert_in(&mut self, view: u64) {
+        let Some(v) = self.view_by_id_mut(view) else { return };
+        v.sprite.revert();
+        v.mark_dirty(None);
+        self.invalidate_canvas(None);
+    }
+
     /// Drops changes made since the last history state.
     pub fn revert_edit(&mut self) {
         let Some(sprite) = self.sprite_mut() else { return };
@@ -785,6 +807,29 @@ mod tests {
         assert!(!e.is_playing());
         assert_eq!(e.view().unwrap().shown_frame(), 1);
         assert_eq!(e.advance_playback(), None);
+    }
+
+    #[test]
+    fn an_edit_is_kept_or_dropped_on_its_own_sprite_while_another_is_active() {
+        let mut e = Editor::new(EditorSettings::default());
+        let a = e.add_sprite(Sprite::create(4, 4, "a", "L", 0), None);
+        let b = e.add_sprite(Sprite::create(4, 4, "b", "L", 0), None);
+        e.set_active_view(Some(a));
+        let id_a = e.view().unwrap().id();
+        let before = e.sprite().unwrap().history().revision();
+        e.sprite_mut().unwrap().palette.push(0xFF00_00FF);
+        e.set_active_view(Some(b));
+        // Cancel: A's change goes, B is untouched.
+        e.revert_in(id_a);
+        e.set_active_view(Some(a));
+        assert!(!e.sprite().unwrap().palette.contains(&0xFF00_00FF));
+        // OK: recorded on A while B is active.
+        e.sprite_mut().unwrap().palette.push(0xFF00_00FF);
+        e.set_active_view(Some(b));
+        e.commit_in(id_a, "edit");
+        e.set_active_view(Some(a));
+        assert_ne!(e.sprite().unwrap().history().revision(), before);
+        assert!(e.sprite().unwrap().palette.contains(&0xFF00_00FF));
     }
 
     #[test]
