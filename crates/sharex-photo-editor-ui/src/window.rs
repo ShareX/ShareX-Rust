@@ -1091,7 +1091,7 @@ impl PhotoEditorWindow {
         }
         // `Tools.HandleShortcut`: a tool's letter, without Ctrl or Alt, is the toolbar's. Picking the tool comes with
         // the toolbar (#122 part 6); the key is taken already, so it doesn't reach a focused control.
-        is_tool_shortcut(&e.keystroke)
+        is_tool_shortcut(&e.keystroke, &self.settings.hidden_tools)
     }
 
     fn on_key_up(&mut self, e: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1102,9 +1102,9 @@ impl PhotoEditorWindow {
     }
 }
 
-/// Whether a key is a tool's one-letter shortcut (`ToolManager.HandleShortcut`): a letter some tool has, without Ctrl
-/// or Alt.
-fn is_tool_shortcut(k: &gpui::Keystroke) -> bool {
+/// Whether a key is a tool's one-letter shortcut (`ToolManager.HandleShortcut`): a letter some tool on the toolbar has
+/// (not one of the `HiddenTools`), without Ctrl or Alt.
+fn is_tool_shortcut(k: &gpui::Keystroke, hidden: &[String]) -> bool {
     if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
         return false;
     }
@@ -1115,6 +1115,7 @@ fn is_tool_shortcut(k: &gpui::Keystroke) -> bool {
         && sharex_photo_editor::tools::default_layout()
             .iter()
             .flat_map(|(_, tools)| tools.iter())
+            .filter(|t| !hidden.iter().any(|h| *h == format!("{t:?}")))
             .any(|t| sharex_photo_editor::tools::shortcut(*t) == Some(letter))
 }
 
@@ -1208,6 +1209,9 @@ impl Render for PhotoEditorWindow {
             .on_mouse_up_out(MouseButton::Right, cx.listener(|v, _: &gpui::MouseUpEvent, _, _| v.dock.forget_right_press()))
             // Tab is the window's focus action (`TogglePanels` in the reference, which takes it before focus moves).
             .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
+                if Self::dialog_open(window, cx) {
+                    return;
+                }
                 // In a text box Tab moves the keyboard on (`IsTextInput`).
                 if v.layers.typing(window, cx) {
                     window.focus_next(cx);
@@ -1255,6 +1259,17 @@ impl Render for PhotoEditorWindow {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tools_letter_is_a_shortcut_unless_the_tool_is_hidden() {
+        let key = |k: &'static str| gpui::Keystroke::parse(k).unwrap();
+        assert!(super::is_tool_shortcut(&key("s"), &[]));
+        assert!(super::is_tool_shortcut(&key("shift-s"), &[]));
+        assert!(!super::is_tool_shortcut(&key("ctrl-s"), &[]));
+        assert!(!super::is_tool_shortcut(&key("x"), &[]), "no tool has X");
+        let hidden = ["CloneStamp".to_string(), "PatternStamp".to_string()];
+        assert!(!super::is_tool_shortcut(&key("s"), &hidden));
+    }
+
     #[test]
     fn toolbar_width_follows_the_columns() {
         assert_eq!(super::toolbar_width(true), 76.0);

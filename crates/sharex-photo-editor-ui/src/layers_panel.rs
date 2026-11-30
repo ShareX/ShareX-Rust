@@ -424,7 +424,8 @@ impl PhotoEditorWindow {
         let selected = mode.and_then(|m| items.iter().position(|i| *i == m));
         let text = mode.map(|m| tr(m.name_key()).to_string()).unwrap_or_default();
         let open = self.layers.blend_open && mode.is_some();
-        let mut palette = sharex_ui::Theme::get(cx).palette.clone();
+        // The editor is always dark: its own palette, whatever ShareX's theme is.
+        let mut palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
         let (accent, accent_text) = (palette.accent, palette.accent_foreground);
         // The keyboard as every combo box has it (`sharex_ui::combo`): Enter, Space, F4 and Alt+arrows open and close
         // it, the arrows select or move the highlight, Escape closes it, Tab closes it and moves on, typing finds an
@@ -516,11 +517,20 @@ impl PhotoEditorWindow {
             .min_w(px(110.0))
             .relative()
             .capture_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, window, cx| {
-                if !v.layers.blend_open && !Self::dialog_open(window, cx) && v.open_menu_is_none() && v.run_shortcut(e, window, cx) {
+                // The editor takes no keys while a dialog of its is open.
+                if Self::dialog_open(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if !v.layers.blend_open && v.open_menu_is_none() && v.run_shortcut(e, window, cx) {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, _, cx| {
+            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
+                if Self::dialog_open(window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if !v.layers.blend_open && v.open_menu_is_none() {
                     cx.stop_propagation();
                     v.toggle_panels(cx);
