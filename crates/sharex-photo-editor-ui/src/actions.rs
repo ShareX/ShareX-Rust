@@ -100,6 +100,7 @@ pub const PORTED: &[&str] = &[
     "layer.style",
     "layer.fill.solid",
     "layer.fill.pattern",
+    "layer.fill.gradient",
 ];
 
 /// A View menu toggle of the settings (`Toggle`): what it reads and what it sets.
@@ -169,7 +170,7 @@ impl PhotoEditorWindow {
             _ if id.starts_with("select.modify.") => doc.is_some_and(|d| d.selection().is_some()),
             "select.colorRange" | "view.newGuide" | "view.newGuideLayout" => has_doc,
             "layer.style" => doc.is_some_and(|d| d.active().is_some()),
-            "layer.fill.solid" | "layer.fill.pattern" => has_doc,
+            "layer.fill.solid" | "layer.fill.pattern" | "layer.fill.gradient" => has_doc,
             "file.revert" => doc.is_some_and(|d| d.file_path.is_some()),
             "file.upload" => has_doc && self.services.upload_image.is_some(),
             "file.runTasks" => has_doc && self.services.run_image_task.is_some(),
@@ -278,6 +279,7 @@ impl PhotoEditorWindow {
             "layer.style" => self.layer_style(window, cx),
             "layer.fill.solid" => self.new_fill_layer(sharex_photo_editor::kinds::FillKind::SolidColor, window, cx),
             "layer.fill.pattern" => self.new_fill_layer(sharex_photo_editor::kinds::FillKind::Pattern, window, cx),
+            "layer.fill.gradient" => self.new_fill_layer(sharex_photo_editor::kinds::FillKind::Gradient, window, cx),
             _ if crate::select_dialogs::Modify::from_id(id).is_some() => {
                 if let Some(modify) = crate::select_dialogs::Modify::from_id(id) {
                     self.modify_selection(modify, window, cx);

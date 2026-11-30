@@ -162,12 +162,26 @@ pub fn show_with(
 /// `PromptAsync` (single line): `label` over a text box holding `initial`, which has the keyboard with its text
 /// selected, 400 wide; the text when OK was pressed, else `None`.
 pub fn prompt(owner: AnyWindowHandle, title: String, label: String, initial: String, on_closed: impl FnOnce(Option<String>, &mut App) + 'static, cx: &mut App) {
+    prompt_with(owner, title, label, initial, false, on_closed, cx);
+}
+
+/// [`prompt`], or with `multiline` its box taking new lines (`AcceptsReturn`), wrapping and at least 100 high (the
+/// Note tool's text).
+pub fn prompt_with(
+    owner: AnyWindowHandle,
+    title: String,
+    label: String,
+    initial: String,
+    multiline: bool,
+    on_closed: impl FnOnce(Option<String>, &mut App) + 'static,
+    cx: &mut App,
+) {
     let text = Rc::new(RefCell::new(initial.clone()));
     let for_form = text.clone();
     show(
         owner,
         title,
-        move |window, cx| PromptForm::new(label, initial, for_form, window, cx).into(),
+        move |window, cx| PromptForm::new(label, initial, for_form, multiline, window, cx).into(),
         400.0,
         None,
         move |ok, cx| on_closed(ok.then(|| text.borrow().clone()), cx),
@@ -179,20 +193,32 @@ pub fn prompt(owner: AnyWindowHandle, title: String, label: String, initial: Str
 struct PromptForm {
     label: String,
     input: gpui::Entity<gpui::component::input::InputState>,
+    /// The multi-line box, when the prompt takes new lines.
+    area: Option<gpui::Entity<gpui::component::input::TextareaState>>,
     focused: bool,
     _change: gpui::Subscription,
 }
 
 impl PromptForm {
-    fn new(label: String, initial: String, text: Rc<RefCell<String>>, window: &mut Window, cx: &mut App) -> gpui::Entity<Self> {
+    fn new(label: String, initial: String, text: Rc<RefCell<String>>, multiline: bool, window: &mut Window, cx: &mut App) -> gpui::Entity<Self> {
         cx.new(|cx| {
-            let input = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value(initial));
-            let change = cx.subscribe_in(&input, window, move |_, input, e: &gpui::component::input::InputEvent, _, cx| {
-                if let gpui::component::input::InputEvent::Change = e {
-                    *text.borrow_mut() = input.read(cx).value().to_string();
-                }
+            let input = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value(initial.clone()));
+            let area = multiline.then(|| {
+                cx.new(|cx| sharex_ui::text_area::centred(gpui::component::input::TextareaState::new(window, cx).soft_wrap(true), cx).default_value(initial))
             });
-            PromptForm { label, input, focused: false, _change: change }
+            let change = match &area {
+                Some(area) => cx.subscribe_in(area, window, move |_, area, e: &gpui::component::input::InputEvent, _, cx| {
+                    if let gpui::component::input::InputEvent::Change = e {
+                        *text.borrow_mut() = area.read(cx).value().to_string();
+                    }
+                }),
+                None => cx.subscribe_in(&input, window, move |_, input, e: &gpui::component::input::InputEvent, _, cx| {
+                    if let gpui::component::input::InputEvent::Change = e {
+                        *text.borrow_mut() = input.read(cx).value().to_string();
+                    }
+                }),
+            };
+            PromptForm { label, input, area, focused: false, _change: change }
         })
     }
 }
@@ -201,15 +227,39 @@ impl Render for PromptForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // `AttachedToVisualTree`: `Focus()` and `SelectAll()`.
         if !std::mem::replace(&mut self.focused, true) {
-            self.input.update(cx, |s, cx| {
-                s.focus(window, cx);
-                s.select_all(window, cx);
-            });
+            match &self.area {
+                Some(area) => area.update(cx, |s, cx| {
+                    s.focus(window, cx);
+                    s.select_all(window, cx);
+                }),
+                None => self.input.update(cx, |s, cx| {
+                    s.focus(window, cx);
+                    s.select_all(window, cx);
+                }),
+            }
+        }
+        let accent = sharex_theme::photo_editor::palette(&Theme::get(cx).palette).accent_border;
+        if let Some(area) = &self.area {
+            // `MinHeight = 100`, wrapping, the lines in the box's middle (ShareX's `TextBox`).
+            let focused = gpui::Focusable::focus_handle(area.read(cx), cx).is_focused(window);
+            let field = div()
+                .w_full()
+                .min_h(px(100.0))
+                .rounded(px(2.0))
+                .bg(hsla(c::FIELD))
+                .text_color(hsla(c::TEXT))
+                .flex()
+                .items_center()
+                .map(|d| if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)).py(px(1.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)).py(px(2.0)) })
+                .child(div().w_full().child(sharex_ui::text_menu::textarea(
+                    gpui::component::Sizable::with_size(gpui::component::input::Textarea::new(area).appearance(false), gpui::component::Size::XSmall).w_full(),
+                    area,
+                )));
+            return div().flex().flex_col().gap(px(8.0)).child(self.label.clone()).child(field);
         }
         // The `TextBox`: 20 high (12px text, padding 5,1, a 1px outline), Fluent's 2px accent outline while it has
         // the keyboard, measured on the reference at 100%.
         let focused = gpui::Focusable::focus_handle(self.input.read(cx), cx).is_focused(window);
-        let accent = sharex_theme::photo_editor::palette(&Theme::get(cx).palette).accent_border;
         let field = div()
             .w_full()
             .h(px(20.0))

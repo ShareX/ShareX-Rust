@@ -1,0 +1,306 @@
+//! The gradient editor (#122 part 7c2, `GradientEditorDialog.cs`): the presets, the name, a preview of the gradient
+//! and its stops (colour, location, delete), Add Stop; used by the Gradient tool's Edit button and Layer > New Fill
+//! Layer > Gradient.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    canvas, div, px, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowHandle,
+};
+use sharex_l10n::{photo_editor as s, tr};
+use sharex_photo_editor::color::Color;
+use sharex_photo_editor::resources::{GradientDefinition, GradientStop};
+use sharex_theme::photo_editor::colors as c;
+use sharex_theme::Rgba8;
+use sharex_ui::hsla;
+
+use crate::controls;
+use crate::dialogs;
+use crate::form::FormView;
+use crate::window::PhotoEditorWindow;
+
+/// `Brushes.Gray`: the preview's and the stop swatches' outline.
+const GRAY: Rgba8 = Rgba8::rgb(0x808080);
+
+fn color8(c: Color) -> Rgba8 {
+    Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a }
+}
+
+/// The name a finished gradient keeps: blank is "Custom", and a foreground preset whose stops were edited becomes a
+/// fixed "Custom" one.
+pub(crate) fn finished_name(gradient: &GradientDefinition, typed: &str, foreground: Color, background: Color) -> String {
+    let custom = tr(s::GradientEditorDialog_Custom).to_string();
+    let name = if typed.trim().is_empty() { custom.clone() } else { typed.to_string() };
+    if gradient.is_dynamic() {
+        let expected = GradientDefinition { name: gradient.name.clone(), ..gradient.clone() }.resolve_colors(foreground, background).stops;
+        if gradient.stops != expected && !expected.is_empty() {
+            return custom;
+        }
+    }
+    name
+}
+
+/// The dialog's content.
+pub(crate) struct GradientEditorView {
+    gradient: Rc<RefCell<GradientDefinition>>,
+    presets: Vec<GradientDefinition>,
+    selected: Option<usize>,
+    list_focus: FocusHandle,
+    list_scroll: ScrollHandle,
+    name_form: Entity<FormView>,
+    name: Rc<RefCell<String>>,
+    sliders: Vec<(controls::SliderState, FocusHandle)>,
+    editor: WindowHandle<PhotoEditorWindow>,
+}
+
+impl GradientEditorView {
+    fn new(gradient: Rc<RefCell<GradientDefinition>>, name: Rc<RefCell<String>>, presets: Vec<GradientDefinition>, editor: WindowHandle<PhotoEditorWindow>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let for_form = name.clone();
+        let name_form = FormView::build(window, cx, move |form, window, cx| {
+            form.text_field(tr(s::EditorCommands_NameColon), for_form, window, cx);
+        });
+        cx.new(|cx| GradientEditorView {
+            gradient,
+            presets,
+            selected: None,
+            list_focus: cx.focus_handle().tab_stop(true),
+            list_scroll: ScrollHandle::new(),
+            name_form,
+            name,
+            sliders: Vec::new(),
+            editor,
+        })
+    }
+
+    /// A preset chosen (`SelectionChanged`): it becomes the gradient, its name in the box.
+    fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected == Some(index) {
+            return;
+        }
+        let Some(preset) = self.presets.get(index).cloned() else { return };
+        self.selected = Some(index);
+        *self.name.borrow_mut() = preset.name.clone();
+        let text = preset.name.clone();
+        *self.gradient.borrow_mut() = preset;
+        self.name_form.update(cx, |form, cx| form.set_text(0, text, window, cx));
+        cx.notify();
+    }
+
+    fn preset_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let rows = self.presets.iter().enumerate().map(|(i, p)| {
+            div()
+                .id(SharedString::from(format!("pe-gradient-preset-{i}")))
+                .min_h(px(22.0))
+                .px(px(8.0))
+                .pt(px(1.0))
+                .pb(px(3.0))
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .when(self.selected == Some(i), |d| d.bg(hsla(c::ROW_SELECTED)))
+                .when(self.selected != Some(i), |d| d.hover(|s| s.bg(hsla(c::HOVER))))
+                // `ListBoxItem` selects as the button goes down; the list takes the keyboard.
+                .on_any_mouse_down(cx.listener(move |v, _, window, cx| {
+                    window.focus(&v.list_focus, cx);
+                    v.choose(i, window, cx);
+                }))
+                .child(p.name.clone())
+        });
+        let count = self.presets.len();
+        div()
+            .id("pe-gradient-presets")
+            .track_focus(&self.list_focus)
+            .h(px(120.0))
+            .border_1()
+            .border_color(hsla(c::FIELD_BORDER))
+            .bg(hsla(c::DEEP))
+            .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, window, cx| {
+                let Some(next) = sharex_ui::focus::list_step(e.keystroke.key.as_str(), false, count, v.selected) else { return };
+                cx.stop_propagation();
+                v.list_scroll.scroll_to_item(next);
+                v.choose(next, window, cx);
+            }))
+            .child(div().id("pe-gradient-presets-rows").size_full().overflow_y_scroll().track_scroll(&self.list_scroll).children(rows))
+    }
+
+    /// The preview (`Border` 36 high, a gray outline, the stops across its width).
+    fn preview(&self) -> impl IntoElement + use<> {
+        let gradient = self.gradient.borrow().clone();
+        div().h(px(36.0)).border_1().border_color(hsla(GRAY)).child(
+            canvas(
+                |_, _, _| (),
+                move |b, _, window, _| {
+                    let scale = window.scale_factor();
+                    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+                    let columns = (w * scale).round().max(1.0) as i32;
+                    for x in 0..columns {
+                        let t = (x as f32 + 0.5) / columns as f32;
+                        // `LinearGradientBrush` ignores `Reverse`: the stops as they are.
+                        let color = GradientDefinition { reverse: false, ..gradient.clone() }.sample(t);
+                        let left = b.origin.x + px(x as f32 / scale);
+                        window.paint_quad(gpui::fill(gpui::Bounds::new(gpui::point(left, b.origin.y), gpui::size(px(1.0 / scale), px(h))), hsla(color8(color))));
+                    }
+                    let _ = w;
+                },
+            )
+            .size_full(),
+        )
+    }
+
+    fn stop_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let stops = self.gradient.borrow().stops.clone();
+        while self.sliders.len() < stops.len() {
+            self.sliders.push((Default::default(), cx.focus_handle().tab_stop(true)));
+        }
+        let can_delete = stops.len() > 2;
+        let mut rows = Vec::new();
+        for (i, stop) in stops.iter().enumerate() {
+            let (gradient, view, editor) = (self.gradient.clone(), cx.entity().downgrade(), self.editor);
+            let swatch = div().w(px(28.0)).h(px(18.0)).border_1().border_color(hsla(GRAY)).bg(hsla(color8(stop.color)));
+            let color = controls::button_frame(SharedString::from(format!("pe-gradient-stop-color-{i}")), tr(s::GradientEditorDialog_StopColor), None)
+                .p(px(2.0))
+                .child(swatch)
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    let owner = window.window_handle();
+                    let (gradient, view) = (gradient.clone(), view.clone());
+                    let initial = gradient.borrow().stops.get(i).map_or(Color::BLACK, |s| s.color);
+                    let add: Rc<dyn Fn(Color, &mut App)> = Rc::new(move |c, cx| {
+                        let _ = editor.update(cx, |v, _, cx| {
+                            v.settings.swatches.push(crate::color_panels::setting_hex(c));
+                            cx.notify();
+                        });
+                    });
+                    crate::color_picker::pick_color_with_swatches(owner, initial, tr(s::GradientEditorDialog_StopColor), Some(add), move |picked, cx| {
+                        let Some(c) = picked else { return };
+                        if let Some(stop) = gradient.borrow_mut().stops.get_mut(i) {
+                            stop.color = c;
+                        }
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    }, cx);
+                }));
+            let (gradient, view) = (self.gradient.clone(), cx.entity().downgrade());
+            let (state, focus) = &self.sliders[i];
+            let slider = controls::slider(SharedString::from(format!("pe-gradient-stop-slider-{i}")), focus, state, stop.position * 100.0, 0.0, 100.0, move |v, _, cx| {
+                if let Some(stop) = gradient.borrow_mut().stops.get_mut(i) {
+                    stop.position = v / 100.0;
+                }
+                let _ = view.update(cx, |_, cx| cx.notify());
+            }, cx);
+            let gradient = self.gradient.clone();
+            let delete = controls::button(SharedString::from(format!("pe-gradient-stop-delete-{i}")), tr(s::EditorCommands_Delete), None)
+                .when(!can_delete, |d| d.opacity(0.4))
+                .when(can_delete, |d| {
+                    d.on_click(cx.listener(move |v, _, _, cx| {
+                        gradient.borrow_mut().stops.remove(i);
+                        v.sliders.truncate(i);
+                        cx.notify();
+                    }))
+                });
+            let _ = window;
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(color)
+                    .child(tr(s::GradientEditorDialog_Location))
+                    .child(div().w(px(220.0)).child(slider))
+                    .child(delete)
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+}
+
+impl Render for GradientEditorView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = self.preset_list(cx);
+        let rows = self.stop_rows(window, cx);
+        let gradient = self.gradient.clone();
+        let add = controls::button("pe-gradient-add-stop", tr(s::GradientEditorDialog_AddStop), None).on_click(cx.listener(move |v, _, _, cx| {
+            // `new GradientStop(0.5f, gradient.Sample(0.5f))` at the end of the list.
+            let mut g = gradient.borrow_mut();
+            let color = g.sample(0.5);
+            g.stops.push(GradientStop::new(0.5, color));
+            drop(g);
+            let _ = v;
+            cx.notify();
+        }));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(tr(s::GradientEditorDialog_Presets))
+            .child(list)
+            .child(self.name_form.clone())
+            .child(self.preview())
+            .child(div().flex().flex_col().gap(px(6.0)).children(rows))
+            .child(div().flex().child(add))
+    }
+}
+
+impl PhotoEditorWindow {
+    /// `GradientEditorDialog.ShowAsync`: the gradient edited on a copy; `done` gets the result after OK.
+    pub(crate) fn edit_gradient(
+        &mut self,
+        initial: GradientDefinition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, GradientDefinition, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let (foreground, background) = (self.foreground, self.background);
+        let presets = GradientDefinition::presets(foreground, background);
+        let name = Rc::new(RefCell::new(initial.name.clone()));
+        let gradient = Rc::new(RefCell::new(initial));
+        let (for_view, name_for_view) = (gradient.clone(), name.clone());
+        dialogs::show(
+            handle.into(),
+            tr(s::GradientEditorDialog_Title).to_string(),
+            move |window, cx| GradientEditorView::new(for_view, name_for_view, presets, handle, window, cx).into(),
+            520.0,
+            None,
+            move |ok, cx| {
+                if !ok {
+                    return;
+                }
+                let mut result = gradient.borrow().clone();
+                result.name = finished_name(&result, &name.borrow(), foreground, background);
+                let _ = handle.update(cx, move |v, window, cx| done(v, result, window, cx));
+            },
+            cx,
+        );
+    }
+
+    /// The Gradient tool's Edit... button: the host's gradient edited and kept (`Host.Gradient = edited`).
+    pub(crate) fn edit_tool_gradient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let initial = self.tools_gradient();
+        self.edit_gradient(initial, window, cx, |v, edited, _, cx| {
+            v.set_tools_gradient(edited);
+            cx.notify();
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finished_names() {
+        let (fg, bg) = (Color::rgb(1, 2, 3), Color::rgb(4, 5, 6));
+        let preset = GradientDefinition::presets(fg, bg).remove(3);
+        assert_eq!(finished_name(&preset, "  ", fg, bg), tr(s::GradientEditorDialog_Custom));
+        assert_eq!(finished_name(&preset, "Mine", fg, bg), "Mine");
+        // A foreground preset kept as it is keeps its name; with a stop edited it is "Custom".
+        let dynamic = GradientDefinition::presets(fg, bg).remove(0);
+        assert_eq!(finished_name(&dynamic, &dynamic.name, fg, bg), dynamic.name);
+        let mut edited = dynamic.clone();
+        edited.stops[1].color = Color::rgb(9, 9, 9);
+        assert_eq!(finished_name(&edited, &edited.name, fg, bg), tr(s::GradientEditorDialog_Custom));
+    }
+}

@@ -37,6 +37,9 @@ pub(crate) struct ToolState {
     patterns: Vec<PatternDefinition>,
     /// Slow work of a tool is running (`IsBusy`): the window takes no input meanwhile.
     pub(crate) busy: bool,
+    /// The busy overlay's text (`_busyText`) and its progress, 0..1 as `f32` bits, set from the work's thread.
+    pub(crate) busy_message: String,
+    pub(crate) busy_progress: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl Default for ToolState {
@@ -53,6 +56,8 @@ impl Default for ToolState {
             // `Patterns = PatternDefinition.CreateDefaults()`.
             patterns: PatternDefinition::create_defaults(),
             busy: false,
+            busy_message: String::new(),
+            busy_progress: Default::default(),
         }
     }
 }
@@ -350,6 +355,16 @@ pub(crate) struct ToolbarGroup {
 }
 
 impl PhotoEditorWindow {
+    /// `Gradient`'s getter: the foreground presets follow the current colours.
+    pub(crate) fn tools_gradient(&self) -> GradientDefinition {
+        self.tools.gradient.resolve_colors(self.foreground, self.background)
+    }
+
+    /// `Gradient`'s setter.
+    pub(crate) fn set_tools_gradient(&mut self, gradient: GradientDefinition) {
+        self.tools.gradient = gradient;
+    }
+
     /// The editor's patterns (`Patterns`).
     pub(crate) fn patterns(&self) -> &[PatternDefinition] {
         &self.tools.patterns
@@ -630,22 +645,56 @@ impl PhotoEditorWindow {
     fn prompt_tool_text(&mut self, prompt: TextPrompt, window: &mut Window, cx: &mut Context<Self>) {
         let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
         let tool = prompt.tool;
-        crate::dialogs::prompt(window.window_handle(), prompt.title, prompt.label, prompt.initial, move |answer, cx| {
+        crate::dialogs::prompt_with(window.window_handle(), prompt.title, prompt.label, prompt.initial, prompt.multiline, move |answer, cx| {
             let _ = handle.update(cx, |v, window, cx| v.with_tools(window, cx, |m, h| m.answer_prompt(h, tool, answer)));
         }, cx);
     }
 
-    /// `RunBusyAsync`: the work off this thread, the result back to the tool; no input meanwhile. (The busy overlay
-    /// with its progress comes with the dialogs, #122 part 7.)
-    fn run_tool_busy(&mut self, job: BusyJob, window: &mut Window, cx: &mut Context<Self>) {
-        let BusyJob { tool, work, .. } = job;
+    /// `RunBusyAsync`'s start: the window takes no input, and the overlay shows `message` over a progress bar at 0,
+    /// redrawn as the returned cell (0..1 as `f32` bits, written from the work's thread) moves, until [`end_busy`].
+    pub(crate) fn begin_busy(&mut self, message: &str, window: &mut Window, cx: &mut Context<Self>) -> std::sync::Arc<std::sync::atomic::AtomicU32> {
+        let progress: std::sync::Arc<std::sync::atomic::AtomicU32> = Default::default();
         self.tools.busy = true;
+        self.tools.busy_message = message.to_string();
+        self.tools.busy_progress = progress.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                let busy = this
+                    .update(cx, |v, cx| {
+                        if v.tools.busy {
+                            cx.notify();
+                        }
+                        v.tools.busy
+                    })
+                    .unwrap_or(false);
+                if !busy {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+        progress
+    }
+
+    /// `RunBusyAsync`'s end: input again, the overlay gone.
+    pub(crate) fn end_busy(&mut self, cx: &mut Context<Self>) {
+        self.tools.busy = false;
+        cx.notify();
+    }
+
+    /// `RunBusyAsync`: the work off this thread under the busy overlay, the result back to the tool; no input
+    /// meanwhile.
+    fn run_tool_busy(&mut self, job: BusyJob, window: &mut Window, cx: &mut Context<Self>) {
+        let BusyJob { tool, message, work } = job;
+        let progress = self.begin_busy(&message, window, cx);
         let started_on = self.active.map(|i| self.docs[i].id);
-        let task = cx.background_executor().spawn(async move { work(&mut |_| {}) });
+        let task = cx.background_executor().spawn(async move { work(&mut |p| progress.store(p.to_bits(), std::sync::atomic::Ordering::Relaxed)) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |v, window, cx| {
-                v.tools.busy = false;
+                v.end_busy(cx);
                 // The window took no input meanwhile, so the document is still the active one; if it went, the result
                 // has nowhere to go.
                 if v.active.map(|i| v.docs[i].id) == started_on {
@@ -684,8 +733,11 @@ impl PhotoEditorWindow {
             EditorCommand::PathToVectorMask => self.run_panel(|d| Ok(crate::panel_commands::path_to_vector_mask(d)), window, cx),
             EditorCommand::RotateCanvasOrLayer { degrees, canvas } => self.rotate_canvas_or_layer(degrees, canvas, window, cx),
             EditorCommand::PlaceIntoFrame => self.place_into_frame(window, cx),
-            // The gradient editor comes with #122 part 7c.
-            other => log::warn!("Photo editor: {other:?} needs a dialog that is not ported yet"),
+            EditorCommand::EditGradient => {
+                if !Self::dialog_open(window, cx) && !self.tools.busy {
+                    self.edit_tool_gradient(window, cx);
+                }
+            }
         }
     }
 
