@@ -789,6 +789,11 @@ fn coverage(m: &Matrix, sw: i32, sh: i32, tw: i32, th: i32, aa: bool) -> Option<
     for p in &poly[1..] {
         pb.line_to(p.0 as f32, p.1 as f32);
     }
+    // Through perspective `SkPath::transform` rebuilds the path with `SkPath::Iter`, which closes the contour with
+    // an explicit line: one point more, which `ShouldUseAAA` counts.
+    if m.has_perspective() && poly[poly.len() - 1] != poly[0] {
+        pb.line_to(poly[0].0 as f32, poly[0].1 as f32);
+    }
     pb.close();
     let path = pb.finish()?;
     let c = sharex_render::scan::fill_path_coverage(&path, tiny_skia::FillRule::Winding, true, tw as u32, th as u32)?;

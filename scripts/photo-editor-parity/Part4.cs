@@ -188,6 +188,13 @@ static class Part4
             using SKBitmap t = ImageOps.Transform(mid, SKMatrix.CreateRotationDegrees(15, 13, 6).PostConcat(SKMatrix.CreateTranslation(3.3f, 5.6f)), 36, 28, ResampleMethod.Bicubic);
             w.Add("large/mid_rotate", t);
         }
+        // A small perspective draw: through perspective Skia's path has a fifth point (an explicit closing line), so it
+        // still supersamples at 30 px.
+        using (SKBitmap small = Surface(2, 30, 10).Bitmap)
+        {
+            using SKBitmap t = ImageOps.Transform(small, new SKMatrix(1, 0.25f, 4, 0.1f, 1, 4, 0.004f, 0, 1), 48, 30, ResampleMethod.Bicubic);
+            w.Add("large/perspective_small", t);
+        }
         // A rotated mask leaving the canvas on the right.
         using (PixelSurface large = Mask(0, 64, 44))
         {

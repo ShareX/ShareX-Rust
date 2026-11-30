@@ -181,8 +181,9 @@ fn draw(path: &Path, rule: FillRule, inverse: bool, anti_alias: bool, clip: IntR
     }
     // The antialiasing can't take a clip past 32767 (`kMaxClipCoord`), so it is cut there.
     let clip = clip.intersect(&IntRect::from_ltrb(0, 0, 32767, 32767).expect("limit")).unwrap_or(clip);
-    // `SkScanClipper`: an `SkRectClipBlitter` when the clip cuts the path's bounds on the left or the right.
-    t.rect_clipped = clip.left() > ir.left() || clip.right() < ir.right();
+    // `SkScanClipper`: an `SkRectClipBlitter` when the clip cuts the path's bounds on the left or the right. Only the
+    // record of masked pixels depends on it, so a plain A8 fill leaves it off.
+    t.rect_clipped = t.masked.is_some() && (clip.left() > ir.left() || clip.right() < ir.right());
     if inverse && ir.top() > clip.top() {
         t.blit_rect(clip.left(), clip.top(), clip.width() as i32, ir.top() - clip.top());
     }

@@ -282,6 +282,10 @@ fn produce() -> (Images, String) {
     // Bounds just past 28 pixels but at most 32 wide: Skia's analytic rasterizer with its small mask blitter.
     let mid = rotation_about(15.0, 13.0, 6.0).post_concat(&Matrix::translation(3.3, 5.6));
     add_pixmap(im, "large/mid_rotate".into(), &transforms::transform_image(&pixmap(1, 26, 12), &mid, 36, 28, ResampleMethod::Bicubic));
+    // A small perspective draw: through perspective Skia's path has a fifth point (an explicit closing line), so it
+    // still supersamples at 30 px.
+    let small_warp = Matrix::new([1.0, 0.25, 4.0, 0.1, 1.0, 4.0, 0.004, 0.0, 1.0]);
+    add_pixmap(im, "large/perspective_small".into(), &transforms::transform_image(&pixmap(2, 30, 10), &small_warp, 48, 30, ResampleMethod::Bicubic));
     // A rotated mask leaving the canvas on the right.
     let off = rotation_about(-25.0, 32.0, 22.0).post_concat(&Matrix::translation(14.5, 0.25));
     add_mask(im, "large/mask_clipped".into(), &transforms::transform_mask(&mask_sized(0, 64, 44), &off, 64, 44, true));
