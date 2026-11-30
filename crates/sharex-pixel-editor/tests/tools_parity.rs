@@ -248,6 +248,10 @@ fn run(fixture: &str, steps: &[Value]) -> Value {
             "commitFloating" => e.commit_floating(),
             "frame" => e.go_to_frame(step["frame"].as_i64().unwrap() as i32, false),
             "snap" => snaps.push(snapshot(e, &tools)),
+            "range" => {
+                let n = |k: &str| step[k].as_i64().unwrap() as i32;
+                e.sprite_mut().unwrap().set_range(n("from"), n("to"), n("active"));
+            }
             "command" => {
                 // `Execute`: a command that can't run now does nothing; the C# side wrote whether it could.
                 if step["can"].as_bool().unwrap() {

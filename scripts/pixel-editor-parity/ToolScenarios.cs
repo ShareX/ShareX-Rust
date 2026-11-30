@@ -79,6 +79,8 @@ public static class ToolScenarios
         public Script Snap() => Add("snap");
         /// <summary>A menu or keyboard command, as the window runs it (`Execute`).</summary>
         public Script Command(string id) => Add("command", new JsonObject { ["id"] = id });
+        /// <summary>Selects frames `from` to `to` in the timeline with `active` the active one.</summary>
+        public Script Range(int from, int to, int active) => Add("range", new JsonObject { ["from"] = from, ["to"] = to, ["active"] = active });
     }
 
     // ------------------------------------------------------------------ fixtures
@@ -261,6 +263,24 @@ public static class ToolScenarios
             .Set("BrushSize", 64).Tool(ToolId.Pencil).Command("tool.brushLarger").Set("EraserSize", 1).Tool(ToolId.Eraser).Command("tool.brushSmaller").Snap()
             .Command("layer.above").Snap().Command("layer.above").Command("layer.below").Snap().Command("layer.below").Command("layer.below").Snap()
             .Command("frame.next").Snap().Command("frame.next").Snap().Command("frame.previous").Command("frame.previous").Snap().Command("frame.last").Command("frame.first").Snap());
+        yield return ("commands_sprite", "blocks", S().SelectRect(3, 2, 13, 11).Command("sprite.crop").Snap().Command("edit.undo").Command("sprite.trim").Snap()
+            .Command("sprite.rotateCW").Snap().Command("sprite.rotate180").Command("sprite.flipHorizontal").Command("sprite.flipVertical").Snap().Command("sprite.rotateCCW").Snap());
+        yield return ("commands_layers", "blocks", S().Command("layer.new").Command("layer.new").Snap().Command("layer.newGroup").Snap().Command("layer.moveUp").Snap()
+            .Command("layer.moveDown").Command("layer.moveDown").Snap().Command("layer.moveToTop").Snap().Command("layer.moveToBottom").Snap().Layer("Top").Command("layer.moveDown")
+            .Command("layer.moveDown").Snap().Command("layer.duplicate").Snap().Command("layer.visible").Command("layer.lock").Command("layer.reference").Snap()
+            .Command("layer.lock").Command("layer.mergeDown").Snap().Command("layer.delete").Snap().Command("layer.flatten").Snap());
+        yield return ("commands_layers_selection", "blocks", S().SelectRect(2, 2, 9, 7).Command("layer.viaCopy").Snap().Layer("Layer 1").Command("layer.viaCut").Snap()
+            .Command("layer.newGroup").Command("layer.mergeDown").Snap().Command("layer.mergeDown").Snap());
+        yield return ("commands_frames", "blocks", S().Command("frame.new").Snap().Command("frame.newEmpty").Snap().Command("frame.newLinked").Snap().Command("cel.unlink").Snap()
+            .Command("frame.moveLeft").Snap().Command("frame.moveRight").Command("frame.moveRight").Snap().Command("cel.clear").Snap().Frame(1).Command("frame.delete").Snap()
+            .Command("frame.reverse").Command("frame.removeTag").Snap());
+        yield return ("commands_palette", "blocks", S().Fg(0xFF123456).Command("palette.addForeground").Command("palette.addForeground").Snap().Command("palette.sortHue").Snap()
+            .Command("palette.sortBrightness").Snap().Command("palette.sortSaturation").Command("palette.reverse").Snap().Command("palette.removeForeground").Snap()
+            .Command("palette.fromSprite").Snap().Command("palette.addForeground").Command("palette.removeUnused").Snap());
+        yield return ("commands_effects", "blocks", S().Command("fx.invert").Snap().SelectRect(4, 4, 12, 12).Command("fx.grayscale").Snap().Layer("Top").Command("fx.invert").Snap());
+        yield return ("commands_tiles", "tiles", S().Layer("Map").Command("tiles.removeUnused").Snap().Command("layer.convertToPixels").Snap().Command("tiles.removeUnused").Snap());
+        yield return ("commands_range", "blocks", S().Command("frame.new").Range(0, 1, 0).Command("cel.link").Snap().Command("cel.unlink").Snap().Command("frame.moveRight").Snap()
+            .Command("frame.reverse").Snap().Command("fx.invert").Command("edit.shiftLeft").Snap().Command("cel.clear").Snap().Command("frame.delete").Snap());
         yield return ("commands_pending", "blocks", S().Tool(ToolId.Curve).Stroke((1.5, 1.5), (12.5, 12.5)).Command("color.swap").Snap().Command("edit.fill").Snap()
             .SelectRect(2, 2, 6, 6).Paste(8, 8, 3, 3, 5).Command("edit.fill").Snap().Command("select.none").Command("edit.stroke").Snap());
     }
@@ -393,6 +413,7 @@ public static class ToolScenarios
                 case "commitFloating": w.CommitFloating(); break;
                 case "frame": w.GoToFrame((int)step["frame"]!); break;
                 case "snap": snaps.Add(Snapshot(w)); break;
+                case "range": w.Sprite!.SetRange((int)step["from"]!, (int)step["to"]!, (int)step["active"]!); break;
                 case "command":
                     // What the Rust core needs to run it as `Execute` does: the command's flags and whether it can run.
                     EditorCommand command = CommandRegistry.Get((string)step["id"]!)!;
