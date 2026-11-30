@@ -78,6 +78,11 @@ pub(crate) struct PropertiesPanel {
     shown_for: Option<(u64, Option<sharex_photo_editor::layer::LayerId>, bool)>,
     /// An adjustment layer's editor, made for the layer shown, and the settings it edits.
     adjustment_form: Option<(gpui::Entity<crate::form::FormView>, Rc<std::cell::RefCell<sharex_photo_editor::adjustment::AdjustmentSettings>>)>,
+    /// What Match Color's editor was made for ([`match_key`]): another history step (a command, an undo, a selection
+    /// changed), a selection made or dropped, or another name (Save As) makes it again, as C#'s `Commit`,
+    /// `AfterHistoryChange` and saving refresh the panels. The panel's own recorded change doesn't
+    /// (`RefreshPanelsExcept(this)`).
+    adjustment_revision: Option<MatchKey>,
     /// The text layer's content box and its change subscription, made for the layer shown.
     text_area: Option<(gpui::Entity<gpui::component::input::TextareaState>, gpui::Subscription)>,
     /// `_pendingHistory`, recorded once no change came for [`SETTLE_MS`].
@@ -86,20 +91,52 @@ pub(crate) struct PropertiesPanel {
     drawn: bool,
 }
 
+impl PhotoEditorWindow {
+    /// Drops an adjustment layer's editor made for document `doc_id`, which is closing, with its images, whether or not
+    /// the panel shows.
+    pub(crate) fn release_properties_for(&mut self, doc_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.properties.shown_for.is_some_and(|(id, _, _)| id == doc_id) {
+            self.properties.shown_for = None;
+            if let Some((form, _)) = self.properties.adjustment_form.take() {
+                form.read(cx).release_images(window);
+            }
+        }
+    }
+}
+
 impl PropertiesPanel {
     pub(crate) fn begin_frame(&mut self) {
         self.drawn = false;
     }
 
-    /// A panel not drawn this frame ends its sliders' drags and closes its list.
-    pub(crate) fn end_frame(&mut self) {
+    /// A panel not drawn this frame ends its sliders' drags and closes its list. Behind another tab of a dock that
+    /// shows (`dock_shown`), it hands back its adjustment editor to drop: shown again, it is made anew, as C#'s panel
+    /// refreshes when its tab is selected. The whole dock hidden keeps it, as C# keeps the panel.
+    pub(crate) fn end_frame(&mut self, dock_shown: bool, cx: &mut gpui::App) -> Option<gpui::Entity<crate::form::FormView>> {
         if !self.drawn {
             for (slider, _) in self.sliders.values() {
                 slider.end_drag();
             }
             self.open_combo = None;
+            if dock_shown {
+                return self.adjustment_form.take().map(|(form, _)| form);
+            }
+            // Kept while the dock is hidden, its open list closes.
+            if let Some((form, _)) = &self.adjustment_form {
+                let form = form.clone();
+                cx.defer(move |cx| form.update(cx, |form, cx| form.close_lists(cx)));
+            }
         }
+        None
     }
+}
+
+/// When the Properties panel's Match Color editor is made again: the document's current history step, whether it
+/// has a selection, and its name.
+type MatchKey = (Option<sharex_photo_editor::EntryId>, bool, String);
+
+fn match_key(doc: &sharex_photo_editor::PhotoDocument) -> MatchKey {
+    (doc.history().current().map(|e| e.id()), doc.has_selection(), doc.display_name())
 }
 
 /// The text of a resolution (`{0:0} ppi`).
@@ -149,9 +186,18 @@ impl PhotoEditorWindow {
                 if v.properties.generation != generation {
                     return;
                 }
-                // `Doc.History.Push`: on the document active then.
+                // `Doc.History.Push`: on the document active then, and `RefreshPanelsExcept(this)`: the panel's own
+                // editor stays as it is.
                 if let (Some(name), Some(i)) = (v.properties.pending.take(), v.active) {
+                    // Only a Match Color editor made for this document and up to date with it is kept: one waiting
+                    // to be made again (a selection changed while the panel was hidden) still is.
+                    let current = v.properties.adjustment_revision.is_some()
+                        && v.properties.shown_for.is_some_and(|(id, _, _)| id == v.docs[i].id)
+                        && v.properties.adjustment_revision == Some(match_key(&v.docs[i].doc));
                     v.docs[i].doc.commit(&name);
+                    if current {
+                        v.properties.adjustment_revision = Some(match_key(&v.docs[i].doc));
+                    }
                 }
                 cx.notify();
             });
@@ -293,7 +339,9 @@ impl PhotoEditorWindow {
             self.properties.sliders.clear();
             self.properties.open_combo = None;
             self.properties.text_area = None;
-            self.properties.adjustment_form = None;
+            if let Some((form, _)) = self.properties.adjustment_form.take() {
+                form.read(cx).release_images(window);
+            }
             let ids: Vec<&str> = NUMBERS.iter().map(|(id, ..)| *id).collect();
             self.drop_number_boxes(&ids);
         }
@@ -369,18 +417,23 @@ impl PhotoEditorWindow {
         if crate::adjustment_editor::PORTED_KINDS.contains(&kind) {
             // Settings changed elsewhere (an undo, the History panel): the editor is made again from the layer's, as
             // `Refresh` builds it. Not while the panel's own change waits to be recorded.
-            if self.properties.pending.is_none()
-                && let Some((_, shared)) = &self.properties.adjustment_form
-                && *shared.borrow() != settings
+            let revision = Some(match_key(&self.docs[i].doc));
+            let stale_settings = self.properties.pending.is_none() && self.properties.adjustment_form.as_ref().is_some_and(|(_, shared)| *shared.borrow() != settings);
+            // Match Color's editor reads the selection (Use Selection in Target and its measure).
+            let stale_selection = kind == sharex_photo_editor::adjustment::AdjustmentKind::MatchColor && revision != self.properties.adjustment_revision;
+            if (stale_settings || stale_selection)
+                && let Some((form, _)) = self.properties.adjustment_form.take()
             {
-                self.properties.adjustment_form = None;
+                form.read(cx).release_images(window);
             }
+            self.properties.adjustment_revision = revision;
             if self.properties.adjustment_form.is_none() {
                 let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
                 // `Editor.View?.Composite`: the image as shown.
                 let histograms = self.docs[i].display.composite().map(crate::adjustment_editor::histograms_of);
                 let source = self.docs[i].display.composite().map(|c| Rc::new(c.clone()));
-                let host = crate::adjustment_editor::Host { editor: handle, foreground: self.foreground, background: self.background, source };
+                let match_color = if kind == sharex_photo_editor::adjustment::AdjustmentKind::MatchColor { self.match_context(true) } else { None };
+                let host = crate::adjustment_editor::Host { editor: handle, foreground: self.foreground, background: self.background, source, match_color };
                 let shared = Rc::new(std::cell::RefCell::new(settings));
                 let (for_change, kept) = (shared.clone(), shared.clone());
                 let changed: crate::adjustment_editor::Changed = Rc::new(move |cx| {
@@ -396,11 +449,21 @@ impl PhotoEditorWindow {
                     });
                     });
                 });
-                let form = crate::form::FormView::build(window, cx, move |form, window, cx| crate::adjustment_editor::build(form, shared, changed, histograms, host, window, cx));
-                // `s.Gradient ??= ...` writes to the layer's own settings, as C#'s editor edits them in place.
+                let view = cx.entity().downgrade();
+                let shortcuts: crate::form::Shortcuts = Rc::new(move |e, window, cx| view.update(cx, |v, cx| v.open_menu_is_none() && v.run_shortcut(e, window, cx)).unwrap_or(false));
+                let form = crate::form::FormView::build(window, cx, move |form, window, cx| {
+                    crate::adjustment_editor::build(form, shared, changed, histograms, host, window, cx);
+                    form.shortcuts_first(shortcuts);
+                });
+                // `s.Gradient ??= ...` and a first measure write to the layer's own settings, as C#'s editor edits them
+                // in place; the canvas is drawn again with them.
                 let built = kept.borrow().clone();
-                if let Some(LayerContent::Adjustment(a)) = self.docs[i].doc.find_layer_mut(layer_id).map(|l| &mut l.content) {
+                if let Some(LayerContent::Adjustment(a)) = self.docs[i].doc.find_layer_mut(layer_id).map(|l| &mut l.content)
+                    && a.settings != built
+                {
                     a.settings = built;
+                    self.docs[i].doc.invalidate(None);
+                    window.on_next_frame(|window, _| window.refresh());
                 }
                 self.properties.adjustment_form = Some((form, kept));
             }
@@ -723,7 +786,15 @@ impl PhotoEditorWindow {
     /// `IsTextInput` for the panel: keys typed in its content box, or in its open combo list, are theirs (the number
     /// boxes are the options bar's own, `options_typing`).
     pub(crate) fn properties_typing(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.properties.open_combo.is_some() || self.properties_text_focused(window, cx)
+        self.properties.open_combo.is_some()
+            || self.properties_text_focused(window, cx)
+            || (self.properties.drawn && self.properties.adjustment_form.as_ref().is_some_and(|(form, _)| form.read(cx).typing(window, cx)))
+    }
+
+    /// A number or text box of the panel's adjustment editor has the keyboard (`IsTextInput`): Tab moves it on there.
+    /// On a slider or a check box Tab is the editor's `TogglePanels`, as in C#.
+    pub(crate) fn properties_form_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.properties.drawn && self.properties.adjustment_form.as_ref().is_some_and(|(form, _)| form.read(cx).typing(window, cx))
     }
 
     /// A check box of the panel; `toggle` gets the new state.

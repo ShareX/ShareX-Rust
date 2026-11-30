@@ -13,8 +13,8 @@ use sharex_l10n::{Key, photo_editor as s, tr};
 use sharex_photo_editor::adjustment::{AdjustmentKind, AdjustmentSettings};
 use sharex_photo_editor::color::Color;
 use sharex_photo_editor::geometry::RectI;
-use sharex_photo_editor::imaging::adjustments;
-use sharex_photo_editor::layer::LayerContent;
+use sharex_photo_editor::imaging::{adjustments, color_match};
+use sharex_photo_editor::layer::{LayerContent, LayerId};
 use sharex_photo_editor::resources::{FOREGROUND_TO_BACKGROUND, GradientDefinition};
 use sharex_ui::hsla;
 
@@ -25,7 +25,8 @@ use crate::window::PhotoEditorWindow;
 pub(crate) type Changed = Rc<dyn Fn(&mut App)>;
 
 /// The kinds whose editor is ported.
-pub(crate) const PORTED_KINDS: [AdjustmentKind; 18] = [
+pub(crate) const PORTED_KINDS: [AdjustmentKind; 19] = [
+    AdjustmentKind::MatchColor,
     AdjustmentKind::HdrToning,
     AdjustmentKind::Levels,
     AdjustmentKind::Curves,
@@ -61,6 +62,95 @@ pub(crate) struct Host {
     pub background: Color,
     /// The image the editor shows the histogram of and Levels' Auto reads (`histogramSource`).
     pub source: Option<Rc<tiny_skia::Pixmap>>,
+    /// What Match Color reads of the editor, for that kind only.
+    pub match_color: Option<Rc<MatchContext>>,
+}
+
+/// What Match Color's editor reads of the editor (`IEditorHost`): the target document, its active layer and selection,
+/// and the open documents a source can come from.
+pub(crate) struct MatchContext {
+    pub target_doc: u64,
+    /// The active layer when the editor was made: the adjustment layer itself in the Properties panel.
+    pub target_layer: Option<LayerId>,
+    /// `"{DisplayName} ({ActiveLayer.Name}, RGB/8)"`.
+    pub label: String,
+    /// Whether the target has a selection (Use Selection in Target is enabled); the selection itself is read when
+    /// measured, as `SelectionAt` reads it.
+    pub target_has_selection: bool,
+    /// The target is the document as shown now (the Properties panel's editor, whose `Composite` C# repaints in place),
+    /// not the image the dialog was opened on.
+    pub live_target: bool,
+    /// `editor.Views`, in tab order.
+    pub docs: Vec<MatchDoc>,
+}
+
+/// An open document as a Match Color source: its name, whether it has a selection, and its layers for the Layer combo.
+pub(crate) struct MatchDoc {
+    pub id: u64,
+    pub name: SharedString,
+    pub has_selection: bool,
+    /// Top-down, without groups, adjustment layers and the target layer (which changes under the live preview).
+    pub layers: Vec<(LayerId, SharedString)>,
+}
+
+impl PhotoEditorWindow {
+    /// Match Color's context from the active document, `None` with no document; `live_target` for the Properties
+    /// panel's editor.
+    pub(crate) fn match_context(&self, live_target: bool) -> Option<Rc<MatchContext>> {
+        let entry = &self.docs[self.active?];
+        let doc = &entry.doc;
+        let target_layer = doc.active().map(|l| l.id());
+        let label = format!("{} ({}, RGB/8)", doc.display_name(), doc.active().map_or("", |l| l.name.as_str()));
+        let docs = self
+            .docs
+            .iter()
+            .map(|e| MatchDoc {
+                id: e.id,
+                name: e.doc.display_name().into(),
+                has_selection: e.doc.has_selection(),
+                layers: e
+                    .doc
+                    .all_layers()
+                    .into_iter()
+                    .filter(|l| !l.is_group() && !matches!(l.content, LayerContent::Adjustment(_)) && !(e.id == entry.id && Some(l.id()) == target_layer))
+                    .rev()
+                    .map(|l| (l.id(), l.name.clone().into()))
+                    .collect(),
+            })
+            .collect();
+        Some(Rc::new(MatchContext { target_doc: entry.id, target_layer, label, target_has_selection: doc.has_selection(), live_target, docs }))
+    }
+}
+
+/// `MatchColorEditor.MeasureTarget`: the target's statistics into the settings, over the document's selection when
+/// `use_selection` and the image is the document's size (`doc_size`).
+fn measure_target(settings: &mut AdjustmentSettings, target: Option<&tiny_skia::Pixmap>, selection: Option<&sharex_photo_editor::surface::Mask>, doc_size: (i32, i32), use_selection: bool) {
+    let Some(target) = target else { return };
+    let mask = selection.filter(|_| use_selection && (target.width() as i32, target.height() as i32) == doc_size);
+    let weight = |x: i32, y: i32| mask.map_or(1.0, |m| m.get(x, y) as f32 / 255.0);
+    if let Some(statistics) = color_match::measure(target, mask.map(|_| &weight as adjustments::Weight)) {
+        color_match::store(settings, "target", statistics);
+    }
+}
+
+/// `MatchColorEditor.MeasureSource`'s work: the source document flattened, or one of its layers, measured (over its
+/// selection when `use_selection`), and its thumbnail at most 128 on a side.
+fn measure_source(doc: &sharex_photo_editor::document::PhotoDocument, layer: Option<LayerId>, use_selection: bool) -> (Option<color_match::Statistics>, tiny_skia::Pixmap) {
+    let bitmap = match layer.and_then(|id| doc.find_layer(id)) {
+        Some(layer) => sharex_photo_editor::compositor::render_layer(doc, layer, true),
+        None => sharex_photo_editor::compositor::flatten(doc),
+    };
+    let mask = doc.selection().filter(|_| use_selection);
+    let weight = |x: i32, y: i32| mask.map_or(1.0, |m| m.get(x, y) as f32 / 255.0);
+    let statistics = color_match::measure(&bitmap, mask.map(|_| &weight as adjustments::Weight));
+    let (w, h) = thumbnail_size(bitmap.width() as i32, bitmap.height() as i32);
+    (statistics, sharex_photo_editor::transforms::resize_image_pixels(&bitmap, w, h, sharex_photo_editor::resample::ResampleMethod::Bilinear))
+}
+
+/// The source preview's size: scaled to at most 128 on a side, never up, at least 1 (`(int)(width * scale)`).
+fn thumbnail_size(width: i32, height: i32) -> (i32, i32) {
+    let scale = (128.0 / width.max(height) as f32).min(1.0);
+    (((width as f32 * scale) as i32).max(1), ((height as f32 * scale) as i32).max(1))
 }
 
 /// The room a kind's editor leaves under itself: C#'s `Build` adds its own empty form after an editor of its own
@@ -621,6 +711,24 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
                     .into_any_element()
             });
         }
+        AdjustmentKind::MatchColor => {
+            // `MatchColorEditor`: the destination, the image options and the statistics, each its own form.
+            let context = host.match_color.clone();
+            form.full(|_, _, _| header_row(tr(s::MatchColorEditor_DestinationImage)));
+            let label: SharedString = context.as_ref().map_or_else(|| " (, RGB/8)".to_string(), |c| c.label.clone()).into();
+            form.row(tr(s::MatchColorEditor_TargetColon), move |_, _, _| div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.clone()).into_any_element());
+            form.full(|_, _, _| hsep_row());
+            form.full(|_, _, _| header_row(tr(s::EditorCommands_ImageOptions)));
+            form.section(1);
+            slider(form, s::MatchColorEditor_LuminanceColon, "luminance".into(), 1.0, 200.0, 100.0, 1.0, "0", window, cx);
+            slider(form, s::MatchColorEditor_ColorIntensityColon, "intensity".into(), 1.0, 200.0, 100.0, 1.0, "0", window, cx);
+            slider(form, s::MatchColorEditor_FadeColon, "fade".into(), 0.0, 100.0, 0.0, 1.0, "0", window, cx);
+            check(form, s::MatchColorEditor_Neutralize, "neutralize");
+            form.full(|_, _, _| hsep_row());
+            form.full(|_, _, _| header_row(tr(s::MatchColorEditor_ImageStatistics)));
+            form.section(2);
+            match_statistics(form, settings.clone(), changed.clone(), &host, context, cx);
+        }
         AdjustmentKind::HdrToning => {
             // `HdrToningEditor`: its own form in a scroll viewer at most 640 high.
             let histogram = histograms.map(|h| h[0]).unwrap_or([0; 256]);
@@ -637,6 +745,139 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
             form.full(|_, _, _| div().child(tr(s::AdjustmentEditor_NoOptions)).into_any_element());
         }
     }
+}
+
+/// `MatchColorEditor.BuildStatistics`: the selection checks, the source document and layer, and the source's preview;
+/// then the target measured (`MeasureTarget`).
+fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings>>, changed: Changed, host: &Host, context: Option<Rc<MatchContext>>, cx: &mut Context<FormView>) {
+    let target = host.source.clone();
+    let docs: Rc<[(u64, bool, Vec<(LayerId, SharedString)>)]> = context.iter().flat_map(|c| c.docs.iter().map(|d| (d.id, d.has_selection, d.layers.clone()))).collect();
+    let (use_source, use_target) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    let source_row = form.check(tr(s::MatchColorEditor_UseSourceSelection), use_source.clone());
+    form.set_enabled(source_row, false, cx);
+    let target_row = form.check(tr(s::MatchColorEditor_UseTargetSelection), use_target.clone());
+    form.set_enabled(target_row, context.as_ref().is_some_and(|c| c.target_has_selection), cx);
+    let names: Vec<SharedString> = std::iter::once(SharedString::from(tr(s::PropertiesPanel_None))).chain(context.iter().flat_map(|c| c.docs.iter().map(|d| d.name.clone()))).collect();
+    let (doc_choice, layer_choice) = (Rc::new(Cell::new(0usize)), Rc::new(Cell::new(0usize)));
+    let doc_row = form.combo(tr(s::MatchColorEditor_SourceColon), names, doc_choice.clone());
+    let layer_row = form.combo(tr(s::MatchColorEditor_LayerColon), vec![tr(s::EditorCommands_Merged).into()], layer_choice.clone());
+    form.set_enabled(layer_row, false, cx);
+    // `_sourcePreview`: the thumbnail at its own size, centred, hidden until a source is measured. Hidden, its grid row
+    // still has the form's row spacing above it (measured: the Preview check is 8 lower than without it).
+    let preview: Rc<RefCell<crate::form::FormImage>> = Rc::default();
+    let size = Rc::new(Cell::new((0.0f32, 0.0f32)));
+    form.keep_image(preview.clone());
+    let (for_row, for_size) = (preview.clone(), size.clone());
+    form.full(move |_, window, _| {
+        let mut shown = for_row.borrow_mut();
+        shown.release(window);
+        let Some(image) = shown.current() else { return div().into_any_element() };
+        let (w, h) = for_size.get();
+        div().flex_1().flex().justify_center().child(gpui::img(gpui::ImageSource::Render(image)).w(px(w)).h(px(h))).into_any_element()
+    });
+
+    // `MeasureSource`, then `_changed()`: the source is the editor's document, measured after the event.
+    let editor = host.editor;
+    let measure: Rc<dyn Fn(&mut FormView, &mut Context<FormView>)> = {
+        let (settings, changed, docs, use_source, doc_choice, layer_choice) = (settings.clone(), changed.clone(), docs.clone(), use_source.clone(), doc_choice.clone(), layer_choice.clone());
+        // The panel's own adjustment layer and its document.
+        let own_layer = context.as_ref().filter(|c| c.live_target).and_then(|c| Some((c.target_doc, c.target_layer?)));
+        Rc::new(move |_, cx| {
+            settings.borrow_mut().set("hasSource", 0.0);
+            preview.borrow_mut().set(None);
+            cx.notify();
+            let Some((doc_id, _, layers)) = doc_choice.get().checked_sub(1).and_then(|i| docs.get(i)).cloned() else {
+                changed(cx);
+                return;
+            };
+            let for_changed = changed.clone();
+            let layer = layer_choice.get().checked_sub(1).and_then(|i| layers.get(i)).map(|(id, _)| *id);
+            let (settings, changed, preview, size, use_source, form_view) = (settings.clone(), changed.clone(), preview.clone(), size.clone(), use_source.clone(), cx.entity().downgrade());
+            // The Properties panel's editor edits the layer's own settings in C#, so `hasSource` is already cleared on
+            // the layer when its document is flattened as the source: the same here.
+            let own_layer = own_layer.filter(|(doc, _)| *doc == doc_id).map(|(_, layer)| (layer, settings.borrow().clone()));
+            cx.defer(move |cx| {
+                let measured = editor
+                    .update(cx, |v, _, _| {
+                        let entry = v.docs.iter_mut().find(|e| e.id == doc_id)?;
+                        if let Some((id, current)) = own_layer
+                            && let Some(LayerContent::Adjustment(a)) = entry.doc.find_layer_mut(id).map(|l| &mut l.content)
+                        {
+                            a.settings = current;
+                        }
+                        Some(measure_source(&entry.doc, layer, use_source.get()))
+                    })
+                    .ok()
+                    .flatten();
+                // The document was closed since the list was made: no source, as with None.
+                let Some((statistics, thumbnail)) = measured else {
+                    for_changed(cx);
+                    return;
+                };
+                if let Some(statistics) = statistics {
+                    color_match::store(&mut settings.borrow_mut(), "source", statistics);
+                    settings.borrow_mut().set("hasSource", 1.0);
+                }
+                size.set((thumbnail.width() as f32, thumbnail.height() as f32));
+                preview.borrow_mut().set(Some(crate::thumbnails::to_image(&thumbnail)));
+                let _ = form_view.update(cx, |_, cx| cx.notify());
+                changed(cx);
+            });
+        })
+    };
+    {
+        let measure = measure.clone();
+        form.on_change(source_row, move |form, _, cx| measure(form, cx));
+    }
+    {
+        let (settings, changed, target, use_target) = (settings.clone(), changed.clone(), target.clone(), use_target.clone());
+        let (target_doc, live) = (context.as_ref().map(|c| c.target_doc), context.as_ref().is_some_and(|c| c.live_target));
+        form.on_change(target_row, move |_, _, cx| {
+            // The document's selection as it is now (and, in the Properties panel, the image as shown now), read from the
+            // editor after the event.
+            let (settings, changed, target, use_target) = (settings.clone(), changed.clone(), target.clone(), use_target.clone());
+            cx.defer(move |cx| {
+                let read = editor
+                    .update(cx, |v, _, _| {
+                        v.docs.iter().find(|e| Some(e.id) == target_doc).map(|e| {
+                            let shown = if live { e.display.composite().map(|c| Rc::new(c.clone())) } else { None };
+                            (e.doc.selection().cloned(), (e.doc.width(), e.doc.height()), shown)
+                        })
+                    })
+                    .ok()
+                    .flatten();
+                let (mask, size, shown) = read.unwrap_or((None, (0, 0), None));
+                let image = shown.or_else(|| target.clone());
+                measure_target(&mut settings.borrow_mut(), image.as_deref(), mask.as_ref(), size, use_target.get());
+                changed(cx);
+            });
+        });
+    }
+    {
+        let (measure, docs, doc_choice, layer_choice) = (measure.clone(), docs.clone(), doc_choice.clone(), layer_choice.clone());
+        form.on_change(doc_row, move |form, _, cx| {
+            let doc = doc_choice.get().checked_sub(1).and_then(|i| docs.get(i));
+            // `useSource.IsEnabled`: a source with a selection; `RebuildLayers`: Merged and the source's layers.
+            form.set_enabled(source_row, doc.is_some_and(|d| d.1), cx);
+            let items = std::iter::once(SharedString::from(tr(s::EditorCommands_Merged))).chain(doc.iter().flat_map(|d| d.2.iter().map(|(_, name)| name.clone()))).collect();
+            form.set_items(layer_row, items, cx);
+            layer_choice.set(0);
+            form.set_enabled(layer_row, doc.is_some(), cx);
+            measure(form, cx);
+        });
+    }
+    form.on_change(layer_row, move |form, _, cx| measure(form, cx));
+    if measures_target_when_made(context.as_deref(), &settings.borrow()) {
+        measure_target(&mut settings.borrow_mut(), target.as_deref(), None, (0, 0), false);
+    }
+}
+
+/// Whether the editor measures the target as it is made (`MeasureTarget()` in the constructor). The Properties
+/// panel's does only for a layer with no target statistics yet (D090): otherwise it would measure the image the layer
+/// already adjusts and write over the layer's saved statistics with no history step; ticking Use Selection in Target
+/// measures it.
+fn measures_target_when_made(context: Option<&MatchContext>, settings: &AdjustmentSettings) -> bool {
+    !context.is_some_and(|c| c.live_target) || settings.get("target.meanL", f32::NAN).is_nan()
 }
 
 /// A `TextBlock.header`: semibold, #EDEDED.
@@ -836,7 +1077,8 @@ impl PhotoEditorWindow {
         let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
         let Some(doc) = self.active_doc() else { return };
         let name = kind.name().to_string();
-        let mut host = Host { editor: handle, foreground: self.foreground, background: self.background, source: None };
+        let match_color = if kind == AdjustmentKind::MatchColor { self.match_context(false) } else { None };
+        let mut host = Host { editor: handle, foreground: self.foreground, background: self.background, source: None, match_color };
         let settings = Rc::new(RefCell::new(AdjustmentSettings::new(kind)));
         let layer = doc.active();
         // An adjustment layer of the kind is edited in the Properties panel.
@@ -852,6 +1094,8 @@ impl PhotoEditorWindow {
             let source = histograms_of(smart.source.pixmap());
             host.source = Some(Rc::new(smart.source.pixmap().clone()));
             let (for_form, host2) = (settings.clone(), host.clone());
+            // The smart object the dialog was opened on (C#'s captured `smart`), whichever document is active at OK.
+            let (doc_id, layer_id) = (self.active.map(|i| self.docs[i].id), layer.map(|l| l.id()));
             crate::dialogs::show(
                 handle.into(),
                 name.clone(),
@@ -863,9 +1107,9 @@ impl PhotoEditorWindow {
                         return;
                     }
                     let _ = handle.update(cx, |v, _, cx| {
-                        let Some(i) = v.active else { return };
-                        let doc = &mut v.docs[i].doc;
-                        let Some(LayerContent::SmartObject(smart)) = doc.active_mut().map(|l| &mut l.content) else { return };
+                        let Some(entry) = v.docs.iter_mut().find(|e| Some(e.id) == doc_id) else { return };
+                        let doc = &mut entry.doc;
+                        let Some(LayerContent::SmartObject(smart)) = layer_id.and_then(|id| doc.find_layer_mut(id)).map(|l| &mut l.content) else { return };
                         let filter = sharex_photo_editor::imaging::smart_filters::create_adjustment(&name, &settings.borrow(), smart.filters.len());
                         let history = tr(s::EditorCommands_SmartFilterHistory).replacen("{0}", &filter.name, 1);
                         smart.filters.push(filter);
@@ -959,6 +1203,46 @@ mod tests {
         assert_eq!(trailing_gap(AdjustmentKind::HueSaturation), 0.0);
         assert_eq!(dialog_kind("image.adjust.Curves"), Some(AdjustmentKind::Curves));
         assert_eq!(dialog_kind("image.adjust.Invert"), None);
+    }
+
+    #[test]
+    fn the_panels_match_color_editor_keeps_the_layers_target_statistics() {
+        let context = |live_target| MatchContext { target_doc: 1, target_layer: None, label: String::new(), target_has_selection: false, live_target, docs: Vec::new() };
+        let mut s = AdjustmentSettings::new(AdjustmentKind::MatchColor);
+        // A layer with no target statistics yet is measured, as C# measures it.
+        assert!(measures_target_when_made(Some(&context(true)), &s));
+        color_match::store(&mut s, "target", color_match::Statistics::default());
+        assert!(measures_target_when_made(None, &s));
+        assert!(measures_target_when_made(Some(&context(false)), &s));
+        assert!(!measures_target_when_made(Some(&context(true)), &s));
+    }
+
+    #[test]
+    fn the_match_color_source_preview_fits_in_128() {
+        assert_eq!(thumbnail_size(640, 480), (128, 96));
+        assert_eq!(thumbnail_size(100, 40), (100, 40));
+        assert_eq!(thumbnail_size(1000, 3), (128, 1));
+        assert_eq!(thumbnail_size(3, 129), (2, 128));
+        assert_eq!(dialog_kind("image.adjust.MatchColor"), Some(AdjustmentKind::MatchColor));
+    }
+
+    #[test]
+    fn match_color_measures_the_target_over_its_selection_only_at_the_documents_size() {
+        let mut target = tiny_skia::Pixmap::new(2, 1).unwrap();
+        target.pixels_mut()[0] = tiny_skia::PremultipliedColorU8::from_rgba(255, 0, 0, 255).unwrap();
+        target.pixels_mut()[1] = tiny_skia::PremultipliedColorU8::from_rgba(0, 0, 255, 255).unwrap();
+        let selection = sharex_photo_editor::surface::Mask::from_data(2, 1, vec![255, 0]);
+        let measured = |size, on| {
+            let mut s = AdjustmentSettings::new(AdjustmentKind::MatchColor);
+            measure_target(&mut s, Some(&target), Some(&selection), size, on);
+            (s.get("target.meanA", 0.0), s.get("target.deviationA", 0.0))
+        };
+        let whole = measured((2, 1), false);
+        // Over the selection: the red pixel alone, so no spread.
+        let selected = measured((2, 1), true);
+        assert!(whole.1 > 1.0 && selected.1 < 0.1 && selected.0 > whole.0, "{whole:?} {selected:?}");
+        // An image of another size than the document (a smart object's source) is measured whole.
+        assert_eq!(measured((4, 4), true), whole);
     }
 
     #[test]
