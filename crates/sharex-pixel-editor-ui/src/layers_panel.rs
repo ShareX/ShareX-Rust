@@ -80,9 +80,14 @@ fn percent(opacity: i32) -> String {
 
 impl PixelEditorWindow {
     /// `CommitOpacity`: one history state per opacity drag.
+    /// Ends an opacity drag and records its change before the sprite changes or goes: later moves change nothing.
     pub(crate) fn commit_opacity(&mut self) {
-        // The drag ends with it (its release, or a command or another sprite taking over): later moves change nothing.
         self.layers_panel.slider.end_drag();
+        self.record_opacity();
+    }
+
+    /// Records the opacity change as a history step (a release, a key, a command), leaving a drag under way going.
+    pub(crate) fn record_opacity(&mut self) {
         if std::mem::take(&mut self.layers_panel.opacity_changed) {
             self.editor.commit(tr(s::History_Opacity));
         }
@@ -438,7 +443,7 @@ impl PixelEditorWindow {
                         if phase == gpui::DispatchPhase::Bubble {
                             let _ = ups.update(cx, |v, cx| {
                                 v.release_layer_row(cx);
-                                v.commit_opacity();
+                                v.record_opacity();
                             });
                         }
                     });
@@ -452,7 +457,7 @@ impl PixelEditorWindow {
             .relative()
             .flex()
             .flex_col()
-            .on_key_up(cx.listener(|v, _, _, _| v.commit_opacity()))
+            .on_key_up(cx.listener(|v, _, _, _| v.record_opacity()))
             .child(top)
             .child(list)
             .child(bar)

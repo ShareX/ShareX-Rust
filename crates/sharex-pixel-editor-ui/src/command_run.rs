@@ -27,9 +27,10 @@ impl PixelEditorWindow {
         if self.is_busy() || !commands::can_execute(id, &self.editor, self.command_host()) {
             return;
         }
-        // An opacity drag still waiting for its release ends here, on the sprite it changed: the command may open a
-        // dialog that takes the release, or change the sprite.
-        self.commit_opacity();
+        // An opacity change still waiting for its release is recorded on the sprite it changed first: the command may
+        // open a dialog that takes the release (which ends the drag, `dialogs::opened`); one that changes the sprite
+        // ends it there.
+        self.record_opacity();
         sharex_pixel_editor::commands::prepare(&mut self.editor, &mut self.tools, command.keeps_floating, command.stops_playback);
         self.run(id, window, cx);
         cx.notify();
