@@ -660,7 +660,9 @@ impl PixelEditorWindow {
     /// popup's keys through the window (measured in the C# app: Down changes the layer and Ctrl+S saves with the File
     /// menu open). What it leaves goes on to the menu.
     fn key_down_capture(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.menu_open() || sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
+        // A dock splitter with the keyboard hears only what the window leaves (`OnKeyDownTunnel` comes first: Up and
+        // Down are the layer commands, the arrows the Move tool's nudges).
+        if !(self.menu_open() || self.dock.splitter_focused(window)) || sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
         if self.route_key(e, window, cx) {
@@ -675,8 +677,8 @@ impl PixelEditorWindow {
         if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
-        // An open menu had its turn in the capture phase; what's left is the menu's.
-        if self.menu_open() {
+        // An open menu, or a dock splitter, had its turn in the capture phase; what's left is theirs.
+        if self.menu_open() || self.dock.splitter_focused(window) {
             return;
         }
         if self.route_key(e, window, cx) {

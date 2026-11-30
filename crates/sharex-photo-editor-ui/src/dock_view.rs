@@ -109,6 +109,11 @@ impl DockState {
         self.focus.iter().skip(drawn).any(|f| f.is_focused(window))
     }
 
+    /// Whether one of the dock's splitters has the keyboard.
+    pub fn splitter_focused(&self, window: &Window) -> bool {
+        self.focus.iter().any(|f| f.is_focused(window))
+    }
+
     /// A right release away from the window: the tab's press is over.
     pub fn forget_right_press(&mut self) {
         self.right_press = None;
