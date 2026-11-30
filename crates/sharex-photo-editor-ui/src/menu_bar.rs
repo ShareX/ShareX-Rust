@@ -137,12 +137,21 @@ fn dynamic_items(dynamic: Dynamic, editor: &PhotoEditorWindow, view: &WeakEntity
                 .map(|path| {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let open = path.clone();
-                    FlyoutEntry::item(name, "", on(Rc::new(move |v, window, cx| v.open_file(&open, window, cx))))
+                    // Not while slow work runs: the document it works on stays the active one.
+                    FlyoutEntry::item(name, "", on(Rc::new(move |v, window, cx| {
+                        if !v.tools.busy {
+                            v.open_file(&open, window, cx);
+                        }
+                    })))
                 })
                 .collect();
             if !items.is_empty() {
                 items.push(FlyoutEntry::Separator);
-                items.push(FlyoutEntry::item(access_text(tr(s::EditorCommands_ClearRecentFileList)).0, "", on(Rc::new(|v, window, cx| v.clear_recent_files(window, cx)))));
+                items.push(FlyoutEntry::item(access_text(tr(s::EditorCommands_ClearRecentFileList)).0, "", on(Rc::new(|v, window, cx| {
+                    if !v.tools.busy {
+                        v.clear_recent_files(window, cx);
+                    }
+                }))));
             }
             items
         }

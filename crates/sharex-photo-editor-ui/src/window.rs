@@ -1133,16 +1133,18 @@ impl PhotoEditorWindow {
             cx.stop_propagation();
             return;
         }
-        // `IsBusy`: while slow work runs, a key goes nowhere (not to a menu's access key either), unless it is typed
-        // in a text or number box (`IsTextInput` comes first).
+        // `IsBusy`: while slow work runs, a key goes nowhere unless it is typed in a text or number box (`IsTextInput`
+        // comes first, and there an access key still opens its menu, as in the reference).
         if self.tools.busy && !(self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.options_typing(window, cx)) {
             cx.stop_propagation();
             return;
         }
         // An access key opens its menu (`_File`: Alt+F), also from another open menu, which passes Alt keys on; not
         // while the menu isn't shown (full screen), as the access keys skip what isn't visible.
+        // Not while a stroke or drag is on: the reference takes every other key then, before an access key can
+        // open a menu that would outlast the drag.
         let k = &e.keystroke.modifiers;
-        if k.alt && !k.control && !k.shift && !k.platform && self.title_bar_shown() {
+        if k.alt && !k.control && !k.shift && !k.platform && self.title_bar_shown() && !self.tools.pointer_down {
             if let Some(index) = crate::menu_bar::header_for_access_key(&e.keystroke.key) {
                 cx.stop_propagation();
                 // The access key of the menu already open leaves it open.
