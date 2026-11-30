@@ -230,17 +230,6 @@ impl GradientDefinition {
     }
 }
 
-/// SkiaSharp's `SKMatrix.CreateRotationDegrees(degrees, px, py)`.
-fn rotation_about(degrees: f32, px: f32, py: f32) -> Matrix {
-    if degrees == 0.0 {
-        return Matrix::IDENTITY;
-    }
-    let radians = degrees * (std::f64::consts::PI / 180.0) as f32;
-    let (sin, cos) = ((radians as f64).sin() as f32, (radians as f64).cos() as f32);
-    let one_minus_cos = 1.0 - cos;
-    Matrix::new([cos, -sin, sin * py + one_minus_cos * px, sin, cos, -sin * px + one_minus_cos * py, 0.0, 0.0, 1.0])
-}
-
 /// Skia's `SkMatrix::invert` of an affine matrix: the determinant and products in doubles.
 fn skia_invert(m: &Matrix) -> Option<Matrix> {
     let v = m.values.map(|x| x as f64);
@@ -289,7 +278,7 @@ fn unit_angle(x: f32, y: f32) -> f32 {
 /// canvas move and the local matrix, each pixel center mapped with fused multiply-adds, `xy_to_unit_angle`, then the
 /// stops interpolated unpremultiplied, premultiplied and drawn with Source Over.
 fn sweep_fill(target: &mut Pixmap, rect: Rect, center: Point, angle: f32, colors: &[Color], positions: &[f32], offset: Transform) {
-    let local = rotation_about(angle, center.x, center.y);
+    let local = Matrix::rotation_degrees_about(angle, center.x, center.y);
     let total = Matrix::concat(&Matrix::translation(offset.tx, offset.ty), &local);
     let Some(inverse) = skia_invert(&total) else { return };
     // The sweep's own points-to-unit matrix (centered on `center`) composed after the inverse, as Skia does.

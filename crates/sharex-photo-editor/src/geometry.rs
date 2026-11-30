@@ -255,6 +255,18 @@ impl Matrix {
         Self::new([cos, -sin, 0.0, sin, cos, 0.0, 0.0, 0.0, 1.0])
     }
 
+    /// `SKMatrix.CreateRotationDegrees(degrees, px, py)`: a rotation about `(px, py)`, its translation as Skia's
+    /// `setSinCos` makes it.
+    pub fn rotation_degrees_about(degrees: f32, px: f32, py: f32) -> Self {
+        if degrees == 0.0 {
+            return Self::IDENTITY;
+        }
+        let radians = degrees * (std::f64::consts::PI / 180.0) as f32;
+        let (sin, cos) = ((radians as f64).sin() as f32, (radians as f64).cos() as f32);
+        let one_minus_cos = 1.0 - cos;
+        Self::new([cos, -sin, sin * py + one_minus_cos * px, sin, cos, -sin * px + one_minus_cos * py, 0.0, 0.0, 1.0])
+    }
+
     pub fn is_identity(&self) -> bool {
         *self == Self::IDENTITY
     }

@@ -13,6 +13,9 @@ use sharex_ui::hsla;
 use crate::controls;
 use crate::window::PhotoEditorWindow;
 
+/// What opens and closes a combo's list.
+pub(crate) type SetOpen = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
 /// What a picked item's index goes to.
 pub(crate) type Select = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -29,9 +32,8 @@ pub(crate) struct Combo {
     pub fluent_glyph: bool,
 }
 
-/// The combo, its list under it while `open`, and the keys as every combo box has them. `set_open` opens and closes
-/// it, `select` takes a picked item's index; `width` keeps the box's drawn width for the list. The caller sizes the
-/// returned element.
+/// The combo in the editor window, with [`combo`]'s parts: while its list is closed, the editor's gestures, Space and
+/// Tab are the window's.
 pub(crate) fn element(
     spec: Combo,
     width: Rc<Cell<f32>>,
@@ -40,6 +42,36 @@ pub(crate) fn element(
     window: &mut Window,
     cx: &mut Context<PhotoEditorWindow>,
 ) -> gpui::Div {
+    let open = spec.open && spec.enabled;
+    // `OnKeyDownTunnel` runs before the combo's own keys: while its list is closed, Space, Tab and the editor's gestures
+    // are the window's (a closed `ComboBox` isn't text input), and only the rest reach the combo.
+    combo(spec, width, Rc::new(set_open), select, window, cx)
+        .capture_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, window, cx| {
+            // The editor takes no keys while a dialog of its is open.
+            if PhotoEditorWindow::dialog_open(window, cx) {
+                cx.stop_propagation();
+                return;
+            }
+            if !open && v.open_menu_is_none() && v.run_shortcut(e, window, cx) {
+                cx.stop_propagation();
+            }
+        }))
+        .capture_action(cx.listener(move |v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
+            if PhotoEditorWindow::dialog_open(window, cx) {
+                cx.stop_propagation();
+                return;
+            }
+            if !open && v.open_menu_is_none() {
+                cx.stop_propagation();
+                v.toggle_panels(cx);
+            }
+        }))
+}
+
+/// The combo, its list under it while `open`, and the keys as every combo box has them, in any view (the editor's
+/// window, a dialog's form). `set_open` opens and closes it, `select` takes a picked item's index; `width` keeps the
+/// box's drawn width for the list. The caller sizes the returned element.
+pub(crate) fn combo<V: 'static>(spec: Combo, width: Rc<Cell<f32>>, set_open: SetOpen, select: Select, window: &mut Window, cx: &mut Context<V>) -> gpui::Div {
     let Combo { key, items, selected, text, open, enabled, min_width, fluent_glyph } = spec;
     let open = open && enabled;
     // The editor is always dark: its own palette, whatever ShareX's theme is.
@@ -52,7 +84,6 @@ pub(crate) fn element(
     palette.border = c::FIELD_BORDER;
     let keys_key: SharedString = format!("{key}-keys").into();
     let nav = sharex_ui::combo::state(ElementId::Name(keys_key.clone()), window, cx);
-    let set_open = Rc::new(set_open);
     let keys = sharex_ui::combo::ComboKeys::new(
         open,
         items.clone(),
@@ -141,30 +172,5 @@ pub(crate) fn element(
         )
     });
     let measured = canvas(move |b, _, _| width.set(f32::from(b.size.width)), |_, _, _, _| {}).absolute().inset_0();
-    // `OnKeyDownTunnel` runs before the combo's own keys: while its list is closed, Space, Tab and the editor's gestures
-    // are the window's (a closed `ComboBox` isn't text input), and only the rest reach the combo.
-    div()
-        .relative()
-        .capture_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, window, cx| {
-            // The editor takes no keys while a dialog of its is open.
-            if PhotoEditorWindow::dialog_open(window, cx) {
-                cx.stop_propagation();
-                return;
-            }
-            if !open && v.open_menu_is_none() && v.run_shortcut(e, window, cx) {
-                cx.stop_propagation();
-            }
-        }))
-        .capture_action(cx.listener(move |v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
-            if PhotoEditorWindow::dialog_open(window, cx) {
-                cx.stop_propagation();
-                return;
-            }
-            if !open && v.open_menu_is_none() {
-                cx.stop_propagation();
-                v.toggle_panels(cx);
-            }
-        }))
-        .child(measured)
-        .child(trigger.children(list))
+    div().relative().child(measured).child(trigger.children(list))
 }
