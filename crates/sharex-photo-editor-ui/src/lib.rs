@@ -25,6 +25,7 @@ mod layer_style;
 mod gradient_editor;
 mod clipboard_edits;
 mod adjustment_editor;
+mod filter_commands;
 mod preview_session;
 mod properties_panel;
 mod select_commands;
