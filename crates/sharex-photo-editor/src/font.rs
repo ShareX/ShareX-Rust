@@ -17,7 +17,8 @@ use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 use tiny_skia::{Path, PathBuilder, Stroke};
 
 use crate::geometry::Point;
-use crate::sys::{self, SystemFace};
+use crate::glyphs::MeasureStrike;
+use crate::sys::{self, GlyphFace, SystemFace};
 
 fn database() -> &'static Database {
     static DB: OnceLock<Database> = OnceLock::new();
@@ -51,8 +52,8 @@ fn face_of(system: &SystemFace) -> Option<fontdb::ID> {
     database().faces().find(|f| f.index == system.index && source_path(&f.source).is_some_and(|p| sys::path_key(p) == key)).map(|f| f.id)
 }
 
-/// A face and the variable font axis values it is drawn at.
-type Resolved = (fontdb::ID, Vec<([u8; 4], f32)>);
+/// A face, the variable font axis values it is drawn at, and the system face Skia draws its glyph masks with.
+type Resolved = (fontdb::ID, Vec<([u8; 4], f32)>, Option<GlyphFace>);
 
 /// The face a family gives in a style, as `SKTypeface.FromFamilyName` finds it before any fallback: the system font
 /// manager's match where it decides (DirectWrite on Windows: its family names, ignoring case, and
@@ -66,8 +67,8 @@ fn resolve(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
         return found.clone();
     }
     let found = match sys::match_face(family, bold, italic) {
-        Some(system) => system.and_then(|s| face_of(&s).map(|id| (id, s.axes))),
-        None => query(family, bold, italic).map(|id| (id, Vec::new())),
+        Some(system) => system.and_then(|s| face_of(&s).map(|id| (id, s.axes, s.glyphs))),
+        None => query(family, bold, italic).map(|id| (id, Vec::new(), None)),
     };
     cache.lock().unwrap().insert(key, found.clone());
     found
@@ -86,14 +87,14 @@ fn face_for(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
     }
     let db = database();
     let found = resolve(family, bold, italic)
-        .or_else(|| sys::default_face(bold, italic).and_then(|s| face_of(&s).map(|id| (id, s.axes))))
+        .or_else(|| sys::default_face(bold, italic).and_then(|s| face_of(&s).map(|id| (id, s.axes, s.glyphs))))
         .or_else(|| resolve(DEFAULT_FAMILY, bold, italic))
         .or_else(|| {
             db.query(&Query { families: &[Family::SansSerif], weight: weight(bold), stretch: Stretch::Normal, style: style(italic) })
-                .map(|id| (id, Vec::new()))
+                .map(|id| (id, Vec::new(), None))
         })
         .or_else(|| FALLBACK_FAMILIES.iter().find_map(|f| resolve(f, bold, italic)))
-        .or_else(|| db.faces().next().map(|f| (f.id, Vec::new())));
+        .or_else(|| db.faces().next().map(|f| (f.id, Vec::new(), None)));
     cache.lock().unwrap().insert(key, found.clone());
     found
 }
@@ -166,6 +167,8 @@ pub struct Font {
     face: Option<fontdb::ID>,
     /// The axis values a variable font's named instance is drawn at (DirectWrite lists named instances as families).
     axes: Vec<([u8; 4], f32)>,
+    /// The system face Skia draws this font's glyph masks with (DirectWrite's on Windows).
+    pub(crate) glyphs: Option<GlyphFace>,
     pub size: f32,
     /// Fake bold (`SKFont.Embolden`).
     pub embolden: bool,
@@ -187,8 +190,8 @@ impl Font {
     /// The family in a weight and slant, or the default family when it is not installed
     /// (`SKTypeface.FromFamilyName(...) ?? SKTypeface.Default`).
     pub fn new(family: &str, bold: bool, italic: bool, size: f32) -> Font {
-        let (face, axes) = face_for(family, bold, italic).map_or((None, Vec::new()), |(id, axes)| (Some(id), axes));
-        Font { face, axes, size, embolden: false, skew_x: 0.0, aliased: false }
+        let (face, axes, glyphs) = face_for(family, bold, italic).map_or((None, Vec::new(), None), |(id, axes, glyphs)| (Some(id), axes, glyphs));
+        Font { face, axes, glyphs, size, embolden: false, skew_x: 0.0, aliased: false }
     }
 
     /// Whether a family is installed under that name (for the system font manager where it decides, DirectWrite on
@@ -197,7 +200,7 @@ impl Font {
         resolve(family, false, false).is_some()
     }
 
-    fn with_face<R>(&self, f: impl FnOnce(&Face) -> R) -> Option<R> {
+    pub(crate) fn with_face<R>(&self, f: impl FnOnce(&Face) -> R) -> Option<R> {
         let id = self.face?;
         database()
             .with_face_data(id, |data, index| {
@@ -214,8 +217,12 @@ impl Font {
         self.size / face.units_per_em() as f32
     }
 
-    /// `SKFont.Metrics`.
+    /// `SKFont.Metrics`: from the system's scaler context where Skia measures through it (DirectWrite on Windows),
+    /// otherwise from the font's tables as DirectWrite reads them.
     pub fn metrics(&self) -> FontMetrics {
+        if let Some(m) = self.measurer().and_then(|m| m.metrics()) {
+            return FontMetrics { ascent: m.ascent, descent: m.descent };
+        }
         self.with_face(|face| {
             let s = self.scale(face);
             let (ascent, descent) = match face.tables().os2 {
@@ -244,6 +251,9 @@ impl Font {
     /// ascent and descent (the `hhea` line gap itself when they agree, as in most fonts), never negative. Aliased text
     /// has it in whole pixels at the GDI pixel size, held in design units and scaled back, as [`Self::metrics`] does.
     pub fn leading(&self) -> f32 {
+        if let Some(m) = self.measurer().and_then(|m| m.metrics()) {
+            return m.leading;
+        }
         self.with_face(|face| {
             let hhea = face.tables().hhea;
             let line = hhea.ascender as f32 - hhea.descender as f32 + hhea.line_gap as f32;
@@ -284,11 +294,33 @@ impl Font {
         hdmx(face, ppem, glyph).unwrap_or_else(|| (design * ppem as f32 / face.units_per_em() as f32).round())
     }
 
-    /// `SKFont.MeasureText`: the sum of the characters' advances.
+    /// The strike Skia measures this font with, where it measures through the system's scaler context.
+    fn measurer(&self) -> Option<MeasureStrike> {
+        crate::glyphs::measure_strike(self)
+    }
+
+    /// A glyph's advance as Skia positions glyphs (`getPos`): the measuring strike's advance times its scale back to
+    /// the size, or the font's own as above.
+    fn advance_in(&self, measurer: Option<&MeasureStrike>, face: &Face, glyph: GlyphId, scale: f32) -> f32 {
+        match measurer {
+            Some(m) => m.advance(glyph.0) * m.scale,
+            None => self.advance(face, glyph, scale),
+        }
+    }
+
+    /// `SKFont.MeasureText`: the sum of the characters' advances, scaled back to the size after the sum when the
+    /// measuring strike is a 64 px one.
     pub fn measure_text(&self, text: &str) -> f32 {
-        self.with_face(|face| {
-            let s = self.scale(face);
-            text.chars().map(|c| self.advance(face, Self::glyph(face, c), s)).sum()
+        let measurer = self.measurer();
+        self.with_face(|face| match &measurer {
+            Some(m) => {
+                let width: f32 = text.chars().map(|c| m.advance(Self::glyph(face, c).0)).sum();
+                if m.scale != 1.0 { width * m.scale } else { width }
+            }
+            None => {
+                let s = self.scale(face);
+                text.chars().map(|c| self.advance(face, Self::glyph(face, c), s)).sum()
+            }
         })
         .unwrap_or(0.0)
     }
@@ -312,6 +344,7 @@ impl Font {
     /// `foreach (char c in text)` draws: each half of a surrogate pair draws nothing and adds the space on its own.
     /// The face is opened once for the whole text.
     pub fn for_each_glyph_path(&self, text: &str, origin: Point, bold_width: f32, tracking: Option<f32>, mut f: impl FnMut(Path)) {
+        let measurer = self.measurer();
         self.with_face(|face| {
             let s = self.scale(face);
             let mut x = origin.x;
@@ -330,12 +363,48 @@ impl Font {
                 if let Some(path) = one.finish() {
                     f(if self.embolden { embolden(&path, bold_width) } else { path });
                 }
-                x += self.advance(face, glyph, s) + tracking.unwrap_or(0.0);
+                x += self.advance_in(measurer.as_ref(), face, glyph, s) + tracking.unwrap_or(0.0);
             }
         });
     }
 
+    /// The glyphs of `text` as Skia places a `DrawText` run: each glyph's run origin and its position from it (the sum
+    /// of the advances before it, from (0, 0)). With `tracking`, C# draws a character at a time, so each glyph is a
+    /// run of its own at the previous one's origin plus its advance and the tracking; each half of a surrogate pair
+    /// draws nothing and adds the tracking on its own.
+    pub(crate) fn glyph_run(&self, face: &Face, text: &str, origin: Point, tracking: Option<f32>) -> Vec<(GlyphId, Point, Point)> {
+        let s = self.scale(face);
+        let measurer = self.measurer();
+        let m = measurer.as_ref();
+        let mut glyphs = Vec::with_capacity(text.len());
+        match tracking {
+            None => {
+                let mut x = 0f32;
+                for c in text.chars() {
+                    let glyph = Self::glyph(face, c);
+                    glyphs.push((glyph, origin, Point::new(x, 0.0)));
+                    x += self.advance_in(m, face, glyph, s);
+                }
+            }
+            Some(extra) => {
+                let mut x = origin.x;
+                for c in text.chars() {
+                    if c.len_utf16() == 2 {
+                        x += extra;
+                        x += extra;
+                        continue;
+                    }
+                    let glyph = Self::glyph(face, c);
+                    glyphs.push((glyph, Point::new(x, origin.y), Point::new(0.0, 0.0)));
+                    x += self.advance_in(m, face, glyph, s) + extra;
+                }
+            }
+        }
+        glyphs
+    }
+
     fn append_glyphs(&self, pb: &mut PathBuilder, text: &str, origin: Point, bold_width: f32) {
+        let measurer = self.measurer();
         self.with_face(|face| {
             let s = self.scale(face);
             let mut x = origin.x;
@@ -352,7 +421,7 @@ impl Font {
                     let mut sink = Sink { pb: &mut *pb, x, y: origin.y, scale: s, skew: self.skew_x };
                     face.outline_glyph(glyph, &mut sink);
                 }
-                x += self.advance(face, glyph, s);
+                x += self.advance_in(measurer.as_ref(), face, glyph, s);
             }
         });
     }
@@ -454,7 +523,7 @@ fn vdmx(face: &Face, ppem: u16) -> Option<(f32, f32)> {
 /// A glyph outline grown by a stroke of `width`, as Skia's stroke-and-fill emboldening builds it (`SkStroke` with
 /// `strokeAndFill`): the stroke's outline, then the outline itself, reversed first when its first direction is
 /// counter-clockwise (CFF glyphs) so that the two wind the same way and fill as one shape.
-fn embolden(path: &Path, width: f32) -> Path {
+pub(crate) fn embolden(path: &Path, width: f32) -> Path {
     let stroke = Stroke { width, ..Stroke::default() };
     let Some(outline) = path.stroke(&stroke, 1.0) else { return path.clone() };
     let mut both = PathBuilder::new();
