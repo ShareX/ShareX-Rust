@@ -12,6 +12,7 @@ use sharex_photo_editor::items::ChannelView;
 /// The commands this part runs. A command not listed shows disabled until its part is ported.
 pub const PORTED: &[&str] = &[
     "edit.preferences",
+    "edit.shortcuts",
     "file.open",
     "file.newFromClipboard",
     "file.newFromRegion",
@@ -315,6 +316,7 @@ impl PhotoEditorWindow {
         match id {
             "file.open" => self.open_dialog(window, cx),
             "edit.preferences" => self.preferences(window, cx),
+            "edit.shortcuts" => self.keyboard_shortcuts(window, cx),
             "file.new" => self.new_document(window, cx),
             "file.exportAs" => self.export_as(window, cx),
             "file.exportLayers" => self.export_layers(window, cx),

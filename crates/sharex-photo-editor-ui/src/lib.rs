@@ -28,6 +28,7 @@ mod adjustment_editor;
 mod filter_commands;
 mod text_editing;
 mod settings_dialogs;
+mod shortcuts_dialog;
 mod preview_session;
 mod properties_panel;
 mod select_commands;
