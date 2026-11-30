@@ -253,8 +253,11 @@ impl Recovery {
                 Some((handle, _)) if !finished => {
                     let _ = std::thread::Builder::new().name("pixel-editor-recovery-end".into()).spawn(move || {
                         let _ = handle.join();
+                        // The copies go while the lock still guards them; then the lock, then the folder (Windows can't
+                        // delete the lock file while it is open).
                         let _ = std::fs::remove_dir_all(&session);
                         drop(lock);
+                        let _ = std::fs::remove_dir_all(&session);
                     });
                 }
                 _ => {
