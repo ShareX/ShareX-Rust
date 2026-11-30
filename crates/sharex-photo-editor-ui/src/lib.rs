@@ -15,6 +15,7 @@ pub mod display;
 pub mod dock;
 mod doc_commands;
 pub mod dock_view;
+pub mod form;
 mod history_panel;
 mod layers_panel;
 mod panel_commands;
