@@ -14,7 +14,7 @@ use crate::window::PixelEditorWindow;
 impl PixelEditorWindow {
     /// What the commands' conditions read beyond the editor.
     pub(crate) fn command_host(&self) -> Host {
-        Host { frames_copied: false, can_upload: self.services.upload_image.is_some() }
+        Host { frames_copied: self.editor.copied_frames.is_some(), can_upload: self.services.upload_image.is_some() }
     }
 
     /// `Execute`: runs a command when it can run now, after dropping moved pixels and stopping playback as the
@@ -66,6 +66,15 @@ impl PixelEditorWindow {
             "file.saveAs" => self.save_active(true, window, cx, Box::new(|_, _, _, _| {})),
             "file.exit" => self.close(window, cx),
             "edit.defineBrush" => self.define_brush(cx),
+            "edit.cut" => self.copy_pixels(false, true, cx),
+            "edit.copy" => self.copy_pixels(false, false, cx),
+            "edit.copyMerged" => self.copy_pixels(true, false, cx),
+            "edit.paste" => self.paste(false, window, cx),
+            "edit.pasteNewLayer" => self.paste(true, window, cx),
+            "edit.pasteNewSprite" | "file.newFromClipboard" => self.new_from_clipboard(window, cx),
+            "file.copyImage" => self.copy_image(),
+            "file.upload" => self.upload_image(cx),
+            "file.duplicate" => self.duplicate_sprite(cx),
             "view.zoomIn" | "view.zoomOut" => {
                 if let Some(view) = self.editor.view_mut() {
                     let center = view.viewport_center();
