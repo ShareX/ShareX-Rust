@@ -334,7 +334,7 @@ impl PixelEditorWindow {
                         sprite.palette = colors;
                     }
                 }
-                self.tools.open_sprite(&mut self.editor, sprite, None);
+                self.open_sprite(sprite, None);
                 self.editor.set_status(None);
                 self.editor.settings.add_recent_file(&text);
                 cx.notify();
@@ -367,10 +367,19 @@ impl PixelEditorWindow {
     }
 
     /// `ActivateView`.
+    /// Opens a sprite in a new view, made active (`ToolManager::open_sprite`), after an opacity drag still waiting
+    /// for its release ends on the sprite it changed.
+    pub(crate) fn open_sprite(&mut self, sprite: sharex_pixel_editor::sprite::Sprite, history_name: Option<&str>) {
+        self.commit_opacity();
+        self.tools.open_sprite(&mut self.editor, sprite, history_name);
+    }
+
     pub(crate) fn activate_view(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.editor.active_index() == Some(index) {
             return;
         }
+        // An opacity drag still waiting for its release ends on the sprite it changed.
+        self.commit_opacity();
         self.tools.activate_view(&mut self.editor, Some(index));
         self.editor.set_status(None);
         cx.notify();
@@ -379,6 +388,8 @@ impl PixelEditorWindow {
     /// Closes a view without asking; [`Self::close_view_asking`] asks first when it has unsaved changes.
     pub(crate) fn close_view(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.editor.views().len() {
+            // An opacity drag still waiting for its release ends on the sprite it changed, before any sprite goes.
+            self.commit_opacity();
             if let Some(id) = self.editor.views().get(index).map(|v| v.id()) {
                 self.recovery.remove(id);
             }
@@ -474,6 +485,8 @@ impl PixelEditorWindow {
             return false;
         }
         self.editor.commit_floating();
+        // An opacity drag still waiting for its release ends first, so the sprite it changed counts as changed.
+        self.commit_opacity();
         if !self.closing_confirmed && self.editor.views().iter().any(|v| v.sprite.is_dirty()) {
             self.close_window_asking(window, cx);
             return false;
@@ -816,6 +829,16 @@ pub(crate) fn toolbar_width(two_columns: bool) -> f32 {
 
 impl Render for PixelEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `LostFocus` of the opacity slider: a dialog opened over the window (drawn with its blocker before the dialog
+        // exists) takes the pointer, so an opacity change waiting for its release is recorded at the frame it opens, a
+        // step of its own before anything the dialog does. Only then: a message box doesn't stop the window's input
+        // on Linux and macOS, where a drag goes on under it and records on its release.
+        let handle = window.window_handle();
+        let blocked = sharex_photo_editor_ui::dialogs::blocks(handle, cx) || sharex_ui::message_box::blocks(handle, cx);
+        if blocked && !self.layers_panel.owner_blocked {
+            self.record_opacity();
+        }
+        self.layers_panel.owner_blocked = blocked;
         self.update_native_title(window);
         self.open_requested_dialogs(window, cx);
         let theme = Theme::get(cx);

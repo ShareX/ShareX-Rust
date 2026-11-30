@@ -61,6 +61,8 @@ pub fn slider_key_value(key: &str, value: f32, min: f32, max: f32) -> Option<f32
 pub struct SliderState {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     dragging: Rc<Cell<bool>>,
+    /// [`crate::dialogs::opened`] when the drag started: a dialog opened since ends it.
+    dialogs: Rc<Cell<u64>>,
 }
 
 impl SliderState {
@@ -86,7 +88,7 @@ pub fn slider(
 ) -> impl IntoElement {
     let p = sharex_theme::photo_editor::palette(&Theme::get(cx).palette);
     let fraction = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
-    let (bounds, dragging) = (state.bounds.clone(), state.dragging.clone());
+    let (bounds, dragging, dialogs) = (state.bounds.clone(), state.dragging.clone(), state.dialogs.clone());
     let on_change = Rc::new(on_change);
     let set_at = {
         let (bounds, on_change) = (bounds.clone(), on_change.clone());
@@ -96,9 +98,10 @@ pub fn slider(
         }
     };
     let press = {
-        let (set_at, dragging) = (set_at.clone(), dragging.clone());
+        let (set_at, dragging, dialogs) = (set_at.clone(), dragging.clone(), dialogs.clone());
         move |e: &MouseDownEvent, window: &mut Window, cx: &mut App| {
             dragging.set(true);
+            dialogs.set(crate::dialogs::opened());
             set_at(e.position.x, window, cx);
         }
     };
@@ -154,12 +157,14 @@ pub fn slider(
                             released.set(false);
                         }
                     });
-                    let (dragging, set_at) = (dragging.clone(), set_at.clone());
+                    let (dragging, set_at, dialogs) = (dragging.clone(), set_at.clone(), dialogs.clone());
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Bubble || !dragging.get() {
                             return;
                         }
-                        if e.pressed_button != Some(MouseButton::Left) {
+                        // A dialog opened since it started (the keyboard opened one mid-drag) ends it, open or closed
+                        // again, as the window loses the pointer to it.
+                        if e.pressed_button != Some(MouseButton::Left) || dialogs.get() != crate::dialogs::opened() {
                             dragging.set(false);
                             return;
                         }
@@ -241,6 +246,27 @@ pub fn button_frame(id: impl Into<ElementId>, name: impl Into<SharedString>, acc
         // The hover outline wins over a primary button's accent one (a style trigger beats the template binding).
         .hover(|s| s.bg(hsla(c::HOVER)).border_color(hsla(BUTTON_BORDER_HOVER)))
         .active(|s| s.bg(hsla(c::PRESSED)))
+}
+
+/// A disabled [`button`]: Fluent's disabled look (no outline, the disabled foreground, base at 0x66, under the
+/// presenter's 0.4 opacity), no hover or pressed fill, and no clicks.
+pub fn button_disabled(id: impl Into<ElementId>, text: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+    let text = text.into();
+    sharex_ui::a11y::button(div().id(id), text.clone())
+        .flex_none()
+        .min_h(px(24.0))
+        .px(px(10.0))
+        .py(px(2.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.0))
+        .text_color(gpui::rgba(0xFFFF_FF29))
+        .whitespace_nowrap()
+        .child(text)
 }
 
 /// `Button.icon` sized `width` by `height`: no outline, radius 3, the hover fill and the pressed fill; checked, the

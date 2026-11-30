@@ -360,8 +360,12 @@ impl PhotoEditorWindow {
                 let pattern = self.pattern().or_else(|| self.patterns().first().cloned());
                 self.add_fill_layer(id, FillContent { fill_kind: FillKind::Pattern, pattern, ..FillContent::default() }, cx);
             }
-            // The gradient editor comes with #122 part 7c2.
-            FillKind::Gradient => {}
+            FillKind::Gradient => {
+                let initial = self.tools_gradient();
+                self.edit_gradient(initial, window, cx, move |v, gradient, _, cx| {
+                    v.add_fill_layer(id, FillContent { fill_kind: FillKind::Gradient, gradient, ..FillContent::default() }, cx);
+                });
+            }
         }
     }
 

@@ -130,7 +130,7 @@ impl PixelEditorWindow {
             let colors = palettes::presets().iter().find(|p| p.name == name).map(|p| p.colors.clone()).unwrap_or_default();
             let background = if transparent.get() { 0 } else { v.editor.background() };
             let sprite = sharex_pixel_editor::commands::new_sprite(width.get(), height.get(), &title, &layer, background, &colors, frames.get());
-            v.tools.open_sprite(&mut v.editor, sprite, Some(tr(s::History_New)));
+            v.open_sprite(sprite, Some(tr(s::History_New)));
             v.after_tool(cx);
         }, window, cx);
     }

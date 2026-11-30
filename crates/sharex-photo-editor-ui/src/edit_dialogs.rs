@@ -260,17 +260,16 @@ impl PhotoEditorWindow {
         let mut hole = mask_ops::reframe(&selection, width, height, -offset.x, -offset.y, 0);
         mask_ops::threshold(hole.make_mut(), 1);
         let mut pixels = raster.surface.pixmap().clone();
-        self.tools.busy = true;
-        cx.notify();
+        let progress = self.begin_busy(tr(s::EditorCommands_ContentAwareFillEllipsis), window, cx);
         let task = cx.background_executor().spawn(async move {
-            let result = inpainting::fill(&mut pixels, &hole, 3, None, None);
+            let mut report = |p: f32| progress.store(p.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            let result = inpainting::fill(&mut pixels, &hole, 3, None, Some(&mut report));
             (pixels, result)
         });
         cx.spawn_in(window, async move |this, cx| {
             let (pixels, result) = task.await;
             let _ = this.update_in(cx, |v, window, cx| {
-                v.tools.busy = false;
-                cx.notify();
+                v.end_busy(cx);
                 // The window took no input meanwhile (the busy layer over it); a document that went has nowhere to
                 // take the result.
                 let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
