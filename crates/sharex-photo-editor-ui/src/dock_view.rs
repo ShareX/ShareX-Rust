@@ -125,6 +125,8 @@ pub struct DockState {
     drag: Option<(usize, f32, Vec<f32>, Vec<dock::Row>, Option<Vec<dock::Row>>)>,
     /// The tab menu open, where it opens.
     pub menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
+    /// The menu is a button's flyout (`Popup` light dismiss) rather than a context menu.
+    pub menu_is_flyout: bool,
 }
 
 /// `HistoryIcon`: an icon for a history state from its operation's (English) name.
@@ -180,7 +182,7 @@ fn icon_button(id: impl Into<gpui::ElementId>, key: &'static str, tip: &'static 
 impl PhotoEditorWindow {
     /// The dock: the groups stacked by their heights (`Height` stars, at least 60 each; a collapsed group is its 26px
     /// header) with splitters between them.
-    pub(crate) fn dock_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn dock_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let count = self.dock.layout.len();
         let heights = self.dock.heights.clone();
         {
@@ -204,7 +206,7 @@ impl PhotoEditorWindow {
             if i > 0 {
                 column = column.child(self.splitter(i - 1, cx));
             }
-            let group = self.group_view(i, cx);
+            let group = self.group_view(i, window, cx);
             let store = heights.clone();
             let measured = group.child(
                 canvas(
@@ -319,7 +321,7 @@ impl PhotoEditorWindow {
 
     /// `BuildGroup`: the 26px tab strip (#282828) with the tabs and the panel menu button, and under it the selected
     /// panel on the panel colour while the group is expanded.
-    fn group_view(&mut self, index: usize, cx: &mut Context<Self>) -> gpui::Div {
+    fn group_view(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let group = self.dock.layout[index].clone();
         let tabs = group.panels.iter().enumerate().map(|(t, id)| {
             let selected = group.selected.as_deref() == Some(id.as_str()) && !group.collapsed;
@@ -367,7 +369,7 @@ impl PhotoEditorWindow {
                 }))
             });
         let header = div().flex_none().h(px(26.0)).bg(hsla(STRIP)).flex().items_center().child(div().flex_1().min_w_0().flex().overflow_hidden().children(tabs)).child(menu_button);
-        let body = (!group.collapsed).then(|| group.selected.clone()).flatten().map(|id| self.panel_body(&id, cx));
+        let body = (!group.collapsed).then(|| group.selected.clone()).flatten().map(|id| self.panel_body(&id, window, cx));
         let mut d = div().relative().flex().flex_col().overflow_hidden().bg(hsla(c::CHROME)).child(header).children(body);
         match self.row(index) {
             dock::Row::Auto => d = d.flex_none(),
@@ -490,9 +492,10 @@ impl PhotoEditorWindow {
     }
 
     /// A panel's body; the panels other than History come with their parts of #122.
-    fn panel_body(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn panel_body(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match id {
             "history" => self.history_panel(cx).into_any_element(),
+            "layers" => self.layers_panel(window, cx),
             _ => div().flex_1().into_any_element(),
         }
     }
@@ -570,11 +573,12 @@ impl PhotoEditorWindow {
     pub(crate) fn dock_menu_layer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (at, menu) = self.dock.menu.clone()?;
         let view = cx.entity().downgrade();
+        let kind = if self.dock.menu_is_flyout { sharex_ui::dismiss::Kind::Popup } else { sharex_ui::dismiss::Kind::ContextMenu };
         Some(
             div()
                 .absolute()
                 .inset_0()
-                .child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, move |_, cx| {
+                .child(sharex_ui::flyout::dismiss_layer(kind, move |_, cx| {
                     let _ = view.update(cx, |v, cx| {
                         v.dock.menu = None;
                         cx.notify();

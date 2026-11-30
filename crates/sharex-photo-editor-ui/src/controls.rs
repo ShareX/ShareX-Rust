@@ -235,6 +235,11 @@ pub fn icon_button(id: impl Into<ElementId>, tip: impl Into<SharedString>, key: 
 /// The frame of a `ComboBox` (and a field without focus of its own): the field fill, its outline, radius 2, at least
 /// 22 high; the outline lighter when hovered. A text box is [`field`], which shows the focus.
 pub fn frame(id: impl Into<ElementId>) -> gpui::Stateful<gpui::Div> {
+    frame_without_hover(id).hover(|s| s.border_color(hsla(FIELD_BORDER_HOVER)))
+}
+
+/// [`frame`] without its hover style, for a control that sets its own (GPUI takes one hover style per element).
+fn frame_without_hover(id: impl Into<ElementId>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_none()
@@ -245,14 +250,46 @@ pub fn frame(id: impl Into<ElementId>) -> gpui::Stateful<gpui::Div> {
         .bg(hsla(c::FIELD))
         .text_size(px(12.0))
         .text_color(hsla(c::TEXT))
-        .hover(|s| s.border_color(hsla(FIELD_BORDER_HOVER)))
 }
 
 /// A `ComboBox` closed: the field with the chosen text (padding 6,0,4,0) and the 8px drop-down glyph in the dim text
 /// colour, 6 from the right; hovered, a darker fill.
 pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32) -> gpui::Stateful<gpui::Div> {
+    // Fluent's glyph in an 8px box draws about 10 wide; the icon set's chevron has room round it, so 12.
+    combo(id, text, min_width, icon(sharex_icons::app::CHEVRON_DOWN, 12.0, c::TEXT_DIM).into_any_element())
+}
+
+/// [`combo_box`] with Fluent's own drop-down glyph, as the Layers panel's blend combo shows it: `ComboBoxIcon` in a
+/// 12 by 12 box (12 wide, its strokes under a pixel), in the dim text colour.
+pub fn combo_box_fluent(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32) -> gpui::Stateful<gpui::Div> {
+    combo(id, text, min_width, fluent_combo_glyph(c::TEXT_DIM).into_any_element())
+}
+
+/// Fluent's `ComboBoxIcon` (`M1939 486L2029 576L1024 1581L19 576L109 486L1024 1401Z`) fitted in 12 by 12, centred.
+fn fluent_combo_glyph(color: Rgba8) -> impl IntoElement {
+    const POINTS: [(f32, f32); 6] = [(1939.0, 486.0), (2029.0, 576.0), (1024.0, 1581.0), (19.0, 576.0), (109.0, 486.0), (1024.0, 1401.0)];
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let scale = 12.0 / 2010.0;
+            // Measured on the reference at 100%: the chevron sits half a pixel further right and higher
+            // than centring it in the box gives.
+            let top = (12.0 - 1095.0 * scale) / 2.0 - 0.5;
+            let (x0, y0) = (f32::from(bounds.origin.x) + 0.5, f32::from(bounds.origin.y));
+            let points = POINTS.map(|(x, y)| gpui::point(px(x0 + (x - 19.0) * scale), px(y0 + top + (y - 486.0) * scale)));
+            let mut path = gpui::PathBuilder::fill();
+            path.add_polygon(&points, true);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, hsla(color));
+            }
+        },
+    )
+    .size(px(12.0))
+}
+
+fn combo(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32, glyph: gpui::AnyElement) -> gpui::Stateful<gpui::Div> {
     let text: SharedString = text.into();
-    sharex_ui::a11y::name(frame(id), text.clone())
+    sharex_ui::a11y::name(frame_without_hover(id), text.clone())
         .min_w(px(min_width))
         .h(px(22.0))
         .pl(px(6.0))
@@ -260,10 +297,9 @@ pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_wi
         .flex()
         .items_center()
         .gap(px(4.0))
-        .hover(|s| s.bg(hsla(COMBO_HOVER)))
+        .hover(|s| s.bg(hsla(COMBO_HOVER)).border_color(hsla(FIELD_BORDER_HOVER)))
         .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(text))
-        // Fluent's glyph in an 8px box draws about 10 wide; the icon set's chevron has room round it, so 12.
-        .child(div().mr(px(6.0)).child(icon(sharex_icons::app::CHEVRON_DOWN, 12.0, c::TEXT_DIM)))
+        .child(div().flex_none().mr(px(6.0)).child(glyph))
 }
 
 /// `CheckBox`: a 20px box (radius 2, the field fill and a grey outline; checked, light with a dark check) in a 20 high
