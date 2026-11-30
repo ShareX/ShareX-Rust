@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use cosmic_text::fontdb::{self, Database, Family, Query, Stretch, Style, Weight};
 use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
-use tiny_skia::PathBuilder;
+use tiny_skia::{Path, PathBuilder, Stroke};
 
 use crate::geometry::Point;
 
@@ -22,6 +22,40 @@ fn database() -> &'static Database {
         db
     })
 }
+
+/// The installed families, each once, ordered as .NET's `StringComparer.OrdinalIgnoreCase` orders them
+/// (`SKFontManager.Default.FontFamilies`, as the Type tools list them). Loaded once.
+pub fn families() -> &'static [String] {
+    static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        let mut names: Vec<String> = database().faces().filter_map(|f| f.families.first().map(|(n, _)| n.clone())).collect();
+        names.sort_by(|a, b| compare_ignore_case(a, b));
+        names.dedup();
+        names
+    })
+}
+
+/// `StringComparer.OrdinalIgnoreCase`: UTF-16 code units compared after a simple upper-casing.
+fn compare_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    let upper = |s: &str| -> Vec<u16> {
+        s.chars()
+            .map(|c| {
+                let mut u = c.to_uppercase();
+                match (u.next(), u.next()) {
+                    (Some(single), None) => single,
+                    _ => c,
+                }
+            })
+            .collect::<String>()
+            .encode_utf16()
+            .collect()
+    };
+    upper(a).cmp(&upper(b)).then_with(|| a.cmp(b))
+}
+
+/// Sans-serif families systems use for their default font, tried in order when neither the family asked for nor
+/// Segoe UI is installed.
+const FALLBACK_FAMILIES: [&str; 6] = ["DejaVu Sans", "Helvetica", "Liberation Sans", "Noto Sans", "Ubuntu", "Cantarell"];
 
 /// The C# default family.
 pub const DEFAULT_FAMILY: &str = "Segoe UI";
@@ -66,14 +100,21 @@ impl Font {
             .flat_map(|f| f.families.iter())
             .find(|(n, _)| n.eq_ignore_ascii_case(family))
             .map_or_else(|| family.to_string(), |(n, _)| n.clone());
-        let face = query(&canonical).or_else(|| query(DEFAULT_FAMILY)).or_else(|| {
-            db.query(&Query {
-                families: &[Family::SansSerif],
-                weight: if bold { Weight::BOLD } else { Weight::NORMAL },
-                stretch: Stretch::Normal,
-                style: if italic { Style::Italic } else { Style::Normal },
+        // Skia's default typeface is the system's sans-serif (fontconfig's on Linux, DejaVu Sans on most systems;
+        // Helvetica on macOS). fontdb's generic sans-serif is Arial, which Linux rarely has, so try the usual system
+        // families too, then any installed face.
+        let face = query(&canonical)
+            .or_else(|| query(DEFAULT_FAMILY))
+            .or_else(|| {
+                db.query(&Query {
+                    families: &[Family::SansSerif],
+                    weight: if bold { Weight::BOLD } else { Weight::NORMAL },
+                    stretch: Stretch::Normal,
+                    style: if italic { Style::Italic } else { Style::Normal },
+                })
             })
-        });
+            .or_else(|| FALLBACK_FAMILIES.iter().find_map(|f| query(f)))
+            .or_else(|| db.faces().next().map(|f| f.id));
         Font { face, size, embolden: false, skew_x: 0.0, aliased: false }
     }
 
@@ -147,16 +188,65 @@ impl Font {
         .unwrap_or(0.0)
     }
 
-    /// Adds the outlines of `text` with its baseline origin at `origin` to `pb` (`SKFont.GetTextPath`), with the
-    /// fake italic skew. Fake bold is added by the caller, which strokes the outline (`TextContent::text_path`).
-    pub fn append_text_path(&self, pb: &mut PathBuilder, text: &str, origin: Point) {
+    /// Adds the outlines of `text` with its baseline origin at `origin` to `pb`, as `SKFont.GetTextPath` returns them:
+    /// with the fake italic skew, and with fake bold each glyph grown on its own (`embolden`). Skia builds text paths
+    /// at 64 px and scales them (`setupForAsPaths`), so fake bold grows each glyph by the width for 64 px scaled back:
+    /// a 32nd of the size, whatever the size. Drawing goes glyph by glyph through [`Self::for_each_glyph_path`], with
+    /// [`Self::embolden_width`].
+    pub fn append_text_path_as_path(&self, pb: &mut PathBuilder, text: &str, origin: Point) {
+        self.append_glyphs(pb, text, origin, self.path_embolden_width());
+    }
+
+    /// The fake bold width of a text path ([`Self::append_text_path_as_path`]): a 32nd of the size.
+    pub fn path_embolden_width(&self) -> f32 {
+        self.size / 32.0
+    }
+
+    /// Each glyph's outline of `text` on its own, grown by `bold_width` with fake bold, for drawing glyph by glyph as
+    /// Skia blends each glyph. With `tracking`, the extra space comes after each UTF-16 unit, as C#'s
+    /// `foreach (char c in text)` draws: each half of a surrogate pair draws nothing and adds the space on its own.
+    /// The face is opened once for the whole text.
+    pub fn for_each_glyph_path(&self, text: &str, origin: Point, bold_width: f32, tracking: Option<f32>, mut f: impl FnMut(Path)) {
+        self.with_face(|face| {
+            let s = self.scale(face);
+            let mut x = origin.x;
+            for c in text.chars() {
+                if let Some(extra) = tracking
+                    && c.len_utf16() == 2
+                {
+                    x += extra;
+                    x += extra;
+                    continue;
+                }
+                let glyph = Self::glyph(face, c);
+                let mut one = PathBuilder::new();
+                let mut sink = Sink { pb: &mut one, x, y: origin.y, scale: s, skew: self.skew_x };
+                face.outline_glyph(glyph, &mut sink);
+                if let Some(path) = one.finish() {
+                    f(if self.embolden { embolden(&path, bold_width) } else { path });
+                }
+                x += self.advance(face, glyph, s) + tracking.unwrap_or(0.0);
+            }
+        });
+    }
+
+    fn append_glyphs(&self, pb: &mut PathBuilder, text: &str, origin: Point, bold_width: f32) {
         self.with_face(|face| {
             let s = self.scale(face);
             let mut x = origin.x;
             for c in text.chars() {
                 let glyph = Self::glyph(face, c);
-                let mut sink = Sink { pb: &mut *pb, x, y: origin.y, scale: s, skew: self.skew_x };
-                face.outline_glyph(glyph, &mut sink);
+                if self.embolden {
+                    let mut one = PathBuilder::new();
+                    let mut sink = Sink { pb: &mut one, x, y: origin.y, scale: s, skew: self.skew_x };
+                    face.outline_glyph(glyph, &mut sink);
+                    if let Some(path) = one.finish() {
+                        pb.push_path(&embolden(&path, bold_width));
+                    }
+                } else {
+                    let mut sink = Sink { pb: &mut *pb, x, y: origin.y, scale: s, skew: self.skew_x };
+                    face.outline_glyph(glyph, &mut sink);
+                }
                 x += self.advance(face, glyph, s);
             }
         });
@@ -254,4 +344,77 @@ fn vdmx(face: &Face, ppem: u16) -> Option<(f32, f32)> {
         let at = group + 4 + i * 6;
         (u16_at(at)? == ppem).then(|| Some((i16_at(at + 2)? as f32, -(i16_at(at + 4)? as f32)))).flatten()
     })
+}
+
+/// A glyph outline grown by a stroke of `width`, as Skia's stroke-and-fill emboldening builds it (`SkStroke` with
+/// `strokeAndFill`): the stroke's outline, then the outline itself, reversed first when its first direction is
+/// counter-clockwise (CFF glyphs) so that the two wind the same way and fill as one shape.
+fn embolden(path: &Path, width: f32) -> Path {
+    let stroke = Stroke { width, ..Stroke::default() };
+    let Some(outline) = path.stroke(&stroke, 1.0) else { return path.clone() };
+    let mut both = PathBuilder::new();
+    both.push_path(&outline);
+    match first_direction_clockwise(path) {
+        Some(false) => push_reversed(&mut both, path),
+        _ => both.push_path(path),
+    }
+    both.finish().unwrap_or_else(|| path.clone())
+}
+
+/// One contour's start, its segments as (controls, end) and whether it closes.
+type Contour = (tiny_skia::Point, Vec<(Vec<tiny_skia::Point>, tiny_skia::Point)>, bool);
+
+fn contours(path: &Path) -> Vec<Contour> {
+    let mut list: Vec<Contour> = Vec::new();
+    for segment in path.segments() {
+        match segment {
+            tiny_skia::PathSegment::MoveTo(p) => list.push((p, Vec::new(), false)),
+            tiny_skia::PathSegment::LineTo(p) => list.last_mut().unwrap().1.push((Vec::new(), p)),
+            tiny_skia::PathSegment::QuadTo(c, p) => list.last_mut().unwrap().1.push((vec![c], p)),
+            tiny_skia::PathSegment::CubicTo(c1, c2, p) => list.last_mut().unwrap().1.push((vec![c1, c2], p)),
+            tiny_skia::PathSegment::Close => list.last_mut().unwrap().2 = true,
+        }
+    }
+    list
+}
+
+/// `SkPathPriv::ComputeFirstDirection`: the direction of the contour holding the path's largest y (a hole may come
+/// first), from the sign of its area in y-down coordinates; `None` for a flat path.
+fn first_direction_clockwise(path: &Path) -> Option<bool> {
+    let mut best: Option<(f32, f64)> = None;
+    for (start, segments, _) in contours(path) {
+        let points: Vec<tiny_skia::Point> = std::iter::once(start).chain(segments.iter().flat_map(|(c, p)| c.iter().copied().chain(std::iter::once(*p)))).collect();
+        let max_y = points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+        let area: f64 = (0..points.len())
+            .map(|i| {
+                let (a, b) = (points[i], points[(i + 1) % points.len()]);
+                a.x as f64 * b.y as f64 - b.x as f64 * a.y as f64
+            })
+            .sum();
+        // On a tie the later contour wins, as in Skia.
+        if area != 0.0 && best.is_none_or(|(y, _)| max_y >= y) {
+            best = Some((max_y, area));
+        }
+    }
+    best.map(|(_, area)| area > 0.0)
+}
+
+/// `SkPath::reverseAddPath`: the contours last to first, each traced backwards.
+fn push_reversed(pb: &mut PathBuilder, path: &Path) {
+    for (start, segments, closed) in contours(path).into_iter().rev() {
+        let end = segments.last().map_or(start, |(_, p)| *p);
+        pb.move_to(end.x, end.y);
+        for i in (0..segments.len()).rev() {
+            let to = if i == 0 { start } else { segments[i - 1].1 };
+            match segments[i].0.as_slice() {
+                [] => pb.line_to(to.x, to.y),
+                [c] => pb.quad_to(c.x, c.y, to.x, to.y),
+                [c1, c2] => pb.cubic_to(c2.x, c2.y, c1.x, c1.y, to.x, to.y),
+                _ => unreachable!(),
+            }
+        }
+        if closed {
+            pb.close();
+        }
+    }
 }

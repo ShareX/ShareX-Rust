@@ -25,6 +25,7 @@ mod sampling;
 mod selection;
 mod shape;
 mod slice;
+mod type_tool;
 pub mod view;
 
 use std::any::Any;
@@ -61,6 +62,7 @@ pub use pen::{CurvaturePenTool, FreeformPenTool, PenTool};
 pub use ruler::RulerTool;
 pub use sampling::{ColorSamplerTool, EyedropperTool};
 pub use slice::{SliceSelectTool, SliceTool};
+pub use type_tool::{TextEditing, TypeTool, finish_mask_editing, is_type_mask_tool, set_type_settings, type_settings};
 pub use view::{DocumentView, ScreenPoint};
 
 use crate::blend::LayerBlendMode;
@@ -383,6 +385,19 @@ pub trait EditorHost {
     /// The editor settings the tools read and write (`Host.Settings`).
     fn settings(&self) -> ToolSettings;
     fn set_settings(&mut self, settings: ToolSettings);
+    /// Whether a text layer is being edited in place (`IsTextEditing`).
+    fn is_text_editing(&self) -> bool;
+    /// Opens the in-place text editor on a text layer, ending any editing first (`BeginTextEditing`). The window keeps
+    /// a [`TextEditing`] for the document side, and calls its `sync` from `invalidate_canvas` while the editor is open.
+    fn begin_text_editing(&mut self, layer: crate::layer::LayerId, is_new: bool);
+    /// Closes the text editor, keeping the text or putting it back (`EndTextEditing`); nothing when none is open. The
+    /// window ends its [`TextEditing`] with the active tool, which a Type Mask tool needs.
+    fn end_text_editing(&mut self, commit: bool);
+    /// The Type tools' font list (`SKFontManager.Default.FontFamilies` ordered ignoring case): by default the
+    /// installed families, [`crate::font::families`].
+    fn font_families(&self) -> &[String] {
+        crate::font::families()
+    }
 }
 
 /// The editor settings tools use (`EditorSettings`' `ShowGuides`, `LockGuides`, `MoveAutoSelect`,

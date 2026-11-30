@@ -221,9 +221,11 @@ impl PhotoDocument {
         for &id in &layers {
             self.remove_layer(id);
         }
-        // C# also takes a selected child out of a group it already removed, which drops the child's id.
-        for id in &layers {
-            self.selected_layer_ids.remove(id);
+        // C# also takes a selected child out of a group it already removed, which drops the child's id and leaves the
+        // child with no parent.
+        for &id in &layers {
+            self.selected_layer_ids.remove(&id);
+            self.note_removed(id);
         }
         self.committed(if layers.len() > 1 { s::EditorCommands_DeleteLayers } else { s::EditorCommands_DeleteLayer })
     }
