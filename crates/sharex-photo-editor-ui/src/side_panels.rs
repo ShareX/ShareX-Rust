@@ -491,7 +491,10 @@ impl PhotoEditorWindow {
             .child(overlay)
             // Any button pans to the point (`PointerPressed`); a drag needs the left one.
             .on_any_mouse_down(cx.listener(|v, e: &MouseDownEvent, _, cx| {
-                v.side.nav_panning = e.button == MouseButton::Left;
+                // Another button's press doesn't end a left drag: moves pan while the left button is down.
+                if e.button == MouseButton::Left {
+                    v.side.nav_panning = true;
+                }
                 v.navigator_pan_to(e.position, cx);
             }))
             // The press captures the pointer (`Pointer.Capture`): the window's moves pan until the button comes up.

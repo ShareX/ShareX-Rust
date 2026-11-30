@@ -19,6 +19,7 @@ mod history_panel;
 mod layers_panel;
 mod panel_commands;
 mod side_panels;
+mod color_panels;
 pub mod documents;
 pub mod layout;
 pub mod ruler;
