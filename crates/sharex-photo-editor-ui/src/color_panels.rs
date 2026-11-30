@@ -317,12 +317,27 @@ impl PhotoEditorWindow {
                 .bg(opaque(color))
                 .cursor_pointer()
                 .tooltip(tooltip(tr(tip)))
-                // A double click opens the colour picker, which comes with the dialogs (#122 part 7).
-                .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                    if e.click_count < 2 {
-                        v.colors.edit_background = background;
-                        cx.notify();
+                // A double click opens the colour picker on that colour (the editor's, with Add to Swatches);
+                // a single press picks which colour the panel edits.
+                .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, window, cx| {
+                    if e.click_count >= 2 {
+                        let (initial, title) = if background {
+                            (v.background_color(), tr(s::ColorPanel_BackgroundColor))
+                        } else {
+                            (v.foreground_color(), tr(s::ColorPanel_ForegroundColor))
+                        };
+                        v.pick_color(initial, title, move |v, c, _, cx| {
+                            if background {
+                                v.set_background(c);
+                            } else {
+                                v.set_foreground(c);
+                            }
+                            cx.notify();
+                        }, window, cx);
+                        return;
                     }
+                    v.colors.edit_background = background;
+                    cx.notify();
                 }))
         };
         let fg_swatch = swatch("pe-color-fg", fg, !edit_bg, s::ColorPanel_ForegroundTip, false, cx).left_0().top_0();
