@@ -150,6 +150,11 @@ impl PixelEditorWindow {
             "sprite.canvas" => self.canvas_size_dialog(window, cx),
             "sprite.reduceColors" => self.reduce_colors_dialog(window, cx),
             "palette.remapSprite" => self.remap_dialog(window, cx),
+            "layer.properties" => self.layer_properties_dialog(window, cx),
+            "frame.properties" => self.frame_properties_dialog(window, cx),
+            "cel.properties" => self.cel_properties_dialog(window, cx),
+            "frame.newTag" => self.tag_dialog(false, window, cx),
+            "frame.tagProperties" => self.tag_dialog(true, window, cx),
             "frame.loop" => set.loop_playback = !set.loop_playback,
             "frame.playTagOnly" => set.play_tag_only = !set.play_tag_only,
             "palette.lock" => {

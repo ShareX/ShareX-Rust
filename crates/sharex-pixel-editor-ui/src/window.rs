@@ -68,6 +68,8 @@ pub struct PixelEditorWindow {
     pub(crate) thumbs: crate::thumbs::Thumbs,
     pub(crate) layers_panel: crate::layers_panel::LayersState,
     pub(crate) preview_panel: crate::preview_panel::PreviewState,
+    /// The dialogs the tools asked for, waiting for the next frame.
+    pub(crate) requests: Vec<sharex_pixel_editor::editor::EditorRequest>,
     /// The timeline and the playback timer.
     pub(crate) timeline: crate::timeline::TimelineState,
     /// The dock (`PanelDock`), shared with the Photo editor.
@@ -242,6 +244,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             thumbs: Default::default(),
             layers_panel: Default::default(),
             preview_panel: Default::default(),
+            requests: Vec::new(),
             timeline: Default::default(),
             dock: DockState::new(crate::panels::from_settings(&editor_settings_panels)),
             dock_drawn_width: None,
@@ -790,6 +793,7 @@ pub(crate) fn toolbar_width(two_columns: bool) -> f32 {
 impl Render for PixelEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_native_title(window);
+        self.open_requested_dialogs(window, cx);
         let theme = Theme::get(cx);
         let (font, line_height) = (theme.font_family, theme.line_height);
         let full_screen = window.is_fullscreen();

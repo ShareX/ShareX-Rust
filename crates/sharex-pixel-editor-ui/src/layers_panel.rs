@@ -27,7 +27,7 @@ const ROW: f32 = 37.0;
 const THUMB: f32 = 28.0;
 
 /// `EnumNames.BlendModes`: the names, in `BlendMode::ALL`'s order.
-const BLEND_NAMES: [Key; 19] = [
+pub(crate) const BLEND_NAMES: [Key; 19] = [
     s::Blend_Normal,
     s::Blend_Darken,
     s::Blend_Multiply,

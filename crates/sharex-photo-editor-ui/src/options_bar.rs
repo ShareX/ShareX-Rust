@@ -19,7 +19,7 @@ use sharex_theme::Rgba8;
 use sharex_ui::{hsla, icon};
 
 use crate::controls;
-use crate::window::{tooltip, PhotoEditorWindow};
+use crate::window::{BarTip, PhotoEditorWindow};
 
 /// A number box: its text, its format and its range, and the value it holds (`Value`), which only a change of
 /// passes to the tool (`ValueChanged`).
@@ -58,6 +58,8 @@ enum Popup {
     Combo(&'static str),
     /// A number's slider flyout.
     Slider(&'static str),
+    /// A colour button's context menu ("No Color") at the pointer.
+    ColorMenu(Entity<sharex_ui::flyout::FlyoutMenu>, gpui::Point<gpui::Pixels>),
 }
 
 /// The bar's controls that keep state between frames, for the tool they were made for.
@@ -70,6 +72,10 @@ pub(crate) struct OptionsBar {
     combo_widths: HashMap<&'static str, Rc<Cell<f32>>>,
     popup: Option<Popup>,
     scrub: Option<Scrub>,
+    /// The colour button the right button went down on, whose release opens its menu.
+    color_press: Option<&'static str>,
+    /// The brush picker's flyout and tip pictures.
+    pub(crate) brush: crate::brush_picker::BrushPickerState,
 }
 
 /// .NET's `decimal.ToString(format)` for the formats the tools use: `0` digits that always show, `#` digits that show
@@ -146,9 +152,14 @@ pub(crate) fn slider_step(value: f64, increment: f64) -> f64 {
 
 impl PhotoEditorWindow {
     /// The bar's controls are made again for another tool (`RefreshOptions` builds them anew).
-    fn options_for(&mut self, tool: ToolId) {
+    pub(crate) fn options_for(&mut self, tool: ToolId) {
         if self.options.tool != Some(tool) {
+            // The tip pictures stay: they are the GPU's, and a picture made again would be a new one there. An open
+            // brush flyout closes first, so the window can take the keyboard back from it.
+            self.close_brush_picker();
+            let pictures = self.options.brush.take_pictures();
             self.options = OptionsBar { tool: Some(tool), ..Default::default() };
+            self.options.brush.put_pictures(pictures);
         }
     }
 
@@ -156,6 +167,12 @@ impl PhotoEditorWindow {
     pub(crate) fn close_options_popup(&mut self) {
         self.options.popup = None;
         self.options.scrub = None;
+        self.close_brush_picker();
+    }
+
+    /// Whether one of the bar's popups is open (a menu, a list, a flyout).
+    pub(crate) fn options_popup_open(&self) -> bool {
+        self.options.popup.is_some() || self.options.brush.open
     }
 
     /// Whether a number or text box of the bar has the keyboard.
@@ -172,16 +189,81 @@ impl PhotoEditorWindow {
     /// The layer under the bar's open preset menu or slider flyout: a press outside closes it and goes no further
     /// (`Popup` light dismiss). A combo's list has its own.
     pub(crate) fn options_popup_layer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if !matches!(self.options.popup, Some(Popup::Preset(_) | Popup::Slider(_))) {
-            return None;
-        }
         let view = cx.entity().downgrade();
-        Some(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
+        let close = move |_: &mut Window, cx: &mut App| {
             let _ = view.update(cx, |v, cx| {
-                v.options.popup = None;
+                v.close_options_popup();
                 cx.notify();
             });
-        }))
+        };
+        // A `ContextMenu` passes the press that closes it on; the flyouts are popups, which keep it.
+        if let Some(Popup::ColorMenu(menu, at)) = &self.options.popup {
+            return Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, close))
+                    .child(deferred(gpui::anchored().position(*at).snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(4))
+                    .into_any_element(),
+            );
+        }
+        if !matches!(self.options.popup, Some(Popup::Preset(_) | Popup::Slider(_))) && !self.options.brush.open {
+            return None;
+        }
+        // The brush flyout gives the window the keyboard back as it closes.
+        let view = cx.entity().downgrade();
+        let close = move |window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |v, cx| {
+                v.close_brush_picker_in(window, cx);
+                v.close_options_popup();
+                cx.notify();
+            });
+        };
+        Some(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, close).into_any_element())
+    }
+
+    /// `button.ContextMenu` of a colour that may be none: "No Color" sets it so (`setNone`).
+    fn open_color_menu(&mut self, id: &'static str, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.busy {
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        let close = weak.clone();
+        let handle = window.window_handle();
+        // A `ContextMenu` in the editor's menu look, 2 narrower after its text than the main menus (measured: 96 wide).
+        let mut look = (*crate::menu_bar::menu_look(cx)).clone();
+        look.gesture_margin -= 2.0;
+        let look = Rc::new(look);
+        let menu = cx.new(move |_| {
+            sharex_ui::flyout::FlyoutMenu::new(
+                "pe-options-color-menu",
+                move |_| {
+                    let weak = weak.clone();
+                    vec![sharex_ui::flyout::FlyoutEntry::item(tr(s::OptionsBuilder_NoColor), "", move |cx| {
+                        let weak = weak.clone();
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                let _ = weak.update(cx, |v, cx| {
+                                    v.options.popup = None;
+                                    v.set_tool_option(id, OptionValue::Color(None), window, cx);
+                                    cx.notify();
+                                });
+                            });
+                        });
+                    })]
+                },
+                move |_, cx| {
+                    let _ = close.update(cx, |v, cx| {
+                        v.options.popup = None;
+                        cx.notify();
+                    });
+                },
+            )
+            .look(look)
+            .priority(4)
+        });
+        self.options.popup = Some(Popup::ColorMenu(menu, at));
+        cx.notify();
     }
 
     /// The bar: the preset button, a divider and the options, in a row that scrolls with its bar hidden.
@@ -251,7 +333,7 @@ impl PhotoEditorWindow {
     }
 
     /// `box.Value = value`: the box shows it, and a change is the tool's.
-    fn set_number(&mut self, id: &'static str, value: f64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_number(&mut self, id: &'static str, value: f64, window: &mut Window, cx: &mut Context<Self>) {
         if self.tools.busy {
             return;
         }
@@ -293,7 +375,7 @@ impl PhotoEditorWindow {
             .items_center()
             .gap(px(3.0))
             .hover(|s| s.bg(hsla(c::HOVER)))
-            .tooltip(tooltip(name))
+            .bar_tip(name)
             .when(several, |d| {
                 d.on_click(cx.listener(move |v, _, window, cx| {
                     if !v.tools.busy {
@@ -395,19 +477,19 @@ impl PhotoEditorWindow {
                     });
                 })
                 .ml(px(4.0))
-                .when_some(tip, |d, t| d.tooltip(tooltip(t)));
+                .when_some(tip, |d, t| d.bar_tip(t));
                 out.push(check.into_any_element());
             }
             ToolOption::Button { id, text, tooltip: tip } => {
                 let button = controls::button(ElementId::Name(format!("pe-opt-{id}").into()), text, None)
                     .mx(px(2.0))
-                    .when_some(tip, |d, t| d.tooltip(tooltip(t)))
+                    .when_some(tip, |d, t| d.bar_tip(t))
                     .on_click(cx.listener(move |v, _, window, cx| v.set_tool_option(id, OptionValue::Click, window, cx)));
                 out.push(button.into_any_element());
             }
             ToolOption::IconButton { id, icon: key, tooltip: tip, active } => {
                 let button = controls::icon_button(ElementId::Name(format!("pe-opt-{id}").into()), tip.clone(), key, 16.0, (26.0, 24.0), active)
-                    .tooltip(tooltip(tip))
+                    .bar_tip(tip)
                     .on_click(cx.listener(move |v, _, window, cx| v.set_tool_option(id, OptionValue::Click, window, cx)));
                 out.push(button.into_any_element());
             }
@@ -417,8 +499,7 @@ impl PhotoEditorWindow {
                 }
                 out.push(self.text_field(id, value, width, window, cx));
             }
-            ToolOption::ColorButton { id, tooltip: tip, value, none, .. } => {
-                // The colour picker comes with the dialogs (#122 part 7); the swatch shows the colour meanwhile.
+            ToolOption::ColorButton { id, tooltip: tip, value, allow_none, none } => {
                 let swatch = div()
                     .size(px(20.0))
                     .rounded(px(2.0))
@@ -431,7 +512,31 @@ impl PhotoEditorWindow {
                     .p(px(2.0))
                     .rounded(px(3.0))
                     .hover(|s| s.bg(hsla(c::HOVER)))
-                    .tooltip(tooltip(tip))
+                    .bar_tip(tip.clone())
+                    // `ColorPickerDialog.ShowAsync(get(), tooltip)`; the chosen colour is `set`.
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        v.pick_color(value, &tip, move |v, color, window, cx| v.set_tool_option(id, OptionValue::Color(Some(color)), window, cx), window, cx);
+                    }))
+                    .when(allow_none, |d| {
+                        // `ContextRequested` comes with the right button's release, after its press on the swatch (a
+                        // press another popup's dismissal took doesn't count).
+                        d.on_mouse_down(MouseButton::Right, cx.listener(move |v, _: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            v.options.color_press = Some(id);
+                        }))
+                        .on_mouse_up(MouseButton::Right, cx.listener(move |v, e: &gpui::MouseUpEvent, window, cx| {
+                            cx.stop_propagation();
+                            if v.options.color_press.take() == Some(id) {
+                                v.open_color_menu(id, e.position, window, cx);
+                            }
+                        }))
+                        // A release elsewhere forgets this swatch's press only (another swatch's release is its own).
+                        .on_mouse_up_out(MouseButton::Right, cx.listener(move |v, _: &gpui::MouseUpEvent, _, _| {
+                            if v.options.color_press == Some(id) {
+                                v.options.color_press = None;
+                            }
+                        }))
+                    })
                     .child(swatch);
                 out.push(button.into_any_element());
             }
@@ -444,27 +549,12 @@ impl PhotoEditorWindow {
                 ];
                 let buttons = modes.into_iter().enumerate().map(|(n, (mode, key, tip))| {
                     controls::icon_button(ElementId::named_usize(format!("pe-opt-{id}"), n), tr(tip), key, 16.0, (26.0, 24.0), mode == value)
-                        .tooltip(tooltip(tr(tip)))
+                        .bar_tip(tr(tip))
                         .on_click(cx.listener(move |v, _, window, cx| v.set_tool_option(id, OptionValue::Selection(mode), window, cx)))
                 });
                 out.push(div().flex_none().flex().items_center().children(buttons).into_any_element());
             }
-            ToolOption::BrushPicker { size, .. } => {
-                // The picker's flyout comes in the next part (#122 part 6c2); the button shows the size meanwhile.
-                let button = sharex_ui::a11y::button(div().id("pe-opt-brush"), tr(s::OptionsBuilder_BrushPresetPickerTip))
-                    .flex_none()
-                    .h(px(30.0))
-                    .px(px(4.0))
-                    .rounded(px(3.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .hover(|s| s.bg(hsla(c::HOVER)))
-                    .tooltip(tooltip(tr(s::OptionsBuilder_BrushPresetPickerTip)))
-                    .child(div().text_size(px(11.0)).child(format_number(size as f64, "0")))
-                    .child(icon(icons::CHEVRON_DOWN, 10.0, c::TEXT));
-                out.push(button.into_any_element());
-            }
+            ToolOption::BrushPicker { preset, size, .. } => out.push(self.brush_picker(preset, size, window, cx)),
         }
     }
 
@@ -503,6 +593,38 @@ impl PhotoEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let field = self.number_box(id, min, max, value, format, increment, width, enabled, "", window, cx).when_some(tip, |d, t| d.bar_tip(t));
+        let slider = (max - min <= 5000.0).then(|| self.slider_drop(id, min, max, value, increment, window, cx));
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(field)
+            .when_some(suffix, |d, s| d.child(div().text_color(hsla(c::TEXT_DIM)).whitespace_nowrap().child(s)))
+            .children(slider)
+            .into_any_element()
+    }
+
+    /// A `NumericUpDown` without its spinner, `width` wide (padding 6,0, 22 high), holding `value` clamped to its range
+    /// (`Value = Math.Clamp(get(), min, max)`): typed numbers in the range, Up, Down, the focused box's wheel and Enter
+    /// as [`Self::number_state`] and [`Self::spin_number`] take them. `name` is for screen readers.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn number_box(
+        &mut self,
+        id: &'static str,
+        min: f64,
+        max: f64,
+        value: f64,
+        format: &'static str,
+        increment: f64,
+        width: f64,
+        enabled: bool,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let value = value.clamp(min, max);
         let state = self.number_state(id, min, max, increment, format, value, window, cx);
         // The tool's value is the box's (`Value = get()` when the bar is built).
         if let Some(b) = self.options.numbers.get(id) {
@@ -523,7 +645,7 @@ impl PhotoEditorWindow {
             cx.stop_propagation();
             v.spin_number(id, up, window, cx);
         });
-        let field = controls::field(&focus, window, cx)
+        controls::field(&focus, window, cx)
             .id(ElementId::Name(format!("pe-opt-{id}").into()))
             .flex_none()
             .w(px(width as f32))
@@ -545,21 +667,20 @@ impl PhotoEditorWindow {
                     v.spin_number(id, dy > 0.0, window, cx);
                 }
             }))
-            .when_some(tip, |d, t| d.tooltip(tooltip(t)))
             .child(sharex_ui::text_menu::input(
-                sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().h(px(20.0)).text_size(px(12.0)).disabled(!enabled), ""),
+                sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().h(px(20.0)).text_size(px(12.0)).disabled(!enabled), name.to_owned()),
                 &state,
-            ));
-        let slider = (max - min <= 5000.0).then(|| self.slider_drop(id, min, max, value, increment, window, cx));
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .child(field)
-            .when_some(suffix, |d, s| d.child(div().text_color(hsla(c::TEXT_DIM)).whitespace_nowrap().child(s)))
-            .children(slider)
-            .into_any_element()
+            ))
+    }
+
+    /// A number box's keyboard handle.
+    pub(crate) fn number_box_focus(&self, id: &str, cx: &App) -> Option<gpui::FocusHandle> {
+        self.options.numbers.get(id).map(|b| b.state.read(cx).focus_handle(cx))
+    }
+
+    /// Forgets number boxes (a flyout's, when it closes), so they are made again with the tool's values.
+    pub(crate) fn drop_number_boxes(&mut self, ids: &[&str]) {
+        self.options.numbers.retain(|id, _| !ids.contains(id));
     }
 
     /// The number box's state, made with the subscription that hands typed numbers in the range to the tool.
@@ -632,14 +753,13 @@ impl PhotoEditorWindow {
                         div()
                             .id(ElementId::Name(format!("{key}-flyout").into()))
                             .occlude()
-                            .mt(px(1.0))
-                            .px(px(FLYOUT_PADDING.0))
-                            .py(px(FLYOUT_PADDING.1))
+                            .p(px(FLYOUT_PADDING))
                             .rounded(px(3.0))
                             .border_1()
                             .border_color(hsla(c::GUTTER))
                             .bg(hsla(c::MENU))
-                            .child(div().w(px(180.0)).child(slider)),
+                            // The presenter's content row is 22 high, the 18 high slider centred in it.
+                            .child(div().w(px(180.0)).h(px(22.0)).flex().items_center().child(div().w_full().child(slider))),
                     ),
                 )
                 .with_priority(4),
@@ -702,7 +822,7 @@ impl PhotoEditorWindow {
             .flex_none()
             .w(px(width as f32))
             .child(combo)
-            .when_some(tip, |d, t| d.tooltip(tooltip(t)))
+            .when_some(tip, |d, t| d.bar_tip(t))
             .into_any_element()
     }
 
@@ -758,9 +878,9 @@ fn preset_menu_look(cx: &App) -> Rc<sharex_ui::flyout::MenuLook> {
     Rc::new(look)
 }
 
-/// The slider flyout's padding round the 180 by 18 slider, measured on the C# flyout (196 by 38 with its border, 1
-/// under the chevron).
-const FLYOUT_PADDING: (f32, f32) = (7.0, 9.0);
+/// A `Flyout`'s presenter padding inside its 1px border, measured on the C# flyouts (the slider's 198 by 40, the brush
+/// picker's 288 by 191), each right under its button.
+pub(crate) const FLYOUT_PADDING: f32 = 8.0;
 
 /// `Label`: a text block 4 from what's before it, with its tooltip.
 fn label(text: String, tip: Option<String>) -> gpui::Stateful<gpui::Div> {
@@ -771,7 +891,7 @@ fn label(text: String, tip: Option<String>) -> gpui::Stateful<gpui::Div> {
         .ml(px(4.0))
         .whitespace_nowrap()
         .child(text)
-        .when_some(tip, |d, t| d.tooltip(tooltip(t)))
+        .when_some(tip, |d, t| d.bar_tip(t))
 }
 
 /// The "no colour" look: a `LinearGradientBrush` from the bottom left to the top right, white to red at the middle
