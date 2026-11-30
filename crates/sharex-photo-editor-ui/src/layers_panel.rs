@@ -423,122 +423,29 @@ impl PhotoEditorWindow {
         let items = blend_items();
         let selected = mode.and_then(|m| items.iter().position(|i| *i == m));
         let text = mode.map(|m| tr(m.name_key()).to_string()).unwrap_or_default();
-        let open = self.layers.blend_open && mode.is_some();
-        // The editor is always dark: its own palette, whatever ShareX's theme is.
-        let mut palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
-        let (accent, accent_text) = (palette.accent, palette.accent_foreground);
-        // The keyboard as every combo box has it (`sharex_ui::combo`): Enter, Space, F4 and Alt+arrows open and close
-        // it, the arrows select or move the highlight, Escape closes it, Tab closes it and moves on, typing finds an
-        // item; its focus fill over the editor's field colours.
-        palette.control_background = c::FIELD;
-        palette.border = c::FIELD_BORDER;
-        let nav = sharex_ui::combo::state("pe-layer-blend-keys", window, cx);
         let names: Vec<gpui::SharedString> = items.iter().map(|m| tr(m.name_key()).into()).collect();
         let set_open = sharex_ui::fields::by_value(cx, |v: &mut Self, open: bool, _, cx| {
             v.layers.blend_open = open;
             cx.notify();
         });
-        let select = Rc::new(sharex_ui::fields::by_value(cx, move |v: &mut Self, j: usize, _, cx| {
+        let select: Rc<dyn Fn(usize, &mut Window, &mut gpui::App)> = Rc::new(sharex_ui::fields::by_value(cx, move |v: &mut Self, j: usize, _, cx| {
             v.layers.blend_open = false;
             if let Some(m) = blend_items().get(j).copied() {
                 v.set_blend_mode(m, group, cx);
             }
             cx.notify();
         }));
-        let keys = sharex_ui::combo::ComboKeys::new(open, names, selected, set_open, {
-            let select = select.clone();
-            move |j, w, cx| select(j, w, cx)
-        })
-        .enabled(mode.is_some());
-        let trigger = controls::combo_box_fluent("pe-layer-blend", text, 110.0).w_full().when(mode.is_some(), |d| {
-            d.on_click(cx.listener(|v, e, _, cx| {
-                if sharex_ui::dismiss::just_closed("pe-layer-blend-keys", e) {
-                    return;
-                }
-                v.layers.blend_open = !v.layers.blend_open;
-                cx.notify();
-            }))
-        });
-        let trigger = sharex_ui::combo::keyboard(trigger, &nav, keys, &palette, window, cx);
-        let focus_palette = palette.clone();
-        let list_keys = nav.read(cx).list();
-        let width_store = self.layers.blend_width.clone();
-        let width = width_store.get().max(110.0);
-        let list = open.then(|| {
-            let rows = items.iter().enumerate().map(|(j, _)| {
-                let select = select.clone();
-                // Fluent's focus look only once the keyboard has moved the highlight.
-                let highlighted = list_keys.ring && list_keys.highlight == Some(j);
-                div()
-                    .id(("pe-blend-item", j))
-                    .min_h(px(22.0))
-                    .px(px(10.0))
-                    .py(px(2.0))
-                    .flex()
-                    .items_center()
-                    .whitespace_nowrap()
-                    .when(Some(j) == selected, |d| d.bg(hsla(c::PRESSED)).text_color(hsla(c::WHITE)).font_weight(gpui::FontWeight::SEMIBOLD))
-                    // Fluent's focus rectangle on the item the keyboard moved to.
-                    .when(highlighted, |d| d.relative().child(sharex_ui::combo::focus_ring(&focus_palette)))
-                    .hover(move |s| s.bg(hsla(accent)).text_color(hsla(accent_text)))
-                    .on_click(move |_, window, cx| select(j, window, cx))
-                    .child(tr(items[j].name_key()).to_string())
-            });
-            // Under the box from its outer left edge, as wide as the box at least; the theme's `MaxDropDownHeight` 420,
-            // with the `ScrollViewer`'s bar. The reference's list is a window of its own that may go past the editor's;
-            // drawn inside it here, a list with no room below moves up to fit.
-            let scroll = list_keys.scroll.clone();
-            let items = div().id("pe-blend-list").flex_1().max_h(px(418.0)).overflow_y_scroll().track_scroll(&scroll).py(px(3.0)).flex().flex_col().children(rows);
-            let list = sharex_ui::scroll_bar::ScrollBarExt::vertical_scroll_bar(div().relative().w_full().flex().child(items), &scroll, cx);
-            div().absolute().top(px(21.0)).left(px(-1.0)).child(
-                gpui::deferred(
-                    gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
-                        div()
-                            .id("pe-blend-popup")
-                            .occlude()
-                            .min_w(px(width))
-                            .rounded(px(3.0))
-                            .border_1()
-                            .border_color(hsla(c::GUTTER))
-                            .bg(hsla(c::MENU))
-                            .text_size(px(12.0))
-                            .text_color(hsla(c::TEXT))
-                            .child(list),
-                    ),
-                )
-                .with_priority(4),
-            )
-        });
-        let measured = canvas(move |b, _, _| width_store.set(f32::from(b.size.width)), |_, _, _, _| {}).absolute().inset_0();
-        // `OnKeyDownTunnel` runs before the combo's own keys: while its list is closed, Space, Tab and the editor's
-        // gestures are the window's (a closed `ComboBox` isn't text input), and only the rest reach the combo.
-        div()
-            .flex_1()
-            .min_w(px(110.0))
-            .relative()
-            .capture_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, window, cx| {
-                // The editor takes no keys while a dialog of its is open.
-                if Self::dialog_open(window, cx) {
-                    cx.stop_propagation();
-                    return;
-                }
-                if !v.layers.blend_open && v.open_menu_is_none() && v.run_shortcut(e, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
-                if Self::dialog_open(window, cx) {
-                    cx.stop_propagation();
-                    return;
-                }
-                if !v.layers.blend_open && v.open_menu_is_none() {
-                    cx.stop_propagation();
-                    v.toggle_panels(cx);
-                }
-            }))
-            .child(measured)
-            .child(trigger.children(list))
-            .into_any_element()
+        let spec = crate::combo_list::Combo {
+            key: "pe-layer-blend".into(),
+            items: names,
+            selected,
+            text: text.into(),
+            open: self.layers.blend_open,
+            enabled: mode.is_some(),
+            min_width: 110.0,
+            fluent_glyph: true,
+        };
+        crate::combo_list::element(spec, self.layers.blend_width.clone(), set_open, select, window, cx).flex_1().min_w(px(110.0)).into_any_element()
     }
 
     /// A blend mode picked in the list: Pass Through is for groups only; a change is recorded.
