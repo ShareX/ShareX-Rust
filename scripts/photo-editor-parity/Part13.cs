@@ -54,9 +54,64 @@ static class Part13
         public void RefreshOptions() => Options++;
         public void SetStatus(string? text) => Status = text;
         public SKBitmap GetSampleImage(bool allLayers) => Compositor.Flatten(Document!);
-        public void BeginTextEditing(TextLayer layer, bool isNew) { }
-        public void EndTextEditing(bool commit) { }
-        public bool IsTextEditing => false;
+        // The document side of the window's in-place text editing (PhotoEditorWindow.TextEditing.cs), which the Rust
+        // core has as `TextEditing`; the text box is the window's.
+        public TextLayer? Editing;
+        public bool EditingIsNew, EditingWasVisible;
+        public TextLayer? EditingOriginal;
+
+        public void BeginTextEditing(TextLayer layer, bool isNew)
+        {
+            if (IsTextEditing) EndTextEditing(true);
+            Editing = layer;
+            EditingIsNew = isNew;
+            EditingOriginal = new TextLayer("original");
+            layer.CopyTextPropertiesTo(EditingOriginal);
+            bool inline = !layer.Vertical && layer.Transform.IsIdentity;
+            EditingWasVisible = layer.Visible;
+            if (inline) layer.Visible = false;
+            RefreshOptions();
+            InvalidateCanvas();
+            SetStatus(ShareX.PhotoEditor.Localization.Strings.TextEditing_Hint);
+        }
+
+        public void EndTextEditing(bool commit)
+        {
+            TextLayer? layer = Editing;
+            if (layer == null) return;
+            Editing = null;
+            layer.Visible = EditingWasVisible;
+            PhotoDocument? doc = Document;
+            if (doc != null)
+            {
+                if (Tools.Active is TypeTool { IsMask: true } maskTool && maskTool.FinishMaskEditing(layer, commit))
+                {
+                }
+                else if (!commit)
+                {
+                    if (EditingIsNew) doc.RemoveLayer(layer);
+                    else if (EditingOriginal != null) EditingOriginal.CopyTextPropertiesTo(layer);
+                    layer.Invalidate();
+                }
+                else if (string.IsNullOrWhiteSpace(layer.Text))
+                {
+                    if (EditingIsNew) doc.RemoveLayer(layer);
+                    else doc.History.Push(ShareX.PhotoEditor.Localization.Strings.PropertiesPanel_EditTypeLayer);
+                }
+                else
+                {
+                    if (EditingIsNew || layer.Name == ShareX.PhotoEditor.Localization.Strings.LayerNames_NewTypeLayer) layer.Name = layer.Text.Split('\n')[0].Trim() is { Length: > 0 } first ? first[..Math.Min(first.Length, 32)] : ShareX.PhotoEditor.Localization.Strings.LayerNames_Text;
+                    doc.History.Push(EditingIsNew ? ShareX.PhotoEditor.Localization.Strings.TextEditing_TypeTool : ShareX.PhotoEditor.Localization.Strings.PropertiesPanel_EditTypeLayer);
+                }
+            }
+            EditingOriginal = null;
+            InvalidateCanvas();
+            RefreshPanels();
+            RefreshOptions();
+            SetStatus(null);
+        }
+
+        public bool IsTextEditing => Editing != null;
         public string? Busy;
 
         // Finished before it returns, so the tool carries on at once (the window would show a busy overlay).
@@ -235,6 +290,29 @@ static class Part13
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Ellipse; option mode 0 i:2; down 184 88 - 1 1; move 216 152 - 1 1; up 216 152 - 1 1; dumpdoc",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Rectangle; down 104 80 - 1 1; move 160 128 - 1 1; up 160 128 - 1 1; option combine 10 i:1; tool Ellipse; down 136 104 - 1 1; move 200 152 - 1 1; up 200 152 - 1 1; dumpcombine; option combine 10 i:2; tool Triangle; down 112 88 - 1 1; move 144 120 - 1 1; up 144 120 - 1 1; dumpcombine; option combine 10 i:3; tool Rectangle; down 120 96 - 1 1; move 184 144 - 1 1; up 184 144 - 1 1; dumpcombine; option combine 10 i:4; tool Polygon; down 128 80 - 1 1; move 208 160 - 1 1; up 208 160 - 1 1; dumpcombine",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool CustomShape; options; down 104 80 - 1 1; move 216 160 - 1 1; up 216 160 - 1 1; dumppath; option custom 13 i:1; down 104 80 - 1 1; move 216 160 - 1 1; up 216 160 - 1 1; dumppath; option custom 13 i:2; down 104 80 - 1 1; move 216 160 - 1 1; up 216 160 - 1 1; dumppath; option custom 13 i:3; down 104 80 - 1 1; move 216 160 - 1 1; up 216 160 - 1 1; dumppath; option custom 13 i:4; down 104 80 - 1 1; move 216 160 - 1 1; up 216 160 - 1 1; dumppath; option custom 13 i:5; down 104 80 - 1 1; move 216 160 - 1 1; up 216 160 - 1 1; dumppath; option custom 13 i:6; down 104 80 - 1 1; move 216 160 - 1 1; up 216 160 - 1 1; dumppath; option custom 13 i:7; down 104 80 - 1 1; move 216 160 - 1 1; up 216 160 - 1 1; dumppath; option custom 13 i:8; down 104 80 - 1 1; move 216 160 - 1 1; up 216 160 - 1 1; dumppath; option custom 13 i:9; down 104 80 - 1 1; move 216 160 - 1 1; up 216 160 - 1 1; dumppath; option custom 13 i:10; down 104 80 - 1 1; move 216 160 - 1 1; up 216 160 - 1 1; dumppath; option custom 13 i:11; down 104 80 - 1 1; move 216 160 - 1 1; up 216 160 - 1 1; dumppath",
+        // The type tools.
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; fg #ff2080c0; tool HorizontalType; options; down 112 88 - 1 1; move 176 136 - 1 1; up 176 136 - 1 1; dumpdoc; dumptool; options; typetext Hello\\nWorld; dumpdoc; endtext 1; dumpdoc; dumptool; options; undo; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool HorizontalType; option size 4 n:8; dumptool; down 104 80 - 1 1; move 152 120 - 1 1; up 152 120 - 1 1; typetext Abc; endtext 1; dumpdoc; down 120 96 - 1 1; up 120 96 - 1 1; dumptool; dumpdoc; typetext Changed; endtext 0; dumpdoc; down 120 96 - 1 1; typetext \\s\\s; endtext 1; dumpdoc; down 124 100 - 1 1; dumpdoc; typetext Abc def ghi jkl mno pqr stu vwx yz0 123; down 132 108 - 1 1; dumpdoc; down 168 128 - 1 1; move 216 164 - 1 1; up 216 164 - 1 1; dumpdoc; endtext 1; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool HorizontalType; option size 4 n:8; down 104 80 - 1 1; move 176 128 - 1 1; up 176 128 - 1 1; typetext Hi; options; option style 2 i:1; option aa 8 i:0; option alignright 12 click; option tracking 16 n:50; option leading 18 n:1.5; option fauxbold 20 click; option underline 22 click; option allcaps 24 click; dumpdoc; option commit 27 click; dumpdoc; option orientation 0 click; option fauxitalic 21 click; option strikethrough 23 click; option aligncenter 11 click; option font 1 i:1; option size 4 n:12.5; dumpdoc; dumptool; options; select 0; option style 2 i:3; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool HorizontalType; down 104 80 - 1 1; move 176 128 - 1 1; up 176 128 - 1 1; typetext Gone; options; option cancel 26 click; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool VerticalType; options; down 104 80 - 1 1; move 176 152 - 1 1; up 176 152 - 1 1; dumpdoc; typetext AB; endtext 1; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool HorizontalType; down 104 80 - 1 1; move 176 128 - 1 1; up 176 128 - 1 1; typetext Abc; endtext 1; down 120 96 - 1 1; typetext Xyz; undo; dumpdoc; typetext Xyz2; endtext 1; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; needsfonts; activate HorizontalTypeMask; tool HorizontalTypeMask; options; option size 4 n:16; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; dumpdoc; typetext AB; endtext 1; dumpdoc; dumptool; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext \\s\\s; endtext 1; dumpdoc; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext X; endtext 0; dumpdoc; option aa 8 i:0; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext W; endtext 1; dumpdoc; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext Mo; activate Move; dumpdoc; activate VerticalTypeMask; tool VerticalTypeMask; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext AB; endtext 1; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; needsfonts; tool HorizontalType; option size 4 n:10; down 112 128 - 1 1; up 112 128 - 1 1; dumpdoc; typetext Hi; endtext 1; dumpdoc; down 116 120 - 1 1; up 116 120 - 1 1; dumptool; endtext 1; down 216 80 - 1 1; up 216 80 - 1 1; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool HorizontalType; down 104 80 - 1 1; move 176 128 - 1 1; up 176 128 - 1 1; typetext Abc; push Snap; undo; redo; dumptool; endtext 0; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; activate HorizontalTypeMask; tool HorizontalTypeMask; down 104 80 - 1 1; move 176 128 - 1 1; up 176 128 - 1 1; typetext Abc; push Snap; undo; redo; dumptool; endtext 0; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool HorizontalType; down 104 80 - 1 1; move 176 128 - 1 1; up 176 128 - 1 1; typetext Abc; endtext 1; down 116 96 - 1 1; typetext Xyz; push Snap; undo; redo; endtext 0; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool HorizontalType; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext Abc; option size 4 n:6; deletelayer; dumpdoc; typetext Abcd; endtext 1; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; needsfonts; activate HorizontalTypeMask; tool HorizontalTypeMask; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext AB; option size 4 n:14; deletelayer; typetext ABC; endtext 1; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; needsfonts; activate HorizontalTypeMask; tool HorizontalTypeMask; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext AB; option size 4 n:14; option fauxbold 19 click; endtext 1; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; activate HorizontalTypeMask; tool HorizontalTypeMask; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext Abc; push Snap; deletelayer; undo; dumptool; endtext 0; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool HorizontalType; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext Abc; push Snap; deletelayer; undo; endtext 0; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; activate HorizontalTypeMask; tool HorizontalTypeMask; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext Abc; group 1; push Snap; selectlayers 1 2; deletelayer; undo; endtext 0; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; activate HorizontalTypeMask; tool HorizontalTypeMask; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext Abc; group 1; push Snap; selectlayers 1; deletelayer; undo; endtext 0; dumpdoc; dumptool",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; needsfonts; activate VerticalTypeMask; tool VerticalTypeMask; option size 4 n:4; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext A😀B; endtext 1; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; needsfonts; activate HorizontalTypeMask; tool HorizontalTypeMask; option size 4 n:8; option tracking 15 n:100; down 100 76 - 1 1; move 220 164 - 1 1; up 220 164 - 1 1; typetext A😀B; endtext 1; dumpdoc",
+        // Faux bold grows each glyph on its own: the I keeps its stem beside a glyph that winds the other way.
+        "doc 160 120; viewport 320 240 1; view 1 0 0 0; needsfonts; activate HorizontalTypeMask; tool HorizontalTypeMask; option font 1 i:2; option size 4 n:90; option fauxbold 19 click; down 82 62 - 1 1; move 238 178 - 1 1; up 238 178 - 1 1; typetext I\u042D; endtext 1; dumpdoc",
         // The path tools.
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Pen; options; down 112 88 - 1 1; up 112 88 - 1 1; down 144 88 - 1 1; move 152 104 - 1 1; up 152 104 - 1 1; down 144 132 S 1 1; up 144 132 S 1 1; dumppath; down 114 88 - 1 1; move 104 96 - 1 1; up 104 96 - 1 1; dumppath; key Enter -; dumppath; down 176 88 - 1 1; up 176 88 - 1 1; down 208 88 - 1 1; up 208 88 - 1 1; key Escape -; dumppath",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Pen; down 112 88 - 1 1; up 112 88 - 1 1; down 176 88 - 1 1; up 176 88 - 1 1; down 144 144 - 1 1; move 160 152 - 1 1; up 160 152 - 1 1; down 112 88 - 1 1; up 112 88 - 1 1; dumppath; down 144 88 - 1 1; up 144 88 - 1 1; dumppath; down 144 88 - 1 1; up 144 88 - 1 1; dumppath; down 144 144 A 1 1; up 144 144 A 1 1; dumppath; down 176 88 A 1 1; move 184 80 A 1 1; up 184 80 A 1 1; dumppath; down 184 80 C 1 1; move 192 72 C 1 1; up 192 72 C 1 1; down 176 88 C 1 1; move 180 96 CA 1 1; up 180 96 CA 1 1; dumppath; option autoadddelete 2 b:0; option rubberband 3 b:0; options; down 144 88 - 1 1; up 144 88 - 1 1; dumppath",
@@ -316,6 +394,9 @@ static class Part13
             RunManager(n, ManagerScenarios[n], sb);
         }
         File.WriteAllText(Path.Combine(output, "tools_cases.txt"), cases.ToString());
+        // The Type tools' font list, which the Rust test's host hands its tools.
+        string[] fonts = (string[])typeof(TypeTool).GetField("FontFamilies", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+        File.WriteAllText(Path.Combine(output, "tools_fonts.txt"), string.Concat(fonts.Select(f => f + "\n")));
         File.WriteAllText(Path.Combine(output, "tools.txt"), sb.ToString().ReplaceLineEndings("\n"));
     }
 
@@ -348,6 +429,7 @@ static class Part13
                         ShapeTool.Stroke = null;
                         ShapeTool.StrokeWidth = 3;
                         ShapeTool.StrokeAlign = StrokePosition.Center;
+                        new TextLayer("settings").CopyTextPropertiesTo(TypeTool.Settings);
                         PhotoDocument doc = new(w, h, 72, createBackground: false) { Title = "Test" };
                         doc.Root.Add(Raster("Base", 0, w, h));
                         doc.ActiveLayer = doc.Root.Children[0];
@@ -532,6 +614,23 @@ static class Part13
                     }
                 case "shapefill": ShapeTool.Fill = a[1] == "none" ? null : SKColor.Parse(a[1]); continue;
                 case "shapestroke": ShapeTool.Stroke = a[1] == "none" ? null : SKColor.Parse(a[1]); continue;
+                // The text box's TextChanged.
+                case "typetext": host.Editing!.Text = raw.Trim()[9..].Replace("\\n", "\n").Replace("\\s", " "); host.Editing.Invalidate(); host.InvalidateCanvas(); break;
+                case "endtext": host.EndTextEditing(a[1] == "1"); break;
+                case "redo": host.Document!.History.Redo(); break;
+                // EditorCommands.DeleteLayers, which needs the window; its document side.
+                case "deletelayer":
+                    {
+                        PhotoDocument doc = host.Document!;
+                        List<Layer> selected = doc.SelectedLayers.ToList();
+                        foreach (Layer gone in selected) doc.RemoveLayer(gone);
+                        doc.History.Push(selected.Count > 1 ? ShareX.PhotoEditor.Localization.Strings.EditorCommands_DeleteLayers : ShareX.PhotoEditor.Localization.Strings.EditorCommands_DeleteLayer);
+                        host.InvalidateCanvas();
+                        break;
+                    }
+                case "push": host.Document!.History.Push(a[1]); break;
+                // The case compares only where its fonts are installed.
+                case "needsfonts": continue;
                 case "guide": host.Document!.Guides.Add(new Guide(a[1] == "h", float.Parse(a[2], CultureInfo.InvariantCulture))); continue;
                 case "layer":
                     {
@@ -559,6 +658,7 @@ static class Part13
                             RulerTool r => $"ruler {(F(r, "_a") is SKPoint pa ? Bits(pa.X, pa.Y) : "-")} {(F(r, "_b") is SKPoint pb ? Bits(pb.X, pb.Y) : "-")} {Bits(r.Angle)} {Bits(r.Length)}",
                             SliceSelectTool s => $"selected={(s.Selected is SliceItem item ? host.Document!.Slices.IndexOf(item) : -1)}",
                             TransformTool ft => $"transform active={(ft.IsActive ? 1 : 0)} quad={string.Join(" ", ((SKPoint[])F(ft, "_quad")!).Select(c => Bits(c.X, c.Y)))} source={Bits(((SKRect)F(ft, "_source")!).Left, ((SKRect)F(ft, "_source")!).Top, ((SKRect)F(ft, "_source")!).Right, ((SKRect)F(ft, "_source")!).Bottom)} mode={ft.ForcedMode} interpolation={ft.Interpolation} tool={manager.Active.Id} previous={manager.Previous?.Id.ToString() ?? "-"}",
+                            TypeTool tt => $"type editing={(host.IsTextEditing ? 1 : 0)} new={(host.IsTextEditing && host.EditingIsNew ? 1 : 0)} pending={(tt.HasPendingOperation ? 1 : 0)} tool={manager.Active.Id} selected=[{string.Join(",", host.Document!.AllLayers.Where(l => host.Document.SelectedLayerIds.Contains(l.Id)).Select(l => Q(l.Name)))}] settings={DescribeText(TypeTool.Settings)}",
                             MoveTool => $"move tool={manager.Active.Id} previous={manager.Previous?.Id.ToString() ?? "-"}",
                             _ => throw new InvalidOperationException(raw)
                         };
@@ -609,6 +709,10 @@ static class Part13
     static string DescribePath(VectorPath? path) => path == null ? "-" : path.FillType + ":" + string.Join("|", path.SubPaths.Select(s =>
         (s.Closed ? "c" : "o") + string.Join(";", s.Anchors.Select(a => $"{Bits(a.Point.X, a.Point.Y)},{Bits(a.In.X, a.In.Y)},{Bits(a.Out.X, a.Out.Y)},{(a.Smooth ? 1 : 0)}"))));
 
+    /// <summary>A text layer's properties for `dumpdoc` and `dumptool`.</summary>
+    static string DescribeText(TextLayer t) =>
+        $"{Q(t.Text)}:{Q(t.FontFamily)}:{string.Concat(new[] { t.Bold, t.Italic, t.FauxBold, t.FauxItalic, t.Underline, t.Strikethrough, t.AllCaps }.Select(b => b ? '1' : '0'))}:{Bits(t.FontSize)}:{Hex(t.Color)}:{t.Alignment}:{(t.Vertical ? 1 : 0)}:{Bits(t.Position.X, t.Position.Y)}:{Bits(t.BoxSize.Width, t.BoxSize.Height)}:{Bits(t.Tracking)}:{Bits(t.Leading)}:{t.AntiAlias}:{(t.Transform.IsIdentity ? 1 : 0)}";
+
     /// <summary>The layer tree for `dumpdoc`: each layer's name and kind, with what the geometry tools change.</summary>
     static string Tree(GroupLayer group) => "[" + string.Join(",", group.Children.Select(Describe)) + "]";
 
@@ -617,6 +721,7 @@ static class Part13
         RasterLayer r => $"raster:{Hash(Rgba(r.Surface.Bitmap))}@{r.Offset.X},{r.Offset.Y},{r.Surface.Width}x{r.Surface.Height}",
         GroupLayer g => $"group:{(g.ArtboardBounds is SKRectI b ? $"{b.Left},{b.Top},{b.Right},{b.Bottom}" : "-")}:{Hex(g.ArtboardBackground)}:{g.BlendMode}:{Tree(g)}",
         ShapeLayer sh => $"shape:{(sh.FillColor is SKColor fc ? Hex(fc) : "-")}:{(sh.StrokeColor is SKColor sc ? Hex(sc) : "-")}:{Bits(sh.StrokeWidth)}:{sh.StrokeAlignment}:{DescribePath(sh.Path)}",
+        TextLayer t => $"text:{(t.Visible ? 1 : 0)}:{DescribeText(t)}",
         FrameLayer f => $"frame:{Bits(f.Frame.Left, f.Frame.Top, f.Frame.Right, f.Frame.Bottom)}:{(f.Ellipse ? 1 : 0)}:{(f.Content is PixelSurface c ? Hash(Rgba(c.Bitmap)) + "@" + c.Width + "x" + c.Height : "-")}:{Bits(f.ContentRect.Left, f.ContentRect.Top, f.ContentRect.Right, f.ContentRect.Bottom)}",
         _ => layer.Kind.ToString()
     };
@@ -867,6 +972,36 @@ static class Part13Bench
             });
         }
         ShapeTool.Mode = ShapeToolMode.Shape;
+        Tool("type mask, two lines at 120 px, committed", ToolId.HorizontalTypeMask, (t, at) =>
+        {
+            Part13.TestHost host = (Part13.TestHost)t.Host();
+            host.Tools.Select(ToolId.HorizontalTypeMask);
+            TypeTool.Settings.FontSize = 120;
+            t.PointerDown(at(160, 90, 0)); t.PointerMove(at(1760, 990, 0)); t.PointerUp(at(1760, 990, 0));
+            host.Editing!.Text = "The quick brown fox\njumps over the lazy dog";
+            host.Editing.Invalidate();
+            host.EndTextEditing(true);
+        });
+        foreach (float tracking in new[] { 0f, 50f })
+        {
+            double best = double.MaxValue;
+            for (int r = 0; r < 4; r++)
+            {
+                PhotoDocument d = new(w, h, 72, createBackground: false);
+                d.Root.Add(new TextLayer("Text")
+                {
+                    Text = string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", 22)),
+                    FontSize = 24,
+                    Tracking = tracking,
+                    Position = new SKPoint(100, 100),
+                    BoxSize = new SKSize(1600, 900)
+                });
+                Stopwatch sw = Stopwatch.StartNew();
+                using SKBitmap flat = Compositor.Flatten(d);
+                if (r > 0) best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
+            }
+            Console.WriteLine($"text layer, 990 characters at 24 px, tracking {tracking}, flattened: {best:0.0} ms");
+        }
         Tool("artboard around the layer", ToolId.Artboard, (t, at) =>
         {
             t.PointerDown(at(0, 0, 0)); t.PointerMove(at(1920, 1080, 0)); t.PointerUp(at(1920, 1080, 0));

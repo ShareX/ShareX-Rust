@@ -244,7 +244,7 @@ fn format1(template: &str, arg: &str) -> String {
 }
 
 /// `EditableRaster`: the active pixel layer that can be edited, or the message saying why not.
-fn editable_raster(doc: &PhotoDocument, action: &str) -> Result<LayerId, String> {
+pub(crate) fn editable_raster(doc: &PhotoDocument, action: &str) -> Result<LayerId, String> {
     match doc.active() {
         Some(l) if l.is_raster() && l.can_edit_pixels() => Ok(l.id()),
         Some(l) if l.is_raster() => Err(format1(tr(s::EditorCommands_CannotActionLayerLocked), action)),

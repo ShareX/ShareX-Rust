@@ -77,6 +77,13 @@ pub struct TextRun {
     pub width: f32,
 }
 
+/// The text a character at a time as C#'s `foreach (char c in text)` goes: one item per UTF-16 unit. Each half of a
+/// surrogate pair is a lone surrogate, which Skia's UTF-16 decoding measures as nothing and does not draw, so it is an
+/// empty string here.
+fn utf16_units(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.chars().flat_map(|c| if c.len_utf16() == 2 { vec![String::new(), String::new()] } else { vec![c.to_string()] })
+}
+
 /// A text layer's content (`TextLayer`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextContent {
@@ -177,8 +184,7 @@ impl TextContent {
             let mut column_x = p.x + if self.is_paragraph() { self.box_size.width - line_height } else { 0.0 };
             for paragraph in &paragraphs {
                 let mut y = p.y + ascent;
-                for c in paragraph.chars() {
-                    let s = c.to_string();
+                for s in utf16_units(paragraph) {
                     let w = font.measure_text(&s);
                     if self.is_paragraph() && y - ascent + line_height > p.y + self.box_size.height && y > p.y + ascent {
                         column_x -= line_height;
@@ -240,25 +246,23 @@ impl TextContent {
         width
     }
 
-    /// Adds a run's outlines, a character at a time with tracking.
+    /// Adds a run's outlines as `GetTextPath` builds them, a character at a time with tracking.
     fn append_run(&self, pb: &mut PathBuilder, font: &Font, text: &str, origin: Point) {
         if self.tracking == 0.0 {
-            font.append_text_path(pb, text, origin);
+            font.append_text_path_as_path(pb, text, origin);
             return;
         }
-        let mut x = origin.x;
-        let extra = self.font_size * self.tracking / 1000.0;
-        for c in text.chars() {
-            let s = c.to_string();
-            font.append_text_path(pb, &s, Point::new(x, origin.y));
-            x += font.measure_text(&s) + extra;
-        }
+        font.for_each_glyph_path(text, origin, font.path_embolden_width(), Some(self.tracking_space()), |path| pb.push_path(&path));
     }
 
-    /// The text's outline in document coordinates with the layer transform (`GetTextPath`); with fake bold, Skia's
-    /// stroke-and-fill outline. Affine transforms only: a perspective transform gives `None`. Skia reverses an
-    /// outline that winds counter-clockwise before adding the stroke; TrueType glyphs (Segoe UI, Arial) never do, so
-    /// this does not, and fake bold on a CFF font's path keeps a hole along the inside of the stroke.
+    /// The space tracking adds after each character.
+    fn tracking_space(&self) -> f32 {
+        self.font_size * self.tracking / 1000.0
+    }
+
+    /// The text's outline in document coordinates with the layer transform (`GetTextPath`); with fake bold, each
+    /// glyph's stroke-and-fill outline, as Skia's ([`Font::append_text_path_as_path`]). Affine transforms only: a
+    /// perspective transform gives `None`.
     pub fn text_path(&self) -> Option<Path> {
         let font = self.font();
         let mut pb = PathBuilder::new();
@@ -267,16 +271,7 @@ impl TextContent {
                 self.append_run(&mut pb, &font, &run.text, run.origin);
             }
         }
-        let mut path = pb.finish()?;
-        if font.embolden {
-            let stroke = Stroke { width: font.embolden_width(), ..Stroke::default() };
-            if let Some(outline) = path.stroke(&stroke, 1.0) {
-                let mut both = PathBuilder::new();
-                both.push_path(&path);
-                both.push_path(&outline);
-                path = both.finish()?;
-            }
-        }
+        let path = pb.finish()?;
         if self.transform.is_identity() { Some(path) } else { path.transform(self.transform_around_block().to_transform()?) }
     }
 
@@ -335,16 +330,11 @@ impl TextContent {
         let font = self.font();
         let mut fill = paint(self.color);
         fill.anti_alias = self.anti_alias != TextAntiAlias::None;
-        let bold = font.embolden.then(|| Stroke { width: font.embolden_width(), ..Stroke::default() });
         for run in self.layout(&font) {
-            let mut pb = PathBuilder::new();
-            self.append_run(&mut pb, &font, &run.text, run.origin);
-            if let Some(path) = pb.finish() {
-                fill_through(target, &path, &fill, transform);
-                if let Some(stroke) = &bold {
-                    stroke_through(target, &path, &fill, stroke, transform);
-                }
-            }
+            // Each glyph blends on its own, so overlapping characters build up, as in C#; faux bold glyphs come grown,
+            // each filled once as one shape with its stroke.
+            let tracking = (self.tracking != 0.0).then(|| self.tracking_space());
+            font.for_each_glyph_path(&run.text, run.origin, font.embolden_width(), tracking, |path| fill_through(target, &path, &fill, transform));
             if !self.vertical && (self.underline || self.strikethrough) && run.width > 0.0 {
                 let thickness = (self.font_size / 15.0).max(1.0);
                 let line = Stroke { width: thickness, line_cap: LineCap::Butt, ..Stroke::default() };

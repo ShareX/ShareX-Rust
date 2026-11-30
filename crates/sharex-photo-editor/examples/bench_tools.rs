@@ -15,6 +15,9 @@ struct BenchHost {
     document: Option<PhotoDocument>,
     view: Option<DocumentView>,
     busy: Option<(ToolId, BusyResult)>,
+    editing: Option<sharex_photo_editor::tools::TextEditing>,
+    /// The active tool, which ending the text editing reads.
+    tool: ToolId,
 }
 
 impl EditorHost for BenchHost {
@@ -78,6 +81,22 @@ impl EditorHost for BenchHost {
         Default::default()
     }
     fn set_settings(&mut self, _: sharex_photo_editor::tools::ToolSettings) {}
+    fn is_text_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+    fn begin_text_editing(&mut self, layer: sharex_photo_editor::LayerId, is_new: bool) {
+        self.end_text_editing(true);
+        self.editing = sharex_photo_editor::tools::TextEditing::begin(self, layer, is_new);
+        if self.editing.is_some() {
+            sharex_photo_editor::tools::TextEditing::announce(self);
+        }
+    }
+    fn end_text_editing(&mut self, commit: bool) {
+        if let Some(e) = self.editing.take() {
+            let tool = self.tool;
+            e.end(self, tool, commit);
+        }
+    }
 }
 
 /// Times a tool's events on a fresh 1920 x 1080 document at 100%, best of `runs` after one warm-up.
@@ -86,7 +105,7 @@ fn tool(image: &Pixmap, name: &str, id: ToolId, runs: usize, run: &dyn Fn(&mut d
 }
 
 /// [`tool`] through the manager, for the tools that hand events to each other.
-fn managed(image: &Pixmap, name: &str, runs: usize, run: &dyn Fn(&mut ToolManager, &mut dyn EditorHost)) {
+fn managed(image: &Pixmap, name: &str, runs: usize, run: &dyn Fn(&mut ToolManager, &mut BenchHost)) {
     let mut best = f64::MAX;
     for r in 0..=runs {
         let mut doc = PhotoDocument::with_options(W, H, 72.0, false, None);
@@ -98,7 +117,7 @@ fn managed(image: &Pixmap, name: &str, runs: usize, run: &dyn Fn(&mut ToolManage
         doc.init_history("Open");
         let mut view = DocumentView::new(W, H);
         (view.viewport_width, view.viewport_height) = (W as f64, H as f64);
-        let mut host = BenchHost { document: Some(doc), view: Some(view), busy: None };
+        let mut host = BenchHost { document: Some(doc), view: Some(view), busy: None, editing: None, tool: ToolId::Move };
         let mut manager = ToolManager::new(&host);
         let start = Instant::now();
         run(&mut manager, &mut host);
@@ -340,6 +359,42 @@ fn main() {
             m.pointer_move(h, &at(1760.0, 990.0));
             m.pointer_up(h, &at(1760.0, 990.0));
         });
+    }
+    managed(&image, "type mask, two lines at 120 px, committed", 3, &|m, h| {
+        m.select(h, ToolId::HorizontalTypeMask);
+        h.tool = m.active_id();
+        m.set_option(h, "size", OptionValue::Number(120.0));
+        m.pointer_down(h, &at(160.0, 90.0));
+        m.pointer_move(h, &at(1760.0, 990.0));
+        m.pointer_up(h, &at(1760.0, 990.0));
+        let mut editing = h.editing.take().unwrap();
+        editing.set_text(h, "The quick brown fox\njumps over the lazy dog");
+        h.editing = Some(editing);
+        h.end_text_editing(true);
+    });
+    // A text layer of 990 characters at 24 px in a paragraph box, flattened, without and with tracking.
+    for tracking in [0.0f32, 50.0] {
+        let mut best = f64::MAX;
+        for r in 0..4 {
+            let mut doc = PhotoDocument::with_options(W, H, 72.0, false, None);
+            let root = doc.root().id();
+            let text = sharex_photo_editor::text::TextContent {
+                text: "The quick brown fox jumps over the lazy dog. ".repeat(22),
+                font_size: 24.0,
+                tracking,
+                position: Point::new(100.0, 100.0),
+                box_size: sharex_photo_editor::Size::new(1600.0, 900.0),
+                ..sharex_photo_editor::text::TextContent::default()
+            };
+            doc.add_to_group(root, Layer::text("Text", text), None);
+            let start = Instant::now();
+            let flat = compositor::flatten(&doc);
+            if r > 0 {
+                best = best.min(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            std::hint::black_box(flat);
+        }
+        println!("text layer, 990 characters at 24 px, tracking {tracking}, flattened: {best:.1} ms");
     }
     tool(&image, "artboard around the layer", ToolId::Artboard, 3, &|t, h| {
         t.pointer_down(h, &at(0.0, 0.0));
