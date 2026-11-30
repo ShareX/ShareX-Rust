@@ -624,7 +624,7 @@ pub static CATEGORIES: &[CategoryDef] = &[
             page!("dropbox", "Dropbox", "Dropbox"),
             page!("onedrive", "OneDrive", "OneDrive"),
             page!("google-drive", "Google Drive", "GoogleDrive"),
-            page!("puush", "Puush", "Puush"),
+            page!("puush", "puush", "Puush"),
             page!("box", "Box", "Box"),
             page!("mega", "MEGA", "Mega"),
             page!("amazon-s3", "Amazon S3", "AmazonS3"),
@@ -670,6 +670,7 @@ pub static CATEGORIES: &[CategoryDef] = &[
 ];
 
 /// The page `id` and its category.
+#[cfg(test)]
 pub fn page(id: &str) -> Option<(&'static CategoryDef, &'static PageDef)> {
     CATEGORIES.iter().find_map(|c| c.pages.iter().find(|p| p.id == id).map(|p| (c, p)))
 }

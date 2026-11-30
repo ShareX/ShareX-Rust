@@ -13,7 +13,7 @@ use crate::destination_accounts::{self as accounts, Pending};
 use crate::destination_pages::{self as pages, Accounts, Editor, Kind, Section, Step};
 use crate::state::AppState;
 use gpui::{
-    App, AppContext, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    App, AppContext, Entity, Global, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, WindowHandle, div, prelude::FluentBuilder, px,
 };
 use serde_json::Value;

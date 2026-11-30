@@ -169,7 +169,7 @@ fn run<T: Send + 'static>(
     let ui = ui.clone();
     cx.spawn(async move |cx| {
         let result = work.await;
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             if !ui.read(cx).is_current(page, generation) {
                 return;
             }

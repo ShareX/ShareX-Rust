@@ -10,7 +10,7 @@ mod report;
 #[cfg(feature = "routes-ui")]
 pub use report::{show_migration_report, MigrationReportSection, MigrationReportView};
 
-use gpui::{div, px, App, FontWeight, InteractiveElement, ParentElement, Styled, Window};
+use gpui::{div, px, App, FontWeight, ParentElement, Styled, Window};
 use sharex_theme::Palette;
 use sharex_ui::controls::{text_button_frame, ButtonContent};
 use sharex_ui::hsla;

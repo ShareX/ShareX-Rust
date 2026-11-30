@@ -1,0 +1,303 @@
+use super::*;
+use std::collections::HashSet;
+
+/// The pages, flattened.
+fn all_pages() -> impl Iterator<Item = (&'static CategoryDef, &'static PageDef)> {
+    CATEGORIES.iter().flat_map(|c| c.pages.iter().map(move |p| (c, p)))
+}
+
+/// The page that shows property `name` (`BuildPages`: the first page whose prefixes match, in navigation order).
+fn page_of(name: &str) -> Option<&'static str> {
+    all_pages().find(|(_, p)| page_members(p).any(|m| m.name == name)).map(|(_, p)| p.id)
+}
+
+/// The labels of every editor page `id` builds, with the cards' titles.
+fn labels_of(id: &str) -> Vec<String> {
+    let (_, def) = page(id).unwrap();
+    let mut labels = Vec::new();
+    for section in sections(def) {
+        match section {
+            Section::List { title, accounts } => {
+                labels.push(title);
+                labels.extend(account_editors(accounts, 0).into_iter().map(|e| e.label));
+            }
+            Section::Card { title, editors } => {
+                labels.push(title);
+                labels.extend(editors.into_iter().map(|e| e.label));
+            }
+        }
+    }
+    labels
+}
+
+#[test]
+fn the_navigation_has_the_four_groups_and_48_pages_in_the_csharp_order() {
+    let groups: Vec<&str> = CATEGORIES.iter().map(|c| c.id).collect();
+    assert_eq!(groups, ["image-uploaders", "text-uploaders", "file-uploaders", "url-shorteners"]);
+    let counts: Vec<usize> = CATEGORIES.iter().map(|c| c.pages.len()).collect();
+    assert_eq!(counts, [6, 8, 28, 6]);
+    let ids: HashSet<&str> = all_pages().map(|(_, p)| p.id).collect();
+    assert_eq!(ids.len(), 48, "page ids are unique");
+    let first: Vec<&str> = CATEGORIES.iter().map(|c| c.pages[0].id).collect();
+    assert_eq!(first, ["imgur", "pastebin", "ftp", "bitly"]);
+}
+
+/// `DestinationSettingsViewModel.Categories`, read from the C# file: every page's id, title and prefix, in order.
+#[test]
+fn the_pages_match_the_csharp_view_model() {
+    let source = include_str!("../../../legacy/ShareX.UploadersLib/Presentation/DestinationSettings/DestinationSettingsViewModel.cs");
+    let mut csharp = Vec::new();
+    for call in source.split("Page(\"").skip(1) {
+        let quoted: Vec<&str> = call.split('"').step_by(2).take(3).collect();
+        csharp.push((quoted[0].to_string(), quoted[1].to_string(), quoted[2].to_string()));
+    }
+    // The Shared folder page is made with its resource title and two prefixes.
+    assert!(source.contains("new DestinationPageDefinition(\"shared-folder\", Localization.Strings.DestinationSettings_Page_Shared_folder,"));
+    assert!(source.contains("[\"LocalhostAccount\", \"LocalhostSelected\"]"));
+    let rust: Vec<(String, String, String)> = all_pages()
+        .filter(|(_, p)| p.id != "shared-folder")
+        .map(|(_, p)| (p.id.to_string(), p.title.text().to_string(), p.prefixes[0].to_string()))
+        .collect();
+    assert_eq!(rust, csharp);
+    let (_, shared) = page("shared-folder").unwrap();
+    assert_eq!(shared.prefixes, ["LocalhostAccount", "LocalhostSelected"]);
+    let order: Vec<&str> = CATEGORIES[2].pages.iter().map(|p| p.id).collect();
+    assert_eq!(&order[order.len() - 2..], ["shared-folder", "email"]);
+}
+
+/// The properties of `UploadersConfig.cs`, in declaration order.
+#[test]
+fn the_property_list_matches_uploaders_config_cs() {
+    let source = include_str!("../../../legacy/ShareX.UploadersLib/UploadersConfig.cs");
+    let mut csharp = Vec::new();
+    for line in source.lines().map(str::trim).filter(|l| l.starts_with("public ") && l.contains("{ get;")) {
+        let before = line.split('{').next().unwrap().trim();
+        csharp.push(before.rsplit(' ').next().unwrap().to_string());
+    }
+    let rust: Vec<&str> = CONFIG.iter().map(|m| m.name).collect();
+    assert_eq!(rust, csharp);
+}
+
+/// Every property a page edits is one `UploadersConfig.json` holds under that name, so an edit lands in the file.
+#[test]
+fn every_shown_property_is_in_the_settings_json() {
+    let json = {
+        let _all = sharex_uploaders::oauth::legacy_file_guard();
+        serde_json::to_value(UploadersConfig::default()).unwrap()
+    };
+    let mut missing = Vec::new();
+    for (_, def) in all_pages() {
+        for section in sections(def) {
+            let editors = match section {
+                Section::List { accounts, .. } => {
+                    assert!(json.get(accounts.property()).is_some_and(Value::is_array), "{}", accounts.property());
+                    continue;
+                }
+                Section::Card { editors, .. } => editors,
+            };
+            for editor in editors {
+                // A class whose value is null is not shown by C# either; its members are checked through a default.
+                let parent = at(&json, &editor.path[..editor.path.len() - 1]);
+                if parent.is_some_and(|p| !p.is_null()) && at(&json, &editor.path).is_none() {
+                    missing.push(format!("{:?}", editor.path));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "not in UploadersConfig.json: {missing:?}");
+}
+
+/// One known property of each group lands on its page, by the page's prefixes and ignoring case.
+#[test]
+fn an_image_uploader_property_lands_on_its_page() {
+    assert_eq!(page_of("ImgurDirectLink"), Some("imgur"));
+    assert_eq!(page_of("VgymeUserKey"), Some("vgyme"));
+    assert_eq!(page_of("CheveretoDirectURL"), Some("chevereto"));
+}
+
+#[test]
+fn a_text_uploader_property_lands_on_its_page() {
+    assert_eq!(page_of("Paste_eeEncryptPaste"), Some("paste-ee"));
+    assert_eq!(page_of("GistRawURL"), Some("gist"));
+    assert_eq!(page_of("PrivateBinSettings"), Some("privatebin"));
+}
+
+#[test]
+fn a_file_uploader_property_lands_on_its_page() {
+    assert_eq!(page_of("B2BucketName"), Some("backblaze-b2"));
+    assert_eq!(page_of("FTPSelectedImage"), Some("ftp"));
+    assert_eq!(page_of("LocalhostSelectedFiles"), Some("shared-folder"));
+    // "Localhostr" is the Hostr page's prefix; the Shared folder page's are longer, so they don't take it.
+    assert_eq!(page_of("LocalhostrDirectURL"), Some("hostr"));
+    assert_eq!(page_of("LithiioSettings"), Some("lobfile"));
+}
+
+#[test]
+fn a_url_shortener_property_lands_on_its_page() {
+    assert_eq!(page_of("PolrIsSecret"), Some("polr"));
+    assert_eq!(page_of("ZeroWidthShortenerToken"), Some("zero-width"));
+    assert_eq!(page_of("KuttSettings"), Some("kutt"));
+}
+
+/// The prefix match ignores case (`StringComparison.OrdinalIgnoreCase`): "YouTube" takes `YouTubeShowDialog`.
+#[test]
+fn prefixes_ignore_case() {
+    let def = PageDef { id: "x", title: Title::Text("x"), prefixes: &["youtube"] };
+    assert!(page_members(&def).any(|m| m.name == "YouTubeShowDialog"));
+}
+
+#[test]
+fn authentication_and_hidden_members_are_never_shown() {
+    for (_, def) in all_pages() {
+        for label in labels_of(def.id) {
+            let lower = label.to_ascii_lowercase();
+            // Only a member named exactly `UserKey` or `Auth_token` is hidden; vgy.me's `VgymeUserKey` shows, as in C#.
+            assert!(!lower.contains("oauth"), "{}: {label}", def.id);
+        }
+    }
+    assert!(!labels_of("imageshack").iter().any(|l| l == "Auth token" || l == "Auth Token"));
+    assert!(!labels_of("pastebin").iter().any(|l| l == "User Key"));
+    assert_eq!(page_of("CustomUploadersList"), None);
+    assert_eq!(page_of("MegaSessionID"), None);
+}
+
+#[test]
+fn the_labels_drop_the_prefix_and_split_words_like_format_label() {
+    let labels = labels_of("dropbox");
+    // `FormatLabel` splits words and keeps their capitals unless a `DestinationSettings_Field_*` resource names it.
+    assert_eq!(labels, ["Settings", "Upload Path", "Auto Create Shareable Link", "Use Direct Link"].map(String::from));
+    let b2 = labels_of("backblaze-b2");
+    // `DestinationSettings_Field_Application_Key_Id` names this one.
+    assert!(b2.contains(&"Application key ID".to_string()), "{b2:?}");
+    assert!(labels_of("pastebin").contains(&"Settings".to_string()));
+}
+
+#[test]
+fn a_page_with_a_class_gets_a_card_titled_settings() {
+    let (_, def) = page("kutt").unwrap();
+    let titles: Vec<String> = sections(def)
+        .into_iter()
+        .map(|s| match s {
+            Section::Card { title, .. } | Section::List { title, .. } => title,
+        })
+        .collect();
+    assert_eq!(titles, ["Settings"]);
+}
+
+#[test]
+fn the_shared_folder_page_has_the_account_list_then_its_selections() {
+    let (_, def) = page("shared-folder").unwrap();
+    let sections = sections(def);
+    assert!(matches!(&sections[0], Section::List { accounts: Accounts::SharedFolder, title } if title == "Accounts"));
+    let Section::Card { editors, .. } = &sections[1] else { panic!("no settings card") };
+    let names: Vec<&str> = editors.iter().map(|e| e.member.name).collect();
+    assert_eq!(names, ["LocalhostSelectedImages", "LocalhostSelectedText", "LocalhostSelectedFiles"]);
+}
+
+#[test]
+fn secrets_are_masked() {
+    let (_, def) = page("seafile").unwrap();
+    let Some(Section::Card { editors, .. }) = sections(def).into_iter().last() else { panic!() };
+    let masked: Vec<&str> = editors.iter().filter(|e| is_secret(e.member)).map(|e| e.member.name).collect();
+    assert_eq!(masked, ["SeafileAuthToken", "SeafileEncryptedLibraryPassword", "SeafileSharePassword"]);
+}
+
+#[test]
+fn an_edit_writes_into_uploaders_config() {
+    let mut config = UploadersConfig::default();
+    set(&mut config, &[Step::Key("DropboxUploadPath")], Value::String("Shots/%y".into())).unwrap();
+    assert_eq!(get_text(&config, &[Step::Key("DropboxUploadPath")]), "Shots/%y");
+    set(&mut config, &[Step::Key("KuttSettings"), Step::Key("Domain")], Value::String("k.example".into())).unwrap();
+    assert_eq!(get_text(&config, &[Step::Key("KuttSettings"), Step::Key("Domain")]), "k.example");
+    set(&mut config, &[Step::Key("GoogleDriveIsPublic")], Value::Bool(true)).unwrap();
+    assert!(get_bool(&config, &[Step::Key("GoogleDriveIsPublic")]));
+    set_number(&mut config, INT, &[Step::Key("EmailSmtpPort")], 2525.4).unwrap();
+    assert_eq!(get_number(&config, &[Step::Key("EmailSmtpPort")]), 2525.0);
+}
+
+#[test]
+fn a_value_of_the_wrong_type_changes_nothing() {
+    let mut config = UploadersConfig::default();
+    let before = get(&config, &[Step::Key("EmailSmtpPort")]);
+    assert!(set(&mut config, &[Step::Key("EmailSmtpPort")], Value::String("x".into())).is_err());
+    assert_eq!(get(&config, &[Step::Key("EmailSmtpPort")]), before);
+}
+
+#[test]
+fn an_account_edit_writes_the_selected_account() {
+    let mut config = UploadersConfig::default();
+    Accounts::Ftp.add(&mut config);
+    Accounts::Ftp.add(&mut config);
+    set(&mut config, &[Step::Key("FTPAccountList"), Step::Index(1), Step::Key("Host")], Value::String("ftp.example".into())).unwrap();
+    assert_eq!(config.ftp_account_list[1].host.as_deref(), Some("ftp.example"));
+    assert_ne!(config.ftp_account_list[0].host.as_deref(), Some("ftp.example"));
+    Accounts::Ftp.duplicate(&mut config, 1);
+    assert_eq!(config.ftp_account_list.len(), 3);
+    assert_eq!(config.ftp_account_list[2].host.as_deref(), Some("ftp.example"));
+    Accounts::Ftp.remove(&mut config, 0);
+    assert_eq!(config.ftp_account_list.len(), 2);
+}
+
+#[test]
+fn a_choice_writes_the_enum_name() {
+    let mut config = UploadersConfig::default();
+    let index = BOX_ACCESS.index_of("Company");
+    set(&mut config, &[Step::Key("BoxShareAccessLevel")], Value::String(BOX_ACCESS.values[index].0.into())).unwrap();
+    assert_eq!(get_text(&config, &[Step::Key("BoxShareAccessLevel")]), "Company");
+}
+
+#[test]
+fn a_selection_out_of_range_shows_the_first_account() {
+    let mut config = UploadersConfig::default();
+    let path = [Step::Key("FTPSelectedImage")];
+    assert_eq!(selected_index(&config, Accounts::Ftp, &path), None);
+    Accounts::Ftp.add(&mut config);
+    set(&mut config, &path, Value::from(5)).unwrap();
+    assert_eq!(selected_index(&config, Accounts::Ftp, &path), Some(0));
+}
+
+/// An edit survives a save of `UploadersConfig.json` and a load of it, as closing and opening ShareX does.
+#[test]
+fn an_edit_survives_save_and_reload() {
+    let dir = scratch(line!());
+    let path = dir.join("UploadersConfig.json");
+    let mut config = UploadersConfig::default();
+    set(&mut config, &[Step::Key("ImmichURL")], Value::String("https://photos.example".into())).unwrap();
+    set(&mut config, &[Step::Key("PolrIsSecret")], Value::Bool(true)).unwrap();
+    Accounts::SharedFolder.add(&mut config);
+    set(&mut config, &[Step::Key("LocalhostAccountList"), Step::Index(0), Step::Key("Port")], Value::from(8080)).unwrap();
+    set(&mut config, &[Step::Key("PrivateBinSettings"), Step::Key("Format")], Value::String("Markdown".into())).unwrap();
+    config.save(&path, None).unwrap();
+
+    let loaded = UploadersConfig::load(&path, None);
+    assert_eq!(get_text(&loaded, &[Step::Key("ImmichURL")]), "https://photos.example");
+    assert!(get_bool(&loaded, &[Step::Key("PolrIsSecret")]));
+    assert_eq!(get_number(&loaded, &[Step::Key("LocalhostAccountList"), Step::Index(0), Step::Key("Port")]), 8080.0);
+    assert_eq!(get_text(&loaded, &[Step::Key("PrivateBinSettings"), Step::Key("Format")]), "Markdown");
+    assert_eq!(get_text(&loaded, &[Step::Key("LocalhostAccountList"), Step::Index(0), Step::Key("RemoteProtocol")]), "file");
+}
+
+/// Credentials a page edits are written to `UploadersConfig.json`, as C# ShareX writes them, not to a secret store.
+#[test]
+fn an_edited_credential_is_saved_in_the_settings_file() {
+    let dir = scratch(line!());
+    let path = dir.join("UploadersConfig.json");
+    let mut config = UploadersConfig::default();
+    set(&mut config, &[Step::Key("ImmichAPIKey")], Value::String("example-key".into())).unwrap();
+    config.save(&path, None).unwrap();
+    assert_eq!(UploadersConfig::load(&path, None).immich_api_key, "example-key");
+}
+
+#[test]
+fn choices_use_the_csharp_descriptions() {
+    assert_eq!(BOX_ACCESS.labels()[0], "Public - People with the link");
+    assert_eq!(S3_STORAGE_CLASS.labels().len(), 4);
+}
+
+/// An empty folder of this test's own, under the system's temporary folder.
+fn scratch(id: u32) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("sharex-{}-{}-{id}", module_path!().replace("::", "-"), std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
