@@ -30,6 +30,7 @@ enum Row {
 struct ShortcutsView {
     rows: Vec<Row>,
     scroll: gpui::ScrollHandle,
+    _focus: Vec<gpui::Subscription>,
 }
 
 /// The commands in the dialog's order: by the id's group, then by the text (`OrderBy(Id.Split('.')[0]).ThenBy(Text)`).
@@ -42,17 +43,55 @@ pub(crate) fn ordered_commands() -> Vec<&'static commands::CommandDef> {
     list
 }
 
+/// Avalonia's `Key` names a shortcut can end in (`KeyGesture.Parse` takes a `Key`, case aside), besides the letters,
+/// `D0` to `D9`, `NumPad0` to `NumPad9` and `F1` to `F24`.
+const KEY_NAMES: [&str; 46] = [
+    "Back", "Tab", "Enter", "Return", "Pause", "CapsLock", "Escape", "Space", "PageUp", "Prior", "PageDown", "Next", "End", "Home", "Left", "Up",
+    "Right", "Down", "Insert", "Delete", "Multiply", "Add", "Separator", "Subtract", "Decimal", "Divide", "OemSemicolon", "Oem1", "OemPlus",
+    "OemComma", "OemMinus", "OemPeriod", "OemQuestion", "Oem2", "OemTilde", "Oem3", "OemOpenBrackets", "Oem4", "OemPipe", "Oem5",
+    "OemCloseBrackets", "Oem6", "OemQuotes", "Oem7", "OemBackslash", "Oem102",
+];
+
+/// Whether `key` is a `Key` name.
+fn is_key_name(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    let numbered = |prefix: &str, max: u32| k.strip_prefix(prefix).and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n <= max && !k[prefix.len()..].starts_with('0') || k == format!("{prefix}0"));
+    (k.len() == 1 && k.chars().all(|c| c.is_ascii_lowercase()))
+        || numbered("d", 9)
+        || numbered("numpad", 9)
+        || k.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=24).contains(&n))
+        || KEY_NAMES.iter().any(|name| name.eq_ignore_ascii_case(key))
+}
+
+/// One gesture as the shortcut stores it: `+` as the key is `OemPlus` (`Ctrl++`), and the key must be a `Key` name;
+/// `None` for text `KeyGesture.Parse` wouldn't take.
+fn gesture(part: &str) -> Option<String> {
+    let part = part.trim();
+    let part = match part.strip_suffix("++") {
+        Some(head) => format!("{head}+OemPlus"),
+        None if part == "+" => "OemPlus".to_owned(),
+        None => part.to_owned(),
+    };
+    let g = sharex_photo_editor_ui::commands::parse(&part)?;
+    is_key_name(&g.key).then_some(part)
+}
+
 /// OK's rule for one command: `None` when the text is the standard shortcut (the custom one goes), `Some(text)` when it
-/// is blank or every part parses, and nothing changes otherwise.
+/// is blank or every part is a gesture (as stored), and nothing changes otherwise.
 pub(crate) fn shortcut_for(text: &str, standard: &str) -> Option<Option<String>> {
     let text = text.trim();
     if text == standard {
         return Some(None);
     }
-    if text.is_empty() || text.split(',').all(|part| sharex_photo_editor_ui::commands::parse(part.trim()).is_some()) {
-        return Some(Some(text.to_owned()));
+    if text.is_empty() {
+        return Some(Some(String::new()));
     }
-    None
+    let parts: Option<Vec<String>> = text.split(',').map(gesture).collect();
+    let stored = parts?.join(", ");
+    if stored == standard {
+        return Some(None);
+    }
+    Some(Some(stored))
 }
 
 /// Applies the dialog's boxes to the settings.
@@ -88,13 +127,22 @@ impl ShortcutsView {
                 rows.push(Row::Fixed(tr(text).to_owned(), keys));
             }
             rows.push(Row::Header(tr(s::Shortcuts_Commands).to_owned()));
+            let mut focus = Vec::new();
             for command in ordered_commands() {
                 let text = commands::gesture_of(command.id, settings).unwrap_or_default();
                 let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
                 boxes.borrow_mut().push((command.id, input.clone()));
+                // A box that takes the keyboard (Tab) comes into view, as Avalonia's `ScrollViewer` brings it.
+                let index = rows.len();
+                focus.push(cx.subscribe_in(&input, window, move |v: &mut ShortcutsView, _, e: &gpui::component::input::InputEvent, _, cx| {
+                    if let gpui::component::input::InputEvent::Focus = e {
+                        v.scroll.scroll_to_item(index);
+                        cx.notify();
+                    }
+                }));
                 rows.push(Row::Command(command.text().replace("...", "").replace('_', ""), input));
             }
-            ShortcutsView { rows, scroll: gpui::ScrollHandle::new() }
+            ShortcutsView { rows, scroll: gpui::ScrollHandle::new(), _focus: focus }
         })
     }
 }
@@ -128,7 +176,7 @@ impl Render for ShortcutsView {
                 }
             })
             .collect();
-        let list = div().id("px-shortcuts-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(div().mr(px(8.0)).flex().flex_col().gap(px(2.0)).children(rows));
+        let list = div().id("px-shortcuts-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).pr(px(8.0)).flex().flex_col().gap(px(2.0)).children(rows);
         let list = sharex_ui::scroll_bar::ScrollBarExt::vertical_scroll_bar(div().relative().flex_1().min_h_0().flex().child(list), &self.scroll, cx);
         div()
             .h(px(520.0))
@@ -204,6 +252,11 @@ mod tests {
         assert_eq!(shortcut_for(" Ctrl+Shift+N ", "Ctrl+N"), Some(Some("Ctrl+Shift+N".into())));
         assert_eq!(shortcut_for("", "Ctrl+N"), Some(Some(String::new())));
         assert_eq!(shortcut_for("Ctrl+Nonsense+", "Ctrl+N"), None);
+        // Only `Key` names; `+` as the key is `OemPlus`.
+        assert_eq!(shortcut_for("Ctrl+NoSuchKey", "Ctrl+N"), None);
+        assert_eq!(shortcut_for("Ctrl++", "Ctrl+N"), Some(Some("Ctrl+OemPlus".into())));
+        assert_eq!(shortcut_for("ctrl+shift+f12, Alt+D5", "Ctrl+N"), Some(Some("ctrl+shift+f12, Alt+D5".into())));
+        assert_eq!(shortcut_for("F25", "Ctrl+N"), None);
         let mut s = EditorSettings::default();
         apply(&mut s, &[("file.new", "Ctrl+Alt+N".into())]);
         assert_eq!(commands::gesture_of("file.new", &s).as_deref(), Some("Ctrl+Alt+N"));
