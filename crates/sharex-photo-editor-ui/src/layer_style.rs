@@ -207,7 +207,8 @@ impl Render for LayerStyleView {
             .mb(px(4.0))
             .flex()
             .flex_col()
-            .child(div().mb(px(10.0)).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(HEADER)).child(section.title.clone()))
+            // 13px Segoe UI's line (17.3) rounded up by layout to 18.
+            .child(div().h(px(18.0)).mb(px(10.0)).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(HEADER)).child(section.title.clone()))
             .child(section.form.clone());
         div().min_h(px(340.0)).flex().child(sidebar).child(detail)
     }
