@@ -73,14 +73,6 @@ pub(crate) fn drop_slot(y: f32, rows: usize) -> usize {
     ((y / ROW).round().max(0.0) as usize).min(rows)
 }
 
-/// A cache key from the values a picture depends on.
-pub(crate) fn key_of(value: &impl std::hash::Hash) -> u64 {
-    use std::hash::Hasher;
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    value.hash(&mut h);
-    h.finish()
-}
-
 /// `{opacity * 100 / 255}%`, with C#'s integer division.
 fn percent(opacity: i32) -> String {
     format!("{}%", opacity * 100 / 255)
@@ -267,7 +259,7 @@ impl PixelEditorWindow {
         if let Some(sprite) = self.editor.sprite() {
             let frame = sprite.active_frame();
             // A stroke paints its buffer in place: its commit is a new history revision, which is in the key too.
-            let version = key_of(&(sprite.version(), sprite.history().revision()));
+            let version = crate::thumbs::key_of(&(sprite.version(), sprite.history().revision()));
             let active_id = sprite.active_layer();
             let listed: Vec<_> = sprite.root().rows(false).iter().map(|l| (l.id, l.name.clone(), l.visible, l.locked, l.opacity, matches!(&l.kind, LayerKind::Group(g) if g.collapsed), l.is_group())).collect();
             count = listed.len();

@@ -141,6 +141,7 @@ impl PixelEditorWindow {
                 set.timeline_visible = true;
                 set.toolbar_visible = true;
                 set.options_visible = true;
+                self.reset_panels();
             }
             "view.fullScreen" => window.toggle_fullscreen(),
             "frame.loop" => set.loop_playback = !set.loop_playback,
@@ -151,6 +152,10 @@ impl PixelEditorWindow {
                 self.editor.set_status(status);
             }
             _ => log::warn!("Pixel editor: the {id} command is not ported yet"),
+        }
+        // `ApplyVisibility`: the dock column goes back to the saved width.
+        if matches!(id, "view.rulers" | "view.timeline" | "view.toolbar" | "view.options" | "view.resetPanels" | "view.fullScreen") {
+            self.apply_visibility();
         }
     }
 

@@ -161,7 +161,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             menu_headers: Default::default(),
             menu_recent: Vec::new(),
             closing_confirmed: false,
-            dock: crate::dock_view::DockState::new(&settings_panels),
+            dock: crate::dock_view::DockState::new(crate::dock::from_settings(&settings_panels)),
             layers: crate::layers_panel::LayersPanel::new(window, cx),
             side: Default::default(),
             outline: None,
@@ -1185,7 +1185,7 @@ impl Render for PhotoEditorWindow {
         }
         // The Layers panel says whether it was drawn; a drag or an open list there ends when it isn't.
         self.layers.drawn = false;
-        let dock = vis.dock.then(|| (self.dock_gutter(dock_width, cx), self.dock_view(window, cx)));
+        let dock = vis.dock.then(|| (crate::dock_view::dock_gutter(self, dock_width, cx), crate::dock_view::dock_view(self, window, cx)));
         if !self.layers.drawn {
             self.layers.hidden();
         }
@@ -1197,7 +1197,7 @@ impl Render for PhotoEditorWindow {
             .child(center)
             .when_some(dock, |d, (gutter, dock)| d.child(gutter).child(div().flex_none().w(px(dock_width)).h_full().child(dock)));
         let menu_layer = self.menu_layer(cx);
-        let dock_menu = self.dock_menu_layer(cx);
+        let dock_menu = crate::dock_view::dock_menu_layer(self, cx);
         div()
             .id("photo-editor")
             .track_focus(&self.focus)
@@ -1213,7 +1213,7 @@ impl Render for PhotoEditorWindow {
             .on_key_down(cx.listener(Self::on_key_down))
             // A tab's right press opens its menu on the release, wherever in the window that is; a release outside
             // it forgets the press.
-            .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| v.right_release(e.position, window, cx)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| crate::dock_view::right_release(v, e.position, window, cx)))
             .on_mouse_up_out(MouseButton::Right, cx.listener(|v, _: &gpui::MouseUpEvent, _, _| v.dock.forget_right_press()))
             // Tab is the window's focus action (`TogglePanels` in the reference, which takes it before focus moves).
             .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
