@@ -51,6 +51,10 @@ fn decode(bytes: &[u8], orient: bool) -> Result<Pixmap, String> {
     // Skia keeps the high byte of a 16-bit PNG's samples (libpng's `png_set_strip_16` for grey, its swizzler for
     // colour), where `image` rounds.
     let png = format == Some(image::ImageFormat::Png);
+    // Neither decoder may allocate past the limit: `image` sizes a PNG's buffer from its header before reading.
+    if png && png_over_limit(bytes) {
+        return Err("the image is too large to decode".into());
+    }
     let wide = png && png_strips_16(bytes);
     if wide && let Some(pixmap) = decode_cut_png(bytes) {
         return Ok(pixmap);
@@ -127,8 +131,7 @@ fn decode_cut_png(bytes: &[u8]) -> Option<Pixmap> {
     }
     let be = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
     let (w, h) = (be(16)?, be(20)?);
-    // The same limit as a whole decode: the rows in the reader's format (up to eight bytes a pixel) and the pixmap.
-    if w as u64 * h as u64 * 8 > MAX_DECODE_BYTES {
+    if png_over_limit(bytes) {
         return None;
     }
     let rows = read_png_rows(bytes, w, h)?;
@@ -211,6 +214,15 @@ fn read_png_rows(file: &[u8], w: u32, h: u32) -> Option<PngRows> {
         }
     }
     Some(PngRows { color, depth, raw, kept })
+}
+
+/// Whether a PNG's header asks for more than the decode limit: its pixels at up to eight bytes each (16-bit RGBA, as
+/// `image` and the row reader hold them).
+fn png_over_limit(bytes: &[u8]) -> bool {
+    let be = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as u64);
+    let (Some(w), Some(h)) = (be(16), be(20)) else { return false };
+    let per_pixel = if bytes.get(24) == Some(&16) { 8 } else { 4 };
+    w * h * per_pixel > MAX_DECODE_BYTES
 }
 
 /// Whether a PNG has 16-bit samples, which Skia cuts to their high byte: libpng's `png_set_strip_16` for grey, and
