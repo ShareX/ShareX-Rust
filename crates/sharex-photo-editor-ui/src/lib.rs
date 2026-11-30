@@ -37,6 +37,8 @@ pub mod thumbnails;
 pub mod view;
 pub mod wheel;
 mod actions;
+mod brush_picker;
+mod brush_tip;
 mod canvas;
 mod menu_bar;
 mod start_screen;

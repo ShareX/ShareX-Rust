@@ -15,7 +15,7 @@ use sharex_theme::photo_editor::colors as c;
 use sharex_theme::Rgba8;
 use sharex_ui::{hsla, icon};
 
-use crate::window::PhotoEditorWindow;
+use crate::window::{BarTip, PhotoEditorWindow};
 
 /// A tool button's cell (`ButtonWidth`, `ButtonHeight`: the wrap panel's item size) and the button in it.
 const CELL: (f32, f32) = (34.0, 31.0);
@@ -195,7 +195,7 @@ impl PhotoEditorWindow {
                 .py(px(2.0))
                 .rounded(px(3.0))
                 .hover(|s| s.bg(hsla(c::HOVER)))
-                .tooltip(crate::window::tooltip(tip))
+                .bar_tip(tip)
                 .on_click(cx.listener(|v, _, window, cx| {
                     if !v.tools.busy {
                         v.execute("window.toolsTwoColumns", window, cx);
@@ -250,7 +250,7 @@ impl PhotoEditorWindow {
             .justify_center()
             .when(checked, |d| d.bg(hsla(c::SELECTED)))
             .when(!checked, |d| d.hover(|s| s.bg(hsla(c::HOVER))))
-            .tooltip(crate::window::tooltip(tip))
+            .bar_tip(tip)
             .on_click(cx.listener(move |v, _, window, cx| {
                 if v.can_execute(command) {
                     v.execute(command, window, cx);
@@ -297,7 +297,7 @@ impl PhotoEditorWindow {
             .justify_center()
             .when(checked, |d| d.bg(hsla(c::SELECTED)))
             .when(!checked, |d| d.hover(|s| s.bg(hsla(c::HOVER))))
-            .tooltip(move |_, cx| cx.new(|_| ToolTip { title: title.clone(), hint: hint.clone() }).into())
+            .when(!crate::window::bar_tips_hidden(), |d| d.tooltip(move |_, cx| cx.new(|_| ToolTip { title: title.clone(), hint: hint.clone() }).into()))
             .on_click(cx.listener(move |v, _, window, cx| {
                 v.toolbar.hold = None;
                 if v.toolbar.flyout.is_none() {
@@ -394,6 +394,11 @@ impl PhotoEditorWindow {
         cx.notify();
     }
 
+    /// Whether a tool group's flyout is open.
+    pub(crate) fn toolbar_flyout_open(&self) -> bool {
+        self.toolbar.flyout.is_some()
+    }
+
     /// The layer under the open tool flyout: a press outside closes it and goes no further (`Popup` light dismiss).
     pub(crate) fn toolbar_flyout_layer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         self.toolbar.flyout.as_ref()?;
@@ -416,8 +421,27 @@ impl PhotoEditorWindow {
             .my(px(4.0))
             .w(px(COLOR_WIDGET.0))
             .h(px(COLOR_WIDGET.1))
-            .child(swatch("pe-bg-swatch", Rgba8 { r: bg.r, g: bg.g, b: bg.b, a: 255 }, tr(s::ToolbarControl_SetBackgroundColor).to_owned()).absolute().left(px(17.0)).top(px(17.0)))
-            .child(swatch("pe-fg-swatch", Rgba8 { r: fg.r, g: fg.g, b: fg.b, a: 255 }, tr(s::ToolbarControl_SetForegroundColor).to_owned()).absolute().left(px(2.0)).top(px(1.0)))
+            // A press on a swatch opens the picker (`PointerPressed`, `ColorPickerDialog.ShowAsync`).
+            .child(
+                swatch("pe-bg-swatch", Rgba8 { r: bg.r, g: bg.g, b: bg.b, a: 255 }, tr(s::ToolbarControl_SetBackgroundColor).to_owned())
+                    .absolute()
+                    .left(px(17.0))
+                    .top(px(17.0))
+                    .on_any_mouse_down(cx.listener(move |v, _, window, cx| {
+                        cx.stop_propagation();
+                        v.pick_color(bg, tr(s::ColorPanel_BackgroundColor), |v, c, _, _| v.set_background(c), window, cx);
+                    })),
+            )
+            .child(
+                swatch("pe-fg-swatch", Rgba8 { r: fg.r, g: fg.g, b: fg.b, a: 255 }, tr(s::ToolbarControl_SetForegroundColor).to_owned())
+                    .absolute()
+                    .left(px(2.0))
+                    .top(px(1.0))
+                    .on_any_mouse_down(cx.listener(move |v, _, window, cx| {
+                        cx.stop_propagation();
+                        v.pick_color(fg, tr(s::ColorPanel_ForegroundColor), |v, c, _, _| v.set_foreground(c), window, cx);
+                    })),
+            )
             .child(
                 widget_button("pe-swap-colors", tr(s::ToolbarControl_SwitchColorsTip).to_owned(), (11.0, 11.0), swap_icon())
                     .absolute()
@@ -470,13 +494,13 @@ fn swatch(id: &'static str, color: Rgba8, tip: String) -> gpui::Stateful<gpui::D
         .border_1()
         .border_color(hsla(SWATCH_OUTLINE))
         .cursor_pointer()
-        .tooltip(crate::window::tooltip(tip))
+        .bar_tip(tip)
         .child(div().border_1().border_color(hsla(Rgba8::rgb(0xFFFFFF))).child(div().size(px(22.0)).bg(hsla(color))))
 }
 
 /// `CreateWidgetButton`: just the glyph, no chrome (`Button.swatch-icon`).
 fn widget_button(id: &'static str, tip: String, (w, h): (f32, f32), glyph: AnyElement) -> gpui::Stateful<gpui::Div> {
-    sharex_ui::a11y::button(div().id(id), tip.clone()).w(px(w)).h(px(h)).tooltip(crate::window::tooltip(tip)).child(glyph)
+    sharex_ui::a11y::button(div().id(id), tip.clone()).w(px(w)).h(px(h)).bar_tip(tip).child(glyph)
 }
 
 /// `CreateSwapIcon`: two arrow heads and the curve between them on an 11px grid, in the text colour.
