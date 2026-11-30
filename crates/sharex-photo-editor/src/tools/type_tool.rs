@@ -439,17 +439,18 @@ impl TextEditing {
                         host.document_mut().unwrap().remove_layer(self.layer);
                     }
                 } else {
-                    push_history(host, tr(s::PropertiesPanel_EditTypeLayer));
+                    push_entry(host, s::PropertiesPanel_EditTypeLayer);
                 }
             } else {
                 let first = self.current_text(host).split('\n').next().unwrap_or("").trim().to_string();
                 let new_type_layer = tr(s::LayerNames_NewTypeLayer);
-                if attached && let Some(layer) = host.document_mut().and_then(|d| d.find_layer_mut(self.layer)) {
-                    if self.is_new || layer.name == new_type_layer {
-                        layer.name = if first.is_empty() { tr(s::LayerNames_Text).to_string() } else { utf16_prefix(&first, 32).to_string() };
-                    }
+                if attached
+                    && let Some(layer) = host.document_mut().and_then(|d| d.find_layer_mut(self.layer))
+                    && (self.is_new || layer.name == new_type_layer)
+                {
+                    layer.name = if first.is_empty() { tr(s::LayerNames_Text).to_string() } else { utf16_prefix(&first, 32).to_string() };
                 }
-                push_history(host, tr(if self.is_new { s::TextEditing_TypeTool } else { s::PropertiesPanel_EditTypeLayer }));
+                push_entry(host, if self.is_new { s::TextEditing_TypeTool } else { s::PropertiesPanel_EditTypeLayer });
             }
         }
         host.invalidate_canvas(None);
@@ -461,6 +462,13 @@ impl TextEditing {
     /// The layer's text, or the box's for a layer no longer in the document.
     fn current_text(&self, host: &mut dyn EditorHost) -> String {
         self.attached(host).map_or_else(|| self.text.clone(), |t| t.text.clone())
+    }
+}
+
+/// A history entry as the window adds one (`doc.History.Push`): the panels refresh once, at the end of the editing.
+fn push_entry(host: &mut dyn EditorHost, name: Key) {
+    if let Some(doc) = host.document_mut() {
+        doc.commit(tr(name));
     }
 }
 

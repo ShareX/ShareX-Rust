@@ -18,6 +18,7 @@ use sharex_photo_editor::items::AlphaChannel;
 use sharex_photo_editor::commands::LayerAlignment;
 use sharex_photo_editor::items::Guide;
 use sharex_photo_editor::document::ActivePath;
+use sharex_photo_editor::text::TextContent;
 use sharex_photo_editor::vector::{NamedPath, PathAnchor, SubPath, VectorPath};
 use sharex_photo_editor::{BrushPreset, Layer, LayerContent, Matrix, PhotoDocument, Point, PointI, RectI, compositor};
 
@@ -325,11 +326,14 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
         let raw = raw.trim();
         let a: Vec<&str> = raw.split(' ').collect();
         let mut extra: Option<String> = None;
+        // Ending the text editing reads the manager's active tool, as C#'s window reads `Tools.Active`.
+        host.active_tool = manager.active_id();
         match a[0] {
             "doc" => {
                 let (w, h) = (a[1].parse().unwrap(), a[2].parse().unwrap());
-                // The shape tools share their settings, as C#'s statics; each case starts from their defaults.
+                // The shape and type tools share their settings, as C#'s statics; each case starts from their defaults.
                 set_shape_settings(ShapeSettings::default());
+                set_type_settings(TextContent::default());
                 let mut doc = PhotoDocument::with_options(w, h, 72.0, false, None);
                 doc.title = "Test".into();
                 let root = doc.root().id();
@@ -490,7 +494,20 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                 };
                 // A box set to the value it shows reports no change.
                 if matches!(value, OptionValue::Click | OptionValue::Selection(_)) || current(&options, a[1]) != Some(value.clone()) {
-                    manager.with_tool(&mut host, tool.unwrap(), |t, h| t.set_option(h, a[1], value));
+                    manager.with_tool(&mut host, tool.unwrap(), |t, h| t.set_option(h, a[1], value.clone()));
+                    // A box with a slider flyout (a range of at most 5000) moves its slider, which sets the box back to
+                    // the value rounded to the step, half to even: a second change when that differs, and always with
+                    // a fractional step (measured in C#: 9.5 in steps of 1 ends as 10, and 2 in steps of 0.05 sets 2
+                    // twice).
+                    if let (OptionValue::Number(v), Some(ToolOption::Number { min, max, increment, .. })) =
+                        (&value, options.iter().find(|o| matches!(o, ToolOption::Number { id, .. } if *id == a[1])))
+                        && max - min <= 5000.0
+                    {
+                        let rounded = (v / increment).round_ties_even() * increment;
+                        if rounded != *v || increment.fract() != 0.0 {
+                            manager.with_tool(&mut host, tool.unwrap(), |t, h| t.set_option(h, a[1], OptionValue::Number(rounded)));
+                        }
+                    }
                 }
             }
             "options" => {
@@ -599,6 +616,15 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                 masks.insert(format!("combine/{n}.{step}"), mask.data().to_vec());
                 extra = Some(format!("combine fill={}", path.fill_type.id()));
             }
+            // The text box's TextChanged.
+            "typetext" => {
+                let text = raw[9..].replace("\\n", "\n").replace("\\s", " ");
+                let mut editing = host.editing.take().expect("typetext without editing");
+                editing.set_text(&mut host, &text);
+                host.editing = Some(editing);
+            }
+            "endtext" => host.end_text_editing(a[1] == "1"),
+            "needsfonts" => continue,
             "guide" => {
                 host.document.as_mut().unwrap().guides.push(Guide { horizontal: a[1] == "h", position: a[2].parse().unwrap() });
                 continue;
@@ -671,6 +697,15 @@ fn run_tools(n: usize, script: &str, out: &mut String, masks: &mut HashMap<Strin
                         ft.interpolation.id(),
                         manager.active_id(),
                         manager.previous().map_or("-".to_string(), |p| format!("{p:?}"))
+                    )
+                } else if any.downcast_ref::<TypeTool>().is_some() {
+                    format!(
+                        "type editing={} new={} pending={} tool={:?} settings={}",
+                        host.is_text_editing() as i32,
+                        host.editing.as_ref().is_some_and(|e| e.is_new()) as i32,
+                        t.has_pending_operation(&host) as i32,
+                        manager.active_id(),
+                        describe_text(&type_settings())
                     )
                 } else if any.downcast_ref::<MoveTool>().is_some() {
                     format!("move tool={:?} previous={}", manager.active_id(), manager.previous().map_or("-".to_string(), |p| format!("{p:?}")))
@@ -802,9 +837,30 @@ fn describe(layer: &Layer) -> String {
             let (r, c) = (f.frame, f.content_rect);
             format!("frame:{}:{}:{content}:{}", bits_all(&[r.left, r.top, r.right, r.bottom]), f.ellipse as i32, bits_all(&[c.left, c.top, c.right, c.bottom]))
         }
+        LayerContent::Text(t) => format!("text:{}:{}", layer.visible as i32, describe_text(t)),
         _ => layer.kind().id().to_string(),
     };
     format!("{}:{what}", q(Some(&layer.name)))
+}
+
+/// A text layer's properties, as `Part13.DescribeText` writes them.
+fn describe_text(t: &TextContent) -> String {
+    let flags: String = [t.bold, t.italic, t.faux_bold, t.faux_italic, t.underline, t.strikethrough, t.all_caps].iter().map(|&b| if b { '1' } else { '0' }).collect();
+    format!(
+        "{}:{}:{flags}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        q(Some(&t.text)),
+        q(Some(&t.font_family)),
+        bits(t.font_size),
+        hex(t.color),
+        t.alignment.id(),
+        t.vertical as i32,
+        bits_all(&[t.position.x, t.position.y]),
+        bits_all(&[t.box_size.width, t.box_size.height]),
+        bits(t.tracking),
+        bits(t.leading),
+        t.anti_alias.id(),
+        t.transform.is_identity() as i32
+    )
 }
 
 /// A stand-in for a tool not ported yet, with C#'s name, for the manager's cases.
@@ -931,8 +987,23 @@ fn tools_match_csharp() {
         }
     }
 
+    // The cases that draw text compare only where C#'s font, Segoe UI, is installed (Windows).
+    let fonts = sharex_photo_editor::font::Font::family_exists("Segoe UI");
+    let skipped: Vec<usize> = if fonts {
+        Vec::new()
+    } else {
+        read_text("tools_cases.txt").lines().filter(|l| l.starts_with("tools ") && l.contains("needsfonts;")).map(|l| l[6..l.find('|').unwrap()].parse().unwrap()).collect()
+    };
+    if !skipped.is_empty() {
+        println!("Segoe UI is not installed: skipping the text cases {skipped:?}");
+    }
+    let skip = |name: &str| {
+        let n = name.split(['/', ' ']).nth(1).and_then(|s| s.split('.').next()).and_then(|s| s.parse::<usize>().ok());
+        n.is_some_and(|n| skipped.contains(&n)) && (name.starts_with("tools") || name.starts_with("lmask/"))
+    };
+    masks.retain(|name, _| !skip(name));
     // The selections: exact, but for the gradients written into masks.
-    let goldens = read_pixels("tools_masks.bin");
+    let goldens: Vec<_> = read_pixels("tools_masks.bin").into_iter().filter(|(name, _)| !skip(name)).collect();
     let mut report = String::new();
     let mut close_masks = std::collections::HashSet::new();
     for (name, g) in &goldens {
@@ -966,6 +1037,7 @@ fn tools_match_csharp() {
 
     let (actual, expected): (Vec<&str>, Vec<&str>) = (out.lines().collect(), golden.lines().collect());
     let mut inexact = 0;
+    let (actual, expected): (Vec<&str>, Vec<&str>) = (actual.into_iter().filter(|l| !skip(l)).collect(), expected.into_iter().filter(|l| !skip(l)).collect());
     for (a, e) in actual.iter().zip(&expected) {
         if a == e || same_but_selection(a, e) {
             continue;
@@ -1730,4 +1802,89 @@ fn a_held_anchor_follows_its_path_to_another_slot() {
     doc.active_path = Some(ActivePath::Saved(0));
     assert!(manager.key_down(&mut host, Key::Right, Modifiers::default()));
     assert_eq!(host.document.as_ref().unwrap().paths[0].path.sub_paths[0].anchors[1].point, Point::new(12.0, 4.0));
+}
+
+/// The Type tools' overlay: the drag's rectangle once it is longer than 4 pixels, and the paragraph box in the accent
+/// colour while its text is edited.
+#[test]
+fn type_tool_overlay() {
+    set_type_settings(TextContent::default());
+    let mut host = path_host();
+    let mut manager = ToolManager::new(&host);
+    manager.select(&mut host, ToolId::HorizontalType);
+    let lines = |manager: &mut ToolManager, host: &mut TestHost| -> Vec<OverlayPen> {
+        manager.draw_overlay(host).into_iter().map(|i| match i {
+            OverlayItem::Line { pen, .. } => pen,
+            other => panic!("{other:?}"),
+        }).collect()
+    };
+    manager.pointer_down(&mut host, &screen_at(2.0, 2.0));
+    manager.pointer_move(&mut host, &screen_at(4.0, 4.0));
+    assert!(lines(&mut manager, &mut host).is_empty(), "under 4 pixels");
+    manager.pointer_move(&mut host, &screen_at(20.0, 14.0));
+    assert_eq!(lines(&mut manager, &mut host), vec![OverlayPen::Light; 4]);
+    manager.pointer_up(&mut host, &screen_at(20.0, 14.0));
+    assert!(host.is_text_editing());
+    assert_eq!(lines(&mut manager, &mut host), vec![OverlayPen::Accent; 4]);
+    // Committing through the manager (another tool, or Enter) ends the editing; the empty layer goes.
+    manager.commit(&mut host);
+    assert!(!host.is_text_editing());
+    assert!(lines(&mut manager, &mut host).is_empty());
+    assert_eq!(host.document.as_ref().unwrap().root().children().len(), 1);
+}
+
+/// `finish_mask_editing` on its own, as the window calls it: a committed text becomes the selection and its layer
+/// goes; a blank one only goes.
+#[test]
+fn type_mask_finishes_into_the_selection() {
+    let mut host = one_layer_host();
+    let text = TextContent { text: "W".into(), font_size: 20.0, position: Point::new(2.0, 2.0), box_size: sharex_photo_editor::Size::new(28.0, 20.0), ..TextContent::default() };
+    let add = |host: &mut TestHost, text: TextContent| {
+        let layer = Layer::text("Mask", text);
+        let id = layer.id();
+        host.document.as_mut().unwrap().add_layer(layer, None);
+        id
+    };
+    let id = add(&mut host, TextContent { text: "  \n ".into(), ..text.clone() });
+    assert!(finish_mask_editing(&mut host, id, true));
+    let doc = host.document.as_ref().unwrap();
+    assert!(doc.find_layer(id).is_none() && doc.selection().is_none());
+    assert_eq!(doc.history().entries().len(), 1);
+
+    let id = add(&mut host, text);
+    assert!(finish_mask_editing(&mut host, id, true));
+    let doc = host.document.as_ref().unwrap();
+    assert!(doc.find_layer(id).is_none());
+    let selection = doc.selection().expect("a selection");
+    assert!(selection.data().contains(&255));
+    assert_eq!(doc.history().current().unwrap().name, sharex_l10n::tr(sharex_l10n::photo_editor::TypeTools_TypeMask));
+    assert!(!finish_mask_editing(&mut TestHost::new(), id, true), "no document");
+}
+
+/// Editing only text layers; after an undo the edited layer is no longer the document's, and the editing keeps the
+/// box's text to itself (C#'s detached layer object) instead of writing into the layer the undo brought back.
+#[test]
+fn text_editing_lets_go_of_a_replaced_layer() {
+    let mut host = one_layer_host();
+    let base = host.document.as_ref().unwrap().active_layer.unwrap();
+    assert!(TextEditing::begin(&mut host, base, false).is_none(), "not a text layer");
+
+    let layer = Layer::text("Note", TextContent { text: "Old".into(), ..TextContent::default() });
+    let id = layer.id();
+    let doc = host.document.as_mut().unwrap();
+    doc.add_layer(layer, None);
+    doc.commit("Add");
+    let mut editing = TextEditing::begin(&mut host, id, false).unwrap();
+    assert!(!host.document.as_ref().unwrap().find_layer(id).unwrap().visible, "inline editing hides the layer");
+    editing.set_text(&mut host, "New");
+    host.document.as_mut().unwrap().undo();
+    host.document.as_mut().unwrap().redo();
+    editing.set_text(&mut host, "Newer");
+    editing.end(&mut host, ToolId::HorizontalType, true);
+    let doc = host.document.as_ref().unwrap();
+    let layer = doc.find_layer(id).unwrap();
+    // The layer the redo brought back is as it was when its state was captured.
+    let LayerContent::Text(t) = &layer.content else { panic!() };
+    assert_eq!((t.text.as_str(), layer.visible), ("Old", true));
+    assert_eq!(doc.history().current().unwrap().name, sharex_l10n::tr(sharex_l10n::photo_editor::PropertiesPanel_EditTypeLayer));
 }

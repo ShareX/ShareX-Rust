@@ -102,7 +102,7 @@ fn tool(image: &Pixmap, name: &str, id: ToolId, runs: usize, run: &dyn Fn(&mut d
 }
 
 /// [`tool`] through the manager, for the tools that hand events to each other.
-fn managed(image: &Pixmap, name: &str, runs: usize, run: &dyn Fn(&mut ToolManager, &mut dyn EditorHost)) {
+fn managed(image: &Pixmap, name: &str, runs: usize, run: &dyn Fn(&mut ToolManager, &mut BenchHost)) {
     let mut best = f64::MAX;
     for r in 0..=runs {
         let mut doc = PhotoDocument::with_options(W, H, 72.0, false, None);
@@ -357,6 +357,18 @@ fn main() {
             m.pointer_up(h, &at(1760.0, 990.0));
         });
     }
+    managed(&image, "type mask, two lines at 120 px, committed", 3, &|m, h| {
+        m.select(h, ToolId::HorizontalTypeMask);
+        h.tool = m.active_id();
+        m.set_option(h, "size", OptionValue::Number(120.0));
+        m.pointer_down(h, &at(160.0, 90.0));
+        m.pointer_move(h, &at(1760.0, 990.0));
+        m.pointer_up(h, &at(1760.0, 990.0));
+        let mut editing = h.editing.take().unwrap();
+        editing.set_text(h, "The quick brown fox\njumps over the lazy dog");
+        h.editing = Some(editing);
+        h.end_text_editing(true);
+    });
     tool(&image, "artboard around the layer", ToolId::Artboard, 3, &|t, h| {
         t.pointer_down(h, &at(0.0, 0.0));
         t.pointer_move(h, &at(1920.0, 1080.0));
