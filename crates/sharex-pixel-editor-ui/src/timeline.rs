@@ -85,25 +85,64 @@ impl TimelineScroll {
     }
 }
 
-impl gpui::component::scroll::ScrollbarHandle for TimelineScroll {
+/// One of the grid's two `ScrollBar`s: the horizontal one under the grid, as wide as it, or the vertical one beside it,
+/// as tall. Its thumb is the cells' part shown (`ViewportSize` over the range), so the value is scaled by the bar's
+/// length over the cells' viewport.
+#[derive(Clone)]
+pub(crate) struct AxisHandle {
+    scroll: TimelineScroll,
+    vertical: bool,
+}
+
+impl AxisHandle {
+    /// The bar's length, the cells' viewport along it, and how far it scrolls.
+    fn axis(&self) -> (f32, f32, f32) {
+        let d = self.scroll.0.borrow();
+        if self.vertical {
+            let len = (f32::from(d.bounds.size.height) - BAR).max(0.0);
+            (len, len - TOP_HEIGHT, d.max_y)
+        } else {
+            let len = (f32::from(d.bounds.size.width) - BAR).max(0.0);
+            (len, len - HEADER_WIDTH, d.max_x)
+        }
+    }
+
+    /// Bar units per scrolled pixel.
+    fn scale(&self) -> f32 {
+        let (len, view, _) = self.axis();
+        if view > 0.0 { len / view } else { 1.0 }
+    }
+}
+
+impl gpui::component::scroll::ScrollbarHandle for AxisHandle {
+    /// The grid with this bar's strip: the bar goes along that edge.
     fn viewport_bounds(&self) -> Bounds<Pixels> {
-        self.0.borrow().bounds
+        let b = self.scroll.0.borrow().bounds;
+        let (len, _, _) = self.axis();
+        if self.vertical { Bounds::new(b.origin, size(b.size.width, px(len))) } else { Bounds::new(b.origin, size(px(len), b.size.height)) }
     }
 
     fn offset(&self) -> Point<Pixels> {
-        let d = self.0.borrow();
-        point(px(-d.x), px(-d.y))
+        let (x, y) = self.scroll.get();
+        let k = self.scale();
+        if self.vertical { point(px(0.0), px(-y * k)) } else { point(px(-x * k), px(0.0)) }
     }
 
     fn set_offset(&self, offset: Point<Pixels>) {
-        let mut d = self.0.borrow_mut();
-        d.x = (-f32::from(offset.x)).clamp(0.0, d.max_x);
-        d.y = (-f32::from(offset.y)).clamp(0.0, d.max_y);
+        let k = self.scale();
+        let mut d = self.scroll.0.borrow_mut();
+        if self.vertical {
+            d.y = (-f32::from(offset.y) / k).clamp(0.0, d.max_y);
+        } else {
+            d.x = (-f32::from(offset.x) / k).clamp(0.0, d.max_x);
+        }
     }
 
     fn content_size(&self) -> Size<Pixels> {
-        let d = self.0.borrow();
-        size(d.bounds.size.width + px(d.max_x), d.bounds.size.height + px(d.max_y))
+        let bounds = self.viewport_bounds();
+        let (_, _, max) = self.axis();
+        let extra = px(max * self.scale());
+        if self.vertical { size(bounds.size.width, bounds.size.height + extra) } else { size(bounds.size.width + extra, bounds.size.height) }
     }
 }
 
@@ -375,9 +414,12 @@ impl PixelEditorWindow {
             .flex_1()
             .min_w_0()
             .overflow_hidden()
+            .flex()
             .child(div().relative().flex_none().mx(px(4.0)).flex().items_center().gap(px(1.0)).children(items).child(measure(bar_width.clone())));
         let info = div()
             .relative()
+            // A pixel lower, where Avalonia's centred text lands (measured at 100%).
+            .top(px(1.0))
             .flex_none()
             .mx(px(8.0))
             .text_size(px(11.0))
@@ -528,7 +570,8 @@ impl PixelEditorWindow {
                         .left(px(indent))
                         .top_0()
                         .w(px((HEADER_WIDTH - indent - 6.0).max(0.0)))
-                        .h(px(cell))
+                        // Centred on the row's middle, `(cell - 1) / 2`.
+                        .h(px(cell - 1.0))
                         .overflow_hidden()
                         .flex()
                         .items_center()
@@ -560,7 +603,8 @@ impl PixelEditorWindow {
                     div()
                         .absolute()
                         .left(px(x))
-                        .top(px(TAG_HEIGHT))
+                        // Avalonia's text lands a pixel lower than GPUI's centring puts it (measured at 100%).
+                        .top(px(TAG_HEIGHT + 1.0))
                         .w(px(cell - 1.0))
                         .h(px(NUMBER_HEIGHT))
                         .flex()
@@ -630,7 +674,7 @@ impl PixelEditorWindow {
                             .w(px(HEADER_WIDTH - 1.0))
                             .h(px(TOP_HEIGHT))
                             .bg(hsla(HEADER))
-                            .child(div().absolute().left(px(10.0)).top(px(TAG_HEIGHT)).h(px(NUMBER_HEIGHT)).flex().items_center().text_size(px(11.0)).text_color(hsla(pc::DIM_BRUSH)).child(tr(s::Timeline_Layers))),
+                            .child(div().absolute().left(px(10.0)).top(px(TAG_HEIGHT + 1.0)).h(px(NUMBER_HEIGHT)).flex().items_center().text_size(px(11.0)).text_color(hsla(pc::DIM_BRUSH)).child(tr(s::Timeline_Layers))),
                     )
                     .child(bar_rect(HEADER_WIDTH - 1.0, 0.0, 1.0, gh, ROW_LINE))
                     .child(bar_rect(0.0, TOP_HEIGHT - 1.0, gw, 1.0, ROW_LINE))
@@ -670,7 +714,8 @@ impl PixelEditorWindow {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(sharex_ui::scroll_bar::both(&scroll).id("px-timeline-bars"))
+            .child(sharex_ui::scroll_bar::both(&AxisHandle { scroll: scroll.clone(), vertical: false }).id("px-timeline-hbar"))
+            .child(sharex_ui::scroll_bar::both(&AxisHandle { scroll: scroll.clone(), vertical: true }).id("px-timeline-vbar"))
             .into_any_element()
     }
 
@@ -814,6 +859,23 @@ mod tests {
         assert_eq!(timeline_height(196.0, -50.0, 600.0), 246.0);
         assert_eq!(timeline_height(196.0, 200.0, 600.0), 80.0);
         assert_eq!(timeline_height(196.0, -1000.0, 600.0), 600.0);
+    }
+
+    #[test]
+    fn a_bars_thumb_is_the_cells_part_shown() {
+        use gpui::component::scroll::ScrollbarHandle;
+        let s = TimelineScroll::default();
+        // A grid 576 wide with the bars' 16: the bar is 576 long, the cells' viewport 400; 600 more to scroll.
+        s.0.borrow_mut().bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(592.0), px(216.0)));
+        s.set_extent(600.0, 0.0);
+        let h = AxisHandle { scroll: s.clone(), vertical: false };
+        assert_eq!(f32::from(h.viewport_bounds().size.width), 576.0);
+        // 576 over 576 + 600 * 576/400: the same as 400 over 1000.
+        let content = f32::from(h.content_size().width);
+        assert!((576.0 / content - 0.4).abs() < 1e-6);
+        h.set_offset(point(px(-144.0), px(0.0)));
+        assert!((s.get().0 - 100.0).abs() < 1e-3);
+        assert!((f32::from(h.offset().x) + 144.0).abs() < 1e-3);
     }
 
     #[test]
