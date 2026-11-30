@@ -544,6 +544,7 @@ impl PixelEditorWindow {
     /// Whether a text box of the window has the keyboard (`IsTextInput`): the zoom box or a number box of the bar.
     pub(crate) fn typing_in_text_box(&self, window: &Window, cx: &gpui::App) -> bool {
         self.zoom_box.read(cx).focus_handle(cx).is_focused(window)
+            || self.palette_has_keyboard(window, cx)
             || self.options_bar.inputs.iter().flatten().any(|n| n.state.read(cx).focus_handle(cx).is_focused(window))
     }
 

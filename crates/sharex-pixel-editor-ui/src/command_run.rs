@@ -66,6 +66,7 @@ impl PixelEditorWindow {
             "file.saveAs" => self.save_active(true, window, cx, Box::new(|_, _, _, _| {})),
             "file.exit" => self.close(window, cx),
             "edit.defineBrush" => self.define_brush(cx),
+            "help.commandPalette" => self.open_palette(window, cx),
             "edit.cut" => self.copy_pixels(false, true, cx),
             "edit.copy" => self.copy_pixels(false, false, cx),
             "edit.copyMerged" => self.copy_pixels(true, false, cx),

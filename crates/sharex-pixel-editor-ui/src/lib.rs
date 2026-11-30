@@ -15,6 +15,7 @@
 mod brush_library;
 mod canvas;
 mod clipboard;
+mod command_palette;
 mod command_run;
 pub mod commands;
 pub mod documents;
