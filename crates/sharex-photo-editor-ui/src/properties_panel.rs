@@ -791,9 +791,10 @@ impl PhotoEditorWindow {
             || (self.properties.drawn && self.properties.adjustment_form.as_ref().is_some_and(|(form, _)| form.read(cx).typing(window, cx)))
     }
 
-    /// The keyboard is in the panel's adjustment editor: Tab moves it on there, as in a dialog's form.
+    /// A number or text box of the panel's adjustment editor has the keyboard (`IsTextInput`): Tab moves it on there.
+    /// On a slider or a check box Tab is the editor's `TogglePanels`, as in C#.
     pub(crate) fn properties_form_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.properties.drawn && self.properties.adjustment_form.as_ref().is_some_and(|(form, _)| form.read(cx).focused(window, cx))
+        self.properties.drawn && self.properties.adjustment_form.as_ref().is_some_and(|(form, _)| form.read(cx).typing(window, cx))
     }
 
     /// A check box of the panel; `toggle` gets the new state.

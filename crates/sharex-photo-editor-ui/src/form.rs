@@ -458,16 +458,6 @@ impl FormView {
             })
     }
 
-    /// One of the form's controls has the keyboard (a box, a slider or a check box).
-    pub fn focused(&self, window: &Window, cx: &App) -> bool {
-        self.typing(window, cx)
-            || self.rows.iter().any(|r| match &r.control {
-                Control::Slider { focus, .. } => focus.is_focused(window),
-                Control::Check { focus: Some(focus), .. } => focus.is_focused(window),
-                _ => false,
-            })
-    }
-
     /// Keeps `image` to be dropped with the form ([`FormView::release_images`]).
     pub fn keep_image(&mut self, image: Rc<RefCell<FormImage>>) {
         self.images.push(image);
