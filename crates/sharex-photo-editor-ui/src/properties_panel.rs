@@ -36,6 +36,8 @@ pub(crate) struct PropertiesPanel {
     sliders: HashMap<&'static str, (controls::SliderState, FocusHandle)>,
     combos: HashMap<&'static str, Rc<Cell<f32>>>,
     open_combo: Option<&'static str>,
+    /// The document and layer the controls were made for: another one gets new controls (`Refresh` rebuilds them).
+    shown_for: Option<(u64, Option<sharex_photo_editor::layer::LayerId>, bool)>,
     /// `_pendingHistory`, recorded once no change came for [`SETTLE_MS`].
     pending: Option<String>,
     generation: u64,
@@ -156,11 +158,11 @@ impl PhotoEditorWindow {
         self.property_changed(tr(history), window, cx);
     }
 
-    fn property_slider(&mut self, id: &'static str, value: f64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn property_slider(&mut self, id: &'static str, name: &str, value: f64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (min, max) = NUMBERS.iter().find(|(n, ..)| *n == id).map(|(_, a, b)| (*a, *b)).unwrap_or((0.0, 100.0));
         let (slider, focus) = self.properties.sliders.entry(id).or_insert_with(|| (controls::SliderState::default(), cx.focus_handle().tab_stop(true))).clone();
         let enabled = !self.tools.busy;
-        self.slider_number(id, value, min, max, &slider, &focus, enabled, window, cx)
+        self.slider_number(id, name, value, min, max, &slider, &focus, enabled, window, cx)
     }
 
     /// A colour button: a `width` × `height` swatch that opens the picker, then `done` with the colour picked.
@@ -207,6 +209,19 @@ impl PhotoEditorWindow {
     /// The panel (`Refresh`): built from the document and its active layer every frame.
     pub(crate) fn properties_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.properties.drawn = true;
+        // Another document, layer or mask view: the controls are made anew, so a drag on the old slider ends and a
+        // number box being typed in shows the new layer's value.
+        let shown = self.active.map(|i| (self.docs[i].id, self.docs[i].doc.active().map(|l| l.id()), self.docs[i].doc.editing_mask));
+        if shown != self.properties.shown_for {
+            self.properties.shown_for = shown;
+            for (slider, _) in self.properties.sliders.values() {
+                slider.end_drag();
+            }
+            self.properties.sliders.clear();
+            self.properties.open_combo = None;
+            let ids: Vec<&str> = NUMBERS.iter().map(|(id, ..)| *id).collect();
+            self.drop_number_boxes(&ids);
+        }
         let mut items: Vec<AnyElement> = Vec::new();
         match self.active {
             None => items.push(text(tr(s::PropertiesPanel_NoDocument))),
@@ -423,8 +438,8 @@ impl PhotoEditorWindow {
         let contents = tr(if full { s::PropertiesPanel_ContainsImage } else { s::PropertiesPanel_EmptyFrame });
         items.push(text(format!("W: {} px   H: {} px\n{contents}", dotnet_fixed(w, 0), dotnet_fixed(h, 0))));
         items.push(self.left(self.property_button("pe-prop-place", tr(s::PropertiesPanel_PlaceImageEllipsis), |v, window, cx| v.place_into_frame(window, cx), cx)));
-        let slider = self.property_slider("pe-prop-frame-stroke", stroke as f64, window, cx);
         let label = tr(s::PropertiesPanel_StrokeColon);
+        let slider = self.property_slider("pe-prop-frame-stroke", label, stroke as f64, window, cx);
         let family = sharex_ui::Theme::get(cx).font_family;
         let width = crate::brush_picker::text_width(label, family, window).ceil();
         // A `Form()` row: the label column, 10, then the slider and its box.
@@ -473,7 +488,7 @@ impl PhotoEditorWindow {
                     });
                 }, cx);
                 items.push(self.left(edit));
-                items.push(self.property_slider("pe-prop-fill-angle", fill.gradient.angle as f64, window, cx));
+                items.push(self.property_slider("pe-prop-fill-angle", tr(s::PropertiesPanel_FillLayer), fill.gradient.angle as f64, window, cx));
             }
             FillKind::Pattern => {
                 let patterns: Vec<_> = self.patterns().to_vec();
@@ -486,9 +501,10 @@ impl PhotoEditorWindow {
                     if let Some(LayerContent::Fill(f)) = doc.active_mut().map(|l| &mut l.content) {
                         f.pattern = Some(first);
                     }
-                    // This frame took the document's changes already: the canvas shows it on the next.
+                    // This frame took the document's changes already, and a notify while drawing asks for no frame:
+                    // the next frame is asked for once this one is done.
                     doc.invalidate(None);
-                    cx.notify();
+                    window.on_next_frame(|window, _| window.refresh());
                 }
                 // `fill.Pattern ?? Editor.Patterns[0]`.
                 let current = fill.pattern.as_ref().and_then(|p| patterns.iter().position(|q| q.name == p.name)).unwrap_or(0);
@@ -501,7 +517,7 @@ impl PhotoEditorWindow {
                         }
                     }, window, cx);
                 }, window, cx));
-                items.push(self.property_slider("pe-prop-fill-scale", (fill.pattern_scale * 100.0) as f64, window, cx));
+                items.push(self.property_slider("pe-prop-fill-scale", tr(s::PropertiesPanel_FillLayer), (fill.pattern_scale * 100.0) as f64, window, cx));
             }
         }
     }
@@ -541,7 +557,11 @@ impl PhotoEditorWindow {
             let select = select.clone();
             let _ = view.update(cx, |v, cx| {
                 v.properties.open_combo = None;
-                select(v, n, window, cx);
+                // `SelectionChanged`: only another item is a change.
+                if n != selected {
+                    select(v, n, window, cx);
+                }
+                cx.notify();
             });
         });
         crate::combo_list::element(spec, width, set_open, pick, window, cx).into_any_element()
