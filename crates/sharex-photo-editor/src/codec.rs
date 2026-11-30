@@ -6,10 +6,12 @@
 
 use tiny_skia::Pixmap;
 
+use crate::cut_off;
+
 /// The most memory one decoded image may take: 4 GiB, far above anything the C# app writes. Skia has no limit; the
 /// `image` crate's default (512 MiB) would refuse a large layer, and no limit would let a damaged header ask for more
 /// memory than there is, which Rust cannot recover from.
-const MAX_DECODE_BYTES: u64 = 4 << 30;
+pub(crate) const MAX_DECODE_BYTES: u64 = 4 << 30;
 
 /// `SkMulDiv255Round(c, a)`.
 #[inline]
@@ -54,6 +56,18 @@ fn decode(bytes: &[u8], orient: bool) -> Result<Pixmap, String> {
     // Neither decoder may allocate past the limit: `image` sizes a PNG's buffer from its header before reading.
     if png && png_over_limit(bytes) {
         return Err("the image is too large to decode".into());
+    }
+    // Skia reads BMP and GIF sides up to 65535, which can ask for more than the limit too.
+    let (bmp, gif) = (format == Some(image::ImageFormat::Bmp), format == Some(image::ImageFormat::Gif));
+    if (bmp && cut_off::bmp_over_limit(bytes)) || (gif && cut_off::gif_over_limit(bytes)) {
+        return Err("the image is too large to decode".into());
+    }
+    // A BMP or GIF cut off part way opens with what Skia's codec decoded, and an RLE BMP decodes as Skia's does.
+    if bmp && let Some(result) = cut_off::decode_bmp(bytes, |b| decode_whole(b, format, orient)) {
+        return result;
+    }
+    if gif && let Some(result) = cut_off::decode_gif(bytes) {
+        return result;
     }
     let wide = png && png_strips_16(bytes);
     if wide && let Some(pixmap) = decode_cut_png(bytes) {

@@ -272,7 +272,7 @@ fn check_outcome(path: &Path, outcome: &str, golden: Option<&Golden>, failures: 
 /// the layouts it refuses fail with C#'s message.
 ///
 /// The damaged PNGs (a wrong CRC, broken deflate data) open in C# on Windows only, through its GDI+ fallback after
-/// Skia's codec reports an error; they still fail here (#923), and this checks they do.
+/// Skia's codec reports an error; they still fail here (#930), and this checks they do.
 #[test]
 fn palette_tiffs_open_as_in_csharp() {
     let goldens = read_pixels("open.bin");
@@ -282,7 +282,7 @@ fn palette_tiffs_open_as_in_csharp() {
         let (file, outcome) = line.split_once(": ").expect("a file line");
         if file.starts_with("damaged_") {
             assert_eq!(outcome, "opened", "{file}: C# no longer opens it");
-            assert!(image_io::decode_image(&open_dir().join(file)).is_none(), "{file}: opens here (#923)");
+            assert!(image_io::decode_image(&open_dir().join(file)).is_none(), "{file}: opens here (#930)");
             continue;
         }
         let golden = goldens.iter().find(|(n, _)| *n == format!("file/{file}")).map(|(_, g)| g);
@@ -345,5 +345,56 @@ fn cut_off_pngs_open_as_in_csharp() {
     let _ = std::fs::remove_dir_all(&dir);
     println!("{checked} cut-off files");
     assert!(checked > 1000, "only {checked} cut-off files checked");
+    assert!(failures.is_empty(), "{} of {checked}:\n{}", failures.len(), failures.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// The fixtures `Part15` writes for BMP and GIF files cut short (#923).
+fn cut_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/cut")
+}
+
+/// Every prefix of each BMP and GIF opens as `SKCodec` opens it in C# (`IncompleteInput`): nothing before the codec can
+/// read the headers, then what it decoded with the rest transparent. BMP: 1, 4, 8, 16, 24 and 32 bits, bottom-up and
+/// top-down, bit fields, an OS/2 header, a short colour table, RLE8 and RLE4 (pixel by pixel), and one GDI+ wrote.
+/// GIF: a still, short sub-blocks, a frame with a transparent colour inside the screen, a local colour table, an
+/// interlaced frame (Wuffs copies its first passes' rows down), an animation cut in either frame, and one GDI+ wrote.
+///
+/// A few lengths open in C# on Windows only, through its GDI+ fallback after Skia's codec failed ("opened by GDI+":
+/// an RLE file cut right at its data); like the damaged PNGs they fail here (#930), and this checks they do.
+#[test]
+fn cut_off_bmps_and_gifs_open_as_in_csharp() {
+    let goldens = read_pixels("cut.bin");
+    let dir = std::env::temp_dir().join(format!("photo-editor-cut-bmp-gif-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut failures = Vec::new();
+    let (mut checked, mut by_gdi) = (0, 0);
+    let mut refused = std::collections::HashMap::new();
+    for line in read_text("cut.txt").lines().filter_map(|l| l.strip_prefix("cut ")) {
+        let (head, outcome) = line.split_once(": ").expect("a cut line");
+        let (file, range) = head.split_once(' ').expect("a file and its lengths");
+        let (from, to) = range.split_once('-').expect("a range");
+        let (from, to): (usize, usize) = (from.parse().unwrap(), to.parse().unwrap());
+        if !outcome.starts_with("opened") {
+            refused.entry(file.to_string()).or_insert_with(|| outcome.to_string());
+        }
+        let bytes = std::fs::read(cut_dir().join(file)).unwrap();
+        let golden = goldens.iter().find(|(n, _)| *n == format!("cut/{file}/{from}")).map(|(_, g)| g);
+        let path = dir.join(file);
+        for n in from..=to {
+            std::fs::write(&path, &bytes[..n]).unwrap();
+            if outcome == "opened by GDI+" {
+                // Skia refuses it, as C# does off Windows.
+                let message = refused.get(file).expect("a refused length before");
+                check_outcome(&path, message, None, &mut failures);
+                by_gdi += 1;
+            } else {
+                check_outcome(&path, outcome, golden, &mut failures);
+            }
+            checked += 1;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("{checked} cut-off files, {by_gdi} only GDI+ opens");
+    assert!(checked > 4000, "only {checked} cut-off files checked");
     assert!(failures.is_empty(), "{} of {checked}:\n{}", failures.len(), failures.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
 }
