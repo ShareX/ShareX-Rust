@@ -168,21 +168,28 @@ impl PhotoEditorWindow {
         self.active.map(|i| self.docs[i].id)
     }
 
-    /// The document `id` while it's open, active or not: the dialog goes on with the document it was opened on, as
-    /// the reference keeps its `doc`.
+    /// The document `id` while it's open, active or not: a selection dialog goes on with the document it was
+    /// opened on, as the reference keeps its `doc` (and records the step there too: D088).
     fn doc_if(&mut self, id: u64) -> Option<&mut sharex_photo_editor::PhotoDocument> {
-        let i = self.docs.iter().position(|e| e.id == id)?;
+        let i = document_index(self.docs.iter().map(|e| e.id), id)?;
+        Some(&mut self.docs[i].doc)
+    }
+
+    /// The active document (`w.Document`), which the guide dialogs read when they close.
+    fn active_doc_mut(&mut self) -> Option<&mut sharex_photo_editor::PhotoDocument> {
+        let i = self.active?;
         Some(&mut self.docs[i].doc)
     }
 
     /// `SelectAndMask`: the selection refined live (Smooth, Feather, Contrast, Shift Edge) over the Quick Mask while
     /// the dialog is open; OK keeps it as "Select and Mask", Cancel puts the original back.
     pub(crate) fn select_and_mask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_doc_id()) else { return };
-        let doc = self.doc_if(id).expect("active");
-        let Some(original) = doc.selection().cloned() else {
+        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        // `doc?.Selection == null`: also with no document open (the tools' button shows on the start screen).
+        let Some((id, original)) = self.active_doc_id().and_then(|id| Some((id, self.doc_if(id)?.selection().cloned()?))) else {
             return self.show_message(tr(s::EditorCommands_MakeSelectionFirst).to_string(), window, cx);
         };
+        let doc = self.doc_if(id).expect("open");
         let quick_mask = doc.quick_mask;
         doc.quick_mask = true;
         doc.invalidate(None);
@@ -206,8 +213,7 @@ impl PhotoEditorWindow {
                         let r = Refine { smooth: smooth.get() as f32, feather: feather.get() as f32, contrast: contrast.get() as f32, shift: shift.get() as f32 / 5.0 };
                         let preview = preview.clone();
                         let _ = handle.update(cx, |v, _, cx| {
-                            if let Some(i) = v.docs.iter().position(|e| e.id == id) {
-                                let doc = &mut v.docs[i].doc;
+                            if let Some(doc) = v.doc_if(id) {
                                 doc.set_selection_live(Some(refine(&preview, r)));
                                 doc.invalidate(None);
                                 cx.notify();
@@ -222,8 +228,7 @@ impl PhotoEditorWindow {
             move |ok, cx| {
                 let _ = handle.update(cx, |v, _, cx| {
                     // The document the dialog was opened on, active or not (another may have been opened meanwhile).
-                    let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
-                    let doc = &mut v.docs[i].doc;
+                    let Some(doc) = v.doc_if(id) else { return };
                     doc.quick_mask = quick_mask;
                     if ok {
                         let refined = doc.selection().cloned();
@@ -390,7 +395,7 @@ impl PhotoEditorWindow {
 
     /// `NewGuideAsync`: an orientation and a position, then the guide, with guides shown, recorded as "New Guide".
     pub(crate) fn new_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_doc_id()) else { return };
+        let (Some(handle), Some(_)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_doc_id()) else { return };
         let (orientation, position) = (cell(0usize), cell(0.0));
         let values = (orientation.clone(), position.clone());
         dialogs::show(
@@ -411,7 +416,8 @@ impl PhotoEditorWindow {
                     return;
                 }
                 let _ = handle.update(cx, |v, _, cx| {
-                    let Some(doc) = v.doc_if(id) else { return };
+                    // `w.Document!`: the document active when the dialog closes.
+                    let Some(doc) = v.active_doc_mut() else { return };
                     doc.guides.push(Guide { horizontal: orientation.get() == 0, position: position.get() as f32 });
                     doc.commit(tr(s::EditorCommands_NewGuide));
                     v.settings.show_guides = true;
@@ -425,7 +431,7 @@ impl PhotoEditorWindow {
     /// `GuideLayoutAsync`: columns and rows with a gutter and a margin, then their guides, with guides shown,
     /// recorded as "New Guide Layout".
     pub(crate) fn new_guide_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_doc_id()) else { return };
+        let (Some(handle), Some(_)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_doc_id()) else { return };
         let (columns, rows, gutter, margin) = (cell(3), cell(0), cell(0.0), cell(0.0));
         let values = (columns.clone(), rows.clone(), gutter.clone(), margin.clone());
         dialogs::show(
@@ -449,7 +455,8 @@ impl PhotoEditorWindow {
                     return;
                 }
                 let _ = handle.update(cx, |v, _, cx| {
-                    let Some(doc) = v.doc_if(id) else { return };
+                    // `w.Document!`: the document active when the dialog closes, at its size.
+                    let Some(doc) = v.active_doc_mut() else { return };
                     let (w, h) = (doc.width(), doc.height());
                     doc.guides.extend(layout_guides(columns.get(), w, gutter.get(), margin.get(), false));
                     doc.guides.extend(layout_guides(rows.get(), h, gutter.get(), margin.get(), true));
@@ -463,9 +470,21 @@ impl PhotoEditorWindow {
     }
 }
 
+/// Where document `id` is among the open ones, active or not.
+pub(crate) fn document_index(ids: impl Iterator<Item = u64>, id: u64) -> Option<usize> {
+    ids.into_iter().position(|d| d == id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_selection_dialog_finishes_on_the_document_it_was_opened_on() {
+        // Document 7 was active when the dialog opened; 9 became active since. The step goes to 7 (D088).
+        assert_eq!(document_index([3, 7, 9].into_iter(), 7), Some(1));
+        assert_eq!(document_index([3, 9].into_iter(), 7), None);
+    }
 
     #[test]
     fn guide_layouts() {
