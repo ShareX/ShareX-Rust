@@ -70,6 +70,8 @@ pub(crate) struct Host {
 /// and the open documents a source can come from.
 pub(crate) struct MatchContext {
     pub target_doc: u64,
+    /// The active layer when the editor was made: the adjustment layer itself in the Properties panel.
+    pub target_layer: Option<LayerId>,
     /// `"{DisplayName} ({ActiveLayer.Name}, RGB/8)"`.
     pub label: String,
     /// Whether the target has a selection (Use Selection in Target is enabled); the selection itself is read when
@@ -116,7 +118,7 @@ impl PhotoEditorWindow {
                     .collect(),
             })
             .collect();
-        Some(Rc::new(MatchContext { target_doc: entry.id, label, target_has_selection: doc.has_selection(), live_target, docs }))
+        Some(Rc::new(MatchContext { target_doc: entry.id, target_layer, label, target_has_selection: doc.has_selection(), live_target, docs }))
     }
 }
 
@@ -778,6 +780,8 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
     let editor = host.editor;
     let measure: Rc<dyn Fn(&mut FormView, &mut Context<FormView>)> = {
         let (settings, changed, docs, use_source, doc_choice, layer_choice) = (settings.clone(), changed.clone(), docs.clone(), use_source.clone(), doc_choice.clone(), layer_choice.clone());
+        // The panel's own adjustment layer and its document.
+        let own_layer = context.as_ref().filter(|c| c.live_target).and_then(|c| Some((c.target_doc, c.target_layer?)));
         Rc::new(move |_, cx| {
             settings.borrow_mut().set("hasSource", 0.0);
             preview.borrow_mut().set(None);
@@ -789,9 +793,20 @@ fn match_statistics(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
             let for_changed = changed.clone();
             let layer = layer_choice.get().checked_sub(1).and_then(|i| layers.get(i)).map(|(id, _)| *id);
             let (settings, changed, preview, size, use_source, form_view) = (settings.clone(), changed.clone(), preview.clone(), size.clone(), use_source.clone(), cx.entity().downgrade());
+            // The Properties panel's editor edits the layer's own settings in C#, so `hasSource` is already cleared on
+            // the layer when its document is flattened as the source: the same here.
+            let own_layer = own_layer.filter(|(doc, _)| *doc == doc_id).map(|(_, layer)| (layer, settings.borrow().clone()));
             cx.defer(move |cx| {
                 let measured = editor
-                    .update(cx, |v, _, _| v.docs.iter().find(|e| e.id == doc_id).map(|e| measure_source(&e.doc, layer, use_source.get())))
+                    .update(cx, |v, _, _| {
+                        let entry = v.docs.iter_mut().find(|e| e.id == doc_id)?;
+                        if let Some((id, current)) = own_layer
+                            && let Some(LayerContent::Adjustment(a)) = entry.doc.find_layer_mut(id).map(|l| &mut l.content)
+                        {
+                            a.settings = current;
+                        }
+                        Some(measure_source(&entry.doc, layer, use_source.get()))
+                    })
                     .ok()
                     .flatten();
                 // The document was closed since the list was made: no source, as with None.
@@ -1189,7 +1204,7 @@ mod tests {
 
     #[test]
     fn the_panels_match_color_editor_keeps_the_layers_target_statistics() {
-        let context = |live_target| MatchContext { target_doc: 1, label: String::new(), target_has_selection: false, live_target, docs: Vec::new() };
+        let context = |live_target| MatchContext { target_doc: 1, target_layer: None, label: String::new(), target_has_selection: false, live_target, docs: Vec::new() };
         assert!(measures_target_when_made(None));
         assert!(measures_target_when_made(Some(&context(false))));
         assert!(!measures_target_when_made(Some(&context(true))));
