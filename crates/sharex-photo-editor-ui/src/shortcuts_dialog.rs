@@ -155,9 +155,16 @@ pub(crate) fn press(key: &str, ctrl: bool, shift: bool, alt: bool, meta: bool) -
     }
 }
 
-/// Records `gesture` for `id`, and takes it away from every other command whose gestures had it (a gesture runs one
-/// command). Returns whether one moved.
-pub(crate) fn record(edits: &mut Edits, id: &str, gesture: &Gesture) -> bool {
+/// The keys a gesture box can record by name, for finding the one a press is on a layout that isn't US.
+pub(crate) const KEY_NAMES: &[&str] = &[
+    "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "OemPlus", "OemMinus", "OemComma", "OemPeriod", "OemQuestion", "OemSemicolon", "OemQuotes",
+    "OemOpenBrackets", "OemCloseBrackets", "OemBackslash", "OemTilde", "Add", "Subtract", "Multiply", "Divide", "Decimal",
+];
+
+/// Records `gesture` for `id`, and takes away from every other command the gestures that are it or that the editor
+/// would run on the same press (`same_press`), so the press runs this command (a gesture runs one command). Returns
+/// whether one moved.
+pub(crate) fn record(edits: &mut Edits, id: &str, gesture: &Gesture, same_press: impl Fn(&Gesture) -> bool) -> bool {
     // `recorded.ToString()`: the key by its name ("Ctrl+Shift+OemPlus"), which the settings keep and read back.
     edits.insert(id.to_string(), commands::invariant(gesture));
     let mut moved = false;
@@ -167,7 +174,7 @@ pub(crate) fn record(edits: &mut Edits, id: &str, gesture: &Gesture) -> bool {
         }
         let text = current(edits, other).to_string();
         let parts: Vec<String> = text.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
-        let kept: Vec<String> = parts.iter().filter(|p| !commands::parse(p).is_some_and(|g| g.key == gesture.key && g.ctrl == gesture.ctrl && g.shift == gesture.shift && g.alt == gesture.alt && g.meta == gesture.meta)).cloned().collect();
+        let kept: Vec<String> = parts.iter().filter(|p| !commands::parse(p).is_some_and(|g| g == *gesture || same_press(&g))).cloned().collect();
         if kept.len() == parts.len() {
             continue;
         }
@@ -207,9 +214,17 @@ impl ShortcutsView {
         let m = &e.keystroke.modifiers;
         // The first meaning the editor would run on this very press (`menu_bar::keystroke_matches`, as the window
         // matches its shortcuts), so the gesture recorded is one that works.
+        let fires = |g: &Gesture| crate::menu_bar::keystroke_matches(g, &e.keystroke, cx);
         let chosen = presses(&e.keystroke.key, m.control, m.shift, m.alt, m.platform).into_iter().find(|p| match p {
-            Press::Record(g) => crate::menu_bar::keystroke_matches(g, &e.keystroke, cx),
+            Press::Record(g) => fires(g),
             _ => true,
+        });
+        // On another layout a character may be on a key of another name (AZERTY's `&` on the 1 key, German `+`):
+        // the named key the editor runs on this press, Shift as pressed and then with it.
+        let chosen = chosen.or_else(|| {
+            [m.shift, true].iter().find_map(|&shift| {
+                KEY_NAMES.iter().map(|k| Gesture { ctrl: m.control, shift, alt: m.alt, meta: m.platform, key: (*k).to_string() }).find(|g| fires(g)).map(Press::Record)
+            })
         });
         match chosen.unwrap_or(Press::Ignore) {
             Press::Pass | Press::Ignore => {}
@@ -219,7 +234,7 @@ impl ShortcutsView {
                 cx.notify();
             }
             Press::Record(g) => {
-                record(&mut self.edits.borrow_mut(), id, &g);
+                record(&mut self.edits.borrow_mut(), id, &g, fires);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -352,11 +367,17 @@ mod tests {
         let default = undo.gesture.clone().unwrap();
         let g = commands::first(&default).unwrap();
         let mut edits = Edits::new();
-        assert!(record(&mut edits, "edit.preferences", &g));
+        assert!(record(&mut edits, "edit.preferences", &g, |_| false));
         assert_eq!(edits.get("edit.preferences").map(String::as_str), Some(commands::invariant(&g).as_str()));
         // Stored by the key's name, which reads back: Ctrl+= is "Ctrl+OemPlus", not the menu's "Ctrl++".
         let plus = Gesture { ctrl: true, shift: false, alt: false, meta: false, key: "OemPlus".into() };
-        record(&mut edits, "edit.fade", &plus);
+        record(&mut edits, "edit.fade", &plus, |_| false);
+        // A gesture the editor runs on the same press goes too (Zoom In's Ctrl+Add for Ctrl+Shift+=, as "+").
+        let mut fill = Edits::new();
+        let shift_plus = Gesture { ctrl: true, shift: true, alt: false, meta: false, key: "OemPlus".into() };
+        record(&mut fill, "view.fill", &shift_plus, |g| g.key == "Add" && g.ctrl && !g.shift);
+        let zoom_in = commands::get("view.zoomIn").unwrap();
+        assert!(!current(&fill, zoom_in).contains("Add"));
         assert_eq!(edits.get("edit.fade").map(String::as_str), Some("Ctrl+OemPlus"));
         assert_eq!(commands::parse("Ctrl+OemPlus"), Some(plus));
         // Undo loses the gesture it had.
