@@ -226,6 +226,18 @@ static class Part13
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; selrect 4 4 12 10; transform Scale; tool FreeTransform; dumpdoc; dumptool; down 144 112 - 1 1; move 152 120 A 1 1; up 152 120 A 1 1; dumptool; key Escape -; dumpdoc; dumptool; transform Free; tool FreeTransform; down 128 100 - 1 1; move 140 112 - 1 1; up 140 112 - 1 1; option commit 20 click; dumpdoc; flip; dumpdoc; dumptool",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool FreeTransform; lockposition; transform Free; dumptool; unlockposition; lockpixels; selrect 4 4 12 10; transform Free; dumptool; unlock; selrect 15 0 18 5; transform Free; dumptool; dumpdoc",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Move; key Right -; transform Free; tool FreeTransform; undo; key Right -; dumptool; dumpdoc; transform Free; down 116 92 - 1 1; move 124 96 - 1 1; up 124 96 - 1 1; activate Brush; dumptool; dumpdoc; transform Free; tool FreeTransform; key Down -; undo; down 116 92 - 1 1; dumptool; transform Free; undo; move 120 96 - 1 1; down 120 96 - 1 1; move 128 104 - 1 1; dumptool",
+        // The path tools.
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Pen; options; down 112 88 - 1 1; up 112 88 - 1 1; down 144 88 - 1 1; move 152 104 - 1 1; up 152 104 - 1 1; down 144 132 S 1 1; up 144 132 S 1 1; dumppath; down 114 88 - 1 1; move 104 96 - 1 1; up 104 96 - 1 1; dumppath; key Enter -; dumppath; down 176 88 - 1 1; up 176 88 - 1 1; down 208 88 - 1 1; up 208 88 - 1 1; key Escape -; dumppath",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Pen; down 112 88 - 1 1; up 112 88 - 1 1; down 176 88 - 1 1; up 176 88 - 1 1; down 144 144 - 1 1; move 160 152 - 1 1; up 160 152 - 1 1; down 112 88 - 1 1; up 112 88 - 1 1; dumppath; down 144 88 - 1 1; up 144 88 - 1 1; dumppath; down 144 88 - 1 1; up 144 88 - 1 1; dumppath; down 144 144 A 1 1; up 144 144 A 1 1; dumppath; down 176 88 A 1 1; move 184 80 A 1 1; up 184 80 A 1 1; dumppath; down 184 80 C 1 1; move 192 72 C 1 1; up 192 72 C 1 1; down 176 88 C 1 1; move 180 96 CA 1 1; up 180 96 CA 1 1; dumppath; option autoadddelete 2 b:0; option rubberband 3 b:0; options; down 144 88 - 1 1; up 144 88 - 1 1; dumppath",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; fg #ff2080c0; tool Pen; option mode 1 i:0; down 112 88 - 1 1; up 112 88 - 1 1; down 160 88 - 1 1; up 160 88 - 1 1; down 136 136 - 1 1; up 136 136 - 1 1; down 112 88 - 1 1; up 112 88 - 1 1; dumppath; dumpdoc; tool PathSelection; options; down 136 88 - 1 1; move 144 96 - 1 1; up 144 96 - 1 1; dumppath; down 144 96 A 1 1; move 176 104 A 1 1; up 176 104 A 1 1; dumppath; key Delete -; dumppath; down 216 160 - 1 1; up 216 160 - 1 1; key Delete -; dumppath",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool FreeformPen; options; down 104 80 - 1 1; move 112 84 - 1 1; move 120 92 - 1 1; move 128 96 - 1 1; move 136 96 - 1 1; move 148 88 - 1 1; move 160 84 - 1 1; up 160 84 - 1 1; dumppath; option curvefit 3 n:5; down 120 112 - 1 1; move 144 112 - 1 1; move 160 128 - 1 1; move 144 152 - 1 1; move 120 144 - 1 1; move 122 114 - 1 1; up 122 114 - 1 1; dumppath; option magnetic 6 b:1; down 176 112 - 1 1; move 192 120 - 1 1; move 208 128 - 1 1; move 200 152 - 1 1; up 200 152 - 1 1; dumppath; option mode 1 i:0; down 104 152 - 1 1; move 120 160 - 1 1; up 120 160 - 1 1; dumppath; dumpdoc",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool CurvaturePen; options; down 112 88 - 1 1; down 144 96 - 1 1; move 160 104 - 1 1; down 176 88 - 1 1; dumppath; down 114 88 - 1 1; dumppath; down 112 128 - 1 1; down 144 152 - 1 1; down 176 128 - 2 1; dumppath; down 192 88 - 1 1; down 208 104 - 1 1; key Enter -; dumppath; down 104 160 - 1 1; key Escape -; dumppath",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Pen; down 112 88 - 1 1; up 112 88 - 1 1; down 176 88 - 1 1; move 184 104 - 1 1; up 184 104 - 1 1; down 176 144 - 1 1; up 176 144 - 1 1; key Enter -; tool AddAnchorPoint; down 136 88 - 1 1; up 136 88 - 1 1; dumppath; down 104 160 - 1 1; tool DeleteAnchorPoint; down 176 144 - 1 1; up 176 144 - 1 1; dumppath; tool ConvertPoint; down 184 104 - 1 1; move 192 112 - 1 1; up 192 112 - 1 1; dumppath; down 176 88 - 1 1; up 176 88 - 1 1; dumppath; down 176 88 - 1 1; move 184 80 - 1 1; up 184 80 - 1 1; dumppath; tool DeleteAnchorPoint; down 176 88 - 1 1; down 112 88 - 1 1; dumppath",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Pen; down 112 88 - 1 1; up 112 88 - 1 1; down 152 88 - 1 1; move 160 96 - 1 1; up 160 96 - 1 1; down 192 88 - 1 1; up 192 88 - 1 1; down 192 136 - 1 1; up 192 136 - 1 1; key Enter -; tool DirectSelection; options; down 112 88 - 1 1; move 116 92 - 1 1; up 116 92 - 1 1; dumppath; down 192 88 S 1 1; up 192 88 S 1 1; key Right S; key Up -; dumppath; down 216 160 - 1 1; move 176 80 - 1 1; up 176 80 - 1 1; key Delete -; dumppath; down 160 96 - 1 1; move 168 104 A 1 1; up 168 104 A 1 1; dumppath; down 152 88 - 1 1; key Left -; key Delete -; dumppath",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Pen; down 104 80 - 1 1; up 104 80 - 1 1; down 160 80 - 1 1; up 160 80 - 1 1; down 160 128 - 1 1; up 160 128 - 1 1; down 104 128 - 1 1; up 104 128 - 1 1; down 104 80 - 1 1; up 104 80 - 1 1; down 136 104 - 1 1; up 136 104 - 1 1; down 208 104 - 1 1; up 208 104 - 1 1; down 208 152 - 1 1; up 208 152 - 1 1; down 136 152 - 1 1; up 136 152 - 1 1; down 136 104 - 1 1; up 136 104 - 1 1; tool PathSelection; option combine 0 click; dumpcombine",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Pen; down 104 80 - 1 1; up 104 80 - 1 1; down 160 80 - 1 1; up 160 80 - 1 1; down 160 128 - 1 1; up 160 128 - 1 1; down 104 128 - 1 1; up 104 128 - 1 1; down 104 80 - 1 1; up 104 80 - 1 1; down 136 104 - 1 1; move 152 96 - 1 1; up 152 96 - 1 1; down 200 120 - 1 1; move 208 144 - 1 1; up 208 144 - 1 1; down 152 160 - 1 1; move 136 160 - 1 1; up 152 160 - 1 1; down 136 104 - 1 1; up 136 104 - 1 1; tool PathSelection; option subtract 1 click; dumpcombine",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Pen; down 104 80 - 1 1; up 104 80 - 1 1; down 160 80 - 1 1; up 160 80 - 1 1; down 160 128 - 1 1; up 160 128 - 1 1; down 104 128 - 1 1; up 104 128 - 1 1; down 104 80 - 1 1; up 104 80 - 1 1; down 136 104 - 1 1; move 152 96 - 1 1; up 152 96 - 1 1; down 200 120 - 1 1; move 208 144 - 1 1; up 208 144 - 1 1; down 152 160 - 1 1; move 136 160 - 1 1; up 152 160 - 1 1; down 136 104 - 1 1; up 136 104 - 1 1; tool PathSelection; option intersect 2 click; dumpcombine",
+        "doc 32 24; viewport 320 240 1; view 4 0 0 0; tool Pen; down 104 80 - 1 1; up 104 80 - 1 1; down 160 80 - 1 1; up 160 80 - 1 1; down 160 128 - 1 1; up 160 128 - 1 1; down 104 128 - 1 1; up 104 128 - 1 1; down 104 80 - 1 1; up 104 80 - 1 1; down 136 104 - 1 1; up 136 104 - 1 1; down 208 104 - 1 1; up 208 104 - 1 1; down 208 152 - 1 1; up 208 152 - 1 1; key Enter -; tool PathSelection; option exclude 3 click; dumpcombine; option combine 0 click; dumpcombine",
         "doc 32 24; viewport 320 240 1; view 4 0 0 0; layer 1 6 6 20 16; tool Artboard; down 56 32 - 1 1; move 136 112 S 1 1; up 136 112 S 1 1; dumpdoc; select 0; layer 2 4 4 26 2; down 186 132 - 1 1; move 226 172 - 1 1; up 226 172 - 1 1; dumpdoc",
     ];
 
@@ -484,6 +496,24 @@ static class Part13
                         group.Add(doc.AllLayers.ElementAt(int.Parse(a[1])));
                         continue;
                     }
+                case "dumppath":
+                    {
+                        PhotoDocument doc = host.Document!;
+                        string activePath = doc.ActivePath == null ? "-" : doc.WorkPath != null && doc.ActivePath.Path == doc.WorkPath ? "Work" : "Saved" + doc.Paths.IndexOf(doc.ActivePath);
+                        extra = $"paths work={DescribePath(doc.WorkPath)} active={activePath} saved={doc.Paths.Count} shape={DescribePath((doc.ActiveLayer as ShapeLayer)?.Path)}";
+                        break;
+                    }
+                case "dumpcombine":
+                    {
+                        // The combined path's anchors are PathOps'; Rust's come from another library, so the area they
+                        // fill is compared instead, as a mask.
+                        PhotoDocument doc = host.Document!;
+                        VectorPath p = doc.ActivePath?.Path ?? doc.WorkPath!;
+                        using SKPath sk = p.ToSKPath();
+                        masks.Add($"combine/{n}.{step}", doc.Width, doc.Height, MaskBytes(MaskOps.FromPath(sk, doc.Width, doc.Height)));
+                        extra = $"combine fill={p.FillType}";
+                        break;
+                    }
                 case "guide": host.Document!.Guides.Add(new Guide(a[1] == "h", float.Parse(a[2], CultureInfo.InvariantCulture))); continue;
                 case "layer":
                     {
@@ -555,6 +585,11 @@ static class Part13
             sb.Append('\n');
         }
     }
+
+    /// <summary>A vector path for `dumppath`: its fill type, then each sub-path (c closed, o open) as its anchors'
+    /// point, in and out handles and smooth flag.</summary>
+    static string DescribePath(VectorPath? path) => path == null ? "-" : path.FillType + ":" + string.Join("|", path.SubPaths.Select(s =>
+        (s.Closed ? "c" : "o") + string.Join(";", s.Anchors.Select(a => $"{Bits(a.Point.X, a.Point.Y)},{Bits(a.In.X, a.In.Y)},{Bits(a.Out.X, a.Out.Y)},{(a.Smooth ? 1 : 0)}"))));
 
     /// <summary>The layer tree for `dumpdoc`: each layer's name and kind, with what the geometry tools change.</summary>
     static string Tree(GroupLayer group) => "[" + string.Join(",", group.Children.Select(Describe)) + "]";
@@ -758,6 +793,50 @@ static class Part13Bench
             ft.BuildOptions(builder);
             ((NumericUpDown)Part13.FlattenOptions(builder.Root)[13].Control).Value = 10;
             ft.Commit();
+        });
+        Tool("freeform pen, 500 points", ToolId.FreeformPen, (t, at) =>
+        {
+            t.PointerDown(at(960, 240, 0));
+            for (int i = 1; i <= 500; i++)
+            {
+                float a = i / 500f * MathF.Tau;
+                t.PointerMove(at(960 + MathF.Sin(a) * 300, 540 - MathF.Cos(a) * 300, 0));
+            }
+            t.PointerUp(at(960, 240, 0));
+        });
+        Tool("magnetic freeform pen, 200 points", ToolId.FreeformPen, (t, at) =>
+        {
+            ((FreeformPenTool)t).Magnetic = true;
+            t.PointerDown(at(960, 240, 0));
+            for (int i = 1; i <= 200; i++)
+            {
+                float a = i / 200f * MathF.Tau;
+                t.PointerMove(at(960 + MathF.Sin(a) * 300, 540 - MathF.Cos(a) * 300, 0));
+            }
+            t.PointerUp(at(960, 240, 0));
+        });
+        Tool("combine two 32-anchor circles", ToolId.PathSelection, (t, at) =>
+        {
+            static SubPath Circle(float cx, float cy, float r)
+            {
+                const int n = 32;
+                float k = 4f / 3f * MathF.Tan(MathF.PI / (2 * n)) * r;
+                SubPath sub = new() { Closed = true };
+                for (int i = 0; i < n; i++)
+                {
+                    float a = i / (float)n * MathF.Tau;
+                    (float s, float c) = MathF.SinCos(a);
+                    SKPoint p = new(cx + c * r, cy + s * r);
+                    sub.Anchors.Add(new PathAnchor(p, new SKPoint(p.X + s * k, p.Y - c * k), new SKPoint(p.X - s * k, p.Y + c * k), true));
+                }
+                return sub;
+            }
+            PhotoDocument d = t.Host().Document!;
+            d.WorkPath = new VectorPath();
+            d.WorkPath.SubPaths.Add(Circle(800, 540, 300));
+            d.WorkPath.SubPaths.Add(Circle(1100, 540, 300));
+            d.ActivePath = new NamedPath(ShareX.PhotoEditor.Localization.Strings.PathNames_WorkPath, d.WorkPath);
+            typeof(PathSelectionTool).GetMethod("Combine", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(t, [SKPathOp.Union]);
         });
         Tool("artboard around the layer", ToolId.Artboard, (t, at) =>
         {
