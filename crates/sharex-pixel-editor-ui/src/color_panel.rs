@@ -132,7 +132,7 @@ fn rgba(color: u32) -> Rgba8 {
 }
 
 /// `Ui.Checker(0xFFFFFFFF, 0xFFC8C8C8, cell)` over `bounds`.
-fn paint_checker(window: &mut Window, bounds: Bounds<Pixels>, cell: f32) {
+pub(crate) fn paint_checker(window: &mut Window, bounds: Bounds<Pixels>, cell: f32) {
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     let (cols, rows) = ((w / cell).ceil() as i32, (h / cell).ceil() as i32);
     for y in 0..rows {

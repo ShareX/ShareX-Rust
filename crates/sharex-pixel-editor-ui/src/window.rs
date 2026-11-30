@@ -62,6 +62,7 @@ pub struct PixelEditorWindow {
     /// The status bar's zoom box (`_zoomBox`): Enter zooms to the percentage typed.
     pub(crate) zoom_box: Entity<InputState>,
     pub(crate) color_panel: crate::color_panel::ColorPanel,
+    pub(crate) palette_panel: crate::palette_panel::PaletteState,
     /// A guide being dragged out of a ruler (`Ruler._dragging`) or by the Move tool (`CanvasView._guideDrag`).
     pub(crate) ruler_drag: Option<crate::rulers::GuideDrag>,
     /// The painting tool Alt switched away from, to go back to when it is let go (`_springReturn`).
@@ -221,6 +222,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             alt_held: false,
             zoom_box: zoom_box.clone(),
             color_panel: crate::color_panel::ColorPanel::new(window, cx),
+            palette_panel: Default::default(),
             ruler_drag: None,
             spring_return: None,
             options_bar: Default::default(),

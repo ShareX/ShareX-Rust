@@ -29,6 +29,8 @@ impl PixelEditorWindow {
     fn panel_body(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         match id {
             "color" => Some(self.color_panel(window, cx)),
+            "palette" => Some(self.palette_panel(cx)),
+            "history" => Some(self.history_panel(cx)),
             _ => None,
         }
     }
