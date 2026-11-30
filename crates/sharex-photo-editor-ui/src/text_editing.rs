@@ -205,13 +205,17 @@ impl PhotoEditorWindow {
         // The smallest size pads least (4 across, none down), which the area's place takes back so the text sits where
         // the reference's does (measured); its text size is the box's (the area's style comes last).
         // It is wider than the box by a caret and its right padding, clipped by the box, so its text never scrolls.
-        let area = gpui::component::Sizable::with_size(Textarea::new(&input).appearance(false), gpui::component::Size::XSmall)
-            .w(px(width + 8.0))
-            .ml(px(-4.0))
-            .mt(px(2.0))
-            .min_h(px(height))
-            .text_size(px(place.font_size))
-            .when_some(place.line_height, |d, h| d.line_height(px(h)));
+        // ShareX's text box flyout on a right press, as every text box has it.
+        let area = sharex_ui::text_menu::textarea(
+            gpui::component::Sizable::with_size(Textarea::new(&input).appearance(false), gpui::component::Size::XSmall)
+                .w(px(width + 8.0))
+                .ml(px(-4.0))
+                .mt(px(2.0))
+                .min_h(px(height))
+                .text_size(px(place.font_size))
+                .when_some(place.line_height, |d, h| d.line_height(px(h))),
+            &input,
+        );
         Some(boxed.child(area).into_any_element())
     }
 }
