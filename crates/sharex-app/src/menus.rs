@@ -53,7 +53,7 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
     if uploads {
         v.push(menu(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
     }
-    v.push(menu(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, workflows_menu));
+    v.push(menu(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, |cx| workflows_menu(cx, false)));
     v.push(NavSection { label: tr(m::MainMenuBuilder_Tools), icon: i::WRENCH, action: NavAction::Grid(tools_source()) });
     v.push(menu(tr(m::MainMenuBuilder_AfterCaptureTasks), i::AFTER_CAPTURE_TASKS, after_capture_menu));
     if uploads {
@@ -199,13 +199,19 @@ fn upload_menu(_: &App) -> Vec<FlyoutEntry> {
     ]
 }
 
-/// `BuildWorkflowsMenu`: the hotkeys' jobs, with their hotkeys.
-fn workflows_menu(cx: &App) -> Vec<FlyoutEntry> {
+/// `MainMenuBuilder.BuildWorkflowsMenu`: the hotkeys' jobs, with their hotkeys.
+fn workflows_menu(cx: &App, tray: bool) -> Vec<FlyoutEntry> {
     let state = AppState::get(cx);
+    workflow_entries(&state.hotkeys.hotkeys, state.config.workflows_only_show_edited, tray)
+}
+
+/// The workflows of `hotkeys`, then, in the main window's menu only (`if (!_trayMenu)`), a separator and "Add workflows
+/// from Hotkey settings...": the tray's menu has the workflows alone.
+fn workflow_entries(hotkeys: &[sharex_core::settings::HotkeySettings], only_edited: bool, tray: bool) -> Vec<FlyoutEntry> {
     let mut items = Vec::new();
-    for (index, hotkey) in state.hotkeys.hotkeys.iter().enumerate() {
+    for (index, hotkey) in hotkeys.iter().enumerate() {
         let t = &hotkey.task_settings;
-        if t.job == HotkeyType::None || (state.config.workflows_only_show_edited && t.is_using_default_settings()) {
+        if t.job == HotkeyType::None || (only_edited && t.is_using_default_settings()) {
             continue;
         }
         let mut title = t.display_name();
@@ -219,6 +225,9 @@ fn workflows_menu(cx: &App) -> Vec<FlyoutEntry> {
             let Some(h) = AppState::get(cx).hotkeys.hotkeys.get(index).cloned() else { return };
             jobs::execute_job(h.task_settings.job, Some(h.task_settings), cx);
         }));
+    }
+    if tray {
+        return items;
     }
     if !items.is_empty() {
         items.push(FlyoutEntry::Separator);
@@ -791,7 +800,7 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
     if uploads {
         v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
     }
-    v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, workflows_menu));
+    v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, |cx| workflows_menu(cx, true)));
     v.push(FlyoutEntry::grid_parent(tr(m::MainMenuBuilder_Tools), i::WRENCH, tools_source()));
     v.push(FlyoutEntry::Separator);
     v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_AfterCaptureTasks), i::AFTER_CAPTURE_TASKS, after_capture_menu));
@@ -827,6 +836,26 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tray_lists_the_workflows_alone_and_the_main_menu_adds_hotkey_settings() {
+        use sharex_core::settings::HotkeySettings;
+        let workflow = |job| HotkeySettings { task_settings: TaskSettings { job, ..Default::default() }, ..Default::default() };
+        let hotkeys = vec![workflow(HotkeyType::OpenHistory), workflow(HotkeyType::None), workflow(HotkeyType::OpenHistory)];
+        let labels = |entries: Vec<FlyoutEntry>| -> Vec<String> {
+            entries.into_iter().map(|e| match e { FlyoutEntry::Item(i) => i.label.to_string(), _ => "-".into() }).collect()
+        };
+        let tray = labels(workflow_entries(&hotkeys, false, true));
+        assert_eq!(tray.len(), 2);
+        assert!(!tray.contains(&"-".to_string()));
+        let main = labels(workflow_entries(&hotkeys, false, false));
+        assert_eq!(&main[..2], &tray[..]);
+        assert_eq!(main[2], "-");
+        assert_eq!(main[3], tr(m::MainMenuBuilder_AddWorkflowsFromHotkeySettings));
+        // Without workflows the tray's menu is empty, the main window's has the item alone.
+        assert!(workflow_entries(&[], false, true).is_empty());
+        assert_eq!(labels(workflow_entries(&[], false, false)), vec![tr(m::MainMenuBuilder_AddWorkflowsFromHotkeySettings).to_string()]);
+    }
 
     #[test]
     fn picks_write_to_the_task_settings_they_are_given() {
