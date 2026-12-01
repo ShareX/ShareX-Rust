@@ -6,16 +6,17 @@
 //! (`org.freedesktop.Notifications`) when the session plan picks it, as the plan says
 //! (`sharex-session`, `Feature::Notifications`): a Wayland client cannot place its own window in a screen corner.
 //!
-//! Not ported yet: dragging the file out of the notification (#995; `sharex_ui::file_drag` can start the drag on
-//! Windows now). The hover buttons' tooltips are drawn inside the toast window, where ShareX opens a popup for them.
+//! A left press on the card that moves 20 px drags the notification's file out to other apps, copy or move
+//! (`OnCardPointerMoved`), on Windows only, where `sharex_ui::file_drag` has a drag source; elsewhere the press stays a
+//! click. The hover buttons' tooltips are drawn inside the toast window, where ShareX opens a popup for them.
 //! The desktop's notifications on Linux keep their own timeout and show no preview.
 
 use crate::state::AppState;
 use gpui::{
-    div, img, point, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, FontWeight, Global,
-    ImageSource, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderImage, SharedString,
-    StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions,
+    canvas, div, img, point, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, DispatchPhase,
+    FontWeight, Global, ImageSource, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ParentElement, Pixels,
+    Point, Render, RenderImage, SharedString, Size, StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use sharex_core::settings::task::{NotificationActionButton, TaskSettingsGeneral};
 use sharex_core::{ContentAlignment, ToastClickAction, ToastWindowMonitor};
@@ -42,6 +43,8 @@ const BODY_MAX_LINES: usize = 6;
 /// How often the hover state is checked (`_hoverTimer`) and the fade advances (`_fadeTimer`).
 const HOVER_TICK: Duration = Duration::from_millis(40);
 const FADE_TICK: Duration = Duration::from_millis(16);
+/// How far a left press on the card moves, across or down, before it drags the file out (`< 20` stays a click).
+pub const DRAG_THRESHOLD: Size<Pixels> = Size { width: px(20.0), height: px(20.0) };
 /// The prefix of the tags of ShareX's system notifications.
 const SYSTEM_TAG: &str = "sharex-notification";
 
@@ -268,6 +271,12 @@ pub fn point_in_rect(p: (i32, i32), r: (i32, i32, i32, i32)) -> bool {
     p.0 >= r.0 && p.0 < r.0 + r.2 && p.1 >= r.1 && p.1 < r.1 + r.3
 }
 
+/// What a drag out of the card offers: the notification's file while it exists (`File.Exists`, so not a folder), and
+/// nothing for a notification without one, such as a URL-only task or an image only copied to the clipboard.
+pub fn drag_files(config: &NotificationConfig, exists: impl Fn(&std::path::Path) -> bool) -> Vec<PathBuf> {
+    config.file_path.iter().filter(|p| !p.as_os_str().is_empty() && exists(p)).cloned().collect()
+}
+
 /// The fade's opacity after `elapsed` of `fade`, or `None` once it has faded out (`OnFadeTick`).
 pub fn fade_opacity(elapsed: Duration, fade_ms: u32) -> Option<f32> {
     if fade_ms == 0 {
@@ -287,6 +296,8 @@ pub struct ToastClock {
     duration_ended: bool,
     fade_started: Option<Instant>,
     hovered: bool,
+    /// The file is being dragged out (`_isFileDragActive`).
+    dragging: bool,
 }
 
 /// What a notification does after a [`ToastClock::step`].
@@ -301,7 +312,15 @@ pub enum ClockStep {
 impl ToastClock {
     /// The clock of a notification shown at `now` (the duration timer starts as the window shows).
     pub fn new(duration_ms: u32, fade_ms: u32, now: Instant) -> Self {
-        Self { duration_ms, fade_ms, shown: now, duration_ended: false, fade_started: None, hovered: false }
+        Self { duration_ms, fade_ms, shown: now, duration_ended: false, fade_started: None, hovered: false, dragging: false }
+    }
+
+    /// The file drag started or ended. While it lasts the notification stays opaque and its fade does not start
+    /// (`_fadeTimer.Stop()`, `Opacity = 1`, `StartFade` returning); after it, the fade starts from the beginning once
+    /// the duration has ended and the pointer is not over the card.
+    pub fn set_dragging(&mut self, dragging: bool) {
+        self.dragging = dragging;
+        self.fade_started = None;
     }
 
     /// The state at `now` with the pointer over the card or not. Over the card the notification stays opaque and
@@ -315,7 +334,8 @@ impl ToastClock {
         if !self.duration_ended && now.saturating_duration_since(self.shown) >= Duration::from_millis(self.duration_ms as u64) {
             self.duration_ended = true;
         }
-        if !self.duration_ended || self.hovered {
+        if !self.duration_ended || self.hovered || self.dragging {
+            self.fade_started = None;
             return ClockStep::Show { opacity: 1.0, next: HOVER_TICK };
         }
         let started = *self.fade_started.get_or_insert(now);
@@ -1348,6 +1368,8 @@ pub struct NotificationWindow {
     tooltip_clock: TooltipClock,
     /// The mouse button pressed on the card, for a click when it is released there.
     pressed: Option<MouseButton>,
+    /// A left press on the card, until it moves far enough to drag the file out.
+    drag: sharex_ui::file_drag::Gesture,
     /// The notification this one replaces, closed once this one has drawn.
     replaces: Option<WindowHandle<NotificationWindow>>,
     closed: bool,
@@ -1371,6 +1393,7 @@ impl NotificationWindow {
             tooltip: None,
             tooltip_clock: TooltipClock::default(),
             pressed: None,
+            drag: Default::default(),
             replaces: None,
             closed: false,
         }
@@ -1402,8 +1425,10 @@ impl NotificationWindow {
         if hovered != self.hovered {
             self.hovered = hovered;
             if !hovered {
+                // `ResetPointerInteraction`: leaving the card forgets the press, for a click and for a drag.
                 self.pressed = None;
                 self.held_button = None;
+                self.drag.cancel();
             }
             cx.notify();
         }
@@ -1464,13 +1489,57 @@ impl NotificationWindow {
         cx.defer(move |cx| run_action(action, &config, cx));
     }
 
-    fn on_card_down(&mut self, button: MouseButton) {
+    fn on_card_down(&mut self, button: MouseButton, position: Point<Pixels>) {
         // A press on a hover button reaches the card after the button, and is not a click on the card
-        // (`OnActionButtonPointerPressed`).
-        self.pressed = (!std::mem::take(&mut self.button_pressed)).then_some(button);
+        // (`OnActionButtonPointerPressed`), nor the start of a drag.
+        let on_button = std::mem::take(&mut self.button_pressed);
+        self.pressed = (!on_button).then_some(button);
+        if button == MouseButton::Left && !on_button {
+            self.drag.press(position);
+        } else {
+            self.drag.cancel();
+        }
+    }
+
+    /// A pointer move anywhere, while the window has the pointer (it holds it from a press on the card). The move
+    /// that takes a left press 20 px away drags the file out when it still exists; without a file the press stays a
+    /// click (`OnCardPointerMoved`).
+    fn on_pointer_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closed || !self.drag.armed() {
+            return;
+        }
+        let files = drag_files(&self.config, std::path::Path::is_file);
+        if files.is_empty() || !self.drag.moved(e.position, e.pressed_button == Some(MouseButton::Left), DRAG_THRESHOLD) {
+            return;
+        }
+        // A press that became a drag is no click on release (`_fileDragStarted`).
+        self.pressed = None;
+        self.held_button = None;
+        self.clock.set_dragging(true);
+        self.opacity = 1.0;
+        cx.notify();
+        let view = cx.entity().downgrade();
+        let started = sharex_ui::file_drag::start_with(window, cx, files, sharex_ui::file_drag::Effects::CopyOrMove, move |cx| {
+            let _ = view.update(cx, |this, cx| this.drag_ended(cx));
+        });
+        if !started {
+            self.drag_ended(cx);
+        }
+    }
+
+    /// The drop is done or the drag was cancelled: the press is forgotten, and the clock goes on (the fade starts on
+    /// its next step when the duration has ended and the pointer is off the card).
+    fn drag_ended(&mut self, cx: &mut Context<Self>) {
+        self.clock.set_dragging(false);
+        self.pressed = None;
+        self.drag.cancel();
+        cx.notify();
     }
 
     fn on_card_up(&mut self, button: MouseButton, window: &mut Window, cx: &mut Context<Self>) {
+        if button == MouseButton::Left {
+            self.drag.cancel();
+        }
         if button == MouseButton::Left && self.held_button.take().is_some() {
             cx.notify();
         }
@@ -1761,7 +1830,7 @@ impl Render for NotificationWindow {
             }));
         for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
             card = card
-                .on_mouse_down(button, cx.listener(move |this, _, _, _| this.on_card_down(button)))
+                .on_mouse_down(button, cx.listener(move |this, e: &gpui::MouseDownEvent, _, _| this.on_card_down(button, e.position)))
                 .on_mouse_up(button, cx.listener(move |this, _, window, cx| this.on_card_up(button, window, cx)));
         }
         let card = match (&self.preview, layout.preview) {
@@ -1772,12 +1841,28 @@ impl Render for NotificationWindow {
         };
         let card = card.when(show_buttons, |d| d.children(self.action_buttons(&p, cx)));
         let tooltip = self.tooltip.filter(|_| show_buttons).and_then(|index| self.tooltip_element(index, window, cx));
+        // Moves are taken window-wide, as GPUI holds the pointer for the window from a press: a flick that leaves the
+        // card on its first move still drags.
+        let view = cx.entity();
+        let moves = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        view.update(cx, |this, cx| this.on_pointer_move(e, window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0();
         div()
             .relative()
             .size_full()
             .p(px(SHADOW_MARGIN))
             .font_family(font)
             .opacity(self.opacity)
+            .child(moves)
             .child(card)
             .children(tooltip)
     }
@@ -2126,6 +2211,83 @@ mod tests {
         c.step(ms(100), true);
         assert_eq!(c.step(ms(500), false), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
         assert_eq!(c.step(ms(1000), false), ClockStep::Show { opacity: 1.0, next: FADE_TICK });
+    }
+
+    #[test]
+    fn a_file_drag_holds_the_fade_until_it_ends() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        // The drag starts mid-fade (the pointer was on the card a moment before): opaque at once, and it stays so
+        // past the duration wherever the pointer goes.
+        let mut c = ToastClock::new(1000, 1000, t0);
+        c.step(ms(1000), false);
+        assert_eq!(c.step(ms(1500), false), ClockStep::Show { opacity: 0.5, next: FADE_TICK });
+        c.set_dragging(true);
+        assert_eq!(c.step(ms(1500), false), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
+        assert_eq!(c.step(ms(9000), false), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
+        // Dropped off the card: the fade starts from the beginning.
+        c.set_dragging(false);
+        assert_eq!(c.step(ms(9000), false), ClockStep::Show { opacity: 1.0, next: FADE_TICK });
+        assert_eq!(c.step(ms(9750), false), ClockStep::Show { opacity: 0.25, next: FADE_TICK });
+        assert_eq!(c.step(ms(10000), false), ClockStep::Close);
+
+        // Dropped back on the card: it stays until the pointer leaves.
+        let mut c = ToastClock::new(1000, 1000, t0);
+        c.step(ms(100), true);
+        c.set_dragging(true);
+        c.step(ms(2000), false);
+        c.set_dragging(false);
+        assert_eq!(c.step(ms(2000), true), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
+        assert_eq!(c.step(ms(3000), false), ClockStep::Show { opacity: 1.0, next: FADE_TICK });
+
+        // A drag that ends before the duration changes nothing.
+        let mut c = ToastClock::new(3000, 1000, t0);
+        c.set_dragging(true);
+        c.step(ms(500), false);
+        c.set_dragging(false);
+        assert_eq!(c.step(ms(1000), false), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
+        assert_eq!(c.step(ms(3000), false), ClockStep::Show { opacity: 1.0, next: FADE_TICK });
+
+        // No fade: a drag dropped off the card after the duration closes it.
+        let mut c = ToastClock::new(1000, 0, t0);
+        c.set_dragging(true);
+        assert_eq!(c.step(ms(2000), false), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
+        c.set_dragging(false);
+        assert_eq!(c.step(ms(2000), false), ClockStep::Close);
+    }
+
+    #[test]
+    fn a_drag_offers_the_file_only_while_it_exists() {
+        let mut c = config();
+        assert!(drag_files(&c, |_| true).is_empty(), "no file");
+        c.url = Some("https://example.com/a.png".into());
+        assert!(drag_files(&c, |_| true).is_empty(), "a URL-only task has nothing to drag");
+        c.file_path = Some(PathBuf::new());
+        assert!(drag_files(&c, |_| true).is_empty());
+        c.file_path = Some(PathBuf::from("C:/shots/a.png"));
+        assert_eq!(drag_files(&c, |_| true), [PathBuf::from("C:/shots/a.png")]);
+        assert!(drag_files(&c, |_| false).is_empty(), "a file that is gone");
+        let dir = std::env::temp_dir();
+        c.file_path = Some(dir.clone());
+        assert!(drag_files(&c, std::path::Path::is_file).is_empty(), "a folder is no file");
+    }
+
+    #[test]
+    fn a_press_moving_less_than_20_px_stays_a_click() {
+        let mut g = sharex_ui::file_drag::Gesture::default();
+        g.press(point(px(100.0), px(50.0)));
+        if !g.armed() {
+            // No drag source on this system: the press never arms, so it always stays a click.
+            assert!(!g.moved(point(px(200.0), px(50.0)), true, DRAG_THRESHOLD));
+            return;
+        }
+        assert!(!g.moved(point(px(119.9), px(69.9)), true, DRAG_THRESHOLD));
+        assert!(!g.moved(point(px(80.1), px(30.1)), true, DRAG_THRESHOLD));
+        assert!(!g.passed());
+        assert!(g.moved(point(px(100.0), px(70.0)), true, DRAG_THRESHOLD), "20 px down");
+        assert!(g.passed());
+        g.press(point(px(100.0), px(50.0)));
+        assert!(g.moved(point(px(80.0), px(50.0)), true, DRAG_THRESHOLD), "20 px to the left");
     }
 
     #[test]

@@ -3,9 +3,10 @@
 //!
 //! A view keeps a [`Gesture`]: a left press on a draggable item arms it, and the move that passes the threshold starts
 //! the drag with [`start`]. The C# app offers the files and nothing else, with the copy effect only, and does nothing
-//! after the drop. It sets no drag image.
+//! after the drop. It sets no drag image. The toast notification allows copy or move and wants to know when the drag
+//! is over ([`start_with`]).
 //!
-//! - Windows: OLE's drag loop with the files as `CF_HDROP`, copy only, no drag image (`sys/windows_drag.rs`).
+//! - Windows: OLE's drag loop with the files as `CF_HDROP`, no drag image (`sys/windows_drag.rs`).
 //! - macOS, X11 and Wayland: nothing yet, and the gesture stays disarmed so it never takes a click (#422). GPUI has no
 //!   outbound drag on X11; on Wayland it also offers the move action, which lets a file manager move the file out of
 //!   ShareX's folder; on macOS its drag starts after 2px and takes the click before the files are known.
@@ -90,19 +91,41 @@ impl Gesture {
         true
     }
 
+    /// Whether a press is waiting for the move that starts the drag.
+    pub fn armed(&self) -> bool {
+        self.pressed.is_some()
+    }
+
     /// Whether the last press went past the threshold, so its release is not a click (`wasDragging`).
     pub fn passed(&self) -> bool {
         self.passed
     }
 }
 
+/// What a drop target may do with the dragged files (`DragDropEffects`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effects {
+    /// `DragDropEffects.Copy`: the main window and the history windows.
+    Copy,
+    /// `DragDropEffects.Copy | DragDropEffects.Move`: the toast notification. A file manager moves the file when the
+    /// drop is on the same drive, as it does with its own drags.
+    CopyOrMove,
+}
+
 /// Starts dragging `files` out of `window` with the copy effect. Does nothing when `files` is empty, and on systems
 /// where ShareX has no drag source.
 pub fn start(window: &Window, cx: &mut App, files: Vec<PathBuf>) {
+    start_with(window, cx, files, Effects::Copy, |_| {});
+}
+
+/// Starts dragging `files` out of `window` with `effects`, and calls `on_end` once the drop is done or the drag was
+/// cancelled (`await DragDrop.DoDragDropAsync`). Returns false, without calling `on_end`, when no drag started: `files`
+/// is empty, another drag is still running, or ShareX has no drag source on this system.
+pub fn start_with(window: &Window, cx: &mut App, files: Vec<PathBuf>, effects: Effects, on_end: impl FnOnce(&mut App) + 'static) -> bool {
     if files.is_empty() {
-        return;
+        return false;
     }
-    crate::sys::start_file_drag(window, cx, files);
+    crate::sys::start_file_drag(window, cx, files, effects, Box::new(on_end))
 }
 
 /// The window a file drag that [`start`] began is coming from, while it lasts. A window that takes dropped files
@@ -155,6 +178,10 @@ mod tests {
         g.cancel();
         assert!(!g.moved(point(px(9.0), px(0.0)), true, HISTORY_THRESHOLD));
         assert!(!g.passed());
+        g.press(point(px(0.0), px(0.0)));
+        assert!(g.armed());
+        assert!(g.moved(point(px(5.0), px(0.0)), true, HISTORY_THRESHOLD));
+        assert!(!g.armed(), "a started drag needs a new press");
     }
 
     #[test]
