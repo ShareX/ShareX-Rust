@@ -50,13 +50,18 @@ impl Drop for LegacyFileGuard {
     }
 }
 
+/// Formats a secret string without revealing its contents.
+pub(crate) fn redact_str(s: &str) -> &'static str {
+    if s.is_empty() { "" } else { "<redacted>" }
+}
+
 /// OAuth 1.0a credentials (`ShareX.UploadersLib/OAuth/OAuthInfo.cs`).
 ///
 /// Secret fields (`consumer_secret`, `consumer_private_key`, `auth_secret`, `auth_verifier`, `user_secret`)
 /// are marked `#[serde(skip_serializing_if = "hide_secret")]` so serializing settings never writes secrets to disk (R008 §3.9),
 /// while legacy `UploadersConfig.json` files containing inline secrets can still be deserialized and migrated
 /// into a [`SecretStore`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct OAuthInfo {
     pub description: String,
@@ -79,6 +84,25 @@ pub struct OAuthInfo {
     /// Reference key in [`SecretStore`] holding this account's secrets (R008 §3.9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<String>,
+}
+
+impl std::fmt::Debug for OAuthInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthInfo")
+            .field("description", &self.description)
+            .field("oauth_version", &self.oauth_version)
+            .field("consumer_key", &self.consumer_key)
+            .field("consumer_secret", &redact_str(&self.consumer_secret))
+            .field("consumer_private_key", &redact_str(&self.consumer_private_key))
+            .field("signature_method", &self.signature_method)
+            .field("auth_token", &self.auth_token)
+            .field("auth_secret", &redact_str(&self.auth_secret))
+            .field("auth_verifier", &redact_str(&self.auth_verifier))
+            .field("user_token", &self.user_token)
+            .field("user_secret", &redact_str(&self.user_secret))
+            .field("secret_ref", &self.secret_ref)
+            .finish()
+    }
 }
 
 impl Default for OAuthInfo {
@@ -272,7 +296,7 @@ fn null_option_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<S
 ///
 /// `access_token` and `refresh_token` are skipped during serialization so they stay out of settings JSON
 /// (R008 §3.9) while still deserializing from token endpoint responses and legacy `UploadersConfig.json`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OAuth2Token {
     #[serde(skip_serializing_if = "hide_secret")]
@@ -289,6 +313,19 @@ pub struct OAuth2Token {
     pub scope: Option<String>,
     #[serde(rename = "ExpireDate", default, skip_serializing_if = "Option::is_none")]
     pub expire_date: Option<String>,
+}
+
+impl std::fmt::Debug for OAuth2Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuth2Token")
+            .field("access_token", &redact_str(&self.access_token))
+            .field("refresh_token", &redact_str(&self.refresh_token))
+            .field("expires_in", &self.expires_in)
+            .field("token_type", &self.token_type)
+            .field("scope", &self.scope)
+            .field("expire_date", &self.expire_date)
+            .finish()
+    }
 }
 
 impl Default for OAuth2Token {
@@ -340,7 +377,7 @@ impl OAuth2Token {
 ///
 /// `client_secret` and token secrets are skipped on serialization so settings files contain only non-secret
 /// metadata and a [`SecretStore`] reference (`secret_ref`).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OAuth2Info {
     #[serde(rename = "Client_ID")]
@@ -361,6 +398,19 @@ pub struct OAuth2Info {
     /// Reference key in [`SecretStore`] holding this account's secrets (R008 §3.9).
     #[serde(rename = "SecretRef", default, skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<String>,
+}
+
+impl std::fmt::Debug for OAuth2Info {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuth2Info")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &redact_str(&self.client_secret))
+            .field("token", &self.token)
+            .field("proof", &self.proof)
+            .field("legacy_proof", &self.legacy_proof)
+            .field("secret_ref", &self.secret_ref)
+            .finish()
+    }
 }
 
 /// A JSON `null` is kept as `Some(null)`, so C#'s `"Proof": null` survives; a missing key stays `None`.
@@ -549,4 +599,48 @@ pub(crate) fn parse_iso8601_utc(s: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe as i64 - 719_468;
     Some(days * 86_400 + hour as i64 * 3600 + minute as i64 * 60 + second as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oauth_debug_redacts_all_secrets() {
+        let oauth1 = OAuthInfo {
+            consumer_key: "ck-visible".into(),
+            consumer_secret: "CS-SECRET-1".into(),
+            consumer_private_key: "PRIV-KEY-1".into(),
+            auth_token: "at-visible".into(),
+            auth_secret: "AS-SECRET-1".into(),
+            auth_verifier: "AV-SECRET-1".into(),
+            user_token: "ut-visible".into(),
+            user_secret: "US-SECRET-1".into(),
+            ..OAuthInfo::default()
+        };
+        let dbg1 = format!("{oauth1:?}");
+        assert!(dbg1.contains("ck-visible") && dbg1.contains("ut-visible"));
+        for s in ["CS-SECRET-1", "PRIV-KEY-1", "AS-SECRET-1", "AV-SECRET-1", "US-SECRET-1"] {
+            assert!(!dbg1.contains(s), "leaked {s} in {dbg1}");
+        }
+
+        let oauth2 = OAuth2Info {
+            client_id: "cid-visible".into(),
+            client_secret: "CLIENT-SECRET-2".into(),
+            token: Some(OAuth2Token {
+                access_token: "ACCESS-TOKEN-2".into(),
+                refresh_token: "REFRESH-TOKEN-2".into(),
+                expires_in: 3600,
+                ..OAuth2Token::default()
+            }),
+            proof: Some(OAuth2ProofKey::from_verifier("PKCE-VERIFIER-2", OAuth2ChallengeMethod::Sha256)),
+            legacy_proof: Some(LegacyProof(serde_json::json!({"code_verifier": "LEGACY-VERIFIER-2"}))),
+            secret_ref: Some("oauth2:GoogleDrive:i1".into()),
+        };
+        let dbg2 = format!("{oauth2:?}");
+        assert!(dbg2.contains("cid-visible") && dbg2.contains("oauth2:GoogleDrive:i1"));
+        for s in ["CLIENT-SECRET-2", "ACCESS-TOKEN-2", "REFRESH-TOKEN-2", "PKCE-VERIFIER-2", "LEGACY-VERIFIER-2"] {
+            assert!(!dbg2.contains(s), "leaked {s} in {dbg2}");
+        }
+    }
 }
