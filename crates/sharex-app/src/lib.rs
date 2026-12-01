@@ -41,6 +41,7 @@ pub mod color_picker_window;
 pub mod hash_checker_window;
 pub mod history;
 pub mod hotkey_settings;
+pub mod hotkey_snippets;
 pub mod hotkeys;
 pub mod icon_converter_window;
 pub mod icon_pack_prompt;

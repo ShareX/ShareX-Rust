@@ -9,7 +9,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use gpui::{App, Global};
 use sharex_core::settings::HotkeySettings;
 use sharex_core::HotkeyInfo;
-use sharex_session::{Backend, Feature, Overrides, SessionProfile};
+use sharex_session::{Backend, Compositor, Feature, Overrides, SessionProfile, SessionType};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,8 @@ enum BackendState {
 struct Hotkeys {
     backend: BackendState,
     last_trigger: Option<(usize, Instant)>,
+    session_type: SessionType,
+    compositor: Compositor,
 }
 
 impl Global for Hotkeys {}
@@ -264,6 +266,8 @@ pub fn init(cx: &mut App) {
                     failed: Vec::new(),
                 },
                 last_trigger: None,
+                session_type: profile.session_type,
+                compositor: profile.compositor.clone(),
             });
             register_all(cx);
 
@@ -290,6 +294,8 @@ pub fn init(cx: &mut App) {
                         registered: Vec::new(),
                     },
                     last_trigger: None,
+                    session_type: profile.session_type,
+                    compositor: profile.compositor.clone(),
                 });
                 cx.on_app_quit(|cx| {
                     shutdown(cx);
@@ -306,12 +312,22 @@ pub fn init(cx: &mut App) {
                 .detach();
             } else {
                 log::info!("global hotkeys are using trigger-client / CLI fallback");
-                cx.set_global(Hotkeys { backend: BackendState::TriggerOnly, last_trigger: None });
+                cx.set_global(Hotkeys {
+                    backend: BackendState::TriggerOnly,
+                    last_trigger: None,
+                    session_type: profile.session_type,
+                    compositor: profile.compositor.clone(),
+                });
             }
         }
         SelectedBackend::TriggerOnly => {
             log::info!("global hotkeys are using trigger-client / CLI fallback (`sharex -<Job>`)");
-            cx.set_global(Hotkeys { backend: BackendState::TriggerOnly, last_trigger: None });
+            cx.set_global(Hotkeys {
+                backend: BackendState::TriggerOnly,
+                last_trigger: None,
+                session_type: profile.session_type,
+                compositor: profile.compositor,
+            });
         }
     }
 }
@@ -510,6 +526,19 @@ pub fn unregister_all(cx: &mut App) {
         }
         BackendState::TriggerOnly => {}
     }
+}
+
+/// Returns the runtime Wayland compositor snippet context for Hotkey settings, or `None` outside Wayland.
+pub fn wayland_snippet_context(cx: &App) -> Option<crate::hotkey_snippets::WaylandSnippetContext> {
+    if !cx.has_global::<Hotkeys>() {
+        return None;
+    }
+    let state = cx.global::<Hotkeys>();
+    crate::hotkey_snippets::snippet_context_for(
+        state.session_type,
+        state.compositor.clone(),
+        matches!(state.backend, BackendState::TriggerOnly),
+    )
 }
 
 /// Releases all global hotkeys and compositor bindings cleanly before exiting.
