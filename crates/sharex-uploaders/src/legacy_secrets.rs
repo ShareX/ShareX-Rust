@@ -428,6 +428,70 @@ impl LegacySecrets {
         self.entries.retain(|e| keep(&e.pointer));
     }
 
+    /// Drops any remembered encrypted value at `pointer` (for example `"/MegaPassword"`), so an explicit clear or edit
+    /// does not restore the old encrypted blob or keep refusing uploads.
+    pub fn forget_pointer(&mut self, pointer: &str) {
+        self.entries.retain(|e| e.pointer != pointer);
+    }
+
+    /// Drops every remembered encrypted value whose pointer equals `prefix` or starts with `prefix`
+    /// (for example `"/PhotobucketOAuthInfo/"` or `"/Mega"`).
+    pub fn forget_prefix(&mut self, prefix: &str) {
+        self.entries.retain(|e| !e.pointer.starts_with(prefix));
+    }
+
+    /// Updates remembered pointers when item `index` is removed from the array at `list_key`
+    /// (for example `"FTPAccountList"` or `"LocalhostAccountList"`): drops `/{list_key}/{index}/...` and shifts every
+    /// `/{list_key}/{k}/...` with `k > index` down to `k - 1`.
+    pub fn remove_list_item(&mut self, list_key: &str, index: usize) {
+        let list_key = list_key.trim_start_matches('/');
+        let head = format!("/{list_key}/");
+        self.entries.retain_mut(|e| {
+            let Some(rest) = e.pointer.strip_prefix(&head) else {
+                return true;
+            };
+            let (idx_str, tail) = match rest.split_once('/') {
+                Some((idx, tail)) => (idx, Some(tail)),
+                None => (rest, None),
+            };
+            let Ok(k) = idx_str.parse::<usize>() else {
+                return true;
+            };
+            if k == index {
+                return false;
+            }
+            if k > index {
+                e.pointer = match tail {
+                    Some(tail) => format!("/{list_key}/{}/{tail}", k - 1),
+                    None => format!("/{list_key}/{}", k - 1),
+                };
+            }
+            true
+        });
+    }
+
+    /// Rebuilds the remembered entries after `saved_value` is written for `normalized` (the in-memory settings).
+    fn refreshed(&self, normalized: &Value, saved_value: &Value) -> Self {
+        let mut scan = saved_value.clone();
+        let found_in_saved = unprotect_tree(&mut scan, &|_| None);
+        let found = found_in_saved
+            .into_iter()
+            .map(|mut f| {
+                let in_memory = normalized.pointer(&f.pointer).and_then(Value::as_str).unwrap_or("");
+                f.readable = if !in_memory.is_empty() && !is_protected(in_memory) {
+                    true
+                } else {
+                    self.entries
+                        .iter()
+                        .find(|e| e.pointer == f.pointer && e.blob == f.blob)
+                        .is_some_and(|e| e.readable)
+                };
+                f
+            })
+            .collect();
+        Self::build(normalized, found)
+    }
+
     /// The encrypted values of the file, as the path to them and the value, for the entries that still belong to
     /// the list item they were in: an account that was renamed keeps its encrypted value, an account that now points
     /// at another server does not get the value of the old one.
@@ -440,37 +504,53 @@ impl LegacySecrets {
     }
 }
 
+/// Builds the saved `UploadersConfig` and refreshed `LegacySecrets` (`UploadersConfig::save` and settings export).
+pub(crate) fn prepare_save(config: &UploadersConfig) -> serde_json::Result<(UploadersConfig, LegacySecrets)> {
+    let normalized = legacy_value(config)?;
+    let mut saved_value = normalized.clone();
+    config.legacy_secrets.restore(&mut saved_value);
+    protect(&mut saved_value, &config.legacy_secrets).map_err(serde::ser::Error::custom)?;
+    let refreshed = config.legacy_secrets.refreshed(&normalized, &saved_value);
+    let file = from_legacy_free_value(saved_value)?;
+    Ok((file, refreshed))
+}
+
 /// `config` as it is saved: every encrypted value the user did not change is the blob from the file again
 /// (`UploadersConfig.json` and the settings export).
 pub(crate) fn as_saved(config: &UploadersConfig) -> serde_json::Result<UploadersConfig> {
-    let mut value = legacy_value(config)?;
-    config.legacy_secrets.restore(&mut value);
-    protect(&mut value, &config.legacy_secrets);
-    from_legacy_free_value(value)
+    prepare_save(config).map(|(file, _)| file)
 }
 
 /// Encrypts the values of the members C# saves encrypted, on Windows: the file must stay readable by C# ShareX,
 /// which decrypts them with DPAPI, and a password or a token the user entered must never be written in plain text.
 /// Elsewhere there is no DPAPI, so the values stay as they are and the file's permissions keep them private.
-fn protect(value: &mut Value, legacy: &LegacySecrets) {
-    if !cfg!(target_os = "windows") {
-        return;
+pub(crate) fn protect(value: &mut Value, legacy: &LegacySecrets) -> Result<(), String> {
+    if !crate::sys::HAS_DPAPI {
+        return Ok(());
     }
-    protect_with(value, legacy, &protect_value);
+    protect_with(value, legacy, &protect_value)
 }
 
 /// [`protect`] with the encryption to use, so the path can be checked where there is no DPAPI.
-fn protect_with(value: &mut Value, legacy: &LegacySecrets, protect: &dyn Fn(&str) -> Option<String>) {
+fn protect_with(value: &mut Value, legacy: &LegacySecrets, protect: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     let blobs = legacy.blobs(value);
     let failed = protect_tree(
         value,
         protect,
         &|pointer| blobs.iter().find(|(p, _)| p == pointer).map(|(_, blob)| blob.clone()),
     );
-    for pointer in failed {
+    if failed.is_empty() {
+        return Ok(());
+    }
+    for pointer in &failed {
         // The setting is named, never its value.
         log::warn!("uploaders settings: the value at {pointer} could not be encrypted and is not written in plain text");
     }
+    Err(format!(
+        "could not encrypt {} uploaders setting(s) with DPAPI: {}",
+        failed.len(),
+        failed.join(", ")
+    ))
 }
 
 /// `config` with the blob back in every unreadable value that is still empty, except OAuth tokens (an account whose
@@ -582,8 +662,17 @@ fn belongs_to(config: &UploadersConfig, pointer: &str, destination: &str) -> boo
     if !destination_of_key(key).is_some_and(|d| d.eq_ignore_ascii_case(destination)) {
         return false;
     }
-    // A value the configured mode does not use: Imgur's anonymous mode sends no OAuth token.
+    // A value the configured mode does not use: Imgur's anonymous mode sends no OAuth token, and MEGA uploads use
+    // the saved session rather than `MegaPassword` once logged in.
     if key == "ImgurOAuth2Info" && config.imgur_account_type == crate::config::AccountType::Anonymous {
+        return false;
+    }
+    if key == "MegaPassword"
+        && !config.mega_session_id.is_empty()
+        && !is_protected(&config.mega_session_id)
+        && !config.mega_master_key.is_empty()
+        && !is_protected(&config.mega_master_key)
+    {
         return false;
     }
     let selected = match key {
@@ -644,11 +733,11 @@ mod tests {
     }
 
     /// The settings as they are saved, with the encryption the tests use.
-    fn saved_with(config: &UploadersConfig, protect: &dyn Fn(&str) -> Option<String>) -> UploadersConfig {
+    fn saved_with(config: &UploadersConfig, protect: &dyn Fn(&str) -> Option<String>) -> Result<UploadersConfig, String> {
         let mut value = legacy_value(config).unwrap();
         config.legacy_secrets.restore(&mut value);
-        protect_with(&mut value, &config.legacy_secrets, protect);
-        from_legacy_free_value(value).unwrap()
+        protect_with(&mut value, &config.legacy_secrets, protect)?;
+        Ok(from_legacy_free_value(value).unwrap())
     }
 
     #[test]
@@ -909,7 +998,7 @@ mod tests {
         config.ftp_account_list[0].password = Some("new password".into());
         config.imgur_oauth2_info.as_mut().unwrap().token.as_mut().unwrap().access_token = "new token".into();
 
-        let saved = saved_with(&config, &fake_protect);
+        let saved = saved_with(&config, &fake_protect).unwrap();
         // The values are not in plain text, and they read back as they were entered.
         for (value, entered) in [
             (saved.mega_password.as_str(), "entered"),
@@ -925,7 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn a_value_that_cannot_be_encrypted_is_never_written_in_plain_text() {
+    fn a_value_that_cannot_be_encrypted_propagates_an_error_and_never_leaves_plain_text() {
         let mut config = loaded(json!({
             "MegaPassword": "$DPAPIEncrypted$AQAA",
             "EmailPassword": "$DPAPIEncrypted$AQAB",
@@ -936,15 +1025,88 @@ mod tests {
         config.own_cloud_password = "entered as well".into();
         let failing = |_: &str| None;
 
-        let saved = saved_with(&config, &failing);
-        // The values that had an encrypted value of their own keep it; the one without is written empty. None of
-        // them is in plain text.
-        assert_eq!(saved.mega_password, "$DPAPIEncrypted$AQAA");
-        assert_eq!(saved.email_password, "$DPAPIEncrypted$AQAB");
-        assert_eq!(saved.own_cloud_password, "");
-        assert!(!saved.mega_password.contains("entered"));
-        assert!(!saved.email_password.contains("entered"));
-        assert!(!saved.own_cloud_password.contains("entered"));
+        let err = saved_with(&config, &failing).unwrap_err();
+        assert!(err.contains("/MegaPassword") && err.contains("/EmailPassword") && err.contains("/OwnCloudPassword"), "{err}");
+        assert!(!err.contains("entered"), "{err}");
+
+        let mut value = legacy_value(&config).unwrap();
+        config.legacy_secrets.restore(&mut value);
+        assert!(protect_with(&mut value, &config.legacy_secrets, &failing).is_err());
+        assert_eq!(value["MegaPassword"], "$DPAPIEncrypted$AQAA");
+        assert_eq!(value["EmailPassword"], "$DPAPIEncrypted$AQAB");
+        assert_eq!(value["OwnCloudPassword"], "");
+    }
+
+    #[test]
+    fn forget_helpers_list_removal_and_mega_session_lift_stale_entries() {
+        let mut config = loaded(json!({
+            "MegaEmail": "a@b.c",
+            "MegaPassword": "$DPAPIEncrypted$AQAA",
+            "PhotobucketOAuthInfo": {
+                "ConsumerKey": "ck",
+                "AuthSecret": "$DPAPIEncrypted$AQAB",
+                "UserSecret": "$DPAPIEncrypted$AQAC"
+            },
+            "FTPAccountList": [
+                {"Name": "zero", "Host": "0.example", "Password": "$DPAPIEncrypted$AQA0"},
+                {"Name": "one", "Host": "1.example", "Password": "$DPAPIEncrypted$AQA1", "Passphrase": "$DPAPIEncrypted$AQA1P"},
+                {"Name": "two", "Host": "2.example", "Password": "$DPAPIEncrypted$AQA2"}
+            ]
+        }));
+
+        // Logging into MEGA sets session + master key and clears mega_password: uploads are no longer blocked.
+        assert!(refusal(&config, "Mega").is_some());
+        config.mega_session_id = "sid-123".into();
+        config.mega_master_key = "mk-456".into();
+        assert_eq!(refusal(&config, "Mega"), None);
+
+        // Removing FTP account 0 shifts indices 1 -> 0 and 2 -> 1 while preserving their encrypted blobs on save.
+        config.ftp_account_list.remove(0);
+        config.legacy_secrets.remove_list_item("FTPAccountList", 0);
+        let saved = config.as_saved().unwrap();
+        assert_eq!(saved.ftp_account_list[0].password.as_deref(), Some("$DPAPIEncrypted$AQA1"));
+        assert_eq!(saved.ftp_account_list[0].passphrase.as_deref(), Some("$DPAPIEncrypted$AQA1P"));
+        assert_eq!(saved.ftp_account_list[1].password.as_deref(), Some("$DPAPIEncrypted$AQA2"));
+
+        // Removing the middle/last item drops only that item.
+        config.ftp_account_list.remove(1);
+        config.legacy_secrets.remove_list_item("FTPAccountList", 1);
+        let saved2 = config.as_saved().unwrap();
+        assert_eq!(saved2.ftp_account_list.len(), 1);
+        assert_eq!(saved2.ftp_account_list[0].password.as_deref(), Some("$DPAPIEncrypted$AQA1"));
+
+        // `forget_prefix` and `forget_pointer` drop cleared credentials permanently.
+        config.photobucket_oauth_info = None;
+        config.legacy_secrets.forget_prefix("/PhotobucketOAuthInfo/");
+        assert!(!config.legacy_secrets.unreadable().any(|p| p.starts_with("/PhotobucketOAuthInfo/")));
+
+        config.mega_session_id.clear();
+        config.mega_master_key.clear();
+        assert!(refusal(&config, "Mega").is_some());
+        config.legacy_secrets.forget_pointer("/MegaPassword");
+        assert_eq!(refusal(&config, "Mega"), None);
+    }
+
+    #[test]
+    fn saving_refreshes_legacy_secrets_so_later_clears_never_resurrect_old_blobs() {
+        let dir = std::env::temp_dir().join(format!("sharex-legacy-refresh-{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("UploadersConfig.json");
+
+        let mut config = loaded(json!({
+            "MegaPassword": "$DPAPIEncrypted$AQAA",
+            "EmailPassword": "$DPAPIEncrypted$AQAB"
+        }));
+        config.email_password = "new-email-password".into();
+        config.save(&path, None).unwrap();
+
+        // Now clear `email_password` and save again: the old `$DPAPIEncrypted$AQAB` blob must not come back.
+        config.email_password.clear();
+        config.save(&path, None).unwrap();
+        let disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(disk["EmailPassword"], "");
+        assert_eq!(disk["MegaPassword"], "$DPAPIEncrypted$AQAA");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

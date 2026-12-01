@@ -22,8 +22,11 @@ use std::cmp::Ordering;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::Duration;
 
-use crate::migration_report::{card, close, dialog_button, line_box};
+use crate::migration_report::{close, dialog_button};
 use crate::state::AppState;
+use sharex_ui::size_to_content::{fit_window, measure, text_block, Fit, Placement};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// The version of this build.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -358,20 +361,26 @@ pub fn show(release: Release, cx: &mut App) {
         return;
     }
     cx.global_mut::<OpenUpdateWindow>().0 = None;
-    let bounds = Bounds::centered(None, size(px(520.0), px(480.0)), cx);
+    // `Width="400"`, `SizeToContent="Height"`, `CanResize="False"`, `CenterScreen`: it opens at a guess and fits
+    // its height to the content on the first frame.
+    let bounds = Bounds::centered(None, size(px(WIDTH), px(300.0)), cx);
     let title = SharedString::from(tr(h::UpdateMessageBox_UpdateMessageBox_update_is_available));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
-        window_min_size: Some(size(px(400.0), px(320.0))),
-        is_resizable: true,
+        is_resizable: false,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         window.activate_window();
-        cx.new(|cx| UpdateWindow { release, focus: sharex_ui::focus::initial_focus(window, cx) })
+        cx.new(|cx| UpdateWindow {
+            release,
+            focus: sharex_ui::focus::initial_focus(window, cx),
+            height: Rc::new(Cell::new(0.0)),
+            fit: Rc::new(RefCell::new(Fit::default())),
+        })
     });
     match opened {
         Ok(handle) => cx.global_mut::<OpenUpdateWindow>().0 = Some(handle),
@@ -384,96 +393,90 @@ pub fn show(release: Release, cx: &mut App) {
 struct OpenUpdateWindow(Option<gpui::WindowHandle<UpdateWindow>>);
 impl gpui::Global for OpenUpdateWindow {}
 
+/// `UpdateMessageWindow`'s `Width`.
+const WIDTH: f32 = 400.0;
+/// The release notes (this app's own addition, D024) scroll past this height, so a long changelog doesn't make the
+/// window as tall as the screen.
+const NOTES_MAX_HEIGHT: f32 = 240.0;
+
 struct UpdateWindow {
     release: Release,
     focus: FocusHandle,
+    /// The content's natural height, measured each frame, and the window fitted to it.
+    height: Rc<Cell<f32>>,
+    fit: Rc<RefCell<Fit>>,
 }
 
 impl Render for UpdateWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let notes_scroll = sharex_ui::focus::keyed_scroll("update-notes", window, cx);
         let theme = Theme::get(cx);
-        let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
+        let (p, font_family, lh) = (theme.palette.clone(), theme.font_family, theme.line_height);
         let (current, latest) = version_lines(CURRENT_VERSION, &self.release);
         let url = self.release.page_url();
         let (notes, cut) = display_notes(&self.release.body);
+        // The heading row (`Grid ColumnDefinitions="Auto,*" ColumnSpacing="10"`): the download icon (21) in a 42x42
+        // `Background.Panel` box with radius 6, and `HeaderText` at 20, SemiBold, in `Accent.Text`, wrapping.
         let header = div()
-            .flex_none()
-            .bg(hsla(p.background_toolbar))
-            .px(px(18.0))
-            .py(px(12.0))
             .flex()
             .items_center()
             .gap(px(10.0))
             .child(
                 div()
-                    .size(px(36.0))
+                    .size(px(42.0))
                     .flex_none()
                     .rounded(px(6.0))
                     .bg(hsla(p.background_panel))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon(i::DOWNLOAD, 18.0, p.accent_icon)),
+                    .child(icon(i::DOWNLOAD, 21.0, p.accent_icon)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(line_box(17.0, line_height))
-                    .text_size(px(17.0))
-                    .text_color(hsla(p.accent_text))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(tr(h::UpdateMessageWindow_Header)),
-            );
-        let body = card(&p)
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .id("update-notes")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&notes_scroll)
-                    .p(px(12.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(content_text(div()).font_weight(FontWeight::NORMAL).text_color(hsla(p.text)).child(current))
-                    .child(content_text(div()).font_weight(FontWeight::NORMAL).text_color(hsla(p.text)).child(latest))
-                    .when(!notes.is_empty(), |d| {
-                        d.child(
-                            content_text(div())
-                                .mt(px(8.0))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(hsla(p.text_secondary))
-                                .whitespace_normal()
-                                .child(notes.clone()),
-                        )
-                    })
-                    .when(cut, |d| {
-                        d.child(content_text(div()).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::UpdateMessageWindow_NotesCut)))
-                    })
-                    .vertical_scroll_bar(&notes_scroll, cx),
-            );
-        let footer = div()
-            .flex_none()
-            .px(px(18.0))
-            .pb(px(18.0))
+            .child(text_block(20.0, lh).flex_1().min_w_0().text_color(hsla(p.accent_text)).child(tr(h::UpdateMessageWindow_Header)));
+        // `Border.message-card` (`Background.Panel`, 1px border, radius 6, padding 14) with a `StackPanel Spacing="18"`:
+        // the versions as the message (15, Normal), then this app's release notes, which scroll when long.
+        let notes_part = (!notes.is_empty() || cut).then(|| {
+            div()
+                .id("update-notes")
+                .max_h(px(NOTES_MAX_HEIGHT))
+                .overflow_y_scroll()
+                .track_scroll(&notes_scroll)
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .when(!notes.is_empty(), |d| {
+                    d.child(content_text(div()).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).whitespace_normal().child(notes.clone()))
+                })
+                .when(cut, |d| d.child(content_text(div()).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::UpdateMessageWindow_NotesCut))))
+                .vertical_scroll_bar(&notes_scroll, cx)
+        });
+        let body = div()
+            .p(px(14.0))
+            .bg(hsla(p.background_panel))
+            .border_1()
+            .border_color(hsla(p.border))
+            .rounded(px(6.0))
             .flex()
-            .items_center()
+            .flex_col()
+            .gap(px(18.0))
+            .child(text_block(15.0, lh).font_weight(FontWeight::NORMAL).child(format!("{current}\n{latest}")))
+            .children(notes_part);
+        // `StackPanel Orientation="Horizontal" Spacing="7" HorizontalAlignment="Right"`.
+        let footer = div()
+            .flex()
+            .justify_end()
             .gap(px(7.0))
-            .child(div().flex_1())
             .child(
-                content_text(dialog_button("open-release", tr(m::UpdateMessageWindow_OpenReleasePage), 96.0, true, true, &p))
-                    .on_click(cx.listener(move |_, _, window, cx| {
+                content_text(dialog_button("open-release", tr(m::UpdateMessageWindow_OpenReleasePage), 96.0, true, true, &p)).on_click(cx.listener(
+                    move |_, _, window, cx| {
                         crate::menus::open_url(&url);
                         close(window, cx);
-                    })),
+                    },
+                )),
             )
             .child(content_text(dialog_button("close", tr(h::OutputBoxWindow_Close), 96.0, false, true, &p)).on_click(cx.listener(|_, _, window, cx| close(window, cx))));
+        let height = self.height.clone();
+        let fit = self.fit.clone();
         div()
             .id("update-dialog")
             .track_focus(&self.focus)
@@ -481,7 +484,7 @@ impl Render for UpdateWindow {
             .size_full()
             .font_family(font_family)
             .text_size(px(13.0))
-            .line_height(gpui::relative(line_height))
+            .line_height(gpui::relative(lh))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
@@ -490,7 +493,33 @@ impl Render for UpdateWindow {
                     close(window, cx);
                 }
             }))
-            .child(div().relative().size_full().flex().flex_col().child(header).child(body).child(footer))
+            // `Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="14" Margin="18"`.
+            .child(
+                div()
+                    .relative()
+                    .p(px(18.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(measure(self.height.clone()))
+                    .child(header)
+                    .child(body)
+                    .child(footer)
+                    .child(
+                        gpui::canvas(
+                            move |_, window, _| {
+                                let h = height.get();
+                                let fit = fit.clone();
+                                if h > 0.0 && fit.borrow().needs(h, window) {
+                                    window.on_next_frame(move |window, cx| fit_window(&fit, h, Placement::CenterScreen, window, cx));
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    ),
+            )
     }
 }
 

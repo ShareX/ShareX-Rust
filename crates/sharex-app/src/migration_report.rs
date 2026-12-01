@@ -30,6 +30,7 @@ pub(crate) fn close(window: &mut Window, cx: &mut App) {
 
 /// The card around the dialog content (`Border.input-card` and its siblings): margin 18,14, `Background.Panel`,
 /// 1px border, radius 6.
+#[cfg_attr(not(feature = "routes-ui"), allow(dead_code))]
 pub(crate) fn card(p: &Palette) -> gpui::Div {
     div().relative().mx(px(18.0)).my(px(14.0)).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0))
 }

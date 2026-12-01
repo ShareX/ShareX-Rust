@@ -2,7 +2,7 @@
 //! and appended to `Logs/ShareX-Log-yyyy-MM.txt` in the personal folder.
 
 use chrono::{DateTime, Local};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -44,7 +44,7 @@ impl DebugLog {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+        let mut file = crate::sys::open_append_owner_only(path)?;
         file.write_all(self.text.as_bytes())?;
         self.file = Some((path.to_path_buf(), file));
         Ok(())

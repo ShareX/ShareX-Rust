@@ -1320,6 +1320,7 @@ impl RegionCapture {
         let dim_all = self.options.dim_all_except_selection;
 
         let mut dim_rects = Vec::new();
+        let mut dim_path = None;
         let mut dim_image = None;
         if dim_alpha > 0 {
             let undimmed = if dim_all && (pending || !valid_selection) { RectD::default() } else { active };
@@ -1336,7 +1337,21 @@ impl RegionCapture {
                 let mut covered: Vec<RectD> = clear.iter().filter(|r| r.is_rectangle()).map(|r| r.bounds).collect();
                 covered.push(area);
                 dim_rects = selection::uncovered_rects(surface, &covered).iter().map(|r| map.rect(r)).collect();
-                if area.is_valid() {
+                // While the regions don't overlap, the GPU fills the dim around them as one even-odd path, so
+                // drawing an ellipse costs no image each frame.
+                let holes = if area.is_valid() { selection::dim_holes(&clear, area) } else { None };
+                if let Some(holes) = holes {
+                    let hole = |r: &CaptureRegion| match r.shape {
+                        RegionShape::Rectangle => paint::Hole::Rect(map.rect(&r.bounds)),
+                        RegionShape::Ellipse => paint::Hole::Ellipse(map.rect(&r.bounds)),
+                        RegionShape::Freehand => paint::Hole::Polygon(r.points.iter().map(|&p| map.point(p)).collect()),
+                    };
+                    dim_path = Some(paint::DimPath { area: map.rect(&area), holes: holes.iter().map(hole).collect() });
+                    let slot = self.slots.get_mut(&id).unwrap();
+                    if let Some((_, old, _)) = slot.dim.take() {
+                        slot.stale.push(old);
+                    }
+                } else if area.is_valid() {
                     let key = {
                         use std::hash::{Hash, Hasher};
                         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1379,7 +1394,7 @@ impl RegionCapture {
         let nodes = if self.resize_nodes_visible() { ResizeNode::ALL.iter().map(|n| map.point(n.position(&self.selection.bounds))).collect() } else { Vec::new() };
         let ticks = if self.ruler && valid_selection { selection::ruler_ticks(self.selection.bounds).iter().map(|r| map.rect(r)).collect() } else { Vec::new() };
         let _ = accent;
-        Overlay { dim_color, dim_rects, dim_image, outlines, ticks, center_crosshair, screen_crosshair, nodes }
+        Overlay { dim_color, dim_rects, dim_path, dim_image, outlines, ticks, center_crosshair, screen_crosshair, nodes }
     }
 
     fn frame(&mut self, window: &mut Window, palette: &sharex_theme::Palette) -> Option<Frame> {

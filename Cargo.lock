@@ -9009,6 +9009,7 @@ version = "0.1.0"
 dependencies = [
  "cosmic-text 0.14.2",
  "image",
+ "rayon",
  "sharex-annotate",
  "tiny-skia 0.11.4",
  "uuid",
@@ -9057,6 +9058,7 @@ name = "sharex-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ashpd 0.13.13",
  "futures-channel",
  "gpui-kit",
  "image",

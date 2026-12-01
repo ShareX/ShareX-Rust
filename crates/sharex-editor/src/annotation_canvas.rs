@@ -109,7 +109,12 @@ pub fn layer_device_area(editor: &Editor, annotations: &[&Annotation], view: Vie
 /// the part of the target the annotations can paint (`layer_area`) is drawn, and only what was drawn is uploaded. A
 /// text annotation being edited is the text box, so it is left out; a speech balloon keeps its body under the box.
 pub fn render_annotations(renderer: &mut Renderer, editor: &Editor, annotations: &[&Annotation], width: u32, height: u32, view: View) -> Option<(Arc<gpui::RenderImage>, PixelRect)> {
-    let [x0, y0, x1, y1] = layer_device_area(editor, annotations, view)?;
+    render_annotations_in(renderer, editor, annotations, width, height, view, layer_device_area(editor, annotations, view)?)
+}
+
+/// [`render_annotations`] for only the whole-pixel target rectangle `[left, top, right, bottom]` of `area`.
+pub fn render_annotations_in(renderer: &mut Renderer, editor: &Editor, annotations: &[&Annotation], width: u32, height: u32, view: View, area: [f32; 4]) -> Option<(Arc<gpui::RenderImage>, PixelRect)> {
+    let [x0, y0, x1, y1] = area;
     let (x0, y0, x1, y1) = (x0.max(0.0), y0.max(0.0), x1.min(width as f32), y1.min(height as f32));
     if x1 <= x0 || y1 <= y0 {
         return None;

@@ -336,13 +336,25 @@ impl Method {
 /// `ProxyInfo` (`ProxySettings.*` in `ApplicationConfig`): the settings a job resolves its proxy
 /// from, request by request. `method` is `ProxyMethod` as it is serialized: "None", "Manual" or
 /// "Automatic".
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ProxySettings {
     pub method: String,
     pub host: String,
     pub port: i64,
     pub username: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for ProxySettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxySettings")
+            .field("method", &self.method)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &crate::oauth::redact_str(&self.password))
+            .finish()
+    }
 }
 
 impl ProxySettings {
@@ -1532,5 +1544,19 @@ mod tests {
         let err = download_bytes(&Job::default(), &url, 16).unwrap_err();
         assert!(err.to_string().contains("exceeds maximum allowed size"));
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn proxy_settings_debug_redacts_password() {
+        let proxy = ProxySettings {
+            method: "Manual".into(),
+            host: "proxy.example.com".into(),
+            port: 8080,
+            username: "alice".into(),
+            password: "PROXY-SECRET-PASSWORD".into(),
+        };
+        let dbg = format!("{proxy:?}");
+        assert!(dbg.contains("proxy.example.com") && dbg.contains("alice"));
+        assert!(!dbg.contains("PROXY-SECRET-PASSWORD"), "{dbg}");
     }
 }

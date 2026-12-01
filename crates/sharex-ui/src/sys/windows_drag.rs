@@ -210,7 +210,7 @@ pub(crate) fn wheel_amounts() -> (f32, f32) {
         let mut value: u32 = 0;
         // SAFETY: both actions write one u32 into `value`.
         let ok = unsafe { SystemParametersInfoW(action, 0, &mut value as *mut u32 as *mut _, 0) } != 0;
-        if ok && value != 0 { value as f32 } else { 3.0 }
+        if ok { value as f32 } else { 3.0 }
     };
     (setting(SPI_GETWHEELSCROLLLINES), setting(SPI_GETWHEELSCROLLCHARS))
 }

@@ -6,8 +6,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, IsWindowVisible, SetWindowsHookExW, UnhookWindowsHookEx, CWPSTRUCT, HC_ACTION, HHOOK, WH_CALLWNDPROC, WM_CREATE,
-    WM_SHOWWINDOW,
+    CallNextHookEx, GetWindowLongW, IsWindowVisible, SetWindowsHookExW, UnhookWindowsHookEx, CWPSTRUCT, GWL_STYLE, HC_ACTION, HHOOK,
+    WH_CALLWNDPROC, WM_CREATE, WM_SHOWWINDOW, WS_CHILD,
 };
 
 /// Turns off the open, close and minimize animations of one window.
@@ -20,14 +20,18 @@ fn disable_transitions(hwnd: HWND) -> bool {
 /// hidden. Setting the attribute twice is harmless.
 unsafe extern "system" fn on_message(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && lparam != 0 {
-        let message = unsafe { &*(lparam as *const CWPSTRUCT) };
-        if message.message == WM_CREATE || (message.message == WM_SHOWWINDOW && message.wParam != 0) {
-            let visible = unsafe { IsWindowVisible(message.hwnd) } != 0;
-            let ok = disable_transitions(message.hwnd);
-            if message.message == WM_CREATE {
-                crate::profile::mark_with(|| format!("window: open animation disabled (ok: {ok}, already visible: {visible})"));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let message = unsafe { &*(lparam as *const CWPSTRUCT) };
+            if (message.message == WM_CREATE || (message.message == WM_SHOWWINDOW && message.wParam != 0))
+                && (unsafe { GetWindowLongW(message.hwnd, GWL_STYLE) } as u32 & WS_CHILD) == 0
+            {
+                let visible = unsafe { IsWindowVisible(message.hwnd) } != 0;
+                let ok = disable_transitions(message.hwnd);
+                if message.message == WM_CREATE {
+                    crate::profile::mark_with(|| format!("window: open animation disabled (ok: {ok}, already visible: {visible})"));
+                }
             }
-        }
+        }));
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }

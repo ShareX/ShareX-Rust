@@ -256,6 +256,126 @@ fn a_selection_out_of_range_shows_the_first_account() {
     assert_eq!(selected_index(&config, Accounts::Ftp, &path), Some(0));
 }
 
+#[test]
+fn removing_ftp_accounts_updates_selected_indices_before_at_after_and_last() {
+    let mut config = UploadersConfig::default();
+    for _ in 0..4 {
+        Accounts::Ftp.add(&mut config);
+    }
+    config.ftp_selected_image = 0;
+    config.ftp_selected_text = 2;
+    config.ftp_selected_file = 3;
+
+    // Remove before `text` (2 -> 1) and `file` (3 -> 2), after `image` (0 stays 0).
+    Accounts::Ftp.remove(&mut config, 1);
+    assert_eq!(config.ftp_account_list.len(), 3);
+    assert_eq!((config.ftp_selected_image, config.ftp_selected_text, config.ftp_selected_file), (0, 1, 2));
+
+    // Remove after all selected indices (only when selected < removed): set file = 1, remove 2 -> all stay.
+    config.ftp_selected_file = 1;
+    Accounts::Ftp.remove(&mut config, 2);
+    assert_eq!(config.ftp_account_list.len(), 2);
+    assert_eq!((config.ftp_selected_image, config.ftp_selected_text, config.ftp_selected_file), (0, 1, 1));
+
+    // Remove at the tail selected index (index 1, `new_len = 1`): `text` and `file` clamp to 0.
+    Accounts::Ftp.remove(&mut config, 1);
+    assert_eq!(config.ftp_account_list.len(), 1);
+    assert_eq!((config.ftp_selected_image, config.ftp_selected_text, config.ftp_selected_file), (0, 0, 0));
+
+    // Remove the last remaining account (`new_len = 0`): all three become -1.
+    Accounts::Ftp.remove(&mut config, 0);
+    assert!(config.ftp_account_list.is_empty());
+    assert_eq!((config.ftp_selected_image, config.ftp_selected_text, config.ftp_selected_file), (-1, -1, -1));
+
+    // Adding an account back when empty heals -1 back to 0.
+    Accounts::Ftp.add(&mut config);
+    assert_eq!((config.ftp_selected_image, config.ftp_selected_text, config.ftp_selected_file), (0, 0, 0));
+}
+
+#[test]
+fn removing_shared_folder_accounts_and_clamping_selections_match_csharp() {
+    let mut config = UploadersConfig::default();
+    // Empty lists clamp to -1.
+    assert!(clamp_selections(&mut config));
+    assert_eq!((config.ftp_selected_image, config.ftp_selected_text, config.ftp_selected_file), (-1, -1, -1));
+    assert_eq!((config.localhost_selected_images, config.localhost_selected_text, config.localhost_selected_files), (-1, -1, -1));
+    assert_eq!(config.pushbullet_settings.selected_device, -1);
+    assert!(!clamp_selections(&mut config));
+
+    for _ in 0..3 {
+        Accounts::SharedFolder.add(&mut config);
+    }
+    config.localhost_selected_images = 1;
+    config.localhost_selected_text = 2;
+    config.localhost_selected_files = 99;
+    assert!(clamp_page_selections("shared-folder", &mut config));
+    assert_eq!((config.localhost_selected_images, config.localhost_selected_text, config.localhost_selected_files), (1, 2, 0));
+
+    // Remove index 0 (before `images = 1` and `text = 2`, at `files = 0`): shifts `1 -> 0`, `2 -> 1`, keeps `0`.
+    Accounts::SharedFolder.remove(&mut config, 0);
+    assert_eq!((config.localhost_selected_images, config.localhost_selected_text, config.localhost_selected_files), (0, 1, 0));
+
+    Accounts::SharedFolder.remove(&mut config, 1);
+    assert_eq!((config.localhost_selected_images, config.localhost_selected_text, config.localhost_selected_files), (0, 0, 0));
+
+    Accounts::SharedFolder.remove(&mut config, 0);
+    assert_eq!((config.localhost_selected_images, config.localhost_selected_text, config.localhost_selected_files), (-1, -1, -1));
+}
+
+#[test]
+fn set_forgets_edited_legacy_secret_pointer_and_remove_shifts_account_secret_pointers() {
+    let dir = scratch(line!());
+    let path = dir.join("UploadersConfig.json");
+    let raw = serde_json::json!({
+        "VgymeUserKey": "$DPAPIEncrypted$dmd5bWVfa2V5X2Jsb2I=",
+        "PrivateBinSettings": {
+            "PastePassword": "$DPAPIEncrypted$cGFzdGVfcHdfYmxvYg=="
+        },
+        "FTPAccountList": [
+            {
+                "Name": "First",
+                "Host": "one.example",
+                "Port": 21,
+                "Username": "u1",
+                "Password": "$DPAPIEncrypted$ZnRwMF9wd19ibG9i",
+                "Passphrase": "$DPAPIEncrypted$ZnRwMF9wcF9ibG9i"
+            },
+            {
+                "Name": "Second",
+                "Host": "two.example",
+                "Port": 22,
+                "Username": "u2",
+                "Password": "$DPAPIEncrypted$ZnRwMV9wd19ibG9i",
+                "Passphrase": "$DPAPIEncrypted$ZnRwMV9wcF9ibG9i"
+            }
+        ],
+        "FTPSelectedImage": 1,
+        "FTPSelectedText": 1,
+        "FTPSelectedFile": 1
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+    let mut config = UploadersConfig::load(&path, None);
+    assert!(sharex_uploaders::legacy_secrets::refusal(&config, "PrivateBin").is_some());
+
+    // Explicitly clearing an unreadable optional password drops its remembered pointer.
+    set(&mut config, &[Step::Key("PrivateBinSettings"), Step::Key("PastePassword")], Value::String(String::new())).unwrap();
+    assert!(sharex_uploaders::legacy_secrets::refusal(&config, "PrivateBin").is_none());
+
+    // Removing FTP account 0 drops its blobs and shifts account 1's preserved blobs to index 0.
+    Accounts::Ftp.remove(&mut config, 0);
+    assert_eq!(config.ftp_selected_file, 0);
+
+    config.save(&path, None).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved.pointer("/VgymeUserKey").and_then(Value::as_str), Some("$DPAPIEncrypted$dmd5bWVfa2V5X2Jsb2I="));
+    assert_eq!(saved.pointer("/PrivateBinSettings/PastePassword").and_then(Value::as_str), Some(""));
+    assert_eq!(saved.pointer("/FTPAccountList/0/Host").and_then(Value::as_str), Some("two.example"));
+    assert_eq!(saved.pointer("/FTPAccountList/0/Password").and_then(Value::as_str), Some("$DPAPIEncrypted$ZnRwMV9wd19ibG9i"));
+    assert_eq!(saved.pointer("/FTPAccountList/0/Passphrase").and_then(Value::as_str), Some("$DPAPIEncrypted$ZnRwMV9wcF9ibG9i"));
+    assert!(saved.pointer("/FTPAccountList/1").is_none());
+}
+
 /// An edit survives a save of `UploadersConfig.json` and a load of it, as closing and opening ShareX does.
 #[test]
 fn an_edit_survives_save_and_reload() {

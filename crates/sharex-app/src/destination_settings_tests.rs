@@ -97,3 +97,48 @@ fn selecting_a_group_shows_its_first_page() {
     assert_eq!(super::first_page_of("url-shorteners"), "bitly");
     assert_eq!(super::first_page_of("dropbox"), "dropbox");
 }
+
+#[test]
+fn close_cancels_all_in_flight_page_requests() {
+    use std::sync::atomic::Ordering;
+
+    let mut ui = super::DestinationUiState::default();
+    for page in ["google-drive", "flickr", "mega", "lobfile", "pushbullet"] {
+        ui.restart(page);
+    }
+    let flags: Vec<_> = ["google-drive", "flickr", "mega", "lobfile", "pushbullet"]
+        .into_iter()
+        .map(|p| (p, ui.cancel_flag(p)))
+        .collect();
+    for (p, flag) in &flags {
+        assert!(!flag.load(Ordering::Relaxed), "{p} started cancelled");
+    }
+
+    ui.close();
+    assert!(ui.closed());
+    for (p, flag) in &flags {
+        assert!(flag.load(Ordering::Relaxed), "{p} was not cancelled on close");
+    }
+}
+
+#[test]
+fn config_json_is_cached_across_reads_and_invalidated_on_mutation() {
+    let mut ui = super::DestinationUiState::default();
+    let mut config = sharex_uploaders::UploadersConfig { immich_url: "https://one.example".into(), ..Default::default() };
+
+    let first = ui.config_json(&config);
+    let second = ui.config_json(&config);
+    assert!(std::rc::Rc::ptr_eq(&first, &second), "expected cached Rc<Value> across reads");
+    assert_eq!(pages::get_text_from(&ui.config_json(&config), &[pages::Step::Key("ImmichURL")]), "https://one.example");
+
+    config.immich_url = "https://two.example".into();
+    // Still cached until invalidated (or next `settings_pages` render pass).
+    assert_eq!(pages::get_text_from(&ui.config_json(&config), &[pages::Step::Key("ImmichURL")]), "https://one.example");
+
+    ui.invalidate_config();
+    assert_eq!(pages::get_text_from(&ui.config_json(&config), &[pages::Step::Key("ImmichURL")]), "https://two.example");
+
+    config.immich_url = "https://three.example".into();
+    ui.forget("immich");
+    assert_eq!(pages::get_text_from(&ui.config_json(&config), &[pages::Step::Key("ImmichURL")]), "https://three.example");
+}

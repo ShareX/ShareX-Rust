@@ -297,6 +297,21 @@ impl ResizeNode {
     }
 }
 
+/// The regions of `clear` that reach into `area` (the box of the ellipse and freehand regions), rectangles cut to it,
+/// to cut out of the dim over `area` as one even-odd path; `None` when two of them overlap, as the overlap would
+/// be dimmed again.
+pub fn dim_holes(clear: &[CaptureRegion], area: RectD) -> Option<Vec<CaptureRegion>> {
+    let holes: Vec<CaptureRegion> = clear
+        .iter()
+        .filter_map(|r| {
+            let b = if r.is_rectangle() { r.bounds.intersect(&area) } else { r.bounds };
+            (b.is_valid() && b.intersect(&area).is_valid()).then(|| r.with_bounds(b))
+        })
+        .collect();
+    let overlap = holes.iter().enumerate().any(|(i, a)| holes[i + 1..].iter().any(|b| a.bounds.intersect(&b.bounds).is_valid()));
+    (!overlap).then_some(holes)
+}
+
 /// `GetUncoveredRectangles`: the part of `surface` that none of `covered` overlap, as rectangles, so overlapping
 /// regions are never dimmed twice or left with dimmed seams.
 pub fn uncovered_rects(surface: RectD, covered: &[RectD]) -> Vec<RectD> {
@@ -478,6 +493,29 @@ fn net_format(template: &str, args: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dim_holes_cut_rectangles_to_the_area_and_refuse_overlaps() {
+        let left = CaptureRegion::new(RegionShape::Ellipse, RectD::new(100.0, 100.0, 200.0, 120.0));
+        let right = CaptureRegion::new(RegionShape::Ellipse, RectD::new(320.0, 100.0, 60.0, 60.0));
+        let area = left.bounds.union(&right.bounds);
+        // A rectangle reaching into the gap between the ellipses from above is cut to the area; one only touching the
+        // area's edge, or outside it, is left out.
+        let reaching = CaptureRegion::rectangle(RectD::new(305.0, 50.0, 10.0, 100.0));
+        let touching = CaptureRegion::rectangle(RectD::new(380.0, 100.0, 50.0, 50.0));
+        let outside = CaptureRegion::rectangle(RectD::new(500.0, 400.0, 10.0, 10.0));
+        let holes = dim_holes(&[reaching, touching, outside, left.clone(), right.clone()], area).unwrap();
+        assert_eq!(holes.iter().map(|h| (h.shape, h.bounds)).collect::<Vec<_>>(), vec![
+            (RegionShape::Rectangle, RectD::new(305.0, 100.0, 10.0, 50.0)),
+            (RegionShape::Ellipse, left.bounds),
+            (RegionShape::Ellipse, right.bounds),
+        ]);
+        // A rectangle in an ellipse's box, or two ellipses whose boxes overlap, can't share one even-odd path.
+        let inside = CaptureRegion::rectangle(RectD::new(150.0, 150.0, 20.0, 20.0));
+        assert!(dim_holes(&[left.clone(), inside], left.bounds).is_none());
+        let crossing = CaptureRegion::new(RegionShape::Ellipse, RectD::new(250.0, 180.0, 100.0, 100.0));
+        assert!(dim_holes(&[left.clone(), crossing.clone()], left.bounds.union(&crossing.bounds)).is_none());
+    }
 
     #[test]
     fn ruler_ticks_every_10_and_100_pixels() {

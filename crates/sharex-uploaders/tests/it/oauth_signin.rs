@@ -368,8 +368,8 @@ fn an_instance_with_its_own_client_can_choose_loopback_but_imgur_stays_a_pin() {
 }
 
 #[test]
-fn dropbox_box_onedrive_and_gist_send_pkce_s256() {
-    for u in ["Dropbox", "Box", "OneDrive", "Gist"] {
+fn dropbox_box_onedrive_gist_and_google_send_pkce_s256() {
+    for u in ["Dropbox", "Box", "OneDrive", "Gist", "GoogleDrive", "YouTube", "GoogleCloudStorage"] {
         assert_eq!(oauth2_client_config_for(u).unwrap().pkce, Some(OAuth2ChallengeMethod::Sha256), "{u}");
     }
     assert_eq!(oauth2_client_config_for("Imgur").unwrap().pkce, None);

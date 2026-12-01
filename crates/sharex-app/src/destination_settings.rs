@@ -44,10 +44,21 @@ pub(crate) struct DestinationUiState {
     pending: HashMap<&'static str, Pending>,
     /// Each page's latest request, and the flag that cancels it.
     requests: HashMap<&'static str, (u64, Arc<AtomicBool>)>,
+    /// Cached `serde_json::Value` of `AppState::uploaders` so rendering a page does not serialize all 48 uploaders per row.
+    config_json: std::cell::RefCell<Option<Rc<Value>>>,
     closed: bool,
 }
 
 impl DestinationUiState {
+    pub(crate) fn config_json(&self, config: &sharex_uploaders::UploadersConfig) -> Rc<Value> {
+        let mut cached = self.config_json.borrow_mut();
+        cached.get_or_insert_with(|| Rc::new(pages::json_of(config).unwrap_or(Value::Null))).clone()
+    }
+
+    pub(crate) fn invalidate_config(&self) {
+        *self.config_json.borrow_mut() = None;
+    }
+
     pub(crate) fn field(&self, page: &'static str, name: &'static str) -> String {
         self.fields.get(&(page, name)).cloned().unwrap_or_default()
     }
@@ -86,6 +97,7 @@ impl DestinationUiState {
 
     /// Disconnect: drops the page's request, waiting sign-in, typed code and status line.
     pub(crate) fn forget(&mut self, page: &'static str) {
+        self.invalidate_config();
         self.restart(page);
         self.pending.remove(page);
         self.status.remove(page);
@@ -96,13 +108,11 @@ impl DestinationUiState {
         self.closed
     }
 
-    /// The window closed: a sign-in that still waits for the browser stops waiting.
-    fn close(&mut self) {
+    /// The window closed: every in-flight sign-in or login request is cancelled.
+    pub(crate) fn close(&mut self) {
         self.closed = true;
-        for page in ["google-drive", "youtube", "google-cloud-storage"] {
-            if let Some(request) = self.requests.get(page) {
-                request.1.store(true, Ordering::Relaxed);
-            }
+        for (_, cancel) in self.requests.values() {
+            cancel.store(true, Ordering::Relaxed);
         }
     }
 
@@ -140,16 +150,18 @@ pub(crate) fn status_row(
     })
 }
 
-fn write(path: &[Step], value: Value, cx: &mut App) {
+fn write(ui: &Entity<DestinationUiState>, path: &[Step], value: Value, cx: &mut App) {
     if let Err(e) = pages::set(&mut AppState::get_mut(cx).uploaders, path, value) {
         log::warn!("destination settings: {e}");
+    } else {
+        ui.read(cx).invalidate_config();
     }
 }
 
 /// Where an editor's value is now. An account's editor follows the account the list has selected, because the box it
 /// edits through stays when the selection changes.
-fn path_of(editor_path: &[Step], account: &Option<(Entity<DestinationUiState>, Accounts)>) -> impl Fn(&App) -> Option<Vec<Step>> + Clone + 'static {
-    let (path, account) = (editor_path.to_vec(), account.clone());
+fn path_of(editor_path: &[Step], account: Option<(Entity<DestinationUiState>, Accounts)>) -> impl Fn(&App) -> Option<Vec<Step>> + Clone + 'static {
+    let path = editor_path.to_vec();
     move |cx| {
         let mut path = path.clone();
         if let Some((ui, accounts)) = &account {
@@ -164,60 +176,72 @@ fn path_of(editor_path: &[Step], account: &Option<(Entity<DestinationUiState>, A
 
 /// The row of one editor (`EditorRow`): a check box with the label, or the label and a colon beside the editor, with the
 /// property's description as its tooltip.
-fn editor_row(editor: &Editor, account: Option<(Entity<DestinationUiState>, Accounts)>, config: &sharex_uploaders::UploadersConfig) -> Option<Row> {
+fn editor_row(ui: &Entity<DestinationUiState>, editor: &Editor, account: Option<Accounts>, config: &sharex_uploaders::UploadersConfig) -> Option<Row> {
     let label = format!("{}:", editor.label);
-    let (get_path, set_path) = (path_of(&editor.path, &account), path_of(&editor.path, &account));
-    let text = move |cx: &App| get_path(cx).map(|p| pages::get_text(&AppState::get(cx).uploaders, &p)).unwrap_or_default();
-    let (get_path, kind) = (path_of(&editor.path, &account), editor.member.kind);
+    let account_ctx = account.map(|a| (ui.clone(), a));
+    let (get_path, set_path) = (path_of(&editor.path, account_ctx.clone()), path_of(&editor.path, account_ctx.clone()));
+    let text_ui = ui.clone();
+    let text = move |cx: &App| {
+        get_path(cx)
+            .map(|p| pages::get_text_from(&text_ui.read(cx).config_json(&AppState::get(cx).uploaders), &p))
+            .unwrap_or_default()
+    };
+    let (get_path, kind) = (path_of(&editor.path, account_ctx), editor.member.kind);
     let row = match kind {
         Kind::Bool => {
-            let get = get_path.clone();
+            let (get, get_ui, set_ui) = (get_path.clone(), ui.clone(), ui.clone());
             Row::check(
                 editor.label.clone(),
-                move |cx| get(cx).is_some_and(|p| pages::get_bool(&AppState::get(cx).uploaders, &p)),
+                move |cx| get(cx).is_some_and(|p| pages::get_bool_from(&get_ui.read(cx).config_json(&AppState::get(cx).uploaders), &p)),
                 move |value, cx| {
                     if let Some(path) = set_path(cx) {
-                        write(&path, Value::Bool(value), cx);
+                        write(&set_ui, &path, Value::Bool(value), cx);
                     }
                 },
             )
         }
         Kind::Text => {
+            let set_ui = ui.clone();
             let row = Row::text(label, text, move |value, cx| {
                 if let Some(path) = set_path(cx) {
-                    write(&path, Value::String(value), cx);
+                    write(&set_ui, &path, Value::String(value), cx);
                 }
             });
             if pages::is_secret(editor.member) { row.password() } else { row }
         }
-        Kind::Int { min, max } => number_row(label, min as f64, max as f64, kind, get_path, set_path),
-        Kind::Float => number_row(label, -1_000_000_000.0, 1_000_000_000.0, kind, get_path, set_path),
+        Kind::Int { min, max } => number_row(ui, label, min as f64, max as f64, kind, get_path, set_path),
+        Kind::Float => number_row(ui, label, -1_000_000_000.0, 1_000_000_000.0, kind, get_path, set_path),
         Kind::Choice(choices) => {
-            let get = get_path.clone();
+            let (get, get_ui, set_ui) = (get_path.clone(), ui.clone(), ui.clone());
             Row::combo(
                 label,
                 choices.labels().into_iter().map(SharedString::from).collect(),
                 move |cx| {
-                    let value = get(cx).map(|p| pages::get(&AppState::get(cx).uploaders, &p)).unwrap_or(Value::Null);
+                    let value = get(cx)
+                        .map(|p| pages::get_from(&get_ui.read(cx).config_json(&AppState::get(cx).uploaders), &p))
+                        .unwrap_or(Value::Null);
                     // A shared folder from before `RemoteProtocol` was kept uploads over http.
                     choices.index_of(value.as_str().unwrap_or("http"))
                 },
                 move |index, cx| {
                     if let (Some(path), Some((value, _))) = (set_path(cx), choices.values.get(index)) {
-                        write(&path, Value::String((*value).into()), cx);
+                        write(&set_ui, &path, Value::String((*value).into()), cx);
                     }
                 },
             )
         }
         Kind::Selection(list) => {
-            let get = get_path.clone();
+            let (get, get_ui, set_ui) = (get_path.clone(), ui.clone(), ui.clone());
             Row::combo(
                 label,
                 list.titles(config).into_iter().map(SharedString::from).collect(),
-                move |cx| get(cx).and_then(|p| pages::selected_index(&AppState::get(cx).uploaders, list, &p)).unwrap_or(0),
+                move |cx| {
+                    let cfg = &AppState::get(cx).uploaders;
+                    get(cx).and_then(|p| pages::selected_index_from(&get_ui.read(cx).config_json(cfg), list.len(cfg), &p)).unwrap_or(0)
+                },
                 move |index, cx| {
                     if let Some(path) = set_path(cx) {
-                        write(&path, Value::from(index), cx);
+                        write(&set_ui, &path, Value::from(index), cx);
                     }
                 },
             )
@@ -231,6 +255,7 @@ fn editor_row(editor: &Editor, account: Option<(Entity<DestinationUiState>, Acco
 }
 
 fn number_row(
+    ui: &Entity<DestinationUiState>,
     label: String,
     min: f64,
     max: f64,
@@ -238,15 +263,22 @@ fn number_row(
     get_path: impl Fn(&App) -> Option<Vec<Step>> + 'static,
     set_path: impl Fn(&App) -> Option<Vec<Step>> + 'static,
 ) -> Row {
+    let (get_ui, set_ui) = (ui.clone(), ui.clone());
     Row::number(
         label,
         min,
         max,
-        move |cx| get_path(cx).map(|p| pages::get_number(&AppState::get(cx).uploaders, &p)).unwrap_or(0.0),
+        move |cx| {
+            get_path(cx)
+                .map(|p| pages::get_number_from(&get_ui.read(cx).config_json(&AppState::get(cx).uploaders), &p))
+                .unwrap_or(0.0)
+        },
         move |value, cx| {
             let Some(path) = set_path(cx) else { return };
             if let Err(e) = pages::set_number(&mut AppState::get_mut(cx).uploaders, kind, &path, value) {
                 log::warn!("destination settings: {e}");
+            } else {
+                set_ui.read(cx).invalidate_config();
             }
         },
     )
@@ -259,6 +291,7 @@ fn account_list(ui: &Entity<DestinationUiState>, accounts: Accounts, title: Stri
         let id = accounts.property();
         let scroll = sharex_ui::focus::keyed_scroll(id, window, cx);
         let focus = sharex_ui::focus::list_focus(id, window, cx);
+        let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let titles = accounts.titles(&AppState::get(cx).uploaders);
         let selected = ui.read(cx).selected(accounts, titles.len());
         let p = Theme::get(cx).palette.clone();
@@ -275,7 +308,14 @@ fn account_list(ui: &Entity<DestinationUiState>, accounts: Accounts, title: Stri
                 cx.refresh_windows();
             })
         };
-        let key_pick = pick.clone();
+        let key_pick = {
+            let pick = pick.clone();
+            let scroll = scroll.clone();
+            move |index: usize, _: &mut gpui::Window, cx: &mut App| {
+                scroll.scroll_to_item(index);
+                pick(index, cx);
+            }
+        };
         let list = sharex_ui::a11y::list_box(div().id(id), titles.len())
             .aria_label(SharedString::from(title.clone()))
             .min_h(px(150.0))
@@ -288,13 +328,14 @@ fn account_list(ui: &Entity<DestinationUiState>, accounts: Accounts, title: Stri
             .bg(hsla(p.background_main))
             .flex()
             .flex_col();
-        let mut list = sharex_ui::focus::list_keys(list, &focus, titles.len(), selected, sharex_ui::focus::ListKind::Vertical, move |index, _, cx| key_pick(index, cx));
+        let mut list = sharex_ui::focus::list_keys(list, &focus, titles.len(), selected, sharex_ui::focus::ListKind::Vertical, key_pick);
         for (index, title) in titles.into_iter().enumerate() {
             let is_selected = selected == Some(index);
             let a11y = sharex_ui::a11y::OptionA11y::new(title.clone(), index, is_selected, is_selected && list_focused);
             let pick = pick.clone();
             let item = a11y
                 .apply(div().id((id, index)))
+                .relative()
                 .flex_none()
                 // Fluent's `ListBoxItem` padding, 12,9,12,12.
                 .px(px(12.0))
@@ -305,7 +346,8 @@ fn account_list(ui: &Entity<DestinationUiState>, accounts: Accounts, title: Stri
                 .text_color(hsla(if is_selected { p.accent_foreground } else { p.text_secondary }))
                 .when(is_selected, |d| d.bg(sharex_ui::accent_gradient(&p)))
                 .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
-                .child(SharedString::from(title));
+                .child(SharedString::from(title))
+                .when(is_selected && ring, |d| d.child(sharex_ui::combo::focus_ring(&p)));
             list = list.child(sharex_ui::focus::select_on_press(sharex_ui::focus::list_item(item), &focus, index, selected, move |_, cx| pick(index, cx)));
         }
         list.vertical_scroll_bar_inside_border(&scroll, 1.0, cx).into_any_element()
@@ -321,7 +363,10 @@ fn account_buttons(ui: &Entity<DestinationUiState>, list: Accounts) -> Row {
             Rc::new(move |_: &mut gpui::Window, cx: &mut App| {
                 list.add(&mut AppState::get_mut(cx).uploaders);
                 let last = list.len(&AppState::get(cx).uploaders).checked_sub(1);
-                add.update(cx, |ui, _| ui.select(list, last));
+                add.update(cx, |ui, _| {
+                    ui.invalidate_config();
+                    ui.select(list, last);
+                });
                 cx.refresh_windows();
             }),
         ),
@@ -331,7 +376,10 @@ fn account_buttons(ui: &Entity<DestinationUiState>, list: Accounts) -> Row {
                 let len = list.len(&AppState::get(cx).uploaders);
                 let Some(selected) = duplicate.read(cx).selected(list, len) else { return };
                 list.duplicate(&mut AppState::get_mut(cx).uploaders, selected);
-                duplicate.update(cx, |ui, _| ui.select(list, Some(len)));
+                duplicate.update(cx, |ui, _| {
+                    ui.invalidate_config();
+                    ui.select(list, Some(len));
+                });
                 cx.refresh_windows();
             }),
         ),
@@ -342,7 +390,10 @@ fn account_buttons(ui: &Entity<DestinationUiState>, list: Accounts) -> Row {
                 let Some(selected) = remove.read(cx).selected(list, len) else { return };
                 list.remove(&mut AppState::get_mut(cx).uploaders, selected);
                 // C# leaves nothing selected after a removal.
-                remove.update(cx, |ui, _| ui.select(list, None));
+                remove.update(cx, |ui, _| {
+                    ui.invalidate_config();
+                    ui.select(list, None);
+                });
                 cx.refresh_windows();
             }),
         ),
@@ -379,7 +430,7 @@ fn account_card(ui: &Entity<DestinationUiState>, title: String, list: Accounts, 
     let mut rows = vec![account_list(ui, list, title.clone()), gap_row(6.0, SPACING), account_buttons(ui, list), gap_row(after_buttons, SPACING)];
     if let Some(selected) = selected {
         for editor in pages::account_editors(list, selected) {
-            rows.extend(editor_row(&editor, Some((ui.clone(), list)), config));
+            rows.extend(editor_row(ui, &editor, Some(list), config));
             if list == Accounts::Ftp && editor.member.name == pages::PREVIEW_AFTER {
                 rows.push(ftp_preview(ui));
             }
@@ -399,7 +450,7 @@ fn page_cards(def: &pages::PageDef, ui: &Entity<DestinationUiState>, cx: &App) -
                 let selected = ui.read(cx).selected(accounts, accounts.len(config));
                 account_card(ui, title, accounts, config, selected)
             }
-            Section::Card { title, editors } => Card::new(title, editors.iter().filter_map(|e| editor_row(e, None, config)).collect()),
+            Section::Card { title, editors } => Card::new(title, editors.iter().filter_map(|e| editor_row(ui, e, None, config)).collect()),
         });
     }
     if cards.is_empty() {
@@ -410,6 +461,9 @@ fn page_cards(def: &pages::PageDef, ui: &Entity<DestinationUiState>, cx: &App) -
 
 /// The window's pages: each group, then its uploaders under it.
 pub(crate) fn settings_pages(ui: &Entity<DestinationUiState>, cx: &App) -> Vec<Page> {
+    // Drop any previous frame's snapshot so external changes (Settings import/reset, EmailLastTo) never stay stale,
+    // while all row getters within this render frame share one serialized `Rc<Value>`.
+    ui.read(cx).invalidate_config();
     let mut all = Vec::new();
     for category in pages::CATEGORIES {
         all.push(Page { id: category.id, level: 0, icon: category.icon, title: tr(category.title).into(), cards: Vec::new() });
@@ -456,11 +510,12 @@ pub fn open(cx: &mut App) {
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
+    pages::clamp_selections(&mut AppState::get_mut(cx).uploaders);
     let ui = cx.new(|_| DestinationUiState::default());
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         cx.new(|cx| {
-            let for_pages = ui.clone();
+            let (for_pages, for_select) = (ui.clone(), ui.clone());
             let mut view = SettingsView::new(move |cx| settings_pages(&for_pages, cx), crate::main_window::refresh, window, cx);
             view.section_title_top = 1.0;
             view.button_spacing = 6.0;
@@ -468,6 +523,11 @@ pub fn open(cx: &mut App) {
             view.max_page_width = Some(PAGE_MAX_WIDTH);
             view.nav_icons = false;
             view.redirect = Some(Rc::new(first_page_of));
+            view.on_select = Some(Rc::new(move |id, cx| {
+                if pages::clamp_page_selections(id, &mut AppState::get_mut(cx).uploaders) {
+                    for_select.update(cx, |ui, _| ui.invalidate_config());
+                }
+            }));
             view.on_close(window, cx, move |_, cx| closing(&ui, cx));
             view
         })

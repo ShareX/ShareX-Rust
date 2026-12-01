@@ -10,6 +10,7 @@
 //! assert_eq!(tr(image_editor::AnnotationToolbar_NewEllipsis), "New...");
 //! ```
 
+use std::cmp::Ordering as CmpOrdering;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A string in one of the catalogs.
@@ -22,6 +23,13 @@ pub struct Key {
 include!(concat!(env!("OUT_DIR"), "/strings.rs"));
 
 static LANGUAGE: AtomicUsize = AtomicUsize::new(0);
+
+fn slot_str(blob: &'static str, slots: &[u8], slot: usize) -> Option<&'static str> {
+    let base = slot * 8;
+    let start = u32::from_le_bytes(slots.get(base..base + 4)?.try_into().ok()?) as usize;
+    let len = u32::from_le_bytes(slots.get(base + 4..base + 8)?.try_into().ok()?) as usize;
+    (len != 0).then(|| &blob[start..start + len])
+}
 
 /// Selects the UI language by code (`de`, `pt-BR`, ...). Falls back to the base language (`pt` for `pt-XX`),
 /// then English. Returns the code that was selected.
@@ -45,21 +53,37 @@ pub fn language() -> &'static str {
 
 /// The string for `key` in the selected language, or English when it has no translation.
 pub fn tr(key: Key) -> &'static str {
-    let tables = TABLES[key.catalog];
+    let key_count = CATALOG_KEY_COUNTS[key.catalog];
+    let catalog_base = CATALOG_SLOT_OFFSETS[key.catalog];
     let lang = LANGUAGE.load(Ordering::Relaxed);
-    tables
-        .get(lang)
-        .and_then(|t| t[key.index])
-        .or(tables[0][key.index])
-        .unwrap_or("")
+    if lang < LANGUAGES.len()
+        && let Some(s) = slot_str(STRINGS_BLOB, STRINGS_SLOTS, catalog_base + lang * key_count + key.index)
+    {
+        return s;
+    }
+    slot_str(STRINGS_BLOB, STRINGS_SLOTS, catalog_base + key.index).unwrap_or("")
 }
 
 /// Looks a string up by its RESX name in a catalog (`helpers::CATALOG`), for names built at run time like
 /// ShareX's `EnumExtensions.GetLocalizedDescription` (`"{EnumType}_{Value}"`).
 pub fn tr_name(catalog: usize, name: &str) -> Option<&'static str> {
-    let index = NAMES.get(catalog)?.binary_search(&name).ok()?;
-    let s = tr(Key { catalog, index });
-    (!s.is_empty()).then_some(s)
+    let key_count = *CATALOG_KEY_COUNTS.get(catalog)?;
+    let name_base = CATALOG_NAME_OFFSETS[catalog];
+    let mut lo = 0usize;
+    let mut hi = key_count;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let mid_name = slot_str(NAMES_BLOB, NAMES_SLOTS, name_base + mid).unwrap_or("");
+        match mid_name.cmp(name) {
+            CmpOrdering::Less => lo = mid + 1,
+            CmpOrdering::Greater => hi = mid,
+            CmpOrdering::Equal => {
+                let s = tr(Key { catalog, index: mid });
+                return (!s.is_empty()).then_some(s);
+            }
+        }
+    }
+    None
 }
 
 /// The localized description of an enum value: `{type_name}_{value}` in the catalog of the library that defines
@@ -75,12 +99,44 @@ pub fn enum_description(type_name: &str, value: &str, fallback: &'static str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    // `LANGUAGE` is process-global, so tests that switch languages serialize on this lock.
+    static LANG_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn english_and_fallback() {
+        let _guard = LANG_LOCK.lock().unwrap();
+        set_language("en");
         assert_eq!(tr(image_editor::AnnotationToolbar_NewEllipsis), "New...");
         assert_eq!(set_language("de-DE"), "de");
         assert!(!tr(image_editor::AnnotationToolbar_NewEllipsis).is_empty());
+        // Rust-only English keys have no translation in other languages and must fall back to English.
+        assert_eq!(
+            tr(main::MigrationReportWindow_Title),
+            "Migration report"
+        );
         set_language("en");
+        assert_eq!(language(), "en");
+    }
+
+    #[test]
+    fn lookup_by_name_and_enum_description() {
+        let _guard = LANG_LOCK.lock().unwrap();
+        set_language("en");
+        assert_eq!(
+            tr_name(image_editor::CATALOG, "AnnotationToolbar_NewEllipsis"),
+            Some("New...")
+        );
+        assert_eq!(tr_name(image_editor::CATALOG, "NonExistentKey_12345"), None);
+        assert_eq!(tr_name(usize::MAX, "AnnotationToolbar_NewEllipsis"), None);
+        assert_eq!(
+            enum_description("AfterCaptureTasks", "DoOCR", "fallback"),
+            tr(helpers::AfterCaptureTasks_DoOCR)
+        );
+        assert_eq!(
+            enum_description("NoSuchEnum", "NoSuchValue", "fallback"),
+            "fallback"
+        );
     }
 }

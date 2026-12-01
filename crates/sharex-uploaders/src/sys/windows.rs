@@ -7,6 +7,7 @@ use std::ptr;
 const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
 const CRED_TYPE_GENERIC: u32 = 1;
 const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+const CRED_MAX_CREDENTIAL_BLOB_SIZE: usize = 2560;
 const ERROR_NOT_FOUND: u32 = 1168;
 
 #[repr(C)]
@@ -82,6 +83,14 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+unsafe fn volatile_zero(ptr: *mut u8, len: usize) {
+    for i in 0..len {
+        // Volatile, so the clearing of memory about to be freed is not optimised away.
+        unsafe { std::ptr::write_volatile(ptr.add(i), 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Copies the bytes of a blob DPAPI allocated, then clears it (it may hold a decrypted password) and frees it with
 /// `LocalFree`.
 fn take_blob(out: DataBlob) -> Vec<u8> {
@@ -90,11 +99,9 @@ fn take_blob(out: DataBlob) -> Vec<u8> {
     }
     let len = out.size as usize;
     let bytes = unsafe { std::slice::from_raw_parts(out.data, len) }.to_vec();
-    for i in 0..len {
-        // Volatile, so the clearing of memory about to be freed is not optimised away.
-        unsafe { std::ptr::write_volatile(out.data.add(i), 0) };
+    if len > 0 {
+        unsafe { volatile_zero(out.data, len) };
     }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
     unsafe { LocalFree(out.data.cast()) };
     bytes
 }
@@ -165,24 +172,40 @@ pub fn secret_get(service: &str, account: &str) -> Result<Option<String>, OsSecr
     }
     let result = unsafe {
         let cred = &*cred_ptr;
-        let bytes = if cred.credential_blob.is_null() || cred.credential_blob_size == 0 {
-            &[]
+        let len = cred.credential_blob_size as usize;
+        let bytes = if cred.credential_blob.is_null() || len == 0 {
+            Vec::new()
         } else {
-            std::slice::from_raw_parts(cred.credential_blob, cred.credential_blob_size as usize)
+            let copied = std::slice::from_raw_parts(cred.credential_blob, len).to_vec();
+            volatile_zero(cred.credential_blob, len);
+            copied
         };
-        let decoded = String::from_utf8(bytes.to_vec())
-            .map_err(|e| OsSecretError::Backend(format!("stored credential is not valid UTF-8: {e}")));
         CredFree(cred_ptr.cast());
-        decoded
+        String::from_utf8(bytes).map_err(|e| {
+            let msg = format!("stored credential is not valid UTF-8: {}", e.utf8_error());
+            let mut raw = e.into_bytes();
+            if !raw.is_empty() {
+                volatile_zero(raw.as_mut_ptr(), raw.len());
+            }
+            OsSecretError::Backend(msg)
+        })
     };
     result.map(Some)
 }
 
 pub fn secret_set(service: &str, account: &str, secret: &str) -> Result<(), OsSecretError> {
+    if secret.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE {
+        // Remove any earlier smaller credential so `PlatformSecretStore::get` reads the fallback store instead of stale data.
+        let _ = secret_delete(service, account);
+        return Err(OsSecretError::Unavailable(format!(
+            "secret exceeds Credential Manager limit ({} > {CRED_MAX_CREDENTIAL_BLOB_SIZE} bytes)",
+            secret.len()
+        )));
+    }
     let mut target_w = target(service, account);
     let mut user_w = wide(account);
     let mut blob = secret.as_bytes().to_vec();
-    let blob_len = u32::try_from(blob.len()).map_err(|_| OsSecretError::Backend("secret too large for Credential Manager".into()))?;
+    let blob_len = blob.len() as u32;
 
     let cred = CredentialW {
         flags: 0,
@@ -200,11 +223,13 @@ pub fn secret_set(service: &str, account: &str, secret: &str) -> Result<(), OsSe
     };
 
     let ok = unsafe { CredWriteW(&cred, 0) };
-    if ok == 0 {
-        let err = unsafe { GetLastError() };
-        Err(OsSecretError::Backend(format!("CredWriteW failed (Win32 error {err})")))
-    } else {
-        Ok(())
+    let err = if ok == 0 { Some(unsafe { GetLastError() }) } else { None };
+    if !blob.is_empty() {
+        unsafe { volatile_zero(blob.as_mut_ptr(), blob.len()) };
+    }
+    match err {
+        Some(err) => Err(OsSecretError::Backend(format!("CredWriteW failed (Win32 error {err})"))),
+        None => Ok(()),
     }
 }
 
