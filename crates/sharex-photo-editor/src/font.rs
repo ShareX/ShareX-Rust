@@ -630,51 +630,81 @@ mod tests {
         [(false, false), (true, false), (false, true), (true, true)].into_iter().all(|(bold, italic)| resolve(family, bold, italic).is_some())
     }
 
+    /// Whether the system font manager takes a face for a family in a style that the font database can't read, with no
+    /// readable face after it (a family installed only as Type 1 or bitmap fonts on Linux): Skia draws it, this falls
+    /// back to the default face (DIFFERENCES.md D094).
+    fn unreadable_only(family: &str, bold: bool, italic: bool) -> bool {
+        matches!(sys::match_face(family, bold, italic, &|_| true), Some(Some(first)) if face_of(&first).is_none())
+            && matches!(sys::match_face(family, bold, italic, &|s| face_of(s).is_some()), Some(None))
+    }
+
     #[test]
     fn every_listed_family_draws_with_its_own_face() {
         // Each name the Type tools list resolves to a face of that family in every style the text layer asks for, not
         // to the fallback: on Windows the DirectWrite names too (style words dropped from legacy names, typographic
-        // families, packaged fonts, variable fonts' named instances).
+        // families, packaged fonts, variable fonts' named instances). A family whose fonts are all in formats the font
+        // database can't read is left out (D094).
         let names = families();
         println!("{} families: {}", names.len(), names.join(" | "));
-        let missing: Vec<&String> = names.iter().filter(|n| !resolves_family(n)).collect();
+        let styles = [(false, false), (true, false), (false, true), (true, true)];
+        let (unreadable, readable): (Vec<&String>, Vec<&String>) = names.iter().partition(|n| styles.iter().any(|&(b, i)| unreadable_only(n, b, i)));
+        println!("in formats the font database can't read only (D094): {unreadable:?}");
+        let missing: Vec<&String> = readable.into_iter().filter(|n| !resolves_family(n)).collect();
         assert!(missing.is_empty(), "families that fall back: {missing:?}");
     }
 
     #[test]
     fn every_listed_family_draws_with_the_system_font_managers_face() {
         // On Linux every family value fontconfig has is listed (#939), and each must draw with the face Skia's
-        // `onMatchFamilyStyle` gives for it, not the fallback: the legacy and localised names fontdb doesn't know too.
-        // On Windows the same holds for DirectWrite's match. Where the system doesn't decide (macOS, or Linux without
-        // fontconfig's fonts) there's nothing to check.
+        // `onMatchFamilyStyle` gives for it: the legacy and localised names fontdb doesn't know too. Where that face is
+        // in a format the font database can't read, the next readable one fontconfig ranks; where there is none, or
+        // Skia takes no face, the default face (D094). On Windows the same holds for DirectWrite's match. Where the
+        // system doesn't decide (macOS, or Linux without fontconfig) there's nothing to check. With `SHAREX_FONT_DUMP`
+        // set, each Skia face is printed, to compare with `fc-match` outside the test.
         let names = families();
-        let mut checked = 0;
-        let mut wrong = Vec::new();
-        let mut later = Vec::new();
+        let dump = std::env::var_os("SHAREX_FONT_DUMP").is_some();
+        let (mut checked, mut wrong, mut later, mut fallback) = (0, Vec::new(), Vec::new(), Vec::new());
         for name in names {
             for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
-                let Some(system) = sys::match_face(name, bold, italic, &|s| face_of(s).is_some()) else { continue };
+                // Skia's own choice, whatever its format, and the face this takes.
+                let Some(first) = sys::match_face(name, bold, italic, &|_| true) else { continue };
+                let taken = sys::match_face(name, bold, italic, &|s| face_of(s).is_some()).flatten();
                 checked += 1;
-                // Where the system's first choice is a file the font database can't read (Type 1 on Linux), the face
-                // is the next one it ranks; listed so a run shows which.
-                if let Some(Some(first)) = sys::match_face(name, bold, italic, &|_| true)
-                    && Some(&first) != system.as_ref()
-                {
-                    later.push(format!("{name} (bold {bold}, italic {italic}): {} for {}", system.as_ref().map_or("none".into(), |s| s.path.display().to_string()), first.path.display()));
+                let style = format!("{name} (bold {bold}, italic {italic})");
+                let want = match (&first, &taken) {
+                    (Some(first), Some(taken)) if face_of(first).is_some() => {
+                        if first != taken {
+                            wrong.push(format!("{style}: Skia's face {first:?} is readable but {taken:?} was taken"));
+                        }
+                        face_of(first)
+                    }
+                    (Some(first), Some(taken)) => {
+                        later.push(format!("{style}: {} for {}", taken.path.display(), first.path.display()));
+                        face_of(taken)
+                    }
+                    _ => {
+                        fallback.push(style.clone());
+                        face_for("No Such Family 7f3a", bold, italic).map(|(id, _, _)| id)
+                    }
+                };
+                if dump {
+                    println!("match\t{name}\t{bold}\t{italic}\t{}", first.as_ref().map_or(String::new(), |f| format!("{}:{}", f.path.display(), f.index)));
                 }
-                let want = system.as_ref().and_then(face_of);
                 let got = face_for(name, bold, italic).map(|(id, _, _)| id);
                 if want.is_none() || got != want {
-                    wrong.push(format!("{name} (bold {bold}, italic {italic}): fontconfig {system:?}, drawn with {:?}", got.and_then(|id| database().face(id)).map(|f| (&f.source, f.index))));
+                    let drawn = got.and_then(|id| database().face(id)).map(|f| (f.source.clone(), f.index));
+                    wrong.push(format!("{style}: Skia {first:?}, drawn with {drawn:?}"));
                 }
             }
         }
-        println!("{} families, {checked} family and style matches checked; {} drawn with a later candidate:
-{}", names.len(), later.len(), later.join("
-"));
-        assert!(wrong.is_empty(), "{} names don't draw with fontconfig's face:
-{}", wrong.len(), wrong.join("
-"));
+        println!(
+            "{} families, {checked} family and style matches checked; {} drawn with a later candidate:\n{}\n{} with the default face: {fallback:?}",
+            names.len(),
+            later.len(),
+            later.join("\n"),
+            fallback.len()
+        );
+        assert!(wrong.is_empty(), "{} names don't draw with the system's face:\n{}", wrong.len(), wrong.join("\n"));
     }
 
     #[test]

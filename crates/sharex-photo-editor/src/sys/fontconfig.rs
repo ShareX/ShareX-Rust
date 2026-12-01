@@ -15,19 +15,27 @@ use fontconfig_sys::constants::{
     FC_WIDTH_NORMAL,
 };
 use fontconfig_sys::{
-    FcChar8, FcConfigGetFonts, FcConfigSubstitute, FcDefaultSubstitute, FcFontMatch, FcFontSetDestroy, FcFontSort, FcMatchPattern, FcPattern, FcPatternAddInteger,
-    FcPatternAddString, FcPatternCreate, FcPatternDestroy, FcPatternGetInteger, FcPatternGetString, FcResult, FcResultMatch, FcResultNoId,
-    FcSetApplication, FcSetSystem, FcStrCmpIgnoreCase,
+    FcChar8, FcConfigGetFonts, FcConfigSubstitute, FcDefaultSubstitute, FcFontMatch, FcFontRenderPrepare, FcFontSetDestroy, FcFontSort,
+    FcMatchPattern, FcPattern, FcPatternAddInteger, FcPatternAddString, FcPatternCreate, FcPatternDestroy, FcPatternGetInteger,
+    FcPatternGetString, FcResult, FcResultMatch, FcResultNoId, FcResultNoMatch, FcSetApplication, FcSetSystem, FcStrCmpIgnoreCase,
 };
 
 use super::SystemFace;
 
-/// `FcValue`: a type tag and a union of 8 bytes (strings are `FcChar8*`). The binding declares the union as `c_void`,
-/// which has the wrong size, so it is declared here.
+/// `FcValue`: a type tag and a union (strings are `FcChar8*`; a double is its largest member). The binding declares the
+/// union as `c_void`, which has the wrong size, so it is declared here.
 #[repr(C)]
 struct Value {
     kind: c_int,
-    u: *const FcChar8,
+    u: ValueUnion,
+}
+
+#[repr(C)]
+union ValueUnion {
+    s: *const FcChar8,
+    /// Never read: it gives the union `FcValue`'s size and alignment.
+    #[allow(dead_code)]
+    d: f64,
 }
 
 /// `FcTypeString`.
@@ -62,14 +70,17 @@ fn accessible(file: PathBuf) -> Option<PathBuf> {
 }
 
 /// Each font of the configuration's system font set, then of its application font set (a set that's missing is
-/// skipped), in fontconfig's order. Nothing when fontconfig has neither.
-fn for_each_font(mut f: impl FnMut(*mut FcPattern)) {
+/// skipped), in fontconfig's order. Whether fontconfig has either set (it has none when it couldn't load a
+/// configuration).
+fn for_each_font(mut f: impl FnMut(*mut FcPattern)) -> bool {
+    let mut any = false;
     for set in [FcSetSystem, FcSetApplication] {
         // The sets belong to the configuration: never destroyed here.
         let fonts = unsafe { FcConfigGetFonts(std::ptr::null_mut(), set) };
         if fonts.is_null() {
             continue;
         }
+        any = true;
         let (count, patterns) = unsafe { ((*fonts).nfont.max(0) as usize, (*fonts).fonts) };
         for i in 0..count {
             let font = unsafe { *patterns.add(i) };
@@ -78,26 +89,24 @@ fn for_each_font(mut f: impl FnMut(*mut FcPattern)) {
             }
         }
     }
+    any
 }
 
-/// Whether fontconfig has a font set to work from; without one the font database stands in. Asked once.
+/// Whether fontconfig loaded a configuration with a font set, even an empty one; without one the font database
+/// stands in. Asked once.
 pub(crate) fn available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
-        let mut any = false;
-        for_each_font(|_| any = true);
-        any
-    })
+    *AVAILABLE.get_or_init(|| for_each_font(|_| {}))
 }
 
 /// A pattern's string values for an object, ids 0 up to `limit` (an id holding another type is skipped, as Skia
-/// skips it).
+/// skips it). A pattern without the object at all answers `NoMatch` for every id, which ends the list too.
 fn strings(pattern: *mut FcPattern, object: &CStr, limit: c_int) -> Vec<CString> {
     let mut values = Vec::new();
     for id in 0..limit {
         let mut value = std::ptr::null_mut();
         let result = unsafe { FcPatternGetString(pattern, object.as_ptr(), id, &mut value) };
-        if result == FcResultNoId {
+        if result == FcResultNoId || result == FcResultNoMatch {
             break;
         }
         if result == FcResultMatch && !value.is_null() {
@@ -109,11 +118,12 @@ fn strings(pattern: *mut FcPattern, object: &CStr, limit: c_int) -> Vec<CString>
 
 /// `GetFamilyNames`: every `FC_FAMILY` value of every font in the system then the application font set, each spelling
 /// once (compared exactly, as `strcmp` does, so names that differ only in case both stay), in the order they first
-/// come. Skia checks no file or format here. `None` when fontconfig has no font set or no name in it.
+/// come. Skia checks no file or format here. `None` when fontconfig has no configuration (the font database's list
+/// stands in); a configuration without fonts lists none, as Skia does.
 pub(crate) fn families() -> Option<Vec<String>> {
     let mut seen: HashSet<CString> = HashSet::new();
     let mut names = Vec::new();
-    for_each_font(|font| {
+    let loaded = for_each_font(|font| {
         for name in strings(font, FC_FAMILY, c_int::MAX) {
             if !seen.contains(&name) {
                 // SkiaSharp turns the UTF-8 into a .NET string, which replaces invalid bytes as this does.
@@ -122,7 +132,7 @@ pub(crate) fn families() -> Option<Vec<String>> {
             }
         }
     });
-    (!names.is_empty()).then_some(names)
+    loaded.then_some(names)
 }
 
 /// The font files fontconfig's sets hold that can be read, each once, so the font database has every face a match can
@@ -161,7 +171,8 @@ fn strong_families(pattern: *mut FcPattern) -> Vec<CString> {
         let mut value = Value { kind: 0, u: std::ptr::null() };
         let mut binding = 0;
         let result = unsafe { FcPatternGetWithBinding(pattern, FC_FAMILY.as_ptr(), id, &mut value, &mut binding) };
-        if result == FcResultNoId {
+        // `NoMatch`: the pattern has no family at all (a configuration rule can delete it).
+        if result == FcResultNoId || result == FcResultNoMatch {
             break;
         }
         if result != FcResultMatch {
@@ -170,7 +181,8 @@ fn strong_families(pattern: *mut FcPattern) -> Vec<CString> {
         if binding == BINDING_STRONG {
             last_strong = Some(values.len());
         }
-        values.push((value.kind == TYPE_STRING && !value.u.is_null()).then(|| unsafe { CStr::from_ptr(value.u as *const c_char) }.to_owned()));
+        let string = unsafe { value.u.s };
+        values.push((value.kind == TYPE_STRING && !string.is_null()).then(|| unsafe { CStr::from_ptr(string as *const c_char) }.to_owned()));
     }
     if let Some(last) = last_strong {
         values.truncate(last + 1);
@@ -178,8 +190,8 @@ fn strong_families(pattern: *mut FcPattern) -> Vec<CString> {
     values.into_iter().take(MAX_ID as usize).flatten().collect()
 }
 
-/// `FcFontMatch` for a pattern after the configuration's substitutions and the defaults, as a face: kept when its file
-/// can be read and, for a family, `keep` accepts the match. `None` otherwise.
+/// `FcFontMatch` for a pattern after the configuration's substitutions and the defaults: the face, when `keep` accepts
+/// the match and its file can be read. `None` otherwise.
 fn match_pattern(pattern: *mut FcPattern, keep: impl FnOnce(*mut FcPattern) -> bool) -> Option<SystemFace> {
     unsafe {
         let mut result = FcResultMatch;
@@ -190,6 +202,37 @@ fn match_pattern(pattern: *mut FcPattern, keep: impl FnOnce(*mut FcPattern) -> b
         let face = if keep(font) { system_face(font) } else { None };
         FcPatternDestroy(font);
         face
+    }
+}
+
+/// The fonts `FcFontSort` ranks for a pattern, each prepared as `FcFontMatch` prepares its match
+/// (`FcFontRenderPrepare`, which applies the configuration's font rules), until `pick` takes one.
+fn sorted_find(pattern: *mut FcPattern, mut pick: impl FnMut(*mut FcPattern) -> Option<SystemFace>) -> Option<SystemFace> {
+    unsafe {
+        let mut result = FcResultMatch;
+        let sorted = FcFontSort(std::ptr::null_mut(), pattern, 0, std::ptr::null_mut(), &mut result);
+        if sorted.is_null() {
+            return None;
+        }
+        let (count, fonts) = ((*sorted).nfont.max(0) as usize, (*sorted).fonts);
+        let mut found = None;
+        for i in 0..count {
+            let candidate = *fonts.add(i);
+            if candidate.is_null() {
+                continue;
+            }
+            let prepared = FcFontRenderPrepare(std::ptr::null_mut(), pattern, candidate);
+            if prepared.is_null() {
+                continue;
+            }
+            found = pick(prepared);
+            FcPatternDestroy(prepared);
+            if found.is_some() {
+                break;
+            }
+        }
+        FcFontSetDestroy(sorted);
+        found
     }
 }
 
@@ -230,10 +273,10 @@ pub(crate) fn default_face(bold: bool, italic: bool) -> Option<SystemFace> {
 /// its first 16 family names equals, ignoring case (`FcStrCmpIgnoreCase`), one the pattern asks for up to its last
 /// strongly bound one. `None` when there's no such face (Skia's `FromFamilyName` gives null, and C# the default).
 ///
-/// Skia reads every format FreeType does; the font database reads TrueType and OpenType only. When the match is a
-/// face `usable` turns down (a Type 1 or bitmap font), this takes the next font fontconfig ranks for the same pattern
-/// (`FcFontSort`) that passes the same checks and is usable: on Ubuntu, Nimbus Sans Narrow's OpenType file instead of
-/// its Type 1 one. `None` when there is none.
+/// Skia reads every format FreeType does; the font database reads TrueType and OpenType only. When Skia would take
+/// the match but `usable` turns it down (a Type 1 or bitmap font), this takes the next font fontconfig ranks for the
+/// same pattern (`FcFontSort`) that passes the same checks and is usable: on Ubuntu, Nimbus Sans Narrow's OpenType file
+/// instead of its Type 1 one. `None` when Skia wouldn't take the match, or nothing usable follows it.
 pub(crate) fn match_face(family: &str, bold: bool, italic: bool, usable: &dyn Fn(&SystemFace) -> bool) -> Option<SystemFace> {
     let name = CString::new(family).ok()?;
     unsafe {
@@ -251,16 +294,10 @@ pub(crate) fn match_face(family: &str, bold: bool, italic: bool, usable: &dyn Fn
                 .iter()
                 .any(|have| wanted.iter().any(|want| FcStrCmpIgnoreCase(have.as_ptr() as *const FcChar8, want.as_ptr() as *const FcChar8) == 0))
         };
-        let mut face = match_pattern(pattern, has_family).filter(|f| usable(f));
-        if face.is_none() {
-            let mut result = FcResultMatch;
-            let sorted = FcFontSort(std::ptr::null_mut(), pattern, 0, std::ptr::null_mut(), &mut result);
-            if !sorted.is_null() {
-                let (count, fonts) = ((*sorted).nfont.max(0) as usize, (*sorted).fonts);
-                face = (0..count).map(|i| *fonts.add(i)).filter(|&font| !font.is_null() && has_family(font)).find_map(|font| system_face(font).filter(|f| usable(f)));
-                FcFontSetDestroy(sorted);
-            }
-        }
+        let face = match match_pattern(pattern, has_family) {
+            Some(face) if !usable(&face) => sorted_find(pattern, |font| if has_family(font) { system_face(font).filter(|f| usable(f)) } else { None }),
+            face => face,
+        };
         FcPatternDestroy(pattern);
         face
     }
