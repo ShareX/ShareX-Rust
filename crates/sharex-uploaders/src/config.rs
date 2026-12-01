@@ -1165,8 +1165,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("UploadersConfig.json");
         let backup = dir.join("Backup");
-        let mut cfg = UploadersConfig::default();
-        cfg.mega_password = "secret".into();
+        let mut cfg = UploadersConfig {
+            mega_password: "secret".into(),
+            ..Default::default()
+        };
         cfg.save(&path, Some(&backup)).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "the file another user can read");

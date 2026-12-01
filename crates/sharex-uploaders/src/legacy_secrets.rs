@@ -1063,6 +1063,12 @@ mod tests {
     /// The names of the properties C# marks `[JsonEncrypt]`: only the strings are encrypted
     /// (`DPAPIEncryptedStringPropertyResolver`).
     fn encrypted_properties(text: &str) -> Vec<String> {
+        /// The name of the property a declaration holds, when it is a string.
+        fn encrypted_name(line: &str) -> Option<String> {
+            let (kind, name) = declaration(line)?;
+            (kind == "string").then_some(name)
+        }
+
         let mut names = Vec::new();
         let mut pending = false;
         for line in text.lines() {
@@ -1075,11 +1081,7 @@ mod tests {
                 // The declaration can be on the same line: "[JsonEncrypt] public string Password { get; set; }".
                 let rest = line.split_once(']').map(|(_, rest)| rest.trim()).unwrap_or("");
                 if !rest.is_empty() {
-                    if let Some((kind, name)) = declaration(rest) {
-                        if kind == "string" {
-                            names.push(name);
-                        }
-                    }
+                    names.extend(encrypted_name(rest));
                     pending = false;
                 }
                 continue;
@@ -1088,11 +1090,7 @@ mod tests {
                 continue;
             }
             if pending {
-                if let Some((kind, name)) = declaration(line) {
-                    if kind == "string" {
-                        names.push(name);
-                    }
-                }
+                names.extend(encrypted_name(line));
                 pending = false;
             }
         }

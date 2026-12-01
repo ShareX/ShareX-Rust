@@ -125,15 +125,15 @@ fn save_with<T: Serialize>(
         std::fs::write(&temp, json.as_bytes())
             .with_context(|| format!("writing {}", temp.display()))?;
     }
-    if path.exists() {
-        if let (Some(folder), Some(name)) = (backup_folder, path.file_name()) {
-            std::fs::create_dir_all(folder)?;
-            let backup = folder.join(name);
-            let _ = std::fs::copy(path, &backup);
-            if owner_only {
-                // The file it copied may have been readable by everyone.
-                let _ = crate::sys::set_owner_only_permissions(&backup);
-            }
+    if path.exists()
+        && let (Some(folder), Some(name)) = (backup_folder, path.file_name())
+    {
+        std::fs::create_dir_all(folder)?;
+        let backup = folder.join(name);
+        let _ = std::fs::copy(path, &backup);
+        if owner_only {
+            // The file it copied may have been readable by everyone.
+            let _ = crate::sys::set_owner_only_permissions(&backup);
         }
     }
     std::fs::rename(&temp, path).with_context(|| format!("replacing {}", path.display()))?;
