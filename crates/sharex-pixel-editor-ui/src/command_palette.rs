@@ -318,8 +318,12 @@ impl PixelEditorWindow {
         });
     }
 
-    /// `OnQueryKeyDown`: the keys that work the palette, before the query box sees them.
+    /// `OnQueryKeyDown`: the keys that work the palette, before the query box sees them. Only while the query has the
+    /// keyboard, as the C# handler is the query box's: the list's scroll bar menu takes its own keys.
     fn palette_key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_has_keyboard(window, cx) {
+            return;
+        }
         let shift = e.keystroke.modifiers.shift;
         match e.keystroke.key.as_str() {
             "escape" => self.close_palette(window, cx),
