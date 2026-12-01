@@ -38,7 +38,7 @@ fn io_message(error: &io::Error, path: &Path) -> String {
             Some(code) => {
                 let text = io::Error::from_raw_os_error(code).to_string();
                 let text = text.strip_suffix(&format!(" (os error {code})")).unwrap_or(&text).trim_end();
-                format!("{text} : '{p}'")
+                format!("{text} : '{p}'{}", crate::sys::IO_ERROR_END)
             }
             None => error.to_string(),
         },
@@ -78,7 +78,7 @@ mod tests {
         let system = io::Error::from_raw_os_error(28);
         let text = system.to_string();
         let text = text.strip_suffix(" (os error 28)").unwrap().trim_end().to_owned();
-        assert_eq!(io_message(&system, &missing), format!("{text} : '{}'", missing.display()));
+        assert_eq!(io_message(&system, &missing), format!("{text} : '{}'{}", missing.display(), crate::sys::IO_ERROR_END));
         assert_eq!(format!("{:#}", invalid_data()), INVALID_DATA);
         let _ = std::fs::remove_dir_all(&dir);
     }

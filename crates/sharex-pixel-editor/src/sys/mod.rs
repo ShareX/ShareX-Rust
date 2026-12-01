@@ -15,6 +15,10 @@ pub(crate) fn is_sharing_violation(error: &std::io::Error) -> bool {
     }
 }
 
+/// What .NET puts after the quoted path of a file system error it has no sentence for: a full stop on Windows
+/// (`Win32Marshal`), nothing on other systems (`Interop.IOErrors`).
+pub(crate) const IO_ERROR_END: &str = if cfg!(windows) { "." } else { "" };
+
 /// A sharing violation as the system reports it, for tests.
 #[cfg(test)]
 pub(crate) fn sharing_violation() -> Option<std::io::Error> {
