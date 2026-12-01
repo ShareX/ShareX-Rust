@@ -320,7 +320,21 @@ fn editor_overlay(t: Target, state: &Entity<WatchFoldersState>, window: &mut Win
             });
             cx.refresh_windows();
         }));
-    let body = div().id("task-watch-folder-editor-body").flex_1().min_h_0().overflow_y_scroll().pr(px(4.0)).flex().flex_col().gap(px(8.0)).child(path_field).child(filter_field).child(checks);
+    let body_scroll = sharex_ui::focus::keyed_scroll("task-watch-folder-editor-body", window, cx);
+    let body = div()
+        .id("task-watch-folder-editor-body")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&body_scroll)
+        .pr(px(4.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(path_field)
+        .child(filter_field)
+        .child(checks)
+        .vertical_scroll_bar(&body_scroll, cx);
     let (save_state, cancel_state) = (state.clone(), state.clone());
     let footer = div()
         .mt(px(4.0))
