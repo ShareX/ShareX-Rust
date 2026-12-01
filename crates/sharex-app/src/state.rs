@@ -106,7 +106,7 @@ impl AppState {
         }
         let backup = self.paths.backup_folder();
         self.config.application_version = settings::SHAREX_VERSION.into();
-        if let Err(e) = settings::save(&self.config, &self.paths.application_config_file(), Some(&backup)) {
+        if let Err(e) = settings::save_private(&self.config, &self.paths.application_config_file(), Some(&backup)) {
             log::error!("saving application settings failed: {e:#}");
             self.save_failure = Some(save_failure_message(&e));
         }
@@ -116,9 +116,19 @@ impl AppState {
             h.task_settings.cleanup();
         }
         let path = self.paths.hotkeys_config_file(self.config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
-        if let Err(e) = settings::save(&hotkeys, &path, Some(&backup)) {
+        if let Err(e) = settings::save_private(&hotkeys, &path, Some(&backup)) {
             log::error!("saving hotkey settings failed: {e:#}");
         }
+        self.save_uploaders();
+    }
+
+    /// Saves the uploader settings alone (`SettingManager.SaveUploadersConfigAsync`, which closing Destination settings
+    /// runs), unless in sandbox mode.
+    pub fn save_uploaders(&mut self) {
+        if self.paths.sandbox {
+            return;
+        }
+        let backup = self.paths.backup_folder();
         let path = self.paths.uploaders_config_file(self.config.custom_uploaders_config_path.as_deref().unwrap_or(""));
         if let Err(e) = self.uploaders.save(&path, Some(&backup)) {
             log::error!("saving uploader settings failed: {e:#}");
@@ -151,5 +161,32 @@ mod tests {
         assert!(hint.contains("anti-virus"), "{hint}");
         let other = anyhow::anyhow!("the disk is full");
         assert_eq!(save_failure_message(&other), "the disk is full");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_writes_application_and_hotkey_configs_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!("sharex-app-state-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let paths = AppPaths { personal_folder: dir.clone(), portable: false, sandbox: false };
+        let app_cfg = paths.application_config_file();
+        let hk_cfg = paths.hotkeys_config_file("");
+        std::fs::write(&app_cfg, "{}").unwrap();
+        std::fs::write(&hk_cfg, "{}").unwrap();
+        std::fs::set_permissions(&app_cfg, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&hk_cfg, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let mut state = AppState::load(paths);
+        state.save();
+
+        let app_mode = std::fs::metadata(&app_cfg).unwrap().permissions().mode() & 0o777;
+        let hk_mode = std::fs::metadata(&hk_cfg).unwrap().permissions().mode() & 0o777;
+        assert_eq!(app_mode, 0o600, "ApplicationConfig.json must be owner-only");
+        assert_eq!(hk_mode, 0o600, "HotkeysConfig.json must be owner-only");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -16,6 +16,15 @@ log.workspace = true
 # keeps libwayshot from panicking on compositors without xdg-output.
 libwayshot-xcap = "0.3.3"
 wayland-client = "0.31"
+# Scrolling capture's input on X11 sessions: XTest's fake key presses and wheel buttons, and the EWMH
+# `_NET_ACTIVE_WINDOW` request (pure Rust connection, the version `sharex-record` already builds).
+x11rb = { version = "0.13", default-features = false, features = ["xtest"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Scrolling capture's input: Quartz events for the keys and the wheel, and `NSRunningApplication` to bring the
+# target's app forward (the versions `sharex-record` and GPUI's dependencies already build).
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes", "CGRemoteOperation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # HDR screenshot colour correction: DXGI Desktop Duplication of HDR displays, D3D11 to read the frame back, WIC's tone

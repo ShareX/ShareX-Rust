@@ -133,6 +133,61 @@ pub const CUSTOM_SHAPES: [CustomShape; 12] = [
     },
 ];
 
+/// The shapes Edit > Define Custom Shape added this run, after [`CUSTOM_SHAPES`] (`CustomShape.Defaults.Add`), each
+/// in its 100 x 100 box.
+static DEFINED: Mutex<Vec<(String, SkPath)>> = Mutex::new(Vec::new());
+
+fn defined() -> std::sync::MutexGuard<'static, Vec<(String, SkPath)>> {
+    DEFINED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `CustomShape.Defaults.Count`: the built-in shapes and the ones defined this run.
+pub fn custom_shape_count() -> usize {
+    CUSTOM_SHAPES.len() + defined().len()
+}
+
+/// The name of custom shape `index` (the last one past the end).
+pub fn custom_shape_name(index: usize) -> String {
+    let index = index.min(custom_shape_count() - 1);
+    match CUSTOM_SHAPES.get(index) {
+        Some(shape) => tr(shape.name).to_string(),
+        None => defined()[index - CUSTOM_SHAPES.len()].0.clone(),
+    }
+}
+
+/// Custom shape `index` (the last one past the end) scaled into the bounds (`CreatePath`).
+pub fn custom_shape_path(index: usize, bounds: Rect) -> SkPath {
+    let index = index.min(custom_shape_count() - 1);
+    match CUSTOM_SHAPES.get(index) {
+        Some(shape) => shape.create_path(bounds),
+        None => {
+            let mut path = defined()[index - CUSTOM_SHAPES.len()].1.clone();
+            path.transform(&Matrix::scale(bounds.width() / 100.0, bounds.height() / 100.0).post_concat(&Matrix::translation(bounds.left, bounds.top)));
+            path
+        }
+    }
+}
+
+/// `DefineShapeAsync`: `path` moved and scaled into the 100 x 100 box as custom shape `name`, after the others. C#
+/// keeps it as SVG path data, which rounds its numbers; this keeps them as they are.
+pub fn define_custom_shape(name: String, path: &crate::vector::VectorPath) {
+    let mut sk = SkPath::new();
+    if let Some(p) = path.to_path() {
+        for segment in p.segments() {
+            match segment {
+                tiny_skia::PathSegment::MoveTo(p) => sk.move_to(Point::new(p.x, p.y)),
+                tiny_skia::PathSegment::LineTo(p) => sk.line_to(Point::new(p.x, p.y)),
+                tiny_skia::PathSegment::QuadTo(c, p) => sk.quad_to(Point::new(c.x, c.y), Point::new(p.x, p.y)),
+                tiny_skia::PathSegment::CubicTo(c0, c1, p) => sk.cubic_to(Point::new(c0.x, c0.y), Point::new(c1.x, c1.y), Point::new(p.x, p.y)),
+                tiny_skia::PathSegment::Close => sk.close(),
+            }
+        }
+    }
+    let b = sk.bounds();
+    sk.transform(&Matrix::translation(-b.left, -b.top).post_concat(&Matrix::scale(100.0 / b.width().max(1.0), 100.0 / b.height().max(1.0))));
+    defined().push((name, sk));
+}
+
 impl CustomShape {
     /// `CreatePath`: the shape's path scaled into the bounds.
     pub fn create_path(&self, bounds: Rect) -> SkPath {
@@ -240,7 +295,7 @@ pub struct ShapeTool {
     pub line_weight: f32,
     pub arrow_start: bool,
     pub arrow_end: bool,
-    /// An index into [`CUSTOM_SHAPES`].
+    /// An index into the custom shapes ([`CUSTOM_SHAPES`], then the defined ones: [`custom_shape_count`]).
     pub custom: usize,
 }
 
@@ -325,7 +380,7 @@ impl ShapeTool {
                     arrow(a, Point::new(-u.x, -u.y));
                 }
             }
-            ShapeKind::Custom => path.add_path(&CUSTOM_SHAPES[self.custom.min(CUSTOM_SHAPES.len() - 1)].create_path(r)),
+            ShapeKind::Custom => path.add_path(&custom_shape_path(self.custom, r)),
         }
         Some(path)
     }
@@ -390,7 +445,13 @@ impl ShapeTool {
             host.invalidate_canvas(None);
             return;
         }
-        let name = if self.kind == ShapeKind::Custom { tr(CUSTOM_SHAPES[self.custom.min(CUSTOM_SHAPES.len() - 1)].name) } else { history };
+        let custom;
+        let name = if self.kind == ShapeKind::Custom {
+            custom = custom_shape_name(self.custom);
+            custom.as_str()
+        } else {
+            history
+        };
         let foreground = host.foreground();
         let doc = host.document_mut().unwrap();
         let number = doc.all_layers().iter().filter(|l| l.name.starts_with(name)).count() + 1;
@@ -552,7 +613,7 @@ impl Tool for ShapeTool {
             ShapeKind::Custom => options.push(combo(
                 "custom",
                 Some(tr(s::ShapeTools_ShapeColon).into()),
-                CUSTOM_SHAPES.iter().map(|c| tr(c.name).to_string()).collect(),
+                (0..custom_shape_count()).map(custom_shape_name).collect(),
                 self.custom,
                 140.0,
             )),
@@ -587,7 +648,7 @@ impl Tool for ShapeTool {
             ("weight", OptionValue::Number(v)) => self.line_weight = v as f32,
             ("arrowstart", OptionValue::Bool(v)) => self.arrow_start = v,
             ("arrowend", OptionValue::Bool(v)) => self.arrow_end = v,
-            ("custom", OptionValue::Index(i)) => self.custom = i.min(CUSTOM_SHAPES.len() - 1),
+            ("custom", OptionValue::Index(i)) => self.custom = i.min(custom_shape_count() - 1),
             _ => {}
         }
     }
@@ -597,5 +658,27 @@ impl Tool for ShapeTool {
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vector::FillType;
+
+    #[test]
+    fn defined_custom_shapes_come_after_the_defaults() {
+        // A 20 x 40 rectangle away from the origin becomes the 100 x 100 box, then any bounds.
+        let mut sk = SkPath::new();
+        sk.add_rect(Rect::new(10.0, 20.0, 30.0, 60.0), 0);
+        let before = custom_shape_count();
+        assert!(before >= CUSTOM_SHAPES.len());
+        define_custom_shape("Box".into(), &sk.to_vector_path(FillType::Winding));
+        let index = custom_shape_count() - 1;
+        assert_eq!(index, before);
+        assert_eq!(custom_shape_name(index), "Box");
+        assert_eq!(custom_shape_path(index, Rect::new(5.0, 5.0, 205.0, 105.0)).bounds(), Rect::new(5.0, 5.0, 205.0, 105.0));
+        // The defaults keep their names and places.
+        assert_eq!(custom_shape_name(0), tr(CUSTOM_SHAPES[0].name));
     }
 }

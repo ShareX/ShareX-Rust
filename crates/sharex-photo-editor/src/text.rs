@@ -328,13 +328,10 @@ impl TextContent {
 
     fn draw_text(&self, target: &mut Pixmap, transform: &Matrix) {
         let font = self.font();
-        let mut fill = paint(self.color);
-        fill.anti_alias = self.anti_alias != TextAntiAlias::None;
         for run in self.layout(&font) {
-            // Each glyph blends on its own, so overlapping characters build up, as in C#; faux bold glyphs come grown,
-            // each filled once as one shape with its stroke.
+            // Each glyph blends on its own, so overlapping characters build up, as in C#.
             let tracking = (self.tracking != 0.0).then(|| self.tracking_space());
-            font.for_each_glyph_path(&run.text, run.origin, font.embolden_width(), tracking, |path| fill_through(target, &path, &fill, transform));
+            crate::glyphs::draw_run(target, &font, &run.text, run.origin, tracking, self.color, transform);
             if !self.vertical && (self.underline || self.strikethrough) && run.width > 0.0 {
                 let thickness = (self.font_size / 15.0).max(1.0);
                 let line = Stroke { width: thickness, line_cap: LineCap::Butt, ..Stroke::default() };
@@ -366,7 +363,7 @@ impl TextContent {
 
 /// Fills a path drawn through a matrix: tiny-skia's transform for an affine matrix; with perspective, the path's points
 /// mapped (`map_perspective`).
-fn fill_through(target: &mut Pixmap, path: &Path, paint: &tiny_skia::Paint, matrix: &Matrix) {
+pub(crate) fn fill_through(target: &mut Pixmap, path: &Path, paint: &tiny_skia::Paint, matrix: &Matrix) {
     match matrix.to_transform() {
         Some(t) => target.fill_path(path, paint, tiny_skia::FillRule::Winding, t, None),
         None => {

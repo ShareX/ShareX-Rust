@@ -1,8 +1,8 @@
 name: Rust
 
 # Minutes are billed (private repo; Windows costs 2x and macOS 10x), so the full three-system matrix runs only nightly,
-# by hand, or on a pull request labelled `ci:full`. Pull requests and pushes to rust run on Linux. Pull requests test
-# only the packages their change can reach (.github/scripts/affected-packages.py).
+# by hand, or on a pull request labelled `ci:full`. Pull requests and pushes to rust run on Linux and test only the
+# packages their change can reach (.github/scripts/affected-packages.py); nightly runs the full workspace.
 on:
   push:
     branches: [rust]
@@ -70,28 +70,53 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc g++ clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            gcc g++ clang mold libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
             libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev \
             libssl-dev libzstd-dev libasound2-dev libvulkan1
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Choose packages
         id: packages
-        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full')
+        if: (github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full')) || github.event_name == 'push'
         shell: bash
         run: |
-          args=$(python3 .github/scripts/affected-packages.py HEAD^1 HEAD)
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            args=$(python3 .github/scripts/affected-packages.py HEAD^1 HEAD)
+          else
+            before="${{ github.event.before }}"
+            if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ]; then
+              git cat-file -e "$before^{commit}" 2>/dev/null || git fetch --quiet --depth=1 origin "$before" 2>/dev/null || true
+            fi
+            if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
+              args=$(python3 .github/scripts/affected-packages.py "$before" HEAD)
+            else
+              args="--workspace"
+            fi
+          fi
           echo "Testing: ${args:-nothing}"
           echo "args=$args" >> "$GITHUB_OUTPUT"
 
-      # Only pushes to rust save the cache; pull requests restore it. A new prefix starts a cache for the ci profile.
+      - name: Cache ONNX Runtime binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ort.pyke.io
+            ~/Library/Caches/ort.pyke.io
+            ~/AppData/Local/ort.pyke.io
+          key: ort-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ort-${{ runner.os }}-
+
+      # Only pushes to rust save the cache; pull requests restore it. A new prefix starts a cache for the updated ci profile.
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-ci
+          prefix-key: v2-ci
           save-if: ${{ github.ref == 'refs/heads/rust' }}
 
-      # `cargo test` builds every crate, binaries and examples included, so a separate build step only doubles the disk use.
+      # `cargo test` builds libs, test binaries and binaries; `--lib --tests --bins` skips compiling examples that have no tests.
       - name: Test
         shell: bash
         run: |
@@ -100,7 +125,11 @@ jobs:
             echo "No package changed."
             exit 0
           fi
-          cargo test ${args:---workspace} --locked --profile ci
+          effective="${args:---workspace}"
+          cargo test $effective --lib --tests --bins --locked --profile ci
+          if [ "$effective" = "--workspace" ] || [[ " $effective " == *" -p sharex-app "* ]]; then
+            cargo test -p sharex-app --features routes-ui --lib --locked --profile ci
+          fi
 
       - name: Disk left
         if: always() && runner.os != 'Windows'

@@ -115,6 +115,22 @@ pub fn hidden_owner() -> Option<Owner> {
     }
 }
 
+/// Whether a window, by its native handle, is the system's foreground window (`GetForegroundWindow`): `None` where
+/// that isn't known (elsewhere than on Windows). GPUI's active window on Windows is the thread's (`GetActiveWindow`),
+/// which a window of a program in the background can still be.
+pub fn is_foreground(native_handle: isize) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        Some(native_handle != 0 && unsafe { GetForegroundWindow() } as isize == native_handle)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = native_handle;
+        None
+    }
+}
+
 /// Lets a window take the user's input or not (`EnableWindow`), by its native handle, as Avalonia disables a window
 /// while a dialog it owns is open (`ShowDialog(owner)`). A disabled window gets no clicks, hover or drops; a click on
 /// it brings its dialog to the front instead. Returns whether it was handled (Windows only; elsewhere the window

@@ -4,7 +4,6 @@
 
 use super::builder::{self, PathEdge};
 use super::fixed::*;
-use super::path_info;
 use super::target::Target;
 use tiny_skia::{FillRule, IntRect, Path, Point, Rect};
 
@@ -827,13 +826,14 @@ fn edge_less(a: &Edge, b: &Edge) -> bool {
     va < vb
 }
 
-/// `SkScan::SAAFillPath`.
-pub fn fill(path: &Path, rule: FillRule, inverse: bool, ir: IntRect, clip: IntRect, target: &mut Target) {
+/// `SkScan::SAAFillPath`; `force_rle` (an antialiased clip being built) keeps small paths off the mask blitter.
+#[allow(clippy::too_many_arguments)]
+pub fn fill(path: &Path, facts: super::Facts, rule: FillRule, inverse: bool, ir: IntRect, clip: IntRect, force_rle: bool, target: &mut Target) {
     let contained = clip.left() <= ir.left() && clip.top() <= ir.top() && clip.right() >= ir.right() && clip.bottom() >= ir.bottom();
-    let convex = path_info::is_convex(path);
+    let convex = facts.convex;
     let sect = if inverse { Some(clip) } else { ir.intersect(&clip) };
     let (left, width, top) = sect.map_or((0, 0, 0), |s| (s.left(), s.width() as i32, s.top()));
-    let mask_ok = !inverse && ir.width() <= 32 && (((ir.width() as i64 + 3) & !3) * ir.height() as i64) <= 1024;
+    let mask_ok = !inverse && !force_rle && ir.width() <= 32 && (((ir.width() as i64 + 3) & !3) * ir.height() as i64) <= 1024;
     let kind = if mask_ok {
         Super::Mask {
             left: ir.left(),
@@ -857,10 +857,10 @@ pub fn fill(path: &Path, rule: FillRule, inverse: bool, ir: IntRect, clip: IntRe
 }
 
 /// `SkScan::FillPath`: the aliased fill, its bounds rounded out with Skia's conservative bias.
-pub fn fill_aliased(path: &Path, rule: FillRule, inverse: bool, clip: IntRect, target: &mut Target) {
+pub fn fill_aliased(path: &Path, facts: super::Facts, rule: FillRule, inverse: bool, clip: IntRect, target: &mut Target) {
     const BIAS: f64 = 0.5 + 1.5 / 64.0;
     // Bounds past `SkRectPriv::MakeLargeS32` (2^29 each way) are cut to it.
-    let b = path.bounds();
+    let b = facts.bounds;
     const LARGE: f32 = (1 << 29) as f32;
     let (l, t, r, bt) = (b.left().max(-LARGE), b.top().max(-LARGE), b.right().min(LARGE), b.bottom().min(LARGE));
     let down = |v: f32| (v as f64 - BIAS).ceil() as i32;
@@ -879,7 +879,7 @@ pub fn fill_aliased(path: &Path, rule: FillRule, inverse: bool, clip: IntRect, t
     if inverse && ir.top() > clip.top() {
         target.blit_rect(clip.left(), clip.top(), clip.width() as i32, ir.top() - clip.top());
     }
-    let convex = path_info::is_convex(path);
+    let convex = facts.convex;
     let mut blitter = Blitter { target, kind: Super::Direct, left: 0, super_left: 0, width: 0, top: 0 };
     sk_fill_path(path, rule, inverse, convex, ir, clip, contained, 0, &mut blitter);
     if inverse && ir.bottom() < clip.bottom() {

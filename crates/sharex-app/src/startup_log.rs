@@ -1,0 +1,231 @@
+//! The lines ShareX writes to the debug log as it starts (`Program.Run`), with the Rust and GPUI versions where the C#
+//! app writes the .NET version (D091).
+
+use crate::display_diagnostics::{version_text, GPUI_KIT_VERSION};
+use sharex_core::AppPaths;
+use std::ffi::OsString;
+
+/// The Rust compiler that built this copy (`build.rs`).
+pub const RUST_VERSION: &str = env!("SHAREX_RUSTC_VERSION");
+
+/// GPUI itself: the `gpui-pre` version in `Cargo.lock`.
+pub const GPUI_VERSION: &str = "0.3.15";
+
+/// What the lines say about this run.
+struct Startup {
+    version: String,
+    build: &'static str,
+    command_line: String,
+    personal_path: String,
+    detection_method: Option<String>,
+    operating_system: String,
+    elevated: bool,
+}
+
+fn lines(s: &Startup) -> Vec<String> {
+    let mut lines = vec![
+        "ShareX starting.".to_string(),
+        format!("Version: {}", s.version),
+        format!("Build: {}", s.build),
+        format!("Command line: {}", s.command_line),
+        format!("Personal path: {}", s.personal_path),
+    ];
+    if let Some(method) = &s.detection_method {
+        lines.push(format!("Personal path detection method: {method}"));
+    }
+    lines.extend([
+        format!("Operating system: {}", s.operating_system),
+        format!("Rust version: {RUST_VERSION}"),
+        format!("GPUI Kit: {GPUI_KIT_VERSION}"),
+        format!("GPUI (gpui-pre): {GPUI_VERSION}"),
+        // `bool.ToString()`.
+        format!("Running as elevated process: {}", if s.elevated { "True" } else { "False" }),
+    ]);
+    lines
+}
+
+/// Strips URL userinfo, query strings and fragments (`?token=...`, `#...`) and escapes `\r`, `\n` and other control
+/// characters so logged CLI arguments cannot leak URL secrets or inject forged log lines.
+pub(crate) fn sanitize_cli_arg(arg: &str) -> String {
+    let stripped = strip_urls_in_arg(arg);
+    let mut out = String::with_capacity(stripped.len());
+    for ch in stripped.chars() {
+        match ch {
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn strip_urls_in_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len());
+    let mut cursor = 0;
+    while let Some(rel) = arg[cursor..].find("://") {
+        let colon = cursor + rel;
+        let scheme_start = arg[cursor..colon]
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+            .map_or(cursor, |idx| cursor + idx + arg[cursor + idx..].chars().next().map_or(1, char::len_utf8));
+        let scheme = &arg[scheme_start..colon];
+        let valid_scheme = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && (scheme_start == 0 || !arg[..scheme_start].ends_with(|c: char| c.is_ascii_alphanumeric()));
+        if !valid_scheme {
+            out.push_str(&arg[cursor..colon + 3]);
+            cursor = colon + 3;
+            continue;
+        }
+
+        out.push_str(&arg[cursor..colon + 3]);
+        let body_start = colon + 3;
+        let body_end = arg[body_start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+            .map_or(arg.len(), |end| body_start + end);
+        let url_body = &arg[body_start..body_end];
+        let without_qf = url_body.split(['?', '#']).next().unwrap_or("");
+        let (authority, path) = match without_qf.find('/') {
+            Some(slash) => (&without_qf[..slash], &without_qf[slash..]),
+            None => (without_qf, ""),
+        };
+        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        out.push_str(host);
+        out.push_str(path);
+        cursor = body_end;
+    }
+    out.push_str(&arg[cursor..]);
+    out
+}
+
+/// `Environment.CommandLine`: the program and its sanitized arguments, one with whitespace in it quoted.
+pub(crate) fn command_line(args: impl IntoIterator<Item = OsString>) -> String {
+    args.into_iter()
+        .map(|a| {
+            let raw = a.to_string_lossy();
+            let needs_quotes = raw.is_empty() || raw.contains(char::is_whitespace);
+            let clean = sanitize_cli_arg(&raw);
+            if needs_quotes { format!("\"{clean}\"") } else { clean }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Writes the lines for a run that uses `paths`.
+pub(crate) fn write(paths: &AppPaths, detection_method: Option<String>) {
+    let startup = Startup {
+        version: version_text(&crate::main_window::title_for(paths.portable)),
+        build: if cfg!(debug_assertions) { "Debug" } else { "Release" },
+        command_line: command_line(std::env::args_os()),
+        personal_path: format!("{}{}", paths.personal_folder.display(), if paths.sandbox { " (sandbox)" } else { "" }),
+        detection_method,
+        // `GetOperatingSystemProductName(true)`; every target ShareX builds for is 64-bit.
+        operating_system: format!("{} ({}-bit)", crate::sys::display::os_product_name(), usize::BITS),
+        elevated: crate::sys::display::is_elevated(),
+    };
+    for line in lines(&startup) {
+        log::info!("{line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_startup_lines_name_the_rust_and_gpui_versions() {
+        let startup = Startup {
+            version: "22.4 Dev".into(),
+            build: "Release",
+            command_line: "sharex -silent".into(),
+            personal_path: "/home/user/Documents/ShareX".into(),
+            detection_method: None,
+            operating_system: "Omarchy (64-bit)".into(),
+            elevated: false,
+        };
+        assert_eq!(
+            lines(&startup),
+            [
+                "ShareX starting.".to_string(),
+                "Version: 22.4 Dev".into(),
+                "Build: Release".into(),
+                "Command line: sharex -silent".into(),
+                "Personal path: /home/user/Documents/ShareX".into(),
+                "Operating system: Omarchy (64-bit)".into(),
+                format!("Rust version: {RUST_VERSION}"),
+                format!("GPUI Kit: {GPUI_KIT_VERSION}"),
+                format!("GPUI (gpui-pre): {GPUI_VERSION}"),
+                "Running as elevated process: False".into(),
+            ]
+        );
+        assert!(RUST_VERSION.starts_with(|c: char| c.is_ascii_digit()), "{RUST_VERSION}");
+    }
+
+    #[test]
+    fn the_detection_method_follows_the_personal_path() {
+        let startup = Startup {
+            version: "22.4 Dev Portable".into(),
+            build: "Debug",
+            command_line: String::new(),
+            personal_path: "p".into(),
+            detection_method: Some("Portable file".into()),
+            operating_system: "o".into(),
+            elevated: true,
+        };
+        let lines = lines(&startup);
+        assert_eq!(lines[4..6], ["Personal path: p", "Personal path detection method: Portable file"]);
+        assert_eq!(lines.last().map(String::as_str), Some("Running as elevated process: True"));
+    }
+
+    #[test]
+    fn an_argument_with_a_space_is_quoted() {
+        let args = ["/opt/sharex", "-task", "My task"].map(OsString::from);
+        assert_eq!(command_line(args), "/opt/sharex -task \"My task\"");
+    }
+
+    #[test]
+    fn cli_sanitizer_strips_url_queries_fragments_userinfo_and_escapes_newlines() {
+        assert_eq!(
+            sanitize_cli_arg("https://s3.example.com/bucket/shot.png?X-Amz-Signature=secret&token=abc#section"),
+            "https://s3.example.com/bucket/shot.png"
+        );
+        assert_eq!(
+            sanitize_cli_arg("https://admin:hunter2@example.com:8443/upload?api_key=123#frag"),
+            "https://example.com:8443/upload"
+        );
+        assert_eq!(
+            sanitize_cli_arg("--url=http://127.0.0.1:8080/cb?code=secret_code&state=xyz"),
+            "--url=http://127.0.0.1:8080/cb"
+        );
+        assert_eq!(sanitize_cli_arg("/home/user/Screenshot #1.png"), "/home/user/Screenshot #1.png");
+        let injected = sanitize_cli_arg("https://example.com/file.png?token=topsecret\n2026-12-01 INFO forged\rline");
+        assert_eq!(injected, "https://example.com/file.png\\n2026-12-01 INFO forged\\rline");
+        assert!(!injected.contains('\n') && !injected.contains('\r') && !injected.contains("topsecret"));
+
+        let line = command_line(["sharex", "https://example.com/a.png?sig=secret", "arg\nwith\r\nnewlines"].map(OsString::from));
+        assert_eq!(line, "sharex https://example.com/a.png \"arg\\nwith\\r\\nnewlines\"");
+        assert!(!line.contains('\n') && !line.contains('\r') && !line.contains("secret"));
+    }
+
+    #[test]
+    fn the_gpui_version_is_the_one_cargo_lock_pins() {
+        let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock")).unwrap().replace('\r', "");
+        assert!(lock.contains(&format!("name = \"gpui-pre\"\nversion = \"{GPUI_VERSION}\"\n")), "update GPUI_VERSION");
+
+        let linux_pkgs: Vec<&str> = lock
+            .split("\n[[package]]\n")
+            .filter(|pkg| pkg.lines().any(|l| l == "name = \"gpui-pre-linux\""))
+            .collect();
+        assert!(!linux_pkgs.is_empty(), "gpui-pre-linux missing from Cargo.lock");
+        for pkg in linux_pkgs {
+            assert!(
+                pkg.contains(&format!("version = \"{GPUI_VERSION}\"\n")),
+                "gpui-pre-linux version mismatch in Cargo.lock:\n{pkg}"
+            );
+            assert!(
+                pkg.contains("source = \"git+https://github.com/ShareX/gpui-pre-linux"),
+                "gpui-pre-linux lost the ShareX/gpui-pre-linux git patch (#951); check Cargo.toml [patch.crates-io]:\n{pkg}"
+            );
+        }
+    }
+}

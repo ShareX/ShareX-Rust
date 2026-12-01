@@ -85,6 +85,14 @@ pub const PORTED: &[&str] = &[
     "select.quickMask",
     "select.load",
     "select.save",
+    "type.horizontal",
+    "type.vertical",
+    "type.sizeUp",
+    "type.sizeDown",
+    "type.rasterize",
+    "type.convertToShape",
+    "type.createWorkPath",
+    "paths.fromSelection",
 ];
 
 /// `layer.adjust.<Kind>`: New Adjustment Layer, a command per kind of its menu (`AdjustmentLayerGroups`).
@@ -180,7 +188,8 @@ pub fn can_execute(id: &str, doc: Option<&PhotoDocument>) -> bool {
         "layer.toBackground" => active.is_some_and(|l| l.is_raster() && !l.is_background),
         "select.reselect" => can_reselect(doc),
         "select.load" => !doc.channels.is_empty(),
-        "select.save" => has_selection,
+        "select.save" | "paths.fromSelection" => has_selection,
+        _ if id.starts_with("type.") => crate::type_commands::on_text(doc),
         _ => true,
     }
 }
@@ -194,6 +203,7 @@ pub fn is_checked(id: &str, doc: Option<&PhotoDocument>) -> Option<bool> {
         // Disable is checked while the mask is off (`MaskEnabled == false`, which a deleted mask leaves as it was).
         "layer.mask.toggle" => Some(doc.and_then(|d| d.active()).is_some_and(|l| !l.mask_enabled)),
         "select.quickMask" => Some(doc.is_some_and(|d| d.quick_mask)),
+        "type.horizontal" | "type.vertical" => Some(doc.and_then(crate::type_commands::is_vertical) == Some(id == "type.vertical")),
         _ => None,
     }
 }
@@ -314,7 +324,7 @@ impl PhotoEditorWindow {
     }
 
     /// The active document's entry, mutably.
-    fn active_entry(&mut self) -> Option<&mut crate::documents::DocumentEntry> {
+    pub(crate) fn active_entry(&mut self) -> Option<&mut crate::documents::DocumentEntry> {
         self.active.map(|i| &mut self.docs[i])
     }
 
@@ -323,9 +333,10 @@ impl PhotoEditorWindow {
         let (foreground, background) = (self.foreground_color(), self.background_color());
         if let Some(kind) = adjustment_layer_kind(id) {
             if let Some(entry) = self.active_entry() {
-                // `NewAdjustmentLayer`; the Properties panel it shows comes with the panels (#122).
+                // `NewAdjustmentLayer`, then `ShowPanel("properties")`.
                 entry.doc.new_adjustment_layer(kind, foreground, background);
                 entry.doc.invalidate(None);
+                crate::dock::show(&mut self.dock.layout, "properties");
             }
             cx.notify();
             return;
@@ -508,6 +519,13 @@ impl PhotoEditorWindow {
                     }, window, cx);
                 }
                 "image.duplicate" => return self.duplicate_document(cx),
+                "type.horizontal" | "type.vertical" => crate::type_commands::set_orientation(doc, id == "type.vertical"),
+                "type.sizeUp" => crate::type_commands::change_font_size(doc, 2.0),
+                "type.sizeDown" => crate::type_commands::change_font_size(doc, -2.0),
+                "type.rasterize" => doc.rasterize(false),
+                "type.convertToShape" => crate::type_commands::convert_to_shape(doc),
+                "type.createWorkPath" => crate::type_commands::create_work_path(doc),
+                "paths.fromSelection" => crate::panel_commands::selection_to_path(doc),
                 _ => CommandOutcome::Nothing,
             }
         };

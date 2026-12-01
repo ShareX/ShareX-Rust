@@ -15,6 +15,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::{combo, fields, form, hsla, icon, Theme};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -487,6 +488,7 @@ impl Render for MouseHighlighterWindow {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .child(div().m(px(20.0)).flex().flex_col().gap(px(14.0)).child(div().flex().child(toggle)).child(tip).child(self.settings.clone()))
+            .vertical_scroll_bar(&self.scroll, cx)
     }
 }
 

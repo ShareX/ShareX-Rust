@@ -270,6 +270,26 @@ pub fn display(g: &Gesture) -> String {
     parts.join("+")
 }
 
+/// `KeyGesture.ToString()` (the invariant format): the modifiers, then the key by its `Key` name, as a gesture is
+/// stored in the settings and read back by [`parse`].
+pub fn invariant(g: &Gesture) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if g.ctrl {
+        parts.push("Ctrl");
+    }
+    if g.shift {
+        parts.push("Shift");
+    }
+    if g.alt {
+        parts.push("Alt");
+    }
+    if g.meta {
+        parts.push("Cmd");
+    }
+    parts.push(&g.key);
+    parts.join("+")
+}
+
 /// `KeyGestureFormatInfo.FormatKey` with `s_commonKeyOverrides`.
 fn format_key(key: &str) -> String {
     let common = match key {

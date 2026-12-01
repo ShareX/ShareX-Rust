@@ -134,7 +134,7 @@ impl PixelEditorWindow {
         };
         if self.editor.sprite().is_none() {
             let sprite = Sprite::from_buffer(image, tr(s::Sprite_Clipboard), tr(s::Layer_DefaultName));
-            self.tools.open_sprite(&mut self.editor, sprite, None);
+            self.open_sprite(sprite, None);
             return;
         }
         sharex_pixel_editor::commands::paste_floating(&mut self.editor, &mut self.tools, image, origin, new_layer);
@@ -156,7 +156,7 @@ impl PixelEditorWindow {
             return;
         }
         let sprite = Sprite::from_buffer(image, tr(s::Sprite_Clipboard), tr(s::Layer_DefaultName));
-        self.tools.open_sprite(&mut self.editor, sprite, None);
+        self.open_sprite(sprite, None);
         if let Some(sprite) = self.editor.sprite_mut() {
             sprite.history_mut().mark_modified();
         }
@@ -187,7 +187,7 @@ impl PixelEditorWindow {
         let mut copy = Sprite::new(source.width(), source.height());
         copy.title = tr(s::Layer_CopyName).replace("{0}", &stem);
         copy.restore(&source.capture());
-        self.tools.open_sprite(&mut self.editor, copy, None);
+        self.open_sprite(copy, None);
         if let Some(sprite) = self.editor.sprite_mut() {
             sprite.history_mut().mark_modified();
         }

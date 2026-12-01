@@ -21,6 +21,7 @@ use sharex_photo_editor::tools::dotnet_fixed;
 use sharex_photo_editor::transforms;
 use sharex_theme::photo_editor::colors as c;
 use sharex_theme::Rgba8;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::{hsla, icon};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -132,6 +133,8 @@ pub(crate) struct SidePanels {
     nav_host: Rc<Cell<Bounds<Pixels>>>,
     nav_panning: bool,
     info_scroll: gpui::ScrollHandle,
+    channels_scroll: gpui::ScrollHandle,
+    paths_scroll: gpui::ScrollHandle,
 }
 
 /// An `IconButton` of a panel footer: 28 by 26, a 16px icon, its tip.
@@ -287,7 +290,15 @@ impl PhotoEditorWindow {
             .child(footer_button("pe-channels-delete", icons::TRASH, s::ChannelsPanel_DeleteChannelTip).on_click(cx.listener(|v, _, window, cx| {
                 v.run_panel(|d| Ok(panel_commands::delete_channel(d)), window, cx)
             })));
-        let list = div().id("pe-channels-list").flex_1().min_h_0().overflow_y_scroll().child(div().flex().flex_col().children(rows));
+        let scroll = self.side.channels_scroll.clone();
+        let list = div()
+            .id("pe-channels-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .child(div().flex().flex_col().children(rows))
+            .vertical_scroll_bar(&scroll, cx);
         div().flex_1().min_h_0().flex().flex_col().child(list).child(footer).into_any_element()
     }
 
@@ -399,7 +410,15 @@ impl PhotoEditorWindow {
             .child(footer_button("pe-paths-delete", icons::TRASH, s::PathsPanel_DeletePathTip).on_click(cx.listener(|v, _, window, cx| {
                 v.run_panel(|d| Ok(panel_commands::delete_path(d)), window, cx)
             })));
-        let list = div().id("pe-paths-list").flex_1().min_h_0().overflow_y_scroll().child(div().flex().flex_col().children(rows));
+        let scroll = self.side.paths_scroll.clone();
+        let list = div()
+            .id("pe-paths-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .child(div().flex().flex_col().children(rows))
+            .vertical_scroll_bar(&scroll, cx);
         div().flex_1().min_h_0().flex().flex_col().child(list).child(footer).into_any_element()
     }
 

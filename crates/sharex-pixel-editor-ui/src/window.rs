@@ -94,6 +94,9 @@ pub struct PixelEditorWindow {
     pub(crate) palette: Option<crate::command_palette::Palette>,
     /// Work running behind the busy layer (`RunBusyAsync`).
     pub(crate) busy: crate::busy::BusyState,
+    /// The copies of unsaved sprites (`_recovery`), and which start of the auto-save timer is the live one.
+    pub(crate) recovery: crate::recovery::Recovery,
+    pub(crate) auto_save_generation: u64,
 }
 
 /// Where Windows puts a minimized window, in device pixels (no other system puts a window there).
@@ -224,6 +227,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
         window.set_window_title(&title);
         let SettingsFile { editor: settings, window_state } = file;
         let editor_settings_panels = settings.panels.clone();
+        let recovery = crate::recovery::Recovery::new(services.settings_file_path.as_deref());
         let zoom_box = cx.new(|cx| InputState::new(window, cx));
         let view = cx.new(|cx| PixelEditorWindow {
             services,
@@ -256,13 +260,19 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             spring_return: None,
             options_bar: Default::default(),
             toolbar: Default::default(),
-            menu_bar: Default::default(),
+            menu_bar: crate::menus::MenuBarState::new(cx),
             clipboard: None,
             palette: None,
             busy: Default::default(),
+            recovery,
+            auto_save_generation: 0,
         });
         view.update(cx, |v, cx| {
             v.track_placement(window);
+            // `Opened`: the auto-save timer starts, then the question about sprites left by an editor that crashed.
+            v.restart_auto_save(cx);
+            let this = cx.entity();
+            window.on_next_frame(move |window, cx| this.update(cx, |v, cx| v.restore_recovered(window, cx)));
             cx.observe_window_bounds(window, |v, window, _| v.track_placement(window)).detach();
             cx.subscribe_in(&zoom_box, window, |v, _, e: &InputEvent, window, cx| v.zoom_box_event(e, window, cx)).detach();
             // `_antsTimer`: the selection's marching ants move every 160 ms while the window is open.
@@ -324,7 +334,7 @@ impl PixelEditorWindow {
                         sprite.palette = colors;
                     }
                 }
-                self.tools.open_sprite(&mut self.editor, sprite, None);
+                self.open_sprite(sprite, None);
                 self.editor.set_status(None);
                 self.editor.settings.add_recent_file(&text);
                 cx.notify();
@@ -357,10 +367,19 @@ impl PixelEditorWindow {
     }
 
     /// `ActivateView`.
+    /// Opens a sprite in a new view, made active (`ToolManager::open_sprite`), after an opacity drag still waiting
+    /// for its release ends on the sprite it changed.
+    pub(crate) fn open_sprite(&mut self, sprite: sharex_pixel_editor::sprite::Sprite, history_name: Option<&str>) {
+        self.commit_opacity();
+        self.tools.open_sprite(&mut self.editor, sprite, history_name);
+    }
+
     pub(crate) fn activate_view(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.editor.active_index() == Some(index) {
             return;
         }
+        // An opacity drag still waiting for its release ends on the sprite it changed.
+        self.commit_opacity();
         self.tools.activate_view(&mut self.editor, Some(index));
         self.editor.set_status(None);
         cx.notify();
@@ -369,6 +388,11 @@ impl PixelEditorWindow {
     /// Closes a view without asking; [`Self::close_view_asking`] asks first when it has unsaved changes.
     pub(crate) fn close_view(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.editor.views().len() {
+            // An opacity drag still waiting for its release ends on the sprite it changed, before any sprite goes.
+            self.commit_opacity();
+            if let Some(id) = self.editor.views().get(index).map(|v| v.id()) {
+                self.recovery.remove(id);
+            }
             self.tools.close_view(&mut self.editor, index);
             cx.notify();
         }
@@ -461,12 +485,17 @@ impl PixelEditorWindow {
             return false;
         }
         self.editor.commit_floating();
+        // An opacity drag still waiting for its release ends first, so the sprite it changed counts as changed.
+        self.commit_opacity();
         if !self.closing_confirmed && self.editor.views().iter().any(|v| v.sprite.is_dirty()) {
             self.close_window_asking(window, cx);
             return false;
         }
         self.track_placement(window);
         self.save_settings();
+        // `Closed`: the timer stops and the session goes, as nothing needs recovering.
+        self.auto_save_generation += 1;
+        self.recovery.dispose();
         if let Some(handle) = window.window_handle().downcast::<PixelEditorWindow>() {
             cx.defer(move |cx| crate::window_closed(handle, cx));
         }
@@ -523,7 +552,7 @@ impl PixelEditorWindow {
                         None => div().size(px(m::TITLE_ICON_SIZE)).into_any_element(),
                     }),
             )
-            .child(self.menu_bar(cx))
+            .child(self.menu_bar(window, cx))
             .child(drag().flex_1());
         let title = div()
             .flex_shrink(1.0)
@@ -616,7 +645,8 @@ impl PixelEditorWindow {
 
     /// The document tabs (`RefreshTabs`): each sprite's name and zoom, the active one lighter with an accent line on
     /// top. Pressing a tab shows its sprite, the middle button or its close button closes it.
-    fn tabs(&self, accent: sharex_theme::Rgba8, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn tabs(&self, accent: sharex_theme::Rgba8, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let tabs_scroll = sharex_ui::focus::keyed_scroll("px-tabs", window, cx);
         let active = self.editor.active_index();
         let tabs: Vec<_> = self
             .editor
@@ -662,7 +692,17 @@ impl PixelEditorWindow {
                     .child(close)
             })
             .collect();
-        div().id("px-tabs").flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP)).flex().overflow_x_scroll().children(tabs)
+        // `HorizontalScrollBarVisibility="Hidden"`: no bar, Shift+wheel 50px a notch.
+        div()
+            .id("px-tabs")
+            .flex_none()
+            .h(px(m::TAB_STRIP_HEIGHT))
+            .bg(hsla(c::TAB_STRIP))
+            .flex()
+            .overflow_x_scroll()
+            .track_scroll(&tabs_scroll)
+            .children(tabs)
+            .child(sharex_ui::scroll_bar::horizontal(&tabs_scroll).wheel_only())
     }
 
     /// A press on a tab shows its sprite, unless the canvas holds the pointer.
@@ -676,14 +716,20 @@ impl PixelEditorWindow {
     /// popup's keys through the window (measured in the C# app: Down changes the layer and Ctrl+S saves with the File
     /// menu open). What it leaves goes on to the menu.
     fn key_down_capture(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // `AccessKeyHandler.OnPreviewKeyDown` hears every key the window's handler doesn't take; keys from the open
+        // menu's items aren't the window's.
+        self.sync_menu_focus(cx);
+        self.menu_bar.keyboard.keys.key_down();
         // While work runs the window swallows every key (`IsBusy`: `e.Handled = true`).
         if self.is_busy() {
+            self.menu_bar.keyboard.keys.window_took_key();
             cx.stop_propagation();
             return;
         }
         // A dock splitter with the keyboard hears only what the window leaves (`OnKeyDownTunnel` comes first: Up and
         // Down are the layer commands, the arrows the Move tool's nudges).
-        if !(self.menu_open() || self.splitter_has_keyboard(window)) || sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
+        // So does the menu bar while a header has it (the header is in the window, under its tunnel handler).
+        if !(self.menu_open() || self.splitter_has_keyboard(window) || self.menu_bar_has_keyboard()) || sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
         if self.route_key(e, window, cx) {
@@ -698,8 +744,8 @@ impl PixelEditorWindow {
         if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
-        // An open menu, or a dock splitter, had its turn in the capture phase; what's left is theirs.
-        if self.menu_open() || self.splitter_has_keyboard(window) {
+        // An open menu, a dock splitter or the menu bar had its turn in the capture phase; what's left is theirs.
+        if self.menu_open() || self.splitter_has_keyboard(window) || self.menu_bar_has_keyboard() {
             return;
         }
         if self.route_key(e, window, cx) {
@@ -729,26 +775,47 @@ impl PixelEditorWindow {
         if self.typing_in_text_box(window, cx) {
             let up = e.keystroke.key == "up";
             if matches!(e.keystroke.key.as_str(), "up" | "down") && (self.spin_number_box(up, None, window, cx) || self.spin_duration(up, window, cx)) {
+                self.menu_bar.keyboard.keys.window_took_key();
                 return true;
             }
-            return title_bar && self.menu_access_key(&e.keystroke, window, cx);
+            return title_bar && e.keystroke.modifiers.alt && self.menu_access_key(&e.keystroke, window, cx);
         }
         if e.keystroke.key == "space" {
             self.set_space_held(true, cx);
+            self.menu_bar.keyboard.keys.window_took_key();
             return true;
         }
-        self.tool_key(&e.keystroke, window, cx) || (title_bar && self.menu_access_key(&e.keystroke, window, cx))
+        if self.tool_key(&e.keystroke, window, cx) {
+            self.menu_bar.keyboard.keys.window_took_key();
+            return true;
+        }
+        // What the window leaves: the header that has the keyboard, then the access keys (`AccessKeyHandler`).
+        title_bar && self.menu_bar_key(&e.keystroke, window, cx)
     }
 
     /// `OnKeyDownTunnel` and `OnKeyUpTunnel` for Alt, which GPUI reports as a change of modifiers: only Alt going
     /// down (outside a text box) or up switches tools, not Shift or Ctrl changing while it is held.
+    /// What the window leaves goes to the main menu's access keys: `OnKeyDownTunnel` takes every Alt press outside a
+    /// text box and `OnKeyUpTunnel` every Alt release, so a bare Alt never gives the menu the keyboard here (measured on
+    /// the C# editor, #871); in a text box Alt still shows the access keys.
     fn modifiers_changed(&mut self, e: &gpui::ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let change = self.menu_bar.keyboard.modifiers(e.modifiers);
+        self.sync_menu_focus(cx);
+        if change.others_down {
+            self.menu_bar.keyboard.keys.key_down();
+        }
+        if change.others_up {
+            self.menu_bar.keyboard.keys.modifier_up();
+        }
         let alt = e.modifiers.alt;
         if alt == self.alt_held {
             return;
         }
         self.alt_held = alt;
-        if alt && self.typing_in_text_box(window, cx) {
+        let typing = alt && self.typing_in_text_box(window, cx);
+        let requests = if alt { self.menu_bar.keyboard.keys.alt_down(!typing) } else { self.menu_bar.keyboard.keys.alt_up(true, change.others_held) };
+        sharex_photo_editor_ui::menu_keys::apply(self, requests, window, cx);
+        if typing {
             return;
         }
         self.alt_changed(alt, cx);
@@ -800,16 +867,27 @@ pub(crate) fn toolbar_width(two_columns: bool) -> f32 {
 
 impl Render for PixelEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // `LostFocus` of the opacity slider: a dialog opened over the window (drawn with its blocker before the dialog
+        // exists) takes the pointer, so an opacity change waiting for its release is recorded at the frame it opens, a
+        // step of its own before anything the dialog does. Only then: a message box doesn't stop the window's input
+        // on Linux and macOS, where a drag goes on under it and records on its release.
+        let handle = window.window_handle();
+        let blocked = sharex_photo_editor_ui::dialogs::blocks(handle, cx) || sharex_ui::message_box::blocks(handle, cx);
+        if blocked && !self.layers_panel.owner_blocked {
+            self.record_opacity();
+        }
+        self.layers_panel.owner_blocked = blocked;
         self.update_native_title(window);
         self.open_requested_dialogs(window, cx);
-        let theme = Theme::get(cx);
-        let (font, line_height) = (theme.font_family, theme.line_height);
         let full_screen = window.is_fullscreen();
         let vis = layout::visibility(&self.editor.settings, self.panels_hidden, full_screen, self.editor.sprite().is_some());
         // A menu can't stay open without its header: it closes when full screen hides the title bar.
         if !vis.title_bar {
-            self.drop_menu();
+            self.drop_menu(window, cx);
         }
+        sharex_photo_editor_ui::menu_keys::sync(self, window, cx);
+        let theme = Theme::get(cx);
+        let (font, line_height) = (theme.font_family, theme.line_height);
         let scale = window.scale_factor();
         let editor_palette = sharex_theme::photo_editor::palette(&theme.palette);
         let accent = editor_palette.accent_border;
@@ -860,7 +938,7 @@ impl Render for PixelEditorWindow {
             .relative()
             .child(gpui::canvas(move |b, _, _| canvas_height.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().inset_0())
             .child(div().absolute().inset_0().child(with_rulers))
-            .when(vis.start_screen, |d| d.child(div().absolute().inset_0().child(start_screen::render(self, scale, cx))));
+            .when(vis.start_screen, |d| d.child(div().absolute().inset_0().child(start_screen::render(self, scale, window, cx))));
         // The timeline, built only while shown; hiding it ends its splitter's drag.
         if !vis.timeline {
             self.timeline_hidden();
@@ -876,10 +954,10 @@ impl Render for PixelEditorWindow {
             .min_w_0()
             .flex()
             .flex_col()
-            .when(vis.tabs, |d| d.child(self.tabs(accent, cx)))
+            .when(vis.tabs, |d| d.child(self.tabs(accent, window, cx)))
             .child(canvas_area)
             .when_some(timeline, |d, (splitter, timeline)| d.child(splitter).child(div().flex_none().h(px(timeline_height)).child(timeline)));
-        let toolbar = vis.toolbar.then(|| self.toolbar(cx));
+        let toolbar = vis.toolbar.then(|| self.toolbar(window, cx));
         // `ApplyVisibility` runs as the sprite shown changes (`ActivateView`, the last one closed).
         let shown_view = self.editor.view().map(|v| v.id());
         if shown_view != self.shown_view {
@@ -930,6 +1008,24 @@ impl Render for PixelEditorWindow {
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_drop(cx.listener(Self::drop_files))
+            // `OnPreviewPointerPressed` and `RootPointerPressed`: a press hides the access keys, and one outside the menu
+            // bar and its menu ends its use.
+            .child({
+                let view = cx.entity().downgrade();
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        let view = view.clone();
+                        window.on_mouse_event(move |e: &gpui::MouseDownEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Capture {
+                                let _ = view.update(cx, |v, cx| v.menu_press(e.position, window, cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            })
             // A tab's right press opens its menu on the release, wherever in the window that is; a release outside
             // it forgets the press.
             .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| dock_view::right_release(v, e.position, window, cx)))
@@ -952,7 +1048,7 @@ impl Render for PixelEditorWindow {
             .children(self.menu_layer(cx))
             .children(dock_view::dock_menu_layer(self, cx))
             .children(self.palette_layer(window, cx))
-            .children(self.busy_layer(editor_palette.accent))
+            .children(self.busy_layer(editor_palette.accent, line_height, f32::from(window.viewport_size().height), scale))
             // Where the system can't disable the window under a dialog, a layer takes its clicks.
             .children(sharex_photo_editor_ui::dialogs::owner_blocker(window.window_handle(), cx));
         // The brush previews no longer drawn leave the GPU.

@@ -62,7 +62,8 @@ pub(crate) fn element(
                 cx.stop_propagation();
                 return;
             }
-            if !open && v.open_menu_is_none() {
+            // While a type layer is edited, Tab moves the keyboard on (the window's handler), not `TogglePanels`.
+            if !open && v.open_menu_is_none() && v.text_editing.is_none() {
                 cx.stop_propagation();
                 v.toggle_panels(cx);
             }
@@ -99,7 +100,9 @@ pub(crate) fn combo<V: 'static>(spec: Combo, width: Rc<Cell<f32>>, set_open: Set
         },
     )
     .enabled(enabled);
-    let trigger = if fluent_glyph {
+    let trigger = if fluent_glyph && !enabled {
+        controls::combo_box_fluent_disabled(ElementId::Name(key.clone()), text, min_width)
+    } else if fluent_glyph {
         controls::combo_box_fluent(ElementId::Name(key.clone()), text, min_width)
     } else {
         controls::combo_box(ElementId::Name(key.clone()), text, min_width)

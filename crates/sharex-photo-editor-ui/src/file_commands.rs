@@ -135,6 +135,7 @@ impl PhotoEditorWindow {
             }
             let (mut folder, mut name) = (folder, name);
             let picked = loop {
+                crate::dialogs::system_dialog_opened();
                 let Ok(receiver) = this.update(cx, |_, cx| cx.prompt_for_new_path(&folder, Some(&name))) else { return };
                 let Some(path) = receiver.await.ok().and_then(|r| r.ok()).flatten() else { break None };
                 let with = with_extension(path.clone(), project_first);
@@ -241,6 +242,7 @@ impl PhotoEditorWindow {
                 // `AfterHistoryChange`: the whole canvas again.
                 let bounds = entry.doc.bounds();
                 entry.display.mark_dirty(None, bounds);
+                self.finish_text_editing(false, cx);
                 cx.notify();
             }
             Err(e) => self.show_message(format(tr(s::EditorCommands_CouldNotRevert), &[&e.to_string()]), window, cx),

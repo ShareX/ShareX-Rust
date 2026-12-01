@@ -17,9 +17,17 @@ pub mod custom_uploader_settings;
 pub mod debug_log_window;
 pub mod destination_form;
 pub mod destination_menu_model;
+mod destination_accounts;
+mod destination_pages;
 pub mod destination_settings;
+// The instances and routes screens (R008), built only with `routes-ui`.
+#[cfg(feature = "routes-ui")]
+pub mod destination_routes;
+#[cfg(feature = "routes-ui")]
 mod destination_ftp_view;
+#[cfg(feature = "routes-ui")]
 mod destination_s3_view;
+#[cfg(feature = "routes-ui")]
 mod destination_settings_form_view;
 pub mod display_diagnostics;
 pub mod display_diagnostics_window;
@@ -79,6 +87,7 @@ pub mod scrolling_capture_window;
 pub mod start_screen;
 pub mod settings_transfer;
 pub(crate) mod startup;
+mod startup_log;
 pub mod print;
 pub mod print_window;
 pub mod sound;
@@ -681,10 +690,7 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
             log::warn!("cannot write the log file {}: {e}", file.display());
         }
     }
-    log::info!("personal folder: {}{}", paths.personal_folder.display(), if paths.sandbox { " (sandbox)" } else { "" });
-    if let Some(method) = &startup.detection_method {
-        log::info!("Personal path detection method: {method}");
-    }
+    startup_log::write(&paths, startup.detection_method.as_ref().map(ToString::to_string));
     let state = AppState::load(paths);
     state.paths.create_folders(&state.screenshots_folder());
     integration::register_missing_file_types(state.paths.portable, state.paths.sandbox);
@@ -780,7 +786,7 @@ pub fn forward_args(args: Vec<String>) -> Result<(), String> {
 /// bring the main window to the front, otherwise the same code path as the start options runs them. Unlike the C# app
 /// it does not raise the main window for a job, so `-RectangleRegion` from a key binding does not pop it up first.
 fn handle_forwarded_args(args: Vec<String>, cx: &mut App) {
-    log::info!("arguments received: {args:?}");
+    log::info!("arguments received: {}", startup_log::command_line(args.iter().map(std::ffi::OsString::from)));
     if args.is_empty() {
         if let Err(e) = main_window::show(cx) {
             log::error!("opening the main window failed: {e:#}");

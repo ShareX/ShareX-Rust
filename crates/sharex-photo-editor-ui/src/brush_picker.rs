@@ -13,6 +13,7 @@ use sharex_l10n::{photo_editor as s, tr};
 use sharex_photo_editor::resources::BrushPreset;
 use sharex_photo_editor::tools::OptionValue;
 use sharex_theme::photo_editor::colors as c;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::{hsla, icon};
 
 use crate::controls;
@@ -195,6 +196,12 @@ impl PhotoEditorWindow {
         out
     }
 
+    /// Whether one of the flyout's own controls has the keyboard ([`Self::brush_focus_order`]); its keys are the
+    /// flyout's then, and not while the preset list's scroll bar menu has them.
+    fn brush_has_keyboard(&self, window: &Window) -> bool {
+        self.brush_focus_order().iter().any(|h| h.is_focused(window))
+    }
+
     /// Tab and Shift+Tab go round the flyout's controls (a popup is a focus scope of its own).
     fn brush_tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut order = self.brush_focus_order();
@@ -221,6 +228,7 @@ impl PhotoEditorWindow {
     /// presets 52 apart in a scroller at most 240 high, 8 between them.
     fn brush_flyout(&mut self, preset: &BrushPreset, size: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.brush_rows(cx);
+        let presets_scroll = sharex_ui::focus::keyed_scroll("pe-brush-presets", window, cx);
         while self.options.brush.presets_focus.len() < self.brush_presets.len() {
             let handle = cx.focus_handle().tab_stop(true);
             self.options.brush.presets_focus.push(handle);
@@ -283,7 +291,15 @@ impl PhotoEditorWindow {
             .gap(px(8.0))
             .child(div().flex().flex_col().gap(px(8.0)).children(rows))
             .child(div().h(px(1.0)).bg(hsla(c::DIVIDER)))
-            .child(div().id("pe-brush-presets").max_h(px(240.0)).overflow_y_scroll().child(div().flex().flex_wrap().children(cells)));
+            .child(
+                div()
+                    .id("pe-brush-presets")
+                    .max_h(px(240.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&presets_scroll)
+                    .child(div().flex().flex_wrap().children(cells))
+                    .vertical_scroll_bar(&presets_scroll, cx),
+            );
         let focus = self.options.brush.focus.get_or_insert_with(|| cx.focus_handle()).clone();
         div().absolute().top_full().left_0().child(
             deferred(
@@ -295,7 +311,7 @@ impl PhotoEditorWindow {
                         .occlude()
                         // Escape closes the flyout (light dismiss) and gives the keyboard back to the window.
                         .capture_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, window, cx| {
-                            if e.keystroke.key == "escape" {
+                            if e.keystroke.key == "escape" && v.brush_has_keyboard(window) {
                                 cx.stop_propagation();
                                 v.close_brush_picker_in(window, cx);
                                 cx.notify();
@@ -303,12 +319,16 @@ impl PhotoEditorWindow {
                         }))
                         // Tab stays in the flyout: before the window's own Tab (`TogglePanels`) hears it.
                         .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
-                            cx.stop_propagation();
-                            v.brush_tab(false, window, cx);
+                            if v.brush_has_keyboard(window) {
+                                cx.stop_propagation();
+                                v.brush_tab(false, window, cx);
+                            }
                         }))
                         .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusPreviousControl, window, cx| {
-                            cx.stop_propagation();
-                            v.brush_tab(true, window, cx);
+                            if v.brush_has_keyboard(window) {
+                                cx.stop_propagation();
+                                v.brush_tab(true, window, cx);
+                            }
                         }))
                         .p(px(crate::options_bar::FLYOUT_PADDING))
                         .rounded(px(3.0))

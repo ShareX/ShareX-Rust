@@ -298,24 +298,22 @@ pub fn capture_all() -> Result<Screenshot> {
 /// needed. A single monitor whose image already covers the whole virtual screen is moved in, not copied.
 fn compose(bounds: PixelRect, infos: &[MonitorInfo], mut shots: Vec<RgbaImage>) -> RgbaImage {
     let fits = |info: &MonitorInfo, shot: &RgbaImage| shot.width() == info.bounds.width && shot.height() == info.bounds.height;
-    if let ([info], [shot]) = (infos, shots.as_slice())
+    for (info, shot) in infos.iter().zip(&mut shots) {
+        if !fits(info, shot) {
+            *shot = image::imageops::resize(shot, info.bounds.width, info.bounds.height, image::imageops::FilterType::Triangle);
+        }
+    }
+    if let [info] = infos
+        && shots.len() == 1
         && info.bounds == bounds
-        && fits(info, shot)
         && let Some(only) = shots.pop()
     {
         return only;
     }
-    let resized: Vec<Option<RgbaImage>> = infos
-        .iter()
-        .zip(&shots)
-        .map(|(info, shot)| {
-            (!fits(info, shot)).then(|| image::imageops::resize(shot, info.bounds.width, info.bounds.height, image::imageops::FilterType::Triangle))
-        })
-        .collect();
     let parts: Vec<(&RgbaImage, i64, i64)> = infos
         .iter()
-        .zip(shots.iter().zip(&resized))
-        .map(|(info, (shot, resized))| (resized.as_ref().unwrap_or(shot), (info.bounds.x - bounds.x) as i64, (info.bounds.y - bounds.y) as i64))
+        .zip(&shots)
+        .map(|(info, shot)| (shot, (info.bounds.x - bounds.x) as i64, (info.bounds.y - bounds.y) as i64))
         .collect();
     let mut image = RgbaImage::new(bounds.width, bounds.height);
     paste_all(&mut image, &parts);

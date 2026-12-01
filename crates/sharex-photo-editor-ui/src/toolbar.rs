@@ -13,6 +13,7 @@ use sharex_l10n::{photo_editor as s, tr};
 use sharex_photo_editor::tools::ToolId;
 use sharex_theme::photo_editor::colors as c;
 use sharex_theme::Rgba8;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::{hsla, icon};
 
 use crate::window::{BarTip, PhotoEditorWindow};
@@ -184,7 +185,8 @@ fn tool_title(name: &str, id: ToolId) -> String {
 
 impl PhotoEditorWindow {
     /// The toolbar: its width comes from the caller (`ApplyColumns`); it scrolls with its scroll bar hidden.
-    pub(crate) fn toolbar(&mut self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn toolbar(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let bar_scroll = sharex_ui::focus::keyed_scroll("pe-toolbar", window, cx);
         let two = self.settings.toolbar_two_columns;
         let tip = tr(if two { s::ToolbarControl_CollapseTip } else { s::ToolbarControl_ExpandTip }).to_owned();
         // A `Button.icon` (6,2 padding, the 12px icon on the left) stretched in a 2,1 padded border, 4 above the tools.
@@ -223,6 +225,7 @@ impl PhotoEditorWindow {
             .h_full()
             .bg(hsla(c::CHROME))
             .overflow_y_scroll()
+            .track_scroll(&bar_scroll)
             .child(
                 div()
                     .flex()
@@ -235,6 +238,8 @@ impl PhotoEditorWindow {
                     .child(self.small_button("pe-quick-mask", icons::QUICK_MASK, tr(s::ToolbarControl_QuickMaskTip), quick_mask, "select.quickMask", cx))
                     .child(self.small_button("pe-screen-mode", icons::SCREEN_MODE, tr(s::ToolbarControl_ScreenModeTip), false, "view.screenMode", cx)),
             )
+            // `VerticalScrollBarVisibility = Hidden`: no bar, the wheel 50px a notch.
+            .wheel_step(&bar_scroll)
     }
 
     /// `SmallButton`: a 20px icon in a 32 by 28 `Button.tool`, centred, that runs `command`.

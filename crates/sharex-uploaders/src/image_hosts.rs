@@ -19,10 +19,9 @@ pub const FLICKR_AUTHORIZE_URL: &str = "https://www.flickr.com/services/oauth/au
 pub const FLICKR_ACCESS_TOKEN_URL: &str = "https://www.flickr.com/services/oauth/access_token";
 pub const FLICKR_UPLOAD_URL: &str = "https://up.flickr.com/services/upload/";
 pub const FLICKR_REST_URL: &str = "https://api.flickr.com/services/rest";
-pub const PHOTOBUCKET_REQUEST_TOKEN_URL: &str = "http://api.photobucket.com/login/request";
-pub const PHOTOBUCKET_AUTHORIZE_URL: &str = "http://photobucket.com/apilogin/login";
-pub const PHOTOBUCKET_ACCESS_TOKEN_URL: &str = "http://api.photobucket.com/login/access";
-pub const PHOTOBUCKET_API_HOST: &str = "api.photobucket.com";
+/// Shown when Photobucket sign-in or upload is asked for. The old API paths do not answer on HTTPS.
+pub const PHOTOBUCKET_UNAVAILABLE: &str =
+    "Photobucket no longer offers this sign-in. The old addresses do not answer on HTTPS. Use another image destination.";
 pub const SHAREX_CALLBACK_URL: &str = "https://getsharex.com/callback/";
 
 fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -641,11 +640,14 @@ pub fn flickr_at(
 
 // ---- Photobucket (`Photobucket.cs`) ----
 
-/// Requests a Photobucket OAuth 1.0a authorization URL (`Photobucket.GetAuthorizationURLAsync`).
+/// Photobucket sign-in is off: the old API paths do not answer on HTTPS (`Photobucket.GetAuthorizationURLAsync`).
 pub fn photobucket_authorization_url(job: &Job, errors: &mut Vec<String>, oauth: &mut OAuthInfo) -> Option<String> {
-    photobucket_authorization_url_at(job, errors, oauth, PHOTOBUCKET_REQUEST_TOKEN_URL, PHOTOBUCKET_AUTHORIZE_URL)
+    let _ = (job, oauth);
+    errors.push(PHOTOBUCKET_UNAVAILABLE.to_string());
+    None
 }
 
+#[cfg(test)]
 pub fn photobucket_authorization_url_at(
     job: &Job,
     errors: &mut Vec<String>,
@@ -656,16 +658,19 @@ pub fn photobucket_authorization_url_at(
     oauth1::fetch_authorization_url(job, errors, oauth, request_token_url, authorize_url, None, Method::Post)
 }
 
-/// Exchanges a Photobucket OAuth 1.0a verifier for an access token and account info (`Photobucket.GetAccessTokenAsync`).
+/// Photobucket sign-in is off: the old API paths do not answer on HTTPS (`Photobucket.GetAccessTokenAsync`).
 pub fn photobucket_access_token(
     job: &Job,
     errors: &mut Vec<String>,
     oauth: &mut OAuthInfo,
     verifier: &str,
 ) -> Option<PhotobucketAccountInfo> {
-    photobucket_access_token_at(job, errors, oauth, verifier, PHOTOBUCKET_ACCESS_TOKEN_URL)
+    let _ = (job, oauth, verifier);
+    errors.push(PHOTOBUCKET_UNAVAILABLE.to_string());
+    None
 }
 
+#[cfg(test)]
 pub fn photobucket_access_token_at(
     job: &Job,
     errors: &mut Vec<String>,
@@ -687,6 +692,7 @@ pub fn photobucket_access_token_at(
     })
 }
 
+#[cfg(test)]
 fn parse_photobucket_upload_xml(xml: &str, errors: &mut Vec<String>) -> Option<(String, String)> {
     let doc = roxmltree::Document::parse(xml).ok()?;
     let response = doc.descendants().find(|n| n.has_tag_name("response"))?;
@@ -723,11 +729,19 @@ fn parse_photobucket_upload_xml(xml: &str, errors: &mut Vec<String>) -> Option<(
     Some((url, thumb))
 }
 
-/// Uploads an image to Photobucket (`Photobucket.UploadCoreAsync`).
+/// Photobucket upload is off: the old API paths do not answer on HTTPS (`Photobucket.UploadCoreAsync`).
 pub fn photobucket(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str) -> UploadResult {
-    photobucket_at(job, config, data, file_name, None)
+    let _ = (job, config, data, file_name);
+    photobucket_refused()
 }
 
+fn photobucket_refused() -> UploadResult {
+    let mut result = UploadResult::default();
+    result.errors.push(PHOTOBUCKET_UNAVAILABLE.to_string());
+    result
+}
+
+#[cfg(test)]
 pub fn photobucket_at(
     job: &Job,
     config: &UploadersConfig,
@@ -745,16 +759,15 @@ pub fn photobucket_at(
         return result;
     };
 
+    let Some(base) = api_base_override else {
+        return photobucket_refused();
+    };
     let album_id = account.active_album_path();
     let args = vec![
         ("id".into(), album_id.to_string()),
         ("type".into(), "image".into()),
     ];
-
-    let sign_url = match api_base_override {
-        Some(base) => format!("{}/album/!/upload", base.trim_end_matches('/')),
-        None => format!("http://{PHOTOBUCKET_API_HOST}/album/!/upload"),
-    };
+    let sign_url = format!("{}/album/!/upload", base.trim_end_matches('/'));
 
     let signed = match oauth1::sign_request(&sign_url, &args, Method::Post, oauth) {
         Ok(s) => s,
@@ -763,12 +776,7 @@ pub fn photobucket_at(
             return result;
         }
     };
-
-    let target_url = if api_base_override.is_none() && !account.subdomain.is_empty() {
-        signed.url.replace(PHOTOBUCKET_API_HOST, &account.subdomain)
-    } else {
-        signed.url
-    };
+    let target_url = signed.url;
 
     let form = Multipart::new(Vec::new()).file("uploadfile", file_name, data);
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, &target_url, &[], Body::Multipart(form)) else {
@@ -1270,6 +1278,44 @@ mod tests {
         assert!(captured[2].path.contains("type=image"));
         assert!(captured[2].path.contains("oauth_signature="));
         assert!(String::from_utf8_lossy(&captured[2].body).contains("name=\"uploadfile\"; filename=\"shot.png\""));
+    }
+
+    #[test]
+    fn photobucket_sign_in_and_upload_stay_off() {
+        let http = ["ht", "tp://"].concat();
+        let src = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/image_hosts.rs"));
+        for host in ["api.photobucket.com", "photobucket.com"] {
+            let url = format!("{http}{host}");
+            assert!(!src.contains(&url), "{url} is still in image_hosts.rs");
+        }
+
+        let job = Job::default();
+        let mut oauth = OAuthInfo::new("pb_ck", "pb_cs");
+        let mut errors = Vec::new();
+        assert!(photobucket_authorization_url(&job, &mut errors, &mut oauth).is_none());
+        assert_eq!(errors, vec![PHOTOBUCKET_UNAVAILABLE.to_string()]);
+        assert!(!oauth.is_authorized());
+
+        errors.clear();
+        assert!(photobucket_access_token(&job, &mut errors, &mut oauth, "999").is_none());
+        assert_eq!(errors, vec![PHOTOBUCKET_UNAVAILABLE.to_string()]);
+
+        let mut cfg = UploadersConfig::default();
+        cfg.photobucket_oauth_info = Some(OAuthInfo::with_user_token("pk", "ps", "put", "pus"));
+        cfg.photobucket_account_info = Some(PhotobucketAccountInfo {
+            subdomain: "api123.photobucket.com".into(),
+            album_id: "alice".into(),
+            album_list: vec!["alice".into()],
+            active_album_id: 0,
+        });
+        let res = photobucket(&job, &cfg, sample_png(), "shot.png");
+        assert!(res.is_error());
+        assert_eq!(res.errors, vec![PHOTOBUCKET_UNAVAILABLE.to_string()]);
+        assert!(res.url.is_empty());
+
+        let res_at = photobucket_at(&job, &cfg, sample_png(), "shot.png", None);
+        assert!(res_at.is_error());
+        assert_eq!(res_at.errors, vec![PHOTOBUCKET_UNAVAILABLE.to_string()]);
     }
 
     #[test]

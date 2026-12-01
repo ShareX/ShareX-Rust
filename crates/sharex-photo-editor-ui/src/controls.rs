@@ -61,6 +61,8 @@ pub fn slider_key_value(key: &str, value: f32, min: f32, max: f32) -> Option<f32
 pub struct SliderState {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     dragging: Rc<Cell<bool>>,
+    /// [`crate::dialogs::opened`] when the drag started: a dialog opened since ends it.
+    dialogs: Rc<Cell<u64>>,
 }
 
 impl SliderState {
@@ -86,7 +88,7 @@ pub fn slider(
 ) -> impl IntoElement {
     let p = sharex_theme::photo_editor::palette(&Theme::get(cx).palette);
     let fraction = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
-    let (bounds, dragging) = (state.bounds.clone(), state.dragging.clone());
+    let (bounds, dragging, dialogs) = (state.bounds.clone(), state.dragging.clone(), state.dialogs.clone());
     let on_change = Rc::new(on_change);
     let set_at = {
         let (bounds, on_change) = (bounds.clone(), on_change.clone());
@@ -96,9 +98,10 @@ pub fn slider(
         }
     };
     let press = {
-        let (set_at, dragging) = (set_at.clone(), dragging.clone());
+        let (set_at, dragging, dialogs) = (set_at.clone(), dragging.clone(), dialogs.clone());
         move |e: &MouseDownEvent, window: &mut Window, cx: &mut App| {
             dragging.set(true);
+            dialogs.set(crate::dialogs::opened());
             set_at(e.position.x, window, cx);
         }
     };
@@ -154,12 +157,14 @@ pub fn slider(
                             released.set(false);
                         }
                     });
-                    let (dragging, set_at) = (dragging.clone(), set_at.clone());
+                    let (dragging, set_at, dialogs) = (dragging.clone(), set_at.clone(), dialogs.clone());
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Bubble || !dragging.get() {
                             return;
                         }
-                        if e.pressed_button != Some(MouseButton::Left) {
+                        // A dialog opened since it started (the keyboard opened one mid-drag) ends it, open or closed
+                        // again, as the window loses the pointer to it.
+                        if e.pressed_button != Some(MouseButton::Left) || dialogs.get() != crate::dialogs::opened() {
                             dragging.set(false);
                             return;
                         }
@@ -243,6 +248,27 @@ pub fn button_frame(id: impl Into<ElementId>, name: impl Into<SharedString>, acc
         .active(|s| s.bg(hsla(c::PRESSED)))
 }
 
+/// A disabled [`button`]: Fluent's disabled look (no outline, the disabled foreground, base at 0x66, under the
+/// presenter's 0.4 opacity), no hover or pressed fill, and no clicks.
+pub fn button_disabled(id: impl Into<ElementId>, text: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+    let text = text.into();
+    sharex_ui::a11y::button(div().id(id), text.clone())
+        .flex_none()
+        .min_h(px(24.0))
+        .px(px(10.0))
+        .py(px(2.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.0))
+        .text_color(gpui::rgba(0xFFFF_FF29))
+        .whitespace_nowrap()
+        .child(text)
+}
+
 /// `Button.icon` sized `width` by `height`: no outline, radius 3, the hover fill and the pressed fill; checked, the
 /// selected fill.
 pub fn icon_button(id: impl Into<ElementId>, tip: impl Into<SharedString>, key: &'static str, icon_size: f32, (width, height): (f32, f32), checked: bool) -> gpui::Stateful<gpui::Div> {
@@ -284,14 +310,24 @@ fn frame_without_hover(id: impl Into<ElementId>) -> gpui::Stateful<gpui::Div> {
 /// colour, 6 from the right; hovered, a darker fill.
 pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32) -> gpui::Stateful<gpui::Div> {
     // Fluent's glyph in an 8px box draws about 10 wide; the icon set's chevron has room round it, so 12.
-    combo(id, text, min_width, icon(sharex_icons::app::CHEVRON_DOWN, 12.0, c::TEXT_DIM).into_any_element())
+    combo(id, text, min_width, icon(sharex_icons::app::CHEVRON_DOWN, 12.0, c::TEXT_DIM).into_any_element(), true)
 }
 
 /// [`combo_box`] with Fluent's own drop-down glyph, as the Layers panel's blend combo shows it: `ComboBoxIcon` in a
 /// 12 by 12 box (12 wide, its strokes under a pixel), in the dim text colour.
 pub fn combo_box_fluent(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32) -> gpui::Stateful<gpui::Div> {
-    combo(id, text, min_width, fluent_combo_glyph(c::TEXT_DIM).into_any_element())
+    combo(id, text, min_width, fluent_combo_glyph(c::TEXT_DIM).into_any_element(), true)
 }
+
+/// The Fluent combo disabled (`IsEnabled = false`), as measured on the reference: the dialog's fill, a darker outline,
+/// the text as it is and a dimmer glyph; no hover.
+pub fn combo_box_fluent_disabled(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32) -> gpui::Stateful<gpui::Div> {
+    combo(id, text, min_width, fluent_combo_glyph(COMBO_DISABLED_GLYPH).into_any_element(), false).bg(hsla(c::CHROME)).border_color(hsla(COMBO_DISABLED_BORDER))
+}
+
+/// A disabled combo's outline and glyph (measured: 30 and 105 grey).
+const COMBO_DISABLED_BORDER: Rgba8 = Rgba8::rgb(0x1E1E1E);
+const COMBO_DISABLED_GLYPH: Rgba8 = Rgba8::rgb(0x696969);
 
 /// Fluent's `ComboBoxIcon` (`M1939 486L2029 576L1024 1581L19 576L109 486L1024 1401Z`) fitted in 12 by 12, centred.
 fn fluent_combo_glyph(color: Rgba8) -> impl IntoElement {
@@ -315,7 +351,7 @@ fn fluent_combo_glyph(color: Rgba8) -> impl IntoElement {
     .size(px(12.0))
 }
 
-fn combo(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32, glyph: gpui::AnyElement) -> gpui::Stateful<gpui::Div> {
+fn combo(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32, glyph: gpui::AnyElement, hover: bool) -> gpui::Stateful<gpui::Div> {
     let text: SharedString = text.into();
     sharex_ui::a11y::name(frame_without_hover(id), text.clone())
         .min_w(px(min_width))
@@ -327,7 +363,7 @@ fn combo(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32
         .flex()
         .items_center()
         .gap(px(4.0))
-        .hover(|s| s.bg(hsla(COMBO_HOVER)).border_color(hsla(FIELD_BORDER_HOVER)))
+        .when(hover, |d| d.hover(|s| s.bg(hsla(COMBO_HOVER)).border_color(hsla(FIELD_BORDER_HOVER))))
         .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(text))
         .child(div().flex_none().mr(px(6.0)).child(glyph))
 }
@@ -359,6 +395,34 @@ pub fn check_box(id: impl Into<ElementId>, label: impl Into<SharedString>, check
         .child(div().whitespace_nowrap().child(label))
         .on_click(move |_, window, cx| on_toggle(!checked, window, cx))
 }
+
+/// A `CheckBox` disabled (`IsEnabled = false`): the same box, the label dimmed (measured on the reference: 132 grey);
+/// checked, Fluent's disabled accent fill. It takes no click.
+pub fn check_box_disabled(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool) -> gpui::Stateful<gpui::Div> {
+    let label: SharedString = label.into();
+    let boxed = div().flex_none().size(px(20.0)).rounded(px(2.0)).border_1().flex().items_center().justify_center();
+    let boxed = if checked {
+        boxed.bg(hsla(CHECKED_DISABLED)).border_color(hsla(CHECKED_DISABLED)).child(icon(sharex_icons::app::CHECK, 16.0, CHECK_GLYPH_DISABLED))
+    } else {
+        boxed.bg(hsla(c::FIELD)).border_color(hsla(CHECK_BORDER))
+    };
+    sharex_ui::a11y::name(sharex_ui::a11y::check_box(div().id(id), "", checked), label.clone())
+        .flex_none()
+        .min_h(px(20.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .text_size(px(12.0))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(CHECK_TEXT_DISABLED))
+        .child(boxed)
+        .child(div().whitespace_nowrap().child(label))
+}
+
+/// A disabled check box's label, and its box when checked (Fluent's disabled accent fill and glyph over the dialog).
+const CHECK_TEXT_DISABLED: Rgba8 = Rgba8::rgb(0x848484);
+const CHECKED_DISABLED: Rgba8 = Rgba8::rgb(0x525252);
+const CHECK_GLYPH_DISABLED: Rgba8 = Rgba8::rgb(0x9E9E9E);
 
 #[cfg(test)]
 mod tests {

@@ -1452,7 +1452,7 @@ impl CustomUploaderSettings {
             .into_any_element()
     }
 
-    fn modal_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn modal_view(&mut self, syntax_scroll: &gpui::ScrollHandle, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = Theme::get(cx).palette.clone();
         let close = cx.listener(|this, _, _, cx| {
             this.modal = None;
@@ -1493,7 +1493,7 @@ impl CustomUploaderSettings {
                 .gap(px(SYNTAX_TEST_ROW_GAP))
                 .child(header(i::FLASK, tr(m::CustomUploaderSettingsWindow_TestURLSyntax)))
                 .child(
-                    div().id("syntax-test-scroll").flex_1().min_h_0().overflow_y_scroll().child(
+                    div().id("syntax-test-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(syntax_scroll).child(
                         div()
                             .flex()
                             .flex_col()
@@ -1518,7 +1518,8 @@ impl CustomUploaderSettings {
                                     .child(sharex_ui::text_menu::textarea(mono(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true)), result).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResult, cx)))
                                     .into_any_element(),
                             )),
-                    ),
+                    )
+                    .vertical_scroll_bar(syntax_scroll, cx),
                 )
                 // `Button.compact`, `MinWidth="84"`, right-aligned; ShareX's `Button` style makes it 40 high.
                 .child(
@@ -1635,7 +1636,8 @@ impl Render for CustomUploaderSettings {
                 .child(icon(i::CIRCLE_CHECK, 14.0, p.accent_icon))
                 .child(field_label(self.status.clone(), &p).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text))),
         );
-        let modal = self.modal_view(cx);
+        let syntax_scroll = sharex_ui::focus::keyed_scroll("syntax-test-scroll", window, cx);
+        let modal = self.modal_view(&syntax_scroll, cx);
         div()
             .id("custom-uploader-settings")
             .track_focus(&self.focus)

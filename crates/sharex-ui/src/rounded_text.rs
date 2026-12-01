@@ -8,7 +8,7 @@
 //! SemiBold 13 is 69.15 unkerned and 68.94 kerned, and the reference's label is 69 wide.
 
 use gpui::{
-    px, App, Bounds, Element, ElementId, FontFeatures, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, ShapedLine,
+    px, App, Bounds, Element, ElementId, FontFeatures, GlobalElementId, InspectorElementId, LayoutId, Pixels, SharedString, ShapedLine,
     Style, TextAlign, Window,
 };
 use std::cell::Cell;
@@ -122,14 +122,6 @@ impl RoundedText {
         let run = style.to_run(self.text.len());
         let line = window.text_system().shape_line(self.text.clone(), style.font_size.to_pixels(rem), &[run], None);
         (line, style.line_height_in_pixels(rem), style.line_height.to_pixels(style.font_size, rem))
-    }
-}
-
-impl IntoElement for RoundedText {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

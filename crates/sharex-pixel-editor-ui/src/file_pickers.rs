@@ -28,6 +28,9 @@ impl PixelEditorWindow {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        // The picker takes the pointer (`LostFocus`): a pending opacity change is a step of its own.
+        self.record_opacity();
+        sharex_photo_editor_ui::dialogs::system_dialog_opened();
         let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple, prompt: None });
         cx.spawn_in(window, async move |this, cx| {
             let paths = receiver.await.ok().and_then(|r| r.ok()).flatten().unwrap_or_default();
