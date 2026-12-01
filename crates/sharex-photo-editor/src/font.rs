@@ -126,7 +126,11 @@ pub fn families() -> &'static [String] {
     FAMILIES.get_or_init(|| {
         if let Some(mut names) = sys::font_families() {
             // `OrderBy` keeps names that compare equal in the font manager's order.
-            names.sort_by(|a, b| upper_utf16(a).cmp(&upper_utf16(b)));
+            if sys::ordinal_ignore_case_by_scalar() {
+                names.sort_by_cached_key(|n| upper_scalars(n));
+            } else {
+                names.sort_by(|a, b| upper_utf16(a).cmp(&upper_utf16(b)));
+            }
             return names;
         }
         let mut names: Vec<String> = database().faces().filter_map(|f| f.families.first().map(|(n, _)| n.clone())).collect();
@@ -148,6 +152,22 @@ fn upper_utf16(s: &str) -> Vec<u16> {
         })
         .collect::<String>()
         .encode_utf16()
+        .collect()
+}
+
+/// A string as .NET's ICU `OrdinalIgnoreCase` (`OrdinalCasing.CompareStringIgnoreCase`, used where .NET doesn't run on
+/// NLS) compares it: each character upper-cased, and a character outside the Basic Multilingual Plane (a surrogate pair)
+/// after every character inside it, whatever their values; pairs compare by their upper-cased scalar values.
+fn upper_scalars(s: &str) -> Vec<(bool, u32)> {
+    s.chars()
+        .map(|c| {
+            let mut u = c.to_uppercase();
+            let upper = match (u.next(), u.next()) {
+                (Some(single), None) => single,
+                _ => c,
+            };
+            (c as u32 > 0xFFFF, upper as u32)
+        })
         .collect()
 }
 
@@ -630,26 +650,25 @@ mod tests {
         [(false, false), (true, false), (false, true), (true, true)].into_iter().all(|(bold, italic)| resolve(family, bold, italic).is_some())
     }
 
-    /// Whether the system font manager takes a face for a family in a style that the font database can't read, with no
-    /// readable face after it (a family installed only as Type 1 or bitmap fonts on Linux): Skia draws it, this falls
-    /// back to the default face (DIFFERENCES.md D094).
-    fn unreadable_only(family: &str, bold: bool, italic: bool) -> bool {
-        matches!(sys::match_face(family, bold, italic, &|_| true), Some(Some(first)) if face_of(&first).is_none())
-            && matches!(sys::match_face(family, bold, italic, &|s| face_of(s).is_some()), Some(None))
+    /// Whether the system font manager gives no face the font database can read for a listed family in a style: Skia
+    /// rejects its match (a configuration rule renamed the font), or every face it could take is in a format the font
+    /// database can't read (Type 1 or bitmap only on Linux, DIFFERENCES.md D094). The default face draws it then.
+    fn system_falls_back(family: &str, bold: bool, italic: bool) -> bool {
+        matches!(sys::match_face(family, bold, italic, &|s| face_of(s).is_some()), Some(None))
     }
 
     #[test]
     fn every_listed_family_draws_with_its_own_face() {
         // Each name the Type tools list resolves to a face of that family in every style the text layer asks for, not
         // to the fallback: on Windows the DirectWrite names too (style words dropped from legacy names, typographic
-        // families, packaged fonts, variable fonts' named instances). A family whose fonts are all in formats the font
-        // database can't read is left out (D094).
+        // families, packaged fonts, variable fonts' named instances). A family the system font manager itself draws
+        // with the default face is left out (the next test checks those).
         let names = families();
         println!("{} families: {}", names.len(), names.join(" | "));
         let styles = [(false, false), (true, false), (false, true), (true, true)];
-        let (unreadable, readable): (Vec<&String>, Vec<&String>) = names.iter().partition(|n| styles.iter().any(|&(b, i)| unreadable_only(n, b, i)));
-        println!("in formats the font database can't read only (D094): {unreadable:?}");
-        let missing: Vec<&String> = readable.into_iter().filter(|n| !resolves_family(n)).collect();
+        let (fall_back, own): (Vec<&String>, Vec<&String>) = names.iter().partition(|n| styles.iter().any(|&(b, i)| system_falls_back(n, b, i)));
+        println!("drawn with the default face by the system font manager: {fall_back:?}");
+        let missing: Vec<&String> = own.into_iter().filter(|n| !resolves_family(n)).collect();
         assert!(missing.is_empty(), "families that fall back: {missing:?}");
     }
 
@@ -707,6 +726,16 @@ mod tests {
             fallback.len()
         );
         assert!(wrong.is_empty(), "{} names don't draw with the system's face:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn icu_ordinal_ignore_case_puts_surrogate_pairs_last() {
+        // .NET's ICU comparer: U+FF21 (fullwidth A) before U+10400 (Deseret), which UTF-16 code units order the other
+        // way; case is ignored, and a shorter name that is a prefix comes first.
+        let mut names = vec!["\u{10400}x".to_string(), "\u{FF21}x".to_string(), "abc".to_string(), "AB".to_string()];
+        names.sort_by_cached_key(|n| upper_scalars(n));
+        assert_eq!(names, ["AB", "abc", "\u{FF21}x", "\u{10400}x"]);
+        assert!(upper_utf16("\u{10400}x") < upper_utf16("\u{FF21}x"));
     }
 
     #[test]

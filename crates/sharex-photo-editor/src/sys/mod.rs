@@ -160,6 +160,12 @@ pub(crate) fn font_families() -> Option<Vec<String>> {
     None
 }
 
+/// Whether .NET's `StringComparer.OrdinalIgnoreCase` there compares by Unicode scalar with surrogate pairs last (ICU,
+/// as on Linux) rather than by UTF-16 code unit (NLS, which the ShareX host turns on for Windows).
+pub(crate) fn ordinal_ignore_case_by_scalar() -> bool {
+    cfg!(not(windows))
+}
+
 /// Font files the system font manager uses that the font folders the font database reads may not hold: fonts installed
 /// by app packages on Windows, and every readable font in fontconfig's sets on Linux (its configuration can point
 /// anywhere).
