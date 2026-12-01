@@ -1,0 +1,142 @@
+param(
+    [ValidateSet("x64", "arm64")]
+    [string]$Arch = "x64",
+    [string]$Version = "",
+    [string]$PrebuiltDir = "",
+    [string]$OutputDir = "Output",
+    [switch]$SkipSetup
+)
+
+$ErrorActionPreference = "Stop"
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$cargoTomlPath = Join-Path $repoRoot "Cargo.toml"
+
+if (-not $Version) {
+    $inSection = $false
+    foreach ($line in Get-Content -LiteralPath $cargoTomlPath -Encoding UTF8) {
+        $trimmed = $line.Trim()
+        if ($trimmed.StartsWith("[")) {
+            $inSection = ($trimmed -eq "[workspace.package]")
+            continue
+        }
+        if ($inSection -and $trimmed -match '^version\s*=\s*"([^"]+)"') {
+            $Version = $matches[1]
+            break
+        }
+    }
+    if (-not $Version) {
+        throw "Could not read [workspace.package] version from $cargoTomlPath"
+    }
+}
+
+$targetTriple = if ($Arch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
+if (-not $PrebuiltDir) {
+    Write-Host "Building ShareX $Version for $targetTriple (profile=dist)..."
+    & cargo build --manifest-path $cargoTomlPath --profile dist --target $targetTriple -p sharex -p sharex-native-messaging-host --locked
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build failed with exit code $LASTEXITCODE"
+    }
+    $PrebuiltDir = Join-Path $repoRoot "target\$targetTriple\dist"
+}
+
+$resolvedPrebuilt = (Resolve-Path $PrebuiltDir).Path
+foreach ($requiredExe in @("sharex.exe", "sharex-native-messaging-host.exe")) {
+    $exePath = Join-Path $resolvedPrebuilt $requiredExe
+    if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+        throw "Missing prebuilt Windows binary: $exePath"
+    }
+}
+
+New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+$resolvedOutput = (Resolve-Path $OutputDir).Path
+
+$tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("sharex-win-stage-" + [System.Guid]::NewGuid().ToString("N"))
+$stageDir = Join-Path $tempRoot "stage"
+New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+
+try {
+    Copy-Item -LiteralPath (Join-Path $resolvedPrebuilt "sharex.exe") -Destination (Join-Path $stageDir "sharex.exe") -Force
+    Copy-Item -LiteralPath (Join-Path $resolvedPrebuilt "sharex-native-messaging-host.exe") -Destination (Join-Path $stageDir "sharex-native-messaging-host.exe") -Force
+
+    Get-ChildItem -Path $resolvedPrebuilt -Filter "*.dll" -File | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stageDir $_.Name) -Force
+    }
+
+    foreach ($manifest in @("host-manifest-chrome.json", "host-manifest-firefox.json")) {
+        $fromPrebuilt = Join-Path $resolvedPrebuilt $manifest
+        $fromRepo = Join-Path $repoRoot "crates\sharex-native-messaging-host\assets\$manifest"
+        $src = if (Test-Path -LiteralPath $fromPrebuilt) { $fromPrebuilt } else { $fromRepo }
+        Copy-Item -LiteralPath $src -Destination (Join-Path $stageDir $manifest) -Force
+    }
+
+    $iconFromPrebuilt = Join-Path $resolvedPrebuilt "ShareX_File_Icon.ico"
+    $iconFromRepo = Join-Path $repoRoot "crates\sharex\assets\ShareX_File_Icon.ico"
+    $iconSrc = if (Test-Path -LiteralPath $iconFromPrebuilt) { $iconFromPrebuilt } else { $iconFromRepo }
+    Copy-Item -LiteralPath $iconSrc -Destination (Join-Path $stageDir "ShareX_File_Icon.ico") -Force
+
+    $modelsDest = Join-Path $stageDir "Models"
+    $modelsPrebuilt = Join-Path $resolvedPrebuilt "Models"
+    if (Test-Path -LiteralPath $modelsPrebuilt -PathType Container) {
+        Copy-Item -LiteralPath $modelsPrebuilt -Destination $modelsDest -Recurse -Force
+    } else {
+        New-Item -ItemType Directory -Path $modelsDest -Force | Out-Null
+        foreach ($model in @("PP-OCRv6_small_det", "PP-OCRv6_small_rec")) {
+            $mDir = Join-Path $modelsDest $model
+            New-Item -ItemType Directory -Path $mDir -Force | Out-Null
+            foreach ($file in @("inference.onnx", "inference.yml")) {
+                Copy-Item -LiteralPath (Join-Path $repoRoot "legacy\ShareX.OCR\Models\$model\$file") -Destination (Join-Path $mDir $file) -Force
+            }
+        }
+    }
+
+    Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE.txt") -Destination (Join-Path $stageDir "LICENSE.txt") -Force
+
+    # Portable archive (adds empty `Portable` marker file at the root)
+    $portableStage = Join-Path $tempRoot "portable"
+    Copy-Item -LiteralPath $stageDir -Destination $portableStage -Recurse -Force
+    New-Item -ItemType File -Path (Join-Path $portableStage "Portable") -Force | Out-Null
+
+    $portableZip = Join-Path $resolvedOutput "ShareX-$Version-portable-$Arch.zip"
+    if (Test-Path -LiteralPath $portableZip) {
+        Remove-Item -LiteralPath $portableZip -Force
+    }
+    Compress-Archive -Path (Join-Path $portableStage "*") -DestinationPath $portableZip -CompressionLevel Optimal
+    Write-Host "Portable zip: $portableZip"
+
+    if (-not $SkipSetup) {
+        $iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+        if (-not $iscc) {
+            foreach ($candidate in @(
+                "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+                "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+                "C:\ProgramData\chocolatey\bin\ISCC.exe"
+            )) {
+                if (Test-Path -LiteralPath $candidate) {
+                    $iscc = Get-Command $candidate
+                    break
+                }
+            }
+        }
+        if (-not $iscc) {
+            throw "Inno Setup 6 compiler (ISCC.exe) not found."
+        }
+
+        $issPath = Join-Path $PSScriptRoot "ShareX-setup.iss"
+        & $iscc.Source `
+            "/DPlatform=$Arch" `
+            "/DMyAppVersion=$Version" `
+            "/DMyAppReleaseDirectory=$stageDir" `
+            "/DMyAppOutputDirectory=$resolvedOutput" `
+            "/DMyAppRootDirectory=$repoRoot" `
+            $issPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+        }
+        Write-Host "Setup exe: $(Join-Path $resolvedOutput "ShareX-$Version-setup-$Arch.exe")"
+    }
+} finally {
+    if (Test-Path -LiteralPath $tempRoot) {
+        Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
