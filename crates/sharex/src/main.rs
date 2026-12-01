@@ -565,10 +565,20 @@ mod tests {
     #[test]
     fn a_forwarded_launch_opens_the_ui_only_for_personal_folder_errors() {
         let paths = sharex_core::AppPaths { personal_folder: std::env::temp_dir().join("sharex-fwd-test"), portable: false, sandbox: true };
-        let mut startup = sharex_core::paths::PersonalPathStartup { paths, detection_method: None, errors: Vec::new() };
-        assert!(!sharex_app::forwarded_launch_needs_window(&startup));
-        startup.errors.push(sharex_core::paths::StartupError::Migration { error: "boom".into() });
-        assert!(sharex_app::forwarded_launch_needs_window(&startup));
+        let startup = |errors| sharex_core::paths::PersonalPathStartup { paths: paths.clone(), detection_method: None, errors };
+        assert!(!sharex_app::forwarded_launch_needs_window(&startup(Vec::new())));
+        // Each box `PersonalPathManager.Initialize` can show in C#: the folder that cannot be created (from portable
+        // mode, the policy or `PersonalPath.cfg`) and the old config's migration (its folder, then the move).
+        use sharex_core::paths::StartupError;
+        let folder = StartupError::PersonalFolder {
+            folder: PathBuf::from("blocked"),
+            detection_method: Some("Registry".into()),
+            access_blocked: false,
+            error: "gone".into(),
+        };
+        for error in [folder, StartupError::CreateDirectory { error: "e".into() }, StartupError::Migration { error: "boom".into() }] {
+            assert!(sharex_app::forwarded_launch_needs_window(&startup(vec![error])));
+        }
     }
 
     struct TempTestDir(PathBuf);
