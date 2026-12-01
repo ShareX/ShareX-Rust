@@ -43,7 +43,8 @@ pub fn destinations(task: &TaskSettings) -> Destinations {
 fn config_for(task: &TaskSettings, config: &UploadersConfig) -> UploadersConfig {
     let mut config = config.clone();
     if task.override_custom_uploader && !config.custom_uploaders_list.is_empty() {
-        let index = task.custom_uploader_index.clamp(0, config.custom_uploaders_list.len() as i32 - 1);
+        // `CustomFileUploaderService.CreateUploader`: `BetweenOrDefault(0, Count - 1)` takes uploader 0 for an index out of range.
+        let index = if (0..config.custom_uploaders_list.len() as i32).contains(&task.custom_uploader_index) { task.custom_uploader_index } else { 0 };
         config.custom_image_uploader_selected = index;
         config.custom_text_uploader_selected = index;
         config.custom_file_uploader_selected = index;
@@ -803,6 +804,83 @@ mod tests {
         assert_eq!((c.ftp_selected_image, c.ftp_selected_text, c.ftp_selected_file), (0, 0, 0));
         // No accounts: nothing to select.
         assert_eq!(config_for(&task, &UploadersConfig::default()).ftp_selected_image, 0);
+    }
+
+    #[test]
+    fn config_for_applies_custom_uploader_override_with_zero_fallback() {
+        let config = UploadersConfig {
+            custom_uploaders_list: vec![Default::default(), Default::default(), Default::default()],
+            custom_image_uploader_selected: 2,
+            custom_text_uploader_selected: 1,
+            custom_file_uploader_selected: 2,
+            custom_url_shortener_selected: 1,
+            custom_url_sharing_service_selected: 2,
+            ..Default::default()
+        };
+        let custom_fields = |c: &UploadersConfig| {
+            (
+                c.custom_image_uploader_selected,
+                c.custom_text_uploader_selected,
+                c.custom_file_uploader_selected,
+                c.custom_url_shortener_selected,
+                c.custom_url_sharing_service_selected,
+            )
+        };
+
+        // Override disabled: existing selections stay unchanged.
+        let off = TaskSettings { override_custom_uploader: false, custom_uploader_index: 1, ..Default::default() };
+        assert_eq!(custom_fields(&config_for(&off, &config)), (2, 1, 2, 1, 2));
+
+        // Empty list: existing selections stay unchanged.
+        let empty = UploadersConfig {
+            custom_image_uploader_selected: 2,
+            custom_text_uploader_selected: 1,
+            custom_file_uploader_selected: 2,
+            custom_url_shortener_selected: 1,
+            custom_url_sharing_service_selected: 2,
+            ..Default::default()
+        };
+        let on = TaskSettings { override_custom_uploader: true, custom_uploader_index: 1, ..Default::default() };
+        assert_eq!(custom_fields(&config_for(&on, &empty)), (2, 1, 2, 1, 2));
+
+        // In-range index: sets all 5 custom uploader selections.
+        assert_eq!(custom_fields(&config_for(&on, &config)), (1, 1, 1, 1, 1));
+
+        // Out-of-range negative and high indices fall back to 0 (not len - 1).
+        for bad in [-1, 3, 99] {
+            let t = TaskSettings { override_custom_uploader: true, custom_uploader_index: bad, ..Default::default() };
+            assert_eq!(custom_fields(&config_for(&t, &config)), (0, 0, 0, 0, 0), "index {bad}");
+        }
+    }
+
+    #[test]
+    fn config_for_applies_ftp_override_with_zero_fallback_across_all_fields() {
+        let config = UploadersConfig {
+            ftp_account_list: vec![Default::default(), Default::default(), Default::default()],
+            ftp_selected_image: 2,
+            ftp_selected_text: 1,
+            ftp_selected_file: 2,
+            ..Default::default()
+        };
+        let ftp_fields = |c: &UploadersConfig| (c.ftp_selected_image, c.ftp_selected_text, c.ftp_selected_file);
+
+        // Override disabled: existing selections stay unchanged.
+        let off = TaskSettings { override_ftp: false, ftp_index: 1, ..Default::default() };
+        assert_eq!(ftp_fields(&config_for(&off, &config)), (2, 1, 2));
+
+        // Empty list: existing selections stay unchanged.
+        let empty = UploadersConfig { ftp_selected_image: 2, ftp_selected_text: 1, ftp_selected_file: 2, ..Default::default() };
+        let on = TaskSettings { override_ftp: true, ftp_index: 1, ..Default::default() };
+        assert_eq!(ftp_fields(&config_for(&on, &empty)), (2, 1, 2));
+
+        // Valid index: sets all 3 FTP selections.
+        assert_eq!(ftp_fields(&config_for(&on, &config)), (1, 1, 1));
+
+        // Out-of-range negative and high indices fall back to 0.
+        for bad in [-1, 3, 7] {
+            let t = TaskSettings { override_ftp: true, ftp_index: bad, ..Default::default() };
+            assert_eq!(ftp_fields(&config_for(&t, &config)), (0, 0, 0), "index {bad}");
+        }
     }
 
     #[test]
