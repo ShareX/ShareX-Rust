@@ -1821,17 +1821,17 @@ const TREE_CHEVRON_MARGIN: f32 = 12.0;
 /// Where a level-0 item's content starts: the chevron's column, as wide on an item without children.
 const TREE_CHEVRON_COLUMN: f32 = TREE_CHEVRON_MARGIN + TREE_CHEVRON_SIZE + TREE_CHEVRON_MARGIN;
 
-/// `v` rounded to whole device pixels at `scale` device pixels a pixel, as Avalonia's layout rounding does
-/// (`Math.Round`: halves to even).
-fn layout_round(v: f32, scale: f32) -> f32 {
-    (v * scale).round_ties_even() / scale
-}
-
 /// The page the navigation list brings into view at this render: when it has just taken the focus and no other page is
 /// already to be brought into view, the page the keyboard is on (`focused`, a page a chevron press focused) or else the
 /// selected page.
 fn reveal_on_focus(had_focus: bool, has_focus: bool, pending: bool, focused: Option<&'static str>, selected: &'static str) -> Option<&'static str> {
     (has_focus && !had_focus && !pending).then(|| focused.unwrap_or(selected))
+}
+
+/// `v` rounded to whole device pixels at `scale` device pixels a pixel, as Avalonia's layout rounding does
+/// (`Math.Round`: halves to even).
+fn layout_round(v: f32, scale: f32) -> f32 {
+    (v * scale).round_ties_even() / scale
 }
 
 /// The top and bottom margins of an item at `level` followed by one at `next` (`None` at the end), at `scale` device
@@ -1893,16 +1893,6 @@ fn tree_chevron(color: Rgba8, expanded: bool) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_list_brings_the_selected_page_into_view_when_it_takes_the_focus() {
-        assert_eq!(reveal_on_focus(false, true, false, None, "imgur"), Some("imgur"), "Tab into the list: the selected page");
-        // A press on a parent's chevron focuses that page, which is under the pointer: the list doesn't jump away.
-        assert_eq!(reveal_on_focus(false, true, false, Some("text"), "imgur"), Some("text"));
-        assert_eq!(reveal_on_focus(true, true, false, None, "imgur"), None, "while it keeps the focus the user scrolls freely");
-        assert_eq!(reveal_on_focus(false, false, false, None, "imgur"), None);
-        assert_eq!(reveal_on_focus(false, true, true, None, "imgur"), None, "a page already being revealed wins");
-    }
 
     #[test]
     fn a_stored_value_that_changed_while_its_box_was_edited_is_shown_once_the_box_is_left() {
@@ -2079,5 +2069,15 @@ mod tests {
         assert_eq!(shown.control_name().as_ref(), "Show tray icon");
         assert_eq!(Row::text_buttons(|_| String::new(), |_, _| {}, Vec::new()).control_name().as_ref(), "");
         assert_eq!(Row::hint("A hint").control_name().as_ref(), "");
+    }
+
+    #[test]
+    fn the_list_brings_the_selected_page_into_view_when_it_takes_the_focus() {
+        assert_eq!(reveal_on_focus(false, true, false, None, "imgur"), Some("imgur"), "Tab into the list: the selected page");
+        // A press on a parent's chevron focuses that page, which is under the pointer: the list doesn't jump away.
+        assert_eq!(reveal_on_focus(false, true, false, Some("text"), "imgur"), Some("text"));
+        assert_eq!(reveal_on_focus(true, true, false, None, "imgur"), None, "while it keeps the focus the user scrolls freely");
+        assert_eq!(reveal_on_focus(false, false, false, None, "imgur"), None);
+        assert_eq!(reveal_on_focus(false, true, true, None, "imgur"), None, "a page already being revealed wins");
     }
 }
