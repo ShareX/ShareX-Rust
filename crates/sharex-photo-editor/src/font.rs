@@ -163,13 +163,24 @@ fn upper_scalars(s: &str) -> Vec<(bool, u32)> {
     s.chars().map(|c| (c as u32 > 0xFFFF, icu_ordinal_upper(c) as u32)).collect()
 }
 
-/// .NET's ordinal upper-casing over ICU: the simple uppercase mapping (`u_toupper`), except that U+0131 (dotless i) and
-/// U+017F (long s) stay as they are (`GlobalizationNative_InitOrdinalCasingPage`). Rust gives the full mapping; it
-/// agrees with the simple one wherever that is a single character, which leaves the Greek letters with ypogegrammeni,
-/// whose full mapping is two characters and simple mapping the letter with prosgegrammeni.
+/// .NET's ordinal upper-casing over ICU: in the Basic Multilingual Plane the installed ICU's simple uppercase mapping
+/// (`u_toupper`, read from the same library .NET loads, so a character one Unicode version cases and another doesn't
+/// sorts as C# sorts it on that machine), except that U+0131 (dotless i) and U+017F (long s) stay as they are
+/// (`GlobalizationNative_InitOrdinalCasingPage`); outside it .NET's own tables (`CharUnicodeInfo.ToUpper`), for which
+/// Rust's stand in.
 fn icu_ordinal_upper(c: char) -> char {
     match c {
         '\u{0131}' | '\u{017F}' => c,
+        _ if (c as u32) <= 0xFFFF => sys::icu_simple_upper(c).unwrap_or_else(|| simple_upper(c)),
+        _ => simple_upper(c),
+    }
+}
+
+/// The simple uppercase mapping from Rust's tables: Rust gives the full mapping, which agrees with the simple one
+/// wherever that is a single character; that leaves the Greek letters with ypogegrammeni, whose full mapping is two
+/// characters and simple mapping the letter with prosgegrammeni.
+fn simple_upper(c: char) -> char {
+    match c {
         '\u{1F80}'..='\u{1F87}' | '\u{1F90}'..='\u{1F97}' | '\u{1FA0}'..='\u{1FA7}' => char::from_u32(c as u32 + 8).unwrap_or(c),
         '\u{1FB3}' => '\u{1FBC}',
         '\u{1FC3}' => '\u{1FCC}',
@@ -744,6 +755,20 @@ mod tests {
             fallback.len()
         );
         assert!(wrong.is_empty(), "{} names don't draw with the system's face:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn the_sort_key_upper_cases_as_the_installed_icu_does() {
+        // Where ICU is installed (Linux), every BMP character but dotless i and long s is upper-cased by it, so a
+        // character Rust's newer Unicode tables case and the machine's ICU doesn't (U+0277 in Rust 1.100 against ICU 78)
+        // sorts as C# sorts it there.
+        println!("ICU's uppercase of U+0277: {:?}, Rust's: {:?}", sys::icu_simple_upper('\u{0277}'), simple_upper('\u{0277}'));
+        for c in ['\u{0277}', 'a', '\u{1F80}', '\u{01C5}', '\u{FF41}'] {
+            if let Some(icu) = sys::icu_simple_upper(c) {
+                assert_eq!(icu_ordinal_upper(c), icu, "{c:?}");
+            }
+        }
+        assert_eq!((icu_ordinal_upper('\u{0131}'), icu_ordinal_upper('\u{017F}')), ('\u{0131}', '\u{017F}'));
     }
 
     #[test]

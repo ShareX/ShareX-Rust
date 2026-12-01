@@ -9,6 +9,8 @@ use std::path::PathBuf;
 mod directwrite;
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
 mod fontconfig;
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+mod icu;
 
 /// A face as the system font manager names it: its file, the face in a collection, a variable font's axis values
 /// for a named instance (OpenType tag bytes, value), and the system's own face where Skia draws glyphs through it
@@ -172,6 +174,18 @@ pub(crate) fn ordinal_ignore_case_by_scalar() -> bool {
 #[cfg(test)]
 pub(crate) fn may_list_unmatched_families() -> bool {
     cfg!(all(unix, not(target_vendor = "apple"), not(target_os = "android")))
+}
+
+/// The installed ICU's simple uppercase of a character, which .NET's ordinal casing uses where it runs on ICU (Linux);
+/// `None` elsewhere or without ICU.
+pub(crate) fn icu_simple_upper(c: char) -> Option<char> {
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    return icu::to_upper(c);
+    #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+    {
+        let _ = c;
+        None
+    }
 }
 
 /// Font files the system font manager uses that the font folders the font database reads may not hold: fonts installed
