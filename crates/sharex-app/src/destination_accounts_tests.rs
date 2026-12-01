@@ -207,6 +207,86 @@ fn status_sanitizer_strips_http_error_reports_signed_urls_headers_and_bodies() {
     );
 }
 
+#[test]
+fn mega_login_and_provider_disconnects_purge_unreadable_legacy_secret_blobs() {
+    let dir = scratch(line!());
+    let path = dir.join("UploadersConfig.json");
+    let raw = serde_json::json!({
+        "MegaEmail": "user@example.com",
+        "MegaPassword": "$DPAPIEncrypted$bWVnYV9wd19ibG9i",
+        "MegaSessionID": "$DPAPIEncrypted$bWVnYV9zaWRfYmxvYg==",
+        "MegaMasterKey": "$DPAPIEncrypted$bWVnYV9ta19ibG9i",
+        "PhotobucketOAuthInfo": {
+            "ConsumerKey": "pb-ck",
+            "ConsumerSecret": "pb-cs",
+            "UserToken": "pb-ut",
+            "UserSecret": "$DPAPIEncrypted$cGJfdXNlcl9zZWNyZXQ="
+        },
+        "FlickrOAuthInfo": {
+            "ConsumerKey": "fl-ck",
+            "ConsumerSecret": "fl-cs",
+            "UserToken": "fl-ut",
+            "UserSecret": "$DPAPIEncrypted$ZmxfdXNlcl9zZWNyZXQ="
+        },
+        "DropboxOAuth2Info": {
+            "Client_ID": "db-id",
+            "Client_Secret": "db-sec",
+            "Token": {
+                "access_token": "$DPAPIEncrypted$ZGJfYWNjZXNzX2Jsb2I=",
+                "refresh_token": "$DPAPIEncrypted$ZGJfcmVmcmVzaF9ibG9i"
+            }
+        },
+        "GoogleDriveOAuth2Info": {
+            "Client_ID": "gd-id",
+            "Client_Secret": "gd-sec",
+            "Token": {
+                "access_token": "$DPAPIEncrypted$Z2RfYWNjZXNzX2Jsb2I=",
+                "refresh_token": "$DPAPIEncrypted$Z2RfcmVmcmVzaF9ibG9i"
+            }
+        }
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+    let mut config = UploadersConfig::load(&path, None);
+    assert!(sharex_uploaders::legacy_secrets::refusal(&config, "Mega").is_some());
+
+    // Logging into MEGA clears `MegaPassword` and drops stale `/Mega*` entries so uploads work and old blobs aren't restored.
+    apply_mega_session(
+        &mut config,
+        mega::MegaSessionInfo { session_id: "fresh-sid".into(), master_key: "fresh-mk".into() },
+    );
+    assert!(sharex_uploaders::legacy_secrets::refusal(&config, "Mega").is_none());
+
+    disconnect_photobucket(&mut config);
+    disconnect_flickr(&mut config);
+    disconnect_code(CodeProvider::Dropbox, &mut config);
+    disconnect_google(GoogleProvider::Drive, &mut config);
+
+    config.save(&path, None).unwrap();
+    let saved_text = std::fs::read_to_string(&path).unwrap();
+    for old_blob in [
+        "bWVnYV9wd19ibG9i",
+        "bWVnYV9zaWRfYmxvYg==",
+        "bWVnYV9ta19ibG9i",
+        "cGJfdXNlcl9zZWNyZXQ=",
+        "ZmxfdXNlcl9zZWNyZXQ=",
+        "ZGJfYWNjZXNzX2Jsb2I=",
+        "ZGJfcmVmcmVzaF9ibG9i",
+        "Z2RfYWNjZXNzX2Jsb2I=",
+        "Z2RfcmVmcmVzaF9ibG9i",
+        "pb-cs",
+    ] {
+        assert!(!saved_text.contains(old_blob), "stale secret {old_blob} survived save:\n{saved_text}");
+    }
+
+    // Disconnecting MEGA afterwards also purges session credentials cleanly.
+    disconnect_mega(&mut config);
+    config.save(&path, None).unwrap();
+    let saved_after_disconnect = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved_after_disconnect.contains("fresh-sid"));
+    assert!(!saved_after_disconnect.contains("fresh-mk"));
+}
+
 /// An empty folder of this test's own, under the system's temporary folder.
 fn scratch(id: u32) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("sharex-{}-{}-{id}", module_path!().replace("::", "-"), std::process::id()));

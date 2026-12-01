@@ -120,11 +120,12 @@ impl Accounts {
         self.clamp_selections(config);
     }
 
-    /// Remove: drops account `index` and adjusts the three `Selected*` indices.
+    /// Remove: drops account `index` and adjusts the three `Selected*` indices and preserved `LegacySecrets` pointers.
     pub fn remove(self, config: &mut UploadersConfig, index: usize) {
         if index >= self.len(config) {
             return;
         }
+        config.legacy_secrets.remove_list_item(self.property(), index);
         match self {
             Accounts::Ftp => {
                 config.ftp_account_list.remove(index);
@@ -938,9 +939,21 @@ pub fn get_number(config: &UploadersConfig, path: &[Step]) -> f64 {
     json_of(config).ok().map(|json| get_number_from(&json, path)).unwrap_or(0.0)
 }
 
+fn json_pointer(path: &[Step]) -> String {
+    let mut out = String::new();
+    for step in path {
+        out.push('/');
+        match step {
+            Step::Key(key) => out.push_str(key),
+            Step::Index(index) => out.push_str(&index.to_string()),
+        }
+    }
+    out
+}
+
 /// Writes `value` at `path`. The settings are rebuilt from their JSON, as a save and a load would read them, so a value
-/// of the wrong type is refused and nothing changes. What the JSON does not carry (the encrypted values the file held,
-/// which a save writes back) stays.
+/// of the wrong type is refused and nothing changes. Untouched encrypted values from the loaded file stay, while the
+/// edited field's remembered pointer is dropped so clearing an unreadable `$DPAPIEncrypted$` field never resurrects it.
 pub fn set(config: &mut UploadersConfig, path: &[Step], value: Value) -> Result<(), String> {
     let mut json = json_of(config).map_err(|e| e.to_string())?;
     let (last, parents) = path.split_last().ok_or("empty path")?;
@@ -960,7 +973,9 @@ pub fn set(config: &mut UploadersConfig, path: &[Step], value: Value) -> Result<
         _ => return Err(format!("no setting at {path:?}")),
     }
     let mut next: UploadersConfig = serde_json::from_value(json).map_err(|e| e.to_string())?;
-    next.legacy_secrets = std::mem::take(&mut config.legacy_secrets);
+    let mut legacy = std::mem::take(&mut config.legacy_secrets);
+    legacy.forget_pointer(&json_pointer(path));
+    next.legacy_secrets = legacy;
     *config = next;
     Ok(())
 }

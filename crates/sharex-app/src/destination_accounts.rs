@@ -79,6 +79,17 @@ impl CodeProvider {
             Self::Bitly => "Bitly",
         }
     }
+
+    fn oauth_prefix(self) -> &'static str {
+        match self {
+            Self::Imgur => "/ImgurOAuth2Info/",
+            Self::Gist => "/GistOAuth2Info/",
+            Self::Dropbox => "/DropboxOAuth2Info/",
+            Self::OneDrive => "/OneDriveV2OAuth2Info/",
+            Self::Box => "/BoxOAuth2Info/",
+            Self::Bitly => "/BitlyOAuth2Info/",
+        }
+    }
 }
 
 /// A Google account, signed in through the loopback redirect (`LoopbackOAuth`).
@@ -98,6 +109,14 @@ impl GoogleProvider {
         }
     }
 
+    fn oauth_prefix(self) -> &'static str {
+        match self {
+            Self::Drive => "/GoogleDriveOAuth2Info/",
+            Self::YouTube => "/YouTubeOAuth2Info/",
+            Self::CloudStorage => "/GoogleCloudStorageOAuth2Info/",
+        }
+    }
+
     fn account(self, config: &UploadersConfig) -> (Option<&OAuth2Info>, Option<&OAuthUserInfo>) {
         match self {
             Self::Drive => (config.google_drive_oauth2_info.as_ref(), config.google_drive_user_info.as_ref()),
@@ -113,6 +132,7 @@ impl GoogleProvider {
             Self::YouTube => (config.youtube_oauth2_info, config.youtube_user_info) = (info, user),
             Self::CloudStorage => (config.google_cloud_storage_oauth2_info, config.google_cloud_storage_user_info) = (info, user),
         }
+        config.legacy_secrets.forget_prefix(self.oauth_prefix());
     }
 
     /// The client of this account, else of another Google account: C# signs all three in with one client.
@@ -133,6 +153,25 @@ pub(crate) fn signed_out(info: Option<&OAuth2Info>) -> Option<OAuth2Info> {
 /// Disconnect for an OAuth 1.0a account: the consumer key and secret stay.
 pub(crate) fn signed_out_v1(info: Option<&OAuthInfo>) -> Option<OAuthInfo> {
     info.filter(|i| !i.consumer_key.is_empty()).map(|i| OAuthInfo::new(i.consumer_key.clone(), i.consumer_secret.clone()))
+}
+
+/// Disconnect for a pasted-code OAuth 2.0 provider: keeps client ID/secret and drops any preserved legacy token blobs.
+pub(crate) fn disconnect_code(provider: CodeProvider, config: &mut UploadersConfig) {
+    let account = provider.account(config);
+    *account = signed_out(account.as_ref());
+    config.legacy_secrets.forget_prefix(provider.oauth_prefix());
+}
+
+/// Disconnect for a Google loopback OAuth 2.0 provider: keeps client ID/secret and drops any preserved legacy token blobs.
+pub(crate) fn disconnect_google(provider: GoogleProvider, config: &mut UploadersConfig) {
+    let info = signed_out(provider.account(config).0);
+    provider.set_account(config, info, None);
+}
+
+/// Disconnect for Flickr OAuth 1.0a: keeps consumer key/secret and drops any preserved legacy token blobs.
+pub(crate) fn disconnect_flickr(config: &mut UploadersConfig) {
+    config.flickr_oauth_info = signed_out_v1(config.flickr_oauth_info.as_ref());
+    config.legacy_secrets.forget_prefix("/FlickrOAuthInfo/");
 }
 
 fn connected_text(connected: bool) -> &'static str {
@@ -383,9 +422,7 @@ fn code_card(page: &'static str, provider: CodeProvider, ui: &Entity<Destination
                 button(s::DestinationSettings_Complete_authorization, move |cx| complete_code(&complete, page, provider, cx)),
                 button(s::DestinationSettings_Refresh_token, move |cx| refresh_token(&refresh, page, provider, cx)),
                 button(s::DestinationSettings_Disconnect, move |cx| {
-                    let config = &mut AppState::get_mut(cx).uploaders;
-                    let account = provider.account(config);
-                    *account = signed_out(account.as_ref());
+                    disconnect_code(provider, &mut AppState::get_mut(cx).uploaders);
                     clear.update(cx, |ui, _| ui.forget(page));
                     cx.refresh_windows();
                 }),
@@ -445,7 +482,9 @@ fn complete_code(ui: &Entity<DestinationUiState>, page: &'static str, provider: 
         },
         move |result, cx| match result {
             Ok(info) => {
-                *provider.account(&mut AppState::get_mut(cx).uploaders) = Some(info);
+                let config = &mut AppState::get_mut(cx).uploaders;
+                *provider.account(config) = Some(info);
+                config.legacy_secrets.forget_prefix(provider.oauth_prefix());
                 success(true, s::DestinationSettings_Authorization_failed)
             }
             Err(e) => (sanitize_status_error(&e, s::DestinationSettings_Authorization_failed), Some(false)),
@@ -474,7 +513,9 @@ fn refresh_token(ui: &Entity<DestinationUiState>, page: &'static str, provider: 
         },
         move |result, cx| match result {
             Ok(info) => {
-                *provider.account(&mut AppState::get_mut(cx).uploaders) = Some(info);
+                let config = &mut AppState::get_mut(cx).uploaders;
+                *provider.account(config) = Some(info);
+                config.legacy_secrets.forget_prefix(provider.oauth_prefix());
                 success(true, s::DestinationSettings_Token_refresh_failed)
             }
             Err(e) => (sanitize_status_error(&e, s::DestinationSettings_Token_refresh_failed), Some(false)),
@@ -485,7 +526,7 @@ fn refresh_token(ui: &Entity<DestinationUiState>, page: &'static str, provider: 
 fn google_card(page: &'static str, provider: GoogleProvider, ui: &Entity<DestinationUiState>) -> Card {
     let status = status_row(ui, page, s::DestinationSettings_Status, move |cx| {
         let (info, user) = provider.account(&AppState::get(cx).uploaders);
-        let connected = info.is_some_and(OAuth2Info::is_authorized);
+        let connected = info.as_ref().is_some_and(|i| OAuth2Info::is_authorized(i));
         let name = user.map(|u| u.name.trim()).filter(|n| connected && !n.is_empty());
         let text = match name {
             Some(name) => tr(s::DestinationSettings_Connected_as).replace("{0}", name),
@@ -501,9 +542,7 @@ fn google_card(page: &'static str, provider: GoogleProvider, ui: &Entity<Destina
             Row::buttons(vec![
                 button(s::DestinationSettings_Connect_account, move |cx| connect_google(&connect, page, provider, cx)),
                 button(s::DestinationSettings_Disconnect, move |cx| {
-                    let config = &mut AppState::get_mut(cx).uploaders;
-                    let info = signed_out(provider.account(config).0);
-                    provider.set_account(config, info, None);
+                    disconnect_google(provider, &mut AppState::get_mut(cx).uploaders);
                     // Also stops a sign-in that waits for the browser.
                     disconnect.update(cx, |ui, _| ui.forget(page));
                     cx.refresh_windows();
@@ -551,6 +590,7 @@ fn connect_google(ui: &Entity<DestinationUiState>, page: &'static str, provider:
 pub(crate) fn disconnect_photobucket(config: &mut UploadersConfig) {
     config.photobucket_oauth_info = None;
     config.photobucket_account_info = None;
+    config.legacy_secrets.forget_prefix("/PhotobucketOAuthInfo/");
 }
 
 /// Flickr and Photobucket (OAuth 1.0a). Photobucket's old API does not answer on HTTPS, so that page
@@ -587,8 +627,7 @@ fn oauth1_card(page: &'static str, photobucket: bool, ui: &Entity<DestinationUiS
                 button(s::DestinationSettings_Open_authorization_page, move |cx| open_oauth1_page(&open, page, cx)),
                 button(s::DestinationSettings_Complete_authorization, move |cx| complete_oauth1(&complete, page, cx)),
                 button(s::DestinationSettings_Disconnect, move |cx| {
-                    let config = &mut AppState::get_mut(cx).uploaders;
-                    config.flickr_oauth_info = signed_out_v1(config.flickr_oauth_info.as_ref());
+                    disconnect_flickr(&mut AppState::get_mut(cx).uploaders);
                     clear.update(cx, |ui, _| ui.forget(page));
                     cx.refresh_windows();
                 }),
@@ -651,7 +690,9 @@ fn complete_oauth1(ui: &Entity<DestinationUiState>, page: &'static str, cx: &mut
         },
         move |result, cx| match result {
             Ok(info) => {
-                AppState::get_mut(cx).uploaders.flickr_oauth_info = Some(info);
+                let config = &mut AppState::get_mut(cx).uploaders;
+                config.flickr_oauth_info = Some(info);
+                config.legacy_secrets.forget_prefix("/FlickrOAuthInfo/");
                 success(true, s::DestinationSettings_Authorization_failed)
             }
             Err(errors) => failed(errors, s::DestinationSettings_Authorization_failed),
@@ -664,6 +705,16 @@ pub(crate) fn disconnect_mega(config: &mut UploadersConfig) {
     config.mega_session_id.clear();
     config.mega_master_key.clear();
     config.mega_selected_folder = Default::default();
+    config.legacy_secrets.forget_prefix("/Mega");
+}
+
+pub(crate) fn apply_mega_session(config: &mut UploadersConfig, session: mega::MegaSessionInfo) {
+    // C# empties the password box once it has a session.
+    config.mega_password.clear();
+    disconnect_mega(config);
+    config.mega_session_id = session.session_id;
+    config.mega_master_key = session.master_key;
+    config.legacy_secrets.forget_pointer("/MegaPassword");
 }
 
 fn mega_box(ui: &Entity<DestinationUiState>, page: &'static str, label: sharex_l10n::Key, password: bool) -> Row {
@@ -733,12 +784,7 @@ fn log_in_mega(ui: &Entity<DestinationUiState>, page: &'static str, cx: &mut App
         },
         |result, cx| match result {
             Ok(session) => {
-                let config = &mut AppState::get_mut(cx).uploaders;
-                // C# empties the password box once it has a session.
-                config.mega_password.clear();
-                disconnect_mega(config);
-                config.mega_session_id = session.session_id;
-                config.mega_master_key = session.master_key;
+                apply_mega_session(&mut AppState::get_mut(cx).uploaders, session);
                 success(true, s::DestinationSettings_Login_failed)
             }
             Err(e) => (sanitize_status_error(&e, s::DestinationSettings_Login_failed), Some(false)),
@@ -812,7 +858,9 @@ fn pastebin_card(page: &'static str, ui: &Entity<DestinationUiState>) -> Card {
                         },
                         |result, cx| match result {
                             Ok(key) => {
-                                AppState::get_mut(cx).uploaders.pastebin_settings.user_key = key;
+                                let config = &mut AppState::get_mut(cx).uploaders;
+                                config.pastebin_settings.user_key = key;
+                                config.legacy_secrets.forget_pointer("/PastebinSettings/UserKey");
                                 success(true, s::DestinationSettings_Login_failed)
                             }
                             Err(errors) => failed(errors, s::DestinationSettings_Login_failed),

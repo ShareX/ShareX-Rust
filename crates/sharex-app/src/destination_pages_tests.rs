@@ -322,6 +322,60 @@ fn removing_shared_folder_accounts_and_clamping_selections_match_csharp() {
     assert_eq!((config.localhost_selected_images, config.localhost_selected_text, config.localhost_selected_files), (-1, -1, -1));
 }
 
+#[test]
+fn set_forgets_edited_legacy_secret_pointer_and_remove_shifts_account_secret_pointers() {
+    let dir = scratch(line!());
+    let path = dir.join("UploadersConfig.json");
+    let raw = serde_json::json!({
+        "VgymeUserKey": "$DPAPIEncrypted$dmd5bWVfa2V5X2Jsb2I=",
+        "PrivateBinSettings": {
+            "PastePassword": "$DPAPIEncrypted$cGFzdGVfcHdfYmxvYg=="
+        },
+        "FTPAccountList": [
+            {
+                "Name": "First",
+                "Host": "one.example",
+                "Port": 21,
+                "Username": "u1",
+                "Password": "$DPAPIEncrypted$ZnRwMF9wd19ibG9i",
+                "Passphrase": "$DPAPIEncrypted$ZnRwMF9wcF9ibG9i"
+            },
+            {
+                "Name": "Second",
+                "Host": "two.example",
+                "Port": 22,
+                "Username": "u2",
+                "Password": "$DPAPIEncrypted$ZnRwMV9wd19ibG9i",
+                "Passphrase": "$DPAPIEncrypted$ZnRwMV9wcF9ibG9i"
+            }
+        ],
+        "FTPSelectedImage": 1,
+        "FTPSelectedText": 1,
+        "FTPSelectedFile": 1
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+
+    let mut config = UploadersConfig::load(&path, None);
+    assert!(sharex_uploaders::legacy_secrets::refusal(&config, "PrivateBin").is_some());
+
+    // Explicitly clearing an unreadable optional password drops its remembered pointer.
+    set(&mut config, &[Step::Key("PrivateBinSettings"), Step::Key("PastePassword")], Value::String(String::new())).unwrap();
+    assert!(sharex_uploaders::legacy_secrets::refusal(&config, "PrivateBin").is_none());
+
+    // Removing FTP account 0 drops its blobs and shifts account 1's preserved blobs to index 0.
+    Accounts::Ftp.remove(&mut config, 0);
+    assert_eq!(config.ftp_selected_file, 0);
+
+    config.save(&path, None).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved.pointer("/VgymeUserKey").and_then(Value::as_str), Some("$DPAPIEncrypted$dmd5bWVfa2V5X2Jsb2I="));
+    assert_eq!(saved.pointer("/PrivateBinSettings/PastePassword").and_then(Value::as_str), Some(""));
+    assert_eq!(saved.pointer("/FTPAccountList/0/Host").and_then(Value::as_str), Some("two.example"));
+    assert_eq!(saved.pointer("/FTPAccountList/0/Password").and_then(Value::as_str), Some("$DPAPIEncrypted$ZnRwMV9wd19ibG9i"));
+    assert_eq!(saved.pointer("/FTPAccountList/0/Passphrase").and_then(Value::as_str), Some("$DPAPIEncrypted$ZnRwMV9wcF9ibG9i"));
+    assert!(saved.pointer("/FTPAccountList/1").is_none());
+}
+
 /// An edit survives a save of `UploadersConfig.json` and a load of it, as closing and opening ShareX does.
 #[test]
 fn an_edit_survives_save_and_reload() {
