@@ -72,6 +72,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
+# GPUI's Linux crate, kept on the first Wayland seat: with a second one, ShareX ignored the keyboard and mouse
+# (docs/rust/DEPENDENCIES.md). Drop this when a gpui-pre release fixes Zed's issue 66735.
+[patch.crates-io]
+gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux", rev = "4a9e3cc6a11aab14259025462553d487041f4298" }
+
 [profile.dev]
 # GPUI is slow in unoptimized builds; optimize dependencies but keep our own crates fast to compile.
 opt-level = 1
