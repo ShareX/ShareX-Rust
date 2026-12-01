@@ -101,7 +101,5 @@ effect/windows11_window/defaults 68 387
 effect/windows11_window/alternate 131 189
 effect/zigzag_border/defaults 2 158
 effect/zigzag_border/alternate 1 29
-effect/rounded_corners/defaults 32 170
-effect/rounded_corners/alternate 32 170
 effect/scale/alternate 1 69
 effect/tile_shuffle/alternate 1 27
