@@ -7,6 +7,16 @@ use crate::input::Key;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use objc2_core_graphics::{CGEvent, CGEventTapLocation, CGKeyCode, CGScrollEventUnit};
 
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+}
+
+/// Whether ShareX has the Accessibility permission, without which macOS drops the events it posts.
+pub fn trusted() -> bool {
+    unsafe { AXIsProcessTrusted() }
+}
+
 /// The virtual key codes (`kVK_Home`, `kVK_DownArrow`, `kVK_PageDown`).
 fn key_code(key: Key) -> CGKeyCode {
     match key {

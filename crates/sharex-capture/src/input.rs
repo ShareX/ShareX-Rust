@@ -110,15 +110,19 @@ pub fn send_scroll_message(handle: u64, command: ScrollCommand) -> bool {
     }
 }
 
-/// Whether this platform can send input to other windows, which Scrolling capture needs: Windows, macOS (with the
-/// Accessibility permission) and X11 sessions.
+/// Whether this platform can send input to other windows, which Scrolling capture needs: Windows, macOS once ShareX
+/// has the Accessibility permission (`AXIsProcessTrusted`), and X11 sessions.
 pub fn supported() -> bool {
     #[cfg(target_os = "linux")]
     {
         crate::sys::linux::x11::input::available()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        cfg!(any(target_os = "windows", target_os = "macos"))
+        crate::sys::macos::input::trusted()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        cfg!(target_os = "windows")
     }
 }
