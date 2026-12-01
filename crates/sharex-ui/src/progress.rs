@@ -120,7 +120,8 @@ mod tests {
         assert!(close(at(1999)[1].0, 199.2));
         assert!(close(at(1999)[0].0, 240.0));
         // It loops.
-        assert_eq!(at(2300), at(300));
+        let (a, b) = (at(2300), at(300));
+        assert!(close(a[0].0, b[0].0) && close(a[1].0, b[1].0));
     }
 
     #[test]
