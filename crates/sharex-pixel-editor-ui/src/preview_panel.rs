@@ -240,8 +240,9 @@ mod tests {
     /// on screen at 100% (#974): panel size, sprite size, then x, y, width, height and the percentage.
     #[test]
     fn the_preview_places_the_sprite_as_the_csharp_panel_does() {
+        type Case = ((f32, f32), (i32, i32), (f64, f64, f64, f64), &'static str);
         #[rustfmt::skip]
-        let cases: &[((f32, f32), (i32, i32), (f64, f64, f64, f64), &str)] = &[
+        let cases: &[Case] = &[
             // The default window (1400 × 880) and dock: the panel is 290 × 133, its room 290 × 107.
             ((290.0, 133.0), (32, 24), (97.0, 18.0, 96.0, 72.0), "300%"),
             ((290.0, 133.0), (256, 256), (98.0, 6.0, 95.0, 95.0), "37%"),
