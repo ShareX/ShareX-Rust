@@ -1,6 +1,7 @@
 //! The Hotkey settings window (`HotkeySettingsWindow.axaml`): one row per hotkey with its task (picked from a
 //! menu grouped by category), an edit button, the hotkey (click, then press the keys) and its registration state.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::{
     div, prelude::FluentBuilder, px, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
@@ -565,7 +566,7 @@ impl Render for HotkeySettingsWindow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .tooltip(move |w, cx| sharex_ui::tooltip::Tooltip::view(SharedString::from(status_text), w, cx))
+                            .tip(SharedString::from(status_text))
                             .child(icon(status_icon, 19.0, status_color)),
                     )
                     .when(ring && current == Some(index), |d| d.child(sharex_ui::combo::focus_ring(&p))),

@@ -16,6 +16,7 @@
 //! save (Cancel), where the reference overwrites the file; and Use unique name takes the next free name when the one
 //! the button shows was taken meanwhile (another task's window).
 
+use sharex_ui::tooltip::TooltipExt as _;
 use gpui::component::input::InputState;
 use gpui::{
     div, prelude::FluentBuilder, px, App, AppContext, AsyncApp, Context, Entity, FocusHandle, Focusable, FontWeight,
@@ -28,7 +29,6 @@ use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_theme::Palette;
 use sharex_ui::size_to_content::{fit_window, measure, Fit, Placement};
-use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{content_text, hsla, icon, Theme};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -315,7 +315,7 @@ impl FileExistWindow {
                     .text_ellipsis()
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.text_secondary))
-                    .when(!tip.is_empty(), |d| d.tooltip(move |window, cx| Tooltip::view(tip.clone().into(), window, cx)))
+                    .when(!tip.is_empty(), |d| d.tip(tip.clone()))
                     .child(file)
             }));
         sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, false, !enabled), name)
@@ -382,7 +382,7 @@ impl Render for FileExistWindow {
                     .text_ellipsis()
                     .font_family("Cascadia Mono")
                     .font_weight(FontWeight::NORMAL)
-                    .tooltip(move |window, cx| Tooltip::view(path_tip.clone().into(), window, cx))
+                    .tip(path_tip.clone())
                     .child(path.clone()),
             );
 

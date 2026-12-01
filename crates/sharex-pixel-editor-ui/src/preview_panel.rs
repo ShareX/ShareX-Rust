@@ -1,6 +1,7 @@
 //! The Preview panel (`PreviewPanel`): the animation playing at a fixed zoom (or fitted to the panel) while you draw,
 //! with play and pause and the zoom buttons below.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -165,7 +166,7 @@ impl PixelEditorWindow {
             self.preview_panel.timer = None;
         }
         let paused = self.preview_panel.paused;
-        let button = |id: &'static str, key: &'static str, tip: &'static str| controls::icon_button(id, tip, key, 16.0, (28.0, 26.0), false).tooltip(chrome::tooltip(tip));
+        let button = |id: &'static str, key: &'static str, tip: &'static str| controls::icon_button(id, tip, key, 16.0, (28.0, 26.0), false).tip_styled(tip, chrome::tooltip_style());
         let bar = div()
             .flex_none()
             .h(px(footer_height(scale) as f32))

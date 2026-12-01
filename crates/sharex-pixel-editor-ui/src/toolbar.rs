@@ -1,6 +1,7 @@
 //! `ToolbarControl`: the vertical toolbar with the tool groups (a flyout of the group's tools on a right press or a
 //! held press), one or two columns, and the foreground and background colours with their switch and default buttons.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -114,7 +115,7 @@ impl PixelEditorWindow {
                 .rounded(px(3.0))
                 .hover(|s| s.bg(hsla(c::HOVER)))
                 .active(|s| s.bg(hsla(c::PRESSED)))
-                .tooltip(chrome::tooltip(tip))
+                .tip_styled(tip, chrome::tooltip_style())
                 .on_click(cx.listener(|v, _, _, cx| v.toggle_columns(cx)))
                 .child(icon(if two { icons::TOOLBAR_COLLAPSE } else { icons::TOOLBAR_EXPAND }, 12.0, c::TEXT)),
         );
@@ -388,7 +389,7 @@ fn swatch(id: &'static str, color: u32, tip: String) -> gpui::Stateful<gpui::Div
         .border_1()
         .border_color(hsla(SWATCH_OUTLINE))
         .cursor_pointer()
-        .tooltip(chrome::tooltip(tip))
+        .tip_styled(tip, chrome::tooltip_style())
         .child(
             div()
                 .border_1()
@@ -399,7 +400,7 @@ fn swatch(id: &'static str, color: u32, tip: String) -> gpui::Stateful<gpui::Div
 
 /// `CreateWidgetButton`: just the glyph, no chrome (`Button.swatch-icon`).
 fn widget_button(id: &'static str, tip: String, (w, h): (f32, f32), glyph: AnyElement) -> gpui::Stateful<gpui::Div> {
-    sharex_ui::a11y::button(div().id(id), tip.clone()).w(px(w)).h(px(h)).tooltip(chrome::tooltip(tip)).child(glyph)
+    sharex_ui::a11y::button(div().id(id), tip.clone()).w(px(w)).h(px(h)).tip_styled(tip, chrome::tooltip_style()).child(glyph)
 }
 
 /// `CreateSwapIcon`: two arrow heads and the curve between them on an 11px grid, in the text colour.

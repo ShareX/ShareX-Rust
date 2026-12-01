@@ -1,6 +1,7 @@
 //! The window's layout (`ImageEffectsWindow.axaml`): the Presets and Effects panels (320 wide), the options panel
 //! (360), the preview, and the button row.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use super::{ComboId, EffectsModel, ImageEffectsWindow, Mode, IMAGE_EFFECTS_PAGE};
 use crate::image_resizer_window::{image_bounds, paint_checkerboard, section_heading, text_block, tool_panel};
 use gpui::{
@@ -26,7 +27,7 @@ fn picker_button(id: &'static str, icon_key: &'static str, tip: &'static str, en
         .items_center()
         .justify_center()
         .child(sharex_ui::controls::button_icon(icon_key, 16.0, false, enabled, p))
-        .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip_text.clone(), window, cx))
+        .tip(tip_text.clone())
 }
 
 /// A bottom button: an icon and its text.

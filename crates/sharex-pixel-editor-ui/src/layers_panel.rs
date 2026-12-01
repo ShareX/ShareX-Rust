@@ -2,6 +2,7 @@
 //! indent of nested layers, a thumbnail or a group's fold and folder, the name, badges, the lock), dragged to reorder
 //! and with a menu on a right press, and the buttons below.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -297,7 +298,7 @@ impl PixelEditorWindow {
                 let (sw, sh) = (sprite.width() as f32, sprite.height() as f32);
                 let eye = controls::icon_button(("px-layer-eye", id.0 as usize), tr(s::Layers_ToggleVisibility), if visible { icons::EYE } else { icons::EYE_OFF }, 16.0, (28.0, 26.0), false)
                     .opacity(if visible { 1.0 } else { 0.45 })
-                    .tooltip(chrome::tooltip(tr(s::Layers_ToggleVisibility)))
+                    .tip_styled(tr(s::Layers_ToggleVisibility), chrome::tooltip_style())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |v, e: &gpui::ClickEvent, _, cx| {
                         sharex_pixel_editor::commands::toggle_layer_visible(&mut v.editor, id, e.modifiers().alt);
@@ -305,7 +306,7 @@ impl PixelEditorWindow {
                     }));
                 let lock = controls::icon_button(("px-layer-lock", id.0 as usize), tr(s::Layers_ToggleLock), if locked { icons::LOCK } else { icons::LOCK_OPEN }, 12.0, (24.0, 22.0), false)
                     .opacity(if locked { 1.0 } else { 0.3 })
-                    .tooltip(chrome::tooltip(tr(s::Layers_ToggleLock)))
+                    .tip_styled(tr(s::Layers_ToggleLock), chrome::tooltip_style())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.editor.commit_floating();
@@ -352,7 +353,7 @@ impl PixelEditorWindow {
                         .children(image.map(|i| gpui::img(gpui::ImageSource::Render(i)).w(px(sw * fit)).h(px(sh * fit))))
                         .into_any_element()
                 };
-                let badge = |key: &'static str, tip: String| div().id(gpui::SharedString::from(format!("px-badge-{}-{key}", id.0))).tooltip(chrome::tooltip(tip)).child(icon(key, 12.0, accent.accent_text));
+                let badge = |key: &'static str, tip: String| div().id(gpui::SharedString::from(format!("px-badge-{}-{key}", id.0))).tip_styled(tip, chrome::tooltip_style()).child(icon(key, 12.0, accent.accent_text));
                 let mut badges: Vec<AnyElement> = Vec::new();
                 if reference {
                     badges.push(badge(icons::REFERENCE, tr(s::Layers_ReferenceBadge).to_owned()).into_any_element());
@@ -425,7 +426,7 @@ impl PixelEditorWindow {
         let button = |this: &Self, key: &'static str, id: &'static str, cx: &mut Context<Self>| {
             let text = commands::get(id).map(|c| c.text().replace("...", "")).unwrap_or_default();
             controls::icon_button(gpui::SharedString::from(format!("px-layers-{id}")), text.clone(), key, 16.0, (28.0, 26.0), false)
-                .tooltip(chrome::tooltip(text))
+                .tip_styled(text, chrome::tooltip_style())
                 .when(!commands::can_execute(id, &this.editor, host), |d| d.opacity(0.4))
                 .on_click(cx.listener(move |v, _, window, cx| v.execute(id, window, cx)))
         };

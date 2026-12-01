@@ -16,6 +16,22 @@ mod windows_save;
 mod linux_save;
 pub mod native;
 
+/// Puts a control's help text ([`crate::a11y::help_text`]) where each platform's screen readers look for it.
+/// - Windows: AccessKit 0.34 reports a node's placeholder as UI Automation's `HelpText`, the property Avalonia's peers
+///   give `ToolTip.Tip`, and its description as `FullDescription`, which Avalonia leaves empty: the placeholder.
+/// - macOS: the description is the node's `accessibilityHelp`, where Avalonia puts `HelpText` too.
+/// - Linux (X11 and Wayland): the description is AT-SPI's description.
+pub(crate) fn help_text<E: gpui::StatefulInteractiveElement>(element: E, text: gpui::SharedString) -> E {
+    #[cfg(windows)]
+    {
+        element.aria_placeholder(text)
+    }
+    #[cfg(not(windows))]
+    {
+        element.aria_description(text)
+    }
+}
+
 /// The numeric keypad's +, -, * or / (Avalonia's `Key.Add`, `Key.Subtract`, `Key.Multiply`, `Key.Divide`) as GPUI names
 /// them on X11 and Wayland ("add", "subtract", "multiply", "divide": the keysym's name without `KP_`), from a key event's
 /// `key` while the event is being dispatched, where GPUI names them otherwise; `None` for any other key.

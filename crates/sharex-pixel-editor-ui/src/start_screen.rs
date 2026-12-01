@@ -1,6 +1,7 @@
 //! `StartScreen`'s drawing: quick actions, the size templates and the recent files, shown while no sprite is open.
 //! What it lists and how thumbnails are made is in [`crate::start`].
 
+use sharex_ui::tooltip::TooltipExt as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use gpui::{
 };
 use sharex_icons::pixel_editor as icons;
 use sharex_l10n::{pixel_editor as s, tr};
-use sharex_photo_editor_ui::chrome::tooltip;
+use sharex_photo_editor_ui::chrome;
 use sharex_pixel_editor::PixelBuffer;
 use sharex_pixel_editor::settings::EditorSettings;
 use sharex_theme::photo_editor::colors as c;
@@ -199,7 +200,7 @@ fn recent_row(i: usize, path: &Path, date: String, scale: f32, view: &mut PixelE
         .rounded(px(3.0))
         .cursor_pointer()
         .hover(|s| s.bg(hsla(pc::START_CARD_HOVER)))
-        .tooltip(tooltip(path.display().to_string()))
+        .tip_styled(path.display().to_string(), chrome::tooltip_style())
         .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
             cx.stop_propagation();
             v.open_file(&open, window, cx);
@@ -267,7 +268,7 @@ pub(crate) fn render(view: &mut PixelEditorWindow, scale: f32, window: &mut gpui
         .flex()
         .items_center()
         .justify_center()
-        .tooltip(tooltip(tr(s::Start_ClearRecent)))
+        .tip_styled(tr(s::Start_ClearRecent), chrome::tooltip_style())
         .hover(|s| s.bg(hsla(c::HOVER)))
         .on_click(cx.listener(|v, _, _, cx| {
             v.editor.settings.recent_files.clear();

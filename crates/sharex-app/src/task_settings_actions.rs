@@ -2,6 +2,7 @@
 //! (`TaskSettingsWindow`'s `ActionEditorOverlay`): the task's external programs, each turned on or off in the list,
 //! added, edited, duplicated and removed. Running them is `sharex_core::external_program` (TP-12).
 
+use sharex_ui::tooltip::TooltipExt as _;
 use super::{s, Pages, Target};
 use gpui::component::input::InputState;
 use gpui::{
@@ -270,7 +271,7 @@ fn list(t: Target, state: &Entity<ActionsState>, window: &mut Window, cx: &mut A
                     });
                 })
             })
-            .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(tr(m::TaskSettingsWindow_EnableAction).into(), window, cx));
+            .tip(tr(m::TaskSettingsWindow_EnableAction));
         let select_state = state.clone();
         list = list.child(
             sharex_ui::a11y::OptionA11y::new(SharedString::from(action.name.clone()), index, is_selected, false)

@@ -1217,12 +1217,11 @@ impl SettingsView {
             }
             Row::Visible { row, .. } | Row::Searched { row, .. } => self.row(key, row, label_width, window, cx),
             Row::Tip { text, row } => {
-                let text = text.clone();
-                div()
-                    .id(SharedString::from(format!("{key}-tip")))
-                    .tooltip(move |window, cx| crate::tooltip::Tooltip::view(text.clone(), window, cx))
-                    .child(self.row(key, row, label_width, window, cx))
-                    .into_any_element()
+                // The row's control also takes the text as its help text.
+                let id = SharedString::from(format!("{key}-tip"));
+                let control = crate::a11y::with_help(text.clone(), || self.row(key, row, label_width, window, cx));
+                use crate::tooltip::TooltipExt as _;
+                div().id(id).tip(text.clone()).child(control).into_any_element()
             }
             Row::Hint(text) => hint(text.clone(), &p).my(px(self.compact_margin)).into_any_element(),
             Row::Custom(build) => build(window, cx),

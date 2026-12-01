@@ -1,5 +1,6 @@
 //! Pre-recording floating setup toolbar (`ScreenRecorderBarWindow.axaml(.cs)` & `ScreenRecorderBarSettings.cs`).
 
+use sharex_ui::tooltip::TooltipExt as _;
 use super::region_border::{BorderAccent, RegionOutlineWindow};
 use crate::actions_toolbar::{self, Rect, Screen};
 use crate::mouse_highlighter_settings::MouseHighlighterSettings;
@@ -24,7 +25,6 @@ use sharex_ui::flyout::{FlyoutEntry, Toggle};
 use sharex_ui::form;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::slider::Slider;
-use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1029,7 +1029,7 @@ impl ScreenRecorderBarWindow {
             })
             .when(enabled, |d| d.cursor_pointer())
             .text_color(hsla(fg))
-            .tooltip(move |window, cx| Tooltip::view(tooltip_text.clone().into(), window, cx))
+            .tip(tooltip_text.clone())
             .child(icon(glyph, 16.0, fg));
 
         if show_labels {
@@ -1074,7 +1074,7 @@ impl ScreenRecorderBarWindow {
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover_bg))
             .cursor_pointer()
-            .tooltip(move |window, cx| Tooltip::view(tip.clone().into(), window, cx))
+            .tip(tip.clone())
             .child(icon(i::CHEVRON_DOWN, 14.0, p.text))
     }
 
@@ -1166,9 +1166,7 @@ impl ScreenRecorderBarWindow {
             .flex()
             .items_center()
             .justify_center()
-            .tooltip(|window, cx| {
-                Tooltip::view(tr(m::ScreenRecorderBar_RefreshDevices).into(), window, cx)
-            })
+            .tip(tr(m::ScreenRecorderBar_RefreshDevices))
             .child(icon(i::REFRESH, 15.0, p.text))
             .on_click(cx.listener(|this, _, window, cx| this.refresh_sources(window, cx)));
 
@@ -1831,9 +1829,7 @@ impl Render for ScreenRecorderBarWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.request_record(window, cx)))
             })
             .when(!can_record, |d| d.opacity(0.35))
-            .tooltip(|window, cx| {
-                Tooltip::view(tr(m::ScreenRecorderBar_Record).into(), window, cx)
-            })
+            .tip(tr(m::ScreenRecorderBar_Record))
             .child(icon(i::CIRCLE, 16.0, Rgba8::WHITE))
             .when(show_labels, |d| {
                 d.child(div().whitespace_nowrap().child(tr(m::ScreenRecorderBar_Record)))
@@ -2034,9 +2030,7 @@ impl Render for ScreenRecorderBarWindow {
             .items_center()
             .gap(px(6.0))
             .text_color(hsla(p.text))
-            .tooltip(|window, cx| {
-                Tooltip::view(tr(m::ScreenRecorderBar_Options).into(), window, cx)
-            })
+            .tip(tr(m::ScreenRecorderBar_Options))
             .child(icon(i::SETTINGS, 16.0, p.text))
             .when(show_labels, |d| {
                 d.child(div().whitespace_nowrap().child(tr(m::ScreenRecorderBar_Options)))
@@ -2056,9 +2050,7 @@ impl Render for ScreenRecorderBarWindow {
             .justify_center()
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
-            .tooltip(|window, cx| {
-                Tooltip::view(tr(m::TaskSettingsWindow_Cancel).into(), window, cx)
-            })
+            .tip(tr(m::TaskSettingsWindow_Cancel))
             .child(icon(i::CLOSE, 16.0, p.text))
             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)));
 
@@ -2147,9 +2139,7 @@ impl Render for ScreenRecorderBarWindow {
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
-                .tooltip(|window, cx| {
-                    Tooltip::view(tr(m::ActionsToolbarWindow_Close).into(), window, cx)
-                })
+                .tip(tr(m::ActionsToolbarWindow_Close))
                 .child(icon(i::CLOSE, 15.0, p.text))
                 .on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx)));
 

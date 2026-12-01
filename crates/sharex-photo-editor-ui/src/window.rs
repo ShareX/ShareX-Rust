@@ -3,6 +3,7 @@
 //! (`PhotoEditorWindow.cs`), opening and closing (`PhotoEditorWindow.Lifetime.cs`) and the start screen shown while
 //! no document is open.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::canvas::{self, CanvasFrame, CanvasGeometry, RulerFrame};
 use crate::documents::{self, DocumentEntry};
 use crate::layout::{self, ScreenMode, WindowShown};
@@ -122,6 +123,9 @@ pub fn tooltip_style() -> sharex_ui::tooltip::TooltipStyle {
         radius: 2.0,
         padding: [7.0, 4.0, 7.0, 4.0],
         max_width: 360.0,
+        // The theme's `TextBlock` style: 12px, Normal.
+        text_size: 12.0,
+        weight: gpui::FontWeight::NORMAL,
     }
 }
 
@@ -148,7 +152,7 @@ pub(crate) fn bar_tips_hidden() -> bool {
 /// element, GPUI drops a pending or shown one.
 pub(crate) trait BarTip: gpui::StatefulInteractiveElement + Sized {
     fn bar_tip(self, text: impl Into<SharedString>) -> Self {
-        if bar_tips_hidden() { self } else { self.tooltip(tooltip(text)) }
+        if bar_tips_hidden() { self } else { sharex_ui::tooltip::TooltipExt::tip_styled(self, text, tooltip_style()) }
     }
 }
 
@@ -955,7 +959,7 @@ pub fn caption_button(id: &'static str, tip: &'static str, path: &str, area: Win
         .window_control_area(area)
         .hover(move |s| s.bg(hsla(hover)))
         .active(move |s| s.bg(hsla(pressed)))
-        .tooltip(tooltip(tip))
+        .tip_styled(tip, tooltip_style())
         .child(glyphs)
 }
 
@@ -1176,7 +1180,7 @@ impl PhotoEditorWindow {
                 .justify_center()
                 .opacity(if active { 1.0 } else { 0.6 })
                 .hover(|s| s.bg(hsla(c::HOVER)))
-                .tooltip(tooltip(tr(s::EditorCommands_Close)))
+                .tip_styled(tr(s::EditorCommands_Close), tooltip_style())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |v, _, window, cx| {
                     cx.stop_propagation();
@@ -1197,7 +1201,7 @@ impl PhotoEditorWindow {
                     .cursor_pointer()
                     .bg(hsla(if active { c::CHROME } else { c::TAB_INACTIVE }))
                     .when(active, |d| d.border_t_2().border_color(hsla(accent)))
-                    .tooltip(tooltip(tip))
+                    .tip_styled(tip, tooltip_style())
                     // The busy overlay is modal: a tool's slow work belongs to the document shown.
                     .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| {
                         if !v.tools.busy {

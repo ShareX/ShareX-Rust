@@ -7,6 +7,7 @@
 //! WebP and JPEG chroma subsampling are what the logic crate does today (spec gap #157): lossy WebP shows no preview
 //! and Convert reports the encoder's error; the subsampling choice is kept but the output is 4:4:4.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::image_resizer_window::{
     image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, path_text, row_label,
     section_heading, text_block, tool_panel, ImageList,
@@ -29,7 +30,6 @@ use sharex_tools::image_converter::{
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
-use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form, form::combo_list, hsla, icon, slider::Slider, Theme};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -468,7 +468,7 @@ impl ImageConverterWindow {
             _ => None,
         };
         if let Some(hint) = hint {
-            button = button.aria_description(hint).tooltip(move |w, cx| Tooltip::view(hint.into(), w, cx));
+            button = button.aria_description(hint).tip(hint);
         }
         let select = std::rc::Rc::new(fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
             this.open_combo = None;
@@ -500,7 +500,7 @@ impl ImageConverterWindow {
 
     /// A row label with a tooltip (`ToolTip.Tip`), wrapping in its column like the `TextWrapping="Wrap"` labels.
     fn hint_label(id: &'static str, text: &'static str, hint: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
-        row_label(text, p).id(id).tooltip(move |w, cx| Tooltip::view(hint.into(), w, cx))
+        row_label(text, p).id(id).tip(hint)
     }
 
     /// A `Grid ColumnDefinitions="110,*,Auto"` row: the label, a slider in the `*` column and its value.
@@ -524,7 +524,7 @@ impl ImageConverterWindow {
                 div()
                     .id(SharedString::from(format!("{id}-slider")))
                     .flex_1()
-                    .when_some(hint, |d, hint| d.tooltip(move |w, cx| Tooltip::view(hint.into(), w, cx)))
+                    .when_some(hint, |d, hint| d.tip(hint))
                     .child(slider),
             )
             .child(div().min_w(px(40.0)).child(text))

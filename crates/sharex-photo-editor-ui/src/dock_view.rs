@@ -3,6 +3,7 @@
 //! share it, as their C# docks differ only in the panels, the menu's texts and its last item: each window is a
 //! [`DockHost`] that gives the panels' titles and bodies and the texts.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::dock;
 use crate::settings::PanelGroupLayout;
 use gpui::prelude::FluentBuilder;
@@ -370,7 +371,7 @@ fn group_view<V: DockHost>(v: &mut V, index: usize, window: &mut Window, cx: &mu
         .rounded(px(3.0))
         .hover(|s| s.bg(hsla(c::HOVER)))
         .child(icon(texts.menu_icon, 12.0, c::TEXT))
-        .tooltip(crate::window::tooltip(texts.menu_tip))
+        .tip_styled(texts.menu_tip, crate::window::tooltip_style())
         .when_some(menu_target, |d, id| {
             d.on_click(cx.listener(move |v: &mut V, e: &gpui::ClickEvent, window, cx| {
                 open_dock_menu(v, index, id.clone(), e.position(), window, cx);

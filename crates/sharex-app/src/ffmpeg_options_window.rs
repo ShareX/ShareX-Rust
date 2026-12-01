@@ -3,6 +3,7 @@
 //! Like-for-like GPUI port with four tabs (Sources, Video, Audio, Advanced), per-codec settings panels,
 //! FFmpeg binary browse/test, device enumeration, reset confirmation, and live command preview.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
@@ -28,7 +29,7 @@ use sharex_record::PixelRect;
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::{button_frame, disabled_foreground, ButtonContent};
-use sharex_ui::{accent_gradient, dialog, fields, form, hsla, icon, tooltip::Tooltip, Theme};
+use sharex_ui::{accent_gradient, dialog, fields, form, hsla, icon, Theme};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -1211,7 +1212,7 @@ impl FfmpegOptionsWindow {
             .gap(px(8.0))
             .child(icon(i::RESET, 15.0, p.text))
             .child(tr(sc::FFmpegOptionsWindow_Reset_options))
-            .tooltip(move |window, cx| Tooltip::view(tip.into(), window, cx))
+            .tip(tip)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.model.reset_confirm_open = true;
                 cx.notify();
@@ -1361,7 +1362,7 @@ impl FfmpegOptionsWindow {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .tooltip(move |window, cx| Tooltip::view(browse_tip.into(), window, cx))
+                        .tip(browse_tip)
                         .child(icon(
                             i::FOLDER_OPEN,
                             16.0,

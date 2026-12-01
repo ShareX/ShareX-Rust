@@ -5,6 +5,7 @@
 //! The editor state the tools act on ([`Editor`], [`ToolManager`]) lives here from the start; the canvas, toolbar,
 //! panels, timeline and menus that draw it come in the later parts of #125.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -580,7 +581,7 @@ impl PixelEditorWindow {
             .items_center()
             .justify_center()
             .hover(|s| s.bg(hsla(c::HOVER)))
-            .tooltip(chrome::tooltip(search_tip))
+            .tip_styled(search_tip, chrome::tooltip_style())
             .on_click(cx.listener(|v, _, window, cx| v.execute("help.commandPalette", window, cx)))
             .child(icon(icons::ZOOM, pm::SEARCH_ICON_SIZE, c::TEXT));
         let close = cx.listener(|v, _, window, cx| v.close(window, cx));
@@ -666,7 +667,7 @@ impl PixelEditorWindow {
                     .opacity(if is_active { 1.0 } else { pm::TAB_CLOSE_INACTIVE_OPACITY })
                     .hover(|s| s.bg(hsla(c::HOVER)))
                     .active(|s| s.bg(hsla(c::PRESSED)))
-                    .tooltip(chrome::tooltip(tr(s::Command_Close).to_owned()))
+                    .tip_styled(tr(s::Command_Close).to_owned(), chrome::tooltip_style())
                     // The button takes its own press, so the tab under it isn't shown first.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |v, _, window, cx| v.close_tab(i, window, cx)))
@@ -684,7 +685,7 @@ impl PixelEditorWindow {
                     .items_center()
                     .gap(px(pm::TAB_SPACING))
                     .cursor_pointer()
-                    .tooltip(chrome::tooltip(tip))
+                    .tip_styled(tip, chrome::tooltip_style())
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, window, cx| v.close_tab(i, window, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| v.press_tab(i, cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, _, cx| v.press_tab(i, cx)))
@@ -916,14 +917,14 @@ impl Render for PixelEditorWindow {
                         .flex_none()
                         .flex()
                         .child(div().flex_none().size(px(pm::RULER_SIZE)).bg(hsla(c::GUTTER)))
-                        .child(div().id("px-ruler-top").flex_1().min_w_0().tooltip(chrome::tooltip(tip.clone())).child(rulers::element(entity.clone(), false, top))),
+                        .child(div().id("px-ruler-top").flex_1().min_w_0().tip_styled(tip.clone(), chrome::tooltip_style()).child(rulers::element(entity.clone(), false, top))),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_h_0()
                         .flex()
-                        .child(div().id("px-ruler-left").flex_none().h_full().tooltip(chrome::tooltip(tip)).child(rulers::element(entity, true, left)))
+                        .child(div().id("px-ruler-left").flex_none().h_full().tip_styled(tip, chrome::tooltip_style()).child(rulers::element(entity, true, left)))
                         .child(div().flex_1().min_w_0().h_full().child(canvas)),
                 )
                 .into_any_element()

@@ -180,9 +180,42 @@ fn non_empty(name: SharedString) -> Option<SharedString> {
 }
 
 /// Names `element` (a combo box or a text box after its label, a button after its tooltip), unless `name` is empty.
+/// Inside [`with_help`], it also takes that help text.
 pub fn name<E: StatefulInteractiveElement>(element: E, name: impl Into<SharedString>) -> E {
+    let element = scoped_help(element);
     match non_empty(name.into()) {
         Some(name) => element.aria_label(name),
+        None => element,
+    }
+}
+
+/// Gives `element` `text` as its help text, as Avalonia gives a control's `ToolTip.Tip` to screen readers
+/// (`AutomationProperties.HelpText`): UI Automation's `HelpText` on Windows, the accessibility help on macOS and the
+/// description on Linux. A no-op on an element that isn't a node (no id or no role).
+pub fn help_text<E: StatefulInteractiveElement>(element: E, text: impl Into<SharedString>) -> E {
+    match non_empty(text.into()) {
+        Some(text) => crate::sys::help_text(element, text),
+        None => element,
+    }
+}
+
+thread_local! {
+    /// The help text [`with_help`] hands the controls built inside it.
+    static SCOPED_HELP: std::cell::RefCell<Option<SharedString>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Builds a settings row with a tooltip (`Row(label, editor, tooltip)`, `ToolTip.SetTip` on the editor): the control
+/// nodes `build` makes with [`name`], [`check_box`] or [`RangeA11y::apply`] get `text` as their help text.
+pub fn with_help<R>(text: SharedString, build: impl FnOnce() -> R) -> R {
+    let outer = SCOPED_HELP.with(|h| h.replace(Some(text)));
+    let built = build();
+    SCOPED_HELP.with(|h| *h.borrow_mut() = outer);
+    built
+}
+
+fn scoped_help<E: StatefulInteractiveElement>(element: E) -> E {
+    match SCOPED_HELP.with(|h| h.borrow().clone()) {
+        Some(text) => help_text(element, text),
         None => element,
     }
 }
@@ -267,7 +300,7 @@ pub fn button<E: StatefulInteractiveElement>(element: E, name: impl Into<SharedS
 
 /// Makes `element` a `CheckBox` named `name`, checked or not.
 pub fn check_box<E: StatefulInteractiveElement>(element: E, name: impl Into<SharedString>, checked: bool) -> E {
-    ControlA11y::check_box(name, checked).apply(element)
+    ControlA11y::check_box(name, checked).apply(scoped_help(element))
 }
 
 /// Makes `element` a toggle switch named `name`, on or off.
@@ -338,7 +371,7 @@ impl RangeA11y {
     /// Puts `role` (`Slider`, or `SpinButton` for a number box), the name and the range on `element`, with
     /// `on_step` answering Increment (`true`) and Decrement (`false`).
     pub fn apply<E: StatefulInteractiveElement>(self, element: E, role: Role, on_step: std::rc::Rc<dyn Fn(bool, &mut Window, &mut App)>) -> E {
-        let mut element = element
+        let mut element = scoped_help(element)
             .role(role)
             .aria_numeric_value(self.value)
             .aria_min_numeric_value(self.min)

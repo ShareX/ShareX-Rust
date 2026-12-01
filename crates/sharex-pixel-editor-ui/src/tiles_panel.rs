@@ -1,6 +1,7 @@
 //! The Tiles panel (`TilesPanel`): the tiles of the active tilemap layer as 34px boxes (a press picks it for the Tile
 //! Stamp tool), the shared-edits check, and the bar below; without a tilemap layer, how to make one.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use gpui::{AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px};
 use sharex_icons::pixel_editor as icons;
 use sharex_l10n::{pixel_editor as s, tr};
@@ -33,7 +34,7 @@ impl PixelEditorWindow {
         let info = set.as_ref().map(|t| {
             tr(s::Tiles_Info).replace("{0}", &(t.tiles.len() as i32 - 1).to_string()).replace("{1}", &t.tile_width.to_string()).replace("{2}", &t.tile_height.to_string())
         });
-        let button = |id: &'static str, key: &'static str, tip: String| controls::icon_button(id, tip.clone(), key, 12.0, (24.0, 22.0), false).tooltip(chrome::tooltip(tip));
+        let button = |id: &'static str, key: &'static str, tip: String| controls::icon_button(id, tip.clone(), key, 12.0, (24.0, 22.0), false).tip_styled(tip, chrome::tooltip_style());
         let bar = div()
             .flex_none()
             .h(px(26.0))
@@ -108,7 +109,7 @@ impl PixelEditorWindow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .tooltip(chrome::tooltip(tip))
+                            .tip_styled(tip, chrome::tooltip_style())
                             .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| {
                                 v.editor.set_selected_tile(i as i32);
                                 if v.tools.active_id() != ToolId::TileStamp {
@@ -147,7 +148,7 @@ impl PixelEditorWindow {
             .mx(px(6.0))
             .my(px(2.0))
             .text_size(px(11.0))
-            .tooltip(chrome::tooltip(tr(s::Tiles_EditsShared_Tip)))
+            .tip_styled(tr(s::Tiles_EditsShared_Tip), chrome::tooltip_style())
         });
         div().size_full().flex().flex_col().child(div().flex_1().min_h_0().flex().flex_col().child(body)).children(shared).child(bar).into_any_element()
     }

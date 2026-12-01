@@ -2,6 +2,7 @@
 //! `AnalyzeImageOptionsViewModel`): the provider, its API key and model, and the window's behaviour, edited on a copy
 //! that Save hands back. A modal dialog of the Analyze image window, centred on it.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::analyze_image_window::{auto_combo, heading, provider, request_settings, send, tool_panel};
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState};
@@ -540,7 +541,7 @@ impl Render for OptionsDialog {
                 self.icon_button("analyze-api-key-page", i::KEY, tr(t::AnalyzeImageOptionsWindow_API_key_page), true, &p, |this, _, _| {
                     sharex_core::shell::open_url(ai::api_key_page(provider(this.options.provider)))
                 }, cx)
-                .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(tr(t::AnalyzeImageOptionsWindow_Get_API_key).into(), window, cx)),
+                .tip(tr(t::AnalyzeImageOptionsWindow_Get_API_key)),
             );
         let o = &self.options;
         let behavior = tool_panel(&p)

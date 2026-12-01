@@ -3,6 +3,7 @@
 
 
 
+use sharex_ui::tooltip::TooltipExt as _;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, anchored,
@@ -222,7 +223,7 @@ impl PixelEditorWindow {
                     .h_auto()
                     .px(px(5.0))
                     .py(px(3.0))
-                    .tooltip(chrome::tooltip(tr(tool.title()).to_owned()))
+                    .tip_styled(tr(tool.title()).to_owned(), chrome::tooltip_style())
                     .child(icon(icons::CHEVRON_DOWN, 10.0, c::TEXT))
                     .gap(px(3.0))
                     .on_click(cx.listener(|v, _, _, cx| v.open_preset_menu(cx))),
@@ -249,7 +250,7 @@ impl PixelEditorWindow {
         let toggles = view_toggles(&self.editor.settings).into_iter().enumerate().map(|(i, t)| match t {
             None => controls::vsep().into_any_element(),
             Some((key, tip, on, id)) => controls::icon_button(("px-view-toggle", i), tip.clone(), key, 16.0, (26.0, 24.0), on)
-                .tooltip(chrome::tooltip(tip))
+                .tip_styled(tip, chrome::tooltip_style())
                 .on_click(cx.listener(move |v, _, window, cx| v.execute(id, window, cx)))
                 .into_any_element(),
         });
@@ -280,7 +281,7 @@ impl PixelEditorWindow {
             .px(px(5.0))
             .py(px(3.0))
             .gap(px(4.0))
-            .tooltip(chrome::tooltip(name))
+            .tip_styled(name, chrome::tooltip_style())
             .child(div().size(px(16.0)).children(image.map(|i| gpui::img(gpui::ImageSource::Render(i)).size(px(16.0)))))
             .child(icon(icons::CHEVRON_DOWN, 10.0, c::TEXT))
             .on_click(cx.listener(|v, _, window, cx| v.open_brush_menu(window, cx)))
@@ -440,7 +441,7 @@ impl PixelEditorWindow {
                     let _ = view.update(cx, |w, cx| set(w, v, window, cx));
                 });
                 match tip {
-                    Some(tip) => check.tooltip(chrome::tooltip(tip)).into_any_element(),
+                    Some(tip) => check.tip_styled(tip, chrome::tooltip_style()).into_any_element(),
                     None => check.into_any_element(),
                 }
             }
@@ -452,7 +453,7 @@ impl PixelEditorWindow {
                 .children(items.into_iter().enumerate().map(|(j, (key, tip))| {
                     let set = set.clone();
                     controls::icon_button(("px-option-choice", i * 16 + j), tip.clone(), key, 16.0, (26.0, 24.0), j == selected)
-                        .tooltip(chrome::tooltip(tip))
+                        .tip_styled(tip, chrome::tooltip_style())
                         .on_click(cx.listener(move |v, _, window, cx| set(v, j as i32, window, cx)))
                 }))
                 .into_any_element(),
@@ -460,7 +461,7 @@ impl PixelEditorWindow {
                 .on_click(cx.listener(move |v, _, window, cx| click(v, window, cx)))
                 .into_any_element(),
             Item::IconButton { icon: key, tip, click } => controls::icon_button(("px-option-icon", i), tip.clone(), key, 16.0, (24.0, 24.0), false)
-                .tooltip(chrome::tooltip(tip))
+                .tip_styled(tip, chrome::tooltip_style())
                 .on_click(cx.listener(move |v, _, window, cx| click(v, window, cx)))
                 .into_any_element(),
             Item::ColorButton { label, color, set } => {

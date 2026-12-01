@@ -1,7 +1,8 @@
 //! `StartScreen`: shown in the canvas area while no document is open. Quick actions on the left (New file, Open, new
 //! from the clipboard or a screenshot), the recent files on the right as a list or as tiles.
 
-use crate::window::{tooltip, PhotoEditorWindow};
+use sharex_ui::tooltip::TooltipExt as _;
+use crate::window::PhotoEditorWindow;
 use gpui::{
     div, img, prelude::FluentBuilder, px, AppContext, Context, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
     ObjectFit, ParentElement, RenderImage, StatefulInteractiveElement, Styled, StyledImage,
@@ -163,7 +164,7 @@ fn header_button(id: &'static str, icon_key: &'static str, tip: &'static str, en
         .flex()
         .items_center()
         .justify_center()
-        .tooltip(tooltip(tip))
+        .tip_styled(tip, crate::window::tooltip_style())
         .when(enabled, |d| d.hover(|s| s.bg(hsla(c::HOVER))).active(|s| s.bg(hsla(c::PRESSED))))
         .when(!enabled, |d| d.opacity(0.4))
         .child(icon(icon_key, 16.0, c::TEXT))
@@ -189,7 +190,7 @@ fn clickable(id: (&'static str, usize), path: &Path, cx: &mut Context<PhotoEdito
         .rounded(px(3.0))
         .cursor_pointer()
         .hover(|s| s.bg(hsla(c::START_CARD_HOVER)))
-        .tooltip(tooltip(path.display().to_string()))
+        .tip_styled(path.display().to_string(), crate::window::tooltip_style())
         .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
             cx.stop_propagation();
             v.open_file(&open, window, cx);

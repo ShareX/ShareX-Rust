@@ -2,6 +2,7 @@
 //! (search, new, import, duplicate, export, remove, export all, clear all) and the editor of the selected uploader
 //! with its Overview, Request, Body, Response and Test sections. Changes apply immediately.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::Sizable as _;
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
@@ -20,7 +21,6 @@ use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use sharex_ui::form::{check_box, combo_list};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::text_area::{text_area_box, VerticalContent};
-use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::custom::{syntax::Parser, CustomUploaderBody, CustomUploaderDestinationType as Dest, HttpMethod};
 use sharex_uploaders::http::ResponseInfo;
@@ -1422,7 +1422,7 @@ impl CustomUploaderSettings {
             .px(px(7.0))
             .gap(px(4.0))
             .cursor_pointer()
-            .tooltip(|window, cx| Tooltip::view("Insert syntax token".into(), window, cx))
+            .tip("Insert syntax token")
             .child(icon(i::BRACES, 14.0, icon_fg))
             .child(icon(i::CHEVRON_DOWN, 10.0, chevron_fg))
             .on_click(cx.listener(move |this, _, window, cx| {
