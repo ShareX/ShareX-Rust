@@ -1071,7 +1071,7 @@ fn paragraphs(text: &str) -> Vec<&str> {
 /// `shaper` is a [`gpui::WindowTextSystem`] over the app's text system: the toast measures before its window exists.
 fn pen_positions(paragraph: &str, font: &gpui::Font, size: f32, shaper: &gpui::WindowTextSystem) -> Vec<(usize, f32)> {
     let run = gpui::TextRun { len: paragraph.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-    let layout = shaper.layout_line(paragraph.to_string(), px(size), &[run], None);
+    let layout = shaper.layout_line(paragraph, px(size), &[run], None);
     let mut pen: Vec<(usize, f32)> = layout.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.index, f32::from(g.position.x)))).collect();
     // A cluster of several glyphs starts where its first glyph does.
     pen.sort_by_key(|p| p.0);
