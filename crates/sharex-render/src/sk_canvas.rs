@@ -236,6 +236,12 @@ impl Canvas {
         &self.pixels
     }
 
+    /// The pixels to draw on by other means (an image, a blurred layer) between the canvas's own draws: premultiplied,
+    /// or straight on an unpremultiplied canvas ([`Canvas::is_unpremul`]).
+    pub fn pixels_mut(&mut self) -> &mut [Pm] {
+        &mut self.pixels
+    }
+
     pub fn into_pixels(self) -> Vec<Pm> {
         self.pixels
     }
@@ -387,6 +393,25 @@ impl Canvas {
             Clip::Aa { bounds, .. } => (*bounds, true),
         };
         let writes = scan::fill_sk_path_writes(path, rule, false, anti_alias, self.width, self.height, clip_rect, through_aa_clip);
+        self.apply(&writes, color, through_aa_clip);
+    }
+
+    /// `color` drawn through an A8 coverage mask of `mask_w` columns whose top-left pixel is at (`left`, `top`), as a
+    /// draw with a mask filter ends (`SkMaskFilterBase::filterPath`: the filtered mask through the blitter's
+    /// `blitMask`), Source Over through the clip.
+    pub fn fill_mask(&mut self, left: i32, top: i32, mask_w: u32, mask: &[u8], color: [u8; 4]) {
+        if color[3] == 0 || mask_w == 0 || self.clipped_out() {
+            return;
+        }
+        let through_aa_clip = matches!(self.clip, Clip::Aa { .. });
+        let (w, h) = (self.width as i32, self.height as i32);
+        let writes: Vec<Write> = mask
+            .iter()
+            .enumerate()
+            .filter(|&(_, &a)| a != 0)
+            .map(|(i, &alpha)| Write { x: left + (i as u32 % mask_w) as i32, y: top + (i as u32 / mask_w) as i32, alpha, op: Op::Mask })
+            .filter(|wr| wr.x >= 0 && wr.y >= 0 && wr.x < w && wr.y < h)
+            .collect();
         self.apply(&writes, color, through_aa_clip);
     }
 

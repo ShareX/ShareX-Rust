@@ -45,6 +45,23 @@ fn main() {
                 println!("{}	{}", d.id, start.elapsed().as_millis());
             }
         }
+        Some("alt") => {
+            let def = effects::find(&args[1]).expect("effect");
+            let mut out = Vec::new();
+            for p in def.params.iter() {
+                let s = match p.kind {
+                    ParamKind::Slider { max, default, tick, snap, .. } => format!("{}", if snap && tick > 0.0 { default + ((max - default) / 4.0 / tick).round_ties_even() * tick } else { default + (max - default) / 4.0 }),
+                    ParamKind::Number { max, default, .. } => format!("{}", default + ((max - default) / 4.0).round_ties_even()),
+                    ParamKind::Toggle { default } => format!("{}", !default),
+                    ParamKind::Choice { options, .. } => format!("{}", options.len() - 1),
+                    ParamKind::Color { .. } => "#B40AC81E".into(),
+                    ParamKind::Text { .. } => "Abc".into(),
+                    ParamKind::FilePath { default } => default.into(),
+                };
+                out.push(format!("{}={}", p.key, s));
+            }
+            println!("{}", out.join(" "));
+        }
         Some("run") => run(&args[1], &args[2], &args[3], &args[4..]),
         Some("diff") => diff(&args[1], &args[2], args.get(3).map(String::as_str)),
         Some("list") => {

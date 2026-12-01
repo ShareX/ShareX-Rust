@@ -217,6 +217,14 @@ pub fn new_canvas(width: u32, height: u32) -> sharex_render::sk_canvas::Canvas {
     }
 }
 
+/// A tiny-skia view of a premultiplied canvas's pixels, to draw what the canvas does not (images, shaders, blurred
+/// layers) in between its own draws.
+pub fn canvas_pixmap(canvas: &mut sharex_render::sk_canvas::Canvas) -> tiny_skia::PixmapMut<'_> {
+    assert!(!canvas.is_unpremul(), "tiny-skia draws premultiplied pixels");
+    let (w, h) = (canvas.width(), canvas.height());
+    tiny_skia::PixmapMut::from_bytes(canvas.pixels_mut().as_flattened_mut(), w, h).expect("non-empty size")
+}
+
 /// A straight-alpha copy of a canvas's pixels.
 pub fn from_canvas(canvas: &sharex_render::sk_canvas::Canvas) -> RgbaImage {
     if canvas.is_unpremul() {

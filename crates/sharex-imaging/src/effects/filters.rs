@@ -3424,45 +3424,18 @@ fn chrome_metallic_border(source: &RgbaImage, v: &Values) -> RgbaImage {
 // ---------------------------------------------------------------------------------------------------------------------
 // Circuit board border
 
-/// A stroke drawn with `SKMaskFilter.CreateBlur(Normal, sigma)`: its coverage blurred, then `color` drawn through it,
-/// source over, inside the clip rectangle (`clip`, whole pixels: left, top, right, bottom).
-fn draw_blurred_stroke(canvas: &mut Pixmap, path: &tiny_skia::Path, stroke: &tiny_skia::Stroke, sigma: f32, color: Px, clip: (i32, i32, i32, i32)) {
+/// A stroke drawn on a canvas with `SKMaskFilter.CreateBlur(Normal, sigma)`: the outline's coverage, blurred, then
+/// `color` drawn through it (`blitMask`) inside the canvas's clip.
+fn canvas_blurred_stroke(canvas: &mut sharex_render::sk_canvas::Canvas, path: &tiny_skia::Path, stroke: &tiny_skia::Stroke, sigma: f32, color: Px) {
     let Some(outline) = path.stroke(stroke, 1.0) else { return };
     let reach = blur_reach(sigma) as i32 + 1;
     let b = outline.bounds();
-    let x0 = (b.left().floor() as i32 - reach).max(clip.0);
-    let y0 = (b.top().floor() as i32 - reach).max(clip.1);
-    let x1 = (b.right().ceil() as i32 + reach).min(clip.2);
-    let y1 = (b.bottom().ceil() as i32 + reach).min(clip.3);
-    // The blur reads coverage past the clip, so rasterize the whole reach and cut after blurring.
     let (mx0, my0) = (b.left().floor() as i32 - reach, b.top().floor() as i32 - reach);
     let (mw, mh) = ((b.right().ceil() as i32 + reach - mx0).max(1) as u32, (b.bottom().ceil() as i32 + reach - my0).max(1) as u32);
-    if x1 <= x0 || y1 <= y0 {
-        return;
-    }
-    let Some(mut mask) = tiny_skia::Mask::new(mw, mh) else { return };
-    mask.fill_path(&outline, tiny_skia::FillRule::Winding, true, tiny_skia::Transform::from_translate(-mx0 as f32, -my0 as f32));
-    blur_alpha(mask.data_mut(), mw as usize, mh as usize, sigma, sigma);
-    let data = mask.data();
-    let cw = canvas.width() as i32;
-    let pixels = canvas.pixels_mut();
-    let ca = color[3] as f32 / 255.0;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let m = data[((y - my0) as u32 * mw + (x - mx0) as u32) as usize];
-            if m == 0 {
-                continue;
-            }
-            let sa = ca * m as f32 / 255.0;
-            let d = pixels[(y * cw + x) as usize];
-            let blend = |s: u8, dc: u8| (s as f32 * sa + dc as f32 * (1.0 - sa)).round().clamp(0.0, 255.0) as u8;
-            let a = (sa * 255.0 + d.alpha() as f32 * (1.0 - sa)).round().clamp(0.0, 255.0) as u8;
-            let (r, g, bl) = (blend(color[0], d.red()), blend(color[1], d.green()), blend(color[2], d.blue()));
-            if let Some(p) = tiny_skia::PremultipliedColorU8::from_rgba(r.min(a), g.min(a), bl.min(a), a) {
-                pixels[(y * cw + x) as usize] = p;
-            }
-        }
-    }
+    let sk = sharex_render::sk_path::SkPath::from_path(&outline).translated(-mx0 as f32, -my0 as f32);
+    let mut mask = sharex_render::scan::fill_sk_path_mask(&sk, FillRule::Winding, false, true, mw, mh);
+    blur_alpha(&mut mask, mw as usize, mh as usize, sigma, sigma);
+    canvas.fill_mask(mx0, my0, mw, &mask, color);
 }
 
 fn line(x1: f32, y1: f32, x2: f32, y2: f32) -> Option<tiny_skia::Path> {
@@ -3473,6 +3446,7 @@ fn line(x1: f32, y1: f32, x2: f32, y2: f32) -> Option<tiny_skia::Path> {
 }
 
 fn circuit_board_border(source: &RgbaImage, v: &Values) -> RgbaImage {
+    use sharex_render::sk_path::SkPath;
     const SEED: i32 = 8157;
     let border = clamp_i(v.int("border_size"), 20, 300);
     let density = v.f32("trace_density").clamp(10.0, 100.0) / 100.0;
@@ -3481,15 +3455,14 @@ fn circuit_board_border(source: &RgbaImage, v: &Values) -> RgbaImage {
     let glow = v.bool("glow");
     let (sw, sh) = (source.width() as i32, source.height() as i32);
     let (nw, nh) = (sw + border * 2, sh + border * 2);
-    let mut canvas = Pixmap::new(nw as u32, nh as u32).expect("non-empty size");
+    // `new SKBitmap(w, h)`: premultiplied whatever the source.
+    let mut canvas = sharex_render::sk_canvas::Canvas::new(nw as u32, nh as u32);
     let b = border as f32;
     let (fw, fh, fsh) = (nw as f32, nh as f32, sh as f32);
-    let mut board_paint = paint(board);
-    board_paint.anti_alias = false;
     for (x, y, w, h) in [(0.0, 0.0, fw, b), (0.0, fh - b, fw, b), (0.0, b, b, fsh), (fw - b, b, b, fsh)] {
-        if let Some(r) = tiny_skia::Rect::from_xywh(x, y, w, h) {
-            canvas.fill_rect(r, &board_paint, tiny_skia::Transform::identity(), None);
-        }
+        let mut r = SkPath::new();
+        r.add_rect(x, y, x + w, y + h, 0);
+        canvas.fill_path(&r, FillRule::Winding, board, false);
     }
     let trace_w = (b * 0.045).max(1.5);
     let pad_r = trace_w * 1.8;
@@ -3497,26 +3470,31 @@ fn circuit_board_border(source: &RgbaImage, v: &Values) -> RgbaImage {
     let glow_color = [trace[0], trace[1], trace[2], 45];
     let glow_stroke = tiny_skia::Stroke { width: trace_w * 3.5, ..Default::default() };
     let trace_stroke = round_stroke(trace_w);
-    let trace_paint = paint(trace);
-    let hole_paint = paint(board);
     let bands = [
         (0.0, 0.0, fw, b, true, SEED ^ 0x1A),
         (0.0, fh - b, fw, b, true, SEED ^ 0x2B),
         (0.0, b, b, fsh, false, SEED ^ 0x3C),
         (fw - b, b, b, fsh, false, SEED ^ 0x4D),
     ];
-    let id = tiny_skia::Transform::identity();
+    let sk_line = |x1: f32, y1: f32, x2: f32, y2: f32| {
+        let mut p = SkPath::new();
+        p.move_to(x1, y1);
+        p.line_to(x2, y2);
+        p
+    };
+    let circle = |canvas: &mut sharex_render::sk_canvas::Canvas, x: f32, y: f32, r: f32, c: Px| {
+        let mut p = SkPath::new();
+        p.add_circle(x, y, r);
+        canvas.fill_path(&p, FillRule::Winding, c, true);
+    };
     for (rx, ry, rw, rh, horizontal, seed) in bands {
-        let mask = clip_rect_mask(nw as u32, nh as u32, rx, ry, rw, rh);
-        let clip = (rx as i32, ry as i32, (rx + rw) as i32, (ry + rh) as i32);
+        canvas.save();
+        let mut band = SkPath::new();
+        band.add_rect(rx, ry, rx + rw, ry + rh, 0);
+        canvas.clip_path(&band, FillRule::Winding);
         let primary = if horizontal { rw } else { rh };
         let cross_len = if horizontal { rh } else { rw };
         let num = (primary / grid_step as f32 * density) as i32 + 1;
-        let circle = |canvas: &mut Pixmap, x: f32, y: f32, r: f32, paint: &tiny_skia::Paint| {
-            if let Some(p) = circle_path(x, y, r) {
-                canvas.fill_path(&p, paint, tiny_skia::FillRule::Winding, id, mask.as_ref());
-            }
-        };
         for i in 0..num {
             let h1 = hash01(i, seed, seed ^ 0x7F);
             let h2 = hash01(i, seed ^ 0x13, seed);
@@ -3526,16 +3504,16 @@ fn circuit_board_border(source: &RgbaImage, v: &Values) -> RgbaImage {
             let t_len = (0.15 + h3 * 0.65) * primary * 0.5;
             let t_end = (along + t_len).min(primary - 1.0);
             let (x1, y1, x2, y2) = if horizontal { (rx + along, ry + across, rx + t_end, ry + across) } else { (rx + across, ry + along, rx + across, ry + t_end) };
-            if let Some(path) = line(x1, y1, x2, y2) {
-                if glow {
-                    draw_blurred_stroke(&mut canvas, &path, &glow_stroke, trace_w * 1.5, glow_color, clip);
+            if glow {
+                if let Some(path) = line(x1, y1, x2, y2) {
+                    canvas_blurred_stroke(&mut canvas, &path, &glow_stroke, trace_w * 1.5, glow_color);
                 }
-                canvas.stroke_path(&path, &trace_paint, &trace_stroke, id, mask.as_ref());
             }
-            circle(&mut canvas, x1, y1, pad_r, &trace_paint);
+            canvas.stroke_path(&sk_line(x1, y1, x2, y2), &trace_stroke, trace, true);
+            circle(&mut canvas, x1, y1, pad_r, trace);
             let via_r = pad_r * 0.85;
-            circle(&mut canvas, x2, y2, via_r * 1.5, &trace_paint);
-            circle(&mut canvas, x2, y2, via_r * 0.65, &hole_paint);
+            circle(&mut canvas, x2, y2, via_r * 1.5, trace);
+            circle(&mut canvas, x2, y2, via_r * 0.65, board);
             let h4 = hash01(i, seed ^ 0x9A, seed ^ 0xCF);
             if h4 < 0.4 && t_len > grid_step as f32 * 1.5 {
                 let elbow_at = along + t_len * 0.5;
@@ -3545,18 +3523,17 @@ fn circuit_board_border(source: &RgbaImage, v: &Values) -> RgbaImage {
                 } else {
                     (rx + across, ry + elbow_at, rx + elbow_cross, ry + elbow_at)
                 };
-                if let Some(path) = line(ex, ey, ex2, ey2) {
-                    canvas.stroke_path(&path, &trace_paint, &trace_stroke, id, mask.as_ref());
-                }
-                circle(&mut canvas, ex2, ey2, pad_r * 0.9, &trace_paint);
+                canvas.stroke_path(&sk_line(ex, ey, ex2, ey2), &trace_stroke, trace, true);
+                circle(&mut canvas, ex2, ey2, pad_r * 0.9, trace);
             }
         }
+        canvas.restore();
     }
-    draw_bitmap(&mut canvas, source, border, border);
+    draw_bitmap_mut(&mut canvas_pixmap(&mut canvas), source, border, border);
     if v.bool("inner_line") {
-        stroke_rect_color(&mut canvas, b - trace_w * 0.4, b - trace_w * 0.4, sw as f32 + trace_w * 0.8, fsh + trace_w * 0.8, [trace[0], trace[1], trace[2], 200], trace_w * 0.8);
+        canvas_stroke_rect(&mut canvas, b - trace_w * 0.4, b - trace_w * 0.4, sw as f32 + trace_w * 0.8, fsh + trace_w * 0.8, trace_w * 0.8, [trace[0], trace[1], trace[2], 200]);
     }
-    from_pixmap(&canvas)
+    from_canvas(&canvas)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -10838,6 +10815,19 @@ fn clip_rect_mask(w: u32, h: u32, x: f32, y: f32, rw: f32, rh: f32) -> Option<ti
 
 fn round_stroke(width: f32) -> tiny_skia::Stroke {
     tiny_skia::Stroke { width, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() }
+}
+
+/// `SKCanvas.DrawRect(x, y, w, h, paint)` on a canvas with an antialiased stroke paint of `width` and miter joins:
+/// the frame between the rectangle grown and shrunk by half the width, as `SkScan::AntiFrameRect` covers it, filled
+/// as a path (the canvas has no `AntiFrameRect`, so its edge pixels can round one level apart).
+fn canvas_stroke_rect(canvas: &mut sharex_render::sk_canvas::Canvas, x: f32, y: f32, w: f32, h: f32, width: f32, color: Px) {
+    let r = width / 2.0;
+    let mut p = sharex_render::sk_path::SkPath::new();
+    p.add_rect(x - r, y - r, x + w + r, y + h + r, 0);
+    if w > width && h > width {
+        p.add_rect(x + r, y + r, x + w - r, y + h - r, 0);
+    }
+    canvas.fill_path(&p, FillRule::EvenOdd, color, true);
 }
 
 /// A [`Src`] over a pixel vector.
