@@ -317,7 +317,9 @@ impl MenuKeys {
         }
         if !in_menu {
             self.close_menu(&mut out);
-            self.focus = Focus::Elsewhere;
+            // The header that had the keyboard loses it, and its selection (measured: Edit selected after Escape and
+            // Right is no longer highlighted after a press on the canvas).
+            self.focus_lost();
         }
         out
     }
@@ -397,6 +399,9 @@ impl MenuKeys {
         if matches!(self.focus, Focus::Header(_)) {
             self.focus = Focus::Elsewhere;
             self.adorner = false;
+            if !self.open {
+                self.selected = None;
+            }
         }
     }
 
@@ -452,6 +457,10 @@ impl MenuKeys {
         if !from_row {
             self.focus = Focus::Header(index);
             self.header_key(index, key, &mut out);
+            // The header keeps the keyboard the closed menu had.
+            if out.last() == Some(&Request::Close) {
+                out.push(Request::FocusBar);
+            }
             return out;
         }
         match key {
@@ -501,7 +510,7 @@ impl MenuKeys {
 
 // ---------------------------------------------------------------------------------------------- the window's side
 
-use gpui::{AnyElement, App, Context, FocusHandle, HighlightStyle, IntoElement, Modifiers, StyledText, UnderlineStyle, WeakFocusHandle, Window, px};
+use gpui::{AnyElement, App, Context, FocusHandle, IntoElement, Modifiers, WeakFocusHandle, Window, px};
 
 /// What a window with the editors' menu bar keeps for its keyboard: the state, the menu bar's focus handle, the focus
 /// to give back, and the modifiers last seen (GPUI reports Alt, Ctrl, Shift and the Windows key as changes of
@@ -574,7 +583,17 @@ pub trait MenuBarHost: Sized + 'static {
 }
 
 /// Does what the state asked for.
+pub fn dbg871(msg: String) {
+    if let Ok(path) = std::env::var("ALT871_DBG") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
 pub fn apply<H: MenuBarHost>(host: &mut H, requests: Vec<Request>, window: &mut Window, cx: &mut Context<H>) {
+    { let kb = host.menu_bar_keyboard(); let f = kb.focus.is_focused(window); dbg871(format!("apply {requests:?} state {:?} bar_focused {f}", kb.keys)); }
     if requests.is_empty() {
         return;
     }
@@ -612,23 +631,43 @@ pub fn sync<H: MenuBarHost>(host: &mut H, window: &mut Window, cx: &mut Context<
     }
     let kb = host.menu_bar_keyboard();
     if kb.keys.has_keyboard() && kb.keys.submenu().is_none() && !kb.focus.is_focused(window) {
+        dbg871(format!("sync: focus lost {:?}", window.focused(cx)));
         kb.keys.focus_lost();
     }
 }
 
-/// A header's label: its access key underlined while the access keys show.
-pub fn header_label(text: &str, underlines: bool) -> AnyElement {
+/// A header's label: its access key underlined while the access keys show (`AccessText`). The underline is drawn
+/// here rather than as the text's underline: GPUI puts that 1px lower than Avalonia does (measured: the glyphs on the
+/// same rows, Avalonia's underline on the second row under the baseline, GPUI's on the third). It spans the key's
+/// advance, from where the shaped text before it ends.
+pub fn header_label(text: &str, underlines: bool, color: sharex_theme::Rgba8, window: &Window, cx: &App) -> AnyElement {
+    use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
     let (shown, at) = crate::window::access_text(text);
     let range = at.filter(|_| underlines).and_then(|at| {
         let start = shown.char_indices().nth(at)?.0;
         let len = shown[start..].chars().next()?.len_utf8();
         Some(start..start + len)
     });
-    match range {
-        Some(range) => StyledText::new(shown).with_highlights([(range, HighlightStyle { underline: Some(UnderlineStyle { thickness: px(1.0), color: None, wavy: false }), ..Default::default() })]).into_any_element(),
-        None => shown.into_any_element(),
-    }
+    let Some(range) = range else { return shown.into_any_element() };
+    let family = sharex_ui::Theme::get(cx).font_family;
+    let width = |s: &str| -> f32 {
+        if s.is_empty() {
+            return 0.0;
+        }
+        let run = gpui::TextRun { len: s.len(), font: gpui::font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        f32::from(window.text_system().layout_line(s, px(sharex_theme::photo_editor::metrics::FONT_SIZE), &[run], None).width)
+    };
+    let (before, through) = (width(&shown[..range.start]), width(&shown[..range.end]));
+    gpui::div()
+        .id("access-text")
+        .relative()
+        .child(shown)
+        .child(gpui::div().absolute().left(px(before)).w(px(through - before)).bottom(px(UNDERLINE_ABOVE_BOTTOM)).h(px(1.0)).bg(sharex_ui::hsla(color)))
+        .into_any_element()
 }
+
+/// How far the access key's underline is above the bottom of the label's line box (16px for the 12px text).
+const UNDERLINE_ABOVE_BOTTOM: f32 = 1.0;
 
 /// A header's fill and text colour for its look (`None`: the bar's).
 pub fn header_colors(look: Look) -> (Option<sharex_theme::Rgba8>, sharex_theme::Rgba8) {
@@ -872,6 +911,13 @@ mod tests {
         assert!(!m.is_open());
         assert_eq!(m.focus(), Focus::Elsewhere);
         assert_eq!(m.key(Key::Right).0, false);
+        // A header selected after the mode ended loses its selection too.
+        let mut m = MenuKeys::new(N);
+        tap(&mut m);
+        m.key(Key::Escape);
+        m.key(Key::Right);
+        m.pointer_down(false);
+        assert_eq!(m.look(1), Look::Normal);
     }
 
     #[test]
@@ -948,13 +994,13 @@ mod tests {
         assert_eq!(m.menu_key(Key::Right, false), vec![Request::FocusBar, Request::Open { index: 2, first: true }]);
         let mut m = MenuKeys::new(N);
         m.header_pressed(1);
-        assert_eq!(m.menu_key(Key::Escape, false), vec![Request::Close]);
+        assert_eq!(m.menu_key(Key::Escape, false), vec![Request::Close, Request::FocusBar]);
         assert!(!m.is_open());
         assert_eq!(m.focus(), Focus::Header(1));
         // Left closes a pressed menu and stays on its header.
         let mut m = MenuKeys::new(N);
         m.header_pressed(1);
-        assert_eq!(m.menu_key(Key::Left, false), vec![Request::Close]);
+        assert_eq!(m.menu_key(Key::Left, false), vec![Request::Close, Request::FocusBar]);
         assert_eq!(m.submenu(), None);
         assert_eq!(m.look(1), Look::Selected { adorner: false });
     }

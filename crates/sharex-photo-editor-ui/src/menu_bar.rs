@@ -203,6 +203,7 @@ pub fn open(index: usize, first: Option<usize>, view: &Entity<PhotoEditorWindow>
     let handle = window.window_handle();
     let look = menu_look(cx);
     let close_view = weak.clone();
+    let hook_view = weak.clone();
     cx.new(move |_| {
         let menu = FlyoutMenu::new(
             format!("pe-menu-{index}"),
@@ -210,11 +211,12 @@ pub fn open(index: usize, first: Option<usize>, view: &Entity<PhotoEditorWindow>
                 Some(MenuNode::Submenu { children, dynamic, .. }) => entries(children, *dynamic, &weak, handle, cx),
                 _ => Vec::new(),
             },
-            move |_, cx| {
-                let _ = close_view.update(cx, |v, cx| v.close_menu(cx));
+            move |window, cx| {
+                let _ = close_view.update(cx, |v, cx| v.menu_closed(window, cx));
             },
         )
         .look(look)
+        .menu_bar(crate::menu_keys::menu_hook(hook_view, handle))
         .priority(4);
         match first {
             Some(i) => menu.focused(i),
@@ -250,16 +252,6 @@ fn us_shifted(c: char) -> Option<char> {
         _ => return None,
     };
     Some(shifted)
-}
-
-/// The header whose access key (`_File`) is `key`.
-pub fn header_for_access_key(key: &str) -> Option<usize> {
-    let mut chars = key.chars();
-    let (Some(c), None) = (chars.next(), chars.next()) else { return None };
-    commands::MENU_HEADERS.iter().position(|h| {
-        let (text, at) = access_text(tr(*h));
-        at.and_then(|at| text.chars().nth(at)).is_some_and(|k| k.to_lowercase().eq(c.to_lowercase()))
-    })
 }
 
 /// The header's label without its access key marker.
@@ -316,10 +308,12 @@ mod tests {
 
     #[test]
     fn access_keys_open_their_menus() {
-        assert_eq!(header_for_access_key("f"), Some(0));
-        assert_eq!(header_for_access_key("v"), Some(7));
-        assert_eq!(header_for_access_key("w"), Some(8));
-        assert_eq!(header_for_access_key("ff"), None);
+        let headers: Vec<&str> = commands::MENU_HEADERS.iter().map(|h| tr(*h)).collect();
+        assert_eq!(crate::menu_keys::access_matches("f", &headers), vec![0]);
+        assert_eq!(crate::menu_keys::access_matches("v", &headers), vec![7]);
+        assert_eq!(crate::menu_keys::access_matches("w", &headers), vec![8]);
+        // Type and Filter share T.
+        assert_eq!(crate::menu_keys::access_matches("t", &headers), vec![4, 6]);
     }
 
     #[test]
