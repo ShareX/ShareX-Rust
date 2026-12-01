@@ -404,6 +404,15 @@ impl TooltipClock {
     }
 }
 
+/// Where the tooltip of `size` for the hover button at `button` (card pixels, `button_size` square) goes in the toast
+/// window: centred 4 px above the button (`Placement="Top"`, `VerticalOffset="-4"`), as ShareX's popup goes, but kept
+/// inside the window (the card and its shadow margin), where ShareX's popup could reach past the card.
+pub fn tooltip_place(card: (f32, f32), button: (f32, f32), button_size: f32, size: (f32, f32)) -> (f32, f32) {
+    let room = (card.0 + 2.0 * SHADOW_MARGIN, card.1 + 2.0 * SHADOW_MARGIN);
+    let anchor = (SHADOW_MARGIN + button.0, SHADOW_MARGIN + button.1, button_size, button_size);
+    crate::actions_toolbar::tooltip_origin(anchor, size, (0.0, 0.0, room.0, room.1))
+}
+
 /// The scale of a pressed hover button (`Button.notification-action:pressed`, `RenderTransform` `scale(0.97)`).
 const PRESSED_SCALE: f32 = 0.97;
 
@@ -1026,6 +1035,44 @@ fn count_body_lines(text: &str, width: f32, cx: &App) -> usize {
         .max(1)
 }
 
+/// `lines` (the text as wrapped) cut to `max_lines`: the last one kept is cut by `cut` to end in "…" when more text
+/// follows (`TextTrimming`, `MaxLines`). The lines come back joined by line breaks.
+fn clamp_lines(lines: Vec<String>, max_lines: usize, cut: impl FnOnce(&str) -> String) -> String {
+    if lines.len() <= max_lines || max_lines == 0 {
+        return lines.join("\n");
+    }
+    let rest = lines[max_lines - 1..].join(" ");
+    let mut kept = lines[..max_lines - 1].to_vec();
+    kept.push(cut(&rest));
+    kept.join("\n")
+}
+
+/// `text` as Avalonia lays a `TextBlock` with `TextWrapping="Wrap"`, `MaxLines` and a `TextTrimming` out at `width`:
+/// wrapped, and the last line kept cut short with "…" when more is left. `words` cuts at the last space before it
+/// (`WordEllipsis`), otherwise at any character (`CharacterEllipsis`).
+fn clamp_text(text: &str, font: gpui::Font, size: f32, width: f32, max_lines: usize, words: bool, cx: &App) -> String {
+    let mut wrapper = cx.text_system().line_wrapper(font, px(size));
+    let mut lines = Vec::new();
+    for paragraph in text.lines() {
+        let fragments = [gpui::LineFragment::text(paragraph)];
+        let mut start = 0;
+        let breaks: Vec<usize> = wrapper.wrap_line(&fragments, px(width), gpui::IndentAdjustment::NoIndent).map(|b| b.ix).collect();
+        for ix in breaks {
+            lines.push(paragraph[start..ix].trim_end().to_string());
+            start = ix;
+        }
+        lines.push(paragraph[start..].to_string());
+    }
+    clamp_lines(lines, max_lines, |rest| {
+        let Some(ix) = wrapper.should_truncate_line(rest, px(width), "…", gpui::TruncateFrom::End) else { return rest.to_string() };
+        let mut kept = &rest[..ix];
+        if words && let Some(space) = kept.rfind(char::is_whitespace) {
+            kept = &kept[..space];
+        }
+        format!("{}…", kept.trim_end())
+    })
+}
+
 /// A monitor's work area in GPUI's logical coordinates, with its display and scale.
 #[derive(Clone, Copy)]
 struct Placement {
@@ -1393,21 +1440,22 @@ impl NotificationWindow {
     /// The tooltip of the hover button `index` (`ToolTip.Placement="Top"`, `VerticalOffset="-4"`): centred 4 px
     /// above the button, in the toast's dark theme. ShareX shows it in a popup of its own; here it is drawn in the
     /// toast window, kept inside it, which puts it in the same place unless the card is too small to hold it.
+    /// Measured on Windows: Fluent's dark tooltip (#2B2B2B, a translucent black border, padding 8,5,8,7) with the
+    /// text at 13 px, which the tooltip takes from the window, so 87 x 32 for "Open folder".
     fn tooltip_element(&self, index: usize, window: &mut Window, cx: &App) -> Option<AnyElement> {
         let b = *self.config.visible_buttons().get(index)?;
         let bar = self.button_bar();
         let &(bx, by) = bar.buttons.get(index)?;
         let text = SharedString::from(button_label(b));
         let theme = sharex_ui::Theme::get(cx);
-        let p = Palette::dark();
+        const FONT_SIZE: f32 = 13.0;
         let font = gpui::font(theme.font_family);
-        let run = gpui::TextRun { len: text.len(), font, color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
-        let text_width = f32::from(window.text_system().shape_line(text.clone(), px(12.0), &[run], None).width).ceil();
-        // The tooltip style: 12px text, padding 8,5,8,7, a 1px border, at most 320 wide.
-        let size = ((text_width + 18.0).min(320.0), (12.0 * theme.line_height).ceil() + 14.0);
-        let room = (self.layout.width + 2.0 * SHADOW_MARGIN, self.layout.height + 2.0 * SHADOW_MARGIN);
-        let anchor = (SHADOW_MARGIN + bx, SHADOW_MARGIN + by, bar.size, bar.size);
-        let (x, y) = crate::actions_toolbar::tooltip_origin(anchor, size, (0.0, 0.0, room.0, room.1));
+        let run = gpui::TextRun { len: text.len(), font, color: hsla(Rgba8::WHITE), background_color: None, underline: None, strikethrough: None };
+        let text_width = f32::from(window.text_system().shape_line(text.clone(), px(FONT_SIZE), &[run], None).width).ceil();
+        // Padding 8,5,8,7 and a 1px border, at most 320 wide; the line is the font's own spacing, rounded up.
+        let line = (FONT_SIZE * theme.line_height).ceil();
+        let size = ((text_width + 18.0).min(320.0), line + 14.0);
+        let (x, y) = tooltip_place((self.layout.width, self.layout.height), (bx, by), bar.size, size);
         Some(
             div()
                 .absolute()
@@ -1415,12 +1463,12 @@ impl NotificationWindow {
                 .top(px(y))
                 .max_w(px(320.0))
                 .font_family(theme.font_family)
-                .text_size(px(12.0))
-                .line_height(gpui::relative(theme.line_height))
-                .text_color(hsla(p.text))
-                .bg(hsla(p.background_popup))
+                .text_size(px(FONT_SIZE))
+                .line_height(px(line))
+                .text_color(hsla(Rgba8::WHITE))
+                .bg(hsla(Rgba8::rgb(0x2B2B2B)))
                 .border_1()
-                .border_color(hsla(p.border))
+                .border_color(hsla(Rgba8::argb(0x66000000)))
                 .rounded(px(4.0))
                 .pl(px(8.0))
                 .pt(px(5.0))
@@ -1431,8 +1479,12 @@ impl NotificationWindow {
         )
     }
 
-    fn text_content(&self, p: &Palette) -> AnyElement {
+    fn text_content(&self, p: &Palette, cx: &App) -> AnyElement {
         let c = &self.config;
+        let font = sharex_ui::Theme::get(cx).font_family;
+        let semibold = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(font) };
+        // `TextTrimming="WordEllipsis"`, `MaxLines="6"`.
+        let body = clamp_text(&c.text, semibold, 13.0, body_wrap_width(self.layout.width), BODY_MAX_LINES, true, cx);
         let has_title = !c.title.trim().is_empty();
         let has_text = !c.text.trim().is_empty();
         let has_buttons = !c.visible_buttons().is_empty();
@@ -1479,9 +1531,7 @@ impl NotificationWindow {
                                 // ShareX's `TextBlock` style makes every text block SemiBold.
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(hsla(c.text_color))
-                                .line_clamp(BODY_MAX_LINES)
-                                .text_ellipsis()
-                                .child(SharedString::from(c.text.clone())),
+                                .child(SharedString::from(body)),
                         )
                     }),
             );
@@ -1498,7 +1548,13 @@ impl NotificationWindow {
             return None;
         }
         // Avalonia's lines are the font's own spacing, rounded up to whole pixels.
-        let line = |size: f32| px((size * sharex_ui::Theme::get(cx).line_height).ceil());
+        let theme = sharex_ui::Theme::get(cx);
+        let line = |size: f32| px((size * theme.line_height).ceil());
+        // `TextTrimming="CharacterEllipsis"`, `MaxLines="2"`, inside the 10 px padding.
+        let semibold = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
+        let width = self.layout.width - 2.0 - 20.0;
+        let title = clamp_text(&c.title, semibold.clone(), 13.0, width, 2, false, cx);
+        let body = clamp_text(&c.text, semibold, 12.0, width, 2, false, cx);
         Some(
             div()
                 .absolute()
@@ -1519,9 +1575,7 @@ impl NotificationWindow {
                             .line_height(line(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(Rgba8::WHITE))
-                            .line_clamp(2)
-                            .text_ellipsis()
-                            .child(SharedString::from(c.title.clone())),
+                            .child(SharedString::from(title)),
                     )
                 })
                 .when(has_text, |d| {
@@ -1531,9 +1585,7 @@ impl NotificationWindow {
                             .line_height(line(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(Rgba8::argb(0xD9FFFFFF)))
-                            .line_clamp(2)
-                            .text_ellipsis()
-                            .child(SharedString::from(c.text.clone())),
+                            .child(SharedString::from(body)),
                     )
                 })
                 .into_any_element(),
@@ -1584,7 +1636,7 @@ impl Render for NotificationWindow {
             (Some(preview), Some((w, h))) => card
                 .child(img(ImageSource::Render(preview.clone())).w(px(w)).h(px(h)).rounded(px(3.0)))
                 .when(self.hovered, |d| d.children(self.image_caption(cx))),
-            _ => card.child(self.text_content(&p)),
+            _ => card.child(self.text_content(&p, cx)),
         };
         let card = card.when(show_buttons, |d| d.children(self.action_buttons(&p, cx)));
         let tooltip = self.tooltip.filter(|_| show_buttons).and_then(|index| self.tooltip_element(index, window, cx));
@@ -2004,6 +2056,33 @@ mod tests {
         assert_eq!(t.step(ms(900), Some(1)), None);
         assert_eq!(t.step(ms(1299), Some(1)), None);
         assert_eq!(t.step(ms(1300), Some(1)), Some(1));
+    }
+
+    #[test]
+    fn text_is_cut_to_its_lines_with_an_ellipsis() {
+        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Fits: unchanged, line by line.
+        assert_eq!(clamp_lines(lines(&["C:", r"\Users\a.png"]), 2, |_| unreachable!()), "C:\n\\Users\\a.png");
+        // More than fits: the last kept line gets the rest, cut by the trimming.
+        let cut = clamp_lines(lines(&["C:", r"\Users\dev", r"\AppData\x.png"]), 2, |rest| {
+            assert_eq!(rest, r"\Users\dev \AppData\x.png");
+            r"\Users\d…".to_string()
+        });
+        assert_eq!(cut, "C:\n\\Users\\d…");
+        assert_eq!(clamp_lines(lines(&["one", "two"]), 1, |rest| format!("{rest}!")), "one two!");
+    }
+
+    #[test]
+    fn a_tooltip_goes_above_its_button_inside_the_toast() {
+        // "Open folder" (87 x 30) over the middle of three buttons on a 190 x 108 card: centred, 4 px above.
+        let card = (190.0, 108.0);
+        assert_eq!(tooltip_place(card, (75.0, 58.0), 40.0, (87.0, 30.0)), (14.0 + 75.0 + 20.0 - 43.5, 14.0 + 58.0 - 4.0 - 30.0));
+        // Over the first button a wide tooltip would leave the window: it is kept inside it.
+        assert_eq!(tooltip_place(card, (29.0, 58.0), 40.0, (160.0, 30.0)).0, 0.0);
+        assert_eq!(tooltip_place(card, (121.0, 58.0), 40.0, (160.0, 30.0)).0, 218.0 - 160.0);
+        // A card too short for it above the button: below the button, then kept inside.
+        let (_, y) = tooltip_place((190.0, 50.0), (75.0, 4.0), 40.0, (87.0, 30.0));
+        assert_eq!(y, 78.0 - 30.0);
     }
 
     #[test]
