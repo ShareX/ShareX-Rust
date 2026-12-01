@@ -1,26 +1,34 @@
 //! `ImageMetadataReader`: JPEG, PNG, GIF, BMP and ICO (TIFF and WebP go to
 //! their readers), Photoshop resources and IPTC.
+//!
+//! The file is read through a `Source`: headers and metadata segments are read (each one capped at
+//! `MAXIMUM_CHUNK`), and pixel data (PNG `IDAT`, the JPEG scan, GIF image data) is stepped over, never loaded.
 
 use std::collections::BTreeMap;
+use std::io;
 
+use super::stream::Source;
 use super::tiff::{read_icc, read_xmp};
 use super::{Collector, MetadataFormat, V, decode_text, fmt, format_duration, latin1};
 
 const MAXIMUM_CHUNK: usize = 32 * 1024 * 1024;
 
-pub(super) fn read(path: &std::path::Path, format: MetadataFormat, c: &mut Collector) -> std::io::Result<()> {
+/// A BMP's file header (14 bytes) and the `BITMAPINFOHEADER` fields that are read (40 bytes).
+const BMP_HEADER: usize = 54;
+
+pub(super) fn read(path: &std::path::Path, format: MetadataFormat, c: &mut Collector) -> io::Result<()> {
     match format {
         MetadataFormat::Tiff => return super::tiff::read_file(path, c),
         MetadataFormat::WebP => return super::riff::read_webp(path, c),
         _ => {}
     }
-    let data = std::fs::read(path)?;
+    let mut s = Source::open(path)?;
     match format {
-        MetadataFormat::Jpeg => read_jpeg(&data, c),
-        MetadataFormat::Png => read_png(&data, c),
-        MetadataFormat::Gif => read_gif(&data, c),
-        MetadataFormat::Bmp => read_bmp(&data, c),
-        MetadataFormat::Icon => read_icon(&data, c),
+        MetadataFormat::Jpeg => read_jpeg(&mut s, c)?,
+        MetadataFormat::Png => read_png(&mut s, c)?,
+        MetadataFormat::Gif => read_gif(&mut s, c)?,
+        MetadataFormat::Bmp => read_bmp(&s.bytes(BMP_HEADER)?, c),
+        MetadataFormat::Icon => read_icon(&mut s, c)?,
         _ => {}
     }
     Ok(())
@@ -39,20 +47,23 @@ fn le32(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
 
-/// `TryReadJpegMarker`: skips to the next 0xFF, then fill bytes.
-pub(super) fn next_marker(d: &[u8], pos: &mut usize) -> Option<u8> {
-    while *pos < d.len() && d[*pos] != 0xFF {
-        *pos += 1;
+/// `TryReadJpegMarker`: skips to the next 0xFF, then fill bytes. `None` at the end of the file or at a stuffed
+/// 0xFF 0x00.
+pub(super) fn next_marker(s: &mut Source) -> io::Result<Option<u8>> {
+    loop {
+        match s.byte()? {
+            None => return Ok(None),
+            Some(0xFF) => break,
+            Some(_) => {}
+        }
     }
-    if *pos >= d.len() {
-        return None;
+    loop {
+        match s.byte()? {
+            None => return Ok(None),
+            Some(0xFF) => {}
+            Some(m) => return Ok((m != 0).then_some(m)),
+        }
     }
-    while *pos < d.len() && d[*pos] == 0xFF {
-        *pos += 1;
-    }
-    let m = *d.get(*pos)?;
-    *pos += 1;
-    (m != 0).then_some(m)
 }
 
 fn is_sof(m: u8) -> bool {
@@ -76,30 +87,40 @@ fn jpeg_encoding(m: u8) -> String {
     .into()
 }
 
-fn read_jpeg(d: &[u8], c: &mut Collector) {
-    if !d.starts_with(&[0xFF, 0xD8]) {
-        return;
+/// The segments whose content is read; the others are stepped over.
+fn is_read_jpeg_segment(m: u8) -> bool {
+    is_sof(m) || matches!(m, 0xE0 | 0xE1 | 0xE2 | 0xED | 0xEE | 0xFE)
+}
+
+/// Reads the segments up to the start of the scan, so the compressed image data is never read.
+fn read_jpeg(src: &mut Source, c: &mut Collector) -> io::Result<()> {
+    if src.bytes(2)? != [0xFF, 0xD8] {
+        return Ok(());
     }
-    let mut pos = 2;
     let mut icc: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
     let mut icc_count = 0u8;
-    while let Some(m) = next_marker(d, &mut pos) {
+    while let Some(m) = next_marker(src)? {
         if m == 0xD9 || m == 0xDA {
             break;
         }
         if m == 0x01 || (0xD0..=0xD7).contains(&m) {
             continue;
         }
-        if pos + 2 > d.len() {
+        let len_bytes = src.bytes(2)?;
+        if len_bytes.len() < 2 {
             break;
         }
-        let len = be16(d, pos) as i64 - 2;
-        pos += 2;
-        if len < 0 || len as usize > MAXIMUM_CHUNK || len as usize > d.len() - pos {
+        let len = be16(&len_bytes, 0) as i64 - 2;
+        if len < 0 || len as usize > MAXIMUM_CHUNK || len as u64 > src.remaining() {
             break;
         }
-        let s = &d[pos..pos + len as usize];
-        pos += len as usize;
+        let segment = if is_read_jpeg_segment(m) {
+            src.bytes(len as usize)?
+        } else {
+            src.skip(len as u64);
+            Vec::new()
+        };
+        let s = segment.as_slice();
         if is_sof(m) && s.len() >= 6 {
             c.add("JPEG", "Encoding Process", jpeg_encoding(m));
             c.add("JPEG", "Bits Per Sample", s[0]);
@@ -151,6 +172,7 @@ fn read_jpeg(d: &[u8], c: &mut Collector) {
         let profile: Vec<u8> = icc.values().flatten().copied().collect();
         read_icc(&profile, c);
     }
+    Ok(())
 }
 
 /// `TryDecompress` (zlib, at most 32 MiB).
@@ -183,23 +205,34 @@ fn add_text(keyword: &str, value: &str, c: &mut Collector) {
     }
 }
 
-fn read_png(d: &[u8], c: &mut Collector) {
-    let mut pos = 8usize;
-    while pos + 12 <= d.len() {
-        let len = be32(d, pos) as u64;
-        let ty = super::ascii(&d[pos + 4..pos + 8]);
-        pos += 8;
-        if len > i32::MAX as u64 || len > (d.len() - pos) as u64 - 4 {
+/// Reads the metadata chunks and steps over the rest (`IDAT` and anything unknown).
+fn read_png(src: &mut Source, c: &mut Collector) -> io::Result<()> {
+    src.seek(8);
+    while src.remaining() >= 12 {
+        let header = src.bytes(8)?;
+        if header.len() < 8 {
+            break;
+        }
+        let len = be32(&header, 0) as u64;
+        let ty = super::ascii(&header[4..8]);
+        if len > i32::MAX as u64 || len + 4 > src.remaining() {
             break;
         }
         let len = len as usize;
         let read = len <= MAXIMUM_CHUNK
             && matches!(
                 ty.as_str(),
-                "IHDR" | "pHYs" | "gAMA" | "sRGB" | "cHRM" | "cICP" | "mDCV" | "cLLI" | "tIME" | "tEXt" | "zTXt" | "iTXt" | "eXIf" | "iCCP" | "acTL"
+                "IHDR" | "pHYs" | "gAMA" | "sRGB" | "cHRM" | "cICP" | "tIME" | "tEXt" | "zTXt" | "iTXt" | "eXIf" | "iCCP" | "acTL"
             );
-        let s: &[u8] = if read { &d[pos..pos + len] } else { &[] };
-        pos += len + 4;
+        let chunk = if read {
+            src.bytes(len)?
+        } else {
+            src.skip(len as u64);
+            Vec::new()
+        };
+        let s = chunk.as_slice();
+        // The CRC.
+        src.skip(4);
         match ty.as_str() {
             "IHDR" if s.len() == 13 => {
                 c.add_size("PNG", be32(s, 0) as i32 as i64, be32(s, 4) as i32 as i64);
@@ -296,6 +329,7 @@ fn read_png(d: &[u8], c: &mut Collector) {
             break;
         }
     }
+    Ok(())
 }
 
 fn read_itxt(s: &[u8], c: &mut Collector) {
@@ -325,104 +359,105 @@ fn read_itxt(s: &[u8], c: &mut Collector) {
     add_text(&tag, &String::from_utf8_lossy(&value), c);
 }
 
-fn sub_blocks(d: &[u8], pos: &mut usize) -> Vec<u8> {
+/// A GIF extension's sub-blocks joined, at most `MAXIMUM_CHUNK` of them (the rest are stepped over).
+fn sub_blocks(src: &mut Source) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    while *pos < d.len() {
-        let size = d[*pos] as usize;
-        *pos += 1;
+    while src.remaining() > 0 {
+        let size = src.byte()?.unwrap_or(0) as usize;
         if size == 0 {
             break;
         }
         if out.len() + size > MAXIMUM_CHUNK {
-            *pos += size;
-            skip_sub_blocks(d, pos);
+            src.skip(size as u64);
+            skip_sub_blocks(src)?;
             break;
         }
-        let end = (*pos + size).min(d.len());
-        out.extend_from_slice(&d[*pos..end]);
-        *pos += size;
+        out.extend_from_slice(&src.bytes(size)?);
     }
-    out
+    Ok(out)
 }
 
-fn skip_sub_blocks(d: &[u8], pos: &mut usize) {
-    while *pos < d.len() {
-        let size = d[*pos] as usize;
-        *pos += 1;
+/// Steps over sub-blocks (image data and extensions that are not read) by their size bytes alone.
+fn skip_sub_blocks(src: &mut Source) -> io::Result<()> {
+    while src.remaining() > 0 {
+        let size = src.byte()?.unwrap_or(0);
         if size == 0 {
-            return;
+            break;
         }
-        *pos += size;
+        src.skip(size as u64);
     }
+    Ok(())
 }
 
-fn read_gif(d: &[u8], c: &mut Collector) {
+fn read_gif(src: &mut Source, c: &mut Collector) -> io::Result<()> {
+    let d = src.bytes(13)?;
     if d.len() < 13 {
-        return;
+        return Ok(());
     }
     c.add("GIF", "Version", super::ascii(&d[3..6]));
-    c.add_size("GIF", le16(d, 6) as i64, le16(d, 8) as i64);
+    c.add_size("GIF", le16(&d, 6) as i64, le16(&d, 8) as i64);
     c.add("GIF", "Color Resolution", ((d[10] >> 4) & 7) + 1);
     c.add("GIF", "Background Color Index", d[11]);
-    let mut pos = 13usize;
     if d[10] & 0x80 != 0 {
         let table = 3usize << ((d[10] & 7) + 1);
-        pos += table;
+        src.skip(table as u64);
         c.add("GIF", "Global Color Table", format!("{} colors", table / 3));
     }
     let mut frames: i32 = 0;
     let mut duration = 0.0f64;
-    while pos < d.len() {
-        let intro = d[pos];
-        pos += 1;
+    while src.remaining() > 0 {
+        let Some(intro) = src.byte()? else { break };
         if intro == 0x3B {
             break;
         }
         if intro == 0x2C {
-            if pos + 9 > d.len() {
+            if src.remaining() < 9 {
                 break;
             }
-            let desc = &d[pos..pos + 9];
-            pos += 9;
+            let desc = src.bytes(9)?;
+            if desc.len() < 9 {
+                break;
+            }
             frames += 1;
             if desc[8] & 0x80 != 0 {
-                pos += 3usize << ((desc[8] & 7) + 1);
+                src.skip(3u64 << ((desc[8] & 7) + 1));
             }
-            if pos >= d.len() {
+            if src.remaining() == 0 {
                 break;
             }
-            pos += 1;
-            skip_sub_blocks(d, &mut pos);
+            // The LZW minimum code size, then the image data.
+            src.skip(1);
+            skip_sub_blocks(src)?;
         } else if intro == 0x21 {
-            let Some(&label) = d.get(pos) else { break };
-            pos += 1;
+            let Some(label) = src.byte()? else { break };
             if label == 0xF9 {
-                let size = d.get(pos).copied().unwrap_or(0) as usize;
-                pos += 1;
-                let block = &d[pos.min(d.len())..(pos + size).min(d.len())];
-                pos += size + 1;
+                let size = src.byte()?.unwrap_or(0) as usize;
+                let block = src.bytes(size)?;
+                src.skip(1);
                 if block.len() >= 3 {
-                    duration += le16(block, 1) as f64 / 100.0;
+                    duration += le16(&block, 1) as f64 / 100.0;
                 }
             } else if label == 0xFF {
-                let size = d.get(pos).copied().unwrap_or(0) as usize;
-                pos += 1;
-                let app = super::ascii(&d[pos.min(d.len())..(pos + size).min(d.len())]);
-                pos += size;
-                let content = sub_blocks(d, &mut pos);
-                if app.starts_with("NETSCAPE2.0") && content.len() >= 3 && content[0] == 1 {
-                    let loops = le16(&content, 1);
-                    c.add("GIF", "Animation Loop Count", if loops == 0 { V::from("Infinite") } else { V::from(loops) });
+                let size = src.byte()?.unwrap_or(0) as usize;
+                let app = super::ascii(&src.bytes(size)?);
+                if app.starts_with("NETSCAPE2.0") {
+                    let content = sub_blocks(src)?;
+                    if content.len() >= 3 && content[0] == 1 {
+                        let loops = le16(&content, 1);
+                        c.add("GIF", "Animation Loop Count", if loops == 0 { V::from("Infinite") } else { V::from(loops) });
+                    }
                 } else if app.starts_with("XMP DataXMP") {
+                    let content = sub_blocks(src)?;
                     read_xmp(&content, c);
                 } else {
+                    skip_sub_blocks(src)?;
                     c.add("GIF", "Application Extension", app);
                 }
             } else if label == 0xFE {
-                let content = sub_blocks(d, &mut pos);
+                let content = sub_blocks(src)?;
                 c.add("GIF", "Comment", decode_text(&content));
             } else {
-                skip_sub_blocks(d, &mut pos);
+                skip_sub_blocks(src)?;
             }
         } else {
             break;
@@ -432,6 +467,7 @@ fn read_gif(d: &[u8], c: &mut Collector) {
     if duration > 0.0 {
         c.add("GIF", "Duration", format_duration(duration));
     }
+    Ok(())
 }
 
 fn read_bmp(d: &[u8], c: &mut Collector) {
@@ -473,24 +509,22 @@ fn read_bmp(d: &[u8], c: &mut Collector) {
     }
 }
 
-fn read_icon(d: &[u8], c: &mut Collector) {
-    if d.len() < 6 {
-        return;
+fn read_icon(src: &mut Source, c: &mut Collector) -> io::Result<()> {
+    let head = src.bytes(6)?;
+    if head.len() < 6 {
+        return Ok(());
     }
-    let ty = le16(d, 2);
-    let count = le16(d, 4);
+    let ty = le16(&head, 2);
+    let count = le16(&head, 4);
     c.add("ICO", "Resource Type", if ty == 2 { "Cursor" } else { "Icon" });
     c.add("ICO", "Image Count", count);
-    for i in 0..count.min(256) as usize {
-        let o = 6 + i * 16;
-        if o + 16 > d.len() {
-            break;
-        }
-        let e = &d[o..o + 16];
+    let dir = src.bytes(count.min(256) as usize * 16)?;
+    for (i, e) in dir.as_chunks::<16>().0.iter().enumerate() {
         let w = if e[0] == 0 { 256 } else { e[0] as i32 };
         let h = if e[1] == 0 { 256 } else { e[1] as i32 };
         c.add("ICO", &format!("Image {}", i + 1), format!("{w} x {h}, {} colors, {} bpp, {} bytes", e[2], le16(e, 6), le32(e, 8)));
     }
+    Ok(())
 }
 
 fn read_photoshop(d: &[u8], c: &mut Collector) {

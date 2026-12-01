@@ -2,9 +2,14 @@
 //! segments (through a temporary file, keeping the creation time and
 //! attributes); WebP, AVI, MP4/MOV, Matroska and ASF are edited in place,
 //! metadata turned into padding of the same size (JUNK, free, Void, Padding).
+//!
+//! Neither way loads the file: the rewrites stream the kept bytes from the original into the temporary file, and
+//! the in-place edits seek to the headers and overwrite the metadata.
 
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+
+use super::stream::Source;
 
 use super::asf;
 use super::matroska;
@@ -48,30 +53,71 @@ fn strip_detected(path: &std::path::Path) -> io::Result<()> {
 
 // ------------------------------------------------------------ rewriting
 
-fn rewrite(path: &std::path::Path, f: fn(&[u8], &mut Vec<u8>) -> io::Result<bool>) -> io::Result<()> {
+/// Where a rewrite puts the bytes it keeps. The first pass ([`Check`]) puts them nowhere: it checks the file's
+/// structure and finds out whether anything would be removed, reading only headers and seeking over the rest. The
+/// second ([`Keep`]) streams them into the temporary file. Neither holds the image in memory.
+trait Out {
+    fn put(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// The next `n` bytes of the source, kept as they are; fails when the file has fewer.
+    fn copy(&mut self, src: &mut Source, n: u64) -> io::Result<()>;
+}
+
+struct Check;
+
+impl Out for Check {
+    fn put(&mut self, _: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+    fn copy(&mut self, src: &mut Source, n: u64) -> io::Result<()> {
+        src.skip_exact(n)
+    }
+}
+
+struct Keep<'a>(&'a mut dyn Write);
+
+impl Out for Keep<'_> {
+    fn put(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.0.write_all(bytes)
+    }
+    fn copy(&mut self, src: &mut Source, n: u64) -> io::Result<()> {
+        src.copy_to(&mut *self.0, n)
+    }
+}
+
+/// A rewrite: the bytes to keep go to `out`; `true` when something was left out.
+type Rewriter = fn(&mut Source, &mut dyn Out) -> io::Result<bool>;
+
+fn rewrite(path: &std::path::Path, f: Rewriter) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| invalid("The file has no parent directory."))?;
-    let input = std::fs::read(path)?;
-    let mut out = Vec::with_capacity(input.len());
-    let changed = f(&input, &mut out)?;
-    if !changed {
+    let mut src = Source::open(path)?;
+    if !f(&mut src, &mut Check)? {
         return Ok(());
     }
     let meta = std::fs::metadata(path)?;
     let created = meta.created().ok();
     let tmp = dir.join(format!(".{}.{:032x}.tmp", file_name(path), unique()));
-    let result = (|| -> io::Result<()> {
-        let mut t = File::options().write(true).create_new(true).open(&tmp)?;
-        t.write_all(&out)?;
-        t.sync_all()?;
-        drop(t);
+    let file = File::options().write(true).create_new(true).open(&tmp)?;
+    let written = write_temporary(file, &mut src, f);
+    // The original is let go before it is replaced.
+    drop(src);
+    let result = written.and_then(|()| {
         // A read-only file is not made writable first: replacing it fails, as legacy's `File.Replace` does.
         crate::sys::replace_file(&tmp, path)?;
         crate::sys::restore_file_times_and_attributes(path, created, &meta)
-    })();
+    });
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// The second pass: the kept bytes streamed from the original into the temporary file.
+fn write_temporary(file: File, src: &mut Source, f: Rewriter) -> io::Result<()> {
+    let mut w = BufWriter::with_capacity(64 * 1024, file);
+    src.seek(0);
+    f(src, &mut Keep(&mut w))?;
+    let file = w.into_inner().map_err(io::IntoInnerError::into_error)?;
+    file.sync_all()
 }
 
 fn unique() -> u128 {
@@ -79,67 +125,85 @@ fn unique() -> u128 {
     t ^ ((std::process::id() as u128) << 64)
 }
 
-fn rewrite_jpeg(d: &[u8], out: &mut Vec<u8>) -> io::Result<bool> {
-    if !d.starts_with(&[0xFF, 0xD8]) {
+/// `RewriteJpeg`: the segments before the scan are walked; APP1 (EXIF, XMP), APP13 (IPTC) and comments are left
+/// out, and from the start of the scan the rest of the file is copied as it is.
+fn rewrite_jpeg(src: &mut Source, out: &mut dyn Out) -> io::Result<bool> {
+    let mut signature = [0u8; 2];
+    if src.len() < 2 {
         return Err(invalid("Invalid JPEG header."));
     }
-    out.extend_from_slice(&[0xFF, 0xD8]);
+    src.read_exact(&mut signature)?;
+    if signature != [0xFF, 0xD8] {
+        return Err(invalid("Invalid JPEG header."));
+    }
+    out.put(&signature)?;
     let mut changed = false;
-    let mut pos = 2usize;
-    while let Some(m) = super::image::next_marker(d, &mut pos) {
+    while let Some(m) = super::image::next_marker(src)? {
         if m == 0xD9 {
-            out.extend_from_slice(&[0xFF, m]);
+            out.put(&[0xFF, m])?;
             return Ok(changed);
         }
         if m == 0x01 || (0xD0..=0xD7).contains(&m) {
-            out.extend_from_slice(&[0xFF, m]);
+            out.put(&[0xFF, m])?;
             continue;
         }
-        if pos + 2 > d.len() {
+        if src.remaining() < 2 {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
         }
-        let len_bytes = [d[pos], d[pos + 1]];
-        pos += 2;
+        let mut len_bytes = [0u8; 2];
+        src.read_exact(&mut len_bytes)?;
         let len = u16::from_be_bytes(len_bytes) as i64 - 2;
-        if len < 0 || len as usize > d.len() - pos {
+        if len < 0 || len as u64 > src.remaining() {
             return Err(invalid("Invalid JPEG segment length."));
         }
-        let len = len as usize;
+        let len = len as u64;
         if matches!(m, 0xE1 | 0xED | 0xFE) {
             changed = true;
+            src.skip(len);
         } else {
-            out.extend_from_slice(&[0xFF, m]);
-            out.extend_from_slice(&len_bytes);
-            out.extend_from_slice(&d[pos..pos + len]);
+            out.put(&[0xFF, m])?;
+            out.put(&len_bytes)?;
+            out.copy(src, len)?;
         }
-        pos += len;
         if m == 0xDA {
-            out.extend_from_slice(&d[pos..]);
+            let rest = src.remaining();
+            out.copy(src, rest)?;
             return Ok(changed);
         }
     }
     Err(invalid("JPEG end marker was not found."))
 }
 
-fn rewrite_png(d: &[u8], out: &mut Vec<u8>) -> io::Result<bool> {
-    if d.len() < 8 || d[..8] != [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
+const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// `RewritePng`: every chunk but eXIf, the text chunks and tIME is copied, header, data and CRC as they are.
+fn rewrite_png(src: &mut Source, out: &mut dyn Out) -> io::Result<bool> {
+    let mut signature = [0u8; 8];
+    if src.len() < 8 {
         return Err(invalid("Invalid PNG header."));
     }
-    out.extend_from_slice(&d[..8]);
+    src.read_exact(&mut signature)?;
+    if signature != PNG_SIGNATURE {
+        return Err(invalid("Invalid PNG header."));
+    }
+    out.put(&signature)?;
     let mut changed = false;
-    let mut pos = 8usize;
-    while pos + 12 <= d.len() {
-        let size = u32::from_be_bytes(d[pos..pos + 4].try_into().unwrap()) as usize;
-        let ty = ascii(&d[pos + 4..pos + 8]);
-        if size > d.len() - pos - 8 - 4 {
+    while src.remaining() >= 12 {
+        let mut header = [0u8; 8];
+        src.read_exact(&mut header)?;
+        let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as u64;
+        let ty = ascii(&header[4..8]);
+        // The data and its four-byte CRC.
+        if size + 4 > src.remaining() {
             return Err(invalid("Invalid PNG chunk length."));
         }
         if matches!(ty.as_str(), "eXIf" | "tEXt" | "zTXt" | "iTXt" | "tIME") {
             changed = true;
+            src.skip(size + 4);
         } else {
-            out.extend_from_slice(&d[pos..pos + 8 + size + 4]);
+            out.put(&header)?;
+            out.copy(src, size + 4)?;
         }
-        pos += 8 + size + 4;
         if ty == "IEND" {
             return Ok(changed);
         }
@@ -147,97 +211,84 @@ fn rewrite_png(d: &[u8], out: &mut Vec<u8>) -> io::Result<bool> {
     Err(invalid("PNG end chunk was not found."))
 }
 
-struct Cursor<'a> {
-    d: &'a [u8],
-    pos: usize,
-}
-
-impl Cursor<'_> {
-    fn byte(&mut self) -> io::Result<u8> {
-        let b = *self.d.get(self.pos).ok_or(io::ErrorKind::UnexpectedEof)?;
-        self.pos += 1;
-        Ok(b)
-    }
-    fn take(&mut self, n: usize) -> io::Result<&[u8]> {
-        if self.pos + n > self.d.len() {
-            return Err(io::ErrorKind::UnexpectedEof.into());
+/// Steps over GIF sub-blocks by their size bytes; fails at the end of the file.
+fn skip_gif_sub_blocks(src: &mut Source) -> io::Result<()> {
+    loop {
+        let n = src.byte_exact()?;
+        if n == 0 {
+            return Ok(());
         }
-        let s = &self.d[self.pos..self.pos + n];
-        self.pos += n;
-        Ok(s)
-    }
-    fn skip_sub_blocks(&mut self) -> io::Result<()> {
-        loop {
-            let n = self.byte()? as usize;
-            if n == 0 {
-                return Ok(());
-            }
-            self.pos += n;
-        }
-    }
-    fn copy_sub_blocks(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
-        loop {
-            let n = self.byte()?;
-            out.push(n);
-            if n == 0 {
-                return Ok(());
-            }
-            let s = self.take(n as usize)?;
-            out.extend_from_slice(s);
-        }
+        src.skip(n as u64);
     }
 }
 
-fn rewrite_gif(d: &[u8], out: &mut Vec<u8>) -> io::Result<bool> {
-    let mut c = Cursor { d, pos: 0 };
-    let header = c.take(13)?.to_vec();
+fn copy_gif_sub_blocks(src: &mut Source, out: &mut dyn Out) -> io::Result<()> {
+    loop {
+        let n = src.byte_exact()?;
+        out.put(&[n])?;
+        if n == 0 {
+            return Ok(());
+        }
+        out.copy(src, n as u64)?;
+    }
+}
+
+/// `RewriteGif`: comments, plain text and XMP extensions are left out; the image data is copied a sub-block at a
+/// time.
+fn rewrite_gif(src: &mut Source, out: &mut dyn Out) -> io::Result<bool> {
+    let mut header = [0u8; 13];
+    src.read_exact(&mut header)?;
     if &header[..6] != b"GIF87a" && &header[..6] != b"GIF89a" {
         return Err(invalid("Invalid GIF header."));
     }
-    out.extend_from_slice(&header);
+    out.put(&header)?;
     if header[10] & 0x80 != 0 {
-        out.extend_from_slice(c.take(3 << ((header[10] & 7) + 1))?);
+        out.copy(src, 3 << ((header[10] & 7) + 1))?;
     }
     let mut changed = false;
-    while c.pos < d.len() {
-        let intro = c.byte()?;
+    while src.remaining() > 0 {
+        let intro = src.byte_exact()?;
         match intro {
             0x3B => {
-                out.push(intro);
+                out.put(&[intro])?;
                 return Ok(changed);
             }
             0x2C => {
-                out.push(intro);
-                let desc = c.take(9)?.to_vec();
-                out.extend_from_slice(&desc);
+                out.put(&[intro])?;
+                let mut desc = [0u8; 9];
+                src.read_exact(&mut desc)?;
+                out.put(&desc)?;
                 if desc[8] & 0x80 != 0 {
-                    out.extend_from_slice(c.take(3 << ((desc[8] & 7) + 1))?);
+                    out.copy(src, 3 << ((desc[8] & 7) + 1))?;
                 }
-                out.push(c.byte()?);
-                c.copy_sub_blocks(out)?;
+                // The LZW minimum code size.
+                out.put(&[src.byte_exact()?])?;
+                copy_gif_sub_blocks(src, out)?;
             }
             0x21 => {
-                let label = c.byte()?;
+                let label = src.byte_exact()?;
                 if label == 0xFE || label == 0x01 {
                     // The first block is a sub-block like the rest, so walking the sub-blocks also handles an empty
                     // extension, whose first size byte is already the terminator (legacy's `SkipGifExtension`
                     // reads one block too many there).
-                    c.skip_sub_blocks()?;
+                    skip_gif_sub_blocks(src)?;
                     changed = true;
                 } else if label == 0xFF {
-                    let size = c.byte()?;
-                    let id = c.take(size as usize)?.to_vec();
-                    if ascii(&id).starts_with("XMP DataXMP") {
-                        c.skip_sub_blocks()?;
+                    let size = src.byte_exact()?;
+                    let mut id = [0u8; 255];
+                    let id = &mut id[..size as usize];
+                    src.read_exact(id)?;
+                    if ascii(id).starts_with("XMP DataXMP") {
+                        skip_gif_sub_blocks(src)?;
                         changed = true;
                     } else {
-                        out.extend_from_slice(&[0x21, label, size]);
-                        out.extend_from_slice(&id);
-                        c.copy_sub_blocks(out)?;
+                        out.put(&[0x21, label, size])?;
+                        out.put(id)?;
+                        copy_gif_sub_blocks(src, out)?;
                     }
                 } else {
-                    out.extend_from_slice(&[0x21, label]);
-                    c.copy_sub_blocks(out)?;
+                    out.put(&[0x21, label])?;
+                    copy_gif_sub_blocks(src, out)?;
                 }
             }
             _ => return Err(invalid("Invalid GIF block.")),
@@ -279,16 +330,16 @@ fn strip_webp(path: &std::path::Path) -> io::Result<()> {
     let mut ranges = Vec::new();
     let mut flags_offset = None;
     let mut pos = 12u64;
-    while pos + 8 <= len {
+    while len.saturating_sub(pos) >= 8 {
         let h = read8(&mut f, pos)?;
         let ty = ascii(&h[..4]);
         let size = u32::from_le_bytes(h[4..8].try_into().unwrap()) as u64;
-        let end = pos + 8 + size + (size & 1);
-        if end > len {
+        let padded = size + (size & 1);
+        let Some(end) = (pos + 8).checked_add(padded).filter(|&end| end <= len) else {
             return Err(invalid("Invalid WebP chunk length."));
-        }
+        };
         if ty == "EXIF" || ty == "XMP " {
-            ranges.push((pos, 8 + size + (size & 1)));
+            ranges.push((pos, 8 + padded));
         } else if ty == "VP8X" && size >= 1 {
             flags_offset = Some(pos + 8);
         }

@@ -12,6 +12,7 @@ mod iso;
 mod matroska;
 mod number;
 mod riff;
+mod stream;
 mod strip;
 mod tiff;
 
