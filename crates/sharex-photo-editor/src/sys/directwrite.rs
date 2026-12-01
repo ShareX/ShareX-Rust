@@ -493,8 +493,10 @@ impl Strike {
         let layers = layers.ok()?;
         let mut out = Vec::new();
         unsafe {
-            while layers.MoveNext().ok()?.as_bool() {
-                let current = &*layers.GetCurrentRun().ok()?;
+            // Skia stops at a failed step and keeps the layers it drew before it.
+            while layers.MoveNext().is_ok_and(|more| more.as_bool()) {
+                let Ok(current) = layers.GetCurrentRun() else { break };
+                let current = &*current;
                 let r = &current.glyphRun;
                 // The run lends its face; it stays the enumerator's.
                 let Some(face) = r.fontFace.as_ref() else { continue };
@@ -502,9 +504,11 @@ impl Strike {
                 let indices = std::slice::from_raw_parts(r.glyphIndices, count as usize);
                 let advances = (!r.glyphAdvances.is_null()).then_some(r.glyphAdvances);
                 let offsets = (!r.glyphOffsets.is_null()).then_some(r.glyphOffsets);
-                let outline = outline_of(face, |sink| {
+                let Some(outline) = outline_of(face, |sink| {
                     face.GetGlyphRunOutline(r.fontEmSize, indices.as_ptr(), advances, offsets, count, r.isSideways.as_bool(), r.bidiLevel % 2 != 0, sink)
-                })?;
+                }) else {
+                    break;
+                };
                 let color = match current.paletteIndex {
                     0xFFFF => None,
                     i => Some(self.palette.get(i as usize).copied().unwrap_or([0, 0, 0, 255])),

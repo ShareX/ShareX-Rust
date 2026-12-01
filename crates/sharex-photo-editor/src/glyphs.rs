@@ -103,11 +103,20 @@ fn draw_run_from_paths(target: &mut Pixmap, font: &Font, paths: &PathStrike, tex
         return false;
     }
     let Some(mut canvas) = PathCanvas::new(target) else { return false };
+    // Skia fills every path glyph of the run first, then draws the drawables (colour glyphs) the path strike rejected.
     for glyph in &glyphs {
-        match glyph {
-            PathGlyph::Fill(path, rule) => canvas.fill(path, *rule, color, !font.aliased),
-            PathGlyph::Sprite(image) => canvas.with_pixmap(|target| blit_sprite(target, image.left, image.top, image, color.a)),
+        if let PathGlyph::Fill(path, rule) = glyph {
+            canvas.fill(path, *rule, color, !font.aliased);
         }
+    }
+    if glyphs.iter().any(|g| matches!(g, PathGlyph::Sprite(_))) {
+        canvas.with_pixmap(|target| {
+            for glyph in &glyphs {
+                if let PathGlyph::Sprite(image) = glyph {
+                    blit_sprite(target, image.left, image.top, image, color.a);
+                }
+            }
+        });
     }
     true
 }
