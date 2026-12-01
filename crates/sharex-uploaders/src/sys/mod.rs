@@ -49,17 +49,7 @@ pub fn os_random(buf: &mut [u8]) -> std::io::Result<()> {
 
 /// Restricts `path` to owner-only read/write permissions (`0600`) on Unix platforms.
 pub fn set_owner_only_permissions(path: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "windows")]
-    return windows::set_owner_only_permissions(path);
-    #[cfg(target_os = "macos")]
-    return macos::set_owner_only_permissions(path);
-    #[cfg(target_os = "linux")]
-    return linux::set_owner_only_permissions(path);
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    {
-        let _ = path;
-        Ok(())
-    }
+    sharex_core::sys::set_owner_only_permissions(path)
 }
 
 /// Reads a secret from the native OS secret store.
@@ -120,8 +110,14 @@ pub fn dpapi_unprotect(blob: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// Encrypts `data` with DPAPI for the current user, as legacy ShareX's `DPAPI.Encrypt` does. For the round-trip test.
-#[cfg(all(test, target_os = "windows"))]
+/// Encrypts `data` with DPAPI for the current user, as legacy ShareX's `DPAPI.Encrypt` does. `None` off Windows,
+/// where DPAPI does not exist.
 pub fn dpapi_protect(data: &[u8]) -> Option<Vec<u8>> {
-    windows::dpapi_protect(data)
+    #[cfg(target_os = "windows")]
+    return windows::dpapi_protect(data);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = data;
+        None
+    }
 }

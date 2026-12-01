@@ -12,6 +12,10 @@
 //! Saving puts the original encrypted value back for every value the user did not change ([`LegacySecrets`]), so the
 //! file stays readable by ShareX on Windows and a password is not written in plain text where it was encrypted.
 //! Neither the values nor the encrypted blobs are logged.
+//!
+//! On Windows the values C# marks `[JsonEncrypt]` are encrypted again when they are saved ([`protect`]), so a
+//! password or a token that the user entered in the destination settings is never written in plain text. Elsewhere
+//! there is no DPAPI, so the values stay as they are and the file's permissions keep them private.
 
 use crate::UploadersConfig;
 use base64::Engine as _;
@@ -20,6 +24,93 @@ use sha2::{Digest, Sha256};
 
 /// The tag `DPAPIEncryptedStringValueProvider` puts before the base64 of the encrypted value.
 pub const PREFIX: &str = "$DPAPIEncrypted$";
+
+/// The members of `UploadersConfig.json` that C# saves encrypted (`[JsonEncrypt]`), as the paths to them in the
+/// file. `*` is every item of a list of accounts.
+///
+/// The list is the C# attributes, not a guess from the names: `legacy/ShareX.UploadersLib/UploadersConfig.cs` (the
+/// members of `UploadersConfig` itself), `FileUploaders/AmazonS3Settings.cs` (`SecretAccessKey`),
+/// `FileUploaders/FTPAccount.cs` (`Password`, `Passphrase`), `FileUploaders/ImgFish.cs` (`APIKey`),
+/// `FileUploaders/Lambda.cs` (`UserAPIKey`), `FileUploaders/LobFile.cs` (`UserAPIKey`),
+/// `FileUploaders/LocalhostAccount.cs` (`Password`), `FileUploaders/PlikSettings.cs` (`APIKey`, `Password`),
+/// `FileUploaders/Pushbullet.cs` (`UserAPIKey`), `ImageUploaders/CheveretoUploader.cs` (`APIKey`),
+/// `ImageUploaders/ImageShackUploader.cs` (`Password`), `OAuth/OAuth2Token.cs` (`access_token`, `refresh_token`),
+/// `OAuth/OAuthInfo.cs` (`AuthSecret`, `AuthVerifier`, `UserSecret`), `TextUploaders/Pastebin.cs` (`Password`,
+/// `UserKey`), `TextUploaders/PrivateBin.cs` (`Password`, `PastePassword`) and
+/// `URLShorteners/KuttURLShortener.cs` (`APIKey`, `Password`).
+pub(crate) const ENCRYPTED_MEMBERS: &[&[&str]] = &[
+    // `UploadersConfig` itself.
+    &["VgymeUserKey"],
+    &["Paste_eeUserKey"],
+    &["UpasteUserKey"],
+    &["OneTimeSecretAPIKey"],
+    &["PuushAPIKey"],
+    &["SendSpacePassword"],
+    &["MegaPassword"],
+    &["MegaSessionID"],
+    &["MegaMasterKey"],
+    &["LocalhostrPassword"],
+    &["EmailPassword"],
+    &["OwnCloudPassword"],
+    &["MediaFirePassword"],
+    &["SulAPIKey"],
+    &["SeafileAuthToken"],
+    &["SeafileEncryptedLibraryPassword"],
+    &["SeafileSharePassword"],
+    &["StreamablePassword"],
+    &["AzureStorageAccountAccessKey"],
+    &["B2ApplicationKey"],
+    &["ImmichAPIKey"],
+    &["YourlsSignature"],
+    &["YourlsPassword"],
+    &["PolrAPIKey"],
+    &["FirebaseWebAPIKey"],
+    // The settings of a destination.
+    &["AmazonS3Settings", "SecretAccessKey"],
+    &["CheveretoUploader", "APIKey"],
+    &["ImageShackSettings", "Password"],
+    &["ImgFishSettings", "APIKey"],
+    &["KuttSettings", "APIKey"],
+    &["KuttSettings", "Password"],
+    &["LambdaSettings", "UserAPIKey"],
+    &["LithiioSettings", "UserAPIKey"],
+    &["PastebinSettings", "Password"],
+    &["PastebinSettings", "UserKey"],
+    &["PlikSettings", "APIKey"],
+    &["PlikSettings", "Password"],
+    &["PrivateBinSettings", "Password"],
+    &["PrivateBinSettings", "PastePassword"],
+    &["PushbulletSettings", "UserAPIKey"],
+    // The accounts of a list.
+    &["FTPAccountList", "*", "Password"],
+    &["FTPAccountList", "*", "Passphrase"],
+    &["LocalhostAccountList", "*", "Password"],
+    // The sign-ins: `OAuth2Info.Token` (`OAuth2Token`) and `OAuthInfo`.
+    &["ImgurOAuth2Info", "Token", "access_token"],
+    &["ImgurOAuth2Info", "Token", "refresh_token"],
+    &["GistOAuth2Info", "Token", "access_token"],
+    &["GistOAuth2Info", "Token", "refresh_token"],
+    &["DropboxOAuth2Info", "Token", "access_token"],
+    &["DropboxOAuth2Info", "Token", "refresh_token"],
+    &["OneDriveV2OAuth2Info", "Token", "access_token"],
+    &["OneDriveV2OAuth2Info", "Token", "refresh_token"],
+    &["GoogleDriveOAuth2Info", "Token", "access_token"],
+    &["GoogleDriveOAuth2Info", "Token", "refresh_token"],
+    &["BoxOAuth2Info", "Token", "access_token"],
+    &["BoxOAuth2Info", "Token", "refresh_token"],
+    &["YouTubeOAuth2Info", "Token", "access_token"],
+    &["YouTubeOAuth2Info", "Token", "refresh_token"],
+    &["GoogleCloudStorageOAuth2Info", "Token", "access_token"],
+    &["GoogleCloudStorageOAuth2Info", "Token", "refresh_token"],
+    &["BitlyOAuth2Info", "Token", "access_token"],
+    &["BitlyOAuth2Info", "Token", "refresh_token"],
+    &["FlickrOAuthInfo", "AuthSecret"],
+    &["FlickrOAuthInfo", "AuthVerifier"],
+    &["FlickrOAuthInfo", "UserSecret"],
+    &["PhotobucketOAuthInfo", "AuthSecret"],
+    &["PhotobucketOAuthInfo", "AuthVerifier"],
+    &["PhotobucketOAuthInfo", "UserSecret"],
+];
 
 /// Whether a settings value is one legacy ShareX saved encrypted.
 pub fn is_protected(value: &str) -> bool {
@@ -39,6 +130,93 @@ pub fn payload(value: &str) -> Option<Vec<u8>> {
 pub fn unprotect(value: &str) -> Option<String> {
     let blob = payload(value)?;
     String::from_utf8(crate::sys::dpapi_unprotect(&blob)?).ok()
+}
+
+/// The value as C# writes it: the tag and the base64 of the encrypted bytes
+/// (`DPAPIEncryptedStringValueProvider.GetValue`). `None` when the value cannot be encrypted.
+pub(crate) fn protect_value(text: &str) -> Option<String> {
+    let blob = crate::sys::dpapi_protect(text.as_bytes())?;
+    Some(format!("{PREFIX}{}", base64::engine::general_purpose::STANDARD.encode(blob)))
+}
+
+/// Encrypts the values of the members C# saves encrypted ([`ENCRYPTED_MEMBERS`]), as
+/// `DPAPIEncryptedStringValueProvider` does: the value becomes the tag and the base64 of the encrypted bytes.
+///
+/// A value that cannot be encrypted is never written in plain text: the encrypted value from the file is kept when
+/// there is one, else the value is written empty. `old_blob` gives the encrypted value of the file for a path.
+/// Returns the paths of the values that could not be encrypted.
+fn protect_tree(value: &mut Value, protect: &dyn Fn(&str) -> Option<String>, old_blob: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut failed = Vec::new();
+    for path in ENCRYPTED_MEMBERS {
+        let mut pointer = String::new();
+        protect_path(value, path, &mut pointer, protect, old_blob, &mut failed);
+    }
+    failed
+}
+
+/// Encrypts the value at `path` in `value`, which is at `pointer` in the file.
+fn protect_path(
+    value: &mut Value,
+    path: &[&str],
+    pointer: &mut String,
+    protect: &dyn Fn(&str) -> Option<String>,
+    old_blob: &dyn Fn(&str) -> Option<String>,
+    failed: &mut Vec<String>,
+) {
+    let Some((head, rest)) = path.split_first() else { return };
+    match value {
+        Value::Object(map) => {
+            let Some(slot) = map.get_mut(*head) else { return };
+            let len = pointer.len();
+            pointer.push('/');
+            pointer.push_str(head);
+            if rest.is_empty() {
+                protect_at(slot, pointer, protect, old_blob, failed);
+            } else {
+                protect_path(slot, rest, pointer, protect, old_blob, failed);
+            }
+            pointer.truncate(len);
+        }
+        // `*` is every item of a list of accounts.
+        Value::Array(items) if *head == "*" => {
+            for (i, item) in items.iter_mut().enumerate() {
+                let len = pointer.len();
+                pointer.push('/');
+                pointer.push_str(&i.to_string());
+                if rest.is_empty() {
+                    protect_at(item, pointer, protect, old_blob, failed);
+                } else {
+                    protect_path(item, rest, pointer, protect, old_blob, failed);
+                }
+                pointer.truncate(len);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Encrypts the value at `pointer`, unless it is empty or already encrypted.
+fn protect_at(
+    slot: &mut Value,
+    pointer: &str,
+    protect: &dyn Fn(&str) -> Option<String>,
+    old_blob: &dyn Fn(&str) -> Option<String>,
+    failed: &mut Vec<String>,
+) {
+    let Some(text) = slot.as_str() else { return };
+    // C# writes an empty value as it is, and a value that is already encrypted stays as it is.
+    if text.is_empty() || is_protected(text) {
+        return;
+    }
+    match protect(text) {
+        Some(encrypted) => *slot = Value::String(encrypted),
+        None => {
+            failed.push(pointer.to_string());
+            // The value is never written in plain text: the encrypted value of the file is kept, or the value is
+            // written empty when there is none.
+            *slot = Value::String(old_blob(pointer).unwrap_or_default());
+        }
+    }
 }
 
 /// A protected value found in a settings file.
@@ -249,6 +427,17 @@ impl LegacySecrets {
     pub(crate) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.entries.retain(|e| keep(&e.pointer));
     }
+
+    /// The encrypted values of the file, as the path to them and the value, for the entries that still belong to
+    /// the list item they were in: an account that was renamed keeps its encrypted value, an account that now points
+    /// at another server does not get the value of the old one.
+    fn blobs(&self, normalized: &Value) -> Vec<(String, String)> {
+        self.entries
+            .iter()
+            .filter(|e| e.item == item_digest(normalized, &e.pointer))
+            .map(|e| (e.pointer.clone(), e.blob.clone()))
+            .collect()
+    }
 }
 
 /// `config` as it is saved: every encrypted value the user did not change is the blob from the file again
@@ -256,7 +445,32 @@ impl LegacySecrets {
 pub(crate) fn as_saved(config: &UploadersConfig) -> serde_json::Result<UploadersConfig> {
     let mut value = legacy_value(config)?;
     config.legacy_secrets.restore(&mut value);
+    protect(&mut value, &config.legacy_secrets);
     from_legacy_free_value(value)
+}
+
+/// Encrypts the values of the members C# saves encrypted, on Windows: the file must stay readable by C# ShareX,
+/// which decrypts them with DPAPI, and a password or a token the user entered must never be written in plain text.
+/// Elsewhere there is no DPAPI, so the values stay as they are and the file's permissions keep them private.
+fn protect(value: &mut Value, legacy: &LegacySecrets) {
+    if !cfg!(target_os = "windows") {
+        return;
+    }
+    protect_with(value, legacy, &protect_value);
+}
+
+/// [`protect`] with the encryption to use, so the path can be checked where there is no DPAPI.
+fn protect_with(value: &mut Value, legacy: &LegacySecrets, protect: &dyn Fn(&str) -> Option<String>) {
+    let blobs = legacy.blobs(value);
+    let failed = protect_tree(
+        value,
+        protect,
+        &|pointer| blobs.iter().find(|(p, _)| p == pointer).map(|(_, blob)| blob.clone()),
+    );
+    for pointer in failed {
+        // The setting is named, never its value.
+        log::warn!("uploaders settings: the value at {pointer} could not be encrypted and is not written in plain text");
+    }
 }
 
 /// `config` with the blob back in every unreadable value that is still empty, except OAuth tokens (an account whose
@@ -416,6 +630,25 @@ mod tests {
     fn fake(value: &str) -> Option<String> {
         // "Decrypts" only the blob whose base64 is "c2VjcmV0" ("secret").
         (payload(value)? == b"secret").then(|| "secret".to_string())
+    }
+
+    /// The encryption the tests use: the value in base64, so it can be read back without DPAPI.
+    fn fake_protect(text: &str) -> Option<String> {
+        Some(format!("{PREFIX}{}", base64::engine::general_purpose::STANDARD.encode(text.as_bytes())))
+    }
+
+    /// The decryption of [`fake_protect`].
+    fn fake_unprotect(value: &str) -> Option<String> {
+        let bytes = payload(value)?;
+        String::from_utf8(bytes).ok()
+    }
+
+    /// The settings as they are saved, with the encryption the tests use.
+    fn saved_with(config: &UploadersConfig, protect: &dyn Fn(&str) -> Option<String>) -> UploadersConfig {
+        let mut value = legacy_value(config).unwrap();
+        config.legacy_secrets.restore(&mut value);
+        protect_with(&mut value, &config.legacy_secrets, protect);
+        from_legacy_free_value(value).unwrap()
     }
 
     #[test]
@@ -653,5 +886,224 @@ mod tests {
         let value = format!("{PREFIX}{}", base64::engine::general_purpose::STANDARD.encode(blob));
         assert_eq!(unprotect(&value).as_deref(), Some("pässword"));
         assert_eq!(unprotect(&format!("{PREFIX}AQAAANCMnd8BFdERjHoAwE=")), None);
+    }
+
+    /// The same round trip for the value the port writes: [`protect_value`] writes what [`unprotect`] reads.
+    #[cfg(windows)]
+    #[test]
+    fn a_value_the_port_protects_is_read_back_by_unprotect() {
+        let value = protect_value("pässword").expect("CryptProtectData");
+        assert!(value.starts_with(PREFIX), "{value}");
+        assert_eq!(unprotect(&value).as_deref(), Some("pässword"));
+    }
+
+    #[test]
+    fn a_secret_that_changed_is_encrypted_and_never_written_in_plain_text() {
+        let mut config = loaded(json!({
+            "MegaPassword": "$DPAPIEncrypted$AQAA",
+            "EmailPassword": "$DPAPIEncrypted$AQAB",
+            "FTPAccountList": [{"Name": "a", "Host": "h", "Password": "$DPAPIEncrypted$AQAC"}],
+            "ImgurOAuth2Info": {"Client_ID": "id", "Token": {"access_token": "$DPAPIEncrypted$AQAD", "refresh_token": "old"}}
+        }));
+        config.mega_password = "entered".into();
+        config.ftp_account_list[0].password = Some("new password".into());
+        config.imgur_oauth2_info.as_mut().unwrap().token.as_mut().unwrap().access_token = "new token".into();
+
+        let saved = saved_with(&config, &fake_protect);
+        // The values are not in plain text, and they read back as they were entered.
+        for (value, entered) in [
+            (saved.mega_password.as_str(), "entered"),
+            (saved.ftp_account_list[0].password.as_deref().unwrap(), "new password"),
+            (saved.imgur_oauth2_info.as_ref().unwrap().token.as_ref().unwrap().access_token.as_str(), "new token"),
+        ] {
+            assert!(value.starts_with(PREFIX), "{value} is not encrypted");
+            assert!(!value.contains(entered), "{value} holds the value in plain text");
+            assert_eq!(fake_unprotect(value).as_deref(), Some(entered));
+        }
+        // A value that was not changed keeps the encrypted value of the file.
+        assert_eq!(saved.email_password, "$DPAPIEncrypted$AQAB");
+    }
+
+    #[test]
+    fn a_value_that_cannot_be_encrypted_is_never_written_in_plain_text() {
+        let mut config = loaded(json!({
+            "MegaPassword": "$DPAPIEncrypted$AQAA",
+            "EmailPassword": "$DPAPIEncrypted$AQAB",
+            "OwnCloudPassword": ""
+        }));
+        config.mega_password = "entered".into();
+        config.email_password = "entered too".into();
+        config.own_cloud_password = "entered as well".into();
+        let failing = |_: &str| None;
+
+        let saved = saved_with(&config, &failing);
+        // The values that had an encrypted value of their own keep it; the one without is written empty. None of
+        // them is in plain text.
+        assert_eq!(saved.mega_password, "$DPAPIEncrypted$AQAA");
+        assert_eq!(saved.email_password, "$DPAPIEncrypted$AQAB");
+        assert_eq!(saved.own_cloud_password, "");
+        assert!(!saved.mega_password.contains("entered"));
+        assert!(!saved.email_password.contains("entered"));
+        assert!(!saved.own_cloud_password.contains("entered"));
+    }
+
+    #[test]
+    fn the_value_that_cannot_be_encrypted_is_named_and_its_value_is_not() {
+        let mut config = loaded(json!({"MegaPassword": "$DPAPIEncrypted$AQAA"}));
+        config.mega_password = "the secret itself".into();
+        let mut value = legacy_value(&config).unwrap();
+        config.legacy_secrets.restore(&mut value);
+        let blobs = config.legacy_secrets.blobs(&value);
+        let failed = protect_tree(
+            &mut value,
+            &(|_: &str| None),
+            &|pointer| blobs.iter().find(|(p, _)| p == pointer).map(|(_, blob)| blob.clone()),
+        );
+        assert_eq!(failed, ["/MegaPassword"]);
+        assert!(!failed[0].contains("the secret itself"));
+    }
+
+    #[test]
+    fn the_table_holds_every_member_csharp_saves_encrypted() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy/ShareX.UploadersLib");
+        if !root.is_dir() {
+            // The crate without the C# sources beside it.
+            return;
+        }
+        let mut csharp = Vec::new();
+        for file in csharp_files(&root) {
+            csharp.extend(encrypted_properties(&std::fs::read_to_string(&file).unwrap()));
+        }
+        csharp.sort();
+        csharp.dedup();
+        let table: Vec<String> = ENCRYPTED_MEMBERS.iter().filter_map(|p| p.last().map(|p| p.to_string())).collect();
+        for name in &csharp {
+            assert!(table.contains(name), "the C# member {name} is not in the table of encrypted members");
+        }
+        for name in &table {
+            assert!(csharp.contains(name), "the table has {name}, which C# does not save encrypted");
+        }
+    }
+
+    #[test]
+    fn every_path_of_the_table_is_a_member_of_the_settings() {
+        // The settings with every member of the table set.
+        let mut value = legacy_value(&UploadersConfig::default()).unwrap();
+        for path in ENCRYPTED_MEMBERS {
+            set_at(&mut value, path, "x");
+        }
+        let config: UploadersConfig = serde_json::from_value(value).unwrap();
+        let saved = legacy_value(&config).unwrap();
+        for path in ENCRYPTED_MEMBERS {
+            let pointer = path
+                .iter()
+                .map(|p| if *p == "*" { "0" } else { p })
+                .collect::<Vec<_>>()
+                .join("/");
+            let pointer = format!("/{pointer}");
+            assert_eq!(saved.pointer(&pointer).and_then(Value::as_str), Some("x"), "the settings have no member at {pointer}");
+        }
+    }
+
+    /// Sets `leaf` at `path` in `container`, making the objects and the list it needs.
+    fn set_at(container: &mut Value, path: &[&str], leaf: &str) {
+        let Some((head, rest)) = path.split_first() else { return };
+        if rest.is_empty() {
+            match container {
+                Value::Object(map) => {
+                    map.insert(head.to_string(), Value::String(leaf.to_string()));
+                }
+                Value::Array(items) => {
+                    if let Some(first) = items.first_mut() {
+                        *first = Value::String(leaf.to_string());
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        match container {
+            Value::Object(map) => {
+                let slot = map.entry(head.to_string()).or_insert_with(|| if rest[0] == "*" { json!([]) } else { json!({}) });
+                // A member that is there but empty (a sign-in that was never made) is replaced.
+                if slot.is_null() {
+                    *slot = if rest[0] == "*" { json!([]) } else { json!({}) };
+                }
+                set_at(slot, rest, leaf);
+            }
+            Value::Array(items) => {
+                if items.is_empty() {
+                    items.push(json!({}));
+                }
+                set_at(&mut items[0], rest, leaf);
+            }
+            _ => {}
+        }
+    }
+
+    /// The C# files under `root`.
+    fn csharp_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "cs") {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// The names of the properties C# marks `[JsonEncrypt]`: only the strings are encrypted
+    /// (`DPAPIEncryptedStringPropertyResolver`).
+    fn encrypted_properties(text: &str) -> Vec<String> {
+        /// The name of the property a declaration holds, when it is a string.
+        fn encrypted_name(line: &str) -> Option<String> {
+            let (kind, name) = declaration(line)?;
+            (kind == "string").then_some(name)
+        }
+
+        let mut names = Vec::new();
+        let mut pending = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.contains("JsonEncrypt") {
+                pending = true;
+                // The declaration can be on the same line: "[JsonEncrypt] public string Password { get; set; }".
+                let rest = line.split_once(']').map(|(_, rest)| rest.trim()).unwrap_or("");
+                if !rest.is_empty() {
+                    names.extend(encrypted_name(rest));
+                    pending = false;
+                }
+                continue;
+            }
+            if line.starts_with('[') {
+                continue;
+            }
+            if pending {
+                names.extend(encrypted_name(line));
+                pending = false;
+            }
+        }
+        names
+    }
+
+    /// The type and the name of a property declaration: `public string Password { get; set; }`.
+    fn declaration(line: &str) -> Option<(String, String)> {
+        let line = line.trim().trim_end_matches(';').trim();
+        let rest = line.strip_prefix("public ")?;
+        let mut parts = rest.split_whitespace();
+        let kind = parts.next()?.to_string();
+        let name = parts.next()?.trim_end_matches('{').trim().to_string();
+        Some((kind, name))
     }
 }

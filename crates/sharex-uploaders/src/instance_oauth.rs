@@ -150,6 +150,13 @@ pub struct SignedIn {
     pub who: String,
 }
 
+impl SignedIn {
+    /// The signed-in account itself, for a caller that keeps it in `UploadersConfig` rather than in an instance.
+    pub fn into_account(self) -> OAuth2Info {
+        self.info
+    }
+}
+
 /// Runs the browser sign-in for `uploader` on a fresh account. Touches no store and no instance, so it can run on a
 /// background thread. Cancel through `job.cancel`.
 pub fn authorize_instance(

@@ -5,6 +5,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# The destination instances and routes screens (R008): the four-tab routes window with its Migration report, and the
+# "File extension & destination routes" card of Task settings. Off for the first release, whose Destination settings is
+# the C# window; the routes themselves, their file and the `sharex instance` and `route` commands work without it.
+routes-ui = []
+
 [dependencies]
 gpui.workspace = true
 sharex-annotate.workspace = true

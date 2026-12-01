@@ -92,28 +92,63 @@ pub fn save<T: Serialize>(
     path: &Path,
     backup_folder: Option<&Path>,
 ) -> anyhow::Result<()> {
+    save_with(value, path, backup_folder, false)
+}
+
+/// [`save`] for a file that holds secrets (`UploadersConfig.json` with the passwords and tokens of the
+/// destinations): on Unix the file, the file it is written through and the backups are readable by their owner
+/// only (`0600`), so another user of the computer cannot read them.
+pub fn save_private<T: Serialize>(
+    value: &T,
+    path: &Path,
+    backup_folder: Option<&Path>,
+) -> anyhow::Result<()> {
+    save_with(value, path, backup_folder, true)
+}
+
+/// [`save`], with the file and its backups readable by their owner only when `owner_only` is set.
+fn save_with<T: Serialize>(
+    value: &T,
+    path: &Path,
+    backup_folder: Option<&Path>,
+    owner_only: bool,
+) -> anyhow::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
     let json = serde_json::to_string_pretty(value)?;
     let temp = with_suffix(path, ".temp");
-    std::fs::write(&temp, json.as_bytes())
-        .with_context(|| format!("writing {}", temp.display()))?;
-    if path.exists() {
-        if let (Some(folder), Some(name)) = (backup_folder, path.file_name()) {
-            std::fs::create_dir_all(folder)?;
-            let _ = std::fs::copy(path, folder.join(name));
+    if owner_only {
+        crate::sys::write_owner_only(&temp, json.as_bytes())
+            .with_context(|| format!("writing {}", temp.display()))?;
+    } else {
+        std::fs::write(&temp, json.as_bytes())
+            .with_context(|| format!("writing {}", temp.display()))?;
+    }
+    if path.exists()
+        && let (Some(folder), Some(name)) = (backup_folder, path.file_name())
+    {
+        std::fs::create_dir_all(folder)?;
+        let backup = folder.join(name);
+        let _ = std::fs::copy(path, &backup);
+        if owner_only {
+            // The file it copied may have been readable by everyone.
+            let _ = crate::sys::set_owner_only_permissions(&backup);
         }
     }
     std::fs::rename(&temp, path).with_context(|| format!("replacing {}", path.display()))?;
+    if owner_only {
+        // The new file has the mode it was written with; an old file that is still there is tightened.
+        let _ = crate::sys::set_owner_only_permissions(path);
+    }
     if let Some(folder) = backup_folder {
-        backup_weekly(path, folder);
+        backup_weekly(path, folder, owner_only);
     }
     Ok(())
 }
 
 /// `FileHelpers.BackupFileWeekly`: `<name>-yyyy-MM-Www.json`, once per week.
-fn backup_weekly(path: &Path, folder: &Path) {
+fn backup_weekly(path: &Path, folder: &Path, owner_only: bool) {
     let (Some(stem), Some(ext)) = (path.file_stem(), path.extension()) else {
         return;
     };
@@ -129,7 +164,10 @@ fn backup_weekly(path: &Path, folder: &Path) {
     let target = folder.join(name);
     if !target.exists() {
         let _ = std::fs::create_dir_all(folder);
-        let _ = std::fs::copy(path, target);
+        let _ = std::fs::copy(path, &target);
+        if owner_only {
+            let _ = crate::sys::set_owner_only_permissions(&target);
+        }
     }
 }
 
@@ -239,6 +277,45 @@ mod tests {
             fallback.show_tray,
             "falls back to the previous version in Backup"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The file that holds the passwords and tokens is readable by its owner only, and so are its backups.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_settings_file_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        fn mode(path: &std::path::Path) -> u32 {
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+        }
+
+        let dir = std::env::temp_dir().join(format!("sharex-core-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("UploadersConfig.json");
+        let backup = dir.join("Backup");
+        let value = serde_json::json!({"MegaPassword": "secret"});
+        // A file that another user could read, as the ones this port wrote before.
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        save_private(&value, &path, Some(&backup)).unwrap();
+        assert_eq!(mode(&path), 0o600, "the file another user could read");
+        // The file it is written through holds the secret as well, and is created with the same mode.
+        let temp = dir.join("UploadersConfig.json.temp");
+        crate::sys::write_owner_only(&temp, b"{}").unwrap();
+        assert_eq!(mode(&temp), 0o600);
+        // The backup of the file that was there before.
+        assert_eq!(mode(&backup.join("UploadersConfig.json")), 0o600);
+        // The weekly backup.
+        let weekly: Vec<_> = std::fs::read_dir(&backup)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("UploadersConfig-"))
+            .collect();
+        assert_eq!(weekly.len(), 1, "the weekly backup is missing");
+        assert_eq!(mode(&weekly[0].path()), 0o600);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
