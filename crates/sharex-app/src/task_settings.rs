@@ -198,8 +198,13 @@ impl Pages {
 
     /// A combo box over an enum stored by name.
     fn combo(&self, label: Key, path: &'static str, type_name: &'static str, names: &'static [&'static str], section: Option<&'static str>) -> Row {
-        let t = self.t;
         let options = names.iter().map(|n| SharedString::from(text::enum_description(type_name, n))).collect();
+        self.combo_labeled(label, path, names, options, section)
+    }
+
+    /// `combo` with its item texts given, for an enum whose texts aren't its localized descriptions.
+    fn combo_labeled(&self, label: Key, path: &'static str, names: &'static [&'static str], options: Vec<SharedString>, section: Option<&'static str>) -> Row {
+        let t = self.t;
         let row = Row::combo(
             tr(label),
             options,
@@ -527,37 +532,33 @@ impl Pages {
         let image = t.shown(cx).image();
         let mut cards: Vec<Card> = self.override_card(m::TaskSettingsWindow_OverrideImageSettings, "UseDefaultImageSettings", Some(ui)).into_iter().collect();
 
-        let mut quality_rows = vec![self.combo(
+        let mut quality_rows = vec![self.combo_labeled(
             m::TaskSettingsWindow_ImageFormat,
             "ImageSettings.ImageFormat",
-            "EImageFormat",
-            &["PNG", "JPEG", "WEBP", "GIF", "BMP"],
+            &IMAGE_FORMAT_NAMES,
+            IMAGE_FORMAT_NAMES.iter().map(|n| SharedString::from(image_format_description(n))).collect(),
             g,
         )];
 
-        match image.image_format {
-            ImageFormat::PNG => {
-                quality_rows.push(self.combo(
-                    m::TaskSettingsWindow_PNGBitDepth,
-                    "ImageSettings.ImagePNGBitDepth",
-                    "PNGBitDepth",
-                    &["Default", "Automatic", "Bit32", "Bit24"],
-                    g,
-                ));
-                let compression_options: Vec<SharedString> = (0..=9).map(|n| SharedString::from(n.to_string())).collect();
-                quality_rows.push(
+        let own = move |cx: &App| t.overrides("UseDefaultImageSettings", cx);
+        for row in encoder_rows(image.image_format, image.image_web_p_lossless) {
+            quality_rows.push(match row {
+                EncoderRow::PngBitDepth => {
+                    self.combo(m::TaskSettingsWindow_PNGBitDepth, "ImageSettings.ImagePNGBitDepth", "PNGBitDepth", &["Default", "Automatic", "Bit32", "Bit24"], g)
+                }
+                EncoderRow::PngCompressionLevel => {
+                    let compression_options: Vec<SharedString> = (0..=9).map(|n| SharedString::from(n.to_string())).collect();
                     Row::combo(
                         tr(m::TaskSettingsWindow_PNGCompressionLevel),
                         compression_options,
                         move |cx| t.shown(cx).image().image_png_compression_level.clamp(0, 9) as usize,
                         move |idx, cx| t.set("ImageSettings.ImagePNGCompressionLevel", Value::from(idx.clamp(0, 9) as i64), cx),
                     )
-                    .enabled_when(move |cx| t.overrides("UseDefaultImageSettings", cx))
-                    .tooltip(tr(m::TaskSettingsWindow_PNGCompressionHint)),
-                );
-
-                let filter_options: Vec<SharedString> = PNG_FILTER_ENTRIES.iter().map(|(_, k)| s(*k)).collect();
-                quality_rows.push(
+                    .enabled_when(own)
+                    .tooltip(tr(m::TaskSettingsWindow_PNGCompressionHint))
+                }
+                EncoderRow::PngFilter => {
+                    let filter_options: Vec<SharedString> = PNG_FILTER_ENTRIES.iter().map(|(_, k)| s(*k)).collect();
                     Row::combo(
                         tr(m::TaskSettingsWindow_PNGFilter),
                         filter_options,
@@ -568,20 +569,18 @@ impl Pages {
                             }
                         },
                     )
-                    .enabled_when(move |cx| t.overrides("UseDefaultImageSettings", cx)),
-                );
-            }
-            ImageFormat::JPEG => {
-                quality_rows.push(self.path_number_row(
+                    .enabled_when(own)
+                }
+                EncoderRow::JpegQuality => self.path_number_row(
                     ui,
                     m::TaskSettingsWindow_JPEGQuality,
                     "image-jpeg-quality",
                     "ImageSettings.ImageJPEGQuality",
                     NumberSpec::int(0.0, 100.0),
-                    move |cx| t.overrides("UseDefaultImageSettings", cx),
-                ));
-                let subsampling_options: Vec<SharedString> = JPEG_SUBSAMPLING_ENTRIES.iter().map(|(_, k)| s(*k)).collect();
-                quality_rows.push(
+                    own,
+                ),
+                EncoderRow::JpegSubsampling => {
+                    let subsampling_options: Vec<SharedString> = JPEG_SUBSAMPLING_ENTRIES.iter().map(|(_, k)| s(*k)).collect();
                     Row::combo(
                         tr(m::TaskSettingsWindow_JPEGSubsampling),
                         subsampling_options,
@@ -592,53 +591,33 @@ impl Pages {
                             }
                         },
                     )
-                    .enabled_when(move |cx| t.overrides("UseDefaultImageSettings", cx))
-                    .tooltip(tr(m::TaskSettingsWindow_JPEGSubsamplingHint)),
-                );
-            }
-            ImageFormat::GIF => {
-                quality_rows.push(self.combo(
-                    m::TaskSettingsWindow_GIFQuality,
-                    "ImageSettings.ImageGIFQuality",
-                    "GIFQuality",
-                    &["Default", "Bit8", "Bit4", "Grayscale", "Adaptive"],
-                    g,
-                ));
-            }
-            ImageFormat::BMP => {
-                quality_rows.push(self.combo(
-                    m::TaskSettingsWindow_BMPBitDepth,
-                    "ImageSettings.ImageBMPBitDepth",
-                    "BMPBitDepth",
-                    &["Automatic", "Bit32", "Bit24"],
-                    g,
-                ));
-            }
-            ImageFormat::WEBP => {
-                quality_rows.push(self.check(m::TaskSettingsWindow_WebPLossless, "ImageSettings.ImageWebPLossless", g));
-                if !image.image_web_p_lossless {
-                    quality_rows.push(self.path_number_row(
-                        ui,
-                        m::TaskSettingsWindow_WebPQuality,
-                        "image-webp-quality",
-                        "ImageSettings.ImageWebPQuality",
-                        NumberSpec::int(0.0, 100.0),
-                        move |cx| t.overrides("UseDefaultImageSettings", cx),
-                    ));
-                } else {
-                    quality_rows.push(
-                        self.path_number_row(
-                            ui,
-                            m::TaskSettingsWindow_WebPCompressionEffort,
-                            "image-webp-effort",
-                            "ImageSettings.ImageWebPCompressionEffort",
-                            NumberSpec::int(0.0, 100.0),
-                            move |cx| t.overrides("UseDefaultImageSettings", cx),
-                        )
-                        .tooltip(tr(m::TaskSettingsWindow_WebPCompressionEffortHint)),
-                    );
+                    .enabled_when(own)
+                    .tooltip(tr(m::TaskSettingsWindow_JPEGSubsamplingHint))
                 }
-            }
+                EncoderRow::GifQuality => {
+                    self.combo(m::TaskSettingsWindow_GIFQuality, "ImageSettings.ImageGIFQuality", "GIFQuality", &["Default", "Bit8", "Bit4", "Grayscale", "Adaptive"], g)
+                }
+                EncoderRow::BmpBitDepth => self.combo(m::TaskSettingsWindow_BMPBitDepth, "ImageSettings.ImageBMPBitDepth", "BMPBitDepth", &["Automatic", "Bit32", "Bit24"], g),
+                EncoderRow::WebPLossless => self.check(m::TaskSettingsWindow_WebPLossless, "ImageSettings.ImageWebPLossless", g),
+                EncoderRow::WebPQuality => self.path_number_row(
+                    ui,
+                    m::TaskSettingsWindow_WebPQuality,
+                    "image-webp-quality",
+                    "ImageSettings.ImageWebPQuality",
+                    NumberSpec::int(0.0, 100.0),
+                    own,
+                ),
+                EncoderRow::WebPCompressionEffort => self
+                    .path_number_row(
+                        ui,
+                        m::TaskSettingsWindow_WebPCompressionEffort,
+                        "image-webp-effort",
+                        "ImageSettings.ImageWebPCompressionEffort",
+                        NumberSpec::int(0.0, 100.0),
+                        own,
+                    )
+                    .tooltip(tr(m::TaskSettingsWindow_WebPCompressionEffortHint)),
+            });
         }
 
         quality_rows.push(self.combo(
@@ -650,7 +629,8 @@ impl Pages {
         ));
         cards.push(Card::new(s(m::TaskSettingsWindow_ImageQuality), quality_rows));
 
-        if image.image_format != ImageFormat::JPEG {
+        if shows_automatic_jpeg(image.image_format) {
+            let auto_rows = move |cx: &App| automatic_jpeg_rows_enabled(t.overrides("UseDefaultImageSettings", cx), t.shown(cx).image().image_auto_use_jpeg);
             cards.push(Card::new(
                 s(m::TaskSettingsWindow_AutomaticJPEG),
                 vec![
@@ -661,14 +641,14 @@ impl Pages {
                         "image-auto-jpeg-size",
                         "ImageSettings.ImageAutoUseJPEGSize",
                         NumberSpec::int(0.0, i32::MAX as f64),
-                        move |cx| t.overrides("UseDefaultImageSettings", cx) && t.shown(cx).image().image_auto_use_jpeg,
+                        auto_rows,
                     ),
                     self.check(
                         m::TaskSettingsWindow_AdjustJPEGQualityAutomaticallyToKeepImageSizeNearTheSpecifiedSize,
                         "ImageSettings.ImageAutoJPEGQuality",
                         g,
                     )
-                    .enabled_when(move |cx| t.overrides("UseDefaultImageSettings", cx) && t.shown(cx).image().image_auto_use_jpeg),
+                    .enabled_when(auto_rows),
                 ],
             ));
         }
@@ -1599,6 +1579,57 @@ const JPEG_SUBSAMPLING_ENTRIES: &[(&str, Key)] = &[
     ("Downsample422", m::TaskSettingsWindow_JPEGSubsampling422),
     ("Downsample444", m::TaskSettingsWindow_JPEGSubsampling444),
 ];
+
+/// `EImageFormat` in the C# combo's order.
+const IMAGE_FORMAT_NAMES: [&str; 5] = ["PNG", "JPEG", "WEBP", "GIF", "BMP"];
+
+/// The format's text in the Image format combo: `GetLocalizedDescription`, whose fallback for a value with no RESX
+/// entry is its `[Description]` (`EImageFormat` has no entries; WEBP's description is "WebP").
+fn image_format_description(name: &'static str) -> &'static str {
+    match name {
+        "WEBP" => sharex_l10n::enum_description("EImageFormat", name, "WebP"),
+        _ => text::enum_description("EImageFormat", name),
+    }
+}
+
+/// A row of the Image quality card that only some formats show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EncoderRow {
+    PngBitDepth,
+    PngCompressionLevel,
+    PngFilter,
+    JpegQuality,
+    JpegSubsampling,
+    GifQuality,
+    BmpBitDepth,
+    WebPLossless,
+    WebPQuality,
+    WebPCompressionEffort,
+}
+
+/// The rows between Image format and If file exists, in order: `UpdateEncoderVisibility` shows one format's group,
+/// and in WebP's `UpdateWebPOptionsVisibility` shows Quality while lossy and Compression effort while lossless.
+fn encoder_rows(format: ImageFormat, webp_lossless: bool) -> &'static [EncoderRow] {
+    use EncoderRow::*;
+    match format {
+        ImageFormat::PNG => &[PngBitDepth, PngCompressionLevel, PngFilter],
+        ImageFormat::JPEG => &[JpegQuality, JpegSubsampling],
+        ImageFormat::GIF => &[GifQuality],
+        ImageFormat::BMP => &[BmpBitDepth],
+        ImageFormat::WEBP if webp_lossless => &[WebPLossless, WebPCompressionEffort],
+        ImageFormat::WEBP => &[WebPLossless, WebPQuality],
+    }
+}
+
+/// The Automatic JPEG card is hidden while the format is JPEG itself.
+fn shows_automatic_jpeg(format: ImageFormat) -> bool {
+    format != ImageFormat::JPEG
+}
+
+/// Size limit and Adjust JPEG quality follow the card (the target's own image settings) and Use JPEG (`BindEnabled`).
+fn automatic_jpeg_rows_enabled(own_image_settings: bool, auto_use_jpeg: bool) -> bool {
+    own_image_settings && auto_use_jpeg
+}
 
 fn png_filter_index(name: &str) -> usize {
     PNG_FILTER_ENTRIES.iter().position(|(n, _)| *n == name).unwrap_or(0)
@@ -2761,6 +2792,41 @@ mod tests {
         assert_eq!(jpeg_subsampling_index("Downsample422"), 1);
         assert_eq!(jpeg_subsampling_index("Downsample444"), 2);
         assert_eq!(jpeg_subsampling_index("Unknown"), 0);
+    }
+
+    #[test]
+    fn image_page_rows_follow_the_format_as_in_csharp() {
+        use EncoderRow::*;
+        assert_eq!(encoder_rows(ImageFormat::PNG, true), [PngBitDepth, PngCompressionLevel, PngFilter]);
+        assert_eq!(encoder_rows(ImageFormat::JPEG, true), [JpegQuality, JpegSubsampling]);
+        assert_eq!(encoder_rows(ImageFormat::GIF, false), [GifQuality]);
+        assert_eq!(encoder_rows(ImageFormat::BMP, false), [BmpBitDepth]);
+        // WebP: lossless shows Compression effort, lossy shows Quality; never both.
+        assert_eq!(encoder_rows(ImageFormat::WEBP, true), [WebPLossless, WebPCompressionEffort]);
+        assert_eq!(encoder_rows(ImageFormat::WEBP, false), [WebPLossless, WebPQuality]);
+        // Only WebP's rows depend on Lossless.
+        for f in [ImageFormat::PNG, ImageFormat::JPEG, ImageFormat::GIF, ImageFormat::BMP] {
+            assert_eq!(encoder_rows(f, true), encoder_rows(f, false));
+        }
+
+        for f in [ImageFormat::PNG, ImageFormat::WEBP, ImageFormat::GIF, ImageFormat::BMP] {
+            assert!(shows_automatic_jpeg(f), "{f:?}");
+        }
+        assert!(!shows_automatic_jpeg(ImageFormat::JPEG));
+
+        assert!(automatic_jpeg_rows_enabled(true, true));
+        assert!(!automatic_jpeg_rows_enabled(true, false));
+        assert!(!automatic_jpeg_rows_enabled(false, true));
+        assert!(!automatic_jpeg_rows_enabled(false, false));
+    }
+
+    #[test]
+    fn image_format_combo_lists_the_csharp_descriptions() {
+        let labels: Vec<&str> = IMAGE_FORMAT_NAMES.iter().map(|n| image_format_description(n)).collect();
+        assert_eq!(labels, ["PNG", "JPEG", "WebP", "GIF", "BMP"]);
+        // The combo's order is the enum's, which the settings file stores by name.
+        let names: Vec<&str> = [ImageFormat::PNG, ImageFormat::JPEG, ImageFormat::WEBP, ImageFormat::GIF, ImageFormat::BMP].iter().map(|f| f.name()).collect();
+        assert_eq!(names, IMAGE_FORMAT_NAMES);
     }
 
     #[test]
