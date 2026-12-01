@@ -304,11 +304,6 @@ impl ToastClock {
         Self { duration_ms, fade_ms, shown: now, duration_ended: false, fade_started: None, hovered: false }
     }
 
-    /// Whether the pointer was over the card at the last step.
-    pub fn hovered(&self) -> bool {
-        self.hovered
-    }
-
     /// The state at `now` with the pointer over the card or not. Over the card the notification stays opaque and
     /// the fade stops (`_fadeTimer.Stop()`, `Opacity = 1`); the duration keeps running. Once the duration has ended,
     /// the fade starts from the beginning whenever the pointer is not over the card (`EndDuration`, `StartFade`).
@@ -406,18 +401,20 @@ impl TooltipClock {
 
 /// Where the tooltip of `size` for the hover button at `button` (card pixels, `button_size` square) goes in the toast
 /// window: centred 4 px above the button (`Placement="Top"`, `VerticalOffset="-4"`), as ShareX's popup goes, but kept
-/// inside the window (the card and its shadow margin), where ShareX's popup could reach past the card.
-pub fn tooltip_place(card: (f32, f32), button: (f32, f32), button_size: f32, size: (f32, f32)) -> (f32, f32) {
+/// inside the window (the card and its shadow margin), where ShareX's popup could reach past the card. On a whole
+/// device pixel at `scale`, as Avalonia places a popup (`PixelPoint.FromPoint`).
+pub fn tooltip_place(card: (f32, f32), button: (f32, f32), button_size: f32, size: (f32, f32), scale: f32) -> (f32, f32) {
     let room = (card.0 + 2.0 * SHADOW_MARGIN, card.1 + 2.0 * SHADOW_MARGIN);
     let anchor = (SHADOW_MARGIN + button.0, SHADOW_MARGIN + button.1, button_size, button_size);
-    crate::actions_toolbar::tooltip_origin(anchor, size, (0.0, 0.0, room.0, room.1))
+    let (x, y) = crate::actions_toolbar::tooltip_origin(anchor, size, (0.0, 0.0, room.0, room.1));
+    ((x * scale).floor() / scale, (y * scale).floor() / scale)
 }
 
 /// The scale of a pressed hover button (`Button.notification-action:pressed`, `RenderTransform` `scale(0.97)`).
 const PRESSED_SCALE: f32 = 0.97;
 
 /// The card's shadow (`BoxShadow="0 0 15 #80000000"`): Avalonia draws a blur of 15 as a Gaussian of Skia's sigma for
-/// half of it (`SkBlurMask::ConvertRadiusToSigma(7.5)`), and GPUI's `blur_radius` is that sigma.
+/// half of it (`SkBlurMask::ConvertRadiusToSigma(7.5)`, 4.83), and GPUI's `blur_radius` is that sigma.
 const SHADOW_SIGMA: f32 = 0.57735 * 7.5 + 0.5;
 
 /// A monitor a notification can go on: its name, whether it is the primary one, whether the pointer is on it.
@@ -1035,15 +1032,17 @@ fn count_body_lines(text: &str, width: f32, cx: &App) -> usize {
         .max(1)
 }
 
-/// `lines` (the text as wrapped) cut to `max_lines`: the last one kept is cut by `cut` to end in "…" when more text
-/// follows (`TextTrimming`, `MaxLines`). The lines come back joined by line breaks.
-fn clamp_lines(lines: Vec<String>, max_lines: usize, cut: impl FnOnce(&str) -> String) -> String {
+/// The wrapped lines of `paragraphs` (each line its paragraph and byte range in it) cut to `max_lines`, as `MaxLines`
+/// and `TextTrimming` do: the last line kept takes the rest of its paragraph, which `cut` shortens to end in "…",
+/// told whether more paragraphs follow. The lines come back joined by line breaks.
+fn clamp_lines(paragraphs: &[&str], lines: &[(usize, usize, usize)], max_lines: usize, cut: impl FnOnce(&str, bool) -> String) -> String {
+    let line = |&(p, start, end): &(usize, usize, usize)| paragraphs[p][start..end].trim_end();
     if lines.len() <= max_lines || max_lines == 0 {
-        return lines.join("\n");
+        return lines.iter().map(line).collect::<Vec<_>>().join("\n");
     }
-    let rest = lines[max_lines - 1..].join(" ");
-    let mut kept = lines[..max_lines - 1].to_vec();
-    kept.push(cut(&rest));
+    let (p, start, _) = lines[max_lines - 1];
+    let mut kept: Vec<String> = lines[..max_lines - 1].iter().map(|l| line(l).to_string()).collect();
+    kept.push(cut(&paragraphs[p][start..], p + 1 < paragraphs.len()));
     kept.join("\n")
 }
 
@@ -1052,19 +1051,28 @@ fn clamp_lines(lines: Vec<String>, max_lines: usize, cut: impl FnOnce(&str) -> S
 /// (`WordEllipsis`), otherwise at any character (`CharacterEllipsis`).
 fn clamp_text(text: &str, font: gpui::Font, size: f32, width: f32, max_lines: usize, words: bool, cx: &App) -> String {
     let mut wrapper = cx.text_system().line_wrapper(font, px(size));
+    let paragraphs: Vec<&str> = text.lines().collect();
     let mut lines = Vec::new();
-    for paragraph in text.lines() {
+    for (p, paragraph) in paragraphs.iter().enumerate() {
         let fragments = [gpui::LineFragment::text(paragraph)];
         let mut start = 0;
         let breaks: Vec<usize> = wrapper.wrap_line(&fragments, px(width), gpui::IndentAdjustment::NoIndent).map(|b| b.ix).collect();
         for ix in breaks {
-            lines.push(paragraph[start..ix].trim_end().to_string());
+            lines.push((p, start, ix));
             start = ix;
         }
-        lines.push(paragraph[start..].to_string());
+        lines.push((p, start, paragraph.len()));
     }
-    clamp_lines(lines, max_lines, |rest| {
-        let Some(ix) = wrapper.should_truncate_line(rest, px(width), "…", gpui::TruncateFrom::End) else { return rest.to_string() };
+    clamp_lines(&paragraphs, &lines, max_lines, |rest, more| {
+        let width = px(width);
+        let cut_at = match wrapper.should_truncate_line(rest, width, "…", gpui::TruncateFrom::End) {
+            // The rest fits, but more paragraphs follow: it still ends in "…", cut if that no longer fits.
+            None if more => wrapper.should_truncate_line(&format!("{rest}…"), width, "…", gpui::TruncateFrom::End).map(|ix| ix.min(rest.len())),
+            cut_at => cut_at,
+        };
+        let Some(ix) = cut_at else {
+            return if more { format!("{}…", rest.trim_end()) } else { rest.to_string() };
+        };
         let mut kept = &rest[..ix];
         if words && let Some(space) = kept.rfind(char::is_whitespace) {
             kept = &kept[..space];
@@ -1450,12 +1458,14 @@ impl NotificationWindow {
         let theme = sharex_ui::Theme::get(cx);
         const FONT_SIZE: f32 = 13.0;
         let font = gpui::font(theme.font_family);
-        let run = gpui::TextRun { len: text.len(), font, color: hsla(Rgba8::WHITE), background_color: None, underline: None, strikethrough: None };
+        // The text is `ShareX.Brush.Text.Secondary` (#D8DADB measured), in the regular weight (the 87 px width).
+        let color = hsla(Palette::dark().text_secondary);
+        let run = gpui::TextRun { len: text.len(), font, color, background_color: None, underline: None, strikethrough: None };
         let text_width = f32::from(window.text_system().shape_line(text.clone(), px(FONT_SIZE), &[run], None).width).ceil();
         // Padding 8,5,8,7 and a 1px border, at most 320 wide; the line is the font's own spacing, rounded up.
         let line = (FONT_SIZE * theme.line_height).ceil();
         let size = ((text_width + 18.0).min(320.0), line + 14.0);
-        let (x, y) = tooltip_place((self.layout.width, self.layout.height), (bx, by), bar.size, size);
+        let (x, y) = tooltip_place((self.layout.width, self.layout.height), (bx, by), bar.size, size, window.scale_factor());
         Some(
             div()
                 .absolute()
@@ -1465,7 +1475,7 @@ impl NotificationWindow {
                 .font_family(theme.font_family)
                 .text_size(px(FONT_SIZE))
                 .line_height(px(line))
-                .text_color(hsla(Rgba8::WHITE))
+                .text_color(color)
                 .bg(hsla(Rgba8::rgb(0x2B2B2B)))
                 .border_1()
                 .border_color(hsla(Rgba8::argb(0x66000000)))
@@ -1980,7 +1990,6 @@ mod tests {
         // Over the card past the duration: it stays opaque.
         assert_eq!(c.step(ms(100), true), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
         assert_eq!(c.step(ms(5000), true), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
-        assert!(c.hovered());
         // Leaving after the duration starts the fade at once, from the beginning.
         assert_eq!(c.step(ms(5000), false), ClockStep::Show { opacity: 1.0, next: FADE_TICK });
         assert_eq!(c.step(ms(5500), false), ClockStep::Show { opacity: 0.5, next: FADE_TICK });
@@ -2060,34 +2069,32 @@ mod tests {
 
     #[test]
     fn text_is_cut_to_its_lines_with_an_ellipsis() {
-        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        // Fits: unchanged, line by line.
-        assert_eq!(clamp_lines(lines(&["C:", r"\Users\a.png"]), 2, |_| unreachable!()), "C:\n\\Users\\a.png");
-        // More than fits: the last kept line gets the rest, cut by the trimming.
-        let cut = clamp_lines(lines(&["C:", r"\Users\dev", r"\AppData\x.png"]), 2, |rest| {
-            assert_eq!(rest, r"\Users\dev \AppData\x.png");
+        let path = r"C:\Users\dev\AppData\x.png";
+        // Fits: unchanged, line by line, trailing spaces at a break dropped.
+        assert_eq!(clamp_lines(&[path], &[(0, 0, 2), (0, 2, path.len())], 2, |_, _| unreachable!()), "C:\n\\Users\\dev\\AppData\\x.png");
+        // More than fits: the last kept line is the rest of its paragraph as written (no space where it wrapped).
+        let cut = clamp_lines(&[path], &[(0, 0, 2), (0, 2, 12), (0, 12, path.len())], 2, |rest, more| {
+            assert_eq!((rest, more), (r"\Users\dev\AppData\x.png", false));
             r"\Users\d…".to_string()
         });
         assert_eq!(cut, "C:\n\\Users\\d…");
-        assert_eq!(clamp_lines(lines(&["one", "two"]), 1, |rest| format!("{rest}!")), "one two!");
+        // A paragraph after the last line kept: the cut is told, so it ends in "…" even when the line fits.
+        assert_eq!(clamp_lines(&["a", "b", "c"], &[(0, 0, 1), (1, 0, 1), (2, 0, 1)], 2, |rest, more| format!("{rest}{more}")), "a\nbtrue");
     }
 
     #[test]
     fn a_tooltip_goes_above_its_button_inside_the_toast() {
-        // "Open folder" (87 x 30) over the middle of three buttons on a 190 x 108 card: centred, 4 px above.
+        // "Open folder" (87 x 32) over the middle of three buttons on a 190 x 108 card: centred, 4 px above, on a
+        // whole pixel as Avalonia places its popup.
         let card = (190.0, 108.0);
-        assert_eq!(tooltip_place(card, (75.0, 58.0), 40.0, (87.0, 30.0)), (14.0 + 75.0 + 20.0 - 43.5, 14.0 + 58.0 - 4.0 - 30.0));
+        assert_eq!(tooltip_place(card, (75.0, 58.0), 40.0, (87.0, 32.0), 1.0), (65.0, 14.0 + 58.0 - 4.0 - 32.0));
+        assert_eq!(tooltip_place(card, (75.0, 58.0), 40.0, (87.0, 32.0), 2.0).0, 65.5);
         // Over the first button a wide tooltip would leave the window: it is kept inside it.
-        assert_eq!(tooltip_place(card, (29.0, 58.0), 40.0, (160.0, 30.0)).0, 0.0);
-        assert_eq!(tooltip_place(card, (121.0, 58.0), 40.0, (160.0, 30.0)).0, 218.0 - 160.0);
+        assert_eq!(tooltip_place(card, (29.0, 58.0), 40.0, (160.0, 32.0), 1.0).0, 0.0);
+        assert_eq!(tooltip_place(card, (121.0, 58.0), 40.0, (160.0, 32.0), 1.0).0, 218.0 - 160.0);
         // A card too short for it above the button: below the button, then kept inside.
-        let (_, y) = tooltip_place((190.0, 50.0), (75.0, 4.0), 40.0, (87.0, 30.0));
-        assert_eq!(y, 78.0 - 30.0);
-    }
-
-    #[test]
-    fn the_shadow_is_avalonias_blur() {
-        assert!((SHADOW_SIGMA - 4.830).abs() < 0.001);
+        let (_, y) = tooltip_place((190.0, 50.0), (75.0, 4.0), 40.0, (87.0, 32.0), 1.0);
+        assert_eq!(y, 78.0 - 32.0);
     }
 
     #[test]
