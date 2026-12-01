@@ -583,17 +583,7 @@ pub trait MenuBarHost: Sized + 'static {
 }
 
 /// Does what the state asked for.
-pub fn dbg871(msg: String) {
-    if let Ok(path) = std::env::var("ALT871_DBG") {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(f, "{msg}");
-        }
-    }
-}
-
 pub fn apply<H: MenuBarHost>(host: &mut H, requests: Vec<Request>, window: &mut Window, cx: &mut Context<H>) {
-    { let kb = host.menu_bar_keyboard(); let f = kb.focus.is_focused(window); dbg871(format!("apply {requests:?} state {:?} bar_focused {f}", kb.keys)); }
     if requests.is_empty() {
         return;
     }
@@ -631,7 +621,6 @@ pub fn sync<H: MenuBarHost>(host: &mut H, window: &mut Window, cx: &mut Context<
     }
     let kb = host.menu_bar_keyboard();
     if kb.keys.has_keyboard() && kb.keys.submenu().is_none() && !kb.focus.is_focused(window) {
-        dbg871(format!("sync: focus lost {:?}", window.focused(cx)));
         kb.keys.focus_lost();
     }
 }

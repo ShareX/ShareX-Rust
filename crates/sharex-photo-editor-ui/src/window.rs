@@ -1294,7 +1294,6 @@ impl PhotoEditorWindow {
         // `IsBusy`: while slow work runs, a key goes nowhere unless it is typed in a text or number box (`IsTextInput`
         // comes first, and there an access key still opens its menu, as in the reference).
         let typing = self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.options_typing(window, cx) || self.properties_typing(window, cx);
-        crate::menu_keys::dbg871(format!("key_down {:?} open_menu {} typing {typing}", e.keystroke, self.open_menu.is_some()));
         if self.tools.busy && !typing {
             self.menu_keys.keys.window_took_key();
             cx.stop_propagation();
