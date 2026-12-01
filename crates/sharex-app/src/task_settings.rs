@@ -1434,7 +1434,7 @@ impl Pages {
             level: 0,
             icon: i::POINTER_CLICK,
             title: s(m::MouseHighlighter),
-            cards: vec![Card::new(s(m::MouseHighlighter), vec![view])],
+            cards: vec![Card::new(s(m::MouseHighlighter), vec![view]).search_terms(crate::mouse_highlighter_settings::search_terms())],
         }
     }
 
