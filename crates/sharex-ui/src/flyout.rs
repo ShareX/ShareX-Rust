@@ -283,9 +283,6 @@ pub struct FlyoutMenu {
     buttons: scroll::Buttons,
     /// The scroll button held down, and the task repeating its line while it is held.
     press: Option<(scroll::Dir, gpui::Task<()>)>,
-    /// Whether the menu has been drawn: a submenu first drawn with the keyboard's focus in it scrolls that row to the
-    /// top ([`scroll::row_top`]).
-    drawn: bool,
     /// Drawn only (the spacing preview): it neither blocks the pointer nor scrolls.
     passive: bool,
     /// Separators without the `compact-menu-separator` class: 1px with no margin.
@@ -558,7 +555,6 @@ impl FlyoutMenu {
             scroll: gpui::ScrollHandle::new(),
             buttons: Default::default(),
             press: None,
-            drawn: false,
             passive: false,
             plain_separators: false,
             menu_flyout: false,
@@ -699,7 +695,6 @@ impl FlyoutMenu {
                     scroll: gpui::ScrollHandle::new(),
                     buttons: Default::default(),
                     press: None,
-                    drawn: false,
                     passive: false,
                     plain_separators: self.plain_separators,
                     menu_flyout: self.menu_flyout,
@@ -1049,13 +1044,6 @@ impl Render for FlyoutMenu {
         let heights: Vec<f32> = entries.iter().map(|e| entry_height(e, style, &d)).collect();
         let extent = 8.0 + heights.iter().sum::<f32>();
         let area = f32::from(self.max_height(window.viewport_size().height)) - 2.0 - presenter.top - presenter.bottom;
-        if !self.drawn {
-            self.drawn = true;
-            // A submenu opened from the keyboard has its first row focused before it is laid out (see `row_top`).
-            if let Some(index) = keyboard_item.filter(|_| self.depth > 0) {
-                self.scroll.set_offset(gpui::point(px(0.0), px(-scroll::row_top(heights.iter().copied(), index))));
-            }
-        }
         let laid_out_max = (self.scroll.bounds().size.height > px(0.0)).then(|| f32::from(self.scroll.max_offset().y));
         // In a window sized to it, the list and the room for it in device pixels, which is how the window was sized:
         // the logical sums above can be off by a pixel or two at a fractional scale, either way.
