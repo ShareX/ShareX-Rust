@@ -312,12 +312,7 @@ impl ImageCombinerWindow {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(tr(s::ImageCombinerWindow_Add_images_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().multiple(true).title(tr(s::ImageCombinerWindow_Add_images_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |this, window, cx| this.add_files(paths, window, cx));

@@ -19,10 +19,11 @@ pub(crate) fn sort_ignoring_case(paths: &mut [PathBuf]) {
 }
 
 impl PixelEditorWindow {
-    /// `PickOpenFilesAsync`: the system's open dialog for one file or several; `then` gets the paths chosen (none when
-    /// it was cancelled).
+    /// `PickOpenFilesAsync`: the system's open dialog for one file or several, titled with the command's name without
+    /// its "..."; `then` gets the paths chosen (none when it was cancelled).
     pub(crate) fn pick_open_paths(
         &mut self,
+        title: sharex_l10n::Key,
         multiple: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -31,7 +32,7 @@ impl PixelEditorWindow {
         // The picker takes the pointer (`LostFocus`): a pending opacity change is a step of its own.
         self.record_opacity();
         sharex_photo_editor_ui::dialogs::system_dialog_opened();
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple, prompt: None });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().multiple(multiple).title(tr(title).replace("...", "")), cx);
         cx.spawn_in(window, async move |this, cx| {
             let paths = receiver.await.ok().and_then(|r| r.ok()).flatten().unwrap_or_default();
             if paths.is_empty() {
@@ -47,7 +48,7 @@ impl PixelEditorWindow {
 
     /// `file.open`: every file chosen opens (`OpenFile`).
     pub(crate) fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_open_paths(true, window, cx, |v, paths, window, cx| {
+        self.pick_open_paths(s::Command_Open, true, window, cx, |v, paths, window, cx| {
             for path in paths {
                 v.open_file(&path, window, cx);
             }
@@ -57,7 +58,7 @@ impl PixelEditorWindow {
     /// `file.importFrames`: the images chosen, in name order, become the frames of a new sprite the size of the first,
     /// with their colours as its palette when they have 256 or fewer.
     pub(crate) fn import_frames(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_open_paths(true, window, cx, |v, files, window, cx| {
+        self.pick_open_paths(s::Command_ImportFrames, true, window, cx, |v, files, window, cx| {
             let title = split_name(&files[0]).0;
             let mut sorted = files;
             sort_ignoring_case(&mut sorted);
@@ -82,7 +83,7 @@ impl PixelEditorWindow {
     /// `layer.importImage`: the image chosen arrives on a layer of its own (named after the file) above the active one,
     /// centred, as floating pixels to place and scale.
     pub(crate) fn import_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_open_paths(false, window, cx, |v, files, window, cx| {
+        self.pick_open_paths(s::Command_ImportImage, false, window, cx, |v, files, window, cx| {
             if v.editor.sprite().is_none() {
                 return;
             }
@@ -109,7 +110,7 @@ impl PixelEditorWindow {
 
     /// `palette.load`: the palette file chosen becomes the sprite's palette.
     pub(crate) fn load_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_open_paths(false, window, cx, |v, files, window, cx| {
+        self.pick_open_paths(s::Palette_Load, false, window, cx, |v, files, window, cx| {
             let path = &files[0];
             match palette_file::load(path) {
                 Ok(colors) => {
