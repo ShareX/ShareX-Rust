@@ -57,12 +57,15 @@ pub fn fit_window(fit: &RefCell<Fit>, height: f32, placement: Placement, window:
                 let px = |v: Pixels| (f32::from(v) * scale).round() as i32;
                 (px(b.origin.x), px(b.origin.y), px(b.size.width), px(b.size.height))
             });
-            let (cx_, cy_) = match placement {
-                Placement::CenterOwner(Some((ox, oy, ow, oh))) => (ox + ow / 2, oy + oh / 2),
-                Placement::CenterScreen => work_px.map_or((x + w / 2, y + h / 2), |(wx, wy, ww, wh)| (wx + ww / 2, wy + wh / 2)),
-                Placement::CenterOwner(None) => (x + w / 2, y + h / 2),
+            // What the window is centred in: its owner's window rectangle, the work area, or where it is.
+            let reference = match placement {
+                Placement::CenterOwner(Some(owner)) => owner,
+                Placement::CenterScreen => work_px.unwrap_or((x, y, w, h)),
+                Placement::CenterOwner(None) => (x, y, w, h),
             };
-            let (mut nx, mut ny) = (cx_ - w / 2, cy_ - new_h / 2);
+            let (cx_, cy_) = (reference.0 + reference.2 / 2, reference.1 + reference.3 / 2);
+            // `PixelRect.CenterRect`, which drops the half pixel: halving each side first is 1px off for some sizes.
+            let (mut nx, mut ny) = crate::window_place::center_rect(reference, (w, new_h));
             // Kept on the work area of the display the window opened on, unless the owner is on another one.
             let on_display = |(wx, wy, ww, wh): (i32, i32, i32, i32)| (wx..wx + ww).contains(&cx_) && (wy..wy + wh).contains(&cy_);
             if let Some((wx, wy, ww, wh)) = work_px.filter(|w| on_display(*w)) {

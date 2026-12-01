@@ -6,7 +6,7 @@
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FontWeight, InteractiveElement,
+    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use sharex_core::drawing::DColor;
@@ -613,7 +613,7 @@ pub fn show(cx: &mut App) {
         return;
     }
     // Width 620, Height 690, MinWidth 520, MinHeight 460, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(620.0), px(690.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(620.0), px(690.0)), cx);
     let title = SharedString::from(format!("ShareX - {}", tr(t::MouseHighlighter_Title)));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

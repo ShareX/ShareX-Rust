@@ -7,7 +7,7 @@
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths, FocusHandle,
+    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths, FocusHandle,
     FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
@@ -78,7 +78,7 @@ pub fn show(task: TaskSettings, cx: &mut App) {
     }
     save_options(&task, &options, cx);
     // Width 900, Height 650, MinWidth 760, MinHeight 580, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(650.0)), cx);
     let title = SharedString::from(tr(t::VideoThumbnailerWindow_ShareX_Video_Thumbnailer));
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -332,7 +332,7 @@ impl VideoThumbnailerWindow {
         if self.busy {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::VideoThumbnailerWindow_Select_video_dialog).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(t::VideoThumbnailerWindow_Select_video_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             if let Some(path) = paths.into_iter().next() {
@@ -347,7 +347,7 @@ impl VideoThumbnailerWindow {
         if self.busy {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr(t::VideoThumbnailerWindow_Select_output_folder_dialog).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(t::VideoThumbnailerWindow_Select_output_folder_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             if let Some(path) = paths.into_iter().next() {

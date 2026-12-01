@@ -5,7 +5,7 @@
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, img, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Entity, FocusHandle, FontWeight, ImageSource,
+    div, img, prelude::FluentBuilder, px, size, App, AppContext, Context, Entity, FocusHandle, FontWeight, ImageSource,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Render, RenderImage, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window,
 };
@@ -29,7 +29,7 @@ pub fn show(task: &TaskSettings, cx: &mut App) {
     let settings = task.tools().borderless_window_settings;
     let general = task.general();
     // Width 580 (MinWidth 520), the height of its content, not resizable, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(580.0), px(360.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(580.0), px(360.0)), cx);
     let title = SharedString::from(tr(t::BorderlessWindowWindow_ShareX_Borderless_Window));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

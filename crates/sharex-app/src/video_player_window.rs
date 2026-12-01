@@ -31,7 +31,7 @@ const POLL: Duration = Duration::from_millis(8);
 /// `TaskHelpers.OpenVideoPlayer(filePath)`: a new window, playing `file` when given.
 pub fn show(file: Option<PathBuf>, cx: &mut App) {
     // Width 960, Height 600, MinWidth 540, MinHeight 320, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(960.0), px(600.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(960.0), px(600.0)), cx);
     let title = SharedString::from(tr(t::VideoPlayer_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -307,7 +307,7 @@ impl VideoPlayerWindow {
             return;
         }
         self.dialog_open = true;
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::VideoTrimmer_Open).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(t::VideoTrimmer_Open)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let path = match receiver.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),

@@ -392,7 +392,7 @@ pub fn open_stats_window(db_path: PathBuf, share: Option<ShareImage>, cx: &mut A
             return;
         }
     }
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(1060.0), px(900.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(1060.0), px(900.0)), cx);
     let title = SharedString::from(tr(s::StatsWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

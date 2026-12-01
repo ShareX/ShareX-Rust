@@ -5,7 +5,7 @@
 
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Entity, ExternalPaths, FocusHandle, FontWeight,
+    div, prelude::FluentBuilder, px, size, App, AppContext, Context, Entity, ExternalPaths, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Task, Window,
 };
@@ -29,7 +29,7 @@ const DIFFER_COLOR: Rgba8 = Rgba8::rgb(0xE05252);
 pub fn show(file: Option<PathBuf>, task: &sharex_core::settings::TaskSettings, cx: &mut App) {
     let general = task.general();
     // Width 700 (also the minimum), the height of its content, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(700.0), px(420.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(700.0), px(420.0)), cx);
     let title = SharedString::from(tr(t::HashCheckerWindow_ShareX_Hash_Checker));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -231,7 +231,10 @@ impl HashCheckerWindow {
         if self.working {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(
+            sharex_ui::open_dialog::OpenOptions::file().title(tr(if second { t::HashCheckerViewModel_Select_second_file_dialog } else { t::HashCheckerViewModel_Select_file_dialog })),
+            cx,
+        );
         cx.spawn_in(window, async move |this, cx| {
             let path = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|paths| paths.into_iter().next());
             if let Some(path) = path {

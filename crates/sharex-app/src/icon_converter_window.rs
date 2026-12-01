@@ -32,7 +32,7 @@ const PREVIEW_MAX: u32 = 2048;
 /// `ToolsIntegration.ShowIconConverterWindow`: opens a new Icon converter.
 pub fn show(cx: &mut App) {
     // Width 860, Height 570, MinWidth 720, MinHeight 500, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(860.0), px(570.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(860.0), px(570.0)), cx);
     let title = SharedString::from(tr(s::IconConverterWindow_ShareX_Icon_Converter));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -189,13 +189,7 @@ impl IconConverterWindow {
         if self.busy {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            // GPUI shows `prompt` as the accept button's label, not as the title, so the platform's own label stays.
-            prompt: None,
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(s::IconConverterViewModel_Select_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| match receiver.await {
             Ok(Ok(Some(paths))) => {
                 if let Some(path) = paths.into_iter().next() {

@@ -13,6 +13,8 @@ mod windows_keypad;
 #[cfg(windows)]
 mod windows_save;
 #[cfg(windows)]
+mod windows_open;
+#[cfg(windows)]
 mod windows_place;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux_save;
@@ -58,6 +60,21 @@ pub(crate) fn prompt_for_new_path(
     {
         let _ = types;
         cx.prompt_for_new_path(directory, suggested_name)
+    }
+}
+
+/// The open-file or folder picker ([`crate::open_dialog`]): the system's `IFileOpenDialog` with the C# app's title,
+/// file types and start folder on Windows. Linux and macOS use GPUI's prompt for now, which shows the title as the OK
+/// button's text and has no file types or start folder (#829).
+pub(crate) fn prompt_for_paths(options: crate::open_dialog::OpenOptions, cx: &gpui::App) -> crate::open_dialog::OpenReceiver {
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        windows_open::prompt_for_paths(options)
+    }
+    #[cfg(not(windows))]
+    {
+        cx.prompt_for_paths(options.to_gpui())
     }
 }
 
@@ -118,16 +135,24 @@ pub(crate) fn pointer_left_window(window: &gpui::Window) -> bool {
     cfg!(windows) && !window.is_window_hovered()
 }
 
-/// Starts dragging `files` out of `window` (copy only). Windows has ShareX's own drag; elsewhere this does nothing.
-pub(crate) fn start_file_drag(window: &gpui::Window, cx: &mut gpui::App, files: Vec<std::path::PathBuf>) {
+/// Starts dragging `files` out of `window` with `effects`, and calls `on_end` when it is over. Windows has ShareX's own
+/// drag; elsewhere this does nothing and returns false.
+pub(crate) fn start_file_drag(
+    window: &gpui::Window,
+    cx: &mut gpui::App,
+    files: Vec<std::path::PathBuf>,
+    effects: crate::file_drag::Effects,
+    on_end: Box<dyn FnOnce(&mut gpui::App)>,
+) -> bool {
     #[cfg(windows)]
     {
-        windows_drag::start_file_drag(window, cx, files);
+        windows_drag::start_file_drag(window, cx, files, effects, on_end)
     }
     #[cfg(not(windows))]
     {
-        let _ = (window, cx);
+        let _ = (window, cx, effects, on_end);
         log::debug!("dragging {} file(s) out of a window is not supported on this system", files.len());
+        false
     }
 }
 

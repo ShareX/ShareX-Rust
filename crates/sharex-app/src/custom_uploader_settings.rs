@@ -589,7 +589,7 @@ impl CustomUploaderSettings {
     }
 
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().multiple(true).title(tr(m::CustomUploaderSettingsWindow_ImportDialogTitle)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |this, window, cx| this.import_paths(paths, window, cx));
@@ -638,7 +638,7 @@ impl CustomUploaderSettings {
 
     fn export_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = uploaders(cx).clone();
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(m::CustomUploaderSettingsWindow_ExportAllDialogTitle)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 if let Some(dir) = paths.into_iter().next() {

@@ -45,6 +45,6 @@ pub(crate) fn display_metrics(display: DisplayId, visible: Bounds<Pixels>) -> Op
         if unsafe { AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0, dpi) } == 0 {
             return None;
         }
-        Some(DisplayMetrics { area, scale, frame: (frame.right - frame.left, frame.bottom - frame.top) })
+        Some(DisplayMetrics { area, scale, frame: (frame.right - frame.left, frame.bottom - frame.top), bottom_border: frame.bottom })
     })
 }

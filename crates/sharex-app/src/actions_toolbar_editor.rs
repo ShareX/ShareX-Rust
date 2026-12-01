@@ -79,9 +79,9 @@ pub fn open(owner: Option<crate::platform::Owner>, owner_rect: Option<crate::act
         (Some(owner), Some((work, scale))) => {
             let approx = ((620.0 * scale).round() as i32, (570.0 * scale).round() as i32);
             let at = crate::actions_toolbar::center_on(owner, approx, work);
-            crate::actions_toolbar::placement(at, size, cx).unwrap_or_else(|| (gpui::Bounds::centered(None, size, cx), None))
+            crate::actions_toolbar::placement(at, size, cx).unwrap_or_else(|| (sharex_ui::window_place::centered(None, size, cx), None))
         }
-        _ => (gpui::Bounds::centered(None, size, cx), None),
+        _ => (sharex_ui::window_place::centered(None, size, cx), None),
     };
     let title = SharedString::from(tr(m::ActionsToolbarEditorWindow_Title));
     let options = gpui::WindowOptions {
