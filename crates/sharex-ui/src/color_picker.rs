@@ -195,7 +195,7 @@ const PALETTE_TIPS: [(u32, Option<&str>); 40] = [
 ];
 
 /// The tooltip of the palette swatch at `index`: the colour's name as C# shows it ([`PALETTE_TIPS`]), or none.
-pub fn palette_tip(index: usize) -> Option<&'static str> {
+fn palette_tip(index: usize) -> Option<&'static str> {
     PALETTE_TIPS.get(index).and_then(|(_, name)| *name)
 }
 
@@ -598,8 +598,10 @@ mod tests {
         // The names were worked out from these exact colours: if the palette changes, run Avalonia's converter again.
         let p = palette();
         assert_eq!(p.len(), PALETTE_TIPS.len());
-        for (i, (c, (rgb, _))) in p.iter().zip(PALETTE_TIPS).enumerate() {
+        for (i, (c, (rgb, name))) in p.iter().zip(PALETTE_TIPS).enumerate() {
             assert_eq!(Rgba8 { a: 255, ..*c }, Rgba8::rgb(rgb), "palette colour {i}");
+            // Only a transparent colour goes without a name.
+            assert_eq!(c.a == 0, name.is_none(), "palette colour {i}");
         }
     }
 
