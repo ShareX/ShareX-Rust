@@ -11,7 +11,9 @@
 use image::RgbaImage;
 use tiny_skia::Pixmap;
 
-use sharex_imaging::effects::{self, EffectDefinition, ParamKind, Value, Values};
+use sharex_imaging::effects;
+/// The effects' schema and values, for a parameter dialog.
+pub use sharex_imaging::effects::{EffectCategory, EffectDefinition, Param, ParamKind, Value, Values};
 
 use crate::imaging::library_types::TYPES;
 use crate::kinds::{SmartFilter, SmartFilterRecipe};

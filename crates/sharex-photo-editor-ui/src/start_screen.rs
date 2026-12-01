@@ -9,6 +9,7 @@ use gpui::{
 use sharex_icons::photo_editor as icons;
 use sharex_l10n::{photo_editor as s, tr};
 use sharex_theme::photo_editor::colors as c;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -234,7 +235,9 @@ fn recent_tile(i: usize, path: &Path, date: String, view: &mut PhotoEditorWindow
     )
 }
 
-pub(crate) fn render(view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorWindow>) -> impl IntoElement {
+pub(crate) fn render(view: &mut PhotoEditorWindow, window: &mut gpui::Window, cx: &mut Context<PhotoEditorWindow>) -> impl IntoElement {
+    let recent_scroll = sharex_ui::focus::keyed_scroll("pe-start-recent", window, cx);
+    let page_scroll = sharex_ui::focus::keyed_scroll("pe-start-screen", window, cx);
     let tiles = view.settings.recent_tiles;
     let any_recent = !view.settings.recent_files.is_empty();
     let files = std::mem::take(&mut view.recent.0);
@@ -315,7 +318,15 @@ pub(crate) fn render(view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorW
         .when(is_empty, |d| d.child(div().my(px(8.0)).text_color(hsla(c::TEXT_DIM)).child(tr(s::StartScreen_NoRecentFiles))))
         .when(!is_empty, |d| {
             let panel = if tiles { div().flex().flex_wrap() } else { div().flex().flex_col().gap(px(2.0)) };
-            d.child(div().id("pe-start-recent").max_h(px(460.0)).overflow_y_scroll().child(panel.children(list)))
+            d.child(
+                div()
+                    .id("pe-start-recent")
+                    .max_h(px(460.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&recent_scroll)
+                    .child(panel.children(list))
+                    .vertical_scroll_bar(&recent_scroll, cx),
+            )
         });
 
     div()
@@ -324,7 +335,9 @@ pub(crate) fn render(view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorW
         .inset_0()
         .bg(hsla(c::START_BACKGROUND))
         .overflow_y_scroll()
+        .track_scroll(&page_scroll)
         .child(div().m(px(56.0)).flex().items_start().child(actions).child(div().flex_none().w(px(48.0))).child(recent))
+        .vertical_scroll_bar(&page_scroll, cx)
 }
 
 #[cfg(test)]

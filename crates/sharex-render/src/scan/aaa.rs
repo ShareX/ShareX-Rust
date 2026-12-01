@@ -285,7 +285,7 @@ impl Blit<'_> {
     }
     fn real_blit_anti_h2(&mut self, x: i32, y: i32, a0: u8, a1: u8) {
         // Only reached outside mask mode.
-        self.target.blit_anti_h(x, y, &[a0, a1]);
+        self.target.blit_anti_h2(x, y, a0, a1);
     }
     fn real_blit_anti_h_runs(&mut self, x: i32, y: i32, alphas: &[u8]) {
         self.target.blit_anti_h(x, y, alphas);
@@ -1059,6 +1059,7 @@ fn walk_edges(
     right_clip: Fixed,
     use_deferred: bool,
     skip_intersect: bool,
+    force_rle: bool,
 ) {
     l.e[HEAD].x = left_clip;
     l.e[HEAD].upper_x = left_clip;
@@ -1105,7 +1106,8 @@ fn walk_edges(
             y_shift = 1;
         }
         let full_alpha = fixed_to_alpha(next_y - y);
-        let no_real = false;
+        // An `SkAAClip` being built (`forceRLE`) takes its rows left to right, so nothing goes to the target directly.
+        let no_real = force_rle;
         while l.e[curr_e].upper_y <= y {
             w += l.e[curr_e].winding as i32;
             let prev_in_interval = in_interval;
@@ -1202,6 +1204,9 @@ fn walk_edges(
                 blit_trapezoid_row(b, y >> 16, left, right_clip, lx, right_clip, left_dy, 0, full_alpha, no_real || too_close, true);
             }
         }
+        if force_rle {
+            b.flush_if_y_changed(y, next_y);
+        }
         y = next_y;
         if y >= int_to_fixed(stop_y) {
             break;
@@ -1213,12 +1218,14 @@ fn walk_edges(
 // --- Entry -------------------------------------------------------------------------------------------------------------
 
 /// `aaa_fill_path` with `SkScan::AAAFillPath`'s choice of blitter: fills `path` (bounds `ir`, rounded out) into
-/// `target`, clipped to `clip`.
-pub fn fill(path: &Path, rule: FillRule, inverse: bool, ir: IntRect, clip: IntRect, target: &mut Target) {
+/// `target`, clipped to `clip`. `force_rle` is what an antialiased clip (`SkAAClip::setPath`) asks for: no mask
+/// blitter for small paths, and rows only through the run blitter.
+#[allow(clippy::too_many_arguments)]
+pub fn fill(path: &Path, facts: super::Facts, rule: FillRule, inverse: bool, ir: IntRect, clip: IntRect, force_rle: bool, target: &mut Target) {
     let contained = clip.left() <= ir.left() && clip.top() <= ir.top() && clip.right() >= ir.right() && clip.bottom() >= ir.bottom();
-    let convex = path_info::is_convex(path);
+    let convex = facts.convex;
     let mask_ok = ir.width() <= 32 && (((ir.width() as i64 + 3) & !3) * ir.height() as i64) <= 1024;
-    if mask_ok && !inverse {
+    if mask_ok && !inverse && !force_rle {
         // `try_blit_fat_anti_rect`.
         if let Some(rect) = path_info::is_rect(path) {
             let Some(r) = Rect::from_ltrb(
@@ -1252,14 +1259,14 @@ pub fn fill(path: &Path, rule: FillRule, inverse: bool, ir: IntRect, clip: IntRe
             storage: vec![0; (ir.width() * ir.height()) as usize + 2],
         };
         let mut b = Blit { add: Additive::Mask(m), target };
-        fill_path(path, rule, false, convex, clip, &mut b, ir.top(), ir.bottom(), contained, true);
+        fill_path(path, facts, rule, false, convex, clip, &mut b, ir.top(), ir.bottom(), contained, true, false);
         b.finish();
     } else {
         let sect = if inverse { Some(clip) } else { ir.intersect(&clip) };
         let (left, width, top) = sect.map_or((0, 0, 0), |s| (s.left(), s.width() as i32, s.top()));
         let r = RunBlitter { safe: !(!inverse && convex), left, width, top, curr_y: top - 1, row: vec![0; width.max(0) as usize] };
         let mut b = Blit { add: Additive::Runs(r), target };
-        fill_path(path, rule, inverse, convex, clip, &mut b, ir.top(), ir.bottom(), contained, false);
+        fill_path(path, facts, rule, inverse, convex, clip, &mut b, ir.top(), ir.bottom(), contained, false, force_rle);
         b.finish();
     }
 }
@@ -1267,6 +1274,7 @@ pub fn fill(path: &Path, rule: FillRule, inverse: bool, ir: IntRect, clip: IntRe
 #[allow(clippy::too_many_arguments)]
 fn fill_path(
     path: &Path,
+    facts: super::Facts,
     rule: FillRule,
     inverse: bool,
     convex: bool,
@@ -1276,6 +1284,7 @@ fn fill_path(
     mut stop_y: i32,
     contained: bool,
     using_mask: bool,
+    force_rle: bool,
 ) {
     let clip_rect = Rect::from_ltrb(clip.left() as f32, clip.top() as f32, clip.right() as f32, clip.bottom() as f32).expect("clip");
     let edges = builder::build_edges(path, (!contained).then_some(&clip_rect), convex).unwrap_or_default();
@@ -1315,7 +1324,7 @@ fn fill_path(
     let mut left_bound = int_to_fixed(clip.left());
     let mut right_bound = int_to_fixed(clip.right());
     if using_mask {
-        let bounds = path.bounds();
+        let bounds = facts.bounds;
         let (il, ir) = (bounds.left().floor() as i32, bounds.right().ceil() as i32);
         left_bound = left_bound.max(int_to_fixed(il));
         right_bound = right_bound.min(int_to_fixed(ir));
@@ -1326,7 +1335,7 @@ fn fill_path(
         let tail_prev = l.e[TAIL].prev;
         let head_next = l.e[HEAD].next;
         let use_deferred = count as i32 > (fixed_floor_to_int(l.e[tail_prev].lower_y - l.e[head_next].upper_y) + 1) * 4;
-        let skip_intersect = path.points().len() as i32 > (stop_y - start_y) * 2;
-        walk_edges(&mut l, b, rule, inverse, start_y, stop_y, left_bound, right_bound, use_deferred, skip_intersect);
+        let skip_intersect = facts.points as i32 > (stop_y - start_y) * 2;
+        walk_edges(&mut l, b, rule, inverse, start_y, stop_y, left_bound, right_bound, use_deferred, skip_intersect, force_rle);
     }
 }

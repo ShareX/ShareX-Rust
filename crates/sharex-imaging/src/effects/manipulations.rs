@@ -476,27 +476,9 @@ fn rounded_corners(source: &RgbaImage, radius: i32) -> RgbaImage {
         return source.clone();
     }
     let (w, h) = (source.width() as f32, source.height() as f32);
-    let r = (radius as f32).min(w / 2.0).min(h / 2.0);
-    const K: f32 = 0.552_284_8;
-    let mut pb = tiny_skia::PathBuilder::new();
-    pb.move_to(r, 0.0);
-    pb.line_to(w - r, 0.0);
-    pb.cubic_to(w - r + r * K, 0.0, w, r - r * K, w, r);
-    pb.line_to(w, h - r);
-    pb.cubic_to(w, h - r + r * K, w - r + r * K, h, w - r, h);
-    pb.line_to(r, h);
-    pb.cubic_to(r - r * K, h, 0.0, h - r + r * K, 0.0, h - r);
-    pb.line_to(0.0, r);
-    pb.cubic_to(0.0, r - r * K, r - r * K, 0.0, r, 0.0);
-    pb.close();
-    let Some(path) = pb.finish() else { return source.clone() };
-    let Some(mut mask) = tiny_skia::Mask::new(source.width(), source.height()) else { return source.clone() };
-    mask.fill_path(&path, tiny_skia::FillRule::Winding, true, Transform::identity());
-    let mut out = source.clone();
-    for (p, m) in out.pixels_mut().zip(mask.data()) {
-        p.0[3] = ((p.0[3] as u32 * *m as u32 + 127) / 255) as u8;
-    }
-    out
+    let mut path = sharex_render::sk_path::SkPath::new();
+    path.add_round_rect(0.0, 0.0, w, h, radius as f32, radius as f32);
+    super::skia::clip_bitmap(source, &path)
 }
 
 fn cylinder_wrap(source: &RgbaImage, v: &Values) -> RgbaImage {

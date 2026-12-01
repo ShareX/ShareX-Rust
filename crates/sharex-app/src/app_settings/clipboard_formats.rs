@@ -366,11 +366,11 @@ impl ClipboardFormatsPage {
         let format_box = {
             let view = cx.entity().downgrade();
             let input = editor.format.downgrade();
-            Textarea::new(&editor.format).appearance(false).aria_label(tr(m::ApplicationSettingsWindow_Format)).with_size(gpui::component::Size::Size(px(16.0))).size_full().context_menu(move |menu, window, cx| {
+            sharex_ui::text_menu::inherit_text_color(Textarea::new(&editor.format).appearance(false).aria_label(tr(m::ApplicationSettingsWindow_Format)).with_size(gpui::component::Size::Size(px(16.0))).size_full().context_menu(move |menu, window, cx| {
                 let (position, handle, input) = (window.mouse_position(), window.window_handle(), input.clone());
                 let _ = view.update(cx, |this, cx| this.open_variable_menu(position, handle, input, cx));
                 menu
-            })
+            }))
         };
         let title = tr(if editor.editing.is_some() { m::ApplicationSettingsWindow_EditClipboardFormat } else { m::ApplicationSettingsWindow_AddClipboardFormat });
         let (save, cancel) = (cx.entity(), cx.entity());

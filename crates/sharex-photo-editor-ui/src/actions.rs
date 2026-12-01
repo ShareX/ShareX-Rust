@@ -11,6 +11,9 @@ use sharex_photo_editor::items::ChannelView;
 
 /// The commands this part runs. A command not listed shows disabled until its part is ported.
 pub const PORTED: &[&str] = &[
+    "edit.preferences",
+    "edit.shortcuts",
+    "edit.toolbar",
     "file.open",
     "file.newFromClipboard",
     "file.newFromRegion",
@@ -97,6 +100,36 @@ pub const PORTED: &[&str] = &[
     "select.colorRange",
     "view.newGuide",
     "view.newGuideLayout",
+    "layer.style",
+    "layer.fill.solid",
+    "layer.fill.pattern",
+    "layer.fill.gradient",
+    "edit.cut",
+    "edit.copy",
+    "edit.copyMerged",
+    "edit.paste",
+    "edit.pasteInPlace",
+    "edit.pasteInto",
+    "edit.pasteNew",
+    "edit.clear",
+    "edit.purge.clipboard",
+    "edit.freeTransform",
+    "edit.transform.again",
+    "edit.transform.scale",
+    "edit.transform.rotate",
+    "edit.transform.skew",
+    "edit.transform.distort",
+    "edit.transform.perspective",
+    "edit.transform.rotate180",
+    "edit.transform.rotate90cw",
+    "edit.transform.rotate90ccw",
+    "edit.transform.flipH",
+    "edit.transform.flipV",
+    "select.grow",
+    "select.similar",
+    "select.subject",
+    "view.guidesFromShape",
+    "edit.defineShape",
 ];
 
 /// A View menu toggle of the settings (`Toggle`): what it reads and what it sets.
@@ -148,6 +181,15 @@ impl PhotoEditorWindow {
         if id.starts_with("window.panel.") {
             return crate::dock::title(&id["window.panel.".len()..]).is_some();
         }
+        if crate::adjustment_editor::dialog_kind(id).is_some() || crate::filter_commands::filter_for_id(id).is_some() {
+            return self.active_doc().is_some();
+        }
+        match id {
+            "image.adjust.shadowsHighlights" => return self.active_doc().is_some(),
+            "filter.last" => return self.last_filter.is_some() && self.active_doc().is_some(),
+            "filter.convertSmart" => return crate::doc_commands::can_execute("layer.smart.convert", self.active_doc()),
+            _ => {}
+        }
         if !PORTED.contains(&id) {
             return false;
         }
@@ -164,7 +206,15 @@ impl PhotoEditorWindow {
             "edit.fade" => doc.is_some_and(|d| d.history().previous().is_some()),
             "select.selectAndMask" | "select.transform" => doc.is_some_and(|d| d.selection().is_some()),
             _ if id.starts_with("select.modify.") => doc.is_some_and(|d| d.selection().is_some()),
-            "select.colorRange" | "view.newGuide" | "view.newGuideLayout" => has_doc,
+            "select.colorRange" | "select.subject" | "view.newGuide" | "view.newGuideLayout" => has_doc,
+            "select.grow" | "select.similar" => doc.is_some_and(|d| d.selection().is_some()),
+            "view.guidesFromShape" => doc.is_some_and(|d| d.active().is_some()),
+            "edit.defineShape" => doc.is_some_and(|d| d.active_path.is_some() || d.active().is_some_and(|l| matches!(l.content, sharex_photo_editor::layer::LayerContent::Shape(_)))),
+            "layer.style" => doc.is_some_and(|d| d.active().is_some()),
+            "layer.fill.solid" | "layer.fill.pattern" | "layer.fill.gradient" => has_doc,
+            "edit.cut" | "edit.copy" | "edit.copyMerged" | "edit.pasteInPlace" | "edit.clear" => has_doc,
+            "edit.pasteInto" => doc.is_some_and(|d| d.selection().is_some()),
+            _ if id == "edit.freeTransform" || id.starts_with("edit.transform.") => doc.is_some_and(|d| d.active().is_some()),
             "file.revert" => doc.is_some_and(|d| d.file_path.is_some()),
             "file.upload" => has_doc && self.services.upload_image.is_some(),
             "file.runTasks" => has_doc && self.services.run_image_task.is_some(),
@@ -198,7 +248,7 @@ impl PhotoEditorWindow {
             "window.options" => self.settings.options_visible,
             "window.dock" => self.settings.right_dock_visible,
             _ if id.starts_with("window.panel.") => crate::dock::is_visible(&self.dock.layout, &id["window.panel.".len()..]),
-            _ if id.starts_with("type.aa.") || id == "type.horizontal" || id == "type.vertical" => false,
+            _ if id.starts_with("type.aa.") => false,
             _ => return None,
         })
     }
@@ -206,7 +256,8 @@ impl PhotoEditorWindow {
     /// `Execute`: runs the command when it can run; one that fails (a bitmap too big to make, say) is reported with
     /// its text and why (`PhotoEditorWindow_CouldNotComplete`), as the reference's try/catch does.
     pub(crate) fn execute(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if Self::dialog_open(window, cx) || self.tools.busy {
+        // Nor while a tool drags (#909): the canvas holds the pointer until the release.
+        if Self::dialog_open(window, cx) || self.tools.busy || self.tools.pointer_down {
             return;
         }
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute_command(id, window, cx)));
@@ -220,10 +271,14 @@ impl PhotoEditorWindow {
 
     fn execute_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_execute(id) {
-            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) && !id.starts_with("window.panel.") {
+            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) && !id.starts_with("window.panel.") && crate::adjustment_editor::dialog_kind(id).is_none() && !id.starts_with("filter.") && id != "image.adjust.shadowsHighlights" {
                 log::warn!("Photo editor: the {id} command is not ported yet");
             }
             return;
+        }
+        // Menu commands act on committed content; undo and redo discard the pending edit themselves.
+        if !matches!(id, "edit.undo" | "edit.redo" | "edit.stepBackward" | "edit.stepForward") {
+            self.end_text_editing_now(true, window, cx);
         }
         if let Some((get, set)) = toggle(id) {
             let on = get(&self.settings);
@@ -246,8 +301,24 @@ impl PhotoEditorWindow {
         if crate::doc_commands::ports(id) {
             return self.execute_document_command(id, window, cx);
         }
+        if let Some(kind) = crate::adjustment_editor::dialog_kind(id) {
+            return self.adjustment_dialog(kind, window, cx);
+        }
+        if let Some(filter) = crate::filter_commands::filter_for_id(id) {
+            return self.run_filter(filter, None, window, cx);
+        }
+        match id {
+            "image.adjust.shadowsHighlights" => return self.shadows_highlights(window, cx),
+            "filter.last" => return self.repeat_last_filter(window, cx),
+            // `ConvertToSmartObject`, as Layer > Smart Objects > Convert to Smart Object.
+            "filter.convertSmart" => return self.execute_document_command("layer.smart.convert", window, cx),
+            _ => {}
+        }
         match id {
             "file.open" => self.open_dialog(window, cx),
+            "edit.preferences" => self.preferences(window, cx),
+            "edit.shortcuts" => self.keyboard_shortcuts(window, cx),
+            "edit.toolbar" => self.customize_toolbar(window, cx),
             "file.new" => self.new_document(window, cx),
             "file.exportAs" => self.export_as(window, cx),
             "file.exportLayers" => self.export_layers(window, cx),
@@ -268,8 +339,37 @@ impl PhotoEditorWindow {
             "select.selectAndMask" => self.select_and_mask(window, cx),
             "select.transform" => self.transform_selection(window, cx),
             "select.colorRange" => self.color_range(window, cx),
+            "select.grow" => self.grow_similar(true, window, cx),
+            "select.similar" => self.grow_similar(false, window, cx),
+            "select.subject" => self.select_subject(window, cx),
+            "view.guidesFromShape" => self.guides_from_shape(cx),
+            "edit.defineShape" => self.define_shape(window, cx),
             "view.newGuide" => self.new_guide(window, cx),
             "view.newGuideLayout" => self.new_guide_layout(window, cx),
+            "layer.style" => self.layer_style(window, cx),
+            "layer.fill.solid" => self.new_fill_layer(sharex_photo_editor::kinds::FillKind::SolidColor, window, cx),
+            "layer.fill.pattern" => self.new_fill_layer(sharex_photo_editor::kinds::FillKind::Pattern, window, cx),
+            "layer.fill.gradient" => self.new_fill_layer(sharex_photo_editor::kinds::FillKind::Gradient, window, cx),
+            "edit.cut" => self.copy_core(false, true, window, cx),
+            "edit.copy" => self.copy_core(false, false, window, cx),
+            "edit.copyMerged" => self.copy_core(true, false, window, cx),
+            "edit.paste" => self.paste(false, false, window, cx),
+            "edit.pasteInPlace" => self.paste(true, false, window, cx),
+            "edit.pasteInto" => self.paste(true, true, window, cx),
+            "edit.pasteNew" => self.new_from_clipboard(window, cx),
+            "edit.clear" => self.clear(id, window, cx),
+            "edit.purge.clipboard" => self.purge_clipboard(),
+            "edit.transform.again" => self.transform_again(window, cx),
+            _ if crate::transform_commands::quick_for(id).is_some() => {
+                if let Some(quick) = crate::transform_commands::quick_for(id) {
+                    self.quick_transform(quick, window, cx);
+                }
+            }
+            _ if crate::transform_commands::mode_for(id).is_some() => {
+                if let Some((mode, name)) = crate::transform_commands::mode_for(id) {
+                    self.begin_transform(mode, name, window, cx);
+                }
+            }
             _ if crate::select_dialogs::Modify::from_id(id).is_some() => {
                 if let Some(modify) = crate::select_dialogs::Modify::from_id(id) {
                     self.modify_selection(modify, window, cx);
@@ -398,6 +498,8 @@ impl PhotoEditorWindow {
         }
         let bounds = entry.doc.bounds();
         entry.display.mark_dirty(None, bounds);
+        // `AfterHistoryChange`: an editing in progress is dropped.
+        self.finish_text_editing(false, cx);
         cx.notify();
     }
 

@@ -11,6 +11,7 @@ use sharex_l10n::{main as m, tr};
 use sharex_ui::settings::{settings_button_with, Card, Row};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 /// `ExportSettings` and `ExportHistory`: both on, as in the view model.
 struct ExportOptions {
@@ -26,24 +27,84 @@ impl Default for ExportOptions {
 
 impl gpui::Global for ExportOptions {}
 
-/// `StatusMessage`: the result of the last action, shown under the buttons.
+/// `StatusMessage` and `IsBusy`: the banner's text, when the export or import that is running began, and when the
+/// window was made (its `ProgressBar`'s animation runs from then, shown or not).
 #[derive(Default)]
-struct Status(String);
+struct Status {
+    text: String,
+    busy_since: Option<Instant>,
+    clock: Option<Instant>,
+}
 
 impl gpui::Global for Status {}
+
+impl Status {
+    /// `IsBusy = true; StatusMessage = ...` when an export or import starts.
+    fn begin(&mut self, text: String, now: Instant) {
+        self.text = text;
+        self.busy_since = Some(now);
+    }
+
+    /// The result, and `IsBusy = false` (`finally`).
+    fn finish(&mut self, text: String) {
+        self.text = text;
+        self.busy_since = None;
+    }
+
+    fn is_busy(&self) -> bool {
+        self.busy_since.is_some()
+    }
+
+    /// Where the bar's loop is at `now` while busy: the time since the window was made, as the C# bar's animation
+    /// has been running since then, or since the start of the export or import when that isn't known.
+    fn bar_elapsed(&self, now: Instant) -> Option<Duration> {
+        self.busy_since.map(|start| now.saturating_duration_since(self.clock.unwrap_or(start)))
+    }
+}
+
+/// The Application settings window was made: the busy bar's loop is timed from now.
+pub fn window_opened(cx: &mut App) {
+    cx.default_global::<Status>().clock = Some(Instant::now());
+}
+
+/// `CanExport`: not busy, and Settings or History ticked.
+fn can_export(busy: bool, settings: bool, history: bool) -> bool {
+    !busy && (settings || history)
+}
+
+/// Import and Reset settings (`IsEnabled="{Binding !IsBusy}"`).
+fn can_import_or_reset(busy: bool) -> bool {
+    !busy
+}
 
 fn options(cx: &App) -> (bool, bool) {
     cx.try_global::<ExportOptions>().map_or((true, true), |o| (o.settings, o.history))
 }
 
+/// Shows `text` in the banner, and the window as no longer busy.
 fn set_status(text: String, cx: &mut App) {
-    cx.default_global::<Status>().0 = text;
+    cx.default_global::<Status>().finish(text);
     cx.refresh_windows();
+}
+
+/// Shows `text` in the banner with the busy bar, and greys the card's buttons until [`set_status`].
+fn set_busy(text: String, cx: &mut App) {
+    cx.default_global::<Status>().begin(text, Instant::now());
+    cx.refresh_windows();
+}
+
+fn is_busy(cx: &App) -> bool {
+    cx.try_global::<Status>().is_some_and(Status::is_busy)
 }
 
 /// The window's status banner text (`StatusMessage`): the result of the last export, import or reset.
 pub fn status(cx: &App) -> String {
-    cx.try_global::<Status>().map(|s| s.0.clone()).unwrap_or_default()
+    cx.try_global::<Status>().map(|s| s.text.clone()).unwrap_or_default()
+}
+
+/// How long the running export or import has taken, while one runs (`IsBusy`), for the banner's bar.
+pub fn busy(cx: &App) -> Option<Duration> {
+    cx.try_global::<Status>().and_then(|s| s.bar_elapsed(Instant::now()))
 }
 
 /// The Export and import card (`StackPanel Spacing="6"`).
@@ -71,18 +132,19 @@ pub fn card() -> Card {
                     .into_any_element()
             }))
             .search_text([tr(m::ApplicationSettingsWindow_Settings), tr(m::ApplicationSettingsWindow_History)]),
-            // Export is enabled while there is something to export (`CanExport`: Settings or History ticked). The
-            // buttons' `StackPanel Spacing="5"`.
+            // Export is enabled while there is something to export and nothing runs (`CanExport`), Import and Reset
+            // while nothing runs (`!IsBusy`). The buttons' `StackPanel Spacing="5"`.
             Row::Custom(Rc::new(|_window: &mut Window, cx: &mut App| {
                 let theme = sharex_ui::Theme::get(cx);
                 let (p, d) = (theme.palette.clone(), theme.density.clone());
                 let (settings, history) = options(cx);
+                let busy = is_busy(cx);
                 div()
                     .flex()
                     .gap(px(5.0))
-                    .child(settings_button_with("backup-export", tr(m::ApplicationSettingsWindow_Export), settings || history, &p, &d, |_, cx| export(cx)))
-                    .child(settings_button_with("backup-import", tr(m::ApplicationSettingsWindow_Import), true, &p, &d, |_, cx| import(cx)))
-                    .child(settings_button_with("backup-reset", tr(m::ApplicationSettingsWindow_ResetSettings), true, &p, &d, reset))
+                    .child(settings_button_with("backup-export", tr(m::ApplicationSettingsWindow_Export), can_export(busy, settings, history), &p, &d, |_, cx| export(cx)))
+                    .child(settings_button_with("backup-import", tr(m::ApplicationSettingsWindow_Import), can_import_or_reset(busy), &p, &d, |_, cx| import(cx)))
+                    .child(settings_button_with("backup-reset", tr(m::ApplicationSettingsWindow_ResetSettings), can_import_or_reset(busy), &p, &d, reset))
                     .into_any_element()
             }))
             .search_text([tr(m::ApplicationSettingsWindow_Export), tr(m::ApplicationSettingsWindow_Import), tr(m::ApplicationSettingsWindow_ResetSettings)]),
@@ -126,7 +188,7 @@ fn suggested_name() -> String {
 /// put the backup, and writes it off the UI thread.
 fn export(cx: &mut App) {
     let (settings, history) = options(cx);
-    if !settings && !history {
+    if !can_export(is_busy(cx), settings, history) {
         return;
     }
     AppState::get_mut(cx).save();
@@ -155,7 +217,7 @@ fn export(cx: &mut App) {
             }
             _ => return,
         };
-        cx.update(|cx| set_status(tr(m::ApplicationSettingsWindow_ExportingBackup).to_string(), cx));
+        cx.update(|cx| set_busy(tr(m::ApplicationSettingsWindow_ExportingBackup).to_string(), cx));
         let target = path.clone();
         // The history is copied and the archive compressed here, not on the UI thread.
         let result = cx.background_executor().spawn(async move { transfer::export_archive(&target, entries, history_db.as_deref()) }).await;
@@ -174,13 +236,16 @@ fn export(cx: &mut App) {
 /// `OnImportClick` and `ImportAsync`: picks a backup, reads and checks all of it off the UI thread, and only then
 /// replaces the settings.
 fn import(cx: &mut App) {
+    if !can_import_or_reset(is_busy(cx)) {
+        return;
+    }
     let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
     cx.spawn(async move |cx| {
         let Some(path) = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|paths| paths.into_iter().next()) else { return };
         if !path.is_file() {
             return;
         }
-        cx.update(|cx| set_status(tr(m::ApplicationSettingsWindow_ImportingBackup).to_string(), cx));
+        cx.update(|cx| set_busy(tr(m::ApplicationSettingsWindow_ImportingBackup).to_string(), cx));
         let source = path.clone();
         let prepared = cx.background_executor().spawn(async move { transfer::prepare_import(&source) }).await;
         cx.update(|cx| {
@@ -204,6 +269,9 @@ fn import(cx: &mut App) {
 
 /// `ResetAsync`: asks first (`MessageBoxButtons.YesNo`), then resets.
 fn reset(window: &mut Window, cx: &mut App) {
+    if !can_import_or_reset(is_busy(cx)) {
+        return;
+    }
     crate::message_box::show(
         reset_box(),
         Some(window),
@@ -247,14 +315,16 @@ fn done_message(first: String, outcome: &transfer::Outcome) -> String {
 }
 
 /// What `LanguageHelper.ChangeLanguage`, `Reload` and `UpdateApplicationAsync` do after the settings were replaced:
-/// the language, the theme, the hotkeys and the main window follow the new settings, and the personal folder box
-/// shows what `PersonalPath.cfg` says.
+/// the language, the theme, the hotkeys and the main window follow the new settings, the personal folder box
+/// shows what `PersonalPath.cfg` says, and the window goes back to its first page (`Reload` makes the navigation
+/// again and selects its first item).
 fn reload(cx: &mut App) {
     crate::apply_language(cx);
     crate::apply_theme(cx);
     crate::hotkeys::register_all(cx);
     crate::main_window::refresh(cx);
     super::set_personal_path_text(sharex_core::paths::read_personal_path_config(&sharex_core::paths::personal_path_config_file()), cx);
+    super::select_first_page(cx);
     cx.refresh_windows();
 }
 
@@ -278,5 +348,42 @@ mod message_box_tests {
         assert!(mb.text.ends_with(tr(m::SettingsTransfer_ResetKeepsDestinations)), "{}", mb.text);
         // Escape and the close button do nothing: the question needs an answer.
         assert_eq!(crate::message_box::close_answer(mb.buttons), None);
+    }
+
+    #[test]
+    fn an_export_or_import_is_busy_until_its_result_and_greys_the_buttons() {
+        let start = Instant::now();
+        let mut status = Status::default();
+        assert!(!status.is_busy());
+        assert!(can_export(status.is_busy(), true, true) && can_import_or_reset(status.is_busy()));
+
+        status.begin("Importing backup...".into(), start);
+        assert!(status.is_busy());
+        assert_eq!(status.text, "Importing backup...");
+        // `CanExport` and `!IsBusy`: all three buttons are greyed while it runs.
+        assert!(!can_export(status.is_busy(), true, true));
+        assert!(!can_import_or_reset(status.is_busy()));
+
+        status.finish("Backup imported from x".into());
+        assert!(!status.is_busy());
+        assert_eq!(status.text, "Backup imported from x");
+        assert!(can_export(status.is_busy(), true, false) && can_import_or_reset(status.is_busy()));
+        // Nothing to export still greys Export alone.
+        assert!(!can_export(false, false, false));
+    }
+
+    #[test]
+    fn the_bar_runs_from_when_the_window_was_made_and_only_while_busy() {
+        let opened = Instant::now();
+        let mut status = Status { clock: Some(opened), ..Status::default() };
+        assert_eq!(status.bar_elapsed(opened + Duration::from_secs(5)), None);
+        status.begin("Exporting backup...".into(), opened + Duration::from_secs(3));
+        assert_eq!(status.bar_elapsed(opened + Duration::from_millis(3250)), Some(Duration::from_millis(3250)));
+        status.finish("done".into());
+        assert_eq!(status.bar_elapsed(opened + Duration::from_secs(4)), None);
+        // Without the window's time, from the start of the work.
+        let mut status = Status::default();
+        status.begin("Importing backup...".into(), opened);
+        assert_eq!(status.bar_elapsed(opened + Duration::from_millis(40)), Some(Duration::from_millis(40)));
     }
 }

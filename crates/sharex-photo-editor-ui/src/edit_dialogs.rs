@@ -88,12 +88,20 @@ fn layer_on_canvas(raster: &RasterContent, width: i32, height: i32) -> Pixmap {
 
 /// A colour button (`Button` holding a 40 by 16 `Border` of the colour). Its picker is the editor's, with Add to
 /// Swatches adding to the editor's swatches (`editor`, C#'s `host`).
-fn color_button(id: &'static str, color: Rc<Cell<Color>>, title: SharedString, editor: gpui::WindowHandle<PhotoEditorWindow>, cx: &mut Context<FormView>) -> AnyElement {
+/// `changed` runs after a colour is picked (Layer Style's `Changed`).
+pub(crate) fn color_button(
+    id: &'static str,
+    color: Rc<Cell<Color>>,
+    title: SharedString,
+    editor: gpui::WindowHandle<PhotoEditorWindow>,
+    changed: Option<Rc<dyn Fn(&mut gpui::App)>>,
+    cx: &mut Context<FormView>,
+) -> AnyElement {
     let c = color.get();
     crate::controls::button_frame(id, title.clone(), None)
         .child(div().w(px(40.0)).h(px(16.0)).bg(hsla(sharex_theme::Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a })))
         .on_click(cx.listener(move |_, _, window, cx| {
-            let (owner, view, color) = (window.window_handle(), cx.entity().downgrade(), color.clone());
+            let (owner, view, color, changed) = (window.window_handle(), cx.entity().downgrade(), color.clone(), changed.clone());
             let add: Rc<dyn Fn(Color, &mut gpui::App)> = Rc::new(move |c, cx| {
                 let _ = editor.update(cx, |v, _, cx| {
                     v.settings.swatches.push(crate::color_panels::setting_hex(c));
@@ -104,6 +112,9 @@ fn color_button(id: &'static str, color: Rc<Cell<Color>>, title: SharedString, e
                 if let Some(c) = picked {
                     color.set(c);
                     let _ = view.update(cx, |_, cx| cx.notify());
+                    if let Some(changed) = &changed {
+                        changed(cx);
+                    }
                 }
             }, cx);
         }))
@@ -249,17 +260,16 @@ impl PhotoEditorWindow {
         let mut hole = mask_ops::reframe(&selection, width, height, -offset.x, -offset.y, 0);
         mask_ops::threshold(hole.make_mut(), 1);
         let mut pixels = raster.surface.pixmap().clone();
-        self.tools.busy = true;
-        cx.notify();
+        let progress = self.begin_busy(tr(s::EditorCommands_ContentAwareFillEllipsis), window, cx);
         let task = cx.background_executor().spawn(async move {
-            let result = inpainting::fill(&mut pixels, &hole, 3, None, None);
+            let mut report = |p: f32| progress.store(p.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            let result = inpainting::fill(&mut pixels, &hole, 3, None, Some(&mut report));
             (pixels, result)
         });
         cx.spawn_in(window, async move |this, cx| {
             let (pixels, result) = task.await;
             let _ = this.update_in(cx, |v, window, cx| {
-                v.tools.busy = false;
-                cx.notify();
+                v.end_busy(cx);
                 // The window took no input meanwhile (the busy layer over it); a document that went has nowhere to
                 // take the result.
                 let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
@@ -302,7 +312,7 @@ impl PhotoEditorWindow {
                 FormView::build(window, cx, move |form, window, cx| {
                     form.slider_decimal(tr(s::EditorCommands_WidthColon), 1.0, 250.0, width, 1.0, "0", window, cx);
                     let title: SharedString = tr(s::EditorCommands_StrokeColor).into();
-                    form.row(tr(s::EditorCommands_ColorColon), move |_, _, cx| div().flex().child(color_button("pe-stroke-color", color.clone(), title.clone(), handle, cx)).into_any_element());
+                    form.row(tr(s::EditorCommands_ColorColon), move |_, _, cx| div().flex().child(color_button("pe-stroke-color", color.clone(), title.clone(), handle, None, cx)).into_any_element());
                     let locations = [s::EditorCommands_Inside, s::EditorCommands_Center, s::EditorCommands_Outside];
                     form.combo(tr(s::EditorCommands_LocationColon), locations.iter().map(|k| tr(*k).into()).collect(), position);
                     form.slider_decimal(tr(s::EditorCommands_OpacityColon), 1.0, 100.0, opacity, 1.0, "0", window, cx);
@@ -437,6 +447,28 @@ impl PhotoEditorWindow {
                 v.add_pattern(PatternDefinition { name, tile: std::sync::Arc::new(tile) });
                 cx.notify();
             });
+        }, cx);
+    }
+}
+
+impl PhotoEditorWindow {
+    /// Edit > Define Custom Shape (`DefineShapeAsync`): the active shape layer's path, else the active path, named
+    /// in a prompt ("Shape {n}" after the custom shapes there are) and added after the custom shapes for the Custom
+    /// Shape tool. The path is the one there when the prompt opened.
+    pub(crate) fn define_shape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(doc) = self.active_doc() else { return };
+        let path = match doc.active().map(|l| &l.content) {
+            Some(sharex_photo_editor::layer::LayerContent::Shape(shape)) => Some(shape.path.clone()),
+            _ => crate::panel_commands::active_path(doc).cloned(),
+        };
+        let Some(path) = path.filter(|p| !p.is_empty()) else { return };
+        let initial = format(tr(s::EditorCommands_ShapeNumber), &[&(sharex_photo_editor::tools::custom_shape_count() + 1).to_string()]);
+        dialogs::prompt(handle.into(), tr(s::EditorCommands_ShapeName).to_string(), tr(s::EditorCommands_NameColon).to_string(), initial, move |name, cx| {
+            let Some(name) = name.filter(|n| !n.trim().is_empty()) else { return };
+            sharex_photo_editor::tools::define_custom_shape(name, &path);
+            // `RefreshOptions`: the Custom Shape tool's list shows it.
+            let _ = handle.update(cx, |_, _, cx| cx.notify());
         }, cx);
     }
 }

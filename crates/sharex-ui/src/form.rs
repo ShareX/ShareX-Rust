@@ -553,14 +553,6 @@ struct FocusedBorder {
     look: Option<FocusedTextBox>,
 }
 
-impl IntoElement for FocusedBorder {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for FocusedBorder {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -655,14 +647,6 @@ pub fn edit_combo_frame(focus: &FocusHandle, p: &Palette) -> impl IntoElement + 
 struct EditComboFrame {
     focus: FocusHandle,
     palette: Palette,
-}
-
-impl IntoElement for EditComboFrame {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 /// The combo's outer box and its text part's, for a frame whose inside (within its border) is `inner` and whose
@@ -977,14 +961,6 @@ pub(crate) fn switch_dead_zones(control: Bounds<Pixels>, hits: &[Bounds<Pixels>]
 struct SwitchDeadZones {
     /// Where the header's text takes the pointer, reported by the text's prepaint, which comes before this one.
     header: Rc<Cell<Option<Bounds<Pixels>>>>,
-}
-
-impl IntoElement for SwitchDeadZones {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for SwitchDeadZones {
@@ -1357,14 +1333,6 @@ struct SwitchKnob {
     enabled: bool,
     color: Rgba8,
     drag: Option<(SwitchToggle, Rc<SwitchClicks>)>,
-}
-
-impl IntoElement for SwitchKnob {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 /// The knob's frame, from prepaint.

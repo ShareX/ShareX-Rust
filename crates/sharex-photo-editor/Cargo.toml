@@ -15,6 +15,10 @@ sharex-imaging.workspace = true
 sharex-render.workspace = true
 # The project file (.sxpe, a zip of document.json and PNGs) and image import and export.
 image.workspace = true
+# Opening images as the C# app does where `image` stops short: a cut-off PNG's complete rows (`png`'s row reader) and
+# palette TIFFs (`tiff`, which `image` doesn't expand). The versions `image` already builds, so no new code.
+png = { version = "0.18", default-features = false }
+tiff = { version = "0.11", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
@@ -25,3 +29,20 @@ sharex-tools.workspace = true
 # the curves. Its paths are kurbo's `BezPath`, which it doesn't re-export.
 linesweeper.workspace = true
 kurbo.workspace = true
+
+# The font list and font matching of C#'s `SKFontManager.Default` on Windows: DirectWrite's system font collection
+# (`src/sys/directwrite.rs`), and the user's locale its family names are read in (`Win32_Globalization`). The version
+# and DirectWrite feature `sharex-render` already builds. Text is drawn as Skia's DirectWrite scaler context draws it
+# (#700, #937): glyph outlines come through a geometry sink of our own (`ID2D1SimplifiedGeometrySink` in
+# `Win32_Graphics_Direct2D_Common`, its points `windows-numerics`' `Vector2`, the sink made with `windows-core`'s
+# `#[implement]`), the versions `sharex-render` and `sharex-ui` already build.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Globalization", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite"] }
+windows-core = "0.62"
+windows-numerics = "0.3"
+
+# The default font of C#'s `SKTypeface.Default` on Linux: fontconfig's match for no family (`src/sys/fontconfig.rs`).
+# The binding GPUI's font-kit already builds, linked as font-kit links it: its `dlopen` feature would remove the linked
+# functions font-kit calls, and the app already needs libfontconfig through GPUI.
+[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
+yeslogic-fontconfig-sys = "6.0"

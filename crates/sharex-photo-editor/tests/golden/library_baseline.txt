@@ -26,8 +26,8 @@ effect/celtic_knot_border/alternate 15 6259
 effect/chain_link_border/defaults 11 160
 effect/chain_link_border/alternate 7 1616
 effect/chrome_metallic_border/defaults 1 88
-effect/circuit_board_border/defaults 31 2095
-effect/circuit_board_border/alternate 5 1411
+effect/circuit_board_border/defaults 8 86
+effect/circuit_board_border/alternate 4 31
 effect/color_halftone/defaults 1 18
 effect/color_halftone/alternate 1 15
 effect/crimson_border/defaults 2 1825
@@ -64,8 +64,6 @@ effect/macos_window/defaults 22 440
 effect/marble_border/alternate 1 10
 effect/matrix_digital_rain/defaults 1 20
 effect/matrix_digital_rain/alternate 1 65
-effect/mosaic_polygon/defaults 94 198
-effect/mosaic_polygon/alternate 3 195
 effect/mosaic_tile_border/alternate 1 20
 effect/neon_edge_glow/defaults 48 43
 effect/neon_edge_glow/alternate 31 611
@@ -101,7 +99,5 @@ effect/windows11_window/defaults 68 387
 effect/windows11_window/alternate 131 189
 effect/zigzag_border/defaults 2 158
 effect/zigzag_border/alternate 1 29
-effect/rounded_corners/defaults 32 170
-effect/rounded_corners/alternate 32 170
 effect/scale/alternate 1 69
 effect/tile_shuffle/alternate 1 27

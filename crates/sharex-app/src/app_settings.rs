@@ -698,6 +698,16 @@ struct OpenWindow(Option<gpui::WindowHandle<sharex_ui::settings::SettingsView>>)
 
 impl gpui::Global for OpenWindow {}
 
+/// Selects the open window's first page (General), as `Reload` does after an import or reset. Deferred, so it can
+/// be called while the window is being updated.
+fn select_first_page(cx: &mut App) {
+    cx.defer(|cx| {
+        if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
+            let _ = handle.update(cx, |view, _, cx| view.select("general", cx));
+        }
+    });
+}
+
 /// Opens the Application settings window; settings are saved when it closes.
 pub fn open(cx: &mut App) {
     if let Some(handle) = cx.default_global::<OpenWindow>().0 {
@@ -715,6 +725,8 @@ pub fn open(cx: &mut App) {
             let _ = handle.update(cx, |view, window, cx| {
                 // `StatusMessage`: the banner above the pages.
                 view.status = Some(std::rc::Rc::new(backup::status));
+                view.busy = Some(std::rc::Rc::new(backup::busy));
+                backup::window_opened(cx);
                 view.on_select = Some(std::rc::Rc::new(|id, cx| {
                     if id == "integration" {
                         crate::startup::refresh(cx);

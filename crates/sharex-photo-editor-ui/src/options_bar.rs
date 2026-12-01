@@ -278,6 +278,7 @@ impl PhotoEditorWindow {
         }
         row.push(div().flex().items_center().gap(px(4.0)).children(built).into_any_element());
         let scrubbing = self.options.scrub.is_some();
+        let options_scroll = sharex_ui::focus::keyed_scroll("pe-options", window, cx);
         div()
             .id("pe-options")
             .flex()
@@ -285,9 +286,12 @@ impl PhotoEditorWindow {
             .gap(px(4.0))
             .h_full()
             .overflow_x_scroll()
+            .track_scroll(&options_scroll)
             // `VerticalScrollBarVisibility = Disabled`: the wheel doesn't scroll the bar sideways.
             .restrict_scroll_to_axis()
             .children(row)
+            // `HorizontalScrollBarVisibility = Hidden`: no bar, Shift+wheel 50px a notch.
+            .child(sharex_ui::scroll_bar::horizontal(&options_scroll).wheel_only())
             .when(scrubbing, |d| d.child(self.scrub_listener(cx)))
     }
 
@@ -695,12 +699,42 @@ impl PhotoEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let number = self.number_box(id, min, max, value, "0", 1.0, 58.0, enabled, label, window, cx);
+        let controls = self.slider_number(id, label, value, min, max, 1.0, "0", slider_state, slider_focus, enabled, window, cx);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(div().flex_none().w(px(label_width)).whitespace_nowrap().child(label.to_owned()))
+            .child(controls)
+            .into_any_element()
+    }
+
+    /// `DialogBuilder.SliderNumber` without a label: a slider (6 in, at least 100 wide) and a 58 wide number box 8
+    /// after it, both on the box `id`'s value, the box stepping by `step` in `format`. The slider rounds to whole numbers
+    /// for a step of 1 or more, else to multiples of `step`. `name` names the box for screen readers.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn slider_number(
+        &mut self,
+        id: &'static str,
+        name: &str,
+        value: f64,
+        min: f64,
+        max: f64,
+        step: f64,
+        format: &'static str,
+        slider_state: &controls::SliderState,
+        slider_focus: &gpui::FocusHandle,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let number = self.number_box(id, min, max, value, format, step, 58.0, enabled, name, window, cx);
         let view = cx.entity().downgrade();
         let handle = window.window_handle();
         let slider = controls::slider(ElementId::Name(format!("{id}-slider").into()), slider_focus, slider_state, value.clamp(min, max) as f32, min as f32, max as f32, move |v, _, cx| {
-            // `SliderNumber` rounds to whole numbers (`Math.Round`, halves to even) and the box shows it.
-            let v = slider_step(v as f64, 1.0);
+            // `SliderNumber`: `step >= 1 ? Math.Round(v) : Math.Round(v / step) * step` (halves to even), which the
+            // box shows.
+            let v = slider_step(v as f64, if step >= 1.0 { 1.0 } else { step });
             let view = view.clone();
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, cx| {
@@ -709,10 +743,7 @@ impl PhotoEditorWindow {
             });
         }, cx);
         div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(div().flex_none().w(px(label_width)).whitespace_nowrap().child(label.to_owned()))
+            .flex_1()
             .child(
                 div()
                     .flex_1()

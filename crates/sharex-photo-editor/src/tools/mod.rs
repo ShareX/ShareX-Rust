@@ -50,7 +50,7 @@ pub use fill::{GradientTool, MagicEraserTool, PaintBucketTool};
 pub use frame::FrameTool;
 pub use auto_selection::{MagicWandTool, ObjectSelectionTool, QuickSelectionTool, SelectionBrushTool};
 pub use lasso::{LassoTool, MagneticLassoTool, PolygonalLassoTool};
-pub use shape::{CUSTOM_SHAPES, CustomShape, PathCombine, ShapeKind, ShapeSettings, ShapeTool, ShapeToolMode, set_shape_settings, shape_settings};
+pub use shape::{CUSTOM_SHAPES, CustomShape, PathCombine, custom_shape_count, custom_shape_name, custom_shape_path, define_custom_shape, ShapeKind, ShapeSettings, ShapeTool, ShapeToolMode, set_shape_settings, shape_settings};
 pub use selection::{MarqueeStyle, MarqueeTool, SELECTION_MODES, SelectionBase, SingleLineMarqueeTool, selection_mode_tip};
 pub use manager::{ToolGroup, ToolManager, default_layout, shortcut};
 pub use move_tool::MoveTool;

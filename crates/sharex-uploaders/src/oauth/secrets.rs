@@ -189,7 +189,7 @@ impl FileSecretStore {
         if let Some(parent) = self.path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent).map_err(|e| SecretError::Io(e.to_string()))?;
+            sharex_core::sys::create_dir_all_owner_only(parent).map_err(|e| SecretError::Io(e.to_string()))?;
         }
         let plaintext = serde_json::to_vec(map).map_err(|e| SecretError::Backend(e.to_string()))?;
         let salt = crypto::random_bytes(16);
@@ -215,15 +215,14 @@ impl FileSecretStore {
         };
         let json = serde_json::to_string_pretty(&env).map_err(|e| SecretError::Backend(e.to_string()))?;
 
-        // Atomic write via sibling temp file.
+        // Atomic write via owner-only (`0600`) sibling temp file.
         let tmp = self.path.with_extension(format!("tmp.{}", crypto::random_alphanumeric(8)));
-        std::fs::write(&tmp, json.as_bytes()).map_err(|e| SecretError::Io(e.to_string()))?;
-        let _ = sys::set_owner_only_permissions(&tmp);
+        sharex_core::sys::write_owner_only(&tmp, json.as_bytes()).map_err(|e| SecretError::Io(e.to_string()))?;
         std::fs::rename(&tmp, &self.path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             SecretError::Io(e.to_string())
         })?;
-        let _ = sys::set_owner_only_permissions(&self.path);
+        sharex_core::sys::set_owner_only_permissions(&self.path).map_err(|e| SecretError::Io(e.to_string()))?;
         Ok(())
     }
 

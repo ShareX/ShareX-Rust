@@ -4,30 +4,135 @@
 //! Skia on Windows takes the ascent and descent from DirectWrite, which reads the OS/2 table's Windows ascent and
 //! descent; this does the same. Glyph outlines are the font's own, unhinted, as `SKFont.GetTextPath` returns them.
 //! Fonts come from the system font database (`fontdb`, through `cosmic-text`), loaded once; #701 proposes sharing
-//! `sharex-render`'s instead.
+//! `sharex-render`'s instead. Which families there are and which face a family name gives follow C#'s
+//! `SKFontManager.Default` where the system's font manager decides it (`crate::sys`): DirectWrite on Windows, and
+//! fontconfig on Linux.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::path::Path as FilePath;
+use std::sync::{Mutex, OnceLock};
 
-use cosmic_text::fontdb::{self, Database, Family, Query, Stretch, Style, Weight};
+use cosmic_text::fontdb::{self, Database, Family, Query, Source, Stretch, Style, Weight};
 use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 use tiny_skia::{Path, PathBuilder, Stroke};
 
 use crate::geometry::Point;
+use crate::glyphs::{MeasureStrike, PathStrike};
+use crate::sys::{self, GlyphFace, SystemFace};
 
 fn database() -> &'static Database {
     static DB: OnceLock<Database> = OnceLock::new();
     DB.get_or_init(|| {
         let mut db = Database::new();
         db.load_system_fonts();
+        // Fonts the system font manager uses beyond the font folders the database reads (on Windows, those installed
+        // by app packages; on Linux, fontconfig's default faces, which a configuration of its own may take elsewhere).
+        let mut loaded: std::collections::HashSet<String> = db.faces().filter_map(|f| source_path(&f.source)).map(sys::path_key).collect();
+        for path in sys::font_files() {
+            if loaded.insert(sys::path_key(&path)) {
+                let _ = db.load_font_file(&path);
+            }
+        }
         db
     })
 }
 
-/// The installed families, each once, ordered as .NET's `StringComparer.OrdinalIgnoreCase` orders them
-/// (`SKFontManager.Default.FontFamilies`, as the Type tools list them). Loaded once.
+/// The file a face was loaded from.
+fn source_path(source: &Source) -> Option<&FilePath> {
+    match source {
+        Source::File(path) => Some(path),
+        Source::SharedFile(path, _) => Some(path),
+        Source::Binary(_) => None,
+    }
+}
+
+/// The loaded face of a system font manager's face.
+fn face_of(system: &SystemFace) -> Option<fontdb::ID> {
+    let key = sys::path_key(&system.path);
+    database().faces().find(|f| f.index == system.index && source_path(&f.source).is_some_and(|p| sys::path_key(p) == key)).map(|f| f.id)
+}
+
+/// A face, the variable font axis values it is drawn at, and the system face Skia draws its glyph masks with.
+type Resolved = (fontdb::ID, Vec<([u8; 4], f32)>, Option<GlyphFace>);
+
+/// The face a family gives in a style, as `SKTypeface.FromFamilyName` finds it before any fallback: the system font
+/// manager's match where it decides (DirectWrite on Windows: its family names, ignoring case, and
+/// `GetFirstMatchingFont`; fontconfig's `FcFontMatch` on Linux, kept when it has the family), the font database's
+/// otherwise. `None` when the family isn't there. Remembered per name
+/// and style.
+fn resolve(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, bool, bool), Option<Resolved>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let key = (family.to_string(), bold, italic);
+    if let Some(found) = cache.lock().unwrap().get(&key) {
+        return found.clone();
+    }
+    let found = match sys::match_face(family, bold, italic, &|s| face_of(s).is_some()) {
+        Some(system) => system.and_then(|s| face_of(&s).map(|id| (id, s.axes, s.glyphs))),
+        None => query(family, bold, italic).map(|id| (id, Vec::new(), None)),
+    };
+    cache.lock().unwrap().insert(key, found.clone());
+    found
+}
+
+/// The face `Font::new` draws a family with in a style, fallbacks included. Skia's default typeface for a family that
+/// isn't there is fontconfig's match for no family on Linux. Without one (Windows, where DirectWrite's fallback gives
+/// Segoe UI, macOS, or no fontconfig): Segoe UI, the font database's sans-serif, the usual system families, then any
+/// installed face. Remembered per name and style.
+fn face_for(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, bool, bool), Option<Resolved>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let key = (family.to_string(), bold, italic);
+    if let Some(found) = cache.lock().unwrap().get(&key) {
+        return found.clone();
+    }
+    let db = database();
+    let found = resolve(family, bold, italic)
+        .or_else(|| sys::default_face(bold, italic).and_then(|s| face_of(&s).map(|id| (id, s.axes, s.glyphs))))
+        .or_else(|| resolve(DEFAULT_FAMILY, bold, italic))
+        .or_else(|| {
+            db.query(&Query { families: &[Family::SansSerif], weight: weight(bold), stretch: Stretch::Normal, style: style(italic) })
+                .map(|id| (id, Vec::new(), None))
+        })
+        .or_else(|| FALLBACK_FAMILIES.iter().find_map(|f| resolve(f, bold, italic)))
+        .or_else(|| db.faces().next().map(|f| (f.id, Vec::new(), None)));
+    cache.lock().unwrap().insert(key, found.clone());
+    found
+}
+
+/// The font database's face for a family in a style. DirectWrite finds family names ignoring case; fontdb compares
+/// them exactly, so this uses the installed spelling.
+fn query(family: &str, bold: bool, italic: bool) -> Option<fontdb::ID> {
+    let db = database();
+    let canonical = db.faces().flat_map(|f| f.families.iter()).find(|(n, _)| n.eq_ignore_ascii_case(family)).map_or_else(|| family.to_string(), |(n, _)| n.clone());
+    db.query(&Query { families: &[Family::Name(&canonical)], weight: weight(bold), stretch: Stretch::Normal, style: style(italic) })
+}
+
+fn weight(bold: bool) -> Weight {
+    if bold { Weight::BOLD } else { Weight::NORMAL }
+}
+
+fn style(italic: bool) -> Style {
+    if italic { Style::Italic } else { Style::Normal }
+}
+
+/// The installed families, ordered as .NET's `StringComparer.OrdinalIgnoreCase` orders them
+/// (`SKFontManager.Default.FontFamilies`, as the Type tools list them): the system font manager's families where it
+/// lists them (DirectWrite on Windows; on Linux every family name of every font fontconfig has, so a font's legacy,
+/// typographic and localised names each appear), else each face's first family name in the font database, each once.
+/// Loaded once.
 pub fn families() -> &'static [String] {
     static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
     FAMILIES.get_or_init(|| {
+        if let Some(mut names) = sys::font_families() {
+            // `OrderBy` keeps names that compare equal in the font manager's order.
+            if sys::ordinal_ignore_case_by_scalar() {
+                names.sort_by_cached_key(|n| upper_scalars(n));
+            } else {
+                names.sort_by(|a, b| upper_utf16(a).cmp(&upper_utf16(b)));
+            }
+            return names;
+        }
         let mut names: Vec<String> = database().faces().filter_map(|f| f.families.first().map(|(n, _)| n.clone())).collect();
         names.sort_by(|a, b| compare_ignore_case(a, b));
         names.dedup();
@@ -35,22 +140,64 @@ pub fn families() -> &'static [String] {
     })
 }
 
-/// `StringComparer.OrdinalIgnoreCase`: UTF-16 code units compared after a simple upper-casing.
+/// A string upper-cased as `OrdinalIgnoreCase` compares it: UTF-16 code units after a simple upper-casing.
+fn upper_utf16(s: &str) -> Vec<u16> {
+    s.chars()
+        .map(|c| {
+            let mut u = c.to_uppercase();
+            match (u.next(), u.next()) {
+                (Some(single), None) => single,
+                _ => c,
+            }
+        })
+        .collect::<String>()
+        .encode_utf16()
+        .collect()
+}
+
+/// A string as .NET's ICU `OrdinalIgnoreCase` (`OrdinalCasing.CompareStringIgnoreCase`, used where .NET doesn't run on
+/// NLS) compares it: each character upper-cased as [`icu_ordinal_upper`] does, and a character outside the Basic
+/// Multilingual Plane (a surrogate pair) after every character inside it, whatever their values; pairs compare by their
+/// upper-cased scalar values.
+fn upper_scalars(s: &str) -> Vec<(bool, u32)> {
+    s.chars().map(|c| (c as u32 > 0xFFFF, icu_ordinal_upper(c) as u32)).collect()
+}
+
+/// .NET's ordinal upper-casing over ICU: in the Basic Multilingual Plane the installed ICU's simple uppercase mapping
+/// (`u_toupper`, read from the same library .NET loads, so a character one Unicode version cases and another doesn't
+/// sorts as C# sorts it on that machine), except that U+0131 (dotless i) and U+017F (long s) stay as they are
+/// (`GlobalizationNative_InitOrdinalCasingPage`); outside it .NET's own tables (`CharUnicodeInfo.ToUpper`), for which
+/// Rust's stand in.
+fn icu_ordinal_upper(c: char) -> char {
+    match c {
+        '\u{0131}' | '\u{017F}' => c,
+        _ if (c as u32) <= 0xFFFF => sys::icu_simple_upper(c).unwrap_or_else(|| simple_upper(c)),
+        _ => simple_upper(c),
+    }
+}
+
+/// The simple uppercase mapping from Rust's tables: Rust gives the full mapping, which agrees with the simple one
+/// wherever that is a single character; that leaves the Greek letters with ypogegrammeni, whose full mapping is two
+/// characters and simple mapping the letter with prosgegrammeni.
+fn simple_upper(c: char) -> char {
+    match c {
+        '\u{1F80}'..='\u{1F87}' | '\u{1F90}'..='\u{1F97}' | '\u{1FA0}'..='\u{1FA7}' => char::from_u32(c as u32 + 8).unwrap_or(c),
+        '\u{1FB3}' => '\u{1FBC}',
+        '\u{1FC3}' => '\u{1FCC}',
+        '\u{1FF3}' => '\u{1FFC}',
+        _ => {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(single), None) => single,
+                _ => c,
+            }
+        }
+    }
+}
+
+/// `StringComparer.OrdinalIgnoreCase`, with an ordinal tie-break so equal names sit together.
 fn compare_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
-    let upper = |s: &str| -> Vec<u16> {
-        s.chars()
-            .map(|c| {
-                let mut u = c.to_uppercase();
-                match (u.next(), u.next()) {
-                    (Some(single), None) => single,
-                    _ => c,
-                }
-            })
-            .collect::<String>()
-            .encode_utf16()
-            .collect()
-    };
-    upper(a).cmp(&upper(b)).then_with(|| a.cmp(b))
+    upper_utf16(a).cmp(&upper_utf16(b)).then_with(|| a.cmp(b))
 }
 
 /// Sans-serif families systems use for their default font, tried in order when neither the family asked for nor
@@ -64,6 +211,10 @@ pub const DEFAULT_FAMILY: &str = "Segoe UI";
 #[derive(Clone, Debug)]
 pub struct Font {
     face: Option<fontdb::ID>,
+    /// The axis values a variable font's named instance is drawn at (DirectWrite lists named instances as families).
+    axes: Vec<([u8; 4], f32)>,
+    /// The system face Skia draws this font's glyph masks with (DirectWrite's on Windows).
+    pub(crate) glyphs: Option<GlyphFace>,
     pub size: f32,
     /// Fake bold (`SKFont.Embolden`).
     pub embolden: bool,
@@ -85,55 +236,49 @@ impl Font {
     /// The family in a weight and slant, or the default family when it is not installed
     /// (`SKTypeface.FromFamilyName(...) ?? SKTypeface.Default`).
     pub fn new(family: &str, bold: bool, italic: bool, size: f32) -> Font {
-        let db = database();
-        let query = |name: &str| {
-            db.query(&Query {
-                families: &[Family::Name(name)],
-                weight: if bold { Weight::BOLD } else { Weight::NORMAL },
-                stretch: Stretch::Normal,
-                style: if italic { Style::Italic } else { Style::Normal },
-            })
-        };
-        // DirectWrite finds family names ignoring case; fontdb compares them exactly, so use the installed spelling.
-        let canonical = db
-            .faces()
-            .flat_map(|f| f.families.iter())
-            .find(|(n, _)| n.eq_ignore_ascii_case(family))
-            .map_or_else(|| family.to_string(), |(n, _)| n.clone());
-        // Skia's default typeface is the system's sans-serif (fontconfig's on Linux, DejaVu Sans on most systems;
-        // Helvetica on macOS). fontdb's generic sans-serif is Arial, which Linux rarely has, so try the usual system
-        // families too, then any installed face.
-        let face = query(&canonical)
-            .or_else(|| query(DEFAULT_FAMILY))
-            .or_else(|| {
-                db.query(&Query {
-                    families: &[Family::SansSerif],
-                    weight: if bold { Weight::BOLD } else { Weight::NORMAL },
-                    stretch: Stretch::Normal,
-                    style: if italic { Style::Italic } else { Style::Normal },
-                })
-            })
-            .or_else(|| FALLBACK_FAMILIES.iter().find_map(|f| query(f)))
-            .or_else(|| db.faces().next().map(|f| f.id));
-        Font { face, size, embolden: false, skew_x: 0.0, aliased: false }
+        let (face, axes, glyphs) = face_for(family, bold, italic).map_or((None, Vec::new(), None), |(id, axes, glyphs)| (Some(id), axes, glyphs));
+        Font { face, axes, glyphs, size, embolden: false, skew_x: 0.0, aliased: false }
     }
 
-    /// Whether a family is installed under that name.
+    /// Whether a family is installed under that name (for the system font manager where it decides, DirectWrite on
+    /// Windows).
     pub fn family_exists(family: &str) -> bool {
-        database().faces().any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(family)))
+        resolve(family, false, false).is_some()
     }
 
-    fn with_face<R>(&self, f: impl FnOnce(&Face) -> R) -> Option<R> {
+    /// The revision of the font file this font draws with (`head.fontRevision`, 16.16 fixed point), to tell versions of
+    /// a font apart; `None` without a face or a readable `head` table.
+    pub fn revision(&self) -> Option<u32> {
+        self.with_face(|face| {
+            let head = face.raw_face().table(Tag::from_bytes(b"head"))?;
+            Some(u32::from_be_bytes(head.get(4..8)?.try_into().ok()?))
+        })
+        .flatten()
+    }
+
+    pub(crate) fn with_face<R>(&self, f: impl FnOnce(&Face) -> R) -> Option<R> {
         let id = self.face?;
-        database().with_face_data(id, |data, index| Face::parse(data, index).ok().map(|face| f(&face))).flatten()
+        database()
+            .with_face_data(id, |data, index| {
+                let mut face = Face::parse(data, index).ok()?;
+                for &(tag, value) in &self.axes {
+                    face.set_variation(Tag::from_bytes(&tag), value);
+                }
+                Some(f(&face))
+            })
+            .flatten()
     }
 
     fn scale(&self, face: &Face) -> f32 {
         self.size / face.units_per_em() as f32
     }
 
-    /// `SKFont.Metrics`.
+    /// `SKFont.Metrics`: from the system's scaler context where Skia measures through it (DirectWrite on Windows),
+    /// otherwise from the font's tables as DirectWrite reads them.
     pub fn metrics(&self) -> FontMetrics {
+        if let Some(m) = self.measurer().and_then(|m| m.metrics()) {
+            return FontMetrics { ascent: m.ascent, descent: m.descent };
+        }
         self.with_face(|face| {
             let s = self.scale(face);
             let (ascent, descent) = match face.tables().os2 {
@@ -162,6 +307,9 @@ impl Font {
     /// ascent and descent (the `hhea` line gap itself when they agree, as in most fonts), never negative. Aliased text
     /// has it in whole pixels at the GDI pixel size, held in design units and scaled back, as [`Self::metrics`] does.
     pub fn leading(&self) -> f32 {
+        if let Some(m) = self.measurer().and_then(|m| m.metrics()) {
+            return m.leading;
+        }
         self.with_face(|face| {
             let hhea = face.tables().hhea;
             let line = hhea.ascender as f32 - hhea.descender as f32 + hhea.line_gap as f32;
@@ -185,6 +333,31 @@ impl Font {
         face.glyph_index(c).unwrap_or(GlyphId(0))
     }
 
+    /// A character's glyph as Skia finds it: through the system font manager where it maps characters (DirectWrite on
+    /// Windows, which maps a symbol font's characters onto its symbol range), else from the font's `cmap`.
+    fn glyph_of(&self, face: &Face, c: char) -> GlyphId {
+        match self.glyphs.and_then(|f| crate::glyphs::glyph_index(f, c)) {
+            Some(glyph) => GlyphId(glyph),
+            None => Self::glyph(face, c),
+        }
+    }
+
+    /// A glyph's path with its baseline origin at `at`, grown by `bold_width` with fake bold. Where Skia builds paths
+    /// through the system scaler context (DirectWrite on Windows, whose outlines carry its simulated bold and oblique),
+    /// from the 64 px path strike scaled to the size (`SkFont::getPaths`); otherwise from the font's own outline at
+    /// the size.
+    fn glyph_path(&self, paths: Option<&PathStrike>, face: &Face, glyph: GlyphId, at: Point, bold_width: f32) -> Option<Path> {
+        if let Some(ps) = paths {
+            let path = ps.glyph_path(glyph.0, self.embolden.then(|| bold_width / ps.scale))?;
+            return path.transform(tiny_skia::Transform::from_row(ps.scale, 0.0, 0.0, ps.scale, at.x, at.y));
+        }
+        let mut one = PathBuilder::new();
+        let mut sink = Sink { pb: &mut one, x: at.x, y: at.y, scale: self.scale(face), skew: self.skew_x };
+        face.outline_glyph(glyph, &mut sink);
+        let path = one.finish()?;
+        Some(if self.embolden { embolden(&path, bold_width) } else { path })
+    }
+
     /// The whole pixel size GDI's classic mode works at: the size rounded half up.
     fn gdi_ppem(&self) -> u16 {
         (self.size + 0.5).floor().max(1.0) as u16
@@ -202,11 +375,33 @@ impl Font {
         hdmx(face, ppem, glyph).unwrap_or_else(|| (design * ppem as f32 / face.units_per_em() as f32).round())
     }
 
-    /// `SKFont.MeasureText`: the sum of the characters' advances.
+    /// The strike Skia measures this font with, where it measures through the system's scaler context.
+    fn measurer(&self) -> Option<MeasureStrike> {
+        crate::glyphs::measure_strike(self)
+    }
+
+    /// A glyph's advance as Skia positions glyphs (`getPos`): the measuring strike's advance times its scale back to
+    /// the size, or the font's own as above.
+    fn advance_in(&self, measurer: Option<&MeasureStrike>, face: &Face, glyph: GlyphId, scale: f32) -> f32 {
+        match measurer {
+            Some(m) => m.advance(glyph.0) * m.scale,
+            None => self.advance(face, glyph, scale),
+        }
+    }
+
+    /// `SKFont.MeasureText`: the sum of the characters' advances, scaled back to the size after the sum when the
+    /// measuring strike is a 64 px one.
     pub fn measure_text(&self, text: &str) -> f32 {
-        self.with_face(|face| {
-            let s = self.scale(face);
-            text.chars().map(|c| self.advance(face, Self::glyph(face, c), s)).sum()
+        let measurer = self.measurer();
+        self.with_face(|face| match &measurer {
+            Some(m) => {
+                let width: f32 = text.chars().map(|c| m.advance(self.glyph_of(face, c).0)).sum();
+                if m.scale != 1.0 { width * m.scale } else { width }
+            }
+            None => {
+                let s = self.scale(face);
+                text.chars().map(|c| self.advance(face, self.glyph_of(face, c), s)).sum()
+            }
         })
         .unwrap_or(0.0)
     }
@@ -230,6 +425,8 @@ impl Font {
     /// `foreach (char c in text)` draws: each half of a surrogate pair draws nothing and adds the space on its own.
     /// The face is opened once for the whole text.
     pub fn for_each_glyph_path(&self, text: &str, origin: Point, bold_width: f32, tracking: Option<f32>, mut f: impl FnMut(Path)) {
+        let measurer = self.measurer();
+        let paths = crate::glyphs::path_strike(self);
         self.with_face(|face| {
             let s = self.scale(face);
             let mut x = origin.x;
@@ -241,36 +438,62 @@ impl Font {
                     x += extra;
                     continue;
                 }
-                let glyph = Self::glyph(face, c);
-                let mut one = PathBuilder::new();
-                let mut sink = Sink { pb: &mut one, x, y: origin.y, scale: s, skew: self.skew_x };
-                face.outline_glyph(glyph, &mut sink);
-                if let Some(path) = one.finish() {
-                    f(if self.embolden { embolden(&path, bold_width) } else { path });
+                let glyph = self.glyph_of(face, c);
+                if let Some(path) = self.glyph_path(paths.as_ref(), face, glyph, Point::new(x, origin.y), bold_width) {
+                    f(path);
                 }
-                x += self.advance(face, glyph, s) + tracking.unwrap_or(0.0);
+                x += self.advance_in(measurer.as_ref(), face, glyph, s) + tracking.unwrap_or(0.0);
             }
         });
     }
 
+    /// The glyphs of `text` as Skia places a `DrawText` run: each glyph's run origin and its position from it (the sum
+    /// of the advances before it, from (0, 0)). With `tracking`, C# draws a character at a time, so each glyph is a
+    /// run of its own at the previous one's origin plus its advance and the tracking; each half of a surrogate pair
+    /// draws nothing and adds the tracking on its own.
+    pub(crate) fn glyph_run(&self, face: &Face, text: &str, origin: Point, tracking: Option<f32>) -> Vec<(GlyphId, Point, Point)> {
+        let s = self.scale(face);
+        let measurer = self.measurer();
+        let m = measurer.as_ref();
+        let mut glyphs = Vec::with_capacity(text.len());
+        match tracking {
+            None => {
+                let mut x = 0f32;
+                for c in text.chars() {
+                    let glyph = self.glyph_of(face, c);
+                    glyphs.push((glyph, origin, Point::new(x, 0.0)));
+                    x += self.advance_in(m, face, glyph, s);
+                }
+            }
+            Some(extra) => {
+                let mut x = origin.x;
+                for c in text.chars() {
+                    if c.len_utf16() == 2 {
+                        x += extra;
+                        x += extra;
+                        continue;
+                    }
+                    let glyph = self.glyph_of(face, c);
+                    glyphs.push((glyph, Point::new(x, origin.y), Point::new(0.0, 0.0)));
+                    x += self.advance_in(m, face, glyph, s) + extra;
+                }
+            }
+        }
+        glyphs
+    }
+
     fn append_glyphs(&self, pb: &mut PathBuilder, text: &str, origin: Point, bold_width: f32) {
+        let measurer = self.measurer();
+        let paths = crate::glyphs::path_strike(self);
         self.with_face(|face| {
             let s = self.scale(face);
             let mut x = origin.x;
             for c in text.chars() {
-                let glyph = Self::glyph(face, c);
-                if self.embolden {
-                    let mut one = PathBuilder::new();
-                    let mut sink = Sink { pb: &mut one, x, y: origin.y, scale: s, skew: self.skew_x };
-                    face.outline_glyph(glyph, &mut sink);
-                    if let Some(path) = one.finish() {
-                        pb.push_path(&embolden(&path, bold_width));
-                    }
-                } else {
-                    let mut sink = Sink { pb: &mut *pb, x, y: origin.y, scale: s, skew: self.skew_x };
-                    face.outline_glyph(glyph, &mut sink);
+                let glyph = self.glyph_of(face, c);
+                if let Some(path) = self.glyph_path(paths.as_ref(), face, glyph, Point::new(x, origin.y), bold_width) {
+                    pb.push_path(&path);
                 }
-                x += self.advance(face, glyph, s);
+                x += self.advance_in(measurer.as_ref(), face, glyph, s);
             }
         });
     }
@@ -372,7 +595,7 @@ fn vdmx(face: &Face, ppem: u16) -> Option<(f32, f32)> {
 /// A glyph outline grown by a stroke of `width`, as Skia's stroke-and-fill emboldening builds it (`SkStroke` with
 /// `strokeAndFill`): the stroke's outline, then the outline itself, reversed first when its first direction is
 /// counter-clockwise (CFF glyphs) so that the two wind the same way and fill as one shape.
-fn embolden(path: &Path, width: f32) -> Path {
+pub(crate) fn embolden(path: &Path, width: f32) -> Path {
     let stroke = Stroke { width, ..Stroke::default() };
     let Some(outline) = path.stroke(&stroke, 1.0) else { return path.clone() };
     let mut both = PathBuilder::new();
@@ -438,6 +661,163 @@ fn push_reversed(pb: &mut PathBuilder, path: &Path) {
         }
         if closed {
             pb.close();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether a family gives a face of its own, not a fallback, in every style the text layer asks for.
+    fn resolves_family(family: &str) -> bool {
+        [(false, false), (true, false), (false, true), (true, true)].into_iter().all(|(bold, italic)| resolve(family, bold, italic).is_some())
+    }
+
+    /// Whether the system font manager gives no face the font database can read for a listed family in a style: Skia
+    /// rejects its match (a configuration rule renamed the font), or every face it could take is in a format the font
+    /// database can't read (Type 1 or bitmap only on Linux, DIFFERENCES.md D094). The default face draws it then.
+    fn system_falls_back(family: &str, bold: bool, italic: bool) -> bool {
+        sys::may_list_unmatched_families() && matches!(sys::match_face(family, bold, italic, &|s| face_of(s).is_some()), Some(None))
+    }
+
+    #[test]
+    fn every_listed_family_draws_with_its_own_face() {
+        // Each name the Type tools list resolves to a face of that family in every style the text layer asks for, not
+        // to the fallback: on Windows the DirectWrite names too (style words dropped from legacy names, typographic
+        // families, packaged fonts, variable fonts' named instances). A family the system font manager itself draws
+        // with the default face is left out (the next test checks those).
+        let names = families();
+        println!("{} families: {}", names.len(), names.join(" | "));
+        let styles = [(false, false), (true, false), (false, true), (true, true)];
+        let (fall_back, own): (Vec<&String>, Vec<&String>) = names.iter().partition(|n| styles.iter().any(|&(b, i)| system_falls_back(n, b, i)));
+        println!("drawn with the default face by the system font manager: {fall_back:?}");
+        let missing: Vec<&String> = own.into_iter().filter(|n| !resolves_family(n)).collect();
+        assert!(missing.is_empty(), "families that fall back: {missing:?}");
+    }
+
+    #[test]
+    fn every_listed_family_draws_with_the_system_font_managers_face() {
+        // On Linux every family value fontconfig has is listed (#939), and each must draw with the face Skia's
+        // `onMatchFamilyStyle` gives for it: the legacy and localised names fontdb doesn't know too. Where that face is
+        // in a format the font database can't read, the next readable one fontconfig ranks; where there is none, or
+        // Skia takes no face, the default face (D094). On Windows the same holds for DirectWrite's match. Where the
+        // system doesn't decide (macOS, or Linux without fontconfig) there's nothing to check. With `SHAREX_FONT_DUMP`
+        // set, each Skia face is printed, to compare with `fc-match` outside the test.
+        let names = families();
+        let dump = std::env::var_os("SHAREX_FONT_DUMP").is_some();
+        let (mut checked, mut wrong, mut later, mut fallback) = (0, Vec::new(), Vec::new(), Vec::new());
+        for name in names {
+            for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                // Skia's own choice, whatever its format, and the face this takes.
+                let Some(first) = sys::match_face(name, bold, italic, &|_| true) else { continue };
+                let taken = sys::match_face(name, bold, italic, &|s| face_of(s).is_some()).flatten();
+                checked += 1;
+                let style = format!("{name} (bold {bold}, italic {italic})");
+                let want = match (&first, &taken) {
+                    (Some(first), Some(taken)) if face_of(first).is_some() => {
+                        if first != taken {
+                            wrong.push(format!("{style}: Skia's face {first:?} is readable but {taken:?} was taken"));
+                        }
+                        face_of(first)
+                    }
+                    (Some(first), Some(taken)) => {
+                        later.push(format!("{style}: {} for {}", taken.path.display(), first.path.display()));
+                        face_of(taken)
+                    }
+                    // DirectWrite matches every family it lists.
+                    _ if !sys::may_list_unmatched_families() => {
+                        wrong.push(format!("{style}: listed, but the system font manager gives no face"));
+                        None
+                    }
+                    _ => {
+                        fallback.push(style.clone());
+                        face_for("No Such Family 7f3a", bold, italic).map(|(id, _, _)| id)
+                    }
+                };
+                if dump {
+                    // File, face, and whether a variable font's named instance applies (fc-match's index high bits).
+                    let face = first.as_ref().map_or(String::new(), |f| format!("{}:{}:{}", f.path.display(), f.index, u8::from(!f.axes.is_empty())));
+                    println!("\nmatch\t{name}\t{bold}\t{italic}\t{face}");
+                }
+                let got = face_for(name, bold, italic).map(|(id, _, _)| id);
+                if want.is_none() || got != want {
+                    let drawn = got.and_then(|id| database().face(id)).map(|f| (f.source.clone(), f.index));
+                    wrong.push(format!("{style}: Skia {first:?}, drawn with {drawn:?}"));
+                }
+            }
+        }
+        println!(
+            "{} families, {checked} family and style matches checked; {} drawn with a later candidate:\n{}\n{} with the default face: {fallback:?}",
+            names.len(),
+            later.len(),
+            later.join("\n"),
+            fallback.len()
+        );
+        assert!(wrong.is_empty(), "{} names don't draw with the system's face:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn the_sort_key_upper_cases_as_the_installed_icu_does() {
+        // Where ICU is installed (Linux), every BMP character but dotless i and long s is upper-cased by it, so a
+        // character Rust's newer Unicode tables case and the machine's ICU doesn't (U+0277 in Rust 1.100 against ICU 78)
+        // sorts as C# sorts it there.
+        println!("ICU's uppercase of U+0277: {:?}, Rust's: {:?}", sys::icu_simple_upper('\u{0277}'), simple_upper('\u{0277}'));
+        for c in ['\u{0277}', 'a', '\u{1F80}', '\u{01C5}', '\u{FF41}'] {
+            if let Some(icu) = sys::icu_simple_upper(c) {
+                assert_eq!(icu_ordinal_upper(c), icu, "{c:?}");
+            }
+        }
+        assert_eq!((icu_ordinal_upper('\u{0131}'), icu_ordinal_upper('\u{017F}')), ('\u{0131}', '\u{017F}'));
+    }
+
+    #[test]
+    fn names_sort_as_dotnets_icu_ordinal_ignore_case_sorts_them() {
+        // `names.OrderBy(f => f, StringComparer.OrdinalIgnoreCase)` printed by .NET 10 in ICU mode for these names in
+        // this order: dotless i and long s aren't upper-cased (so they follow Z), the simple mapping makes U+1F80 equal
+        // U+1F88 and U+1FB3 equal U+1FBC (so the second letter decides), U+FF21 comes before every surrogate pair
+        // (UTF-16 code units order U+10400 first), and equal names keep their order.
+        let input = [
+            "\u{0131} Family", "\u{017F} Family", "Z Family", "\u{1F80} z", "\u{1F88} a", "\u{1FB3} z", "\u{1FBC} a", "\u{01C5} z", "\u{01C4} a",
+            "\u{10428} z", "\u{10400} a", "\u{10400}x", "\u{FF21}x", "abc", "AB", "\u{00DF} z", "SS z",
+        ];
+        let dotnet = [
+            "AB", "abc", "SS z", "Z Family", "\u{00DF} z", "\u{0131} Family", "\u{017F} Family", "\u{01C4} a", "\u{01C5} z", "\u{1F88} a", "\u{1F80} z",
+            "\u{1FBC} a", "\u{1FB3} z", "\u{FF21}x", "\u{10400} a", "\u{10428} z", "\u{10400}x",
+        ];
+        let mut names: Vec<String> = input.iter().map(|s| s.to_string()).collect();
+        names.sort_by_cached_key(|n| upper_scalars(n));
+        assert_eq!(names, dotnet);
+        assert!(upper_utf16("\u{10400}x") < upper_utf16("\u{FF21}x"));
+    }
+
+    #[test]
+    fn named_instances_draw_at_their_own_axis_values() {
+        // Where DirectWrite lists a variable font's named instances as families (Segoe UI Variable on Windows 11),
+        // each draws with its instance's axes, so they measure apart, and bold measures apart from regular.
+        let names = families();
+        let (display, text) = ("Segoe UI Variable Display", "Segoe UI Variable Text");
+        if !names.iter().any(|n| n == display) || !names.iter().any(|n| n == text) {
+            return;
+        }
+        let width = |family: &str, bold: bool| Font::new(family, bold, false, 100.0).measure_text("Hamburgefonstiv");
+        assert_ne!(width(display, false), width(text, false));
+        assert_ne!(width(display, false), width(display, true));
+        assert!(!Font::new(display, false, false, 100.0).axes.is_empty());
+    }
+
+    #[test]
+    fn a_missing_family_falls_back_to_the_system_default() {
+        // Skia's default typeface: fontconfig's match for no family on Linux (DejaVu Sans on Ubuntu); Segoe UI and the
+        // fixed list elsewhere or without fontconfig.
+        let font = Font::new("No Such Family 7f3a", false, false, 12.0);
+        let name = font.face.and_then(|id| database().face(id)).map(|f| f.families.first().map(|(n, _)| n.clone()).unwrap_or_default());
+        println!("default face: {name:?}, fontconfig: {:?}", sys::default_face(false, false));
+        if let Some(system) = sys::default_face(false, false) {
+            assert_eq!(font.face, face_of(&system), "the face fontconfig gives");
+        }
+        if !database().is_empty() {
+            assert!(font.face.is_some());
         }
     }
 }

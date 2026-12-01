@@ -490,11 +490,13 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
             });
             cx.refresh_windows();
         }));
+    let body_scroll = sharex_ui::focus::keyed_scroll("task-action-editor-body", window, cx);
     let body = div()
         .id("task-action-editor-body")
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
+        .track_scroll(&body_scroll)
         .pr(px(4.0))
         .flex()
         .flex_col()
@@ -506,7 +508,8 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
         .child(field(tr(m::TaskSettingsWindow_OutputFileNameExtensionEmptyUsesTheSameFileName), &output_extension, cx))
         .child(field(tr(m::TaskSettingsWindow_ExtensionFilterExampleJpgPngMp4), &extensions, cx))
         .child(checks)
-        .children(error.map(|e| div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(e)));
+        .children(error.map(|e| div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(e)))
+        .vertical_scroll_bar(&body_scroll, cx);
     let (save_state, cancel_state) = (state.clone(), state.clone());
     let footer = div()
         .mt(px(4.0))

@@ -207,6 +207,43 @@ pub fn from_pixmap(pixmap: &Pixmap) -> RgbaImage {
     from_pixels(pixmap.width(), pixmap.height(), px)
 }
 
+/// A transparent canvas for an effect's result (`new SKBitmap(w, h, source.ColorType, source.AlphaType)`): over
+/// unpremultiplied pixels when the effect runs on an unpremultiplied bitmap ([`straight_store`]).
+pub fn new_canvas(width: u32, height: u32) -> sharex_render::sk_canvas::Canvas {
+    if straight_store() {
+        sharex_render::sk_canvas::Canvas::new_unpremul(width, height)
+    } else {
+        sharex_render::sk_canvas::Canvas::new(width, height)
+    }
+}
+
+/// A tiny-skia view of a premultiplied canvas's pixels, to draw what the canvas does not (images, shaders, blurred
+/// layers) in between its own draws.
+pub fn canvas_pixmap(canvas: &mut sharex_render::sk_canvas::Canvas) -> tiny_skia::PixmapMut<'_> {
+    assert!(!canvas.is_unpremul(), "tiny-skia draws premultiplied pixels");
+    let (w, h) = (canvas.width(), canvas.height());
+    tiny_skia::PixmapMut::from_bytes(canvas.pixels_mut().as_flattened_mut(), w, h).expect("non-empty size")
+}
+
+/// A straight-alpha copy of a canvas's pixels.
+pub fn from_canvas(canvas: &sharex_render::sk_canvas::Canvas) -> RgbaImage {
+    if canvas.is_unpremul() {
+        return from_pixels(canvas.width(), canvas.height(), canvas.pixels().to_vec());
+    }
+    let px = canvas
+        .pixels()
+        .iter()
+        .map(|&[r, g, b, a]| match PremultipliedColorU8::from_rgba(r, g, b, a) {
+            Some(p) => {
+                let c = p.demultiply();
+                [c.red(), c.green(), c.blue(), c.alpha()]
+            }
+            None => TRANSPARENT,
+        })
+        .collect();
+    from_pixels(canvas.width(), canvas.height(), px)
+}
+
 /// A pixmap filled with a straight-alpha color (`canvas.Clear(color)`).
 pub fn filled_pixmap(w: u32, h: u32, color: Px) -> Pixmap {
     let mut pixmap = Pixmap::new(w.max(1), h.max(1)).expect("non-empty size");

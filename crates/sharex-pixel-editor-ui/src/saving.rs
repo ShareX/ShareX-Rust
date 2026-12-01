@@ -91,7 +91,7 @@ impl PixelEditorWindow {
     /// suggesting `name` and listing `types` under Save as type (none: GPUI's own dialog, All files); `then` gets the
     /// path chosen, or `None` when the dialog was cancelled.
     pub(crate) fn pick_save_path(
-        &self,
+        &mut self,
         name: &str,
         types: Vec<FileType>,
         window: &mut Window,
@@ -100,6 +100,9 @@ impl PixelEditorWindow {
     ) {
         let default_extension = Path::new(name).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
         let dir = self.start_folder();
+        // The picker takes the pointer (`LostFocus`): a pending opacity change is a step of its own.
+        self.record_opacity();
+        sharex_photo_editor_ui::dialogs::system_dialog_opened();
         let receiver = save_dialog::prompt_for_new_path(&dir, Some(name), &types, cx);
         cx.spawn_in(window, async move |this, cx| {
             let mut chosen = receiver.await.ok().and_then(|r| r.ok()).flatten();
@@ -110,7 +113,11 @@ impl PixelEditorWindow {
                 if with.exists() {
                     let dir = with.parent().map(Path::to_path_buf).unwrap_or_default();
                     let name = with.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    chosen = match this.update(cx, |_, cx| save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx)) {
+                    chosen = match this.update(cx, |v, cx| {
+                        v.record_opacity();
+                        sharex_photo_editor_ui::dialogs::system_dialog_opened();
+                        save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx)
+                    }) {
                         Ok(receiver) => receiver.await.ok().and_then(|r| r.ok()).flatten(),
                         Err(_) => None,
                     };
@@ -156,6 +163,8 @@ impl PixelEditorWindow {
     /// `CloseViewAsync`: a sprite with unsaved changes is shown and asked about first (save, don't save, or keep it
     /// open). `then` hears whether it closed.
     pub(crate) fn close_view_asking(&mut self, view_id: u64, window: &mut Window, cx: &mut Context<Self>, then: Then) {
+        // An opacity drag still waiting for its release ends first, so the sprite it changed counts as changed.
+        self.commit_opacity();
         let Some(index) = self.editor.views().iter().position(|v| v.id() == view_id) else {
             then(self, true, window, cx);
             return;
@@ -215,6 +224,8 @@ impl PixelEditorWindow {
     /// Closes a view without asking.
     fn close_view_now(&mut self, view_id: u64, cx: &mut Context<Self>) {
         if let Some(index) = self.editor.views().iter().position(|v| v.id() == view_id) {
+            self.recovery.remove(view_id);
+            self.commit_opacity();
             self.tools.close_view(&mut self.editor, index);
             cx.notify();
         }

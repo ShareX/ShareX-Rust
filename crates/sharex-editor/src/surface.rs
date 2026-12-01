@@ -18,7 +18,7 @@ pub struct ImageTile {
 
 /// Converts a straight RGBA image region to a GPUI image (BGRA).
 pub fn render_image(rgba: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> Arc<RenderImage> {
-    let mut data = vec![0u8; (w * h * 4) as usize];
+    let mut data = vec![0u8; w as usize * h as usize * 4];
     to_bgra_rows(rgba, x, y, w, &mut data);
     bgra_image(w, h, data)
 }
@@ -31,6 +31,9 @@ fn bgra_image(w: u32, h: u32, data: Vec<u8>) -> Arc<RenderImage> {
 /// Writes the BGRA pixels of the `w` pixels wide rectangle of `rgba` whose top-left is `(x, y)` into `out`, as many
 /// rows as `out` holds.
 fn to_bgra_rows(rgba: &RgbaImage, x: u32, y: u32, w: u32, out: &mut [u8]) {
+    if w == 0 || out.is_empty() {
+        return;
+    }
     let stride = rgba.width() as usize * 4;
     let raw = rgba.as_raw();
     let row_len = w as usize * 4;
@@ -66,11 +69,11 @@ fn tiles_of(image: &RgbaImage, tile: u32) -> Vec<ImageTile> {
         }
         y += h;
     }
-    let mut buffers: Vec<Vec<u8>> = rects.iter().map(|&(_, _, w, h)| vec![0u8; (w * h * 4) as usize]).collect();
+    let mut buffers: Vec<Vec<u8>> = rects.iter().map(|&(_, _, w, h)| vec![0u8; w as usize * h as usize * 4]).collect();
     // Every band of every tile is one piece of work: (source x, source y, width, the band's bytes).
     let mut work: Vec<(u32, u32, u32, &mut [u8])> = Vec::new();
     for (&(x, y, w, _), buffer) in rects.iter().zip(buffers.iter_mut()) {
-        for (i, band) in buffer.chunks_mut((w * 4 * BAND_ROWS) as usize).enumerate() {
+        for (i, band) in buffer.chunks_mut(w as usize * 4 * BAND_ROWS as usize).enumerate() {
             work.push((x, y + i as u32 * BAND_ROWS, w, band));
         }
     }
@@ -136,7 +139,7 @@ pub fn content_rect(pixmap: &tiny_skia::Pixmap) -> Option<PixelRect> {
 /// Part of a premultiplied pixmap to a GPUI image (straight BGRA). Transparent and opaque pixels skip the division.
 pub fn pixmap_region_image(pixmap: &tiny_skia::Pixmap, r: PixelRect) -> Arc<RenderImage> {
     let (w, h) = (r.width.max(1), r.height.max(1));
-    let mut data = vec![0u8; (w * h * 4) as usize];
+    let mut data = vec![0u8; w as usize * h as usize * 4];
     let stride = pixmap.width() as usize * 4;
     let src = pixmap.data();
     for (y, out) in (r.y..r.y + h).zip(data.chunks_exact_mut(w as usize * 4)) {
@@ -196,7 +199,7 @@ mod tests {
         assert_eq!(rects, [(0, 0, 256, 256), (256, 0, 44, 256), (0, 256, 256, 34), (256, 256, 44, 34)]);
         for t in &tiles {
             let bytes = t.image.as_bytes(0).unwrap();
-            assert_eq!(bytes.len(), (t.width * t.height * 4) as usize);
+            assert_eq!(bytes.len(), t.width as usize * t.height as usize * 4);
             for (i, px) in bytes.chunks_exact(4).enumerate() {
                 let (x, y) = (t.x + i as u32 % t.width, t.y + i as u32 / t.width);
                 let [r, g, b, a] = image.get_pixel(x, y).0;
@@ -205,6 +208,14 @@ mod tests {
             assert_eq!(bytes, render_image(&image, t.x, t.y, t.width, t.height).as_bytes(0).unwrap());
         }
         assert!(tiles_of(&RgbaImage::new(0, 0), 256).is_empty());
+    }
+
+    #[test]
+    fn render_image_handles_zero_width_and_zero_height_without_panicking() {
+        let image = RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
+        assert!(render_image(&image, 0, 0, 0, 4).as_bytes(0).unwrap().is_empty());
+        assert!(render_image(&image, 0, 0, 4, 0).as_bytes(0).unwrap().is_empty());
+        assert!(render_image(&RgbaImage::new(0, 0), 0, 0, 0, 0).as_bytes(0).unwrap().is_empty());
     }
 
     #[test]

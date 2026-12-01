@@ -21,6 +21,7 @@ pub mod focus;
 pub mod form;
 pub mod list_item;
 pub mod numeric;
+pub mod progress;
 pub mod settings;
 mod settings_nav;
 pub mod size_to_content;

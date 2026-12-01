@@ -30,29 +30,134 @@ struct OpenDialogs(Vec<(AnyWindowHandle, AnyWindowHandle)>);
 
 impl Global for OpenDialogs {}
 
+thread_local! {
+    /// How many editor dialogs opened this run: a drag that started before one opened ends with it, as a disabled
+    /// owner loses the pointer on Windows.
+    static OPENED: Cell<u64> = const { Cell::new(0) };
+    /// The owners whose dialog is being opened: blocked already, before the dialog's window exists.
+    static OPENING: RefCell<Vec<AnyWindowHandle>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The number of editor dialogs opened so far ([`OPENED`]).
+pub fn opened() -> u64 {
+    OPENED.with(Cell::get)
+}
+
+/// Counts a system dialog (a file picker) as opened: it takes the pointer from its owner too, so a drag under way
+/// there ends ([`opened`]).
+pub fn system_dialog_opened() {
+    OPENED.with(|o| o.set(o.get() + 1));
+}
+
 /// Whether an editor dialog over `owner` is open.
 pub fn blocks(owner: AnyWindowHandle, cx: &App) -> bool {
-    cx.try_global::<OpenDialogs>().is_some_and(|d| d.0.iter().any(|(o, _)| *o == owner))
+    OPENING.with(|o| o.borrow().contains(&owner)) || cx.try_global::<OpenDialogs>().is_some_and(|d| d.0.iter().any(|(o, _)| *o == owner))
+}
+
+/// The keystroke guard: no key reaches a window with an editor dialog open over it, as a disabled owner gets none on
+/// Windows. It runs before GPUI resolves a key's action, which a key listener can't stop.
+struct KeyGuard(#[allow(dead_code)] gpui::Subscription);
+
+impl Global for KeyGuard {}
+
+fn guard_keys(cx: &mut App) {
+    if cx.has_global::<KeyGuard>() {
+        return;
+    }
+    let guard = cx.intercept_keystrokes(|_, window, cx| {
+        if blocks(window.window_handle(), cx) {
+            cx.stop_propagation();
+        }
+    });
+    cx.set_global(KeyGuard(guard));
+}
+
+/// The key listener a dialog owner's root takes first: GPUI still runs the first capture listener of a keystroke the
+/// guard stopped, so it stops there too.
+pub fn stop_keys_while_blocked(_: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App) {
+    if blocks(window.window_handle(), cx) {
+        cx.stop_propagation();
+    }
+}
+
+/// The same for key releases, which the guard doesn't see: a release can't finish a keyboard press on a control
+/// (a button's Space) while a dialog is open over it.
+pub fn stop_key_ups_while_blocked(_: &gpui::KeyUpEvent, window: &mut Window, cx: &mut App) {
+    if blocks(window.window_handle(), cx) {
+        cx.stop_propagation();
+    }
+}
+
+/// Brings the dialog open over `owner` to the front, if there is one: the top one, when that dialog has one of its
+/// own open (a colour picker over the gradient editor).
+fn activate_dialog_over(owner: AnyWindowHandle, cx: &mut App) {
+    let over = |w: AnyWindowHandle, cx: &App| cx.try_global::<OpenDialogs>().and_then(|d| d.0.iter().find(|(o, _)| *o == w).map(|d| d.1));
+    let Some(mut dialog) = over(owner, cx) else { return };
+    // Bounded by the number of dialogs open, in case of a cycle.
+    for _ in 0..cx.try_global::<OpenDialogs>().map_or(0, |d| d.0.len()) {
+        match over(dialog, cx) {
+            Some(top) => dialog = top,
+            None => break,
+        }
+    }
+    cx.defer(move |cx| {
+        let _ = dialog.update(cx, |_, w, _| w.activate_window());
+    });
 }
 
 /// Over a window with an editor dialog open: a layer that takes every press and brings the dialog to the front, as a
 /// press on a disabled owner does on Windows.
 pub fn owner_blocker(owner: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
-    let dialog = cx.try_global::<OpenDialogs>()?.0.iter().find(|(o, _)| *o == owner)?.1;
+    if !blocks(owner, cx) {
+        return None;
+    }
     Some(
         div()
             .id("pe-dialog-owner-blocker")
             .absolute()
             .inset_0()
             .occlude()
+            // Drawn last, so its text input is the window's: an input method's text, which comes outside key
+            // dispatch, goes nowhere instead of into the owner's focused box, which keeps the focus.
+            .child(gpui::canvas(|_, _, _| (), |_, _, window, cx| {
+                if let Some(focus) = window.focused(cx) {
+                    window.handle_input(&focus, NoTextInput, cx);
+                }
+            }).absolute().inset_0())
             .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
-                cx.defer(move |cx| {
-                    let _ = dialog.update(cx, |_, w, _| w.activate_window());
-                });
+                // The dialog open at the press (none while its window is still being opened).
+                activate_dialog_over(owner, cx);
             })
             .into_any_element(),
     )
+}
+
+/// The text input of a window with a dialog open over it: it takes no text.
+struct NoTextInput;
+
+impl gpui::InputHandler for NoTextInput {
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut App) -> Option<gpui::UTF16Selection> {
+        None
+    }
+    fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<std::ops::Range<usize>> {
+        None
+    }
+    fn text_for_range(&mut self, _: std::ops::Range<usize>, _: &mut Option<std::ops::Range<usize>>, _: &mut Window, _: &mut App) -> Option<String> {
+        None
+    }
+    fn replace_text_in_range(&mut self, _: Option<std::ops::Range<usize>>, _: &str, _: &mut Window, _: &mut App) {}
+    fn replace_and_mark_text_in_range(&mut self, _: Option<std::ops::Range<usize>>, _: &str, _: Option<std::ops::Range<usize>>, _: &mut Window, _: &mut App) {}
+    fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+    fn bounds_for_range(&mut self, _: std::ops::Range<usize>, _: &mut Window, _: &mut App) -> Option<gpui::Bounds<gpui::Pixels>> {
+        None
+    }
+    fn character_index_for_point(&mut self, _: gpui::Point<gpui::Pixels>, _: &mut Window, _: &mut App) -> Option<usize> {
+        None
+    }
+    fn accepts_text_input(&mut self, _: &mut Window, _: &mut App) -> bool {
+        false
+    }
 }
 
 fn forget(dialog: AnyWindowHandle, cx: &mut App) {
@@ -79,6 +184,8 @@ pub type ExtraAction = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct ExtraButton {
     pub text: String,
     pub on_click: ExtraAction,
+    /// A plain `Button` (the editor's: 24 high, its border, radius 4), else a `secondary` one (Cancel's pill).
+    pub plain: bool,
 }
 
 /// A dialog's body before its window is open (a form is made in that window).
@@ -162,12 +269,26 @@ pub fn show_with(
 /// `PromptAsync` (single line): `label` over a text box holding `initial`, which has the keyboard with its text
 /// selected, 400 wide; the text when OK was pressed, else `None`.
 pub fn prompt(owner: AnyWindowHandle, title: String, label: String, initial: String, on_closed: impl FnOnce(Option<String>, &mut App) + 'static, cx: &mut App) {
+    prompt_with(owner, title, label, initial, false, on_closed, cx);
+}
+
+/// [`prompt`], or with `multiline` its box taking new lines (`AcceptsReturn`), wrapping and at least 100 high (the
+/// Note tool's text).
+pub fn prompt_with(
+    owner: AnyWindowHandle,
+    title: String,
+    label: String,
+    initial: String,
+    multiline: bool,
+    on_closed: impl FnOnce(Option<String>, &mut App) + 'static,
+    cx: &mut App,
+) {
     let text = Rc::new(RefCell::new(initial.clone()));
     let for_form = text.clone();
     show(
         owner,
         title,
-        move |window, cx| PromptForm::new(label, initial, for_form, window, cx).into(),
+        move |window, cx| PromptForm::new(label, initial, for_form, multiline, window, cx).into(),
         400.0,
         None,
         move |ok, cx| on_closed(ok.then(|| text.borrow().clone()), cx),
@@ -179,20 +300,32 @@ pub fn prompt(owner: AnyWindowHandle, title: String, label: String, initial: Str
 struct PromptForm {
     label: String,
     input: gpui::Entity<gpui::component::input::InputState>,
+    /// The multi-line box, when the prompt takes new lines.
+    area: Option<gpui::Entity<gpui::component::input::TextareaState>>,
     focused: bool,
     _change: gpui::Subscription,
 }
 
 impl PromptForm {
-    fn new(label: String, initial: String, text: Rc<RefCell<String>>, window: &mut Window, cx: &mut App) -> gpui::Entity<Self> {
+    fn new(label: String, initial: String, text: Rc<RefCell<String>>, multiline: bool, window: &mut Window, cx: &mut App) -> gpui::Entity<Self> {
         cx.new(|cx| {
-            let input = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value(initial));
-            let change = cx.subscribe_in(&input, window, move |_, input, e: &gpui::component::input::InputEvent, _, cx| {
-                if let gpui::component::input::InputEvent::Change = e {
-                    *text.borrow_mut() = input.read(cx).value().to_string();
-                }
+            let input = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value(initial.clone()));
+            let area = multiline.then(|| {
+                cx.new(|cx| sharex_ui::text_area::centred(gpui::component::input::TextareaState::new(window, cx).soft_wrap(true), cx).default_value(initial))
             });
-            PromptForm { label, input, focused: false, _change: change }
+            let change = match &area {
+                Some(area) => cx.subscribe_in(area, window, move |_, area, e: &gpui::component::input::InputEvent, _, cx| {
+                    if let gpui::component::input::InputEvent::Change = e {
+                        *text.borrow_mut() = area.read(cx).value().to_string();
+                    }
+                }),
+                None => cx.subscribe_in(&input, window, move |_, input, e: &gpui::component::input::InputEvent, _, cx| {
+                    if let gpui::component::input::InputEvent::Change = e {
+                        *text.borrow_mut() = input.read(cx).value().to_string();
+                    }
+                }),
+            };
+            PromptForm { label, input, area, focused: false, _change: change }
         })
     }
 }
@@ -201,15 +334,61 @@ impl Render for PromptForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // `AttachedToVisualTree`: `Focus()` and `SelectAll()`.
         if !std::mem::replace(&mut self.focused, true) {
-            self.input.update(cx, |s, cx| {
-                s.focus(window, cx);
-                s.select_all(window, cx);
-            });
+            match &self.area {
+                Some(area) => area.update(cx, |s, cx| {
+                    s.focus(window, cx);
+                    s.select_all(window, cx);
+                }),
+                None => self.input.update(cx, |s, cx| {
+                    s.focus(window, cx);
+                    s.select_all(window, cx);
+                }),
+            }
+        }
+        let accent = sharex_theme::photo_editor::palette(&Theme::get(cx).palette).accent_border;
+        if let Some(area) = &self.area {
+            // `MinHeight = 100`, wrapping, the lines in the box's middle (ShareX's `TextBox`).
+            let focused = gpui::Focusable::focus_handle(area.read(cx), cx).is_focused(window);
+            // Above and below the lines: the box's room, where a press places the caret at the nearest point of the
+            // text (`TextLayout.HitTestPoint`), as `sharex_ui::text_area::text_area_box` does; a press in the padding
+            // gives the box the keyboard and leaves the caret.
+            let inset = gpui::component::Size::XSmall.input_px();
+            let room = move || sharex_ui::text_menu::beside_text(div().flex_1().flex_basis(px(0.0)).mx(inset).cursor_text());
+            // The focused 2px outline is the 1px border and a 1px ring just inside it, so the box is laid out with a
+            // 1px border either way, as `text_menu::frame` takes it for its press target.
+            let field = div()
+                .w_full()
+                .min_h(px(100.0))
+                .rounded(px(2.0))
+                .bg(hsla(c::FIELD))
+                .text_color(hsla(c::TEXT))
+                .flex()
+                .border_1()
+                .border_color(hsla(if focused { accent } else { c::FIELD_BORDER }))
+                .px(px(5.0))
+                .py(px(2.0))
+                .relative()
+                .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(1.0)).border_1().border_color(hsla(accent))))
+                .child(sharex_ui::text_menu::frame(true))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .self_stretch()
+                        .flex()
+                        .flex_col()
+                        .child(room())
+                        .child(div().flex_none().w_full().child(sharex_ui::text_menu::textarea(
+                            gpui::component::Sizable::with_size(gpui::component::input::Textarea::new(area).appearance(false), gpui::component::Size::XSmall).w_full(),
+                            area,
+                        )))
+                        .child(room()),
+                );
+            return div().flex().flex_col().gap(px(8.0)).child(self.label.clone()).child(field);
         }
         // The `TextBox`: 20 high (12px text, padding 5,1, a 1px outline), Fluent's 2px accent outline while it has
         // the keyboard, measured on the reference at 100%.
         let focused = gpui::Focusable::focus_handle(self.input.read(cx), cx).is_focused(window);
-        let accent = sharex_theme::photo_editor::palette(&Theme::get(cx).palette).accent_border;
         let field = div()
             .w_full()
             .h(px(20.0))
@@ -263,6 +442,10 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
     };
     let pending: Rc<RefCell<Option<OnClosed>>> = Rc::new(RefCell::new(Some(on_closed)));
     let for_window = pending.clone();
+    // Blocked before the dialog's window exists (it may take the keyboard as it opens), and drawn with its blocker
+    // now, whose text input then is the owner's: an input method's text on its way goes nowhere.
+    OPENING.with(|o| o.borrow_mut().push(owner_handle));
+    owner.draw(cx).clear(cx);
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&caption);
         // `ShowInTaskbar = false`, owned by the editor.
@@ -275,13 +458,31 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
         let view = cx.new(|cx| DialogView::new(body, owner_handle, owner_rect, on_closed, cx));
         view.update(cx, |v, cx| v.root = Some(sharex_ui::focus::initial_focus(window, cx)));
         let weak = view.downgrade();
-        window.on_window_should_close(cx, move |_, cx| weak.update(cx, |v, cx| v.closing(cx)).unwrap_or(true));
+        window.on_window_should_close(cx, move |window, cx| {
+            // With a dialog of its own open (a colour picker over the gradient editor), it stays: that one comes to
+            // the front instead, as a disabled owner's close does nothing on Windows.
+            let handle = window.window_handle();
+            if blocks(handle, cx) {
+                activate_dialog_over(handle, cx);
+                return false;
+            }
+            let front = in_front(window);
+            weak.update(cx, |v, cx| v.closing(front, cx)).unwrap_or(true)
+        });
         view
+    });
+    OPENING.with(|o| {
+        let mut o = o.borrow_mut();
+        if let Some(i) = o.iter().position(|w| *w == owner_handle) {
+            o.remove(i);
+        }
     });
     let handle = match opened {
         Ok(handle) => handle,
         Err(e) => {
             log::error!("opening the Photo editor's dialog failed: {e:#}");
+            // Drawn again without the blocker it was drawn with to open, before the next press.
+            owner.draw(cx).clear(cx);
             // After the owner's update, which this runs inside, so that the owner can be reached.
             if let Some(on_closed) = pending.borrow_mut().take() {
                 cx.defer(move |cx| on_closed(None, cx));
@@ -293,9 +494,11 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
     if native::set_window_enabled(owner_native, false) {
         let _ = handle.update(cx, |v, _, _| v.disabled_owner = Some(owner_native));
     }
+    OPENED.with(|o| o.set(o.get() + 1));
     let dialog: AnyWindowHandle = handle.into();
     let _ = handle.update(cx, |v, _, _| v.window = Some(dialog));
     cx.default_global::<OpenDialogs>().0.push((owner_handle, dialog));
+    guard_keys(cx);
 }
 
 /// A dialog window's view.
@@ -317,10 +520,11 @@ impl DialogView {
     fn new(body: Body, owner: AnyWindowHandle, owner_rect: Option<(i32, i32, i32, i32)>, on_closed: Option<OnClosed>, cx: &mut Context<Self>) -> Self {
         // Gone without an answer (ShareX quits): the owner takes input again and the caller still hears.
         cx.on_release(|view, cx| {
-            view.release_owner();
             if let Some(dialog) = view.window.take() {
                 forget(dialog, cx);
             }
+            view.release_owner(cx);
+            let _ = view.owner.update(cx, |_, w, _| w.refresh());
             if let Some(on_closed) = view.on_closed.take() {
                 cx.defer(move |cx| on_closed(None, cx));
             }
@@ -329,8 +533,12 @@ impl DialogView {
         DialogView { body, on_closed, owner, owner_rect, disabled_owner: None, root: None, window: None, fit: Rc::default(), height: Rc::default() }
     }
 
-    fn release_owner(&mut self) {
-        if let Some(native) = self.disabled_owner.take() {
+    /// Enables the owner again once no other editor dialog is open over it (two error messages from one Open, say):
+    /// the last one to close does it. Call it after [`forget`].
+    fn release_owner(&mut self, cx: &App) {
+        if let Some(native) = self.disabled_owner.take()
+            && !blocks(self.owner, cx)
+        {
             native::set_window_enabled(native, true);
         }
     }
@@ -340,29 +548,38 @@ impl DialogView {
     /// only taken down later.
     fn answer(&mut self, answer: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(on_closed) = self.on_closed.take() else { return };
-        self.hand_back(on_closed, answer, cx);
+        let front = in_front(window);
+        self.hand_back(on_closed, answer, front, cx);
         window.remove_window();
     }
 
-    fn hand_back(&mut self, on_closed: OnClosed, answer: Option<bool>, cx: &mut Context<Self>) {
-        self.release_owner();
+    fn hand_back(&mut self, on_closed: OnClosed, answer: Option<bool>, front: bool, cx: &mut Context<Self>) {
         // The owner takes the foreground only from the dialog itself, as Windows gives it back when a modal dialog
         // closes; a dialog closed while another program is in front leaves it there.
-        let was_active = self.window.is_some_and(|d| cx.active_window() == Some(d));
+        let was_active = front;
         if let Some(dialog) = self.window.take() {
             forget(dialog, cx);
         }
+        self.release_owner(cx);
         let owner = self.owner;
+        // Drawn without its blocker before it takes the keyboard back, so its own text input is in place again (or
+        // with the blocker, for another dialog still open over it).
+        let _ = owner.update(cx, |_, w, cx| w.draw(cx).clear(cx));
         if was_active {
-            let _ = owner.update(cx, |_, w, _| w.activate_window());
+            // Another dialog still open over the owner comes to the front instead.
+            if blocks(owner, cx) {
+                activate_dialog_over(owner, cx);
+            } else {
+                let _ = owner.update(cx, |_, w, _| w.activate_window());
+            }
         }
         cx.defer(move |cx| on_closed(answer, cx));
     }
 
     /// The window's close button: as Cancel (`ConfirmAsync` and `ShowAsync` give no answer then).
-    fn closing(&mut self, cx: &mut Context<Self>) -> bool {
+    fn closing(&mut self, front: bool, cx: &mut Context<Self>) -> bool {
         if let Some(on_closed) = self.on_closed.take() {
-            self.hand_back(on_closed, None, cx);
+            self.hand_back(on_closed, None, front, cx);
         }
         true
     }
@@ -448,7 +665,13 @@ impl Render for DialogView {
                 .enumerate()
                 .map(|(i, b)| {
                     let on_click = b.on_click.clone();
-                    let button = pill_button(("pe-dialog-extra", i), b.text.clone(), false, cx).on_click(move |_, window, cx| on_click(window, cx));
+                    let button = if b.plain {
+                        // A plain `Button` (the editor's: 24 high, its border, radius 4; measured).
+                        crate::controls::button(SharedString::from(format!("pe-dialog-extra-{i}")), b.text.clone(), None).self_center()
+                    } else {
+                        pill_button(("pe-dialog-extra", i), b.text.clone(), false, cx)
+                    }
+                    .on_click(move |_, window, cx| on_click(window, cx));
                     sharex_ui::focus::tab_stop(button, true, &p).into_any_element()
                 })
                 .collect(),
@@ -463,7 +686,7 @@ impl Render for DialogView {
             Body::Form { content, .. } => div().p(px(16.0)).flex().flex_col().child(content.clone()).child(buttons.mt(px(12.0))),
         };
         let _ = window;
-        sharex_ui::focus::tab_navigation(div().id("pe-dialog"))
+        sharex_ui::focus::tab_navigation(div().id("pe-dialog").capture_key_down(stop_keys_while_blocked).capture_key_up(stop_key_ups_while_blocked))
             .when_some(self.root.clone(), |d, root| d.track_focus(&root))
             .size_full()
             .bg(hsla(c::CHROME))
@@ -496,6 +719,12 @@ impl Render for DialogView {
                     ),
             )
     }
+}
+
+/// Whether the dialog is the window in front: the system's foreground window where that is known (Windows), else the
+/// window GPUI takes as active. Only then does closing it give the foreground to its owner.
+fn in_front(window: &Window) -> bool {
+    native::is_foreground(native::native_handle(window)).unwrap_or_else(|| window.is_window_active())
 }
 
 #[cfg(test)]

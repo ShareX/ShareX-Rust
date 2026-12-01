@@ -16,6 +16,8 @@ mod brush_library;
 mod busy;
 mod effect_dialogs;
 mod text_dialog;
+mod recovery;
+mod sys;
 mod export_dialogs;
 mod file_pickers;
 mod canvas;

@@ -35,6 +35,8 @@ is built are our calls to make, not things to wait for permission on.
 | Why we build it, and what it must do | `ShareX/sharex-planning` (private): specs R001 to R008, research, the decision log |
 | The Rust code | this repo, branch **`rust`** (the integration branch) |
 | The C# Avalonia app, kept as the visual and behavioural reference | `legacy/`. Not built by CI. Do not add features there |
+| The UI framework's source, for debugging | `ShareX/gpui-kit` (private), branch `sharex`, cloned as `../gpui-kit`; GPUI itself is in Cargo's registry. How to read it and build against it: `docs/rust/DEVELOPMENT.md`, "GPUI Kit source" |
+| GPUI's Linux crate, patched | `ShareX/gpui-pre-linux` (public), branch `sharex`, pinned by `rev` in the root `Cargo.toml` `[patch.crates-io]`. Cargo fetches it itself: no clone, no sign-in. Why it exists, when to drop it, and how to change it: `docs/rust/DEPENDENCIES.md` and `docs/rust/DEVELOPMENT.md`, "GPUI Kit source" |
 | How the Rust code is organised | `docs/rust/` (architecture, platforms, features, dependencies, development, status) |
 
 The first public release is **like for like**: the Rust app matches the C# Avalonia app in features and look. The UI/UX
@@ -69,7 +71,10 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
 6. **Shared files get extra care.** These collide most: the root `Cargo.toml` and `Cargo.lock`, `crates/sharex-l10n`,
    `docs/rust/FEATURES.md` and `STATUS.md`. Add or bump a dependency in a PR of its own, merged quickly. On a
    `Cargo.lock` conflict, take `rust`'s file and run `cargo build`; never hand-merge it. Do not reformat files you do
-   not own.
+   not own. When you bump `gpui-pre` or `gpui-kit`, check that
+   `cargo tree -i gpui-pre-linux --target x86_64-unknown-linux-gnu` (the target matters on Windows and macOS) still shows
+   the `ShareX/gpui-pre-linux` git source: Cargo only warns about an unused patch, which would quietly bring back the
+   Wayland seat bug (#951), so move the fork to the new version, or drop the patch once upstream fixes zed#66735.
 7. **Platform code goes in `src/sys/` only** (R003 §6 rule 4), picked at run time by `sharex-session` on Linux. No new
    `cfg(target_os)` outside `sys/`, the app entry points and build scripts. The capture path crates
    (`sharex-session`, `sharex-capture`, `sharex-region`, `sharex-render`) must not depend on a UI framework, an async

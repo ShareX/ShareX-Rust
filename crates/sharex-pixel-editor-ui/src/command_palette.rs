@@ -16,6 +16,7 @@ use sharex_pixel_editor::tools::{ToolId, ToolManager};
 use sharex_theme::photo_editor::colors as c;
 use sharex_theme::pixel_editor::{colors as pc, metrics as pm};
 use sharex_ui::hsla;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 
 use crate::commands::{self, Host, MENU_HEADERS, MenuNode};
 use crate::window::PixelEditorWindow;
@@ -317,8 +318,12 @@ impl PixelEditorWindow {
         });
     }
 
-    /// `OnQueryKeyDown`: the keys that work the palette, before the query box sees them.
+    /// `OnQueryKeyDown`: the keys that work the palette, before the query box sees them. Only while the query has the
+    /// keyboard, as the C# handler is the query box's: the list's scroll bar menu takes its own keys.
     fn palette_key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_has_keyboard(window, cx) {
+            return;
+        }
         let shift = e.keystroke.modifiers.shift;
         match e.keystroke.key.as_str() {
             "escape" => self.close_palette(window, cx),
@@ -417,13 +422,18 @@ impl PixelEditorWindow {
             .flex_col()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .capture_key_down(cx.listener(Self::palette_key))
-            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, _, cx| {
-                v.move_palette(1, cx);
-                cx.stop_propagation();
+            // Tab and Shift+Tab move the selection too, while the query has the keyboard ([`Self::palette_key`]).
+            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
+                if v.palette_has_keyboard(window, cx) {
+                    v.move_palette(1, cx);
+                    cx.stop_propagation();
+                }
             }))
-            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusPreviousControl, _, cx| {
-                v.move_palette(-1, cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusPreviousControl, window, cx| {
+                if v.palette_has_keyboard(window, cx) {
+                    v.move_palette(-1, cx);
+                    cx.stop_propagation();
+                }
             }))
             .child(
                 // The editor theme's `TextBox` (FontSize 14, Padding 8,6, MinHeight 32), its outline the accent while
@@ -437,7 +447,7 @@ impl PixelEditorWindow {
             )
             .when(empty, |d| d.child(div().mx(px(8.0)).my(px(10.0)).text_color(hsla(c::TEXT_DIM)).child(tr(s::CommandPalette_NoResults))))
             .when(!empty, |d| {
-                d.child(div().id("px-palette-list").mt(px(6.0)).max_h(px(pm::PALETTE_LIST_MAX_HEIGHT)).overflow_y_scroll().track_scroll(&scroll).flex().flex_col().children(rows))
+                d.child(div().id("px-palette-list").mt(px(6.0)).max_h(px(pm::PALETTE_LIST_MAX_HEIGHT)).overflow_y_scroll().track_scroll(&scroll).flex().flex_col().children(rows).vertical_scroll_bar(&scroll, cx))
             });
         Some(
             div()

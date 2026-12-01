@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 
 use crate::argb;
 use crate::buffer::PixelBuffer;
@@ -74,14 +74,23 @@ fn read_lines(bytes: &[u8]) -> Vec<String> {
 /// Reads a GIMP, JASC or hex list palette, or the colours of an image (reduced to 256). An error when the file has no
 /// colours or cannot be read.
 pub fn load(path: &Path) -> Result<Vec<u32>> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    load_bytes(&extension(path), &bytes)
+    let extension = extension(path);
+    // An image goes through `SKBitmap.Decode(path)`, which gives nothing for a file it can't read; a text palette
+    // through `File.ReadAllLines`, which throws the file system's exception.
+    let bytes = std::fs::read(path).map_err(|e| if is_image(&extension) { crate::net_errors::invalid_data() } else { crate::net_errors::io_error(&e, path) })?;
+    load_bytes(&extension, &bytes)
+}
+
+/// The extensions `Palettes.Load` reads as images.
+fn is_image(extension: &str) -> bool {
+    matches!(extension, ".png" | ".gif" | ".bmp" | ".jpg" | ".jpeg" | ".webp")
 }
 
 /// [`load`] on a file's contents, with the file's extension (lower case, with the dot) choosing how to read it.
 pub fn load_bytes(extension: &str, bytes: &[u8]) -> Result<Vec<u32>> {
-    if matches!(extension, ".png" | ".gif" | ".bmp" | ".jpg" | ".jpeg" | ".webp") {
-        let buffer = codec::decode(bytes)?;
+    if is_image(extension) {
+        // `SKBitmap.Decode(path) ?? throw new InvalidDataException()`.
+        let buffer = codec::decode(bytes).map_err(|_| crate::net_errors::invalid_data())?;
         return Ok(palettes::from_image(&buffer, 256));
     }
     let lines = read_lines(bytes);
@@ -116,7 +125,7 @@ pub fn load_bytes(extension: &str, bytes: &[u8]) -> Result<Vec<u32>> {
         }
     }
     if colors.is_empty() {
-        bail!("no colours in the palette file");
+        return Err(crate::net_errors::invalid_data());
     }
     Ok(colors)
 }
@@ -125,7 +134,8 @@ pub fn load_bytes(extension: &str, bytes: &[u8]) -> Result<Vec<u32>> {
 /// drop alpha, as C# writes them.
 pub fn save(path: &Path, colors: &[u32], name: &str) -> Result<()> {
     let bytes = save_bytes(&extension(path), colors, name)?;
-    std::fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))
+    // `File.WriteAllText` / `File.WriteAllBytes`: the file system's exception.
+    std::fs::write(path, bytes).map_err(|e| crate::net_errors::io_error(&e, path))
 }
 
 /// [`save`]'s file contents for an extension (lower case, with the dot).
@@ -160,4 +170,30 @@ pub fn save_bytes(extension: &str, colors: &[u32], name: &str) -> Result<Vec<u8>
         }
     }
     Ok(text.into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net_errors::INVALID_DATA;
+
+    #[test]
+    fn palettes_that_cant_be_read_read_as_csharps_exceptions() {
+        let message = |r: Result<Vec<u32>>| r.err().map(|e| format!("{e:#}"));
+        // No colours in a text palette, or an image palette that isn't an image: `InvalidDataException`.
+        assert_eq!(message(load_bytes(".gpl", b"this is not a palette\n")), Some(INVALID_DATA.to_owned()));
+        assert_eq!(message(load_bytes(".pal", b"JASC-PAL\n0100\nlots\n")), Some(INVALID_DATA.to_owned()));
+        assert_eq!(message(load_bytes(".png", b"this is not an image")), Some(INVALID_DATA.to_owned()));
+        // A text palette that isn't there: `File.ReadAllLines`' exception; an image one: no codec.
+        let dir = std::env::temp_dir();
+        let missing = dir.join(format!("px-missing-{}.gpl", std::process::id()));
+        assert_eq!(message(load(&missing)), Some(format!("Could not find file '{}'.", missing.display())));
+        assert_eq!(message(load(&missing.with_extension("png"))), Some(INVALID_DATA.to_owned()));
+        // Writing into a folder that isn't there: `File.WriteAllText`' exception.
+        let nowhere = dir.join(format!("px-no-folder-{}", std::process::id())).join("p.gpl");
+        let e = save(&nowhere, &[0xFF00_0000], "p").unwrap_err();
+        assert_eq!(format!("{e:#}"), format!("Could not find a part of the path '{}'.", nowhere.display()));
+        // A good one still loads.
+        assert_eq!(load_bytes(".hex", b"ff8800\n0088ff\n").unwrap().len(), 2);
+    }
 }

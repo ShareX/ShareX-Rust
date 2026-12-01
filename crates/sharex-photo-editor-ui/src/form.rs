@@ -9,6 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui::prelude::FluentBuilder;
@@ -93,7 +94,8 @@ struct Combo {
 enum Control {
     Number(Number),
     Slider { number: Number, slider: controls::SliderState, focus: gpui::FocusHandle },
-    Check { label: SharedString, value: Rc<Cell<bool>> },
+    /// A check box, with its focus handle once drawn (a tab stop).
+    Check { label: SharedString, value: Rc<Cell<bool>>, focus: Option<gpui::FocusHandle> },
     Combo(Combo),
     /// A text box `height` high.
     Text { input: Entity<InputState>, height: f32, _subscription: Subscription },
@@ -113,6 +115,42 @@ struct Row {
     hidden: bool,
     /// The label's measured width, once measured.
     label_width: Option<f32>,
+    /// `IsEnabled = false`: a check row's label dims and takes no click, a combo row's box takes no click or key.
+    disabled: bool,
+    /// The label column the row's label is in: 0 is the form's, another a nested `Form()`'s (`AddFull(form, inner)`),
+    /// as wide as its own widest label.
+    section: usize,
+    /// Other room above the row than the form's spacing (a control stacked with the form, `StackPanel { Spacing }`).
+    gap_before: Option<f32>,
+}
+
+/// An image a form row shows that is made again from time to time: a replaced one leaves the window's sprite atlas at
+/// the row's next draw ([`FormImage::release`]), and the form's owner drops the last one with the form
+/// ([`FormView::release_images`]).
+#[derive(Default)]
+pub struct FormImage {
+    current: Option<Arc<gpui::RenderImage>>,
+    retired: Vec<Arc<gpui::RenderImage>>,
+}
+
+impl FormImage {
+    pub fn current(&self) -> Option<Arc<gpui::RenderImage>> {
+        self.current.clone()
+    }
+
+    /// Shows `image` (or nothing) in place of the one shown.
+    pub fn set(&mut self, image: Option<Arc<gpui::RenderImage>>) {
+        if let Some(old) = std::mem::replace(&mut self.current, image) {
+            self.retired.push(old);
+        }
+    }
+
+    /// Drops the replaced images from the window's atlas.
+    pub fn release(&mut self, window: &mut Window) {
+        for image in self.retired.drain(..) {
+            let _ = window.drop_image(image);
+        }
+    }
 }
 
 /// The form (`DialogBuilder.Form()`): an `Auto,*` grid, the labels in the first column.
@@ -127,14 +165,25 @@ pub struct FormView {
     focus_on_open: Option<Entity<InputState>>,
     /// The same for a multi-line first box.
     focus_first_area: Option<Entity<TextareaState>>,
-    label_width: f32,
+    /// Each label column's width, by section.
+    label_widths: Vec<f32>,
+    /// The section new rows go in, and the extra room above the next row.
+    section: usize,
+    next_gap: Option<f32>,
+    /// The images its rows show, dropped with the form.
+    images: Vec<Rc<RefCell<FormImage>>>,
+    /// The window's shortcuts, which a closed combo's keys go to first (a form in the editor's window).
+    shortcuts: Option<Shortcuts>,
 }
+
+/// Runs a key as the window's shortcut, true when it was one.
+pub type Shortcuts = Rc<dyn Fn(&gpui::KeyDownEvent, &mut Window, &mut App) -> bool>;
 
 impl FormView {
     /// A form filled by `build`, in the dialog's window.
     pub fn build(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut FormView, &mut Window, &mut Context<FormView>)) -> Entity<FormView> {
         cx.new(|cx| {
-            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_width: 0.0 };
+            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None, images: Vec::new(), shortcuts: None };
             build(&mut form, window, cx);
             form
         })
@@ -232,7 +281,7 @@ impl FormView {
 
     /// `AddFull(CheckBox)`.
     pub fn check(&mut self, label: impl Into<SharedString>, value: Rc<Cell<bool>>) -> usize {
-        self.push(None, Control::Check { label: label.into(), value })
+        self.push(None, Control::Check { label: label.into(), value, focus: None })
     }
 
     /// `AddRow(label, Combo(items, selected))`: at least 160 wide, stretched over the column.
@@ -313,8 +362,40 @@ impl FormView {
     }
 
     fn push(&mut self, label: Option<SharedString>, control: Control) -> usize {
-        self.rows.push(Row { label, control, listeners: Vec::new(), hidden: false, label_width: None });
+        let gap_before = std::mem::take(&mut self.next_gap);
+        self.rows.push(Row { label, control, listeners: Vec::new(), hidden: false, disabled: false, label_width: None, section: self.section, gap_before });
         self.rows.len() - 1
+    }
+
+    /// The rows made so far; the next row's index.
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The label column the next rows' labels go in: 0 is the form's own, another a nested `Form()` added to it whole
+    /// (`AddFull(form, inner)`), its column as wide as its own widest label.
+    pub fn section(&mut self, section: usize) {
+        self.section = section;
+    }
+
+    /// `gap` above the next row instead of the form's row spacing (a control in a `StackPanel` with the form).
+    pub fn gap_before_next(&mut self, gap: f32) {
+        self.next_gap = Some(gap);
+    }
+
+    /// `gap` above row `row` instead of the form's row spacing.
+    pub fn set_gap_before(&mut self, row: usize, gap: f32) {
+        if let Some(r) = self.rows.get_mut(row) {
+            r.gap_before = Some(gap);
+        }
+    }
+
+    /// Sets text row `row`'s box (`box.Text = text`) without a change event; the caller keeps its own copy.
+    pub fn set_text(&mut self, row: usize, text: String, window: &mut Window, cx: &mut Context<FormView>) {
+        if let Some(Control::Text { input, .. }) = self.rows.get(row).map(|r| &r.control) {
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+            cx.notify();
+        }
     }
 
     /// Shows or hides row `row` (`IsVisible`); a hidden row takes no room.
@@ -324,6 +405,71 @@ impl FormView {
         {
             r.hidden = !visible;
             cx.notify();
+        }
+    }
+
+    /// Enables or disables row `row` (`IsEnabled`); a disabled combo's list closes.
+    pub fn set_enabled(&mut self, row: usize, enabled: bool, cx: &mut Context<FormView>) {
+        if let Some(r) = self.rows.get_mut(row)
+            && r.disabled == enabled
+        {
+            r.disabled = !enabled;
+            if !enabled && self.open_combo == Some(row) {
+                self.open_combo = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Combo row `row`'s items made again, the first chosen (a new `Combo(items, null)` in the row's place); no change
+    /// runs.
+    pub fn set_items(&mut self, row: usize, items: Vec<SharedString>, cx: &mut Context<FormView>) {
+        if let Some(Control::Combo(combo)) = self.rows.get_mut(row).map(|r| &mut r.control) {
+            combo.items = items;
+            combo.selected.set(0);
+            if self.open_combo == Some(row) {
+                self.open_combo = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// In the editor's window: a closed combo's keys are the window's shortcuts first, as the editor's own combos'
+    /// (`OnKeyDownTunnel`), so a letter runs its command rather than finding an item.
+    pub fn shortcuts_first(&mut self, shortcuts: Shortcuts) {
+        self.shortcuts = Some(shortcuts);
+    }
+
+    /// Closes an open combo list (the form is no longer shown).
+    pub fn close_lists(&mut self, cx: &mut Context<FormView>) {
+        if self.open_combo.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// `IsTextInput` in the form: one of its number or text boxes has the keyboard, or a combo's list is open.
+    pub fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.open_combo.is_some()
+            || self.rows.iter().any(|r| match &r.control {
+                Control::Number(n) | Control::Slider { number: n, .. } => n.input.read(cx).focus_handle(cx).is_focused(window),
+                Control::Text { input, .. } => input.read(cx).focus_handle(cx).is_focused(window),
+                Control::TextArea { state, .. } => state.read(cx).focus_handle(cx).is_focused(window),
+                _ => false,
+            })
+    }
+
+    /// Keeps `image` to be dropped with the form ([`FormView::release_images`]).
+    pub fn keep_image(&mut self, image: Rc<RefCell<FormImage>>) {
+        self.images.push(image);
+    }
+
+    /// The form's images out of the window's atlas, for an owner that drops the form while its window stays (the
+    /// Properties panel); a dialog's go with its window.
+    pub fn release_images(&self, window: &mut Window) {
+        for image in &self.images {
+            let mut image = image.borrow_mut();
+            image.set(None);
+            image.release(window);
         }
     }
 
@@ -454,18 +600,23 @@ impl FormView {
     fn measure_labels(&mut self, window: &mut Window) {
         let size = window.text_style().font_size.to_pixels(window.rem_size());
         let font = window.text_style().font();
-        let mut widest = 0.0f32;
+        let sections = self.rows.iter().map(|r| r.section + 1).max().unwrap_or(1);
+        let mut widest = vec![0.0f32; sections];
         for row in self.rows.iter_mut().filter(|r| !r.hidden) {
             let Some(label) = row.label.clone() else { continue };
             let width = *row.label_width.get_or_insert_with(|| label_width(label, &font, size, window));
-            widest = widest.max(width);
+            widest[row.section] = widest[row.section].max(width);
         }
-        // The column is as wide as its widest label, rounded up to whole pixels (layout rounding).
-        self.label_width = widest.ceil();
+        // Each column is as wide as its widest label, rounded up to whole pixels (layout rounding).
+        self.label_widths = widest.into_iter().map(f32::ceil).collect();
     }
 
     fn control(&mut self, index: usize, window: &mut Window, cx: &mut Context<FormView>) -> AnyElement {
         let id = |kind: &str| SharedString::from(format!("form-{kind}-{index}"));
+        let enabled = !self.rows[index].disabled;
+        if let Control::Check { focus: focus @ None, .. } = &mut self.rows[index].control {
+            *focus = Some(cx.focus_handle().tab_stop(true));
+        }
         match &self.rows[index].control {
             Control::Number(number) => number_box(index, number, window, cx).into_any_element(),
             Control::Slider { number, slider, focus } => {
@@ -485,19 +636,27 @@ impl FormView {
                     .child(number_box(index, number, window, cx))
                     .into_any_element()
             }
-            Control::Check { label, value } => {
+            Control::Check { label, value, focus } => {
                 let (label, checked, value) = (label.clone(), value.get(), value.clone());
                 let view = cx.entity().downgrade();
-                // Fluent's `CheckBox` is at least 32 high in a form.
-                div()
-                    .min_h(px(32.0))
-                    .flex()
-                    .items_center()
-                    .child(controls::check_box(id("check"), label, checked, move |now, window, cx| {
+                let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+                // A tab stop with Fluent's focus adorner, toggled by Space or Enter (a click on their release); a
+                // disabled one takes no focus.
+                let check = if enabled {
+                    controls::check_box(id("check"), label, checked, move |now, window, cx| {
                         value.set(now);
                         let _ = view.update(cx, |form, cx| form.changed_row(index, window, cx));
-                    }))
-                    .into_any_element()
+                    })
+                } else {
+                    controls::check_box_disabled(id("check"), label, checked)
+                };
+                // Disabled, it tracks no focus: its handle is a tab stop.
+                let check = match focus {
+                    Some(focus) if enabled => sharex_ui::focus::tab_stop(check.track_focus(focus), true, &palette),
+                    _ => check,
+                };
+                // Fluent's `CheckBox` is at least 32 high in a form.
+                div().min_h(px(32.0)).flex().items_center().child(check).into_any_element()
             }
             Control::Combo(combo) => {
                 // `DialogBuilder.Combo`: the editor's `ComboBox` with its list under it (`combo_list`), at least 160
@@ -509,7 +668,7 @@ impl FormView {
                     selected: Some(selected),
                     text: combo.items.get(selected).cloned().unwrap_or_default(),
                     open: self.open_combo == Some(index),
-                    enabled: true,
+                    enabled,
                     min_width: combo.min_width,
                     fluent_glyph: true,
                 };
@@ -527,7 +686,18 @@ impl FormView {
                 let select: crate::combo_list::Select = Rc::new(move |i, window, cx| {
                     let _ = view.update(cx, |form, cx| form.pick(index, i, window, cx));
                 });
-                crate::combo_list::combo(spec, width, set_open, select, window, cx).flex_1().into_any_element()
+                let open = self.open_combo == Some(index);
+                let shortcuts = self.shortcuts.clone();
+                crate::combo_list::combo(spec, width, set_open, select, window, cx)
+                    .flex_1()
+                    .when_some(shortcuts.filter(|_| !open), |d, shortcuts| {
+                        d.capture_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+                            if shortcuts(e, window, cx) {
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+                    .into_any_element()
             }
             Control::Text { input, height, .. } => {
                 // Fluent's `TextBox`: 20 high as the prompt draws it (or the theme's 22), a 1px outline, a 2px accent
@@ -739,24 +909,46 @@ impl Render for FormView {
             input.update(cx, |s, cx| s.focus(window, cx));
         }
         self.measure_labels(window);
-        let label_width = self.label_width;
+        let label_widths = self.label_widths.clone();
         let shown: Vec<usize> = (0..self.rows.len()).filter(|i| !self.rows[*i].hidden).collect();
         let rows: Vec<AnyElement> = shown
             .into_iter()
             .map(|i| {
                 let control = self.control(i, window, cx);
-                match self.rows[i].label.clone() {
+                let gap_before = self.rows[i].gap_before;
+                let row = match self.rows[i].label.clone() {
                     Some(label) => div()
                         .flex()
                         .items_center()
                         .gap(px(COLUMN_GAP))
-                        .child(div().flex_none().w(px(label_width)).whitespace_nowrap().child(label))
+                        .child(div().flex_none().w(px(label_widths.get(self.rows[i].section).copied().unwrap_or(0.0))).whitespace_nowrap().child(label))
                         .child(div().flex_1().min_w_0().flex().child(control))
                         .into_any_element(),
                     None => div().flex().child(control).into_any_element(),
+                };
+                match gap_before {
+                    Some(gap) if gap != ROW_GAP => div().mt(px(gap - ROW_GAP)).child(row).into_any_element(),
+                    _ => row,
                 }
             })
             .collect();
         div().flex().flex_col().gap(px(ROW_GAP)).children(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replaced_form_image_waits_to_leave_the_atlas() {
+        let image = || Arc::new(gpui::RenderImage::new([image::Frame::new(image::RgbaImage::new(1, 1))]));
+        let mut shown = FormImage::default();
+        shown.set(Some(image()));
+        assert!(shown.retired.is_empty());
+        shown.set(Some(image()));
+        shown.set(None);
+        assert!(shown.current().is_none());
+        assert_eq!(shown.retired.len(), 2);
     }
 }

@@ -38,6 +38,10 @@ pub struct PhotoEditorWindow {
     menu_headers: Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
     /// The recent files that exist, read when a menu opens (`RecentFiles` checks them as its submenu opens).
     pub(crate) menu_recent: Vec<std::path::PathBuf>,
+    /// The main menu's keyboard: Alt, the access keys and the headers' keyboard mode (#871).
+    pub(crate) menu_keys: crate::menu_keys::MenuBarKeyboard,
+    /// The painting tool Alt switched to the Eyedropper, to go back to when it is let go (`_springReturn`).
+    spring_return: Option<sharex_photo_editor::tools::ToolId>,
     /// The dock's groups and what it keeps between frames.
     pub(crate) dock: crate::dock_view::DockState,
     /// The Layers panel's state.
@@ -58,6 +62,13 @@ pub struct PhotoEditorWindow {
     pub(crate) options: crate::options_bar::OptionsBar,
     /// The Brushes panel's form for the active painting tool.
     pub(crate) brushes: crate::brushes_panel::BrushesPanel,
+    pub(crate) properties: crate::properties_panel::PropertiesPanel,
+    /// The live preview of an adjustment or filter dialog, while one is open (`PreviewSession`).
+    pub(crate) preview_session: Option<crate::preview_session::PreviewSession>,
+    /// The type layer being edited on the canvas, and its text box (`IsTextEditing`).
+    pub(crate) text_editing: Option<crate::text_editing::TextEditor>,
+    /// What Filter > Last Filter runs again (`RepeatLastFilter`).
+    pub(crate) last_filter: Option<crate::filter_commands::LastFilter>,
     /// `BrushPresets`: the built-in presets and the ones New Brush Preset added.
     pub(crate) brush_presets: Vec<sharex_photo_editor::resources::BrushPreset>,
     /// The changed documents were asked about and closed: the window closes now (`_closingConfirmed`).
@@ -205,6 +216,8 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             open_menu: None,
             menu_headers: Default::default(),
             menu_recent: Vec::new(),
+            menu_keys: crate::menu_keys::MenuBarKeyboard::new(crate::commands::MENU_HEADERS.len(), cx),
+            spring_return: None,
             closing_confirmed: false,
             dock: crate::dock_view::DockState::new(crate::dock::from_settings(&settings_panels)),
             layers: crate::layers_panel::LayersPanel::new(window, cx),
@@ -214,6 +227,10 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             toolbar: Default::default(),
             options: Default::default(),
             brushes: Default::default(),
+            properties: Default::default(),
+            preview_session: None,
+            last_filter: None,
+            text_editing: None,
             brush_presets: sharex_photo_editor::resources::BrushPreset::defaults(),
             foreground: sharex_photo_editor::color::Color::parse_hex(&settings_foreground).unwrap_or(sharex_photo_editor::color::Color::BLACK),
             background: sharex_photo_editor::color::Color::parse_hex(&settings_background).unwrap_or(sharex_photo_editor::color::Color::WHITE),
@@ -304,6 +321,8 @@ impl PhotoEditorWindow {
 
     /// `ActivateView`.
     pub(crate) fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+        // `if (IsTextEditing) EndTextEditing(true)`, first.
+        self.finish_text_editing(true, cx);
         if self.active == Some(index) || index >= self.docs.len() {
             return;
         }
@@ -319,7 +338,12 @@ impl PhotoEditorWindow {
         if index >= self.docs.len() {
             return;
         }
+        // Closing the active document ends the editing as `ActivateView` does; another one leaves it.
+        if self.active == Some(index) {
+            self.finish_text_editing(true, cx);
+        }
         let mut entry = self.docs.remove(index);
+        self.release_properties_for(entry.id, window, cx);
         // The traced selection goes with its document (the start screen draws no canvas to drop it).
         self.outline = None;
         self.ants.borrow_mut().clear();
@@ -367,6 +391,7 @@ impl PhotoEditorWindow {
 
     /// `EditorCommands.OpenAsync`: the files picked in the system's dialog, one after another.
     pub(crate) fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::dialogs::system_dialog_opened();
         let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
@@ -407,34 +432,18 @@ impl PhotoEditorWindow {
         cx.notify();
     }
 
-    /// Opens the main menu under header `index`, or closes it when it is the one open.
-    fn toggle_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_menu_at(index, false, window, cx);
+    /// A left press on header `index`: its menu opens, or closes when it is the one open (`PointerPressed`).
+    fn header_pressed(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let requests = self.menu_keys.keys.header_pressed(index);
+        crate::menu_keys::apply(self, requests, window, cx);
     }
 
-    /// Opens the menu under header `index` (closing it when it is the one open); from the keyboard (an access key)
-    /// with its first item selected, as `Open(item, selectFirst: true)`.
-    fn open_menu_at(&mut self, index: usize, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // A tab menu of the dock goes as a main menu opens (the access keys reach the window past it).
-        self.dock.menu = None;
-        if self.open_menu.as_ref().is_some_and(|(i, _)| *i == index) {
-            self.close_menu(cx);
-            return;
-        }
-        self.menu_recent = self.settings.recent_files.iter().map(std::path::PathBuf::from).filter(|p| p.is_file()).take(15).collect();
-        let view = cx.entity();
-        let first = if keyboard { crate::menu_bar::first_enabled(index, self, &view.downgrade(), window.window_handle()) } else { None };
-        let menu = crate::menu_bar::open(index, first, &view, window, cx);
-        self.open_menu = Some((index, menu));
+    /// The pointer moved onto header `index`: while a menu is open that header's opens (`Menu`'s behaviour); while the
+    /// menu bar is in use it is selected.
+    fn header_entered(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let requests = self.menu_keys.keys.header_entered(index);
+        crate::menu_keys::apply(self, requests, window, cx);
         cx.notify();
-    }
-
-    /// While a menu is open, the pointer moving onto another header opens that one (`Menu`'s behaviour).
-    fn hover_menu(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_menu.as_ref().is_some_and(|(i, _)| *i != index) {
-            self.open_menu = None;
-            self.toggle_menu(index, window, cx);
-        }
     }
 
     /// Whether the title bar with the menu is shown.
@@ -447,18 +456,108 @@ impl PhotoEditorWindow {
         self.menu_headers.borrow().iter().position(|b| b.contains(&point))
     }
 
-    /// A press outside the open menu: on another header it opens that menu, on the open one's header or anywhere
-    /// else it closes the menu and goes no further (`Menu`'s popup eats it).
+    /// The open menu's layer was pressed (or the window deactivated): a press on a header goes to it; one anywhere
+    /// else closed the menu already (the window's press listener, `RootPointerPressed`) and goes no further, as the
+    /// menu's popup eats it.
     fn dismiss_menu_at(&mut self, point: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        // The layer also closes the menu when the window is deactivated: no press then.
-        let pressed = window.is_window_active().then(|| self.header_at(point)).flatten();
-        match pressed {
-            Some(index) if self.open_menu.as_ref().is_some_and(|(i, _)| *i != index) => {
-                self.open_menu = None;
-                self.toggle_menu(index, window, cx);
-            }
-            _ => self.close_menu(cx),
+        let requests = if !window.is_window_active() {
+            self.menu_keys.keys.deactivated()
+        } else if let Some(index) = self.header_at(point) {
+            self.menu_keys.keys.header_pressed(index)
+        } else {
+            self.menu_keys.keys.pointer_down(false)
+        };
+        crate::menu_keys::apply(self, requests, window, cx);
+    }
+
+    /// The open menu closed by itself (an item ran): the keyboard it had goes back.
+    pub(crate) fn menu_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        let requests = self.menu_keys.keys.menu_closed();
+        crate::menu_keys::apply(self, requests, window, cx);
+        cx.notify();
+    }
+
+    /// Whether the point is on a header or in the open menu (`Menu.IsLogicalAncestorOf` for a press).
+    fn in_menu(&self, point: gpui::Point<gpui::Pixels>, cx: &App) -> bool {
+        self.header_at(point).is_some() || self.open_menu.as_ref().is_some_and(|(_, m)| m.read(cx).contains(point, cx))
+    }
+
+    /// An access key: the headers it is the key of take it as the menu bar's state says (Alt+letter, or a letter while
+    /// the menu bar is in use). Returns whether it was taken.
+    fn menu_access_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let k = &e.keystroke.modifiers;
+        if k.platform {
+            return false;
         }
+        let headers: Vec<&str> = crate::commands::MENU_HEADERS.iter().map(|h| tr(*h)).collect();
+        let matches = crate::menu_keys::access_matches(&e.keystroke.key, &headers);
+        let (taken, requests) = self.menu_keys.keys.access_key(k.alt, k.control, &matches);
+        crate::menu_keys::apply(self, requests, window, cx);
+        taken
+    }
+
+    /// `OnKeyDownTunnel` and `OnKeyUpTunnel` for the modifiers, which GPUI reports as changes: Alt held switches a
+    /// painting tool to the Eyedropper until it is let go, and what the window leaves of Alt, Ctrl, Shift and the
+    /// Windows key goes to the main menu's access keys.
+    fn on_modifiers_changed(&mut self, e: &gpui::ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let change = self.menu_keys.modifiers(e.modifiers);
+        // A dialog over the window has the keys (its owner is disabled).
+        if Self::dialog_open(window, cx) {
+            return;
+        }
+        let open = self.open_menu.as_ref().map(|(_, m)| m.clone());
+        crate::menu_keys::sync_menu_focus(self, open.as_ref(), cx);
+        if change.others_down {
+            self.menu_keys.keys.key_down();
+        }
+        if change.others_up {
+            self.menu_keys.keys.modifier_up();
+        }
+        match change.alt {
+            Some(true) => {
+                let handled = self.alt_spring_down(window, cx);
+                let requests = self.menu_keys.keys.alt_down(handled);
+                crate::menu_keys::apply(self, requests, window, cx);
+            }
+            Some(false) => {
+                let handled = self.alt_spring_up(window, cx);
+                let requests = self.menu_keys.keys.alt_up(handled, change.others_held);
+                crate::menu_keys::apply(self, requests, window, cx);
+            }
+            None => {}
+        }
+    }
+
+    /// `OnKeyDownTunnel` for Alt: returns whether the window took it. Not while a type layer is edited or a text box
+    /// has the keys; every key while slow work runs; a painting tool switches to the Eyedropper (`_springReturn`).
+    fn alt_spring_down(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use sharex_photo_editor::tools::ToolId;
+        if self.text_editing.is_some() || self.typing(window, cx) {
+            return false;
+        }
+        if self.tools.busy {
+            return true;
+        }
+        let Some(active) = self.tools_manager().map(|m| m.active_id()) else { return false };
+        if self.spring_return.is_some() || !matches!(active, ToolId::Brush | ToolId::Pencil | ToolId::Gradient | ToolId::PaintBucket | ToolId::ColorReplacement) {
+            return false;
+        }
+        self.spring_return = Some(active);
+        self.with_tools(window, cx, |m, h| m.select(h, ToolId::Eyedropper));
+        true
+    }
+
+    /// `OnKeyUpTunnel` for Alt: the painting tool comes back; returns whether the window took it.
+    fn alt_spring_up(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(tool) = self.spring_return.take() else { return false };
+        self.with_tools(window, cx, |m, h| m.select(h, tool));
+        true
+    }
+
+    /// `IsTextInput`: a text or number box has the keys, or a combo list is open.
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.layers.blend_open() || self.options_typing(window, cx) || self.properties_typing(window, cx)
     }
 
     pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
@@ -604,11 +703,16 @@ impl PhotoEditorWindow {
 
     /// The main menu (`Menu > MenuItem`: 24 high, 9,3 padding, radius 3, the hover fill, which stays on the open
     /// header), with the open menu under its header and the layer that closes it on a press outside.
-    fn menu_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn menu_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let open = self.open_menu.clone();
-        let headers = (0..crate::commands::MENU_HEADERS.len()).map(|i| {
-            let is_open = open.as_ref().is_some_and(|(o, _)| *o == i);
-            div()
+        let keys = &self.menu_keys.keys;
+        let underlines = keys.underlines();
+        let focus_colors = sharex_ui::focus::focus_colors(&sharex_theme::photo_editor::palette(&Theme::get(cx).palette));
+        let looks: Vec<(crate::menu_keys::Look, bool)> =
+            (0..crate::commands::MENU_HEADERS.len()).map(|i| (keys.look(i), keys.focus() == crate::menu_keys::Focus::Header(i) && keys.submenu().is_none())).collect();
+        let headers = looks.into_iter().enumerate().map(|(i, (look, keyboard))| {
+            let (fill, text) = crate::menu_keys::header_colors(look);
+            let header = div()
                 .id(("pe-menu", i))
                 .relative()
                 .h(px(m::MENU_HEADER_HEIGHT))
@@ -617,12 +721,23 @@ impl PhotoEditorWindow {
                 .flex()
                 .items_center()
                 .whitespace_nowrap()
-                .text_color(hsla(c::TEXT))
-                .hover(|s| s.bg(hsla(c::HOVER)))
-                .when(is_open, |d| d.bg(hsla(c::HOVER)))
+                .text_color(hsla(text))
+                .when_some(fill, |d, fill| d.bg(hsla(fill)))
+                .hover(|s| s.bg(hsla(c::HOVER)));
+            let header = sharex_ui::a11y::MenuItemA11y::new(crate::menu_bar::header_text(i), None, Some(look == crate::menu_keys::Look::Open), None, keyboard).apply(header);
+            let header = if matches!(look, crate::menu_keys::Look::Selected { adorner: true }) { sharex_ui::focus::adorn(header, focus_colors.0, focus_colors.1) } else { header };
+            header
+                .on_hover(cx.listener(move |v, hovered: &bool, window, cx| {
+                    if *hovered {
+                        v.header_entered(i, window, cx);
+                    } else {
+                        v.menu_keys.keys.header_left(i);
+                        cx.notify();
+                    }
+                }))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
                     cx.stop_propagation();
-                    v.toggle_menu(i, window, cx);
+                    v.header_pressed(i, window, cx);
                 }))
                 .child({
                     let store = self.menu_headers.clone();
@@ -639,13 +754,21 @@ impl PhotoEditorWindow {
                     .absolute()
                     .inset_0()
                 })
-                .child(crate::menu_bar::header_text(i))
+                .child(crate::menu_keys::header_label(tr(crate::commands::MENU_HEADERS[i]), underlines, text, window, cx))
                 .when_some(open.as_ref().filter(|(o, _)| *o == i).map(|(_, menu)| menu.clone()), |d, menu| {
                     // The menu's top left on the header's bottom left, as the reference opens it.
                     d.child(div().absolute().top(px(m::MENU_HEADER_HEIGHT)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
                 })
         });
-        div().flex_none().h(px(m::MENU_HEIGHT)).px(px(m::MENU_PADDING_X)).flex().items_center().children(headers)
+        // The menu bar holds the keyboard while a header has it (`Menu > MenuItem` focused), so the keys come through
+        // the window's handlers to it.
+        sharex_ui::a11y::menu(div().id("pe-menu-bar").track_focus(&self.menu_keys.focus))
+            .flex_none()
+            .h(px(m::MENU_HEIGHT))
+            .px(px(m::MENU_PADDING_X))
+            .flex()
+            .items_center()
+            .children(headers)
     }
 
     /// While a menu is open: the window's layer that a press outside the menu closes it on (the popup eats the press,
@@ -671,7 +794,7 @@ impl PhotoEditorWindow {
                                 if phase == gpui::DispatchPhase::Bubble {
                                     let _ = hover.update(cx, |v, cx| {
                                         if let Some(index) = v.header_at(e.position) {
-                                            v.hover_menu(index, window, cx);
+                                            v.header_entered(index, window, cx);
                                         }
                                     });
                                 }
@@ -710,7 +833,7 @@ impl PhotoEditorWindow {
                         None => div().size(px(m::TITLE_ICON_SIZE)).into_any_element(),
                     }),
             )
-            .child(self.menu_bar(cx))
+            .child(self.menu_bar(window, cx))
             .child(drag().flex_1());
         let title = div()
             .flex_shrink(1.0)
@@ -742,6 +865,41 @@ impl PhotoEditorWindow {
 
 /// The status bar: the zoom box, the document's size and the pointer's position on the left, the status text
 /// filling the rest (`RefreshStatus`). The tool's hint comes with the tools, and typing a zoom with the commands.
+impl PhotoEditorWindow {
+    /// `_busy`: over the whole window (it takes every press), black at 120 of 255, with the message (white, 14px) 10
+    /// above a 260 wide progress bar, centred. Fluent's `ProgressBar`: 4 high, the track base-low (white at 0x33),
+    /// the done part the accent, the control corner radius.
+    fn busy_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent;
+        let progress = f32::from_bits(self.tools.busy_progress.load(std::sync::atomic::Ordering::Relaxed)).clamp(0.0, 1.0);
+        div()
+            .id("pe-busy-blocker")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(gpui::rgba(0x0000_0078))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    // 14px Segoe UI's line (18.6) rounded up by layout to 19.
+                    .child(div().h(px(19.0)).text_size(px(14.0)).text_color(gpui::white()).child(self.tools.busy_message.clone()))
+                    .child(
+                        div()
+                            .w(px(260.0))
+                            .h(px(4.0))
+                            .rounded(px(2.0))
+                            .bg(gpui::rgba(0xFFFF_FF33))
+                            .child(div().h_full().w(px(260.0 * progress)).rounded(px(2.0)).bg(hsla(accent))),
+                    ),
+            )
+    }
+}
+
 fn status_bar(zoom: String, doc_info: String, cursor_info: String, status: String, line_height: f32) -> impl IntoElement {
     div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(m::STATUS_HEIGHT)).bg(hsla(c::CHROME)).child(
         div()
@@ -971,7 +1129,9 @@ impl PhotoEditorWindow {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_press))
             .on_mouse_move(cx.listener(Self::on_canvas_move))
             .when(self.pan_last.is_none(), |d| d.cursor(cursor))
-            .child(canvas::element(frame, self.canvas.clone()));
+            .relative()
+            .child(canvas::element(frame, self.canvas.clone()))
+            .children(self.text_box_element(window, cx));
         let (h, v) = (ruler(true), ruler(false));
         let size = px(crate::ruler::SIZE);
         div()
@@ -1135,36 +1295,63 @@ impl PhotoEditorWindow {
         }
         // `IsBusy`: while slow work runs, a key goes nowhere unless it is typed in a text or number box (`IsTextInput`
         // comes first, and there an access key still opens its menu, as in the reference).
-        if self.tools.busy && !(self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.options_typing(window, cx)) {
+        let typing = self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.options_typing(window, cx) || self.properties_typing(window, cx);
+        if self.tools.busy && !typing {
+            self.menu_keys.keys.window_took_key();
             cx.stop_propagation();
             return;
         }
-        // An access key opens its menu (`_File`: Alt+F), also from another open menu, which passes Alt keys on; not
-        // while the menu isn't shown (full screen), as the access keys skip what isn't visible.
+        // An access key opens its menu (`_File`: Alt+F) as the menu bar's state says (not from a menu opened from the
+        // keyboard), after the window's own handler (`OnKeyDownTunnel` first: a gesture rebound to Alt+F runs);
+        // not while the menu isn't shown (full screen), as the access keys skip what isn't visible.
         // Not while a stroke or drag is on: the reference takes every other key then, before an access key can
         // open a menu that would outlast the drag.
-        let k = &e.keystroke.modifiers;
-        if k.alt && !k.control && !k.shift && !k.platform && self.title_bar_shown() && !self.tools.pointer_down {
-            if let Some(index) = crate::menu_bar::header_for_access_key(&e.keystroke.key) {
-                cx.stop_propagation();
-                // The access key of the menu already open leaves it open.
-                if self.open_menu.as_ref().is_some_and(|(i, _)| *i == index) {
-                    return;
-                }
-                self.open_menu = None;
-                self.open_menu_at(index, true, window, cx);
-                return;
-            }
-        }
+        let open = self.open_menu.as_ref().map(|(_, m)| m.clone());
+        crate::menu_keys::sync_menu_focus(self, open.as_ref(), cx);
+        let alt = e.keystroke.modifiers.alt;
+        let access = |v: &Self| alt && v.title_bar_shown() && !v.tools.pointer_down;
         if self.open_menu.is_some() {
+            // The open menu kept the keys it answers; Alt keys come through, to the window's own handler first.
+            if alt && !self.tools.pointer_down && self.run_shortcut(e, window, cx) {
+                self.menu_keys.keys.window_took_key();
+                cx.stop_propagation();
+            } else if access(self) && self.menu_access_key(e, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
-        // `IsTextInput`: keys typed in a text or number box, or in an open combo list, are theirs.
-        if self.layers.typing(window, cx) || self.colors.typing(window, cx) || self.layers.blend_open() || self.options_typing(window, cx) {
+        // `IsTextInput`: keys typed in a text or number box, or in an open combo list, are theirs; `if (IsTextEditing)
+        // { ...; return; }`: while a type layer is edited, keys are the text box's. The tunnel leaves them, so an access
+        // key still opens its menu.
+        if typing || self.layers.blend_open() || self.text_editing.is_some() {
+            if access(self) && self.menu_access_key(e, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         if self.run_shortcut(e, window, cx) {
+            self.menu_keys.keys.window_took_key();
             cx.stop_propagation();
+            return;
+        }
+        if access(self) && self.menu_access_key(e, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        // What the window leaves goes to the header that has the keyboard (`DefaultMenuInteractionHandler.KeyDown`),
+        // then to the access keys (a letter without Alt while the menu bar is in use).
+        if self.menu_keys.keys.has_keyboard() && self.title_bar_shown() {
+            if let Some(key) = crate::menu_keys::Key::from_name(&e.keystroke.key) {
+                let (taken, requests) = self.menu_keys.keys.key(key);
+                crate::menu_keys::apply(self, requests, window, cx);
+                if taken {
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+            if !alt && self.menu_access_key(e, window, cx) {
+                cx.stop_propagation();
+            }
         }
     }
 
@@ -1195,6 +1382,10 @@ impl PhotoEditorWindow {
         // `IsBusy`: no keys while a tool's slow work runs.
         if self.tools.busy {
             return true;
+        }
+        // `OnKeyDownTunnel` returns while `IsTextEditing`: no shortcut runs, wherever the keyboard is.
+        if self.text_editing.is_some() {
+            return false;
         }
         // While a stroke or drag is on, only modifier keys, Space, Escape and Enter reach the tool; commands wait.
         if self.tools.pointer_down && !matches!(e.keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "space" | "escape" | "enter") {
@@ -1228,6 +1419,47 @@ impl PhotoEditorWindow {
             cx.notify();
         }
         self.tool_key_up(&e.keystroke, window, cx);
+    }
+}
+
+impl PhotoEditorWindow {
+    /// A press anywhere in the window, before anything handles it.
+    fn menu_press(&mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let in_menu = self.in_menu(position, cx);
+        let requests = self.menu_keys.keys.pointer_down(in_menu);
+        crate::menu_keys::apply(self, requests, window, cx);
+        // The press goes on; what it lands on takes the keyboard if it takes any, else the window does.
+        if !in_menu && self.menu_keys.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+}
+
+impl crate::menu_keys::MenuBarHost for PhotoEditorWindow {
+    fn menu_bar_keyboard(&mut self) -> &mut crate::menu_keys::MenuBarKeyboard {
+        &mut self.menu_keys
+    }
+
+    /// Opens the menu under header `index`, with its first enabled item selected when it opens from the keyboard
+    /// (`Open(item, selectFirst: true)`).
+    fn show_menu(&mut self, index: usize, first: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A tab menu of the dock goes as a main menu opens (the access keys reach the window past it).
+        self.dock.menu = None;
+        self.menu_recent = self.settings.recent_files.iter().map(std::path::PathBuf::from).filter(|p| p.is_file()).take(15).collect();
+        let view = cx.entity();
+        let first = if first { crate::menu_bar::first_enabled(index, self, &view.downgrade(), window.window_handle()) } else { None };
+        let menu = crate::menu_bar::open(index, first, &view, window, cx);
+        self.open_menu = Some((index, menu));
+        cx.notify();
+    }
+
+    fn hide_menu(&mut self, cx: &mut Context<Self>) {
+        self.close_menu(cx);
+    }
+
+    fn root_focus(&self) -> gpui::FocusHandle {
+        self.focus.clone()
     }
 }
 
@@ -1275,7 +1507,12 @@ impl Render for PhotoEditorWindow {
         if !vis.title_bar {
             // No headers to press or point at while the title bar is hidden.
             self.menu_headers.borrow_mut().clear();
+            let requests = self.menu_keys.keys.hidden();
+            if !requests.is_empty() {
+                cx.defer_in(window, move |v, window, cx| crate::menu_keys::apply(v, requests, window, cx));
+            }
         }
+        crate::menu_keys::sync(self, window, cx);
         // A splitter that isn't drawn can't keep the keyboard, or the keys would go past the editor's handlers: the
         // window takes it back, as Avalonia's does when the focused control goes (Tab hiding the dock, a group
         // closed). The dock's own splitter and one between each two groups are drawn with the dock.
@@ -1285,9 +1522,10 @@ impl Render for PhotoEditorWindow {
         }
         let dock_width = self.dock.live_width.unwrap_or(self.settings.dock_width());
         let canvas_area = div().flex_1().min_h_0().relative().map(|d| {
-            if vis.start_screen { d.child(start_screen::render(self, cx)) } else { d.flex().flex_col().child(self.canvas_area(vis.rulers, window, cx)) }
+            if vis.start_screen { d.child(start_screen::render(self, window, cx)) } else { d.flex().flex_col().child(self.canvas_area(vis.rulers, window, cx)) }
         });
         let tabs = self.tabs(cx);
+        let tabs_scroll = sharex_ui::focus::keyed_scroll("pe-tabs", window, cx);
         let center_width = self.dock.center_width();
         let center = div()
             .relative()
@@ -1298,8 +1536,20 @@ impl Render for PhotoEditorWindow {
             .flex_col()
             .when(vis.tabs, |d| {
                 // `ScrollViewer` with hidden bars and no vertical scrolling: a horizontal or Shift wheel step scrolls the tabs
-                // sideways, a plain one doesn't.
-                d.child(div().id("pe-tabs").flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP)).flex().overflow_x_scroll().restrict_scroll_to_axis().children(tabs))
+                // sideways, 50px a notch, a plain one doesn't.
+                d.child(
+                    div()
+                        .id("pe-tabs")
+                        .flex_none()
+                        .h(px(m::TAB_STRIP_HEIGHT))
+                        .bg(hsla(c::TAB_STRIP))
+                        .flex()
+                        .overflow_x_scroll()
+                        .track_scroll(&tabs_scroll)
+                        .restrict_scroll_to_axis()
+                        .children(tabs)
+                        .child(sharex_ui::scroll_bar::horizontal(&tabs_scroll).wheel_only()),
+                )
             })
             .child(canvas_area);
         let (zoom, info) = match self.active.map(|i| &self.docs[i]) {
@@ -1315,9 +1565,13 @@ impl Render for PhotoEditorWindow {
         // The Layers panel says whether it was drawn; a drag or an open list there ends when it isn't.
         self.layers.drawn = false;
         self.brushes.begin_frame();
+        self.properties.begin_frame();
         let dock = vis.dock.then(|| (crate::dock_view::dock_gutter(self, dock_width, cx), crate::dock_view::dock_view(self, window, cx)));
         // A drag on a Brushes panel that isn't drawn this frame (hidden, another tab) ends there.
         self.brushes.end_frame();
+        if let Some(form) = self.properties.end_frame(vis.dock, cx) {
+            form.read(cx).release_images(window);
+        }
         if !self.layers.drawn {
             self.layers.hidden();
         }
@@ -1329,7 +1583,7 @@ impl Render for PhotoEditorWindow {
         }
         // The bars know whether a popup of theirs is open while they are built.
         BAR_TIPS_HIDDEN.with(|h| h.set(self.options_popup_open() || self.toolbar_flyout_open()));
-        let toolbar = vis.toolbar.then(|| self.toolbar(toolbar_width(self.settings.toolbar_two_columns), cx));
+        let toolbar = vis.toolbar.then(|| self.toolbar(toolbar_width(self.settings.toolbar_two_columns), window, cx));
         let options_bar = vis.options.then(|| self.options_bar(window, cx));
         let body = div()
             .flex_1()
@@ -1355,6 +1609,25 @@ impl Render for PhotoEditorWindow {
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(c::TEXT))
             .on_key_down(cx.listener(Self::on_key_down))
+            // `OnKeyDownTunnel` while `IsTextEditing`, wherever the keyboard is: Escape cancels, Ctrl+Enter commits.
+            .capture_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| {
+                // `AccessKeyHandler.OnPreviewKeyDown` hears every key the window's handler doesn't take.
+                v.menu_keys.keys.key_down();
+                if v.text_editing.is_none() || Self::dialog_open(window, cx) {
+                    return;
+                }
+                let k = &e.keystroke;
+                if k.key == "escape" {
+                    cx.stop_propagation();
+                    v.menu_keys.keys.window_took_key();
+                    v.end_text_editing_now(false, window, cx);
+                } else if k.key == "enter" && k.modifiers.control {
+                    cx.stop_propagation();
+                    v.menu_keys.keys.window_took_key();
+                    v.end_text_editing_now(true, window, cx);
+                }
+            }))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             // A tab's right press opens its menu on the release, wherever in the window that is; a release outside
             // it forgets the press.
             .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| crate::dock_view::right_release(v, e.position, window, cx)))
@@ -1366,7 +1639,8 @@ impl Render for PhotoEditorWindow {
                     return;
                 }
                 // In a text box Tab moves the keyboard on (`IsTextInput`).
-                if v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) {
+                // While a type layer is edited, Tab is the keyboard's, not `TogglePanels` (the tunnel returns first).
+                if v.text_editing.is_some() || v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) || v.properties_text_focused(window, cx) || v.properties_form_focused(window, cx) {
                     window.focus_next(cx);
                     sharex_ui::focus::moved_by_keyboard(window, cx);
                 } else if v.open_menu.is_none() {
@@ -1410,7 +1684,21 @@ impl Render for PhotoEditorWindow {
                 gpui::canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
-                        let (moved, released) = (view.clone(), view.clone());
+                        let (moved, released, pressed, menu) = (view.clone(), view.clone(), view.clone(), view.clone());
+                        // `OnPreviewPointerPressed` and `RootPointerPressed`: a press hides the access keys, and one
+                        // outside the menu bar and its menu ends its use.
+                        window.on_mouse_event(move |e: &gpui::MouseDownEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Capture {
+                                let _ = menu.update(cx, |v, cx| v.menu_press(e.position, window, cx));
+                            }
+                        });
+                        // While a tool drags, the canvas holds the pointer (C#'s capture): a second button's press
+                        // reaches nothing else, neither a tab nor a panel (#909).
+                        window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, _, cx| {
+                            if phase == gpui::DispatchPhase::Capture && pressed.read_with(cx, |v, _| v.tools.pointer_down).unwrap_or(false) {
+                                cx.stop_propagation();
+                            }
+                        });
                         window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                             if phase == gpui::DispatchPhase::Capture {
                                 let _ = moved.update(cx, |v, cx| {
@@ -1456,7 +1744,7 @@ impl Render for PhotoEditorWindow {
             // While a dialog is open, a press anywhere brings it to the front.
             // `RunBusyAsync`'s overlay takes every press while slow work runs (its look and progress come with the
             // busy overlay, #122 part 7c): nothing may change the document under the work.
-            .when(self.tools.busy, |d| d.child(div().id("pe-busy-blocker").absolute().inset_0().occlude()))
+            .when(self.tools.busy, |d| d.child(self.busy_overlay(cx)))
             .children(crate::dialogs::owner_blocker(window.window_handle(), cx))
             .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
     }

@@ -164,7 +164,7 @@ pub(crate) fn layout_guides(count: i32, size: i32, gutter: f64, margin: f64, hor
 }
 
 impl PhotoEditorWindow {
-    fn active_doc_id(&self) -> Option<u64> {
+    pub(crate) fn active_doc_id(&self) -> Option<u64> {
         self.active.map(|i| self.docs[i].id)
     }
 
@@ -271,22 +271,15 @@ impl PhotoEditorWindow {
                 }
                 let _ = handle.update(cx, |v, window, cx| {
                     let Some(selection) = v.doc_if(id).and_then(|d| d.selection().cloned()) else { return };
-                    v.tools.busy = true;
-                    cx.notify();
+                    // `RunBusyAsync(name + "...")`, without progress.
+                    v.begin_busy(&format!("{}...", tr(name)), window, cx);
                     let task = cx.background_executor().spawn(async move { modify.apply(&selection, value) });
                     cx.spawn_in(window, async move |this, cx| {
                         let result = task.await;
                         let _ = this.update_in(cx, |v, _, cx| {
-                            v.tools.busy = false;
-                            if let Some(i) = v.docs.iter().position(|e| e.id == id) {
-                                let doc = &mut v.docs[i].doc;
-                                // `SetSelectionLive`, then `SetSelection(doc.Selection)`: an empty result clears it,
-                                // and the last selection is the result itself.
-                                doc.set_selection_live(Some(result));
-                                let current = doc.selection().cloned();
-                                doc.set_selection(current);
-                                doc.commit(tr(name));
-                                doc.invalidate(None);
+                            v.end_busy(cx);
+                            if let Some(doc) = v.doc_if(id) {
+                                finish_selection(doc, result, tr(name));
                             }
                             cx.notify();
                         });
@@ -470,6 +463,16 @@ impl PhotoEditorWindow {
     }
 }
 
+/// The end of a selection command that worked out `result` (`SetSelectionLive`, then `SetSelection(doc.Selection)`,
+/// then `Commit`): an empty result clears it, the last selection is the result itself, and the step is `name`.
+pub(crate) fn finish_selection(doc: &mut sharex_photo_editor::PhotoDocument, result: sharex_photo_editor::surface::Mask, name: &str) {
+    doc.set_selection_live(Some(result));
+    let current = doc.selection().cloned();
+    doc.set_selection(current);
+    doc.commit(name);
+    doc.invalidate(None);
+}
+
 /// Where document `id` is among the open ones, active or not.
 pub(crate) fn document_index(ids: impl Iterator<Item = u64>, id: u64) -> Option<usize> {
     ids.into_iter().position(|d| d == id)
@@ -484,6 +487,17 @@ mod tests {
         // Document 7 was active when the dialog opened; 9 became active since. The step goes to 7 (D088).
         assert_eq!(document_index([3, 7, 9].into_iter(), 7), Some(1));
         assert_eq!(document_index([3, 9].into_iter(), 7), None);
+        // Finished there: 7 gets the selection and the step, and 9, now active, neither.
+        let mut docs = [(7u64, sharex_photo_editor::PhotoDocument::new(20, 10)), (9, sharex_photo_editor::PhotoDocument::new(20, 10))];
+        let before = docs.iter().map(|(_, d)| d.history().entries().len()).collect::<Vec<_>>();
+        let i = document_index(docs.iter().map(|(id, _)| *id), 7).expect("7 is open");
+        let result = sharex_photo_editor::imaging::mask_ops::from_rect(sharex_photo_editor::geometry::RectI::new(2, 2, 8, 6), 20, 10);
+        finish_selection(&mut docs[i].1, result, "Expand");
+        assert_eq!(docs[0].1.history().entries().len(), before[0] + 1);
+        assert_eq!(docs[0].1.history().entries().last().map(|e| e.name.as_str()), Some("Expand"));
+        assert!(docs[0].1.selection().is_some());
+        assert_eq!(docs[1].1.history().entries().len(), before[1]);
+        assert!(docs[1].1.selection().is_none());
     }
 
     #[test]

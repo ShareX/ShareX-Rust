@@ -1174,8 +1174,6 @@ fn in_scenario_with(name: &str, step: &str) -> bool {
 /// The largest level difference and the number of differing values allowed in a layer a tool changed, as measured:
 /// - C# dithers Skia's gradient shaders and tiny-skia draws the radial ones, so gradients land a level apart here
 ///   and there.
-/// - A rotated crop draws the layer through a rotation, whose edges Skia antialiases with its analytic rasterizer
-///   (#732): measured, 101 values up to 7 levels apart along the rotated edges.
 ///
 /// The rest is exact.
 fn layer_tolerance(name: &str) -> (u8, usize) {
@@ -1185,9 +1183,6 @@ fn layer_tolerance(name: &str) -> (u8, usize) {
         // The shape tools' Pixels mode fills the shape's path: an ellipse's antialiased edge is tiny-skia's, not
         // Skia's (#765). Measured: 62 values up to 48 levels apart. The rectangle is exact.
         (56, 80)
-    } else if in_scenario_with(name, "tool Crop; down 236 120") {
-        // The case that drags the box round in the rotation band.
-        (8, 128)
     } else {
         (0, 0)
     }

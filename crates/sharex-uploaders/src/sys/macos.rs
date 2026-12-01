@@ -1,18 +1,24 @@
-//! macOS CSPRNG (`/dev/urandom`), `0600` file permissions, and Keychain via `/usr/bin/security`.
+//! macOS CSPRNG (`arc4random_buf`) and Keychain via `/usr/bin/security`.
 
 use super::OsSecretError;
-use std::io::{Read as _, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::ffi::c_void;
+use std::io::Write as _;
 use std::process::{Command, Stdio};
 
-pub fn os_random(buf: &mut [u8]) -> std::io::Result<()> {
-    let mut f = std::fs::File::open("/dev/urandom")?;
-    f.read_exact(buf)
+/// `errSecInteractionNotAllowed` (locked/headless Keychain).
+const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = 36;
+/// `errSecItemNotFound`.
+const ERR_SEC_ITEM_NOT_FOUND: i32 = 44;
+
+unsafe extern "C" {
+    fn arc4random_buf(buf: *mut c_void, nbytes: usize);
 }
 
-pub fn set_owner_only_permissions(path: &Path) -> std::io::Result<()> {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+pub fn os_random(buf: &mut [u8]) -> std::io::Result<()> {
+    if !buf.is_empty() {
+        unsafe { arc4random_buf(buf.as_mut_ptr().cast(), buf.len()) };
+    }
+    Ok(())
 }
 
 fn quote_security_arg(s: &str) -> String {
@@ -32,6 +38,20 @@ fn quote_security_arg(s: &str) -> String {
     out
 }
 
+/// Strips only the single trailing newline (`\n`, and an optional preceding `\r`) printed by `security -w`,
+/// preserving legitimate trailing newlines in the secret itself.
+fn strip_security_newline(s: &str) -> &str {
+    match s.strip_suffix('\n') {
+        Some(rest) => rest.strip_suffix('\r').unwrap_or(rest),
+        None => s,
+    }
+}
+
+fn is_interaction_not_allowed(code: Option<i32>, stderr: &str) -> bool {
+    code == Some(ERR_SEC_INTERACTION_NOT_ALLOWED)
+        || stderr.to_ascii_lowercase().contains("user interaction is not allowed")
+}
+
 pub fn secret_get(service: &str, account: &str) -> Result<Option<String>, OsSecretError> {
     let out = Command::new("/usr/bin/security")
         .args(["find-generic-password", "-s", service, "-a", account, "-w"])
@@ -40,14 +60,17 @@ pub fn secret_get(service: &str, account: &str) -> Result<Option<String>, OsSecr
         .map_err(|e| OsSecretError::Unavailable(format!("cannot run /usr/bin/security: {e}")))?;
     if out.status.success() {
         let text = String::from_utf8(out.stdout)
-            .map_err(|e| OsSecretError::Backend(format!("keychain output is not UTF-8: {e}")))?;
-        return Ok(Some(text.trim_end_matches(['\r', '\n']).to_string()));
+            .map_err(|e| OsSecretError::Backend(format!("keychain output is not UTF-8: {}", e.utf8_error())))?;
+        return Ok(Some(strip_security_newline(&text).to_string()));
     }
-    // Exit code 44 = errSecItemNotFound
-    if out.status.code() == Some(44) {
+    let code = out.status.code();
+    if code == Some(ERR_SEC_ITEM_NOT_FOUND) {
         return Ok(None);
     }
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if is_interaction_not_allowed(code, &stderr) {
+        return Err(OsSecretError::Unavailable(format!("keychain interaction not allowed: {stderr}")));
+    }
     Err(OsSecretError::Backend(format!("security find-generic-password failed: {stderr}")))
 }
 
@@ -76,11 +99,13 @@ pub fn secret_set(service: &str, account: &str, secret: &str) -> Result<(), OsSe
         .wait_with_output()
         .map_err(|e| OsSecretError::Backend(format!("waiting for /usr/bin/security failed: {e}")))?;
     if out.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(OsSecretError::Backend(format!("security add-generic-password failed: {stderr}")))
+        return Ok(());
     }
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if is_interaction_not_allowed(out.status.code(), &stderr) {
+        return Err(OsSecretError::Unavailable(format!("keychain interaction not allowed: {stderr}")));
+    }
+    Err(OsSecretError::Backend(format!("security add-generic-password failed: {stderr}")))
 }
 
 pub fn secret_delete(service: &str, account: &str) -> Result<(), OsSecretError> {
@@ -89,10 +114,31 @@ pub fn secret_delete(service: &str, account: &str) -> Result<(), OsSecretError> 
         .stdin(Stdio::null())
         .output()
         .map_err(|e| OsSecretError::Unavailable(format!("cannot run /usr/bin/security: {e}")))?;
-    if out.status.success() || out.status.code() == Some(44) {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(OsSecretError::Backend(format!("security delete-generic-password failed: {stderr}")))
+    let code = out.status.code();
+    if out.status.success() || code == Some(ERR_SEC_ITEM_NOT_FOUND) {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if is_interaction_not_allowed(code, &stderr) {
+        return Err(OsSecretError::Unavailable(format!("keychain interaction not allowed: {stderr}")));
+    }
+    Err(OsSecretError::Backend(format!("security delete-generic-password failed: {stderr}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_security_newline_removes_at_most_one_line_ending() {
+        assert_eq!(strip_security_newline("secret\n"), "secret");
+        assert_eq!(strip_security_newline("secret\r\n"), "secret");
+        assert_eq!(strip_security_newline("secret\n\n"), "secret\n");
+        assert_eq!(strip_security_newline("secret\r\n\n"), "secret\r\n");
+        assert_eq!(strip_security_newline("secret\r"), "secret\r");
+        assert_eq!(strip_security_newline(""), "");
+        assert!(is_interaction_not_allowed(Some(36), ""));
+        assert!(is_interaction_not_allowed(Some(1), "User interaction is not allowed."));
+        assert!(!is_interaction_not_allowed(Some(51), "other error"));
     }
 }

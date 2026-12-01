@@ -131,12 +131,7 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// Generates `len` cryptographically secure random bytes from the OS CSPRNG.
 pub fn random_bytes(len: usize) -> Vec<u8> {
     let mut buf = vec![0u8; len];
-    if sys::os_random(&mut buf).is_err() {
-        // Fallback only if the OS CSPRNG somehow cannot be opened.
-        for b in &mut buf {
-            *b = fastrand::u8(..);
-        }
-    }
+    sys::os_random(&mut buf).expect("OS CSPRNG failed");
     buf
 }
 
@@ -1164,5 +1159,19 @@ mod tests {
         let expected = BigUint::from_be_bytes(&a).mul(&BigUint::from_be_bytes(&a)).mul(&BigUint::from_be_bytes(&a)).rem(&BigUint::from_be_bytes(&m)).to_be_bytes();
         assert_eq!(res, expected);
         assert!(!mul_be(&a, &b).is_empty());
+    }
+
+    #[test]
+    fn os_csprng_fills_empty_small_and_multi_page_buffers() {
+        assert!(random_bytes(0).is_empty());
+        let a = random_bytes(32);
+        let b = random_bytes(32);
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, b);
+        assert!(a.iter().any(|&x| x != 0));
+
+        let large = random_bytes(1024);
+        assert_eq!(large.len(), 1024);
+        assert!(large.iter().any(|&x| x != 0));
     }
 }

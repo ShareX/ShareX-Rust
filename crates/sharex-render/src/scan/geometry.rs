@@ -183,6 +183,45 @@ fn chop_cubic_at_values(src: &[Point; 4], t: &[f32]) -> [Point; 10] {
     dst
 }
 
+/// `SkChopCubicAt(src, dst, tValues, count)` for any number of sorted t values: two chops at a time, each pair after
+/// the first rescaled to the cubic that's left. The cubics share their ends: `3 * count + 4` points.
+pub fn chop_cubic_at_many(src: &[Point; 4], t: &[f32]) -> Vec<Point> {
+    let mut dst = vec![Point::zero(); 3 * t.len() + 4];
+    if t.is_empty() {
+        dst.copy_from_slice(src);
+        return dst;
+    }
+    // `SkTPin` and `skvx::pin`: `max(lo, min(x, hi))` as C++ orders them.
+    let pin = |v: f32| {
+        let v = if 1.0 < v { 1.0 } else { v };
+        if 0.0 < v { v } else { 0.0 }
+    };
+    let mut cur = *src;
+    let mut at = 0;
+    let mut i = 0;
+    while i + 1 < t.len() {
+        let (mut t0, mut t1) = (t[i], t[i + 1]);
+        if i != 0 {
+            let last = t[i - 1];
+            (t0, t1) = (pin((t0 - last) / (1.0 - last)), pin((t1 - last) / (1.0 - last)));
+        }
+        let piece = chop_cubic_at2(&cur, t0, t1);
+        dst[at..at + 10].copy_from_slice(&piece);
+        cur = [piece[6], piece[7], piece[8], piece[9]];
+        at += 6;
+        i += 2;
+    }
+    if i < t.len() {
+        let mut t0 = t[i];
+        if i != 0 {
+            let last = t[i - 1];
+            t0 = pin((t0 - last) / (1.0 - last));
+        }
+        dst[at..at + 7].copy_from_slice(&chop_cubic_at(&cur, t0));
+    }
+    dst
+}
+
 /// `SkChopCubicAtYExtrema`.
 pub fn chop_cubic_at_y_extrema(src: &[Point; 4], dst: &mut [Point; 10]) -> usize {
     let mut t = [0.0; 2];

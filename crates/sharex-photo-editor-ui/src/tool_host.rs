@@ -37,6 +37,15 @@ pub(crate) struct ToolState {
     patterns: Vec<PatternDefinition>,
     /// Slow work of a tool is running (`IsBusy`): the window takes no input meanwhile.
     pub(crate) busy: bool,
+    /// The busy overlay's text (`_busyText`) and its progress, 0..1 as `f32` bits, set from the work's thread.
+    pub(crate) busy_message: String,
+    pub(crate) busy_progress: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// `_busyCount`: the jobs running; the editor is busy until the last one ends.
+    busy_jobs: u32,
+    /// The redraw loop that may run: a loop whose number isn't this one ends.
+    busy_loop: u64,
+    /// The active tool when the tools last handled something (`Tools.Active`), which `EndTextEditing` reads.
+    active_tool: Option<ToolId>,
 }
 
 impl Default for ToolState {
@@ -53,6 +62,11 @@ impl Default for ToolState {
             // `Patterns = PatternDefinition.CreateDefaults()`.
             patterns: PatternDefinition::create_defaults(),
             busy: false,
+            busy_message: String::new(),
+            busy_progress: Default::default(),
+            busy_jobs: 0,
+            busy_loop: 0,
+            active_tool: None,
         }
     }
 }
@@ -67,6 +81,8 @@ struct Effects {
     start_timers: Vec<(ToolId, u32)>,
     stop_timers: Vec<ToolId>,
     status: Option<Option<String>>,
+    /// The text box opened (true) or closed (false) during the event.
+    text_box: Option<bool>,
 }
 
 /// The core's view of a document from the window's (`DocumentView` with the window's size and scaling).
@@ -158,6 +174,11 @@ impl EditorHost for Host<'_> {
                 r
             });
             self.w.docs[i].doc.invalidate(area);
+        }
+        // While a type layer is edited, the editing follows the layer (`TextEditing.sync`).
+        if let Some(mut editor) = self.w.text_editing.take() {
+            editor.core.sync(self);
+            self.w.text_editing = Some(editor);
         }
     }
 
@@ -273,16 +294,26 @@ impl EditorHost for Host<'_> {
         s.default_resample = resample_setting(settings.default_resample);
     }
 
-    /// Editing text in place comes with #122 part 9.
     fn is_text_editing(&self) -> bool {
-        false
+        self.w.text_editing.is_some()
     }
 
-    fn begin_text_editing(&mut self, _layer: LayerId, _is_new: bool) {
-        log::warn!("Photo editor: editing text in place is not ported yet");
+    /// `BeginTextEditing`: any editing ends first (keeping its text); the box opens after the event.
+    fn begin_text_editing(&mut self, layer: LayerId, is_new: bool) {
+        self.end_text_editing(true);
+        let Some(core) = sharex_photo_editor::tools::TextEditing::begin(self, layer, is_new) else { return };
+        self.w.text_editing = Some(crate::text_editing::TextEditor::new(core));
+        self.fx.text_box = Some(true);
+        sharex_photo_editor::tools::TextEditing::announce(self);
     }
 
-    fn end_text_editing(&mut self, _commit: bool) {}
+    /// `EndTextEditing`, with the tool active then.
+    fn end_text_editing(&mut self, commit: bool) {
+        let Some(editor) = self.w.text_editing.take() else { return };
+        let tool = self.w.tools.active_tool.unwrap_or(ToolId::Move);
+        editor.core.end(self, tool, commit);
+        self.fx.text_box = Some(false);
+    }
 }
 
 /// `ToolInput.Modifiers`.
@@ -350,6 +381,16 @@ pub(crate) struct ToolbarGroup {
 }
 
 impl PhotoEditorWindow {
+    /// `Gradient`'s getter: the foreground presets follow the current colours.
+    pub(crate) fn tools_gradient(&self) -> GradientDefinition {
+        self.tools.gradient.resolve_colors(self.foreground, self.background)
+    }
+
+    /// `Gradient`'s setter.
+    pub(crate) fn set_tools_gradient(&mut self, gradient: GradientDefinition) {
+        self.tools.gradient = gradient;
+    }
+
     /// The editor's patterns (`Patterns`).
     pub(crate) fn patterns(&self) -> &[PatternDefinition] {
         &self.tools.patterns
@@ -537,6 +578,19 @@ impl PhotoEditorWindow {
         self.with_tools(window, cx, |m, h| m.select(h, id));
     }
 
+    /// The tools, once a manager is made.
+    pub(crate) fn tools_manager(&self) -> Option<&ToolManager> {
+        self.tools.manager.as_ref()
+    }
+
+    /// `RebuildToolbar`: the toolbar's groups from the settings' layout and hidden tools (`ApplyLayout`).
+    pub(crate) fn apply_toolbar_layout(&mut self) {
+        let toolbar: Vec<Vec<String>> = self.settings.toolbar.iter().map(|g| g.tools.clone()).collect();
+        if let Some(m) = self.tools.manager.as_mut() {
+            m.apply_layout(&toolbar, &self.settings.hidden_tools);
+        }
+    }
+
     /// Runs `f` with the manager and the window as its host for document `doc`; what the tools asked for comes back.
     fn run_tools<R>(&mut self, doc: Option<usize>, f: impl FnOnce(&mut ToolManager, &mut dyn EditorHost) -> R) -> (R, Effects) {
         // The document's size is the document's (a crop changes it before the canvas is drawn again).
@@ -549,6 +603,9 @@ impl PhotoEditorWindow {
         });
         let mut fx = Effects::default();
         let manager = self.tools.manager.take();
+        if let Some(m) = manager.as_ref() {
+            self.tools.active_tool = Some(m.active_id());
+        }
         let (manager, result) = {
             let mut host = Host { w: self, doc, views: &mut views, fx: &mut fx };
             let mut manager = manager.unwrap_or_else(|| {
@@ -593,7 +650,37 @@ impl PhotoEditorWindow {
         self.tools.doc = now;
     }
 
+    /// `EndTextEditing` from outside the tools (a command, another document, a history change): the editing ends and
+    /// its box closes; the keyboard goes back to the canvas.
+    pub(crate) fn end_text_editing_now(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text_editing.is_none() {
+            return;
+        }
+        self.with_tools(window, cx, |_, h| h.end_text_editing(commit));
+    }
+
+    /// [`Self::end_text_editing_now`] where no window is at hand: the status the editing leaves applies, and the box
+    /// closes; the keyboard stays where it is.
+    pub(crate) fn finish_text_editing(&mut self, commit: bool, cx: &mut Context<Self>) {
+        if self.text_editing.is_none() {
+            return;
+        }
+        let (_, fx) = self.run_tools(self.active, |_, h| h.end_text_editing(commit));
+        if let Some(text) = fx.status {
+            let text = text.or_else(|| self.tools.manager.as_ref().map(|m| m.active().hint().to_string()));
+            self.set_status(text, cx);
+        }
+        if fx.text_box.is_some() {
+            self.close_text_box(None, cx);
+        }
+    }
+
     fn apply_tool_effects(&mut self, fx: Effects, window: &mut Window, cx: &mut Context<Self>) {
+        match fx.text_box {
+            Some(true) if self.text_editing.is_some() => self.open_text_box(window, cx),
+            Some(_) => self.close_text_box(Some(window), cx),
+            None => {}
+        }
         if let Some(text) = fx.status {
             // `SetStatus(null)` shows the tool's hint.
             let text = text.or_else(|| self.tools.manager.as_ref().map(|m| m.active().hint().to_string()));
@@ -630,22 +717,65 @@ impl PhotoEditorWindow {
     fn prompt_tool_text(&mut self, prompt: TextPrompt, window: &mut Window, cx: &mut Context<Self>) {
         let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
         let tool = prompt.tool;
-        crate::dialogs::prompt(window.window_handle(), prompt.title, prompt.label, prompt.initial, move |answer, cx| {
+        crate::dialogs::prompt_with(window.window_handle(), prompt.title, prompt.label, prompt.initial, prompt.multiline, move |answer, cx| {
             let _ = handle.update(cx, |v, window, cx| v.with_tools(window, cx, |m, h| m.answer_prompt(h, tool, answer)));
         }, cx);
     }
 
-    /// `RunBusyAsync`: the work off this thread, the result back to the tool; no input meanwhile. (The busy overlay
-    /// with its progress comes with the dialogs, #122 part 7.)
-    fn run_tool_busy(&mut self, job: BusyJob, window: &mut Window, cx: &mut Context<Self>) {
-        let BusyJob { tool, work, .. } = job;
+    /// `RunBusyAsync`'s start: the window takes no input, and the overlay shows `message` over a progress bar at 0,
+    /// redrawn as the returned cell (0..1 as `f32` bits, written from the work's thread) moves, until [`end_busy`].
+    pub(crate) fn begin_busy(&mut self, message: &str, window: &mut Window, cx: &mut Context<Self>) -> std::sync::Arc<std::sync::atomic::AtomicU32> {
+        // One bar for every job, as C#'s `_busyProgress`: each start resets it, and any job's report moves it.
+        let progress = self.tools.busy_progress.clone();
+        progress.store(0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        self.tools.busy_jobs += 1;
         self.tools.busy = true;
+        self.tools.busy_message = message.to_string();
+        // One redraw loop while anything is busy: a new one when the first job starts, ending an older one.
+        if self.tools.busy_jobs == 1 {
+            self.tools.busy_loop += 1;
+            let token = self.tools.busy_loop;
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+                    let running = this
+                        .update(cx, |v, cx| {
+                            let running = v.tools.busy && v.tools.busy_loop == token;
+                            if running {
+                                cx.notify();
+                            }
+                            running
+                        })
+                        .unwrap_or(false);
+                    if !running {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+        progress
+    }
+
+    /// `RunBusyAsync`'s end: when the last job ends, input again and the overlay gone.
+    pub(crate) fn end_busy(&mut self, cx: &mut Context<Self>) {
+        self.tools.busy_jobs = self.tools.busy_jobs.saturating_sub(1);
+        self.tools.busy = self.tools.busy_jobs > 0;
+        cx.notify();
+    }
+
+    /// `RunBusyAsync`: the work off this thread under the busy overlay, the result back to the tool; no input
+    /// meanwhile.
+    fn run_tool_busy(&mut self, job: BusyJob, window: &mut Window, cx: &mut Context<Self>) {
+        let BusyJob { tool, message, work } = job;
+        let progress = self.begin_busy(&message, window, cx);
         let started_on = self.active.map(|i| self.docs[i].id);
-        let task = cx.background_executor().spawn(async move { work(&mut |_| {}) });
+        let task = cx.background_executor().spawn(async move { work(&mut |p| progress.store(p.to_bits(), std::sync::atomic::Ordering::Relaxed)) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |v, window, cx| {
-                v.tools.busy = false;
+                v.end_busy(cx);
                 // The window took no input meanwhile, so the document is still the active one; if it went, the result
                 // has nowhere to go.
                 if v.active.map(|i| v.docs[i].id) == started_on {
@@ -684,8 +814,11 @@ impl PhotoEditorWindow {
             EditorCommand::PathToVectorMask => self.run_panel(|d| Ok(crate::panel_commands::path_to_vector_mask(d)), window, cx),
             EditorCommand::RotateCanvasOrLayer { degrees, canvas } => self.rotate_canvas_or_layer(degrees, canvas, window, cx),
             EditorCommand::PlaceIntoFrame => self.place_into_frame(window, cx),
-            // The gradient editor comes with #122 part 7c.
-            other => log::warn!("Photo editor: {other:?} needs a dialog that is not ported yet"),
+            EditorCommand::EditGradient => {
+                if !Self::dialog_open(window, cx) && !self.tools.busy {
+                    self.edit_tool_gradient(window, cx);
+                }
+            }
         }
     }
 

@@ -1331,7 +1331,7 @@ named_enum! {
 
 /// Options for Analyze image (`ShareX.Tools.AIOptions`). The API keys are kept as typed: ShareX encrypts
 /// `JsonEncrypt` fields in `UploadersConfig.json` only, and these are in the task settings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AIOptions {
     #[serde(rename = "Provider")]
@@ -1364,6 +1364,29 @@ pub struct AIOptions {
     pub auto_copy_result: bool,
     #[serde(flatten)]
     pub other: Other,
+}
+
+impl std::fmt::Debug for AIOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |s: &str| if s.is_empty() { "" } else { "<redacted>" };
+        f.debug_struct("AIOptions")
+            .field("provider", &self.provider)
+            .field("openai_api_key", &redact(&self.openai_api_key))
+            .field("openai_model", &self.openai_model)
+            .field("openai_custom_url", &self.openai_custom_url)
+            .field("openai_reasoning_effort", &self.openai_reasoning_effort)
+            .field("openai_verbosity", &self.openai_verbosity)
+            .field("gemini_api_key", &redact(&self.gemini_api_key))
+            .field("gemini_model", &self.gemini_model)
+            .field("openrouter_api_key", &redact(&self.openrouter_api_key))
+            .field("openrouter_model", &self.openrouter_model)
+            .field("input", &self.input)
+            .field("auto_start_region", &self.auto_start_region)
+            .field("auto_start_analyze", &self.auto_start_analyze)
+            .field("auto_copy_result", &self.auto_copy_result)
+            .field("other_len", &self.other.len())
+            .finish()
+    }
 }
 
 impl Default for AIOptions {
@@ -2114,5 +2137,20 @@ mod image_capture_tools_tests {
         assert_eq!(renamed.service_links, defaults.service_links);
         let null_links: TaskSettingsCapture = serde_json::from_str(r#"{"OCROptions":null}"#).unwrap();
         assert_eq!(null_links.ocr_options, OcrOptions::default());
+    }
+
+    #[test]
+    fn ai_options_debug_redacts_api_keys() {
+        let opts = AIOptions {
+            openai_api_key: "sk-openai-secret".into(),
+            gemini_api_key: "AIza-gemini-secret".into(),
+            openrouter_api_key: "sk-or-secret".into(),
+            ..AIOptions::default()
+        };
+        let dbg = format!("{opts:?}");
+        assert!(dbg.contains("gpt-5-mini"));
+        for secret in ["sk-openai-secret", "AIza-gemini-secret", "sk-or-secret"] {
+            assert!(!dbg.contains(secret), "leaked {secret} in {dbg}");
+        }
     }
 }
