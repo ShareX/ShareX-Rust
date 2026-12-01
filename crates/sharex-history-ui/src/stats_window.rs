@@ -1126,7 +1126,11 @@ impl Render for StatsView {
                 page = page.child(card(&p).p(px(24.0)).flex().justify_center().child(hint(text, &p)));
             }
         }
-        let tooltip = self.hover.as_ref().map(|(_, pos, text)| (*pos, sharex_ui::tooltip::Tooltip::content(SharedString::from(text.clone()), window, cx)));
+        // `StatsChartControl.UpdateHover` opens a `ToolTip` on the chart at once, where the pointer is: Fluent's look, its
+        // text SemiBold (the chart isn't a `Button`), 20px below the pointer (measured on the C# app: the 03:00 bar's
+        // tooltip at the pointer's x and 20 below it).
+        let tip_style = sharex_ui::tooltip::TooltipStyle::theme(sharex_ui::Theme::get(cx)).with_weight(FontWeight::SEMIBOLD);
+        let tooltip = self.hover.as_ref().map(|(_, pos, text)| (*pos, sharex_ui::tooltip::Tooltip::content_styled(SharedString::from(text.clone()), tip_style.clone(), window, cx)));
         let scroll = sharex_ui::focus::keyed_scroll("stats-window", window, cx);
         sharex_ui::focus::scroll_viewer(div(), &scroll)
             .id("stats-window")
@@ -1167,6 +1171,8 @@ impl Render for StatsView {
             })
             .child(page)
             .vertical_scroll_bar(&scroll, cx)
-            .when_some(tooltip, |d, (pos, view)| d.child(gpui::deferred(gpui::anchored().position(pos + point(px(12.0), px(18.0))).child(view)).with_priority(4)))
+            .when_some(tooltip, |d, (pos, view)| {
+                d.child(gpui::deferred(gpui::anchored().position(pos + point(px(0.0), px(sharex_ui::tooltip::POINTER_OFFSET))).child(view)).with_priority(4))
+            })
     }
 }
