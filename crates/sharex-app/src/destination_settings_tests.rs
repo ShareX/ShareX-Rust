@@ -35,7 +35,11 @@ fn window_texts() -> Vec<String> {
             }
         }
     }
-    for source in [include_str!("destination_settings.rs"), include_str!("destination_accounts.rs")] {
+    for source in [
+        include_str!("destination_settings.rs"),
+        include_str!("destination_accounts.rs"),
+        include_str!("destination_providers.rs"),
+    ] {
         for name in code(source).split("s::").skip(1).map(|rest| rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap()) {
             if let Some(text) = sharex_l10n::tr_name(s::CATALOG, name) {
                 texts.push(text.into());
@@ -70,6 +74,7 @@ fn the_window_never_touches_instances_or_routes() {
         ("destination_settings.rs", include_str!("destination_settings.rs")),
         ("destination_accounts.rs", include_str!("destination_accounts.rs")),
         ("destination_pages.rs", include_str!("destination_pages.rs")),
+        ("destination_providers.rs", include_str!("destination_providers.rs")),
     ] {
         let code = code(source);
         for forbidden in ["destination_routes", ".routes", "FileTypeRoute", "DestinationInstance", "save_instance", "secrets::"] {
@@ -173,11 +178,11 @@ fn s3_dependent_row_enablement_and_close_cleanup() {
 
     let mut ui = super::DestinationUiState::default();
     ui.s3_synced.insert("Bucket", "shots".into());
-    ui.s3_open_combo = Some("Endpoints");
+    ui.open_combo = Some("Endpoints");
     assert!(ui.s3_endpoint_selected("s3.eu-central-1.amazonaws.com").is_some());
     ui.close();
     assert!(ui.s3_synced.is_empty());
-    assert!(ui.s3_open_combo.is_none());
+    assert!(ui.open_combo.is_none());
     assert!(ui.s3_endpoint_choice.is_none());
 }
 
@@ -207,8 +212,187 @@ fn s3_endpoint_choice_retains_selection_across_manual_endpoint_edits() {
 
 #[test]
 fn s3_escape_only_consumes_when_unblocked_and_open() {
-    assert!(!super::should_close_s3_combo_on_escape("escape", false, false));
-    assert!(!super::should_close_s3_combo_on_escape("escape", true, true));
-    assert!(!super::should_close_s3_combo_on_escape("enter", false, true));
-    assert!(super::should_close_s3_combo_on_escape("escape", false, true));
+    assert!(!super::should_close_combo_on_escape("escape", false, false));
+    assert!(!super::should_close_combo_on_escape("escape", true, true));
+    assert!(!super::should_close_combo_on_escape("enter", false, true));
+    assert!(super::should_close_combo_on_escape("escape", false, true));
+}
+
+#[test]
+fn imgur_albums_formatting_selection_and_oauth_guards() {
+    use super::providers::{
+        imgur_album_label, imgur_album_status_text, oauth_ready_for_request, reconcile_imgur_selected_album,
+        selected_imgur_album_index,
+    };
+    use sharex_uploaders::config::ImgurAlbumData;
+    use sharex_uploaders::oauth::{OAuth2Info, OAuth2Token};
+
+    let titled = ImgurAlbumData { id: Some("id1".into()), title: Some("Vacation".into()), ..Default::default() };
+    let blank_title = ImgurAlbumData { id: Some("id2".into()), title: Some("   ".into()), ..Default::default() };
+    assert_eq!(imgur_album_label(&titled), "Vacation");
+    assert_eq!(imgur_album_label(&blank_title), "id2");
+
+    assert_eq!(imgur_album_status_text(0), tr(s::DestinationSettings_No_albums_loaded));
+    assert_eq!(imgur_album_status_text(1), tr(s::DestinationSettings_Album_count_loaded_singular).replace("{0}", "1"));
+    assert_eq!(imgur_album_status_text(3), tr(s::DestinationSettings_Album_count_loaded_plural).replace("{0}", "3"));
+
+    let albums = vec![titled.clone(), blank_title.clone()];
+    assert_eq!(selected_imgur_album_index(&albums, Some(&blank_title)), Some(1));
+    assert_eq!(reconcile_imgur_selected_album(&albums, Some(&blank_title)), Some(blank_title));
+    let missing = ImgurAlbumData { id: Some("gone".into()), title: Some("Gone".into()), ..Default::default() };
+    assert_eq!(reconcile_imgur_selected_album(&albums, Some(&missing)), None);
+
+    assert!(!oauth_ready_for_request(None));
+    let mut info = OAuth2Info::new("client", "secret");
+    info.token = Some(OAuth2Token { access_token: "$DPAPIEncrypted$abc".into(), refresh_token: "rt".into(), ..Default::default() });
+    assert!(!oauth_ready_for_request(Some(&info)));
+    info.token = Some(OAuth2Token { access_token: "at".into(), refresh_token: "rt".into(), ..Default::default() });
+    assert!(oauth_ready_for_request(Some(&info)));
+}
+
+#[test]
+fn onedrive_and_box_remote_folder_navigation_filter_and_guards() {
+    use super::providers::{
+        RemoteFolderItem, RemoteFolderState, RemoteProvider, box_folder_items_from_info, folder_count_status,
+        onedrive_items_from_list, selected_remote_folder_text, write_selected_remote_folder,
+    };
+    use sharex_uploaders::box_storage::BoxFileInfo;
+    use sharex_uploaders::config::{BoxFileEntry, OneDriveFileInfo, UploadersConfig};
+    use sharex_uploaders::onedrive::OneDriveFileList;
+
+    assert_eq!(folder_count_status(0), tr(s::DestinationSettings_No_child_folders));
+    assert_eq!(folder_count_status(1), tr(s::DestinationSettings_Folder_count_singular).replace("{0}", "1"));
+    assert_eq!(folder_count_status(2), tr(s::DestinationSettings_Folder_count_plural).replace("{0}", "2"));
+
+    let od_list = OneDriveFileList {
+        value: vec![
+            OneDriveFileInfo { id: "od-1".into(), name: "Shots".into(), web_url: None },
+            OneDriveFileInfo { id: "od-2".into(), name: "   ".into(), web_url: None },
+        ],
+    };
+    let od_items = onedrive_items_from_list(&od_list);
+    assert_eq!(od_items.len(), 2);
+    assert_eq!(od_items[1].name, tr(s::DestinationSettings_Unnamed_folder));
+
+    let box_info = BoxFileInfo {
+        entries: vec![
+            BoxFileEntry { entry_type: "file".into(), id: "f1".into(), name: "ignore.png".into(), ..Default::default() },
+            BoxFileEntry { entry_type: "folder".into(), id: "d1".into(), name: "Work".into(), ..Default::default() },
+            BoxFileEntry { entry_type: "folder".into(), id: "d2".into(), name: "".into(), ..Default::default() },
+        ],
+    };
+    let box_items = box_folder_items_from_info(&box_info);
+    assert_eq!(box_items.len(), 2);
+    assert_eq!(box_items[0].id, "d1");
+    assert_eq!(box_items[1].name, tr(s::DestinationSettings_Unnamed_folder));
+
+    let mut state = RemoteFolderState::new(RemoteProvider::Box);
+    assert_eq!(state.current().id, "0");
+    assert!(!state.can_go_back());
+    state.apply_children(box_items);
+    assert_eq!(state.status, folder_count_status(2));
+
+    state.list_selected = Some(0);
+    let opened = state.prepare_open_selected().expect("selected folder opens");
+    assert_eq!(opened.id, "d1");
+    assert!(state.can_go_back());
+
+    let back = state.prepare_back().expect("back pops stack");
+    assert_eq!(back.id, "0");
+    assert!(!state.can_go_back());
+
+    let mut cfg = UploadersConfig::default();
+    assert_eq!(selected_remote_folder_text(RemoteProvider::OneDrive, &cfg), tr(s::OneDrive_Root_folder));
+    write_selected_remote_folder(RemoteProvider::Box, &mut cfg, &RemoteFolderItem { id: "d1".into(), name: "Work".into() });
+    assert_eq!(cfg.box_selected_folder.id, "d1");
+    assert_eq!(selected_remote_folder_text(RemoteProvider::Box, &cfg), "Work");
+
+    let reset_root = state.prepare_root(RemoteProvider::Box);
+    write_selected_remote_folder(RemoteProvider::Box, &mut cfg, &reset_root);
+    assert_eq!(cfg.box_selected_folder.id, "0");
+    assert_eq!(selected_remote_folder_text(RemoteProvider::Box, &cfg), tr(s::DestinationSettings_Root_folder));
+
+    state.apply_not_connected();
+    assert_eq!(state.status, tr(s::DestinationSettings_Not_connected));
+}
+
+#[test]
+fn mega_lazy_tree_expand_retry_selection_and_cleanup() {
+    use super::providers::{MegaTreeState, MegaVisibleRow, mega_is_selected, mega_ready_for_request};
+    use sharex_uploaders::config::{MegaFolderInfo, UploadersConfig};
+
+    let mut cfg = UploadersConfig::default();
+    assert!(!mega_ready_for_request(&cfg));
+    cfg.mega_session_id = "$DPAPIEncrypted$xyz".into();
+    cfg.mega_master_key = "key".into();
+    assert!(!mega_ready_for_request(&cfg));
+    cfg.mega_session_id = "sid".into();
+    assert!(mega_ready_for_request(&cfg));
+
+    let mut tree = MegaTreeState::default();
+    // Initial root is collapsed with root selected when `MegaSelectedFolder.id` is empty.
+    assert!(mega_is_selected(&tree.node(0).unwrap().folder, &cfg.mega_selected_folder));
+    assert_eq!(tree.visible_rows().len(), 1);
+
+    // Expanding while disconnected leaves `loaded = false` with `"…"` placeholder and triggers no fetch.
+    assert!(tree.begin_expand(0, false).is_none());
+    let rows = tree.visible_rows();
+    assert_eq!(rows.len(), 2);
+    assert!(matches!(rows[1], MegaVisibleRow::Placeholder { parent_id: 0, label: "\u{2026}", .. }));
+    tree.collapse(0);
+
+    // Expanding while connected starts fetch; error restores placeholder so collapse+expand retries cleanly.
+    assert!(tree.begin_expand(0, true).is_some());
+    tree.apply_error(0);
+    assert!(!tree.node(0).unwrap().loaded);
+    tree.collapse(0);
+
+    assert!(tree.begin_expand(0, true).is_some());
+    tree.apply_loaded(
+        0,
+        vec![
+            MegaFolderInfo { id: "m1".into(), name: "Alpha".into() },
+            MegaFolderInfo { id: "m2".into(), name: "Beta".into() },
+        ],
+    );
+    let loaded_rows = tree.visible_rows();
+    assert_eq!(loaded_rows.len(), 3);
+    assert_eq!(loaded_rows[1].label(), "Alpha");
+    assert_eq!(loaded_rows[2].label(), "Beta");
+
+    // Selecting child node updates `MegaSelectedFolder`.
+    let child_folder = tree.node(1).unwrap().folder.clone();
+    cfg.mega_selected_folder = child_folder.clone();
+    assert!(mega_is_selected(&child_folder, &cfg.mega_selected_folder));
+    assert!(!mega_is_selected(&tree.node(0).unwrap().folder, &cfg.mega_selected_folder));
+
+    // Verify `forget("mega")` and `close()` reset transient states and cancel active requests.
+    let mut ui = super::DestinationUiState::default();
+    let g_imgur = ui.restart("imgur-albums");
+    let g_od = ui.restart("onedrive-folders");
+    let g_mega = ui.restart("mega-folders");
+    ui.imgur_status = Some("1 album loaded".into());
+    ui.open_combo = Some("ImgurAlbum");
+    ui.remote_folders.insert("onedrive", super::providers::RemoteFolderState::new(super::providers::RemoteProvider::OneDrive));
+    ui.mega_tree = tree;
+
+    let imgur_cancel = ui.cancel_flag("imgur-albums");
+    let od_cancel = ui.cancel_flag("onedrive-folders");
+    let mega_cancel = ui.cancel_flag("mega-folders");
+    assert!(ui.is_current("imgur-albums", g_imgur));
+    assert!(ui.is_current("onedrive-folders", g_od));
+    assert!(ui.is_current("mega-folders", g_mega));
+
+    ui.forget("mega");
+    assert!(mega_cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(!ui.is_current("mega-folders", g_mega));
+    assert_eq!(ui.mega_tree.nodes.len(), 1);
+
+    ui.close();
+    assert!(imgur_cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(od_cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(ui.open_combo.is_none());
+    assert!(ui.imgur_status.is_none());
+    assert!(ui.remote_folders.is_empty());
+    assert_eq!(ui.mega_tree.nodes.len(), 1);
 }

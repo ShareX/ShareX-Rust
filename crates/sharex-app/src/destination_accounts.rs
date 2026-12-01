@@ -287,7 +287,7 @@ fn strip_urls_for_status(line: &str) -> String {
     out
 }
 
-fn job(cx: &App, ui: &Entity<DestinationUiState>, page: &'static str) -> Job {
+pub(crate) fn job(cx: &App, ui: &Entity<DestinationUiState>, page: &'static str) -> Job {
     Job { proxy: crate::upload::job_proxy(&AppState::get(cx).config), cancel: ui.read(cx).cancel_flag(page), ..Default::default() }
 }
 
