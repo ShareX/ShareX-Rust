@@ -506,6 +506,8 @@ impl PhotoEditorWindow {
         if Self::dialog_open(window, cx) {
             return;
         }
+        let open = self.open_menu.as_ref().map(|(_, m)| m.clone());
+        crate::menu_keys::sync_menu_focus(self, open.as_ref(), cx);
         if change.others_down {
             self.menu_keys.keys.key_down();
         }
@@ -1300,27 +1302,36 @@ impl PhotoEditorWindow {
             return;
         }
         // An access key opens its menu (`_File`: Alt+F) as the menu bar's state says (not from a menu opened from the
-        // keyboard); not while the menu isn't shown (full screen), as the access keys skip what isn't visible.
+        // keyboard), after the window's own handler (`OnKeyDownTunnel` first: a gesture rebound to Alt+F runs);
+        // not while the menu isn't shown (full screen), as the access keys skip what isn't visible.
         // Not while a stroke or drag is on: the reference takes every other key then, before an access key can
         // open a menu that would outlast the drag.
+        let open = self.open_menu.as_ref().map(|(_, m)| m.clone());
+        crate::menu_keys::sync_menu_focus(self, open.as_ref(), cx);
         let alt = e.keystroke.modifiers.alt;
-        if alt && self.title_bar_shown() && !self.tools.pointer_down && self.menu_access_key(e, window, cx) {
-            cx.stop_propagation();
-            return;
-        }
+        let access = |v: &Self| alt && v.title_bar_shown() && !v.tools.pointer_down;
         if self.open_menu.is_some() {
+            // The open menu kept the keys it answers; Alt keys come through.
+            if access(self) && self.menu_access_key(e, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
-        // `IsTextInput`: keys typed in a text or number box, or in an open combo list, are theirs.
-        if typing || self.layers.blend_open() {
-            return;
-        }
-        // `if (IsTextEditing) { ...; return; }`: while a type layer is edited, keys are the text box's.
-        if self.text_editing.is_some() {
+        // `IsTextInput`: keys typed in a text or number box, or in an open combo list, are theirs; `if (IsTextEditing)
+        // { ...; return; }`: while a type layer is edited, keys are the text box's. The tunnel leaves them, so an access
+        // key still opens its menu.
+        if typing || self.layers.blend_open() || self.text_editing.is_some() {
+            if access(self) && self.menu_access_key(e, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         if self.run_shortcut(e, window, cx) {
             self.menu_keys.keys.window_took_key();
+            cx.stop_propagation();
+            return;
+        }
+        if access(self) && self.menu_access_key(e, window, cx) {
             cx.stop_propagation();
             return;
         }

@@ -225,6 +225,12 @@ impl PixelEditorWindow {
         self.menu_bar.open.is_some()
     }
 
+    /// Tells the menu bar whether the open menu's own items have the keyboard.
+    pub(crate) fn sync_menu_focus(&mut self, cx: &App) {
+        let open = self.menu_bar.open.as_ref().map(|(_, m)| m.clone());
+        menu_keys::sync_menu_focus(self, open.as_ref(), cx);
+    }
+
     /// Whether a header has the keyboard (the menu bar's keyboard mode, or a header pressed).
     pub(crate) fn menu_bar_has_keyboard(&self) -> bool {
         self.menu_bar.keyboard.keys.has_keyboard()
@@ -270,13 +276,13 @@ impl PixelEditorWindow {
     /// What the window's handler left of a key: the header that has the keyboard (`DefaultMenuInteractionHandler`),
     /// then the access keys. Returns whether it was taken.
     pub(crate) fn menu_bar_key(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.menu_bar.keyboard.keys.has_keyboard() {
-            if let Some(key) = menu_keys::Key::from_name(&keystroke.key) {
-                let (taken, requests) = self.menu_bar.keyboard.keys.key(key);
-                menu_keys::apply(self, requests, window, cx);
-                if taken {
-                    return true;
-                }
+        if self.menu_bar.keyboard.keys.has_keyboard()
+            && let Some(key) = menu_keys::Key::from_name(&keystroke.key)
+        {
+            let (taken, requests) = self.menu_bar.keyboard.keys.key(key);
+            menu_keys::apply(self, requests, window, cx);
+            if taken {
+                return true;
             }
         }
         self.menu_access_key(keystroke, window, cx)

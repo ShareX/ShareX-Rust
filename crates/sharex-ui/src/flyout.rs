@@ -992,6 +992,11 @@ impl FlyoutMenu {
     }
 
     /// Whether `point` is on this menu or one of its open submenus (for menus that close on a press outside them).
+    /// Whether one of the menu's items (at any level) has the keyboard's highlight, rather than the menu itself.
+    pub fn row_focused(&self) -> bool {
+        self.shared.borrow().nav.focus().is_some()
+    }
+
     pub fn contains(&self, point: gpui::Point<Pixels>, cx: &App) -> bool {
         self.bounds.get().is_some_and(|b| b.contains(&point))
             || matches!(&self.open_child, Some((_, OpenSubmenu::Menu(m))) if m.read(cx).contains(point, cx))

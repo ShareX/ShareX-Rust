@@ -705,7 +705,9 @@ impl PixelEditorWindow {
     /// popup's keys through the window (measured in the C# app: Down changes the layer and Ctrl+S saves with the File
     /// menu open). What it leaves goes on to the menu.
     fn key_down_capture(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // `AccessKeyHandler.OnPreviewKeyDown` hears every key the window's handler doesn't take.
+        // `AccessKeyHandler.OnPreviewKeyDown` hears every key the window's handler doesn't take; keys from the open
+        // menu's items aren't the window's.
+        self.sync_menu_focus(cx);
         self.menu_bar.keyboard.keys.key_down();
         // While work runs the window swallows every key (`IsBusy`: `e.Handled = true`).
         if self.is_busy() {
@@ -787,6 +789,7 @@ impl PixelEditorWindow {
     /// the C# editor, #871); in a text box Alt still shows the access keys.
     fn modifiers_changed(&mut self, e: &gpui::ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
         let change = self.menu_bar.keyboard.modifiers(e.modifiers);
+        self.sync_menu_focus(cx);
         if change.others_down {
             self.menu_bar.keyboard.keys.key_down();
         }

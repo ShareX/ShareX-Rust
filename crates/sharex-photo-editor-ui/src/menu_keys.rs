@@ -342,16 +342,14 @@ impl MenuKeys {
     /// while the menu bar is in use, it is selected.
     pub fn header_entered(&mut self, index: usize) -> Vec<Request> {
         let mut out = Vec::new();
+        // A header selected while the menu bar is in use takes the keyboard (`MenuItem.IsSelectedChanged` focuses it).
         match self.submenu {
             Some(open) if open != index => {
-                // The keyboard in the menu that closes is left on its header.
-                if self.focus == Focus::Popup {
-                    self.focus = Focus::Header(open);
-                }
+                self.select_header(index, false, &mut out);
                 self.open_submenu(index, false, &mut out);
             }
             Some(_) => {}
-            None if self.open => self.selected = Some(index),
+            None if self.open => self.select_header(index, false, &mut out),
             None => {}
         }
         out
@@ -385,6 +383,14 @@ impl MenuKeys {
             out.push(Request::RestoreFocus);
         }
         out
+    }
+
+    /// An item of the open menu has the keyboard now (a key or the pointer moved it there in the menu itself): keys
+    /// from there aren't the window's (`IsFocusWithinOwner`).
+    pub fn menu_row_focused(&mut self) {
+        if self.submenu.is_some() {
+            self.focus = Focus::Popup;
+        }
     }
 
     /// The window lost the activation (`WindowDeactivated` closes the menu; a header keeps the keyboard).
@@ -584,9 +590,7 @@ pub trait MenuBarHost: Sized + 'static {
 
 /// Does what the state asked for.
 pub fn apply<H: MenuBarHost>(host: &mut H, requests: Vec<Request>, window: &mut Window, cx: &mut Context<H>) {
-    if requests.is_empty() {
-        return;
-    }
+    // The state may have changed without asking for anything (Escape ends the menu bar's use): redraw either way.
     for request in requests {
         match request {
             Request::Open { index, first } => host.show_menu(index, first, window, cx),
@@ -622,6 +626,13 @@ pub fn sync<H: MenuBarHost>(host: &mut H, window: &mut Window, cx: &mut Context<
     let kb = host.menu_bar_keyboard();
     if kb.keys.has_keyboard() && kb.keys.submenu().is_none() && !kb.focus.is_focused(window) {
         kb.keys.focus_lost();
+    }
+}
+
+/// Tells the state whether the open menu's own items have the keyboard, before a key or Alt is handled.
+pub fn sync_menu_focus<H: MenuBarHost>(host: &mut H, menu: Option<&gpui::Entity<sharex_ui::flyout::FlyoutMenu>>, cx: &App) {
+    if menu.is_some_and(|m| m.read(cx).row_focused()) {
+        host.menu_bar_keyboard().keys.menu_row_focused();
     }
 }
 
@@ -761,7 +772,7 @@ mod tests {
     fn arrows_home_and_end_move_along_the_headers_and_wrap() {
         let mut m = MenuKeys::new(N);
         tap(&mut m);
-        assert_eq!(m.key(Key::Left).0, true);
+        assert!(m.key(Key::Left).0);
         assert_eq!(m.look(8), Look::Selected { adorner: false });
         m.key(Key::Right);
         assert_eq!(m.focus(), Focus::Header(0));
@@ -772,7 +783,7 @@ mod tests {
         m.key(Key::End);
         assert_eq!(m.focus(), Focus::Header(8));
         // Page Up and Page Down do nothing; the mode stays.
-        assert_eq!(m.key(Key::PageDown).0, false);
+        assert!(!m.key(Key::PageDown).0);
         assert_eq!(m.focus(), Focus::Header(8));
     }
 
@@ -899,7 +910,7 @@ mod tests {
         m.pointer_down(false);
         assert!(!m.is_open());
         assert_eq!(m.focus(), Focus::Elsewhere);
-        assert_eq!(m.key(Key::Right).0, false);
+        assert!(!m.key(Key::Right).0);
         // A header selected after the mode ended loses its selection too.
         let mut m = MenuKeys::new(N);
         tap(&mut m);
@@ -912,8 +923,8 @@ mod tests {
     #[test]
     fn letters_open_menus_with_alt_or_in_the_mode() {
         let mut m = MenuKeys::new(N);
-        assert_eq!(m.access_key(false, false, &[0]).0, false);
-        assert_eq!(m.access_key(true, true, &[0]).0, false);
+        assert!(!m.access_key(false, false, &[0]).0);
+        assert!(!m.access_key(true, true, &[0]).0);
         let (taken, out) = m.access_key(true, false, &[1]);
         assert!(taken);
         assert_eq!(out, vec![Request::Open { index: 1, first: true }]);
@@ -922,7 +933,7 @@ mod tests {
         tap(&mut m);
         assert_eq!(m.access_key(false, false, &[2]).1, vec![Request::Open { index: 2, first: true }]);
         // Not from inside an open menu.
-        assert_eq!(m.access_key(true, false, &[3]).0, false);
+        assert!(!m.access_key(true, false, &[3]).0);
         assert_eq!(m.submenu(), Some(2));
     }
 
@@ -931,7 +942,7 @@ mod tests {
         let mut m = MenuKeys::new(N);
         m.alt_down(false);
         m.key_down();
-        assert_eq!(m.access_key(true, false, &[4, 6]).0, true);
+        assert!(m.access_key(true, false, &[4, 6]).0);
         assert_eq!(m.look(4), Look::Selected { adorner: true });
         assert_eq!(m.submenu(), None);
         m.key_down();
@@ -998,14 +1009,32 @@ mod tests {
     fn the_pointer_switches_open_menus_and_follows_in_the_mode() {
         let mut m = MenuKeys::new(N);
         m.header_pressed(0);
-        assert_eq!(m.header_entered(3), vec![Request::Open { index: 3, first: false }]);
+        assert_eq!(m.header_entered(3), vec![Request::FocusBar, Request::Open { index: 3, first: false }]);
         assert_eq!(m.submenu(), Some(3));
+        assert_eq!(m.focus(), Focus::Header(3));
+        // In the mode the header pointed at is selected and takes the keyboard: Down opens it.
         let mut m = MenuKeys::new(N);
         tap(&mut m);
         m.header_entered(2);
         assert_eq!(m.look(2), Look::Selected { adorner: false });
+        assert_eq!(m.focus(), Focus::Header(2));
         m.header_left(2);
         assert_eq!(m.look(2), Look::Selected { adorner: false });
+        assert_eq!(m.key(Key::Down).1, vec![Request::Open { index: 2, first: true }]);
+    }
+
+    #[test]
+    fn an_item_of_a_pressed_menu_taking_the_keyboard_keeps_alt_from_closing_it() {
+        let mut m = MenuKeys::new(N);
+        m.header_pressed(0);
+        m.menu_row_focused();
+        assert!(m.alt_down(false).is_empty());
+        assert_eq!(m.submenu(), Some(0));
+        assert!(!m.has_keyboard());
+        // Nothing open: nothing to focus.
+        let mut m = MenuKeys::new(N);
+        m.menu_row_focused();
+        assert_eq!(m.focus(), Focus::Elsewhere);
     }
 
     #[test]
