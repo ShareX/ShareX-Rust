@@ -670,6 +670,17 @@ fn push_reversed(pb: &mut PathBuilder, path: &Path) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_family_fontconfig_only_substitutes_is_not_installed() {
+        // On a Linux machine without Arial, fontconfig's metric aliases match it to Liberation Sans; the tests that
+        // compare text with C#'s Arial must then skip (#997). A family is installed when the font list has its name.
+        for family in ["Arial", "Times New Roman", "Courier New", "Helvetica", "Segoe UI"] {
+            if Font::family_exists(family) {
+                assert!(families().iter().any(|f| f.eq_ignore_ascii_case(family)), "{family} exists but isn't in the font list");
+            }
+        }
+    }
+
     /// Whether a family gives a face of its own, not a fallback, in every style the text layer asks for.
     fn resolves_family(family: &str) -> bool {
         [(false, false), (true, false), (false, true), (true, true)].into_iter().all(|(bold, italic)| resolve(family, bold, italic).is_some())
