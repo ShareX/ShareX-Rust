@@ -505,11 +505,9 @@ impl Strike {
                 let indices = std::slice::from_raw_parts(r.glyphIndices, count as usize);
                 let advances = (!r.glyphAdvances.is_null()).then_some(r.glyphAdvances);
                 let offsets = (!r.glyphOffsets.is_null()).then_some(r.glyphOffsets);
-                let Some(outline) = outline_of(face, |sink| {
+                let outline = outline_of(face, |sink| {
                     face.GetGlyphRunOutline(r.fontEmSize, indices.as_ptr(), advances, offsets, count, r.isSideways.as_bool(), r.bidiLevel % 2 != 0, sink)
-                }) else {
-                    return None;
-                };
+                })?;
                 let color = match current.paletteIndex {
                     0xFFFF => None,
                     i => Some(self.palette.get(i as usize).copied().unwrap_or([0, 0, 0, 255])),
