@@ -446,7 +446,8 @@ fn connect_google(ui: &Entity<DestinationUiState>, page: &'static str, provider:
     report(ui, page, tr(s::DestinationSettings_Authorization_page_opened), None, cx);
 }
 
-/// Flickr and Photobucket (OAuth 1.0a).
+/// Flickr and Photobucket (OAuth 1.0a). Photobucket's old API does not answer on HTTPS, so that page
+/// explains that and only offers Disconnect.
 fn oauth1_card(page: &'static str, photobucket: bool, ui: &Entity<DestinationUiState>) -> Card {
     let status = status_row(ui, page, s::DestinationSettings_Status, move |cx| {
         let config = &AppState::get(cx).uploaders;
@@ -454,6 +455,23 @@ fn oauth1_card(page: &'static str, photobucket: bool, ui: &Entity<DestinationUiS
         let connected = info.as_ref().is_some_and(OAuthInfo::is_authorized);
         (connected_text(connected).into(), Some(connected))
     });
+    if photobucket {
+        let clear = ui.clone();
+        return Card::new(
+            tr(s::DestinationSettings_Account),
+            vec![
+                status,
+                Row::hint(image_hosts::PHOTOBUCKET_UNAVAILABLE),
+                Row::buttons(vec![button(s::DestinationSettings_Disconnect, move |cx| {
+                    let config = &mut AppState::get_mut(cx).uploaders;
+                    config.photobucket_oauth_info = signed_out_v1(config.photobucket_oauth_info.as_ref());
+                    config.photobucket_account_info = None;
+                    clear.update(cx, |ui, _| ui.forget(page));
+                    cx.refresh_windows();
+                })]),
+            ],
+        );
+    }
     let (open, complete, clear) = (ui.clone(), ui.clone(), ui.clone());
     Card::new(
         tr(s::DestinationSettings_Account),
@@ -461,16 +479,11 @@ fn oauth1_card(page: &'static str, photobucket: bool, ui: &Entity<DestinationUiS
             status,
             own_box(ui, page, "code", s::DestinationSettings_Verification_code),
             Row::buttons(vec![
-                button(s::DestinationSettings_Open_authorization_page, move |cx| open_oauth1_page(&open, page, photobucket, cx)),
-                button(s::DestinationSettings_Complete_authorization, move |cx| complete_oauth1(&complete, page, photobucket, cx)),
+                button(s::DestinationSettings_Open_authorization_page, move |cx| open_oauth1_page(&open, page, false, cx)),
+                button(s::DestinationSettings_Complete_authorization, move |cx| complete_oauth1(&complete, page, false, cx)),
                 button(s::DestinationSettings_Disconnect, move |cx| {
                     let config = &mut AppState::get_mut(cx).uploaders;
-                    if photobucket {
-                        config.photobucket_oauth_info = signed_out_v1(config.photobucket_oauth_info.as_ref());
-                        config.photobucket_account_info = None;
-                    } else {
-                        config.flickr_oauth_info = signed_out_v1(config.flickr_oauth_info.as_ref());
-                    }
+                    config.flickr_oauth_info = signed_out_v1(config.flickr_oauth_info.as_ref());
                     clear.update(cx, |ui, _| ui.forget(page));
                     cx.refresh_windows();
                 }),
