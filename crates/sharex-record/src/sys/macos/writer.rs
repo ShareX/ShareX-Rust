@@ -286,7 +286,7 @@ impl AvAssetWriterEncoder {
         timestamp_ns: i64,
     ) -> Result<bool> {
         self.check_writer_status()?;
-        let pts = CMTimeMake(timestamp_ns.max(0), 1_000_000_000);
+        let pts = unsafe { CMTimeMake(timestamp_ns.max(0), 1_000_000_000) };
         if !self.session_started {
             unsafe { self.writer.startSessionAtSourceTime(pts) };
             self.session_started = true;
@@ -369,7 +369,7 @@ impl AvAssetWriterEncoder {
             bail!("CMBlockBufferReplaceDataBytes failed with OSStatus {status}.");
         }
 
-        let pts = CMTimeMake(first_frame.max(0), AudioMixer::SAMPLE_RATE as i32);
+        let pts = unsafe { CMTimeMake(first_frame.max(0), AudioMixer::SAMPLE_RATE as i32) };
         let mut sbuf_ptr: *mut CMSampleBuffer = null_mut();
         let status = unsafe {
             CMAudioSampleBufferCreateReadyWithPacketDescriptions(
