@@ -20,7 +20,8 @@ pub struct TaskItem {
     pub url: Option<String>,
     pub status: TaskStatus,
     pub error: Option<String>,
-    /// The captured image, for the thumbnail and the task actions.
+    /// The captured image, for the thumbnail until the task has an image file. `None` once a finished task's image
+    /// file is on disk (`release_image`).
     pub image: Option<Arc<image::RgbaImage>>,
     pub thumbnail_file: Option<PathBuf>,
     pub started: chrono::DateTime<chrono::Local>,
@@ -525,6 +526,8 @@ pub(crate) fn release_image(id: u64, cx: &mut App) {
     release_listed_image(&mut AppState::get_mut(cx).tasks, id);
 }
 
+/// The file test is the one `MainWindow::task_thumbnail` uses to read the thumbnail from the file instead of the image,
+/// so the two must stay the same.
 fn release_listed_image(tasks: &mut [TaskItem], id: u64) {
     if let Some(t) = tasks.iter_mut().find(|t| t.id == id)
         && t.file_path.as_deref().is_some_and(|p| sharex_core::files::is_image_file(p) && p.is_file())
@@ -587,9 +590,9 @@ fn after_ocr(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delet
                 }
             }
             add_to_history(&item, "Image", "", &metadata, cx);
-            crate::main_window::refresh(cx);
             notify_capture_done(&item, &task, cx);
             release_image(item.id, cx);
+            crate::main_window::refresh(cx);
         }
     }
 }
@@ -760,25 +763,7 @@ mod tests {
     }
 
     fn captured(id: u64, file_path: Option<PathBuf>) -> TaskItem {
-        TaskItem {
-            id,
-            file_name: String::new(),
-            file_path,
-            url: None,
-            status: TaskStatus::Completed,
-            error: None,
-            image: Some(Arc::new(image::RgbaImage::new(4, 4))),
-            thumbnail_file: None,
-            started: chrono::Local::now(),
-            data_kind: sharex_uploaders::DataKind::Image,
-            host: String::new(),
-            thumbnail_url: None,
-            deletion_url: None,
-            shortened_url: None,
-            progress: None,
-            upload_cancel: None,
-            upload_result: None,
-        }
+        TaskItem { id, status: TaskStatus::Completed, image: Some(Arc::new(image::RgbaImage::new(4, 4))), ..item(file_path) }
     }
 
     #[test]
@@ -805,11 +790,13 @@ mod tests {
         }
         let kept: Vec<bool> = tasks.iter().map(|t| t.image.is_some()).collect();
         assert_eq!(kept, [false, true, true, true, true], "only task 1 had its image released; task 5 was not asked");
-        // A toast still showing the image keeps its own reference.
+        // A toast still showing the image keeps its own reference, and is then the only one left.
         let shown = tasks[4].image.clone().unwrap();
         release_listed_image(&mut tasks, 5);
         assert!(tasks[4].image.is_none());
-        assert_eq!(shown.dimensions(), (4, 4));
+        assert_eq!((shown.dimensions(), Arc::strong_count(&shown)), ((4, 4), 1));
+        // A task no longer listed changes nothing.
+        release_listed_image(&mut tasks, 99);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
