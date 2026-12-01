@@ -877,6 +877,11 @@ pub fn stroke_path_color(pixmap: &mut tiny_skia::Pixmap, path: &tiny_skia::Path,
 
 /// `SKCanvas.DrawBitmap(source, x, y)`: the source drawn source-over at a whole-pixel offset.
 pub fn draw_bitmap(pixmap: &mut tiny_skia::Pixmap, source: &RgbaImage, x: i32, y: i32) {
+    draw_bitmap_mut(&mut pixmap.as_mut(), source, x, y);
+}
+
+/// [`draw_bitmap`] onto a pixmap view (a canvas's pixels, [`canvas_pixmap`]).
+pub fn draw_bitmap_mut(pixmap: &mut tiny_skia::PixmapMut, source: &RgbaImage, x: i32, y: i32) {
     let src = to_pixmap(source);
     pixmap.draw_pixmap(x, y, src.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
 }

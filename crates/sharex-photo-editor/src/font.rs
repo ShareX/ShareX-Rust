@@ -6,7 +6,7 @@
 //! Fonts come from the system font database (`fontdb`, through `cosmic-text`), loaded once; #701 proposes sharing
 //! `sharex-render`'s instead. Which families there are and which face a family name gives follow C#'s
 //! `SKFontManager.Default` where the system's font manager decides it (`crate::sys`): DirectWrite on Windows, and
-//! fontconfig's default face on Linux.
+//! fontconfig on Linux.
 
 use std::collections::HashMap;
 use std::path::Path as FilePath;
@@ -57,7 +57,8 @@ type Resolved = (fontdb::ID, Vec<([u8; 4], f32)>, Option<GlyphFace>);
 
 /// The face a family gives in a style, as `SKTypeface.FromFamilyName` finds it before any fallback: the system font
 /// manager's match where it decides (DirectWrite on Windows: its family names, ignoring case, and
-/// `GetFirstMatchingFont`), the font database's otherwise. `None` when the family isn't there. Remembered per name
+/// `GetFirstMatchingFont`; fontconfig's `FcFontMatch` on Linux, kept when it has the family), the font database's
+/// otherwise. `None` when the family isn't there. Remembered per name
 /// and style.
 fn resolve(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
     static CACHE: OnceLock<Mutex<HashMap<(String, bool, bool), Option<Resolved>>>> = OnceLock::new();
@@ -66,7 +67,7 @@ fn resolve(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
     if let Some(found) = cache.lock().unwrap().get(&key) {
         return found.clone();
     }
-    let found = match sys::match_face(family, bold, italic) {
+    let found = match sys::match_face(family, bold, italic, &|s| face_of(s).is_some()) {
         Some(system) => system.and_then(|s| face_of(&s).map(|id| (id, s.axes, s.glyphs))),
         None => query(family, bold, italic).map(|id| (id, Vec::new(), None)),
     };
@@ -117,14 +118,19 @@ fn style(italic: bool) -> Style {
 
 /// The installed families, ordered as .NET's `StringComparer.OrdinalIgnoreCase` orders them
 /// (`SKFontManager.Default.FontFamilies`, as the Type tools list them): the system font manager's families where it
-/// lists them (DirectWrite on Windows), else each face's first family name in the font database, each once. Loaded
-/// once.
+/// lists them (DirectWrite on Windows; on Linux every family name of every font fontconfig has, so a font's legacy,
+/// typographic and localised names each appear), else each face's first family name in the font database, each once.
+/// Loaded once.
 pub fn families() -> &'static [String] {
     static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
     FAMILIES.get_or_init(|| {
         if let Some(mut names) = sys::font_families() {
             // `OrderBy` keeps names that compare equal in the font manager's order.
-            names.sort_by(|a, b| upper_utf16(a).cmp(&upper_utf16(b)));
+            if sys::ordinal_ignore_case_by_scalar() {
+                names.sort_by_cached_key(|n| upper_scalars(n));
+            } else {
+                names.sort_by(|a, b| upper_utf16(a).cmp(&upper_utf16(b)));
+            }
             return names;
         }
         let mut names: Vec<String> = database().faces().filter_map(|f| f.families.first().map(|(n, _)| n.clone())).collect();
@@ -147,6 +153,46 @@ fn upper_utf16(s: &str) -> Vec<u16> {
         .collect::<String>()
         .encode_utf16()
         .collect()
+}
+
+/// A string as .NET's ICU `OrdinalIgnoreCase` (`OrdinalCasing.CompareStringIgnoreCase`, used where .NET doesn't run on
+/// NLS) compares it: each character upper-cased as [`icu_ordinal_upper`] does, and a character outside the Basic
+/// Multilingual Plane (a surrogate pair) after every character inside it, whatever their values; pairs compare by their
+/// upper-cased scalar values.
+fn upper_scalars(s: &str) -> Vec<(bool, u32)> {
+    s.chars().map(|c| (c as u32 > 0xFFFF, icu_ordinal_upper(c) as u32)).collect()
+}
+
+/// .NET's ordinal upper-casing over ICU: in the Basic Multilingual Plane the installed ICU's simple uppercase mapping
+/// (`u_toupper`, read from the same library .NET loads, so a character one Unicode version cases and another doesn't
+/// sorts as C# sorts it on that machine), except that U+0131 (dotless i) and U+017F (long s) stay as they are
+/// (`GlobalizationNative_InitOrdinalCasingPage`); outside it .NET's own tables (`CharUnicodeInfo.ToUpper`), for which
+/// Rust's stand in.
+fn icu_ordinal_upper(c: char) -> char {
+    match c {
+        '\u{0131}' | '\u{017F}' => c,
+        _ if (c as u32) <= 0xFFFF => sys::icu_simple_upper(c).unwrap_or_else(|| simple_upper(c)),
+        _ => simple_upper(c),
+    }
+}
+
+/// The simple uppercase mapping from Rust's tables: Rust gives the full mapping, which agrees with the simple one
+/// wherever that is a single character; that leaves the Greek letters with ypogegrammeni, whose full mapping is two
+/// characters and simple mapping the letter with prosgegrammeni.
+fn simple_upper(c: char) -> char {
+    match c {
+        '\u{1F80}'..='\u{1F87}' | '\u{1F90}'..='\u{1F97}' | '\u{1FA0}'..='\u{1FA7}' => char::from_u32(c as u32 + 8).unwrap_or(c),
+        '\u{1FB3}' => '\u{1FBC}',
+        '\u{1FC3}' => '\u{1FCC}',
+        '\u{1FF3}' => '\u{1FFC}',
+        _ => {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(single), None) => single,
+                _ => c,
+            }
+        }
+    }
 }
 
 /// `StringComparer.OrdinalIgnoreCase`, with an ordinal tie-break so equal names sit together.
@@ -628,15 +674,121 @@ mod tests {
         [(false, false), (true, false), (false, true), (true, true)].into_iter().all(|(bold, italic)| resolve(family, bold, italic).is_some())
     }
 
+    /// Whether the system font manager gives no face the font database can read for a listed family in a style: Skia
+    /// rejects its match (a configuration rule renamed the font), or every face it could take is in a format the font
+    /// database can't read (Type 1 or bitmap only on Linux, DIFFERENCES.md D094). The default face draws it then.
+    fn system_falls_back(family: &str, bold: bool, italic: bool) -> bool {
+        sys::may_list_unmatched_families() && matches!(sys::match_face(family, bold, italic, &|s| face_of(s).is_some()), Some(None))
+    }
+
     #[test]
     fn every_listed_family_draws_with_its_own_face() {
         // Each name the Type tools list resolves to a face of that family in every style the text layer asks for, not
         // to the fallback: on Windows the DirectWrite names too (style words dropped from legacy names, typographic
-        // families, packaged fonts, variable fonts' named instances).
+        // families, packaged fonts, variable fonts' named instances). A family the system font manager itself draws
+        // with the default face is left out (the next test checks those).
         let names = families();
         println!("{} families: {}", names.len(), names.join(" | "));
-        let missing: Vec<&String> = names.iter().filter(|n| !resolves_family(n)).collect();
+        let styles = [(false, false), (true, false), (false, true), (true, true)];
+        let (fall_back, own): (Vec<&String>, Vec<&String>) = names.iter().partition(|n| styles.iter().any(|&(b, i)| system_falls_back(n, b, i)));
+        println!("drawn with the default face by the system font manager: {fall_back:?}");
+        let missing: Vec<&String> = own.into_iter().filter(|n| !resolves_family(n)).collect();
         assert!(missing.is_empty(), "families that fall back: {missing:?}");
+    }
+
+    #[test]
+    fn every_listed_family_draws_with_the_system_font_managers_face() {
+        // On Linux every family value fontconfig has is listed (#939), and each must draw with the face Skia's
+        // `onMatchFamilyStyle` gives for it: the legacy and localised names fontdb doesn't know too. Where that face is
+        // in a format the font database can't read, the next readable one fontconfig ranks; where there is none, or
+        // Skia takes no face, the default face (D094). On Windows the same holds for DirectWrite's match. Where the
+        // system doesn't decide (macOS, or Linux without fontconfig) there's nothing to check. With `SHAREX_FONT_DUMP`
+        // set, each Skia face is printed, to compare with `fc-match` outside the test.
+        let names = families();
+        let dump = std::env::var_os("SHAREX_FONT_DUMP").is_some();
+        let (mut checked, mut wrong, mut later, mut fallback) = (0, Vec::new(), Vec::new(), Vec::new());
+        for name in names {
+            for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                // Skia's own choice, whatever its format, and the face this takes.
+                let Some(first) = sys::match_face(name, bold, italic, &|_| true) else { continue };
+                let taken = sys::match_face(name, bold, italic, &|s| face_of(s).is_some()).flatten();
+                checked += 1;
+                let style = format!("{name} (bold {bold}, italic {italic})");
+                let want = match (&first, &taken) {
+                    (Some(first), Some(taken)) if face_of(first).is_some() => {
+                        if first != taken {
+                            wrong.push(format!("{style}: Skia's face {first:?} is readable but {taken:?} was taken"));
+                        }
+                        face_of(first)
+                    }
+                    (Some(first), Some(taken)) => {
+                        later.push(format!("{style}: {} for {}", taken.path.display(), first.path.display()));
+                        face_of(taken)
+                    }
+                    // DirectWrite matches every family it lists.
+                    _ if !sys::may_list_unmatched_families() => {
+                        wrong.push(format!("{style}: listed, but the system font manager gives no face"));
+                        None
+                    }
+                    _ => {
+                        fallback.push(style.clone());
+                        face_for("No Such Family 7f3a", bold, italic).map(|(id, _, _)| id)
+                    }
+                };
+                if dump {
+                    // File, face, and whether a variable font's named instance applies (fc-match's index high bits).
+                    let face = first.as_ref().map_or(String::new(), |f| format!("{}:{}:{}", f.path.display(), f.index, u8::from(!f.axes.is_empty())));
+                    println!("\nmatch\t{name}\t{bold}\t{italic}\t{face}");
+                }
+                let got = face_for(name, bold, italic).map(|(id, _, _)| id);
+                if want.is_none() || got != want {
+                    let drawn = got.and_then(|id| database().face(id)).map(|f| (f.source.clone(), f.index));
+                    wrong.push(format!("{style}: Skia {first:?}, drawn with {drawn:?}"));
+                }
+            }
+        }
+        println!(
+            "{} families, {checked} family and style matches checked; {} drawn with a later candidate:\n{}\n{} with the default face: {fallback:?}",
+            names.len(),
+            later.len(),
+            later.join("\n"),
+            fallback.len()
+        );
+        assert!(wrong.is_empty(), "{} names don't draw with the system's face:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn the_sort_key_upper_cases_as_the_installed_icu_does() {
+        // Where ICU is installed (Linux), every BMP character but dotless i and long s is upper-cased by it, so a
+        // character Rust's newer Unicode tables case and the machine's ICU doesn't (U+0277 in Rust 1.100 against ICU 78)
+        // sorts as C# sorts it there.
+        println!("ICU's uppercase of U+0277: {:?}, Rust's: {:?}", sys::icu_simple_upper('\u{0277}'), simple_upper('\u{0277}'));
+        for c in ['\u{0277}', 'a', '\u{1F80}', '\u{01C5}', '\u{FF41}'] {
+            if let Some(icu) = sys::icu_simple_upper(c) {
+                assert_eq!(icu_ordinal_upper(c), icu, "{c:?}");
+            }
+        }
+        assert_eq!((icu_ordinal_upper('\u{0131}'), icu_ordinal_upper('\u{017F}')), ('\u{0131}', '\u{017F}'));
+    }
+
+    #[test]
+    fn names_sort_as_dotnets_icu_ordinal_ignore_case_sorts_them() {
+        // `names.OrderBy(f => f, StringComparer.OrdinalIgnoreCase)` printed by .NET 10 in ICU mode for these names in
+        // this order: dotless i and long s aren't upper-cased (so they follow Z), the simple mapping makes U+1F80 equal
+        // U+1F88 and U+1FB3 equal U+1FBC (so the second letter decides), U+FF21 comes before every surrogate pair
+        // (UTF-16 code units order U+10400 first), and equal names keep their order.
+        let input = [
+            "\u{0131} Family", "\u{017F} Family", "Z Family", "\u{1F80} z", "\u{1F88} a", "\u{1FB3} z", "\u{1FBC} a", "\u{01C5} z", "\u{01C4} a",
+            "\u{10428} z", "\u{10400} a", "\u{10400}x", "\u{FF21}x", "abc", "AB", "\u{00DF} z", "SS z",
+        ];
+        let dotnet = [
+            "AB", "abc", "SS z", "Z Family", "\u{00DF} z", "\u{0131} Family", "\u{017F} Family", "\u{01C4} a", "\u{01C5} z", "\u{1F88} a", "\u{1F80} z",
+            "\u{1FBC} a", "\u{1FB3} z", "\u{FF21}x", "\u{10400} a", "\u{10428} z", "\u{10400}x",
+        ];
+        let mut names: Vec<String> = input.iter().map(|s| s.to_string()).collect();
+        names.sort_by_cached_key(|n| upper_scalars(n));
+        assert_eq!(names, dotnet);
+        assert!(upper_utf16("\u{10400}x") < upper_utf16("\u{FF21}x"));
     }
 
     #[test]

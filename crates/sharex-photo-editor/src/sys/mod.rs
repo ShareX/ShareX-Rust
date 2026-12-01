@@ -1,6 +1,6 @@
 //! The system's own font manager, where C#'s `SKFontManager.Default` uses one the font database (`fontdb`) can't stand
-//! in for: DirectWrite on Windows (the family list, and the face a family name and style give) and fontconfig on Linux
-//! (the default face for a family that isn't installed). Elsewhere, and when these aren't there, `crate::font` uses
+//! in for: DirectWrite on Windows and fontconfig on Linux (the family list, the face a family name and style give, and
+//! the default face for a family that isn't installed). Elsewhere, and when these aren't there, `crate::font` uses
 //! the font database alone. macOS, where C# uses CoreText's names, keeps the font database's (#878).
 
 use std::path::PathBuf;
@@ -9,6 +9,8 @@ use std::path::PathBuf;
 mod directwrite;
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
 mod fontconfig;
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+mod icu;
 
 /// A face as the system font manager names it: its file, the face in a collection, a variable font's axis values
 /// for a named instance (OpenType tag bytes, value), and the system's own face where Skia draws glyphs through it
@@ -154,17 +156,46 @@ impl SystemStrike {
 pub(crate) fn font_families() -> Option<Vec<String>> {
     #[cfg(windows)]
     return directwrite::families();
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    return fontconfig::families();
+    #[cfg(not(any(windows, all(unix, not(target_vendor = "apple"), not(target_os = "android")))))]
     None
 }
 
+/// Whether .NET's `StringComparer.OrdinalIgnoreCase` there compares by Unicode scalar with surrogate pairs last (ICU,
+/// as on Linux) rather than by UTF-16 code unit (NLS, which the ShareX host turns on for Windows).
+pub(crate) fn ordinal_ignore_case_by_scalar() -> bool {
+    cfg!(not(windows))
+}
+
+/// Whether the system font manager can list a family it then gives no face for: fontconfig can (a configuration rule
+/// renames the font, or the family is only in formats the font database can't read); DirectWrite matches every family
+/// it lists.
+#[cfg(test)]
+pub(crate) fn may_list_unmatched_families() -> bool {
+    cfg!(all(unix, not(target_vendor = "apple"), not(target_os = "android")))
+}
+
+/// The installed ICU's simple uppercase of a character, which .NET's ordinal casing uses where it runs on ICU (Linux);
+/// `None` elsewhere or without ICU.
+pub(crate) fn icu_simple_upper(c: char) -> Option<char> {
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    return icu::to_upper(c);
+    #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+    {
+        let _ = c;
+        None
+    }
+}
+
 /// Font files the system font manager uses that the font folders the font database reads may not hold: fonts installed
-/// by app packages on Windows, and fontconfig's default faces on Linux (its configuration can point anywhere).
+/// by app packages on Windows, and every readable font in fontconfig's sets on Linux (its configuration can point
+/// anywhere).
 pub(crate) fn font_files() -> Vec<PathBuf> {
     #[cfg(windows)]
     return directwrite::font_files();
     #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
-    return [(false, false), (true, false), (false, true), (true, true)].into_iter().filter_map(|(b, i)| fontconfig::default_face(b, i)).map(|f| f.path).collect();
+    return fontconfig::font_files();
     #[cfg(not(any(windows, all(unix, not(target_vendor = "apple"), not(target_os = "android")))))]
     Vec::new()
 }
@@ -176,13 +207,18 @@ pub(crate) fn path_key(path: &std::path::Path) -> String {
 }
 
 /// The face the system font manager takes for a family in a style (`SKTypeface.FromFamilyName`): `Some(None)` when it
-/// has no such family, `None` where the font database matches families instead.
-pub(crate) fn match_face(family: &str, bold: bool, italic: bool) -> Option<Option<SystemFace>> {
+/// has no such family, `None` where the font database matches families instead (macOS, or Linux without fontconfig's
+/// fonts). `usable` says whether the core can draw a face (fontconfig can give formats the font database can't read).
+pub(crate) fn match_face(family: &str, bold: bool, italic: bool, usable: &dyn Fn(&SystemFace) -> bool) -> Option<Option<SystemFace>> {
+    #[cfg(windows)]
+    let _ = usable;
     #[cfg(windows)]
     return Some(directwrite::match_face(family, bold, italic));
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    return fontconfig::available().then(|| fontconfig::match_face(family, bold, italic, usable));
+    #[cfg(not(any(windows, all(unix, not(target_vendor = "apple"), not(target_os = "android")))))]
     {
-        let _ = (family, bold, italic);
+        let _ = (family, bold, italic, usable);
         None
     }
 }
