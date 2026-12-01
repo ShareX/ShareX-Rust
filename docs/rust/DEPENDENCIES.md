@@ -51,6 +51,8 @@ workspace `Cargo.toml`.
 | `chrono-tz` | The custom time zone of the file naming patterns (`%y`, `%mo`, ... in the zone `TaskSettingsUpload.CustomTimeZone` names). | Embeds the IANA database, so the same zone ids resolve on Windows, macOS and Linux without system tz files; Windows ids from C#-written settings map through the CLDR table vendored in `crates/sharex-core/src/windows_time_zones.txt`. |
 | `log`, `env_logger`, `anyhow` | Logging and error context. | |
 | `icu_collator` (`sharex-tools`) | The Directory indexer's name order (TL-25, #162): files and folders sorted as .NET's culture `String.CompareTo` sorts them, so `ä` sorts with `a`, `café` before `cafz` and Cyrillic and CJK names in their own order instead of last by code point. | ICU4X, the same collation .NET uses on Linux and macOS (ICU) and the Unicode root collation behind its Windows results for these names; the `icu_*` 2.4 crates it builds on are already in the tree (through `url`'s IDNA), so it adds only `icu_collator`, its compiled data `icu_collator_data` and two tiny helpers (`utf16_iter`, `write16`). The alternative, Windows' `CompareStringEx`, covers one platform only. Unicode-3.0. |
+| `libc` (`sharex-core`) | Regional number, date, and time formats on Unix (`locale`, #310, #371). | Thread-safe POSIX `newlocale` / `nl_langinfo_l` / `freelocale` without mutating process-global state; already in `Cargo.lock`, so it adds no new packages. |
+| `objc2-app-kit`, `objc2-uniform-type-identifiers` (`sharex-ui`) | macOS `NSOpenPanel` and `NSSavePanel` with titles, start folders, and file types (#852, #1046). | Reuses the exact `0.3.2` / `0.6` `objc2` bindings already in `sharex-record` and `Cargo.lock`; adds no new packages. |
 
 Rejected or deferred:
 
