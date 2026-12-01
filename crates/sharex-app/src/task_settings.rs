@@ -2827,6 +2827,21 @@ mod tests {
         // The combo's order is the enum's, which the settings file stores by name.
         let names: Vec<&str> = [ImageFormat::PNG, ImageFormat::JPEG, ImageFormat::WEBP, ImageFormat::GIF, ImageFormat::BMP].iter().map(|f| f.name()).collect();
         assert_eq!(names, IMAGE_FORMAT_NAMES);
+
+        // The other enum combos on the page all have RESX texts, so none falls back to the value's name.
+        for (type_name, values) in [
+            ("PNGBitDepth", &["Default", "Automatic", "Bit32", "Bit24"][..]),
+            ("GIFQuality", &["Default", "Bit8", "Bit4", "Grayscale", "Adaptive"][..]),
+            ("BMPBitDepth", &["Automatic", "Bit32", "Bit24"][..]),
+            ("FileExistAction", &["Ask", "Overwrite", "UniqueName", "Cancel"][..]),
+        ] {
+            for v in values {
+                let label = text::enum_description(type_name, v);
+                assert!(label != *v || *v == "Default", "{type_name}_{v} has no text");
+            }
+        }
+        assert_eq!(text::enum_description("GIFQuality", "Adaptive"), "Adaptive quantizer 256 colors");
+        assert_eq!(text::enum_description("BMPBitDepth", "Bit24"), "24 bit");
     }
 
     #[test]
