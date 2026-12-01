@@ -12,8 +12,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod cli_routes;
-mod single_instance;
-mod sys;
+
+use sharex_ipc::{self as single_instance, sys};
 
 use sharex_annotate::EditorOptions;
 use sharex_editor::EditorConfig;
@@ -23,7 +23,7 @@ use std::path::PathBuf;
 enum Command {
     /// The standalone Image Editor (`ShareX.ImageEditor.App`).
     ImageEditor(Option<PathBuf>),
-    App(sharex_app::StartOptions),
+    App(Box<sharex_app::StartOptions>),
 }
 
 fn parse_args() -> Command {
@@ -37,7 +37,7 @@ fn parse_args() -> Command {
         }
     }
     let args = args.into_iter().map(|a| if a == "--region" { "-RectangleRegion".to_string() } else { a }).collect();
-    Command::App(sharex_app::StartOptions::parse(args))
+    Command::App(Box::new(sharex_app::StartOptions::parse(args)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,10 +65,8 @@ fn is_version_request(arg: &str) -> bool {
 }
 
 fn early_exit(args: &[String]) -> Option<EarlyExit> {
-    let rest = match args.iter().position(|a| !is_leading_start_option(a)) {
-        Some(idx) => &args[idx..],
-        None => return None,
-    };
+    let idx = args.iter().position(|a| !is_leading_start_option(a))?;
+    let rest = &args[idx..];
     let first = rest[0].as_str();
     if is_help_request(first) {
         return Some(EarlyExit::Help);
@@ -244,8 +242,8 @@ fn main() {
                     }));
                 }
                 match startup {
-                    Some(startup) => sharex_app::run_detected(options, startup, cx),
-                    None => sharex_app::run(options, cx),
+                    Some(startup) => sharex_app::run_detected(*options, startup, cx),
+                    None => sharex_app::run(*options, cx),
                 }
             }
         }
@@ -326,8 +324,7 @@ fn claim_single_instance(paths: &sharex_core::AppPaths, options: &sharex_app::St
 
 /// Where the single instance channel of this data folder lives.
 fn instance_location(paths: &sharex_core::AppPaths) -> std::io::Result<single_instance::Location> {
-    let dir = sys::default_dir()?;
-    Ok(single_instance::Location { dir, key: single_instance::instance_key(&sys::user_id(), &paths.personal_folder, paths.sandbox) })
+    single_instance::location_for(&paths.personal_folder, paths.sandbox)
 }
 
 /// Takes the lock of the forwarded launches' error box for this data folder ([`single_instance::try_claim_box`]).
@@ -574,11 +571,20 @@ mod tests {
         assert!(sharex_app::forwarded_launch_needs_window(&startup));
     }
 
+    struct TempTestDir(PathBuf);
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn a_forwarded_launch_shows_the_error_box_only_when_no_other_launch_shows_it() {
-        let dir = single_instance::test_dir("fwdbox");
-        std::fs::create_dir_all(dir.path()).unwrap();
-        let path = dir.path().join("k.box.lock");
+        let path_dir = std::env::temp_dir().join(format!("sharex-fwdbox-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path_dir);
+        let dir = TempTestDir(path_dir);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("k.box.lock");
         // No errors: exit without even looking at the lock.
         assert!(forwarded_box(false, || panic!("no lock is taken without errors")).is_none());
         // The first launch with errors takes the lock and keeps it while its box is open.

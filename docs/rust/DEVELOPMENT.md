@@ -13,15 +13,16 @@ cargo run -p sharex -- --image-editor path/to/image.png    # the standalone Imag
 cargo test --workspace
 ```
 
-A build makes two executables, which ship together in one folder (the C# app's `ShareX.exe` and
-`ShareX_NativeMessagingHost.exe`):
+A build makes three executables, which ship together in one folder (matching C# `ShareX.exe` and
+`ShareX_NativeMessagingHost.exe`, plus the lightweight Linux/cross-platform hotkey trigger client):
 
 - `sharex`: ShareX. `cargo build` builds only this one (`default-members`).
+- `sharex-trigger`: lightweight hotkey trigger client (`cargo build -p sharex-trigger`) that forwards capture jobs, tasks, or files to a running `sharex` instance over `sharex-ipc` without starting GPUI.
 - `sharex-native-messaging-host`: the browser extension's native messaging host (`cargo build -p
   sharex-native-messaging-host`). On Windows its build also puts `host-manifest-chrome.json` and
   `host-manifest-firefox.json` next to the executables; the Integration page registers those files with Chrome and
-  Firefox, and they name the host by its file name. A release builds both (`cargo build --release -p sharex -p
-  sharex-native-messaging-host`) and ships the two executables, the two manifests, `ShareX_File_Icon.ico`, the OCR models in `Models/` (copied there by `sharex-ocr`'s build) and, on Windows, `DirectML.dll` (copied by `ort`, for the Background remover's GPU device).
+  Firefox, and they name the host by its file name. A release builds all binaries (`cargo build --release -p sharex -p
+  sharex-trigger -p sharex-native-messaging-host`) and ships the executables, the two manifests, `ShareX_File_Icon.ico`, the OCR models in `Models/` (copied there by `sharex-ocr`'s build) and, on Windows, `DirectML.dll` (copied by `ort`, for the Background remover's GPU device).
 
 Without `-portable` (or `-sandbox`, which saves nothing) ShareX uses the real personal folder (`Documents/ShareX` or the
 path in `PersonalPath.cfg`) and writes its settings there on exit, like the C# ShareX: use `-portable` while developing.

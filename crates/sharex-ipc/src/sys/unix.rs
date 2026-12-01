@@ -2,7 +2,7 @@
 //! user), and `<dir>/<key>.lock`, an advisory lock held for the life of the first instance. The kernel drops the lock when
 //! the process dies, so a socket a crash left behind is recognised as stale and replaced.
 
-use crate::single_instance::Location;
+use crate::Location;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -223,10 +223,30 @@ impl Write for Stream {
     }
 }
 
+/// Starts `exe` with `args`. There is no elevation prompt here: ShareX runs as the user, and `as_admin` starts it the same.
+pub fn start_process(exe: &Path, args: &[String], _as_admin: bool) -> io::Result<()> {
+    std::process::Command::new(exe).args(args).spawn().map(|_| ())
+}
+
+/// Waits up to `timeout` for process `pid` to exit (`-restart-after`): `/proc/<pid>` on Linux, `kill -0` elsewhere.
+pub fn wait_for_exit(pid: u32, timeout: Duration) {
+    let alive = || {
+        if cfg!(target_os = "linux") {
+            Path::new(&format!("/proc/{pid}")).exists()
+        } else {
+            std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().is_ok_and(|s| s.success())
+        }
+    };
+    let end = std::time::Instant::now() + timeout;
+    while alive() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::single_instance::test_dir;
+    use crate::test_dir;
 
     fn sock(loc: &Location) -> PathBuf {
         loc.dir.join(format!("{}.sock", loc.key))
@@ -345,25 +365,5 @@ mod tests {
         let again = Listener::bind(&loc).unwrap().expect("the stale socket is replaced");
         assert!(connect(&loc).is_ok());
         drop(again);
-    }
-}
-
-/// Starts `exe` with `args`. There is no elevation prompt here: ShareX runs as the user, and `as_admin` starts it the same.
-pub fn start_process(exe: &Path, args: &[String], _as_admin: bool) -> io::Result<()> {
-    std::process::Command::new(exe).args(args).spawn().map(|_| ())
-}
-
-/// Waits up to `timeout` for process `pid` to exit (`-restart-after`): `/proc/<pid>` on Linux, `kill -0` elsewhere.
-pub fn wait_for_exit(pid: u32, timeout: Duration) {
-    let alive = || {
-        if cfg!(target_os = "linux") {
-            Path::new(&format!("/proc/{pid}")).exists()
-        } else {
-            std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().is_ok_and(|s| s.success())
-        }
-    };
-    let end = std::time::Instant::now() + timeout;
-    while alive() && std::time::Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(100));
     }
 }
