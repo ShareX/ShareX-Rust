@@ -174,7 +174,41 @@ fn s3_dependent_row_enablement_and_close_cleanup() {
     let mut ui = super::DestinationUiState::default();
     ui.s3_synced.insert("Bucket", "shots".into());
     ui.s3_open_combo = Some("Endpoints");
+    assert!(ui.s3_endpoint_selected("s3.eu-central-1.amazonaws.com").is_some());
     ui.close();
     assert!(ui.s3_synced.is_empty());
     assert!(ui.s3_open_combo.is_none());
+    assert!(ui.s3_endpoint_choice.is_none());
+}
+
+#[test]
+fn s3_endpoint_choice_retains_selection_across_manual_endpoint_edits() {
+    let mut ui = super::DestinationUiState::default();
+    let frankfurt = sharex_uploaders::s3::S3_ENDPOINTS
+        .iter()
+        .position(|e| e.endpoint == "s3.eu-central-1.amazonaws.com")
+        .unwrap();
+    let wasabi = sharex_uploaders::s3::S3_ENDPOINTS
+        .iter()
+        .position(|e| e.name == "Wasabi")
+        .unwrap();
+
+    // Initialized once from the stored preset endpoint (`s3_endpoint_for`, case-insensitive).
+    assert_eq!(ui.s3_endpoint_selected("S3.EU-CENTRAL-1.AMAZONAWS.COM"), Some(frankfurt));
+    // Typing a custom endpoint keeps the initial preset selection rather than clearing the combo.
+    assert_eq!(ui.s3_endpoint_selected("http://minio.example.com:9000"), Some(frankfurt));
+    // Choosing another preset updates the retained selection.
+    ui.set_s3_endpoint_selected(Some(wasabi));
+    assert_eq!(ui.s3_endpoint_selected("custom.endpoint.example"), Some(wasabi));
+    // Closing drops the cached choice so reopening starts fresh from the saved endpoint.
+    ui.close();
+    assert_eq!(ui.s3_endpoint_selected("custom.endpoint.example"), None);
+}
+
+#[test]
+fn s3_escape_only_consumes_when_unblocked_and_open() {
+    assert!(!super::should_close_s3_combo_on_escape("escape", false, false));
+    assert!(!super::should_close_s3_combo_on_escape("escape", true, true));
+    assert!(!super::should_close_s3_combo_on_escape("enter", false, true));
+    assert!(super::should_close_s3_combo_on_escape("escape", false, true));
 }
