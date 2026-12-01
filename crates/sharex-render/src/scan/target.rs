@@ -141,6 +141,20 @@ impl Target {
         self.over(x + 1, y, a1, op);
     }
 
+    /// `blitAntiV2`: (`x`, `y`) and the pixel below, through a mask, or as runs through `SkRectClipBlitter`.
+    pub fn blit_anti_v2(&mut self, x: i32, y: i32, a0: u8, a1: u8) {
+        let op = if self.rect_clipped { Op::Run } else { Op::Pair };
+        self.over(x, y, a0, op);
+        self.over(x, y + 1, a1, op);
+    }
+
+    /// `blitAntiH` with one run of `width` pixels at `alpha`.
+    pub fn blit_anti_run(&mut self, x: i32, y: i32, width: i32, alpha: u8) {
+        for i in 0..width {
+            self.over(x + i, y, alpha, Op::Run);
+        }
+    }
+
     /// `blitV`, which the pipeline blitter draws through a mask, at full coverage too.
     pub fn blit_v(&mut self, x: i32, y: i32, height: i32, alpha: u8) {
         for i in 0..height {

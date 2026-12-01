@@ -91,7 +91,7 @@ fn pin_unsorted_f(value: f32, mut l0: f32, mut l1: f32) -> f32 {
 
 const NEARLY_ZERO: f32 = 1.0 / 4096.0;
 
-fn sect_with_horizontal(src: &[Point; 2], y: f32) -> f32 {
+pub(super) fn sect_with_horizontal(src: &[Point; 2], y: f32) -> f32 {
     let dy = src[1].y - src[0].y;
     if dy.abs() <= NEARLY_ZERO {
         (src[0].x + src[1].x) * 0.5
@@ -102,7 +102,7 @@ fn sect_with_horizontal(src: &[Point; 2], y: f32) -> f32 {
     }
 }
 
-fn sect_with_vertical(src: &[Point; 2], x: f32) -> f32 {
+pub(super) fn sect_with_vertical(src: &[Point; 2], x: f32) -> f32 {
     let dx = src[1].x - src[0].x;
     if dx.abs() <= NEARLY_ZERO {
         (src[0].y + src[1].y) * 0.5
