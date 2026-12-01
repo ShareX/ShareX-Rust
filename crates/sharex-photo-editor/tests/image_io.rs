@@ -473,6 +473,5 @@ fn heif_and_avif_open_through_the_system_codecs() {
             failures.push(format!("{coding}: {opened:?} decode but {not:?} don't"));
         }
     }
-    assert!(failures.is_empty(), "{}", failures.join("
-"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
