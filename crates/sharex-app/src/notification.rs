@@ -1032,25 +1032,29 @@ fn count_body_lines(text: &str, width: f32, cx: &App) -> usize {
         .max(1)
 }
 
-/// The wrapped lines of `paragraphs` (each line its paragraph and byte range in it) cut to `max_lines`, as `MaxLines`
-/// and `TextTrimming` do: the last line kept takes the rest of its paragraph, which `cut` shortens to end in "…",
-/// told whether more paragraphs follow. The lines come back joined by line breaks.
-fn clamp_lines(paragraphs: &[&str], lines: &[(usize, usize, usize)], max_lines: usize, cut: impl FnOnce(&str, bool) -> String) -> String {
-    let line = |&(p, start, end): &(usize, usize, usize)| paragraphs[p][start..end].trim_end();
+/// The wrapped lines of `paragraphs` (each line its paragraph and byte range in it) cut to `max_lines`, as Avalonia's
+/// `MaxLines` and `TextTrimming` do (`TextLayout.CreateTextLines`): only the last line kept is cut, by `cut`, which
+/// gets it with its trailing spaces; and only when the line after it has text, so a blank line next adds no "…". The
+/// lines come back joined by line breaks.
+fn clamp_lines(paragraphs: &[&str], lines: &[(usize, usize, usize)], max_lines: usize, cut: impl FnOnce(&str) -> String) -> String {
+    let text = |&(p, start, end): &(usize, usize, usize)| &paragraphs[p][start..end];
     if lines.len() <= max_lines || max_lines == 0 {
-        return lines.iter().map(line).collect::<Vec<_>>().join("\n");
+        return lines.iter().map(|l| text(l).trim_end()).collect::<Vec<_>>().join("\n");
     }
-    let (p, start, _) = lines[max_lines - 1];
-    let mut kept: Vec<String> = lines[..max_lines - 1].iter().map(|l| line(l).to_string()).collect();
-    kept.push(cut(&paragraphs[p][start..], p + 1 < paragraphs.len()));
+    let mut kept: Vec<String> = lines[..max_lines - 1].iter().map(|l| text(l).trim_end().to_string()).collect();
+    let last = text(&lines[max_lines - 1]);
+    kept.push(if text(&lines[max_lines]).is_empty() { last.trim_end().to_string() } else { cut(last) });
     kept.join("\n")
 }
 
 /// `text` as Avalonia lays a `TextBlock` with `TextWrapping="Wrap"`, `MaxLines` and a `TextTrimming` out at `width`:
-/// wrapped, and the last line kept cut short with "…" when more is left. `words` cuts at the last space before it
-/// (`WordEllipsis`), otherwise at any character (`CharacterEllipsis`).
+/// wrapped, and the last line kept cut short with "…" when more is left. The cut keeps that line within its own width
+/// with the "…" added (`TextEllipsisHelper.Collapse`); `words` then steps back to the last space before it
+/// (`WordEllipsis`), otherwise it cuts at any character (`CharacterEllipsis`).
 fn clamp_text(text: &str, font: gpui::Font, size: f32, width: f32, max_lines: usize, words: bool, cx: &App) -> String {
-    let mut wrapper = cx.text_system().line_wrapper(font, px(size));
+    let text_system = cx.text_system();
+    let font_id = text_system.resolve_font(&font);
+    let mut wrapper = text_system.line_wrapper(font, px(size));
     let paragraphs: Vec<&str> = text.lines().collect();
     let mut lines = Vec::new();
     for (p, paragraph) in paragraphs.iter().enumerate() {
@@ -1063,17 +1067,12 @@ fn clamp_text(text: &str, font: gpui::Font, size: f32, width: f32, max_lines: us
         }
         lines.push((p, start, paragraph.len()));
     }
-    clamp_lines(&paragraphs, &lines, max_lines, |rest, more| {
-        let width = px(width);
-        let cut_at = match wrapper.should_truncate_line(rest, width, "…", gpui::TruncateFrom::End) {
-            // The rest fits, but more paragraphs follow: it still ends in "…", cut if that no longer fits.
-            None if more => wrapper.should_truncate_line(&format!("{rest}…"), width, "…", gpui::TruncateFrom::End).map(|ix| ix.min(rest.len())),
-            cut_at => cut_at,
-        };
-        let Some(ix) = cut_at else {
-            return if more { format!("{}…", rest.trim_end()) } else { rest.to_string() };
-        };
-        let mut kept = &rest[..ix];
+    clamp_lines(&paragraphs, &lines, max_lines, |line| {
+        let line_width: Pixels = line.chars().map(|c| text_system.layout_width(font_id, px(size), c)).sum();
+        let ix = wrapper
+            .should_truncate_line(&format!("{line}…"), line_width, "…", gpui::TruncateFrom::End)
+            .map_or(line.len(), |ix| ix.min(line.len()));
+        let mut kept = &line[..ix];
         if words && let Some(space) = kept.rfind(char::is_whitespace) {
             kept = &kept[..space];
         }
@@ -2071,15 +2070,18 @@ mod tests {
     fn text_is_cut_to_its_lines_with_an_ellipsis() {
         let path = r"C:\Users\dev\AppData\x.png";
         // Fits: unchanged, line by line, trailing spaces at a break dropped.
-        assert_eq!(clamp_lines(&[path], &[(0, 0, 2), (0, 2, path.len())], 2, |_, _| unreachable!()), "C:\n\\Users\\dev\\AppData\\x.png");
-        // More than fits: the last kept line is the rest of its paragraph as written (no space where it wrapped).
-        let cut = clamp_lines(&[path], &[(0, 0, 2), (0, 2, 12), (0, 12, path.len())], 2, |rest, more| {
-            assert_eq!((rest, more), (r"\Users\dev\AppData\x.png", false));
-            r"\Users\d…".to_string()
+        assert_eq!(clamp_lines(&[path], &[(0, 0, 2), (0, 2, path.len())], 2, |_| unreachable!()), "C:\n\\Users\\dev\\AppData\\x.png");
+        // More than fits: only the last kept line is cut, with its trailing spaces, whatever follows it.
+        let title = "Screenshot saved to clipboard and uploaded";
+        let cut = clamp_lines(&[title], &[(0, 0, 20), (0, 20, 34), (0, 34, title.len())], 2, |line| {
+            assert_eq!(line, "clipboard and ");
+            "clipboard a…".to_string()
         });
-        assert_eq!(cut, "C:\n\\Users\\d…");
-        // A paragraph after the last line kept: the cut is told, so it ends in "…" even when the line fits.
-        assert_eq!(clamp_lines(&["a", "b", "c"], &[(0, 0, 1), (1, 0, 1), (2, 0, 1)], 2, |rest, more| format!("{rest}{more}")), "a\nbtrue");
+        assert_eq!(cut, "Screenshot saved to\nclipboard a…");
+        // A paragraph after it: cut the same way.
+        assert_eq!(clamp_lines(&["a", "b", "c"], &[(0, 0, 1), (1, 0, 1), (2, 0, 1)], 2, |line| format!("{line}…")), "a\nb…");
+        // A blank line after it: no "…" (`Length > NewLineLength`).
+        assert_eq!(clamp_lines(&["a", "b", "", "c"], &[(0, 0, 1), (1, 0, 1), (2, 0, 0), (3, 0, 1)], 2, |_| unreachable!()), "a\nb");
     }
 
     #[test]
