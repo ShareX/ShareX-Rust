@@ -272,11 +272,13 @@ impl Canvas {
 
     /// A hairline's writes, and whether they go through the antialiased clip's blitter.
     fn hairline_writes(&self, path: &SkPath, cap: tiny_skia::LineCap, anti_alias: bool) -> (Vec<Write>, bool) {
-        // `SkCanvas::onDrawPath` draws nothing for a path with a point that isn't finite.
-        let finite = path.verbs.iter().all(|v| match *v {
-            Verb::Move(p) | Verb::Line(p) => p.is_finite(),
-            Verb::Quad(c, p) | Verb::Conic(c, p, _) => c.is_finite() && p.is_finite(),
-            Verb::Cubic(c1, c2, p) => c1.is_finite() && c2.is_finite() && p.is_finite(),
+        // `SkCanvas::onDrawPath` draws nothing for a path with a coordinate that isn't finite (`SkPath::isFinite`,
+        // each coordinate on its own: tiny-skia's `Point::is_finite` tests their product, which can overflow).
+        let ok = |q: &tiny_skia::Point| q.x.is_finite() && q.y.is_finite();
+        let finite = path.verbs.iter().all(|v| match v {
+            Verb::Move(p) | Verb::Line(p) => ok(p),
+            Verb::Quad(c, p) | Verb::Conic(c, p, _) => ok(c) && ok(p),
+            Verb::Cubic(c1, c2, p) => ok(c1) && ok(c2) && ok(p),
             Verb::Close => true,
         });
         if !finite {
@@ -425,6 +427,25 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hairlines_with_huge_points_draw_as_skia_does() {
+        let hair = tiny_skia::Stroke { width: 0.0, ..Default::default() };
+        // Finite points whose product overflows are still drawn.
+        let mut c = Canvas::new(40, 40);
+        let mut p = SkPath::new();
+        p.move_to(1e20, 1e20);
+        p.line_to(10.0, 10.0);
+        c.stroke_path(&p, &hair, [0, 0, 0, 255], true);
+        assert!(c.pixels().iter().any(|px| px[3] != 0));
+        // A curve that subdivides into NaN points draws nothing, as on x64.
+        let mut c = Canvas::new(40, 40);
+        let mut p = SkPath::new();
+        p.move_to(-3e38, 0.0);
+        p.quad_to(3e38, 0.0, -3e38, 40.0);
+        c.stroke_path(&p, &hair, [0, 0, 0, 255], true);
+        assert!(c.pixels().iter().all(|px| px[3] == 0));
+    }
 
     #[test]
     fn an_empty_canvas_draws_nothing() {

@@ -381,9 +381,9 @@ fn do_anti_hairline(mut x0: FDot6, mut y0: FDot6, mut x1: FDot6, mut y1: FDot6, 
             // Whether the rows it reaches lie within the clip, a row more each way (`OUTSET_BEFORE_CLIP_TEST`).
             let end = fstart.wrapping_add((istop - istart - 1).wrapping_mul(slope));
             let (top, bottom) = if slope >= 0 {
-                (fixed_floor(fstart - FIXED_HALF), fixed_ceil(end + FIXED_HALF))
+                (fixed_floor(fstart.wrapping_sub(FIXED_HALF)), fixed_ceil(end.wrapping_add(FIXED_HALF)))
             } else {
-                (fixed_floor(end - FIXED_HALF), fixed_ceil(fstart + FIXED_HALF))
+                (fixed_floor(end.wrapping_sub(FIXED_HALF)), fixed_ceil(fstart.wrapping_add(FIXED_HALF)))
             };
             let (top, bottom) = (top - 1, bottom + 1);
             if top >= c.b || bottom <= c.t {
@@ -442,9 +442,9 @@ fn do_anti_hairline(mut x0: FDot6, mut y0: FDot6, mut x1: FDot6, mut y1: FDot6, 
             }
             let end = fstart.wrapping_add((istop - istart - 1).wrapping_mul(slope));
             let (left, right) = if slope >= 0 {
-                (fixed_floor(fstart - FIXED_HALF), fixed_ceil(end + FIXED_HALF))
+                (fixed_floor(fstart.wrapping_sub(FIXED_HALF)), fixed_ceil(end.wrapping_add(FIXED_HALF)))
             } else {
-                (fixed_floor(end - FIXED_HALF), fixed_ceil(fstart + FIXED_HALF))
+                (fixed_floor(end.wrapping_sub(FIXED_HALF)), fixed_ceil(fstart.wrapping_add(FIXED_HALF)))
             };
             let (left, right) = (left - 1, right + 1);
             if left >= c.r || right <= c.l {
@@ -473,6 +473,11 @@ fn anti_hair_line_rgn(pts: &[Point], clip: Option<IRect>, t: &mut Target) {
     let clip_bounds = clip.map(|c| FRect::of(c).outset(1.0));
     for seg in pts.windows(2) {
         let Some(mut p) = intersect_line([seg[0], seg[1]], &FIXED_BOUNDS) else { continue };
+        // Finite but huge curve points can subdivide into NaN, which every comparison lets through. Skia's float to
+        // int conversion makes it 0x80000000 on x86, and the bad-int and bounds tests then drop the segment.
+        if !p.iter().all(|q| q.x.is_finite() && q.y.is_finite()) {
+            continue;
+        }
         if let Some(cb) = &clip_bounds {
             match intersect_line(p, cb) {
                 Some(q) => p = q,
@@ -500,6 +505,11 @@ fn hair_line_rgn(pts: &[Point], clip: Option<IRect>, t: &mut Target) {
     let clip_bounds = clip.map(FRect::of);
     for seg in pts.windows(2) {
         let Some(mut p) = intersect_line([seg[0], seg[1]], &FIXED_BOUNDS) else { continue };
+        // Finite but huge curve points can subdivide into NaN, which every comparison lets through. Skia's float to
+        // int conversion makes it 0x80000000 on x86, and the bad-int and bounds tests then drop the segment.
+        if !p.iter().all(|q| q.x.is_finite() && q.y.is_finite()) {
+            continue;
+        }
         if let Some(cb) = &clip_bounds {
             match intersect_line(p, cb) {
                 Some(q) => p = q,
