@@ -241,9 +241,10 @@ impl Font {
     }
 
     /// Whether a family is installed under that name (for the system font manager where it decides, DirectWrite on
-    /// Windows).
+    /// Windows). A family fontconfig only substitutes is not: it matches Arial to Liberation Sans through its metric
+    /// aliases, which [`Font::new`] draws with, as Skia does, but Arial isn't installed (#997).
     pub fn family_exists(family: &str) -> bool {
-        resolve(family, false, false).is_some()
+        resolve(family, false, false).is_some() && families().iter().any(|f| f.eq_ignore_ascii_case(family))
     }
 
     /// The revision of the font file this font draws with (`head.fontRevision`, 16.16 fixed point), to tell versions of
