@@ -207,12 +207,20 @@ thread_local! {
 }
 
 /// Builds a settings row with a tooltip (`Row(label, editor, tooltip)`, `ToolTip.SetTip` on the editor): the control
-/// nodes `build` makes with [`name`], [`check_box`] or [`RangeA11y::apply`] get `text` as their help text.
+/// nodes `build` makes there and then with [`name`], [`check_box`] or [`RangeA11y::apply`] get `text` as their help
+/// text: a combo box, a number box, a check box. A control drawn later (a `RenderOnce` button) or one that sets its own
+/// description after naming itself doesn't.
 pub fn with_help<R>(text: SharedString, build: impl FnOnce() -> R) -> R {
-    let outer = SCOPED_HELP.with(|h| h.replace(Some(text)));
-    let built = build();
-    SCOPED_HELP.with(|h| *h.borrow_mut() = outer);
-    built
+    /// Puts the outer help text back even if `build` panics.
+    struct Restore(Option<SharedString>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            SCOPED_HELP.with(|h| *h.borrow_mut() = outer);
+        }
+    }
+    let _restore = Restore(SCOPED_HELP.with(|h| h.replace(Some(text))));
+    build()
 }
 
 fn scoped_help<E: StatefulInteractiveElement>(element: E) -> E {

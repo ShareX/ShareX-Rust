@@ -62,6 +62,19 @@ pub fn gpui_placement(pointer: (f32, f32), size: (f32, f32), viewport: (f32, f32
     (flip(pointer.0, w, viewport.0) - GPUI_POINTER_GAP, flip(pointer.1, h, viewport.1) + pad)
 }
 
+/// The size of [`Tooltip::content`]'s box for one line of `text` in the theme's style, for a caller that sizes a window
+/// of its own around it: the text's width plus the padding and border, at most the style's `max_width`, and one line
+/// high.
+pub fn measure(text: &SharedString, window: &mut Window, cx: &App) -> (f32, f32) {
+    let theme = Theme::get(cx);
+    let style = TooltipStyle::theme(theme);
+    let font = gpui::Font { weight: style.weight, ..gpui::font(theme.font_family) };
+    let run = gpui::TextRun { len: text.len(), font, color: hsla(style.foreground), background_color: None, underline: None, strikethrough: None };
+    let width = f32::from(window.text_system().shape_line(text.clone(), px(style.text_size), &[run], None).width).ceil();
+    let (pad_x, pad_y) = (style.padding[0] + style.padding[2] + 2.0, style.padding[1] + style.padding[3] + 2.0);
+    ((width + pad_x).min(style.max_width), (style.text_size * theme.line_height).ceil() + pad_y)
+}
+
 pub struct Tooltip {
     text: SharedString,
     style: Option<TooltipStyle>,

@@ -152,7 +152,8 @@ pub(crate) fn bar_tips_hidden() -> bool {
 /// element, GPUI drops a pending or shown one.
 pub(crate) trait BarTip: gpui::StatefulInteractiveElement + Sized {
     fn bar_tip(self, text: impl Into<SharedString>) -> Self {
-        if bar_tips_hidden() { self } else { sharex_ui::tooltip::TooltipExt::tip_styled(self, text, tooltip_style()) }
+        // Hidden, the control keeps its description for screen readers.
+        if bar_tips_hidden() { sharex_ui::a11y::help_text(self, text) } else { sharex_ui::tooltip::TooltipExt::tip_styled(self, text, tooltip_style()) }
     }
 }
 
