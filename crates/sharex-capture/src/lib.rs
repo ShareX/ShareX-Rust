@@ -176,7 +176,19 @@ fn should_adopt_captured_size(os: &str, captured: (u32, u32)) -> bool {
 
 /// Lists the monitors.
 pub fn monitors() -> Result<Vec<MonitorInfo>> {
-    monitor_infos(&xcap::Monitor::all().context("listing monitors")?)
+    if let Some(monitors) = sys::fallback_monitors() {
+        return monitors;
+    }
+    monitor_infos(&xcap_monitors()?)
+}
+
+/// xcap's monitors, or an error where xcap's Wayland backend would panic instead of listing them (a compositor
+/// without xdg-output 3, such as WSLg's), so the callers report it and the app keeps running.
+fn xcap_monitors() -> Result<Vec<xcap::Monitor>> {
+    if let Some(reason) = sys::xcap_unsupported() {
+        anyhow::bail!(reason);
+    }
+    xcap::Monitor::all().context("listing monitors")
 }
 
 /// [`MonitorInfo`] for each of xcap's monitors, in the same order.
@@ -232,7 +244,7 @@ pub fn windows() -> Vec<WindowInfo> {
 #[cfg(not(target_os = "windows"))]
 fn xcap_windows() -> Vec<WindowInfo> {
     let max_scale = if cfg!(target_os = "macos") {
-        xcap::Monitor::all().ok().map(|l| l.iter().filter_map(|m| m.scale_factor().ok()).fold(1.0f32, f32::max)).unwrap_or(1.0)
+        xcap_monitors().ok().map(|l| l.iter().filter_map(|m| m.scale_factor().ok()).fold(1.0f32, f32::max)).unwrap_or(1.0)
     } else {
         1.0
     };
@@ -268,7 +280,7 @@ fn xcap_windows() -> Vec<WindowInfo> {
 pub fn capture_all() -> Result<Screenshot> {
     profile::mark("capture: start");
     let windows = windows();
-    let list = xcap::Monitor::all().context("listing monitors")?;
+    let list = xcap_monitors()?;
     let mut infos = monitor_infos(&list)?;
     profile::mark("capture: windows and monitors listed");
     let (shots, pointer) = match sys::direct_capture(&infos) {
@@ -376,7 +388,7 @@ fn paste_rows(band: &mut [u8], top: i64, width: i64, part: &RgbaImage, x: i64, y
 pub fn capture_rect(rect: PixelRect) -> Result<RgbaImage> {
     anyhow::ensure!(rect.width > 0 && rect.height > 0, "empty capture rectangle");
     if cfg!(target_os = "windows") {
-        let list = xcap::Monitor::all().context("listing monitors")?;
+        let list = xcap_monitors()?;
         let infos = monitors()?;
         let mut image = RgbaImage::new(rect.width, rect.height);
         for (m, info) in list.iter().zip(infos.iter()) {
