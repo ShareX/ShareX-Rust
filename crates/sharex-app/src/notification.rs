@@ -1017,19 +1017,106 @@ fn card_layout(config: &NotificationConfig, body_lines: impl FnOnce(f32) -> usiz
     CardLayout { width, height, preview: None }
 }
 
-/// The body's line count when wrapped at `width`, as the window will lay it out.
+/// The body's line count when wrapped at `width`, as the window will lay it out ([`wrap_text`]), counted up to one
+/// line past what the card shows.
 fn count_body_lines(text: &str, width: f32, cx: &App) -> usize {
     let theme = sharex_ui::Theme::get(cx);
     // SemiBold, as ShareX's `TextBlock` style sets it.
     let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
-    let mut wrapper = cx.text_system().line_wrapper(font, px(13.0));
-    text.lines()
-        .map(|line| {
-            let fragments = [gpui::LineFragment::text(line)];
-            1 + wrapper.wrap_line(&fragments, px(width), gpui::IndentAdjustment::NoIndent).count()
-        })
-        .sum::<usize>()
-        .max(1)
+    let shaper = gpui::WindowTextSystem::new(cx.text_system().clone());
+    wrap_text(text, width, BODY_MAX_LINES + 1, |paragraph| pen_positions(paragraph, &font, 13.0, &shaper)).1.len().max(1)
+}
+
+/// Avalonia's paragraphs, the text between its required line breaks (CR LF, CR, LF, VT, FF, NEL, LS and PS). A line
+/// break that ends the text starts no line of its own: measured on the reference, "One line\n" is a one-line card.
+fn paragraphs(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if matches!(c, '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+            out.push(&text[start..i]);
+            start = i + c.len_utf8();
+            if c == '\r' && chars.next_if(|&(_, n)| n == '\n').is_some() {
+                start += 1;
+            }
+        }
+    }
+    if start < text.len() || out.is_empty() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+/// The pen position at each cluster start of `paragraph` and at its end, as GPUI's text system shapes it in one run.
+/// `shaper` is a [`gpui::WindowTextSystem`] over the app's text system: the toast measures before its window exists.
+fn pen_positions(paragraph: &str, font: &gpui::Font, size: f32, shaper: &gpui::WindowTextSystem) -> Vec<(usize, f32)> {
+    let run = gpui::TextRun { len: paragraph.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    let layout = shaper.layout_line(paragraph.to_string(), px(size), &[run], None);
+    let mut pen: Vec<(usize, f32)> = layout.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.index, f32::from(g.position.x)))).collect();
+    // A cluster of several glyphs starts where its first glyph does.
+    pen.sort_by_key(|p| p.0);
+    pen.dedup_by_key(|p| p.0);
+    pen.push((paragraph.len(), f32::from(layout.width)));
+    pen
+}
+
+/// Where Avalonia ends the lines of one paragraph wrapped at `width` (`TextFormatterImpl.PerformTextWrapping`), as
+/// byte ranges that keep the spaces hanging past the width. `pen` is [`pen_positions`]. At most `limit` lines.
+///
+/// Each line takes the clusters whose advances fit the width (`MeasureLength`), or its first cluster when none does,
+/// and ends at the last UAX #14 break opportunity whose text, without the spaces before the break, fits: spaces after
+/// the last word hang past the width, and a word that doesn't fit goes down whole, leaving a short word before it alone.
+/// Only a line with no opportunity in reach (an over-long word, a path without spaces) breaks at what fits.
+fn wrap_paragraph(paragraph: &str, pen: &[(usize, f32)], width: f32, limit: usize) -> Vec<(usize, usize)> {
+    let x_at = |i: usize| pen.get(pen.partition_point(|p| p.0 < i)).or(pen.last()).map_or(0.0, |p| p.1);
+    let mut lines = Vec::new();
+    let mut start = 0;
+    while lines.len() < limit {
+        let rest = &paragraph[start..];
+        if rest.is_empty() {
+            if lines.is_empty() {
+                lines.push((start, start));
+            }
+            break;
+        }
+        let x0 = x_at(start);
+        // The cluster boundaries after the line's start, with the advance up to each.
+        let mut after = pen.iter().filter(|p| p.0 > start).map(|&(b, x)| (b - start, x - x0));
+        let fit = after.clone().take_while(|p| p.1 <= width + 0.001).last().map(|p| p.0);
+        let fit = fit.unwrap_or_else(|| after.next().map_or(rest.len(), |p| p.0));
+        // Up to the paragraph's end, when only spaces after it overflow: they hang too (measured on the reference, "abc"
+        // and 120 spaces is a one-line card).
+        let mut end = rest.len();
+        let mut previous = None;
+        for (wrap, _) in unicode_linebreak::linebreaks(rest) {
+            let measure = rest[..wrap].trim_end_matches(' ').len();
+            if measure > fit {
+                end = previous.unwrap_or(fit);
+                break;
+            }
+            previous = Some(wrap);
+        }
+        lines.push((start, start + end));
+        start += end;
+    }
+    lines
+}
+
+/// `text` wrapped at `width` as Avalonia wraps a `TextBlock` with `TextWrapping="Wrap"`: its [`paragraphs`] and their
+/// lines ([`wrap_paragraph`]), each as its paragraph and byte range in it, no more than `limit` lines. `pen` shapes a
+/// paragraph ([`pen_positions`]).
+fn wrap_text(text: &str, width: f32, limit: usize, mut pen: impl FnMut(&str) -> Vec<(usize, f32)>) -> (Vec<&str>, Vec<(usize, usize, usize)>) {
+    let paragraphs = paragraphs(text);
+    let mut lines = Vec::new();
+    for (p, paragraph) in paragraphs.iter().enumerate() {
+        if lines.len() >= limit {
+            break;
+        }
+        let wrapped = wrap_paragraph(paragraph, &pen(paragraph), width, limit - lines.len());
+        lines.extend(wrapped.into_iter().map(|(start, end)| (p, start, end)));
+    }
+    (paragraphs, lines)
 }
 
 /// The wrapped lines of `paragraphs` (each line its paragraph and byte range in it) cut to `max_lines`, as Avalonia's
@@ -1187,19 +1274,10 @@ fn ellipsis_line(line: &str, width_of: impl Fn(char) -> f32, words: bool) -> Str
 fn clamp_text(text: &str, font: gpui::Font, size: f32, width: f32, max_lines: usize, words: bool, cx: &App) -> String {
     let text_system = cx.text_system();
     let font_id = text_system.resolve_font(&font);
-    let mut wrapper = text_system.line_wrapper(font, px(size));
-    let paragraphs: Vec<&str> = text.lines().collect();
-    let mut lines = Vec::new();
-    for (p, paragraph) in paragraphs.iter().enumerate() {
-        let fragments = [gpui::LineFragment::text(paragraph)];
-        let mut start = 0;
-        let breaks: Vec<usize> = wrapper.wrap_line(&fragments, px(width), gpui::IndentAdjustment::NoIndent).map(|b| b.ix).collect();
-        for ix in breaks {
-            lines.push((p, start, ix));
-            start = ix;
-        }
-        lines.push((p, start, paragraph.len()));
-    }
+    // One line past `max_lines` tells whether more is left.
+    let limit = if max_lines == 0 { usize::MAX } else { max_lines + 1 };
+    let shaper = gpui::WindowTextSystem::new(text_system.clone());
+    let (paragraphs, lines) = wrap_text(text, width, limit, |paragraph| pen_positions(paragraph, &font, size, &shaper));
     clamp_lines(&paragraphs, &lines, max_lines, |line| ellipsis_line(line, |c| f32::from(text_system.layout_width(font_id, px(size), c)), words))
 }
 
@@ -1663,6 +1741,8 @@ impl NotificationWindow {
                                 // ShareX's `TextBlock` style makes every text block SemiBold.
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(hsla(c.text_color))
+                                // `clamp_text` has wrapped it already, as Avalonia does.
+                                .whitespace_nowrap()
                                 .child(SharedString::from(body)),
                         )
                     }),
@@ -1707,6 +1787,7 @@ impl NotificationWindow {
                             .line_height(line(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(Rgba8::WHITE))
+                            .whitespace_nowrap()
                             .child(SharedString::from(title)),
                     )
                 })
@@ -1717,6 +1798,7 @@ impl NotificationWindow {
                             .line_height(line(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(Rgba8::argb(0xD9FFFFFF)))
+                            .whitespace_nowrap()
                             .child(SharedString::from(body)),
                     )
                 })
@@ -2207,6 +2289,201 @@ mod tests {
         assert_eq!(clamp_lines(&["a", "b", "", "c"], &[(0, 0, 1), (1, 0, 1), (2, 0, 0), (3, 0, 1)], 2, |_| unreachable!()), "a\nb");
         // A paragraph wrapped onto the last line and on past it: cut.
         assert_eq!(clamp_lines(&["a", "bb cc"], &[(0, 0, 1), (1, 0, 3), (1, 3, 5)], 2, |line| format!("{line}…")), "a\nbb …");
+    }
+
+    /// Segoe UI Semibold's advances for ' ' to '~' in font units, 2048 an em: the toast's font on Windows. Kerning
+    /// left out.
+    const SEGOE_UI_SEMIBOLD: [u16; 95] = [
+        563, 622, 896, 1211, 1137, 1721, 1465, 529, 680, 680, 889, 1422, 494, 823, 494, 847, 1137, 824, 1137, 1137, 1180, 1137, 1143, 1098, 1137,
+        1143, 494, 494, 1422, 1422, 1422, 909, 1955, 1375, 1237, 1272, 1469, 1060, 1029, 1428, 1506, 597, 812, 1251, 1001, 1893, 1571, 1548, 1197,
+        1548, 1275, 1115, 1130, 1440, 1314, 1978, 1268, 1182, 1202, 680, 829, 680, 1422, 850, 591, 1069, 1234, 963, 1234, 1088, 706, 1234, 1192,
+        535, 535, 1075, 535, 1814, 1195, 1223, 1234, 1234, 758, 883, 740, 1195, 1039, 1549, 1026, 1041, 951, 680, 570, 680, 1422,
+    ];
+
+    /// Yu Gothic UI Semibold's advances, in units of 2048 an em, for the kana and punctuation of the CJK cases: the
+    /// font both apps fall back to for Japanese (it alone gives the reference's line breaks). Ideographs are an em.
+    const YU_GOTHIC_UI_SEMIBOLD: [(char, u16); 51] = [
+        ('ス', 1595), ('ク', 1575), ('リ', 1470), ('ー', 1350), ('ン', 1567), ('シ', 1679), ('ョ', 1294), ('ッ', 1434), ('ト', 1448),
+        ('を', 1583), ('し', 1466), ('ま', 1583), ('た', 1649), ('。', 1360), ('フ', 1440), ('ァ', 1321), ('イ', 1491), ('ル', 1735),
+        ('は', 1794), ('「', 1024), ('ド', 1481), ('キ', 1575), ('ュ', 1399), ('メ', 1481), ('」', 1024), ('ォ', 1430), ('ダ', 1694),
+        ('に', 1636), ('あ', 1712), ('り', 1438), ('す', 1708), ('ア', 1628), ('プ', 1599), ('ロ', 1518), ('て', 1571), ('い', 1712),
+        ('、', 1360), ('ば', 1812), ('ら', 1493), ('く', 1260), ('お', 1692), ('ち', 1569), ('だ', 1649), ('さ', 1456), ('…', 1666),
+        ('保', 2048), ('存', 2048), ('画', 2048), ('像', 2048), ('待', 2048), ('，', 2048),
+    ];
+
+    /// A character's advance in the toast's fonts at `size`: Segoe UI Semibold for ASCII and "…", Yu Gothic UI
+    /// Semibold for kana, an em for anything else.
+    fn advance(c: char, size: f32) -> f32 {
+        let units = match c {
+            ' '..='~' => SEGOE_UI_SEMIBOLD[c as usize - 32],
+            _ => YU_GOTHIC_UI_SEMIBOLD.iter().find(|p| p.0 == c).map_or(2048, |p| p.1),
+        };
+        f32::from(units) * size / 2048.0
+    }
+
+    /// The pen positions of `text` at `size` ([`advance`]), a character a cluster.
+    fn font_pen(text: &str, size: f32) -> Vec<(usize, f32)> {
+        let mut x = 0.0;
+        let mut pen: Vec<(usize, f32)> = Vec::new();
+        for (i, c) in text.char_indices() {
+            pen.push((i, x));
+            x += advance(c, size);
+        }
+        pen.push((text.len(), x));
+        pen
+    }
+
+    /// `text` wrapped at `width` in the toast's fonts at `size`, its lines without their hanging spaces.
+    fn wrapped(text: &str, size: f32, width: f32) -> Vec<&str> {
+        let (paragraphs, lines) = wrap_text(text, width, usize::MAX, |p| font_pen(p, size));
+        lines.iter().map(|&(p, start, end)| paragraphs[p][start..end].trim_end()).collect()
+    }
+
+    /// `text` as the toast lays it out: wrapped and cut to `max_lines` as `clamp_text` does, in the toast's fonts.
+    fn clamped(text: &str, size: f32, width: f32, max_lines: usize, words: bool) -> String {
+        let (paragraphs, lines) = wrap_text(text, width, max_lines + 1, |p| font_pen(p, size));
+        clamp_lines(&paragraphs, &lines, max_lines, |line| ellipsis_line(line, |c| advance(c, size), words))
+    }
+
+    /// The text card's body width and the image card's caption width for `ToastWindowSize` 400 x 300 (an 800 x 450
+    /// capture on the image card).
+    fn widths() -> (f32, f32) {
+        let body = body_wrap_width(text_card_width(400));
+        let (w, _) = preview_size((800, 450), (400, 300));
+        (body, w + 2.0 - 2.0 - 20.0)
+    }
+
+    // The expected lines below are the reference's (Avalonia 12.1.6 in the C# app, Windows at 100 %), read from its
+    // toasts with these texts as `BalloonTipContentFormat`.
+
+    #[test]
+    fn the_text_toasts_body_wraps_as_the_reference_does() {
+        let (width, _) = widths();
+        assert_eq!(width, 316.0);
+        let body = |text| wrapped(text, 13.0, width);
+        // "onto" stays on its line with its space hanging past the width (#1033).
+        let para = "First paragraph\nSecond paragraph\nThird paragraph\nFourth paragraph\nThe fifth paragraph is long enough that it wraps onto the next line";
+        assert_eq!(body(para), ["First paragraph", "Second paragraph", "Third paragraph", "Fourth paragraph", "The fifth paragraph is long enough that it wraps onto", "the next line"]);
+        // "i" alone, then the over-long word broken where each line is full (#1033).
+        let long = "i ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        assert_eq!(body(long), ["i", "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLM", "NOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWX", "YZ"]);
+        // A Windows path breaks only after "C:", then where the line is full; a URL after its hyphen.
+        let path = r"Saved to C:\Users\dev\Documents\ShareX\Screenshots\2026-12\ShareX_Screenshot_20261201_123456.png and https://example.com/i/abc123/some-long-file-name.png";
+        assert_eq!(
+            body(path),
+            ["Saved to C:", r"\Users\dev\Documents\ShareX\Screenshots\2026-12\", "ShareX_Screenshot_20261201_123456.png and", "https://example.com/i/abc123/some-long-file-", "name.png"]
+        );
+        let hyphen = "A well-known state-of-the-art screen-capture tool with drag-and-drop uploads, multi-monitor support and per-monitor-DPI-awareness-everywhere-in-the-whole-application.";
+        assert_eq!(
+            body(hyphen),
+            ["A well-known state-of-the-art screen-capture tool", "with drag-and-drop uploads, multi-monitor support", "and per-monitor-DPI-awareness-everywhere-in-the-", "whole-application."]
+        );
+        let punct = "Done (uploaded) [ok] {fine}! Really? Yes: 1,000.50 items; see (https://example.com/a/b/c?x=1&y=2) or C:/Users/dev/file.png now.";
+        assert_eq!(body(punct), ["Done (uploaded) [ok] {fine}! Really? Yes: 1,000.50", "items; see (https://example.com/a/b/c?x=1&y=2) or", "C:/Users/dev/file.png now."]);
+        let cjk = "スクリーンショットを保存しました。ファイルは「ドキュメント」フォルダーにあります。画像をアップロードしています、しばらくお待ちください。截图已保存到文件夹，正在上传图片。";
+        assert_eq!(
+            body(cjk),
+            ["スクリーンショットを保存しました。ファイルは「ドキュメント」フォ", "ルダーにあります。画像をアップロードしています、しばらくお待ち", "ください。截图已保存到文件夹，正在上传图片。"]
+        );
+        // Line breaks, a trailing one starting no line, and spaces hanging at the end: one line each.
+        assert_eq!(body("One line\n"), ["One line"]);
+        assert_eq!(body(&format!("abc{}", " ".repeat(120))), ["abc"]);
+        // Six lines, the sixth cut by words (`WordEllipsis`).
+        let words: Vec<String> = (1..=40).map(|n| format!("word{n}")).collect();
+        let words = words.join(" ");
+        assert_eq!(
+            clamped(&words, 13.0, width, BODY_MAX_LINES, true),
+            "word1 word2 word3 word4 word5 word6 word7\nword8 word9 word10 word11 word12 word13 word14\nword15 word16 word17 word18 word19 word20\n\
+             word21 word22 word23 word24 word25 word26\nword27 word28 word29 word30 word31 word32\nword33 word34 word35 word36 word37…"
+        );
+    }
+
+    #[test]
+    fn the_image_toasts_caption_wraps_as_the_reference_does() {
+        let (_, width) = widths();
+        assert_eq!(width, 380.0);
+        // Two lines at 12 px, the second cut by characters (`CharacterEllipsis`).
+        let caption = |text: &str| clamped(text, 12.0, width, 2, false);
+        // "word10" stays on the first line with its space hanging past the width (#1033).
+        let words: Vec<String> = (1..=40).map(|n| format!("word{n}")).collect();
+        assert_eq!(caption(&words.join(" ")), "word1 word2 word3 word4 word5 word6 word7 word8 word9 word10\nword11 word12 word13 word14 word15 word16 word17 word18 word1…");
+        assert_eq!(
+            caption("i ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+            "i\nABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUV…"
+        );
+        assert_eq!(
+            caption(r"Saved to C:\Users\dev\Documents\ShareX\Screenshots\2026-12\ShareX_Screenshot_20261201_123456.png and https://example.com/i/abc123/some-long-file-name.png"),
+            "Saved to C:\n\\Users\\dev\\Documents\\ShareX\\Screenshots\\2026-12\\ShareX_Scree…"
+        );
+        assert_eq!(
+            caption("A well-known state-of-the-art screen-capture tool with drag-and-drop uploads, multi-monitor support and per-monitor-DPI-awareness-everywhere-in-the-whole-application."),
+            "A well-known state-of-the-art screen-capture tool with drag-and-\ndrop uploads, multi-monitor support and per-monitor-D…"
+        );
+        assert_eq!(
+            caption("Done (uploaded) [ok] {fine}! Really? Yes: 1,000.50 items; see (https://example.com/a/b/c?x=1&y=2) or C:/Users/dev/file.png now."),
+            "Done (uploaded) [ok] {fine}! Really? Yes: 1,000.50 items; see (https://\nexample.com/a/b/c?x=1&y=2) or C:/Users/dev/file.png now."
+        );
+        assert_eq!(
+            caption("スクリーンショットを保存しました。ファイルは「ドキュメント」フォルダーにあります。画像をアップロードしています、しばらくお待ちください。截图已保存到文件夹，正在上传图片。"),
+            "スクリーンショットを保存しました。ファイルは「ドキュメント」フォルダーにあります。画\n像をアップロードしています、しばらくお待ちください。截图已保存到文件夹，…"
+        );
+    }
+
+    /// One unit a character.
+    fn mono(text: &str, width: f32) -> Vec<&str> {
+        let (paragraphs, lines) = wrap_text(text, width, usize::MAX, |p| {
+            p.char_indices().map(|(i, _)| i).chain([p.len()]).enumerate().map(|(n, i)| (i, n as f32)).collect()
+        });
+        lines.iter().map(|&(p, start, end)| &paragraphs[p][start..end]).collect()
+    }
+
+    #[test]
+    fn paragraphs_end_at_every_required_break() {
+        assert_eq!(paragraphs("a\r\nb\rc\nd\u{2028}e\u{0C}f"), ["a", "b", "c", "d", "e", "f"]);
+        // A line break that ends the text starts no line ("One line\n" is one line on the reference), while a blank line
+        // is a paragraph of its own.
+        assert_eq!(paragraphs("a\n"), ["a"]);
+        assert_eq!(paragraphs("a\n\n"), ["a", ""]);
+        assert_eq!(paragraphs("a\n\nb"), ["a", "", "b"]);
+        assert_eq!(paragraphs(""), [""]);
+    }
+
+    #[test]
+    fn spaces_hang_past_the_width_and_long_words_start_their_own_line() {
+        // The word before a space that doesn't fit stays; the space hangs past the width.
+        assert_eq!(mono("ab cd ef", 5.0), ["ab cd ", "ef"]);
+        // Several spaces hang together.
+        assert_eq!(mono("ab cd    ef", 5.0), ["ab cd    ", "ef"]);
+        // A word that doesn't fit goes down whole, leaving the short word before it alone, and then breaks where the
+        // line is full.
+        assert_eq!(mono("i ABCDEFGHIJ", 5.0), ["i ", "ABCDE", "FGHIJ"]);
+        // Nothing fits: the first character on each line.
+        assert_eq!(mono("abc", 0.0), ["a", "b", "c"]);
+        // Spaces at the end of a paragraph hang too, before a line break and at the end of the text ("abc" and 120
+        // spaces is one line on the reference).
+        assert_eq!(mono("abcd   \nx", 5.0), ["abcd   ", "x"]);
+        assert_eq!(mono("abcd   ", 5.0), ["abcd   "]);
+        // An empty paragraph is one empty line.
+        assert_eq!(mono("a\n\nb", 5.0), ["a", "", "b"]);
+    }
+
+    #[test]
+    fn break_opportunities_follow_uax_14() {
+        // After a hyphen, never before; not before a digit after it.
+        assert_eq!(mono("well-known", 7.0), ["well-", "known"]);
+        assert_eq!(mono("ab -12345", 7.0), ["ab ", "-12345"]);
+        // After a slash, not before; `//` stays together.
+        assert_eq!(mono("https://example.com/abc", 10.0), ["https://", "example.co", "m/abc"]);
+        // A backslash is a prefix: no break next to letters or digits, so a Windows path breaks only after `C:`.
+        assert_eq!(mono(r"C:\Users\dev\x", 10.0), ["C:", r"\Users\dev", r"\x"]);
+        // No break before closing punctuation, `.`, `,` or `!`, nor after an opening bracket.
+        assert_eq!(mono("ab (cd) ef", 6.0), ["ab ", "(cd) ", "ef"]);
+        assert_eq!(mono("abcd, ef!", 5.0), ["abcd, ", "ef!"]);
+        // Ideographs and kana break between any two, but not before `。` `、` `」` or a small kana.
+        assert_eq!(mono("日本語のテキスト", 3.0), ["日本語", "のテキ", "スト"]);
+        assert_eq!(mono("保存しました。", 6.0), ["保存しまし", "た。"]);
+        assert_eq!(mono("ドキュメント", 2.0), ["ド", "キュ", "メン", "ト"]);
+        assert_eq!(mono("「ドキュメント」", 3.0), ["「ド", "キュメ", "ント」"]);
     }
 
     /// The segments of `text` as strings.

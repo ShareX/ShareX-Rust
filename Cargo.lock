@@ -8681,6 +8681,7 @@ dependencies = [
  "sharex-uploaders",
  "tiny-skia 0.11.4",
  "tray-icon",
+ "unicode-linebreak",
  "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
