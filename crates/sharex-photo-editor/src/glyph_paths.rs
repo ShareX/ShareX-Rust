@@ -37,6 +37,18 @@ impl<'a> PathCanvas<'a> {
         Some(PathCanvas { canvas: Canvas::from_pixels(w, h, pixels), target })
     }
 
+    /// The canvas's pixels as a pixmap, for a draw the canvas doesn't make itself (a colour glyph's sprite).
+    pub(crate) fn with_pixmap(&mut self, draw: impl FnOnce(&mut Pixmap)) {
+        let (w, h) = (self.canvas.width(), self.canvas.height());
+        let mut data = Vec::with_capacity(w as usize * h as usize * 4);
+        data.extend(self.canvas.pixels().iter().flatten());
+        let Some(mut pixmap) = tiny_skia::IntSize::from_wh(w, h).and_then(|size| Pixmap::from_vec(data, size)) else { return };
+        draw(&mut pixmap);
+        for (dst, src) in self.canvas.pixels_mut().iter_mut().zip(pixmap.data().as_chunks::<4>().0) {
+            *dst = *src;
+        }
+    }
+
     /// `SkCanvas::drawPath` of a device-space path with a solid fill.
     pub(crate) fn fill(&mut self, path: &SkPath, rule: FillRule, color: Color, anti_alias: bool) {
         self.canvas.fill_path(path, rule, [color.r, color.g, color.b, color.a], anti_alias);

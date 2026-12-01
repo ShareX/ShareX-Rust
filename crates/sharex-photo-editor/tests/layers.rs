@@ -557,6 +557,9 @@ fn directwrite_variation(name: &str) -> (u8, usize) {
         "family/Calibri/31" => (51, 27),
         "simulated/lucida_italic" => (21, 1),
         "simulated/lucida_bold_italic_faux_italic" => (11, 1),
+        // The plain "#" of Segoe UI Emoji next to colour glyphs: one C# batch matched this exactly, the next drew three
+        // edge pixels of it differently (#1025).
+        "colour/mixed" => (21, 12),
         _ => (0, 0),
     }
 }

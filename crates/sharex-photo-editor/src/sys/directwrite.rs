@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_COLOR_F, DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_METRICS, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_IMAGE_FORMATS_COLR, DWRITE_GLYPH_IMAGE_FORMATS_PNG,
     DWRITE_GLYPH_IMAGE_FORMATS_SVG, DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN,
     DWRITE_GRID_FIT_MODE, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MATRIX, DWRITE_MEASURING_MODE, DWRITE_MEASURING_MODE_GDI_CLASSIC,
@@ -27,7 +27,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::core::{AsImpl, BOOL, Interface, PCWSTR, implement};
 use windows_numerics::Vector2;
 
-use super::{GlyphFace, GlyphImage, OutlineVerb, StrikeSpec, SystemFace, SystemMetrics};
+use super::{ColorLayer, GlyphFace, GlyphImage, OutlineVerb, StrikeSpec, SystemFace, SystemMetrics};
 
 /// The system font collection, made once per call (DirectWrite caches it itself).
 fn collection() -> Option<IDWriteFontCollection> {
@@ -241,6 +241,8 @@ pub(crate) struct Strike {
     factory: IDWriteFactory,
     factory2: Option<IDWriteFactory2>,
     color: Option<IDWriteFontFace4>,
+    /// The colour font's palette 0 (`fPalette`), straight red, green, blue, alpha.
+    palette: Vec<[u8; 4]>,
     xform: [f32; 4],
     render_size: f32,
     /// The size advances are measured at (`fTextSizeMeasure`).
@@ -294,11 +296,25 @@ impl Strike {
         // `fIsColorFont`: colour glyphs come as ARGB images, not masks.
         let color = (factory2.is_some() && face2.as_ref().is_some_and(|f| unsafe { f.IsColorFont() }.as_bool())).then(|| face.cast::<IDWriteFontFace4>().ok()).flatten();
         let glyph_count = unsafe { face.GetGlyphCount() };
+        // `DWriteFontTypeface::initializePalette`: palette 0, each channel `sk_float_round2int(c * 255)`.
+        let palette = match (&color, &face2) {
+            (Some(_), Some(f2)) => unsafe {
+                let mut entries = vec![DWRITE_COLOR_F::default(); f2.GetPaletteEntryCount() as usize];
+                if f2.GetColorPaletteCount() > 0 && f2.GetPaletteEntries(0, 0, &mut entries).is_ok() {
+                    let c = |v: f32| (v * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u8;
+                    entries.iter().map(|e| [c(e.r), c(e.g), c(e.b), c(e.a)]).collect()
+                } else {
+                    Vec::new()
+                }
+            },
+            _ => Vec::new(),
+        };
         Some(Strike {
             face,
             factory,
             factory2,
             color,
+            palette,
             xform: spec.xform,
             render_size,
             measure_size: if spec.aliased { gdi } else { real },
@@ -444,13 +460,68 @@ impl Strike {
             return None;
         }
         let _lock = dw_lock();
-        let sink: ID2D1SimplifiedGeometrySink = GeometrySink::default().into();
-        unsafe {
-            self.face.GetGlyphRunOutline(self.render_size, &glyph, None, None, 1, false, false, &sink).ok()?;
-            let sink = AsImpl::<GeometrySink>::as_impl(&sink);
-            Some((std::mem::take(&mut *sink.verbs.borrow_mut()), sink.even_odd.get()))
-        }
+        unsafe { outline_of(&self.face, |sink| self.face.GetGlyphRunOutline(self.render_size, &glyph, None, None, 1, false, false, sink)) }
     }
+
+    /// A colour glyph's COLR layers as Skia draws them (`getColorGlyphRun` and `drawColorImage`): DirectWrite's
+    /// `TranslateColorGlyphRun` of the glyph at the render size through `fXform`, each layer's outline from its own
+    /// run, and its colour from the font's palette (`None`: the text colour, palette index 0xFFFF; an index past the
+    /// palette is black). `None` when the font isn't a colour font or the glyph has no colour layers
+    /// (`DWRITE_E_NOCOLOR`).
+    pub(crate) fn color_layers(&self, glyph: u16) -> Option<Vec<ColorLayer>> {
+        let (_, Some(factory2)) = (self.color.as_ref()?, &self.factory2) else { return None };
+        if glyph >= self.glyph_count {
+            return None;
+        }
+        let _lock = dw_lock();
+        let x = &self.xform;
+        let xform = DWRITE_MATRIX { m11: x[0], m12: x[1], m21: x[2], m22: x[3], dx: 0.0, dy: 0.0 };
+        let advance = 0f32;
+        let offset = DWRITE_GLYPH_OFFSET { advanceOffset: 0.0, ascenderOffset: 0.0 };
+        let run = DWRITE_GLYPH_RUN {
+            fontFace: ManuallyDrop::new(Some(self.face.clone())),
+            fontEmSize: self.render_size,
+            glyphCount: 1,
+            glyphIndices: &glyph,
+            glyphAdvances: &advance,
+            glyphOffsets: &offset,
+            isSideways: BOOL(0),
+            bidiLevel: 0,
+        };
+        let layers = unsafe { factory2.TranslateColorGlyphRun(0.0, 0.0, &run, None, self.measuring, Some(&xform), 0) };
+        drop(ManuallyDrop::into_inner(run.fontFace));
+        let layers = layers.ok()?;
+        let mut out = Vec::new();
+        unsafe {
+            while layers.MoveNext().ok()?.as_bool() {
+                let current = &*layers.GetCurrentRun().ok()?;
+                let r = &current.glyphRun;
+                // The run lends its face; it stays the enumerator's.
+                let Some(face) = r.fontFace.as_ref() else { continue };
+                let count = r.glyphCount;
+                let indices = std::slice::from_raw_parts(r.glyphIndices, count as usize);
+                let advances = (!r.glyphAdvances.is_null()).then_some(r.glyphAdvances);
+                let offsets = (!r.glyphOffsets.is_null()).then_some(r.glyphOffsets);
+                let outline = outline_of(face, |sink| {
+                    face.GetGlyphRunOutline(r.fontEmSize, indices.as_ptr(), advances, offsets, count, r.isSideways.as_bool(), r.bidiLevel % 2 != 0, sink)
+                })?;
+                let color = match current.paletteIndex {
+                    0xFFFF => None,
+                    i => Some(self.palette.get(i as usize).copied().unwrap_or([0, 0, 0, 255])),
+                };
+                out.push(ColorLayer { color, outline });
+            }
+        }
+        Some(out)
+    }
+}
+
+/// An outline through Skia's geometry sink, from `draw` handed the sink.
+unsafe fn outline_of(_face: &IDWriteFontFace, draw: impl FnOnce(&ID2D1SimplifiedGeometrySink) -> windows::core::Result<()>) -> Option<(Vec<OutlineVerb>, bool)> {
+    let sink: ID2D1SimplifiedGeometrySink = GeometrySink::default().into();
+    draw(&sink).ok()?;
+    let sink = unsafe { AsImpl::<GeometrySink>::as_impl(&sink) };
+    Some((std::mem::take(&mut *sink.verbs.borrow_mut()), sink.even_odd.get()))
 }
 
 /// `SkDWriteGeometrySink`: DirectWrite's figures as path verbs, a figure's move only once it draws something, each
