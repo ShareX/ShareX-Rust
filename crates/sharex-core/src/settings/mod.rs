@@ -128,29 +128,45 @@ fn save_with<T: Serialize>(
     if path.exists()
         && let (Some(folder), Some(name)) = (backup_folder, path.file_name())
     {
-        std::fs::create_dir_all(folder)?;
         let backup = folder.join(name);
-        let _ = std::fs::copy(path, &backup);
         if owner_only {
-            // The file it copied may have been readable by everyone.
-            let _ = crate::sys::set_owner_only_permissions(&backup);
+            crate::sys::create_dir_all_owner_only(folder)
+                .with_context(|| format!("creating {}", folder.display()))?;
+            copy_owner_only(path, &backup)
+                .with_context(|| format!("backing up {}", backup.display()))?;
+        } else {
+            std::fs::create_dir_all(folder)?;
+            let _ = std::fs::copy(path, &backup);
         }
     }
     std::fs::rename(&temp, path).with_context(|| format!("replacing {}", path.display()))?;
     if owner_only {
-        // The new file has the mode it was written with; an old file that is still there is tightened.
-        let _ = crate::sys::set_owner_only_permissions(path);
+        crate::sys::set_owner_only_permissions(path)
+            .with_context(|| format!("setting permissions on {}", path.display()))?;
     }
     if let Some(folder) = backup_folder {
-        backup_weekly(path, folder, owner_only);
+        backup_weekly(path, folder, owner_only)?;
     }
     Ok(())
 }
 
+/// Copies `src` onto `dst` atomically through a fresh owner-only sibling `.temp` file, so an existing world-readable
+/// `dst` inode is never overwritten in place.
+fn copy_owner_only(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let bytes = std::fs::read(src)?;
+    let temp = with_suffix(dst, ".temp");
+    crate::sys::write_owner_only(&temp, &bytes)?;
+    if let Err(e) = std::fs::rename(&temp, dst) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e);
+    }
+    crate::sys::set_owner_only_permissions(dst)
+}
+
 /// `FileHelpers.BackupFileWeekly`: `<name>-yyyy-MM-Www.json`, once per week.
-fn backup_weekly(path: &Path, folder: &Path, owner_only: bool) {
+fn backup_weekly(path: &Path, folder: &Path, owner_only: bool) -> anyhow::Result<()> {
     let (Some(stem), Some(ext)) = (path.file_stem(), path.extension()) else {
-        return;
+        return Ok(());
     };
     let now = chrono::Local::now();
     let week = crate::name_parser::week_of_year(now.date_naive());
@@ -163,12 +179,17 @@ fn backup_weekly(path: &Path, folder: &Path, owner_only: bool) {
     );
     let target = folder.join(name);
     if !target.exists() {
-        let _ = std::fs::create_dir_all(folder);
-        let _ = std::fs::copy(path, &target);
         if owner_only {
-            let _ = crate::sys::set_owner_only_permissions(&target);
+            crate::sys::create_dir_all_owner_only(folder)
+                .with_context(|| format!("creating {}", folder.display()))?;
+            copy_owner_only(path, &target)
+                .with_context(|| format!("writing weekly backup {}", target.display()))?;
+        } else {
+            let _ = std::fs::create_dir_all(folder);
+            let _ = std::fs::copy(path, &target);
         }
     }
+    Ok(())
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -284,7 +305,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_private_settings_file_is_readable_by_its_owner_only() {
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
         fn mode(path: &std::path::Path) -> u32 {
             std::fs::metadata(path).unwrap().permissions().mode() & 0o777
@@ -302,12 +323,22 @@ mod tests {
 
         save_private(&value, &path, Some(&backup)).unwrap();
         assert_eq!(mode(&path), 0o600, "the file another user could read");
+        assert_eq!(mode(&backup), 0o700, "the backup folder is owner-only");
         // The file it is written through holds the secret as well, and is created with the same mode.
         let temp = dir.join("UploadersConfig.json.temp");
         crate::sys::write_owner_only(&temp, b"{}").unwrap();
         assert_eq!(mode(&temp), 0o600);
         // The backup of the file that was there before.
-        assert_eq!(mode(&backup.join("UploadersConfig.json")), 0o600);
+        let backup_file = backup.join("UploadersConfig.json");
+        assert_eq!(mode(&backup_file), 0o600);
+
+        // If an old backup had 0644, saving again replaces its inode rather than streaming secrets into 0644.
+        std::fs::set_permissions(&backup_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let old_backup_ino = std::fs::metadata(&backup_file).unwrap().ino();
+        save_private(&serde_json::json!({"MegaPassword": "secret2"}), &path, Some(&backup)).unwrap();
+        assert_eq!(mode(&backup_file), 0o600);
+        assert_ne!(std::fs::metadata(&backup_file).unwrap().ino(), old_backup_ino);
+
         // The weekly backup.
         let weekly: Vec<_> = std::fs::read_dir(&backup)
             .unwrap()

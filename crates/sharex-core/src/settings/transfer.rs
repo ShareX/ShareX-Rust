@@ -115,11 +115,13 @@ pub fn write_archive(path: &Path, entries: &[(&str, &[u8])]) -> Result<(), Trans
     // A name of our own in the same folder: never a file the user has beside the target.
     let temp = with_suffix(path, &format!(".{}-{:08x}.tmp", std::process::id(), fastrand::u32(..)));
     let result = (|| {
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        let mut file = crate::sys::create_owner_only_file(&temp)?;
         write_archive_to(&mut file, entries)?;
         file.flush()?;
+        file.sync_all()?;
         drop(file);
         std::fs::rename(&temp, path)?;
+        crate::sys::set_owner_only_permissions(path)?;
         Ok(())
     })();
     if result.is_err() {
@@ -324,10 +326,11 @@ pub fn backup_files(backup_folder: &Path, reason: &str, files: &[&Path]) -> std:
         n += 1;
         folder = backup_folder.join(format!("{reason}-{stamp}-{n}"));
     }
-    std::fs::create_dir_all(&folder)?;
+    crate::sys::create_dir_all_owner_only(&folder)?;
     for file in existing {
         let Some(name) = file.file_name() else { continue };
-        std::fs::copy(file, folder.join(name))?;
+        let bytes = std::fs::read(file)?;
+        crate::sys::write_owner_only(&folder.join(name), &bytes)?;
     }
     Ok(Some(folder))
 }
@@ -349,7 +352,7 @@ pub fn stage_files(files: &[(PathBuf, String)]) -> std::io::Result<Vec<Staged>> 
                 std::fs::create_dir_all(dir)?;
             }
             let temp = with_suffix(target, ".import");
-            std::fs::write(&temp, text.as_bytes())?;
+            crate::sys::write_owner_only(&temp, text.as_bytes())?;
             staged.push(Staged { temp, target: target.clone() });
         }
         Ok(())
@@ -398,7 +401,7 @@ pub fn restore_files(backup_folder: Option<&Path>, targets: &[PathBuf]) -> Vec<(
     for target in targets {
         let saved = backup_folder.zip(target.file_name()).map(|(folder, name)| folder.join(name)).filter(|p| p.is_file());
         let result = match saved {
-            Some(saved) => std::fs::copy(&saved, target).map(|_| ()),
+            Some(saved) => std::fs::read(&saved).and_then(|bytes| crate::sys::write_owner_only(target, &bytes)),
             None => match std::fs::remove_file(target) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
