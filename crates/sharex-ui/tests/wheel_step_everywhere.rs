@@ -157,9 +157,11 @@ fn without_tests(source: &str) -> &str {
     source
 }
 
-/// Which viewer each step call in `code` belongs to (an index into `viewers`): the one whose handle was read from it,
-/// or else the nearest viewer before it that tracks a handle of its name (a bar is its viewer's last child), or else the
-/// nearest one after it. So another viewer's bar on a handle of the same name doesn't count for a viewer that has none.
+/// Which viewer each step call in `code` belongs to (an index into `viewers`): the one whose handle was read from it;
+/// or else one of its name whose statement it is in, before the viewer's `overflow_*` call
+/// (`.track_scroll(&h).wheel_step(&h).overflow_y_scroll()`); or else the nearest viewer before it that tracks a handle of
+/// its name (a bar is its viewer's last child); or else the nearest one after it. So another viewer's bar on a handle of
+/// the same name doesn't count for a viewer that has none.
 fn owners(code: &str, viewers: &[Viewer]) -> Vec<Option<usize>> {
     step_calls(code)
         .into_iter()
@@ -168,6 +170,11 @@ fn owners(code: &str, viewers: &[Viewer]) -> Vec<Option<usize>> {
                 return Some(i);
             }
             let named = |v: &Viewer| v.handle.as_deref() == Some(name);
+            // The statement a viewer is in starts after the last `;` before it.
+            let same_statement = |v: &Viewer| v.at > at && !code[at..v.at].contains(';');
+            if let Some(i) = viewers.iter().position(|v| named(v) && same_statement(v)) {
+                return Some(i);
+            }
             let before = viewers.iter().enumerate().filter(|(_, v)| v.at < at && named(v)).map(|(i, _)| i).last();
             before.or_else(|| viewers.iter().position(|v| v.at > at && named(v)))
         })
@@ -238,7 +245,6 @@ fn a_bar_on_another_handle_of_the_same_name_doesnt_count() {
     let both = one("a", true) + &one("b", true);
     assert_eq!(problems("f.rs", &both, &[]), (2, vec![]));
     // Viewer b lost its bar: a's bar on its own `scroll` doesn't cover it.
-    // Viewer b lost its bar: a's bar on its own `scroll` doesn't cover it.
     let (_, p) = problems("f.rs", &(one("a", true) + &one("b", false)), &[]);
     assert_eq!(p.len(), 1, "{p:?}");
     assert!(p[0].starts_with("f.rs:4 "), "{p:?}");
@@ -249,6 +255,12 @@ fn a_bar_on_another_handle_of_the_same_name_doesnt_count() {
     let swapped = one("a", true) + &one("b", false) + &one("c", true);
     let (_, p) = problems("f.rs", &swapped, &[("f.rs", "c", "why")]);
     assert_eq!(p.len(), 2, "{p:?}");
+    // The same with c's step on its chain before it scrolls.
+    let c_first = "div().id(\"c\").track_scroll(&scroll).wheel_step(&scroll).overflow_y_scroll().child(x);\n";
+    let (_, p) = problems("f.rs", &(one("a", true) + &one("b", false) + c_first), &[("f.rs", "c", "why")]);
+    assert_eq!(p.len(), 2, "{p:?}");
+    let (_, p) = problems("f.rs", &(one("a", true) + &one("b", true) + c_first), &[]);
+    assert!(p.is_empty(), "{p:?}");
 }
 
 #[test]
