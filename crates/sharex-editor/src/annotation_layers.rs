@@ -4,16 +4,18 @@
 //! resized, the annotations below and above it stay as they were (two cached layers), and only the dragged one is
 //! drawn each frame:
 //!
-//! - A rectangular blur, pixelate or highlight, and rectangular spotlights, are painted by the GPU from a texture of
-//!   the whole image with the effect applied, cut to the shape (`CreateInteractionCacheBitmap`). The texture is made
-//!   once per effect setting, so moving and resizing cost no CPU work.
+//! - A rectangular blur, pixelate or highlight, and spotlights, are painted by the GPU from a texture of the whole
+//!   image with the effect applied, cut to the shape (`CreateInteractionCacheBitmap`). The texture is made once per
+//!   effect setting, so moving and resizing cost no CPU work. A rectangular spotlight shows the image through a hole
+//!   the GPU cuts; an ellipse or rotated one, which the GPU can't cut, is drawn by the CPU in its own box only, kept
+//!   while that box doesn't change.
 //! - Anything else is drawn by the CPU into a layer of its own size; effects fill it from the same whole-image copy.
 //!   While a shape is only moved, that layer is drawn once and then moved on the GPU, so a shadow is not blurred
 //!   again each frame. Effects show the image under them, so they are drawn again.
 //!
 //! On release the effect is drawn exactly again, as ShareX does.
 
-use crate::annotation_canvas::{layer_device_area, render_annotations};
+use crate::annotation_canvas::{layer_device_area, render_annotations, render_annotations_in};
 use crate::surface::{self, Layer, PixelRect, TILE};
 use gpui::{point, px, size, Bounds, Corners, Pixels, Point, RenderImage, Window};
 use sharex_annotate::{Annotation, Editor, Kind, Point as ImagePoint, Rect};
@@ -91,8 +93,33 @@ impl EffectTextures {
 enum GpuPaint {
     /// The effect texture inside `clip` (image pixels).
     Effect { tiles: EffectTiles, clip: Rect },
-    /// The darkened texture over the whole image, with the image itself in the lit rectangles.
-    Spotlight { tiles: EffectTiles, holes: Vec<Rect> },
+    /// The darkened texture over the whole image, with the image itself in the lit rectangles and the patches.
+    Spotlight { tiles: EffectTiles, holes: Vec<Rect>, patches: Vec<SpotlightPatch> },
+}
+
+/// The box of an ellipse or rotated spotlight, which the GPU can't cut out of the darkened texture: the image itself is
+/// painted in `clip` (window pixels), and over it `layer`, all spotlights drawn by the CPU in that box.
+#[derive(Clone)]
+struct SpotlightPatch {
+    clip: Bounds<Pixels>,
+    layer: Option<Layer>,
+}
+
+/// What a patch was drawn from: its target pixel box, the view and image, and the spotlights that reach into it.
+#[derive(Clone, PartialEq)]
+struct PatchKey {
+    area: [u32; 4],
+    transform: [u32; 6],
+    image: usize,
+    spots: Vec<Annotation>,
+}
+
+/// How the GPU paints the dragged annotation.
+enum Plan {
+    /// A rectangle of an effect, from its whole-image copy.
+    Effect { key: EffectKey, clip: Rect },
+    /// All spotlights: holes for the rectangles, patches (image pixel boxes) for the others.
+    Spotlight { key: EffectKey, holes: Vec<Rect>, patches: Vec<Rect> },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -133,6 +160,7 @@ pub struct AnnotationLayers {
     gpu: Option<GpuPaint>,
     static_key: Option<StaticKey>,
     active_source: Option<ActiveSource>,
+    patches: Vec<(PatchKey, SpotlightPatch)>,
 }
 
 /// Whether an annotation looks the same wherever it is: not an effect, which shows the image under it.
@@ -188,34 +216,71 @@ fn part_of(editor: &Editor, part: Part) -> Vec<&Annotation> {
         .collect()
 }
 
-/// How the GPU can paint the dragged annotation: a rectangle of an effect with a whole-image copy, or all
-/// spotlights when they are rectangles. Ellipses and rotated shapes are drawn by the CPU.
-fn gpu_plan(editor: &Editor, id: Uuid) -> Option<(EffectKey, Option<Vec<Rect>>, Rect)> {
+/// How the GPU can paint the dragged annotation: a rectangle of an effect with a whole-image copy, or all spotlights.
+/// Other ellipses and rotated shapes are drawn by the CPU.
+fn gpu_plan(editor: &Editor, id: Uuid) -> Option<Plan> {
     let a = editor.document.find(id)?;
     if is_spotlight(a) {
-        let spots: Vec<&Annotation> = editor.document.annotations.iter().filter(|a| is_spotlight(a)).collect();
         let (mut blur, mut darken) = (0.0f32, 0u8);
-        for s in &spots {
+        let (mut holes, mut patches) = (Vec::new(), Vec::new());
+        for s in editor.document.annotations.iter().filter(|a| is_spotlight(a)) {
             let Kind::Spotlight { darken_opacity, blur: b, ellipse } = s.kind else { continue };
-            if ellipse || s.rotation != 0.0 {
-                return None;
-            }
             blur = blur.max(b);
             darken = darken.max(darken_opacity);
+            if ellipse || s.rotation != 0.0 {
+                patches.push(spotlight_box(s));
+            } else {
+                holes.push(s.rect());
+            }
         }
         let key = EffectKey::SpotlightOutside { blur: (blur.max(0.0) * 100.0) as u32, darken };
-        return Some((key, Some(spots.iter().map(|s| s.rect()).collect()), a.rect()));
+        return Some(Plan::Spotlight { key, holes, patches });
     }
     let ellipse = matches!(a.kind, Kind::Blur { ellipse: true, .. } | Kind::Pixelate { ellipse: true, .. });
     if ellipse || a.rotation != 0.0 {
         return None;
     }
-    Some((EffectKey::of(a)?, None, a.rect()))
+    Some(Plan::Effect { key: EffectKey::of(a)?, clip: a.rect() })
+}
+
+/// The image pixel box a spotlight lights: its rectangle, or the circle around it when rotated.
+fn spotlight_box(s: &Annotation) -> Rect {
+    let r = s.rect();
+    if s.rotation == 0.0 {
+        return r;
+    }
+    let (c, d) = (r.center(), (r.width().powi(2) + r.height().powi(2)).sqrt() / 2.0);
+    Rect::new(c.x - d, c.y - d, c.x + d, c.y + d)
+}
+
+/// The whole target pixels `[left, top, right, bottom]` of image pixel box `r`, a pixel wider for antialiasing and cut
+/// to the target.
+fn target_box(r: Rect, target: &LayerTarget) -> Option<[u32; 4]> {
+    let t = target.view.transform;
+    let (x0, y0) = ((r.left * t.sx + t.tx).floor() - 1.0, (r.top * t.sy + t.ty).floor() - 1.0);
+    let (x1, y1) = ((r.right * t.sx + t.tx).ceil() + 1.0, (r.bottom * t.sy + t.ty).ceil() + 1.0);
+    let (x0, y0, x1, y1) = (x0.max(0.0), y0.max(0.0), x1.min(target.width as f32), y1.min(target.height as f32));
+    (x1 > x0 && y1 > y0).then(|| [x0, y0, x1, y1].map(|v| v as u32))
 }
 
 impl AnnotationLayers {
     /// Redraws the layers for the editor's current state. Images that are no longer painted go to `stale`.
     pub fn update(&mut self, renderer: &mut Renderer, editor: &Editor, textures: &mut EffectTextures, target: &LayerTarget, stale: &mut Vec<Arc<RenderImage>>) {
+        // The spotlight patches drawn last frame; those still the same are kept, the rest dropped.
+        let mut old_patches = std::mem::take(&mut self.patches);
+        self.update_layers(renderer, editor, textures, target, stale, &mut old_patches);
+        stale.extend(old_patches.into_iter().filter_map(|(_, p)| p.layer.map(|l| l.image)));
+    }
+
+    fn update_layers(
+        &mut self,
+        renderer: &mut Renderer,
+        editor: &Editor,
+        textures: &mut EffectTextures,
+        target: &LayerTarget,
+        stale: &mut Vec<Arc<RenderImage>>,
+        old_patches: &mut Vec<(PatchKey, SpotlightPatch)>,
+    ) {
         let drop = |l: &mut Option<Layer>, stale: &mut Vec<Arc<RenderImage>>| stale.extend(l.take().map(|l| l.image));
         let moved = self.moved_active(editor, target);
         if moved.is_none() {
@@ -249,12 +314,19 @@ impl AnnotationLayers {
         }
 
         match gpu_plan(editor, id) {
-            Some((effect, holes, clip)) => {
-                let tiles = textures.get(renderer, editor, effect);
-                self.gpu = Some(match holes {
-                    Some(holes) => GpuPaint::Spotlight { tiles, holes },
-                    None => GpuPaint::Effect { tiles, clip },
-                });
+            Some(Plan::Effect { key, clip }) => {
+                let tiles = textures.get(renderer, editor, key);
+                self.gpu = Some(GpuPaint::Effect { tiles, clip });
+            }
+            Some(Plan::Spotlight { key, holes, patches }) => {
+                let tiles = textures.get(renderer, editor, key);
+                let spots = part_of(editor, Part::Only(id));
+                for area in patches {
+                    if let Some(patch) = Self::patch(renderer, editor, &spots, area, target, old_patches) {
+                        self.patches.push(patch);
+                    }
+                }
+                self.gpu = Some(GpuPaint::Spotlight { tiles, holes, patches: self.patches.iter().map(|(_, p)| p.clone()).collect() });
             }
             None => {
                 if let (Some(bounds), Some(layer)) = (moved, self.active.as_mut()) {
@@ -273,6 +345,27 @@ impl AnnotationLayers {
                 });
             }
         }
+    }
+
+    /// The patch for the spotlight box `area` (image pixels): kept from last frame when nothing in it changed, else all
+    /// spotlights drawn by the CPU in that box.
+    fn patch(renderer: &mut Renderer, editor: &Editor, spots: &[&Annotation], area: Rect, target: &LayerTarget, old: &mut Vec<(PatchKey, SpotlightPatch)>) -> Option<(PatchKey, SpotlightPatch)> {
+        let [x0, y0, x1, y1] = target_box(area, target)?;
+        let reaches = |s: &Annotation| target_box(spotlight_box(s), target).is_some_and(|[a0, b0, a1, b1]| a0 < x1 && x0 < a1 && b0 < y1 && y0 < b1);
+        let t = target.view.transform;
+        let key = PatchKey {
+            area: [x0, y0, x1, y1],
+            transform: [t.sx, t.kx, t.ky, t.sy, t.tx, t.ty].map(f32::to_bits),
+            image: Arc::as_ptr(&editor.document.image) as usize,
+            spots: spots.iter().filter(|s| reaches(s)).map(|s| (*s).clone()).collect(),
+        };
+        if let Some(i) = old.iter().position(|(k, _)| *k == key) {
+            return Some(old.swap_remove(i));
+        }
+        let rect = PixelRect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+        let layer = render_annotations_in(renderer, editor, spots, target.width, target.height, target.view, [x0, y0, x1, y1].map(|v| v as f32))
+            .map(|(image, r)| Layer { image, bounds: target.bounds(r) });
+        Some((key, SpotlightPatch { clip: target.bounds(rect), layer }))
     }
 
     /// Where the dragged annotation's layer goes when the annotation was only moved since it was drawn: moved by whole
@@ -297,6 +390,7 @@ impl AnnotationLayers {
         for l in [&mut self.below, &mut self.active, &mut self.above] {
             stale.extend(l.take().map(|l| l.image));
         }
+        stale.extend(self.patches.drain(..).filter_map(|(_, p)| p.layer.map(|l| l.image)));
         self.gpu = None;
         self.static_key = None;
         self.active_source = None;
@@ -344,7 +438,7 @@ impl LayersFrame {
             Some(GpuPaint::Effect { tiles, clip }) => {
                 paint_clipped(window, rect(*clip), &mut tiles.iter().map(|(r, i)| (rect(*r), i)));
             }
-            Some(GpuPaint::Spotlight { tiles, holes }) => {
+            Some(GpuPaint::Spotlight { tiles, holes, patches }) => {
                 for (r, image) in tiles.iter() {
                     let b = rect(*r);
                     if b.intersects(&visible) {
@@ -353,6 +447,11 @@ impl LayersFrame {
                 }
                 for hole in holes {
                     paint_clipped(window, rect(*hole), &mut source_tiles.iter().map(|(b, i)| (*b, i)));
+                }
+                // Each patch holds every spotlight in its box, so painting it over the image there is the whole result.
+                for patch in patches {
+                    paint_clipped(window, patch.clip, &mut source_tiles.iter().map(|(b, i)| (*b, i)));
+                    paint_layer(&patch.layer, window);
                 }
             }
             None => {}
@@ -517,9 +616,56 @@ mod tests {
         let mut e = Editor::new(image::RgbaImage::new(400, 300), EditorOptions::default());
         let blur = draw(&mut e, EditorTool::Blur, P::new(10.0, 100.0), P::new(80.0, 150.0));
         let rect = draw(&mut e, EditorTool::Rectangle, P::new(300.0, 200.0), P::new(350.0, 250.0));
-        assert!(matches!(gpu_plan(&e, blur), Some((EffectKey::Blur(_), None, _))));
+        assert!(matches!(gpu_plan(&e, blur), Some(Plan::Effect { key: EffectKey::Blur(_), .. })));
         assert!(gpu_plan(&e, rect).is_none());
         e.document.annotations[0].rotation = 30.0;
         assert!(gpu_plan(&e, blur).is_none());
+    }
+
+    /// Updates `layers` and returns the images of the spotlight patches painted, and the images dropped as stale.
+    fn spotlight_patches(layers: &mut AnnotationLayers, r: &mut Renderer, e: &Editor, t: &LayerTarget) -> (Vec<Arc<RenderImage>>, Vec<Arc<RenderImage>>) {
+        let mut stale = Vec::new();
+        layers.update(r, e, &mut EffectTextures::default(), t, &mut stale);
+        let Some(GpuPaint::Spotlight { patches, .. }) = &layers.gpu else { panic!("spotlights not painted by the GPU") };
+        (patches.iter().filter_map(|p| p.layer.as_ref().map(|l| l.image.clone())).collect(), stale)
+    }
+
+    #[test]
+    fn ellipse_spotlights_are_painted_by_the_gpu_with_their_boxes_drawn_by_the_cpu() {
+        let mut e = Editor::new(image::RgbaImage::from_pixel(400, 300, image::Rgba([40, 120, 200, 255])), EditorOptions::default());
+        let rect = draw(&mut e, EditorTool::Spotlight, P::new(20.0, 20.0), P::new(120.0, 100.0));
+        let ellipse = draw(&mut e, EditorTool::Spotlight, P::new(200.0, 150.0), P::new(330.0, 260.0));
+        if let Kind::Spotlight { ellipse, .. } = &mut e.document.annotations[1].kind {
+            *ellipse = true;
+        }
+        let Some(Plan::Spotlight { holes, patches, .. }) = gpu_plan(&e, ellipse) else { panic!("no GPU plan") };
+        assert_eq!((holes.len(), patches.len()), (1, 1));
+        let (mut layers, mut r, t) = (AnnotationLayers::default(), Renderer::new(), target(600, 450));
+
+        // Dragging the rectangle leaves the ellipse's box as it was: its patch is kept, not drawn again.
+        e.press(P::new(70.0, 60.0), Modifiers::default());
+        e.drag(P::new(71.0, 60.0), Modifiers::default());
+        assert_eq!(e.interacting_id(), Some(rect));
+        let (first, _) = spotlight_patches(&mut layers, &mut r, &e, &t);
+        assert_eq!(first.len(), 1);
+        e.drag(P::new(90.0, 75.0), Modifiers::default());
+        let (kept, stale) = spotlight_patches(&mut layers, &mut r, &e, &t);
+        assert!(Arc::ptr_eq(&kept[0], &first[0]) && stale.is_empty());
+        e.release(P::new(90.0, 75.0), Modifiers::default());
+
+        // Dragging the ellipse draws its box again where it is, and drops the old one.
+        e.press(P::new(265.0, 205.0), Modifiers::default());
+        e.drag(P::new(266.0, 205.0), Modifiers::default());
+        assert_eq!(e.interacting_id(), Some(ellipse));
+        let (before, _) = spotlight_patches(&mut layers, &mut r, &e, &t);
+        e.drag(P::new(250.0, 190.0), Modifiers::default());
+        let (after, stale) = spotlight_patches(&mut layers, &mut r, &e, &t);
+        assert!(!Arc::ptr_eq(&after[0], &before[0]) && stale.iter().any(|i| Arc::ptr_eq(i, &before[0])));
+
+        // On release everything is one layer again, and the patch is dropped.
+        e.release(P::new(250.0, 190.0), Modifiers::default());
+        let mut stale = Vec::new();
+        layers.update(&mut r, &e, &mut EffectTextures::default(), &t, &mut stale);
+        assert!(layers.gpu.is_none() && layers.patches.is_empty() && stale.iter().any(|i| Arc::ptr_eq(i, &after[0])));
     }
 }

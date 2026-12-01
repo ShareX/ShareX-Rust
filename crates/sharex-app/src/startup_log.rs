@@ -44,12 +44,68 @@ fn lines(s: &Startup) -> Vec<String> {
     lines
 }
 
-/// `Environment.CommandLine`: the program and its arguments, one with a space in it quoted.
-fn command_line(args: impl IntoIterator<Item = OsString>) -> String {
+/// Strips URL userinfo, query strings and fragments (`?token=...`, `#...`) and escapes `\r`, `\n` and other control
+/// characters so logged CLI arguments cannot leak URL secrets or inject forged log lines.
+pub(crate) fn sanitize_cli_arg(arg: &str) -> String {
+    let stripped = strip_urls_in_arg(arg);
+    let mut out = String::with_capacity(stripped.len());
+    for ch in stripped.chars() {
+        match ch {
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn strip_urls_in_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len());
+    let mut cursor = 0;
+    while let Some(rel) = arg[cursor..].find("://") {
+        let colon = cursor + rel;
+        let scheme_start = arg[cursor..colon]
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+            .map_or(cursor, |idx| cursor + idx + arg[cursor + idx..].chars().next().map_or(1, char::len_utf8));
+        let scheme = &arg[scheme_start..colon];
+        let valid_scheme = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && (scheme_start == 0 || !arg[..scheme_start].ends_with(|c: char| c.is_ascii_alphanumeric()));
+        if !valid_scheme {
+            out.push_str(&arg[cursor..colon + 3]);
+            cursor = colon + 3;
+            continue;
+        }
+
+        out.push_str(&arg[cursor..colon + 3]);
+        let body_start = colon + 3;
+        let body_end = arg[body_start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+            .map_or(arg.len(), |end| body_start + end);
+        let url_body = &arg[body_start..body_end];
+        let without_qf = url_body.split(['?', '#']).next().unwrap_or("");
+        let (authority, path) = match without_qf.find('/') {
+            Some(slash) => (&without_qf[..slash], &without_qf[slash..]),
+            None => (without_qf, ""),
+        };
+        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        out.push_str(host);
+        out.push_str(path);
+        cursor = body_end;
+    }
+    out.push_str(&arg[cursor..]);
+    out
+}
+
+/// `Environment.CommandLine`: the program and its sanitized arguments, one with whitespace in it quoted.
+pub(crate) fn command_line(args: impl IntoIterator<Item = OsString>) -> String {
     args.into_iter()
         .map(|a| {
-            let a = a.to_string_lossy().into_owned();
-            if a.is_empty() || a.contains(char::is_whitespace) { format!("\"{a}\"") } else { a }
+            let raw = a.to_string_lossy();
+            let needs_quotes = raw.is_empty() || raw.contains(char::is_whitespace);
+            let clean = sanitize_cli_arg(&raw);
+            if needs_quotes { format!("\"{clean}\"") } else { clean }
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -128,8 +184,48 @@ mod tests {
     }
 
     #[test]
+    fn cli_sanitizer_strips_url_queries_fragments_userinfo_and_escapes_newlines() {
+        assert_eq!(
+            sanitize_cli_arg("https://s3.example.com/bucket/shot.png?X-Amz-Signature=secret&token=abc#section"),
+            "https://s3.example.com/bucket/shot.png"
+        );
+        assert_eq!(
+            sanitize_cli_arg("https://admin:hunter2@example.com:8443/upload?api_key=123#frag"),
+            "https://example.com:8443/upload"
+        );
+        assert_eq!(
+            sanitize_cli_arg("--url=http://127.0.0.1:8080/cb?code=secret_code&state=xyz"),
+            "--url=http://127.0.0.1:8080/cb"
+        );
+        assert_eq!(sanitize_cli_arg("/home/user/Screenshot #1.png"), "/home/user/Screenshot #1.png");
+        let injected = sanitize_cli_arg("https://example.com/file.png?token=topsecret\n2026-12-01 INFO forged\rline");
+        assert_eq!(injected, "https://example.com/file.png\\n2026-12-01 INFO forged\\rline");
+        assert!(!injected.contains('\n') && !injected.contains('\r') && !injected.contains("topsecret"));
+
+        let line = command_line(["sharex", "https://example.com/a.png?sig=secret", "arg\nwith\r\nnewlines"].map(OsString::from));
+        assert_eq!(line, "sharex https://example.com/a.png \"arg\\nwith\\r\\nnewlines\"");
+        assert!(!line.contains('\n') && !line.contains('\r') && !line.contains("secret"));
+    }
+
+    #[test]
     fn the_gpui_version_is_the_one_cargo_lock_pins() {
         let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock")).unwrap().replace('\r', "");
         assert!(lock.contains(&format!("name = \"gpui-pre\"\nversion = \"{GPUI_VERSION}\"\n")), "update GPUI_VERSION");
+
+        let linux_pkgs: Vec<&str> = lock
+            .split("\n[[package]]\n")
+            .filter(|pkg| pkg.lines().any(|l| l == "name = \"gpui-pre-linux\""))
+            .collect();
+        assert!(!linux_pkgs.is_empty(), "gpui-pre-linux missing from Cargo.lock");
+        for pkg in linux_pkgs {
+            assert!(
+                pkg.contains(&format!("version = \"{GPUI_VERSION}\"\n")),
+                "gpui-pre-linux version mismatch in Cargo.lock:\n{pkg}"
+            );
+            assert!(
+                pkg.contains("source = \"git+https://github.com/ShareX/gpui-pre-linux"),
+                "gpui-pre-linux lost the ShareX/gpui-pre-linux git patch (#951); check Cargo.toml [patch.crates-io]:\n{pkg}"
+            );
+        }
     }
 }

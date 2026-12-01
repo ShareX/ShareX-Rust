@@ -786,7 +786,7 @@ pub fn forward_args(args: Vec<String>) -> Result<(), String> {
 /// bring the main window to the front, otherwise the same code path as the start options runs them. Unlike the C# app
 /// it does not raise the main window for a job, so `-RectangleRegion` from a key binding does not pop it up first.
 fn handle_forwarded_args(args: Vec<String>, cx: &mut App) {
-    log::info!("arguments received: {args:?}");
+    log::info!("arguments received: {}", startup_log::command_line(args.iter().map(std::ffi::OsString::from)));
     if args.is_empty() {
         if let Err(e) = main_window::show(cx) {
             log::error!("opening the main window failed: {e:#}");

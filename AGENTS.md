@@ -163,14 +163,21 @@ a blocking finding, or one that needs a product decision (open a `spec-gap` issu
 
 ## 6. Commits, PRs and agents
 
-- Commit messages are one line, imperative, and say what changed (`Add the layer-shell overlay surface`).
+- Commit messages follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/#specification):
+  `<type>[optional scope][!]: <description>` (e.g., `feat(region): add layer-shell overlay surface`,
+  `fix(uploaders): respect Retry-After header`, `chore(release): v0.2.0`).
+  - Use `feat` for user-facing features (`MINOR`), `fix` for bug fixes (`PATCH`), and standard types (`build`, `chore`,
+    `ci`, `docs`, `perf`, `refactor`, `revert`, `style`, `test`) for other work.
+  - Mark breaking changes (`MAJOR`) with `!` immediately before `:` and/or an uppercase `BREAKING CHANGE: <description>`
+    footer after a blank line.
+  - Put issue references in footers (`Fixes: #123`, `Refs: #123`) rather than in the header.
 - **Write in the first person, as the person whose account posts it** (Michael, 24 Nov 2026). Issue claims and comments,
   PR descriptions, review replies and any text you post go out under a human's name, so write them as that person would:
   "I'm taking this", "I checked it on Linux", "I changed X because Y". Never talk about the account's owner in the third
   person ("Taking this for Fuzz (Fuzzums)", "on behalf of Jaex"), never `@`-mention them in their own text, and never say
   "the agent", "as an AI" or sign it. Plain and short, the way that person writes: no template lines, headers or
   bullet-pointed boilerplate in a one-line comment. A comment that reads like a bot gives the team a reason to stop
-  trusting the thread. (Commit messages stay as above, imperative and without the author's name.)
+  trusting the thread. (Commit messages follow Conventional Commits 1.0.0 as above, without the author's name.)
 - Every ShareX org repo has the same attribution rule: commits and PRs carry no `Co-Authored-By` trailer and no mention
   of AI, Claude or any model. Work is credited to the human driving the agent, under their own GitHub account: if
   CubityFirst runs the agent, it is CubityFirst's work; if Jaex does, Jaex's. Never default to McoreD or any other
@@ -184,5 +191,6 @@ a blocking finding, or one that needs a product decision (open a `spec-gap` issu
   build and tests ran stale binaries. If you see that, run `cargo clean -p sharex-icons -p sharex-l10n`.
 - Never force-push `rust`. Never store agent prompts in this repo or the planning repo.
 - Do not name competitor products in committed files.
-- The skills in `.agents/skills` describe the C# repo's flow (commit, merge-pr, changelog, resx). Where they disagree
-  with this file for Rust work, this file wins.
+- `.agents/skills/commit` and `.agents/skills/publish-release` follow Conventional Commits 1.0.0 for Rust work; C#-only
+  skills (`merge-pr`, `resx`) describe the legacy repository's flow. Where any skill disagrees with this file for Rust
+  work, this file wins.

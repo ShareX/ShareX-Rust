@@ -31,6 +31,36 @@ pub fn write_owner_only(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
 }
 
+/// Creates `dir` and any missing parent directories with owner-only permissions (`0700`) on Unix.
+pub fn create_dir_all_owner_only(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return unix::create_dir_all_owner_only(dir);
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+/// Creates a brand-new writable file at `path` (`create_new`), with owner-only permissions (`0600`) on Unix.
+pub fn create_owner_only_file(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    return unix::create_owner_only_file(path);
+    #[cfg(not(unix))]
+    {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+    }
+}
+
+/// Opens or creates `path` for appending, with owner-only permissions (`0600`) on Unix.
+pub fn open_append_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    return unix::open_append_owner_only(path);
+    #[cfg(not(unix))]
+    {
+        std::fs::OpenOptions::new().create(true).append(true).open(path)
+    }
+}
+
 /// The registry key ShareX's system options live under, in `HKEY_LOCAL_MACHINE` and `HKEY_CURRENT_USER`
 /// (`SystemOptions.RegistryPath`).
 pub const SYSTEM_OPTIONS_KEY: &str = r"SOFTWARE\ShareX";

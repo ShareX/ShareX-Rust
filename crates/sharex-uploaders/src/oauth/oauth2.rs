@@ -32,7 +32,7 @@ pub fn google_oauth2_config(scope: impl Into<String>) -> OAuth2ClientConfig {
         token_endpoint: GOOGLE_TOKEN_ENDPOINT.into(),
         user_info_endpoint: Some(GOOGLE_USER_INFO_ENDPOINT.into()),
         scope: scope.into(),
-        pkce: None,
+        pkce: Some(OAuth2ChallengeMethod::Sha256),
         extra_auth_params: Vec::new(),
         extra_token_params: Vec::new(),
     }

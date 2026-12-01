@@ -11,6 +11,9 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+/// Whether this platform provides the Windows Data Protection API (`CryptProtectData` / `CryptUnprotectData`).
+pub const HAS_DPAPI: bool = cfg!(target_os = "windows");
+
 /// Error returned by the native OS secret store backend.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OsSecretError {

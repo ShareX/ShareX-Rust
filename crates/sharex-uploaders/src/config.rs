@@ -72,8 +72,12 @@ pub struct ImgurAlbumData {
     pub images: Option<Vec<ImgurImageData>>,
 }
 
+fn redact_opt(s: &Option<String>) -> Option<&'static str> {
+    s.as_deref().map(crate::oauth::redact_str)
+}
+
 /// `ImageShackOptions` (`ImageShackUploader.cs`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct ImageShackOptions {
     pub username: Option<String>,
@@ -83,6 +87,19 @@ pub struct ImageShackOptions {
     pub auth_token: Option<String>,
     pub thumbnail_width: i32,
     pub thumbnail_height: i32,
+}
+
+impl std::fmt::Debug for ImageShackOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageShackOptions")
+            .field("username", &self.username)
+            .field("password", &redact_opt(&self.password))
+            .field("is_public", &self.is_public)
+            .field("auth_token", &redact_opt(&self.auth_token))
+            .field("thumbnail_width", &self.thumbnail_width)
+            .field("thumbnail_height", &self.thumbnail_height)
+            .finish()
+    }
 }
 
 impl Default for ImageShackOptions {
@@ -158,7 +175,7 @@ impl PhotobucketAccountInfo {
 }
 
 /// `CheveretoUploader` (`CheveretoUploader.cs`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct CheveretoUploader {
     #[serde(rename = "UploadURL")]
@@ -167,12 +184,21 @@ pub struct CheveretoUploader {
     pub api_key: Option<String>,
 }
 
+impl std::fmt::Debug for CheveretoUploader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheveretoUploader")
+            .field("upload_url", &self.upload_url)
+            .field("api_key", &redact_opt(&self.api_key))
+            .finish()
+    }
+}
+
 named_enum! {
     pub enum AmazonS3StorageClass { STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING }
 }
 
 /// `AmazonS3Settings`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct AmazonS3Settings {
     #[serde(rename = "AccessKeyID")]
@@ -195,6 +221,30 @@ pub struct AmazonS3Settings {
     pub remove_extension_image: bool,
     pub remove_extension_video: bool,
     pub remove_extension_text: bool,
+}
+
+impl std::fmt::Debug for AmazonS3Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AmazonS3Settings")
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &redact_opt(&self.secret_access_key))
+            .field("endpoint", &self.endpoint)
+            .field("region", &self.region)
+            .field("use_path_style", &self.use_path_style)
+            .field("bucket", &self.bucket)
+            .field("object_prefix", &self.object_prefix)
+            .field("use_custom_cname", &self.use_custom_cname)
+            .field("custom_domain", &self.custom_domain)
+            .field("storage_class", &self.storage_class)
+            .field("set_public_acl", &self.set_public_acl)
+            .field("signed_payload", &self.signed_payload)
+            .field("use_multipart_upload", &self.use_multipart_upload)
+            .field("multipart_concurrency", &self.multipart_concurrency)
+            .field("remove_extension_image", &self.remove_extension_image)
+            .field("remove_extension_video", &self.remove_extension_video)
+            .field("remove_extension_text", &self.remove_extension_text)
+            .finish()
+    }
 }
 
 impl Default for AmazonS3Settings {
@@ -222,13 +272,22 @@ impl Default for AmazonS3Settings {
 }
 
 /// `LambdaSettings`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct LambdaSettings {
     #[serde(rename = "UserAPIKey")]
     pub user_api_key: String,
     #[serde(rename = "UploadURL")]
     pub upload_url: String,
+}
+
+impl std::fmt::Debug for LambdaSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LambdaSettings")
+            .field("user_api_key", &crate::oauth::redact_str(&self.user_api_key))
+            .field("upload_url", &self.upload_url)
+            .finish()
+    }
 }
 
 impl Default for LambdaSettings {
@@ -248,7 +307,7 @@ pub struct PomfUploader {
 }
 
 /// A shared folder (`LocalhostAccount`): files are copied to a folder that a web server publishes.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct LocalhostAccount {
     pub name: Option<String>,
@@ -264,8 +323,25 @@ pub struct LocalhostAccount {
     pub other: Map<String, Value>,
 }
 
+impl std::fmt::Debug for LocalhostAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalhostAccount")
+            .field("name", &self.name)
+            .field("localhost_root", &self.localhost_root)
+            .field("port", &self.port)
+            .field("user_name", &self.user_name)
+            .field("password", &redact_opt(&self.password))
+            .field("sub_folder_path", &self.sub_folder_path)
+            .field("http_home_path", &self.http_home_path)
+            .field("http_home_path_auto_add_sub_folder_path", &self.http_home_path_auto_add_sub_folder_path)
+            .field("http_home_path_no_extension", &self.http_home_path_no_extension)
+            .field("other_len", &self.other.len())
+            .finish()
+    }
+}
+
 /// `KuttSettings`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct KuttSettings {
     pub host: Option<String>,
@@ -274,6 +350,18 @@ pub struct KuttSettings {
     pub password: Option<String>,
     pub reuse: bool,
     pub domain: Option<String>,
+}
+
+impl std::fmt::Debug for KuttSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KuttSettings")
+            .field("host", &self.host)
+            .field("api_key", &redact_opt(&self.api_key))
+            .field("password", &redact_opt(&self.password))
+            .field("reuse", &self.reuse)
+            .field("domain", &self.domain)
+            .finish()
+    }
 }
 
 impl Default for KuttSettings {
@@ -291,13 +379,23 @@ pub struct PushbulletDevice {
 }
 
 /// `PushbulletSettings`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct PushbulletSettings {
     #[serde(rename = "UserAPIKey")]
     pub user_api_key: String,
     pub device_list: Vec<PushbulletDevice>,
     pub selected_device: i32,
+}
+
+impl std::fmt::Debug for PushbulletSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushbulletSettings")
+            .field("user_api_key", &crate::oauth::redact_str(&self.user_api_key))
+            .field("device_list", &self.device_list)
+            .field("selected_device", &self.selected_device)
+            .finish()
+    }
 }
 
 impl PushbulletSettings {
@@ -329,7 +427,7 @@ named_enum! {
 }
 
 /// `PastebinSettings` (`Pastebin.cs`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct PastebinSettings {
     pub username: Option<String>,
@@ -341,6 +439,21 @@ pub struct PastebinSettings {
     pub user_key: Option<String>,
     #[serde(rename = "RawURL")]
     pub raw_url: bool,
+}
+
+impl std::fmt::Debug for PastebinSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PastebinSettings")
+            .field("username", &self.username)
+            .field("password", &redact_opt(&self.password))
+            .field("exposure", &self.exposure)
+            .field("expiration", &self.expiration)
+            .field("title", &self.title)
+            .field("text_format", &self.text_format)
+            .field("user_key", &redact_opt(&self.user_key))
+            .field("raw_url", &self.raw_url)
+            .finish()
+    }
 }
 
 impl Default for PastebinSettings {
@@ -392,7 +505,7 @@ impl PrivateBinFormat {
 }
 
 /// `PrivateBinSettings` (`PrivateBin.cs`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct PrivateBinSettings {
     pub username: Option<String>,
@@ -402,6 +515,20 @@ pub struct PrivateBinSettings {
     pub format: PrivateBinFormat,
     pub custom_url: String,
     pub paste_password: String,
+}
+
+impl std::fmt::Debug for PrivateBinSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateBinSettings")
+            .field("username", &self.username)
+            .field("password", &redact_opt(&self.password))
+            .field("burn_after_reading", &self.burn_after_reading)
+            .field("expiration", &self.expiration)
+            .field("format", &self.format)
+            .field("custom_url", &self.custom_url)
+            .field("paste_password", &crate::oauth::redact_str(&self.paste_password))
+            .finish()
+    }
 }
 
 impl Default for PrivateBinSettings {
@@ -502,13 +629,22 @@ pub struct MegaFolderInfo {
 }
 
 /// `ImgFishSettings` (`ImgFish.cs`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct ImgFishSettings {
     #[serde(rename = "APIKey", deserialize_with = "de_null_default")]
     pub api_key: String,
     #[serde(rename = "FileIDLength")]
     pub file_id_length: i32,
+}
+
+impl std::fmt::Debug for ImgFishSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImgFishSettings")
+            .field("api_key", &crate::oauth::redact_str(&self.api_key))
+            .field("file_id_length", &self.file_id_length)
+            .finish()
+    }
 }
 
 impl ImgFishSettings {
@@ -526,15 +662,23 @@ impl Default for ImgFishSettings {
 }
 
 /// `LobFileSettings` (`LobFile.cs`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct LobFileSettings {
     #[serde(rename = "UserAPIKey", deserialize_with = "de_null_default")]
     pub user_api_key: String,
 }
 
+impl std::fmt::Debug for LobFileSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LobFileSettings")
+            .field("user_api_key", &crate::oauth::redact_str(&self.user_api_key))
+            .finish()
+    }
+}
+
 /// `PlikSettings` (`PlikSettings.cs`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct PlikSettings {
     #[serde(rename = "URL", deserialize_with = "de_null_default")]
@@ -557,6 +701,24 @@ pub struct PlikSettings {
     pub comment: String,
 }
 
+impl std::fmt::Debug for PlikSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlikSettings")
+            .field("url", &self.url)
+            .field("api_key", &crate::oauth::redact_str(&self.api_key))
+            .field("is_secured", &self.is_secured)
+            .field("login", &self.login)
+            .field("password", &crate::oauth::redact_str(&self.password))
+            .field("removable", &self.removable)
+            .field("one_shot", &self.one_shot)
+            .field("ttl_unit", &self.ttl_unit)
+            .field("ttl", &self.ttl)
+            .field("has_comment", &self.has_comment)
+            .field("comment", &self.comment)
+            .finish()
+    }
+}
+
 impl Default for PlikSettings {
     fn default() -> Self {
         Self {
@@ -575,7 +737,7 @@ impl Default for PlikSettings {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct UploadersConfig {
     // Imgur
@@ -874,6 +1036,89 @@ pub struct UploadersConfig {
     pub legacy_secrets: crate::legacy_secrets::LegacySecrets,
 }
 
+impl std::fmt::Debug for UploadersConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::oauth::redact_str;
+        f.debug_struct("UploadersConfig")
+            .field("imgur_account_type", &self.imgur_account_type)
+            .field("imgur_oauth2_info", &self.imgur_oauth2_info)
+            .field("image_shack_settings", &self.image_shack_settings)
+            .field("flickr_oauth_info", &self.flickr_oauth_info)
+            .field("flickr_settings", &self.flickr_settings)
+            .field("photobucket_oauth_info", &self.photobucket_oauth_info)
+            .field("photobucket_account_info", &self.photobucket_account_info)
+            .field("chevereto_uploader", &self.chevereto_uploader)
+            .field("vgyme_user_key", &redact_str(&self.vgyme_user_key))
+            .field("gist_oauth2_info", &self.gist_oauth2_info)
+            .field("dropbox_oauth2_info", &self.dropbox_oauth2_info)
+            .field("ftp_account_list", &self.ftp_account_list)
+            .field("onedrive_v2_oauth2_info", &self.onedrive_v2_oauth2_info)
+            .field("google_drive_oauth2_info", &self.google_drive_oauth2_info)
+            .field("box_oauth2_info", &self.box_oauth2_info)
+            .field("youtube_oauth2_info", &self.youtube_oauth2_info)
+            .field("google_cloud_storage_oauth2_info", &self.google_cloud_storage_oauth2_info)
+            .field("bitly_oauth2_info", &self.bitly_oauth2_info)
+            .field("firebase_web_api_key", &redact_str(&self.firebase_web_api_key))
+            .field("pastebin_settings", &self.pastebin_settings)
+            .field("paste_ee_user_key", &redact_str(&self.paste_ee_user_key))
+            .field("upaste_user_key", &redact_str(&self.upaste_user_key))
+            .field("one_time_secret_api_username", &self.one_time_secret_api_username)
+            .field("one_time_secret_api_key", &redact_str(&self.one_time_secret_api_key))
+            .field("private_bin_settings", &self.private_bin_settings)
+            .field("localhost_account_list", &self.localhost_account_list)
+            .field("pomf_uploader", &self.pomf_uploader)
+            .field("pushbullet_settings", &self.pushbullet_settings)
+            .field("email_smtp_server", &self.email_smtp_server)
+            .field("email_from", &self.email_from)
+            .field("email_password", &redact_str(&self.email_password))
+            .field("puush_api_key", &redact_str(&self.puush_api_key))
+            .field("send_space_username", &self.send_space_username)
+            .field("send_space_password", &redact_str(&self.send_space_password))
+            .field("mega_email", &self.mega_email)
+            .field("mega_password", &redact_str(&self.mega_password))
+            .field("mega_session_id", &redact_str(&self.mega_session_id))
+            .field("mega_master_key", &redact_str(&self.mega_master_key))
+            .field("localhostr_email", &self.localhostr_email)
+            .field("localhostr_password", &redact_str(&self.localhostr_password))
+            .field("media_fire_username", &self.media_fire_username)
+            .field("media_fire_password", &redact_str(&self.media_fire_password))
+            .field("img_fish_settings", &self.img_fish_settings)
+            .field("lithiio_settings", &self.lithiio_settings)
+            .field("sul_api_key", &redact_str(&self.sul_api_key))
+            .field("streamable_username", &self.streamable_username)
+            .field("streamable_password", &redact_str(&self.streamable_password))
+            .field("plik_settings", &self.plik_settings)
+            .field("amazon_s3_settings", &self.amazon_s3_settings)
+            .field("lambda_settings", &self.lambda_settings)
+            .field("azure_storage_account_name", &self.azure_storage_account_name)
+            .field("azure_storage_account_access_key", &redact_str(&self.azure_storage_account_access_key))
+            .field("own_cloud_host", &self.own_cloud_host)
+            .field("own_cloud_username", &self.own_cloud_username)
+            .field("own_cloud_password", &redact_str(&self.own_cloud_password))
+            .field("seafile_api_url", &self.seafile_api_url)
+            .field("seafile_auth_token", &redact_str(&self.seafile_auth_token))
+            .field("seafile_encrypted_library_password", &redact_str(&self.seafile_encrypted_library_password))
+            .field("seafile_share_password", &redact_str(&self.seafile_share_password))
+            .field("immich_url", &self.immich_url)
+            .field("immich_api_key", &redact_str(&self.immich_api_key))
+            .field("b2_application_key_id", &self.b2_application_key_id)
+            .field("b2_application_key", &redact_str(&self.b2_application_key))
+            .field("yourls_api_url", &self.yourls_api_url)
+            .field("yourls_signature", &redact_str(&self.yourls_signature))
+            .field("yourls_password", &redact_str(&self.yourls_password))
+            .field("polr_api_hostname", &self.polr_api_hostname)
+            .field("polr_api_key", &redact_str(&self.polr_api_key))
+            .field("kutt_settings", &self.kutt_settings)
+            .field("zero_width_shortener_url", &self.zero_width_shortener_url)
+            .field("zero_width_shortener_token", &redact_str(&self.zero_width_shortener_token))
+            .field("custom_uploaders_count", &self.custom_uploaders_list.len())
+            .field("application_version", &self.application_version)
+            .field("other_len", &self.other.len())
+            .field("legacy_secrets", &self.legacy_secrets)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for UploadersConfig {
     fn default() -> Self {
         Self {
@@ -1087,14 +1332,16 @@ impl UploadersConfig {
 
     pub fn save(&mut self, path: &std::path::Path, backup_folder: Option<&std::path::Path>) -> anyhow::Result<()> {
         self.application_version = sharex_core::settings::SHAREX_VERSION.into();
-        if self.legacy_secrets.is_empty() && !cfg!(target_os = "windows") {
+        if self.legacy_secrets.is_empty() && !crate::sys::HAS_DPAPI {
             // The legacy file keeps its OAuth secrets and tokens, as C# ShareX writes them (SC-01).
             let _legacy = crate::oauth::legacy_file_guard();
             return sharex_core::settings::save_private(self, path, backup_folder);
         }
-        let file = self.as_saved()?;
+        let (file, refreshed) = crate::legacy_secrets::prepare_save(self)?;
         let _legacy = crate::oauth::legacy_file_guard();
-        sharex_core::settings::save_private(&file, path, backup_folder)
+        sharex_core::settings::save_private(&file, path, backup_folder)?;
+        self.legacy_secrets = refreshed;
+        Ok(())
     }
 
     /// The settings as `UploadersConfig.json` holds them: the values the file held encrypted by legacy ShareX are
@@ -1102,7 +1349,7 @@ impl UploadersConfig {
     /// encrypted again, so a password or a token that was entered is never written in plain text. Serialize it with
     /// [`crate::oauth::legacy_file_guard`] held, as [`Self::save`] and the settings export do.
     pub fn as_saved(&self) -> serde_json::Result<Self> {
-        if self.legacy_secrets.is_empty() && !cfg!(target_os = "windows") {
+        if self.legacy_secrets.is_empty() && !crate::sys::HAS_DPAPI {
             // Nothing to write back and nothing to encrypt: the settings as they are.
             return Ok(self.clone());
         }
@@ -1279,5 +1526,44 @@ mod tests {
         let pb = cfg.photobucket_account_info.unwrap();
         assert_eq!(pb.subdomain, "");
         assert_eq!(pb.active_album_path(), "default_album");
+    }
+
+    #[test]
+    fn uploaders_config_debug_redacts_plaintext_credentials_and_tokens() {
+        let canary = "SUPER_SECRET_CANARY_98765";
+        let mut raw = crate::legacy_secrets::legacy_value(&UploadersConfig::default()).unwrap();
+        for path in crate::legacy_secrets::ENCRYPTED_MEMBERS {
+            let mut cur = &mut raw;
+            for (i, &seg) in path.iter().enumerate() {
+                let last = i + 1 == path.len();
+                if last {
+                    cur[seg] = Value::String(canary.into());
+                } else if path[i + 1] == "*" {
+                    cur = cur.as_object_mut().unwrap().entry(seg).or_insert_with(|| serde_json::json!([{}]));
+                    if cur.as_array().is_none_or(Vec::is_empty) {
+                        *cur = serde_json::json!([{}]);
+                    }
+                    cur = &mut cur[0];
+                } else if seg != "*" {
+                    cur = cur.as_object_mut().unwrap().entry(seg).or_insert_with(|| serde_json::json!({}));
+                    if cur.is_null() {
+                        *cur = serde_json::json!({});
+                    }
+                }
+            }
+        }
+        let mut cfg: UploadersConfig = serde_json::from_value(raw).unwrap();
+        cfg.image_shack_settings.auth_token = Some(canary.into());
+        cfg.zero_width_shortener_token = canary.into();
+        cfg.dropbox_oauth2_info.get_or_insert_with(OAuth2Info::default).client_secret = canary.into();
+        if let Some(flickr) = &mut cfg.flickr_oauth_info {
+            flickr.consumer_secret = canary.into();
+            flickr.consumer_private_key = canary.into();
+        }
+        cfg.other.insert("UnknownSecret".into(), Value::String(canary.into()));
+
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains(canary), "UploadersConfig Debug leaked secret: {dbg}");
+        assert!(dbg.contains("<redacted>"));
     }
 }
