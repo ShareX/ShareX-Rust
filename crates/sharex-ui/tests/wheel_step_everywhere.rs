@@ -17,13 +17,6 @@ const CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "share
 /// Viewers left without the step, each with why: the file (relative to `crates/`), the viewer's element id (or its
 /// handle's name when it has no id), and the reason.
 const ALLOWED: &[(&str, &str, &str)] = &[
-    ("sharex-app/src/analyze_image_options.rs", "analyze-options-scroll", "#917: the app's windows come in the next pull request"),
-    ("sharex-app/src/custom_uploader_settings.rs", "syntax-test-scroll", "#917: the app's windows come in the next pull request"),
-    ("sharex-app/src/image_effects_window/options.rs", "effects-gradient-stops", "#917: the app's windows come in the next pull request"),
-    ("sharex-app/src/mouse_highlighter_settings.rs", "mouse-highlighter-window", "#917: the app's windows come in the next pull request"),
-    ("sharex-app/src/scrolling_capture_window.rs", "scroll-options-panel", "#917: the app's windows come in the next pull request"),
-    ("sharex-app/src/task_settings_actions.rs", "task-action-editor-body", "#917: the app's windows come in the next pull request"),
-    ("sharex-app/src/task_settings_watch_folders.rs", "task-watch-folder-editor-body", "#917: the app's windows come in the next pull request"),
 ];
 
 const VIEWERS: &[&str] = &[".overflow_y_scroll()", ".overflow_x_scroll()", ".overflow_scroll()", "uniform_list("];

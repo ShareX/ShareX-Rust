@@ -458,6 +458,7 @@ impl ImageEffectsWindow {
         let Some(edit) = &self.gradient else { return div().into_any_element() };
         let Some(prop) = self.editors.get(row).map(|e| e.prop) else { return div().into_any_element() };
         let gradient = self.model.effect().map(|e| e.gradient(prop.name)).unwrap_or_default();
+        let stops_scroll = sharex_ui::focus::keyed_scroll("effects-gradient-stops", window, cx);
         let stops = sorted_stops(&gradient);
         let modes: Vec<SharedString> = GradientMode::ALL
             .iter()
@@ -530,7 +531,7 @@ impl ImageEffectsWindow {
                         .on_click(cx.listener(|this, _, window, cx| this.add_stop(window, cx))),
                 ),
             )
-            .child(div().id("effects-gradient-stops").max_h(px(300.0)).overflow_y_scroll().child(list))
+            .child(div().id("effects-gradient-stops").max_h(px(300.0)).overflow_y_scroll().track_scroll(&stops_scroll).child(list).vertical_scroll_bar(&stops_scroll, cx))
             .into_any_element()
     }
 

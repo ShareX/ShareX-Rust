@@ -27,6 +27,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::{button_icon, button_text, ButtonContent};
 use sharex_ui::form::{check_box, combo_list};
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::{dialog, fields, hsla, icon, Theme};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -679,6 +680,7 @@ impl ScrollingCaptureWindow {
         let ms = tr(s::ScrollingCaptureWindow_Milliseconds);
         let times = tr(s::ScrollingCaptureWindow_Times);
         let show_amount = self.draft.scroll_method != ScrollMethod::PageDown;
+        let panel_scroll = sharex_ui::focus::keyed_scroll("scroll-options-panel", window, cx);
         // `ColumnDefinitions="170,*,Auto"`: the hints share one column as wide as the widest one shown.
         let hint_width = text_width(ms, window, cx).max(if show_amount { text_width(times, window, cx) } else { 0.0 });
         let label = |text: &'static str| div().w(px(170.0)).flex_none().font_weight(FontWeight::NORMAL).child(text);
@@ -744,10 +746,8 @@ impl ScrollingCaptureWindow {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .id("scroll-options-panel")
                     .w(px(500.0))
                     .max_h(px(620.0))
-                    .overflow_y_scroll()
                     .p(px(18.0))
                     .bg(hsla(p.background_panel))
                     .border_1()
@@ -755,11 +755,22 @@ impl ScrollingCaptureWindow {
                     .rounded(px(4.0))
                     .flex()
                     .flex_col()
-                    .gap(px(14.0))
-                    .child(heading)
-                    .child(grid)
-                    .child(checks)
-                    .child(buttons),
+                    // The `ScrollViewer` inside the panel's padding, with its bar.
+                    .child(
+                        div()
+                            .id("scroll-options-panel")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&panel_scroll)
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.0))
+                            .child(heading)
+                            .child(grid)
+                            .child(checks)
+                            .child(buttons)
+                            .vertical_scroll_bar(&panel_scroll, cx),
+                    ),
             )
             .into_any_element()
     }

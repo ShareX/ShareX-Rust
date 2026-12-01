@@ -16,6 +16,10 @@ pub mod colors {
     pub const FIELD: Rgba8 = Rgba8::rgb(0x262626);
     pub const FIELD_BORDER: Rgba8 = Rgba8::rgb(0x454545);
     pub const HOVER: Rgba8 = Rgba8::rgb(0x3E3E3E);
+    /// A selected menu header (`Menu > MenuItem:selected`: Fluent's dark pointer-over brush, #19FFFFFF over the chrome;
+    /// measured, the same in the light theme as the editor keeps the dark brushes) and its text.
+    pub const MENU_SELECTED: Rgba8 = Rgba8::rgb(0x464646);
+    pub const MENU_SELECTED_TEXT: Rgba8 = Rgba8::rgb(0xFFFFFF);
     pub const PRESSED: Rgba8 = Rgba8::rgb(0x474747);
     pub const SELECTED: Rgba8 = Rgba8::rgb(0x535353);
     pub const ROW_SELECTED: Rgba8 = Rgba8::rgb(0x4B4B4B);
