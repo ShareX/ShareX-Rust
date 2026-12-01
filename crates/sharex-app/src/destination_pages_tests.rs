@@ -526,3 +526,102 @@ fn duplicating_shared_folder_with_unreadable_blob_preserves_blob_and_refuses_upl
         Some("$DPAPIEncrypted$c2hhcmVkX3B3X2Jsb2I=")
     );
 }
+
+#[test]
+fn amazon_s3_page_skips_generic_object_and_applies_endpoint_presets() {
+    let (_, def) = page("amazon-s3").unwrap();
+    assert!(sections(def).is_empty(), "amazon-s3 uses custom cards instead of generic sections");
+
+    let mut config = UploadersConfig::default();
+    let frankfurt = sharex_uploaders::s3::S3_ENDPOINTS
+        .iter()
+        .position(|e| e.endpoint == "s3.eu-central-1.amazonaws.com")
+        .unwrap();
+    apply_s3_endpoint(&mut config, frankfurt).unwrap();
+    assert_eq!(config.amazon_s3_settings.endpoint.as_deref(), Some("s3.eu-central-1.amazonaws.com"));
+    assert_eq!(config.amazon_s3_settings.region.as_deref(), Some("eu-central-1"));
+
+    // Wasabi leaves Region empty so S3 resolves its default rather than keeping a stale region.
+    let wasabi = sharex_uploaders::s3::S3_ENDPOINTS
+        .iter()
+        .position(|e| e.name == "Wasabi")
+        .unwrap();
+    apply_s3_endpoint(&mut config, wasabi).unwrap();
+    assert_eq!(config.amazon_s3_settings.endpoint.as_deref(), Some("s3.wasabisys.com"));
+    assert_eq!(config.amazon_s3_settings.region.as_deref(), Some(""));
+
+    assert!(apply_s3_endpoint(&mut config, usize::MAX).is_err());
+    assert_eq!(config.amazon_s3_settings.endpoint.as_deref(), Some("s3.wasabisys.com"));
+}
+
+#[test]
+fn amazon_s3_secret_access_key_handles_dpapi_and_refusal() {
+    let dir = scratch(line!());
+    let path = dir.join("UploadersConfig.json");
+    let raw = serde_json::json!({
+        "AmazonS3Settings": {
+            "AccessKeyID": "AKIAEXAMPLE",
+            "SecretAccessKey": "$DPAPIEncrypted$czNfc2VjcmV0X2Jsb2I=",
+            "Endpoint": "s3.amazonaws.com",
+            "Bucket": "shots"
+        }
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+    let mut config = UploadersConfig::load(&path, None);
+    assert!(sharex_uploaders::legacy_secrets::refusal(&config, "AmazonS3").is_some());
+
+    let secret_path = [Step::Key("AmazonS3Settings"), Step::Key("SecretAccessKey")];
+    assert!(set_with(&mut config, &secret_path, Value::String("$DPAPIEncrypted$new".into()), false).is_err());
+
+    set_with(&mut config, &secret_path, Value::String("plain-secret".into()), false).unwrap();
+    assert_eq!(config.amazon_s3_settings.secret_access_key.as_deref(), Some("plain-secret"));
+    assert_eq!(sharex_uploaders::legacy_secrets::refusal(&config, "AmazonS3"), None);
+
+    set_with(&mut config, &secret_path, Value::String("$DPAPIEncrypted$dpapi-val".into()), true).unwrap();
+    assert_eq!(config.amazon_s3_settings.secret_access_key.as_deref(), Some("$DPAPIEncrypted$dpapi-val"));
+    assert_eq!(sharex_uploaders::legacy_secrets::refusal(&config, "AmazonS3"), None);
+}
+
+#[test]
+fn remote_storage_browser_validation_for_ftp_and_s3() {
+    use sharex_uploaders::ftp::{FtpAccount, FtpProtocol};
+
+    let mut ftp = FtpAccount {
+        host: Some("files.example".into()),
+        port: 21,
+        protocol: FtpProtocol::FTP,
+        ..Default::default()
+    };
+    assert!(is_valid_ftp_remote_storage_account(&ftp));
+    ftp.port = 0;
+    assert!(!is_valid_ftp_remote_storage_account(&ftp));
+
+    let sftp = FtpAccount {
+        host: Some("sftp.example".into()),
+        port: 22,
+        protocol: FtpProtocol::SFTP,
+        username: Some("user".into()),
+        password: None,
+        keypath: Some("/home/user/.ssh/id_ed25519".into()),
+        ..Default::default()
+    };
+    assert!(is_valid_ftp_remote_storage_account(&sftp));
+    assert!(!is_valid_ftp_remote_storage_account(&FtpAccount { keypath: None, ..sftp.clone() }));
+
+    let mut config = UploadersConfig::default();
+    assert!(!remote_storage_browser_enabled(&config, "ftp", false));
+    assert!(!remote_storage_browser_enabled(&config, "ftp", true));
+    assert!(!remote_storage_browser_enabled(&config, "amazon-s3", true));
+    assert!(!remote_storage_browser_enabled(&config, "imgur", true));
+
+    config.ftp_account_list.push(sftp);
+    assert!(!remote_storage_browser_enabled(&config, "ftp", false));
+    assert!(remote_storage_browser_enabled(&config, "ftp", true));
+
+    config.amazon_s3_settings.access_key_id = Some("AKIAEXAMPLE".into());
+    config.amazon_s3_settings.secret_access_key = Some("secret".into());
+    config.amazon_s3_settings.endpoint = Some("s3.amazonaws.com".into());
+    config.amazon_s3_settings.bucket = Some("mybucket".into());
+    assert!(!remote_storage_browser_enabled(&config, "amazon-s3", false));
+    assert!(remote_storage_browser_enabled(&config, "amazon-s3", true));
+}
