@@ -61,9 +61,10 @@ pub(crate) fn every_file_types() -> Vec<FileType> {
     vec![all_files()]
 }
 
-/// The FFmpeg picker's start folder (`FFmpegOptionsWindow`): the folder of the FFmpeg path when that exists, else the
-/// Program Files folder (`program_files`, which only Windows has) when that exists.
-pub(crate) fn ffmpeg_start_folder(ffmpeg_path: &str, program_files: Option<&Path>) -> Option<PathBuf> {
+/// The FFmpeg picker's start folder (`FFmpegOptionsWindow`): the folder of the resolved FFmpeg path
+/// (`Options.FFmpeg.FFmpegPath`) when that exists, else the Program Files folder (`program_files`, which only Windows
+/// has) when that exists.
+pub(crate) fn ffmpeg_start_folder(ffmpeg_path: impl AsRef<Path>, program_files: Option<&Path>) -> Option<PathBuf> {
     sharex_ui::open_dialog::folder_of(ffmpeg_path).or_else(|| program_files.and_then(sharex_ui::open_dialog::existing_folder))
 }
 
@@ -118,16 +119,18 @@ mod tests {
         let here = std::env::temp_dir();
         let other = here.join("sharex-app-no-such-program-files");
         let ffmpeg = here.join("ffmpeg.exe");
-        let ffmpeg = ffmpeg.to_string_lossy();
-        // The FFmpeg path's folder wins over Program Files.
+        // The resolved FFmpeg path's folder wins over Program Files.
         assert_eq!(ffmpeg_start_folder(&ffmpeg, Some(&here)), Some(here.clone()));
-        // A path in a folder that is gone, or none at all, falls back to Program Files when it exists.
+        // A path in a folder that is gone, bare binary name ("ffmpeg"/"ffmpeg.exe"), or empty path falls back to
+        // Program Files when it exists.
         let gone = other.join("ffmpeg.exe");
-        assert_eq!(ffmpeg_start_folder(&gone.to_string_lossy(), Some(&here)), Some(here.clone()));
+        assert_eq!(ffmpeg_start_folder(&gone, Some(&here)), Some(here.clone()));
         assert_eq!(ffmpeg_start_folder("", Some(&here)), Some(here.clone()));
+        assert_eq!(ffmpeg_start_folder(PathBuf::from("ffmpeg"), Some(&here)), Some(here.clone()));
         assert_eq!(ffmpeg_start_folder("ffmpeg.exe", Some(&here)), Some(here.clone()));
         // Neither exists (Linux and macOS have no Program Files): the system chooses.
-        assert_eq!(ffmpeg_start_folder(&gone.to_string_lossy(), Some(&other)), None);
+        assert_eq!(ffmpeg_start_folder(&gone, Some(&other)), None);
+        assert_eq!(ffmpeg_start_folder(PathBuf::from("ffmpeg"), None), None);
         assert_eq!(ffmpeg_start_folder("", None), None);
     }
 }
