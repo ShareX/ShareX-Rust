@@ -1072,11 +1072,27 @@ fn paragraphs(text: &str) -> Vec<&str> {
 fn pen_positions(paragraph: &str, font: &gpui::Font, size: f32, shaper: &gpui::WindowTextSystem) -> Vec<(usize, f32)> {
     let run = gpui::TextRun { len: paragraph.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     let layout = shaper.layout_line(paragraph, px(size), &[run], None);
-    let mut pen: Vec<(usize, f32)> = layout.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.index, f32::from(g.position.x)))).collect();
-    // A cluster of several glyphs starts where its first glyph does.
-    pen.sort_by_key(|p| p.0);
-    pen.dedup_by_key(|p| p.0);
-    pen.push((paragraph.len(), f32::from(layout.width)));
+    let glyphs = layout.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (f32::from(g.position.x), g.index))).collect();
+    pen_from_glyphs(glyphs, f32::from(layout.width), paragraph.len())
+}
+
+/// The pen positions in text order from shaped glyphs (each its x on the line and its byte index) and the line's
+/// width. Glyphs sit in visual order, so a right-to-left run runs backwards: each glyph's advance comes from its place
+/// on the line, and the clusters are added up in text order.
+fn pen_from_glyphs(mut glyphs: Vec<(f32, usize)>, width: f32, len: usize) -> Vec<(usize, f32)> {
+    glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut clusters: Vec<(usize, f32)> = glyphs.iter().enumerate().map(|(k, &(x, index))| (index, glyphs.get(k + 1).map_or(width, |g| g.0) - x)).collect();
+    clusters.sort_by_key(|c| c.0);
+    let mut pen: Vec<(usize, f32)> = Vec::with_capacity(clusters.len() + 1);
+    let mut x = 0.0;
+    for (index, advance) in clusters {
+        // A cluster of several glyphs is one stop, as wide as all of them.
+        if pen.last().is_none_or(|p| p.0 != index) {
+            pen.push((index, x));
+        }
+        x += advance;
+    }
+    pen.push((len, x));
     pen
 }
 
@@ -2611,6 +2627,16 @@ mod tests {
         assert_eq!(paragraphs("a\n"), ["a", ""]);
         assert_eq!(paragraphs("a\n\nb"), ["a", "", "b"]);
         assert_eq!(paragraphs(""), [""]);
+    }
+
+    #[test]
+    fn pen_positions_follow_the_text_through_a_right_to_left_run() {
+        // "ab אב": "ab " left to right (3 units each), then two Hebrew letters (4 and 5 units) drawn right to left, so
+        // the second letter (byte 5) is drawn first at x 9 and the first (byte 3) after it at x 14.
+        let glyphs = vec![(0.0, 0), (3.0, 1), (6.0, 2), (9.0, 5), (14.0, 3)];
+        assert_eq!(pen_from_glyphs(glyphs, 18.0, 7), [(0, 0.0), (1, 3.0), (2, 6.0), (3, 9.0), (5, 13.0), (7, 18.0)]);
+        // A cluster of two glyphs is one stop as wide as both.
+        assert_eq!(pen_from_glyphs(vec![(0.0, 0), (2.0, 0), (5.0, 1)], 7.0, 2), [(0, 0.0), (1, 5.0), (2, 7.0)]);
     }
 
     #[test]
