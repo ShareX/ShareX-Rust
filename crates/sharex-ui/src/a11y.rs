@@ -180,9 +180,52 @@ fn non_empty(name: SharedString) -> Option<SharedString> {
 }
 
 /// Names `element` (a combo box or a text box after its label, a button after its tooltip), unless `name` is empty.
+/// Inside [`with_help`], it also takes that help text.
 pub fn name<E: StatefulInteractiveElement>(element: E, name: impl Into<SharedString>) -> E {
+    let element = scoped_help(element);
     match non_empty(name.into()) {
         Some(name) => element.aria_label(name),
+        None => element,
+    }
+}
+
+/// Gives `element` `text` as its description, the nearest AccessKit has to the help text Avalonia makes of a control's
+/// `ToolTip.Tip` (`AutomationProperties.HelpText`): the accessibility help on macOS, where Avalonia puts `HelpText`
+/// too, AT-SPI's description on Linux (X11 and Wayland), and UI Automation's `FullDescription` on Windows. Windows
+/// screen readers find C#'s text under `HelpText`, which AccessKit 0.34 fills only from an empty text box's
+/// placeholder (DIFFERENCES.md). A no-op on an element that isn't a node (no id or no role).
+pub fn help_text<E: StatefulInteractiveElement>(element: E, text: impl Into<SharedString>) -> E {
+    match non_empty(text.into()) {
+        Some(text) => element.aria_description(text),
+        None => element,
+    }
+}
+
+thread_local! {
+    /// The help text [`with_help`] hands the controls built inside it.
+    static SCOPED_HELP: std::cell::RefCell<Option<SharedString>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Builds a settings row with a tooltip (`Row(label, editor, tooltip)`, `ToolTip.SetTip` on the editor): the control
+/// nodes `build` makes there and then with [`name`], [`check_box`] or [`RangeA11y::apply`] get `text` as their help
+/// text: a combo box, a number box, a check box. A control drawn later (a `RenderOnce` button) or one that sets its own
+/// description after naming itself doesn't.
+pub fn with_help<R>(text: SharedString, build: impl FnOnce() -> R) -> R {
+    /// Puts the outer help text back even if `build` panics.
+    struct Restore(Option<SharedString>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            SCOPED_HELP.with(|h| *h.borrow_mut() = outer);
+        }
+    }
+    let _restore = Restore(SCOPED_HELP.with(|h| h.replace(Some(text))));
+    build()
+}
+
+fn scoped_help<E: StatefulInteractiveElement>(element: E) -> E {
+    match SCOPED_HELP.with(|h| h.borrow().clone()) {
+        Some(text) => help_text(element, text),
         None => element,
     }
 }
@@ -267,7 +310,7 @@ pub fn button<E: StatefulInteractiveElement>(element: E, name: impl Into<SharedS
 
 /// Makes `element` a `CheckBox` named `name`, checked or not.
 pub fn check_box<E: StatefulInteractiveElement>(element: E, name: impl Into<SharedString>, checked: bool) -> E {
-    ControlA11y::check_box(name, checked).apply(element)
+    ControlA11y::check_box(name, checked).apply(scoped_help(element))
 }
 
 /// Makes `element` a toggle switch named `name`, on or off.
@@ -338,7 +381,7 @@ impl RangeA11y {
     /// Puts `role` (`Slider`, or `SpinButton` for a number box), the name and the range on `element`, with
     /// `on_step` answering Increment (`true`) and Decrement (`false`).
     pub fn apply<E: StatefulInteractiveElement>(self, element: E, role: Role, on_step: std::rc::Rc<dyn Fn(bool, &mut Window, &mut App)>) -> E {
-        let mut element = element
+        let mut element = scoped_help(element)
             .role(role)
             .aria_numeric_value(self.value)
             .aria_min_numeric_value(self.min)
@@ -368,6 +411,19 @@ pub fn text_input(input: gpui::component::input::Input, name: impl Into<SharedSt
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_rows_help_text_reaches_only_the_controls_built_inside_it() {
+        let read = || SCOPED_HELP.with(|h| h.borrow().clone());
+        assert_eq!(read(), None);
+        let inside = with_help("outer".into(), || {
+            let nested = with_help("inner".into(), read);
+            (read(), nested)
+        });
+        assert_eq!(inside, (Some("outer".into()), Some("inner".into())));
+        assert_eq!(read(), None);
+    }
+
     use super::*;
 
     #[test]

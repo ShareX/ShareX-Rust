@@ -1,6 +1,7 @@
 //! The selected effect's options (`ImageEffectOptionsPanel`): one row per browsable property, its editor picked by the
 //! property's kind (`CreateEditor`), and the gradient editor (`GradientOptionsPanel`).
 
+use sharex_ui::tooltip::TooltipExt as _;
 use super::{ComboId, ImageEffectsWindow};
 use crate::image_resizer_window::row_label;
 use gpui::component::input::{InputEvent, InputState};
@@ -737,7 +738,7 @@ impl ImageEffectsWindow {
                         .child(fx::prop_label(prop));
                     if !description.is_empty() {
                         let tip = SharedString::from(description);
-                        label = label.tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx));
+                        label = label.tip(tip.clone());
                     }
                     rows = rows.child(div().min_h(px(36.0)).flex().items_center().gap(px(10.0)).child(label).child(div().flex_1().min_w_0().child(self.editor(row, p, window, cx))));
                 }

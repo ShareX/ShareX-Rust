@@ -5,6 +5,7 @@
 //! of `ColorPickerPanel` that matters: changes apply live, and the color the popup closes with is added to the recent
 //! colors that the other color pickers share (`HelpersOptions.RecentColors`, at most 32).
 
+use crate::tooltip::TooltipExt as _;
 use crate::{hsla, Theme};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -403,7 +404,7 @@ impl Render for ColorPicker {
                 .relative()
                 .child(crate::controls::checker(SWATCH, 5.0, p.checker_base, p.checker_alt))
                 .child(div().absolute().inset_0().bg(hsla(c)))
-                .tooltip(move |window, cx| crate::tooltip::Tooltip::view(tip.clone(), window, cx))
+                .tip(tip.clone())
         };
 
         let empty = || div().size(px(SWATCH)).flex_none().rounded(px(4.0)).border_1().border_color(hsla(p.border)).opacity(0.6);

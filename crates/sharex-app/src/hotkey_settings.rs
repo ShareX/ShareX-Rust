@@ -1,6 +1,7 @@
 //! The Hotkey settings window (`HotkeySettingsWindow.axaml`): one row per hotkey with its task (picked from a
 //! menu grouped by category), an edit button, the hotkey (click, then press the keys) and its registration state.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::{
     div, prelude::FluentBuilder, px, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
@@ -486,7 +487,9 @@ impl Render for HotkeySettingsWindow {
                 .gap(px(7.0))
                 .child(div().w(px(18.0)).flex().justify_center().child(icon(crate::menus::job_icon(job), 16.0, p.accent_icon)))
                 .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(sharex_core::text::hotkey_type_description(job)))
-                .children(customized.then(|| icon(i::EDIT, 14.0, p.accent_icon)))
+                .children(customized.then(|| {
+                    div().id(("custom-mark", index)).flex().tip(tr(m::HotkeySettingsWindow_ThisTaskHasCustomSettings)).child(icon(i::EDIT, 14.0, p.accent_icon))
+                }))
                 .child(sharex_ui::controls::button_icon(i::CHEVRON_DOWN, 14.0, false, true, &p))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.selected = Some(index);
@@ -528,6 +531,7 @@ impl Render for HotkeySettingsWindow {
                     .child(task_cell)
                     .child(
                         sharex_ui::a11y::name(button_frame(("edit-row", index), &p, false, false), tr(m::HotkeySettingsWindow_EditTaskSettings))
+                            .tip(tr(m::HotkeySettingsWindow_EditTaskSettings))
                             .tab_stop(false)
                             .size(px(34.0))
                             .flex()
@@ -565,7 +569,7 @@ impl Render for HotkeySettingsWindow {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .tooltip(move |w, cx| sharex_ui::tooltip::Tooltip::view(SharedString::from(status_text), w, cx))
+                            .tip(SharedString::from(status_text))
                             .child(icon(status_icon, 19.0, status_color)),
                     )
                     .when(ring && current == Some(index), |d| d.child(sharex_ui::combo::focus_ring(&p))),

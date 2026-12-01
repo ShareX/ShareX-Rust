@@ -1,10 +1,11 @@
 //! The Channels, Paths, Navigator and Info panels (`UI/Panels/ChannelsPanel.cs`, `PathsPanel.cs`,
 //! `NavigatorPanel.cs`, `InfoPanel.cs`).
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::controls;
 use crate::panel_commands;
 use crate::thumbnails::{fit_in_box, to_image};
-use crate::window::{tooltip, PhotoEditorWindow};
+use crate::window::PhotoEditorWindow;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     canvas, div, img, px, AnyElement, Bounds, Context, ImageSource, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -140,7 +141,7 @@ pub(crate) struct SidePanels {
 /// An `IconButton` of a panel footer: 28 by 26, a 16px icon, its tip.
 fn footer_button(id: impl Into<gpui::ElementId>, key: &'static str, tip: Key) -> gpui::Stateful<gpui::Div> {
     let tip = tr(tip);
-    controls::icon_button(id, tip, key, 16.0, (28.0, 26.0), false).tooltip(tooltip(tip))
+    controls::icon_button(id, tip, key, 16.0, (28.0, 26.0), false).tip_styled(tip, crate::window::tooltip_style())
 }
 
 impl PhotoEditorWindow {
@@ -253,7 +254,7 @@ impl PhotoEditorWindow {
                         });
                     }
                 })
-                .tooltip(tooltip(tr(s::ChannelsPanel_ShowOverlayTip)))
+                .tip_styled(tr(s::ChannelsPanel_ShowOverlayTip), crate::window::tooltip_style())
                 // The check box takes its own press (`e.Source is CheckBox`).
                 .on_any_mouse_down(|_, _, cx| cx.stop_propagation());
                 rows.push(

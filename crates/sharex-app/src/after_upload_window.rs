@@ -8,6 +8,7 @@
 //!
 //! A left press on the preview shows its image in the image viewer (`ImageViewerWindowIntegration.ShowImage`).
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::tasks::TaskItem;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, Context, Corners, Entity,
@@ -23,7 +24,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_ui::controls::IconButton;
 use sharex_ui::flyout::FlyoutMenu;
 use sharex_ui::scroll_bar::ScrollBarExt;
-use sharex_ui::{accent_gradient, hsla, icon, tooltip::Tooltip, Theme};
+use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::DataKind;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -552,7 +553,7 @@ impl AfterUploadWindow {
                             .text_ellipsis()
                             .font_family("Cascadia Mono")
                             .text_size(px(12.0))
-                            .tooltip(move |window, cx| Tooltip::view(text.clone(), window, cx))
+                            .tip(text.clone())
                             .child(item.text.clone()),
                     )
                     .when(focused && selected, |d| d.child(sharex_ui::combo::focus_ring(p)))

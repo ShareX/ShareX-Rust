@@ -3,6 +3,7 @@
 //! a warning with the nearest web colour, the HSB, RGB, Lab and CMYK values and the hex, web colours only, and the
 //! opacity. [`pick_color`] opens it as `ColorPickerDialog.ShowAsync`.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -854,7 +855,7 @@ impl Render for ColorPickerView {
                             .h(px(34.0))
                             .bg(to_hsla(current))
                             .cursor_pointer()
-                            .tooltip(crate::window::tooltip(tr(s::ColorPickerDialog_RestoreCurrentTip)))
+                            .tip_styled(tr(s::ColorPickerDialog_RestoreCurrentTip), crate::window::tooltip_style())
                             .on_any_mouse_down(cx.listener(move |v, _, _, cx| {
                                 v.picker.borrow_mut().set_color(current);
                                 v.shown = None;
@@ -870,7 +871,7 @@ impl Render for ColorPickerView {
                 .flex()
                 .flex_col()
                 .gap(px(3.0))
-                .tooltip(crate::window::tooltip(tr(s::ColorPickerDialog_NotWebColorTip)))
+                .tip_styled(tr(s::ColorPickerDialog_NotWebColorTip), crate::window::tooltip_style())
                 .child(icon(sharex_icons::photo_editor::WEB_COLOR, 16.0, c::TEXT))
                 .child(
                     div()

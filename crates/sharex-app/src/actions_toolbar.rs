@@ -573,12 +573,8 @@ impl ActionsToolbarWindow {
 
     /// Opens the tooltip over the item at `anchor_x` (from the window's left edge, logical pixels).
     fn open_tooltip(&mut self, text: SharedString, anchor_x: f32, anchor_w: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let theme = Theme::get(cx).clone();
-        let font = gpui::font(theme.font_family);
-        let run = gpui::TextRun { len: text.len(), font, color: hsla(theme.palette.text), background_color: None, underline: None, strikethrough: None };
-        let text_width = f32::from(window.text_system().shape_line(text.clone(), px(12.0), &[run], None).width).ceil();
-        // The tooltip style: 12px text, padding 8,5,8,7, a 1px border, at most 320 wide.
-        let tip = ((text_width + 18.0).min(320.0), (12.0 * theme.line_height).ceil() + 14.0);
+        // The tooltip's box in the shared style, one line.
+        let tip = sharex_ui::tooltip::measure(&text, window, cx);
         let anchor_y = FRAME_BORDER + FRAME_PADDING;
         let (bounds, physical, display_id) = match crate::platform::window_rect(window) {
             Some((wx, wy, _, _)) => {
@@ -613,7 +609,7 @@ impl ActionsToolbarWindow {
         // The kept window: new text, then moved and shown after this event (it may go to another monitor).
         if let (Some(rect), Some(t)) = (physical, cx.default_global::<OpenToolbar>().tooltip) {
             let native = t.update(cx, |view, window, cx| {
-                view.content = Some(sharex_ui::tooltip::Tooltip::view(text.clone(), window, cx));
+                view.content = Some(sharex_ui::tooltip::Tooltip::content(text.clone(), window, cx));
                 cx.notify();
                 crate::platform::native_handle(window)
             });
@@ -641,7 +637,7 @@ impl ActionsToolbarWindow {
             // A plain popup without the Windows 11 frame, where GPUI placed it; it never takes the focus. Its exact
             // place and size follow after this event.
             crate::platform::make_menu_popup(window, false, None, cx);
-            let content = Some(sharex_ui::tooltip::Tooltip::view(text, window, cx));
+            let content = Some(sharex_ui::tooltip::Tooltip::content(text, window, cx));
             cx.new(|_| TooltipWindow { content })
         });
         match opened {

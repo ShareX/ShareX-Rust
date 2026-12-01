@@ -2,9 +2,10 @@
 //! of layers (visibility, thumbnails, masks, names and badges), which selects, renames, reorders by dragging and opens
 //! the layer menu, and the buttons under it (link, style, mask, fill or adjustment layer, group, new layer, delete).
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::controls;
 use crate::thumbnails::ThumbCache;
-use crate::window::{tooltip, PhotoEditorWindow};
+use crate::window::PhotoEditorWindow;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -391,7 +392,7 @@ impl PhotoEditorWindow {
         });
         let locks = div().flex_1().min_w_0().flex().items_center().children(locks.into_iter().flatten().map(|(n, tip, key, checked)| {
             controls::icon_button(("pe-layer-lock", n), tip, key, 16.0, (24.0, 22.0), checked)
-                .tooltip(tooltip(tip))
+                .tip_styled(tip, crate::window::tooltip_style())
                 .on_click(cx.listener(move |v, _, _, cx| {
                     let Some(entry) = v.active_entry_mut() else { return };
                     let Some(layer) = entry.doc.active_mut() else { return };
@@ -792,13 +793,13 @@ impl PhotoEditorWindow {
             // `IconButton`: `Button.icon`, padding 5, 28 by 26, a 16px icon.
             controls::icon_button(("pe-layers-button", n), tip, key, 16.0, (28.0, 26.0), checked)
                 .relative()
-                .tooltip(tooltip(tip))
+                .tip_styled(tip, crate::window::tooltip_style())
                 .on_click(cx.listener(move |v, _, window, cx| v.execute(id, window, cx)))
         };
         let adjust_store = self.layers.adjust.clone();
         let adjust = controls::icon_button(("pe-layers-button", 3usize), tr(s::LayersPanel_NewFillOrAdjustmentTip), icons::ADJUSTMENT, 16.0, (28.0, 26.0), false)
             .relative()
-            .tooltip(tooltip(tr(s::LayersPanel_NewFillOrAdjustmentTip)))
+            .tip_styled(tr(s::LayersPanel_NewFillOrAdjustmentTip), crate::window::tooltip_style())
             .child(measure(adjust_store))
             .on_click(cx.listener(|v, _, window, cx| v.open_adjustment_flyout(window, cx)));
         let trash_store = self.layers.trash.clone();
@@ -844,7 +845,7 @@ fn layer_row(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .tooltip(tooltip(tr(s::LayersPanel_ToggleVisibilityTip)))
+        .tip_styled(tr(s::LayersPanel_ToggleVisibilityTip), crate::window::tooltip_style())
         .when(layer.visible, |d| d.child(icon(icons::EYE, 16.0, c::TEXT)))
         .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
@@ -906,7 +907,7 @@ fn layer_row(
             .id(("pe-layer-thumb", n))
             .flex_none()
             .cursor_pointer()
-            .tooltip(tooltip("Ctrl-click loads the layer transparency as a selection"))
+            .tip_styled("Ctrl-click loads the layer transparency as a selection", crate::window::tooltip_style())
             .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &MouseDownEvent, window, cx| {
                 if e.modifiers.control {
                     cx.stop_propagation();
@@ -932,7 +933,7 @@ fn layer_row(
                 .border_1()
                 .border_color(hsla(if editing_mask { c::WHITE } else { THUMB_FRAME }))
                 .when(!layer.mask_enabled, |d| d.opacity(0.4))
-                .tooltip(tooltip(tr(s::LayersPanel_MaskThumbnailTip)))
+                .tip_styled(tr(s::LayersPanel_MaskThumbnailTip), crate::window::tooltip_style())
                 .child(img(ImageSource::Render(image)).size(px(30.0)).object_fit(ObjectFit::Contain))
                 .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
@@ -985,7 +986,7 @@ fn layer_row(
             d.child(
                 div()
                     .id(("pe-layer-lock-badge", n))
-                    .tooltip(tooltip(lock_tip))
+                    .tip_styled(lock_tip, crate::window::tooltip_style())
                     .child(icon(icons::LOCK, 16.0, c::TEXT))
                     // On the background layer a click makes it a normal layer (`layer.fromBackground`).
                     .when(background, |d| {

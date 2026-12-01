@@ -2,7 +2,7 @@
 //! height 40, 1px border, corner radius 4, `Control.Background`, `Control.Background.Hover` while hovered,
 //! the accent gradient when active, and 35% opacity when disabled.
 
-use crate::{accent_gradient, hsla, icon, tooltip::Tooltip, Theme};
+use crate::{accent_gradient, hsla, icon, tooltip::TooltipExt, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -137,8 +137,9 @@ impl RenderOnce for IconButton {
             .child(button_icon(self.icon, self.icon_size, self.active, !self.disabled, &p))
             // As in `DropdownButton`: toolbars of icon buttons open popups that note the press that closed them.
             .child(crate::dismiss::release_watcher());
+        // A disabled control shows no tooltip (`ToolTip.ShowOnDisabled` is off) but keeps its help text.
         if let Some(text) = tooltip {
-            el = el.tooltip(move |window, cx| Tooltip::view(text.clone(), window, cx));
+            el = if self.disabled { crate::a11y::help_text(el, text) } else { el.tip(text) };
         }
         if !self.disabled {
             if let Some(f) = self.on_click {
@@ -409,8 +410,8 @@ impl RenderOnce for DropdownButton {
         if let Some(name) = self.name.clone().or_else(|| self.tooltip.clone()) {
             el = crate::a11y::name(el, name);
         }
-        if let Some(text) = self.tooltip.filter(|_| !self.open) {
-            el = el.tooltip(move |window, cx| Tooltip::view(text.clone(), window, cx));
+        if let Some(text) = self.tooltip {
+            el = if self.open || self.disabled { crate::a11y::help_text(el, text) } else { el.tip(text) };
         }
         if let Some(f) = self.on_click.filter(|_| !self.disabled) {
             el = el.on_click(move |e, w, cx| f(e, w, cx));

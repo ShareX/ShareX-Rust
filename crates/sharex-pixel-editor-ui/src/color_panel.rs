@@ -2,6 +2,7 @@
 //! value square, hue and alpha bars and a hex box, the two targets that choose which one is edited, the values, and
 //! the recently painted colours.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -303,7 +304,7 @@ impl PixelEditorWindow {
                 .border_2()
                 .border_color(hsla(if edited { Rgba8::rgb(0xFFFFFF) } else { c::GUTTER }))
                 .cursor_pointer()
-                .tooltip(chrome::tooltip(tip))
+                .tip_styled(tip, chrome::tooltip_style())
                 .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| {
                     v.color_panel.state.edit_background = background;
                     cx.notify();
@@ -319,7 +320,7 @@ impl PixelEditorWindow {
             .child(target(true, self, cx))
             .child(
                 controls::icon_button("px-color-swap", tr(s::Toolbar_SwitchColors), icons::SWAP_COLORS, 12.0, (24.0, 22.0), false)
-                    .tooltip(chrome::tooltip(tr(s::Toolbar_SwitchColors)))
+                    .tip_styled(tr(s::Toolbar_SwitchColors), chrome::tooltip_style())
                     .on_click(cx.listener(|v, _, window, cx| v.execute("color.swap", window, cx))),
             )
             .child(div().ml(px(2.0)).mr(px(-4.0)).text_color(hsla(c::TEXT_DIM)).child("#"))
@@ -331,7 +332,7 @@ impl PixelEditorWindow {
             )
             .child(
                 controls::icon_button("px-color-add", tr(s::Palette_AddColor), icons::PLUS, 12.0, (24.0, 22.0), false)
-                    .tooltip(chrome::tooltip(tr(s::Palette_AddColor)))
+                    .tip_styled(tr(s::Palette_AddColor), chrome::tooltip_style())
                     .on_click(cx.listener(|v, _, window, cx| v.execute("palette.addForeground", window, cx))),
             );
         let recent: Vec<u32> = self.editor.settings.recent_colors.clone();
@@ -343,7 +344,7 @@ impl PixelEditorWindow {
                     .mr(px(3.0))
                     .mb(px(3.0))
                     .cursor_pointer()
-                    .tooltip(chrome::tooltip(tip))
+                    .tip_styled(tip, chrome::tooltip_style())
                     .on_any_mouse_down(cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
                         if e.button == MouseButton::Right {
                             v.editor.set_background(color);

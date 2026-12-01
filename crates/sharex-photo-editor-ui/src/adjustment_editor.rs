@@ -3,6 +3,7 @@
 //! Properties panel for an adjustment layer. Levels, Curves and Color Lookup came with part 8b; Match Color, Replace
 //! Color and HDR Toning, with editors of their own, come with part 8c.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1050,7 +1051,7 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
                     .text_color(hsla(sharex_theme::photo_editor::colors::TEXT))
                     .when(current == this, |d| d.bg(hsla(sharex_theme::photo_editor::colors::SELECTED)))
                     .when(current != this, |d| d.hover(|s| s.bg(hsla(sharex_theme::photo_editor::colors::HOVER))))
-                    .tooltip(crate::window::tooltip(tr(tip)))
+                    .tip_styled(tr(tip), crate::window::tooltip_style())
                     .child(sharex_ui::icon(sharex_icons::photo_editor::EYEDROPPER, 16.0, sharex_theme::photo_editor::colors::TEXT))
                     .children(suffix)
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -1064,7 +1065,7 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
             let color = crate::controls::button_frame("pe-replace-sample", tr(s::ReplaceColorEditor_SelectColorTip), None)
                 .track_focus(&focus[3])
                 .px(px(2.0))
-                .tooltip(crate::window::tooltip(tr(s::ReplaceColorEditor_SelectColorTip)))
+                .tip_styled(tr(s::ReplaceColorEditor_SelectColorTip), crate::window::tooltip_style())
                 .child(swatch(sample))
                 .on_click(cx.listener(move |_, _, window, cx| {
                     let (owner, view, settings, update) = (window.window_handle(), cx.entity().downgrade(), for_pick.clone(), update.clone());
@@ -1113,7 +1114,7 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
                 .h(px(h))
                 .bg(gpui::black())
                 .cursor(gpui::CursorStyle::Crosshair)
-                .tooltip(crate::window::tooltip(tr(s::ReplaceColorEditor_ClickToSample)))
+                .tip_styled(tr(s::ReplaceColorEditor_ClickToSample), crate::window::tooltip_style())
                 .child(gpui::canvas(move |b, _, _| for_bounds.set(b), |_, _, _, _| {}).absolute().size_full())
                 .children(shown.borrow().current().map(|image| gpui::img(gpui::ImageSource::Render(image)).absolute().inset_0().w(px(w)).h(px(h))))
                 .on_any_mouse_down(cx.listener(move |_, e: &gpui::MouseDownEvent, _, cx| {

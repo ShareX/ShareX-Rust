@@ -69,6 +69,9 @@ pub struct Theme {
     pub content_font_family: &'static str,
     /// The line spacing of `content_font_family`.
     pub content_line_height: f32,
+    /// `ShareX.FontSize.Default`: the size of text in ShareX's global `TextBlock` style, which no window overrides but
+    /// the Photo editor.
+    pub font_size: f32,
     /// `ThemeOptions.AlwaysExpandScrollBars`: scroll bars stay expanded beside the content instead of a thin line
     /// over it that expands on hover (`scroll_bar`).
     pub always_expand_scroll_bars: bool,
@@ -88,6 +91,7 @@ impl Theme {
             line_height,
             content_font_family: fonts::INTER,
             content_line_height: fonts::INTER_LINE_HEIGHT,
+            font_size: 13.0,
             always_expand_scroll_bars: false,
         }
     }

@@ -5,6 +5,7 @@
 //! A left click on the pattern or Space shows or hides the panel, a right click or Escape closes the window, Left and
 //! Right change the mode, and in Motion the mouse wheel changes the speed by 50 px/s.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use gpui::{
     canvas, div, fill, point, prelude::FluentBuilder, px, relative, size, AnyElement, App, AppContext, Bounds, Context, Corners, Entity,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Render,
@@ -18,7 +19,6 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_tools::monitor_test::{self as mt, GradientDirection, ImageKey, Mode, MonitorTest, MotionDirection, Pattern};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::combo::{self, ComboKeys};
-use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{fields, form::combo_list_weighted, hsla, slider::Slider, Theme};
 use std::sync::Arc;
 use std::time::Instant;
@@ -613,7 +613,7 @@ impl MonitorTestWindow {
             .flex()
             .items_center()
             .child(sharex_ui::controls::button_icon(i::CLOSE, 13.0, false, true, p))
-            .tooltip(|window, cx| Tooltip::view(tr(s::MonitorTestWindow_Close).into(), window, cx))
+            .tip(tr(s::MonitorTestWindow_Close))
             .on_click(cx.listener(|_, _, window, _| window.remove_window()));
         div()
             .id("monitor-panel")

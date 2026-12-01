@@ -333,8 +333,6 @@ EOF
       cat <<EOF
 ShareX-${version}-macos-arm64.dmg
 ShareX-${version}-macos-arm64.zip
-ShareX-${version}-macos-x64.dmg
-ShareX-${version}-macos-x64.zip
 EOF
       ;;
     linux)
@@ -357,8 +355,6 @@ ShareX-${version}-setup-arm64.exe
 ShareX-${version}-portable-arm64.zip
 ShareX-${version}-macos-arm64.dmg
 ShareX-${version}-macos-arm64.zip
-ShareX-${version}-macos-x64.dmg
-ShareX-${version}-macos-x64.zip
 ShareX-${version}-linux-x64.tar.gz
 ShareX-${version}-linux-x64.deb
 ShareX-${version}-linux-x64.rpm

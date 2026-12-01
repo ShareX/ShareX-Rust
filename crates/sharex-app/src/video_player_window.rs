@@ -6,6 +6,7 @@
 //! Keys: Space plays or pauses, Left and Right go 5 s back or on, Up and Down change the volume, M mutes, Ctrl+O opens,
 //! F11 or Alt+Enter toggles fullscreen and Escape leaves it. A click on the video plays or pauses; a dropped file opens.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Corners, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, RenderImage, SharedString,
@@ -367,7 +368,7 @@ impl VideoPlayerWindow {
                     .child(icon(key, 13.0, Rgba8::rgb(0xFFFFFF))),
                 tip.clone(),
             )
-            .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx))
+            .tip(tip.clone())
         };
         let play_tip: SharedString = if self.playing { tr(t::AnimatedGifTrimmer_Pause) } else { tr(t::AnimatedGifTrimmer_Play) }.into();
         let mute_tip: SharedString = if self.sound_off() { tr(t::VideoPlayer_Unmute) } else { tr(t::VideoPlayer_Mute) }.into();
