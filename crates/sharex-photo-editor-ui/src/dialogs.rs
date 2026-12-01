@@ -184,6 +184,8 @@ pub type ExtraAction = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct ExtraButton {
     pub text: String,
     pub on_click: ExtraAction,
+    /// A plain `Button` (the editor's: 24 high, its border, radius 4), else a `secondary` one (Cancel's pill).
+    pub plain: bool,
 }
 
 /// A dialog's body before its window is open (a form is made in that window).
@@ -663,7 +665,13 @@ impl Render for DialogView {
                 .enumerate()
                 .map(|(i, b)| {
                     let on_click = b.on_click.clone();
-                    let button = pill_button(("pe-dialog-extra", i), b.text.clone(), false, cx).on_click(move |_, window, cx| on_click(window, cx));
+                    let button = if b.plain {
+                        // A plain `Button` (the editor's: 24 high, its border, radius 4; measured).
+                        crate::controls::button(SharedString::from(format!("pe-dialog-extra-{i}")), b.text.clone(), None).self_center()
+                    } else {
+                        pill_button(("pe-dialog-extra", i), b.text.clone(), false, cx)
+                    }
+                    .on_click(move |_, window, cx| on_click(window, cx));
                     sharex_ui::focus::tab_stop(button, true, &p).into_any_element()
                 })
                 .collect(),

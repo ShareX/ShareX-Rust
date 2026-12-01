@@ -10,13 +10,13 @@ use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_METRICS, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_IMAGE_FORMATS_COLR, DWRITE_GLYPH_IMAGE_FORMATS_PNG,
     DWRITE_GLYPH_IMAGE_FORMATS_SVG, DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN,
     DWRITE_GRID_FIT_MODE, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MATRIX, DWRITE_MEASURING_MODE, DWRITE_MEASURING_MODE_GDI_CLASSIC,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE, DWRITE_RENDERING_MODE_ALIASED, DWRITE_RENDERING_MODE_NATURAL, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
     DWRITE_TEXT_ANTIALIAS_MODE, DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_ALIASED_1x1,
-    DWRITE_TEXTURE_CLEARTYPE_3x1, DWRITE_TEXTURE_TYPE, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFactory3, IDWriteFont,
+    DWRITE_TEXTURE_CLEARTYPE_3x1, DWRITE_TEXTURE_TYPE, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFactory3, IDWriteFactory6, IDWriteFont,
     IDWriteFontCollection, IDWriteFontFace, IDWriteFontFace2, IDWriteFontFace4, IDWriteFontFace5, IDWriteFontFile, IDWriteLocalFontFileLoader,
     IDWriteLocalizedStrings,
 };
@@ -112,25 +112,77 @@ fn system_face(font: &IDWriteFont) -> Option<SystemFace> {
                 axes = values.iter().map(|v| (v.axisTag.0.to_le_bytes(), v.value)).collect();
             }
         }
-        Some(SystemFace { path, index, axes, glyphs: Some(register(face)) })
+        let glyphs = register(face, &path, index, &axes);
+        Some(SystemFace { path, index, axes, glyphs: Some(glyphs) })
     }
 }
 
 /// The font faces glyphs are drawn with, by `GlyphFace` number: the faces `match_face` found, as Skia's typeface keeps
-/// the face `CreateFontFace` made from the matched font (with its simulations).
-struct Faces(Vec<IDWriteFontFace>);
+/// the face `CreateFontFace` made from the matched font (with its simulations), each made again in an isolated factory
+/// (see [`isolated`]), with what makes it that face: its file, index, simulations and axis values.
+/// Each face is kept with whether it was made in the isolated factory, whose glyph run analyses it then needs.
+struct Faces(Vec<(FaceKey, IDWriteFontFace, bool)>);
+
+type FaceKey = (PathBuf, u32, i32, Vec<([u8; 4], u32)>);
+
+/// The isolated DirectWrite factory glyphs are measured and drawn with. Measured, the shared factory's masks for a
+/// glyph come out a pixel different from one process to the next with what other processes drew (C#'s do too, from run
+/// to run); an isolated factory keeps its caches to this process, so the same text draws the same way every time.
+fn isolated() -> Option<&'static IDWriteFactory6> {
+    struct Factory(Option<IDWriteFactory6>);
+    static FACTORY: OnceLock<Factory> = OnceLock::new();
+    FACTORY.get_or_init(|| Factory(unsafe { DWriteCreateFactory::<IDWriteFactory6>(DWRITE_FACTORY_TYPE_ISOLATED) }.ok())).0.as_ref()
+}
+
+/// A face made again in the isolated factory from its file, index, simulations and axis values; `None` when that
+/// fails.
+fn isolated_face(face: &IDWriteFontFace, path: &std::path::Path, index: u32, axes: &[([u8; 4], f32)]) -> Option<IDWriteFontFace> {
+    let factory = isolated()?;
+    let _lock = dw_lock();
+    let name: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let file = factory.CreateFontFileReference(PCWSTR(name.as_ptr()), None).ok()?;
+        let values: Vec<DWRITE_FONT_AXIS_VALUE> =
+            axes.iter().map(|(tag, value)| DWRITE_FONT_AXIS_VALUE { axisTag: DWRITE_FONT_AXIS_TAG(u32::from_le_bytes(*tag)), value: *value }).collect();
+        let reference = factory.CreateFontFaceReference(&file, index, face.GetSimulations(), &values).ok()?;
+        reference.CreateFontFace().ok()?.cast::<IDWriteFontFace>().ok()
+    }
+}
 
 fn faces() -> &'static Mutex<Faces> {
     static FACES: OnceLock<Mutex<Faces>> = OnceLock::new();
     FACES.get_or_init(|| Mutex::new(Faces(Vec::new())))
 }
 
-fn register(face: IDWriteFontFace) -> GlyphFace {
+/// A character's glyph in a face (`onCharsToGlyphs`: `GetGlyphIndices`, which maps U+0020 to U+00FF onto a symbol
+/// font's U+F020 to U+F0FF range); 0 when the face has none.
+pub(crate) fn glyph_index(face: GlyphFace, c: char) -> Option<u16> {
+    let face = faces().lock().unwrap().0.get(face.0 as usize)?.1.clone();
+    let _lock = dw_lock();
+    let mut glyph = 0u16;
+    unsafe { face.GetGlyphIndices(&(c as u32), 1, &mut glyph) }.ok()?;
+    Some(glyph)
+}
+
+/// One DirectWrite call on a face at a time. DirectWrite's faces may be used from any thread, but measured, a glyph's
+/// mask can come out a pixel different while another thread asks the same face for glyph indices or outlines; C# draws
+/// text on one thread.
+fn dw_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn register(face: IDWriteFontFace, path: &std::path::Path, index: u32, axes: &[([u8; 4], f32)]) -> GlyphFace {
+    let key: FaceKey = (path.to_path_buf(), index, unsafe { face.GetSimulations() }.0, axes.iter().map(|(t, v)| (*t, v.to_bits())).collect());
     let mut faces = faces().lock().unwrap();
-    if let Some(i) = faces.0.iter().position(|f| *f == face) {
+    if let Some(i) = faces.0.iter().position(|(k, _, _)| *k == key) {
         return GlyphFace(i as u32);
     }
-    faces.0.push(face);
+    let (face, isolated) = match isolated_face(&face, path, index, axes) {
+        Some(made) => (made, true),
+        None => (face, false),
+    };
+    faces.0.push((key, face, isolated));
     GlyphFace(faces.0.len() as u32 - 1)
 }
 
@@ -203,8 +255,12 @@ pub(crate) struct Strike {
 
 impl Strike {
     pub(crate) fn new(face: GlyphFace, spec: &StrikeSpec) -> Option<Strike> {
-        let face = faces().lock().unwrap().0.get(face.0 as usize)?.clone();
-        let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()? };
+        let (face, in_isolated) = faces().lock().unwrap().0.get(face.0 as usize).map(|(_, f, i)| (f.clone(), *i))?;
+        let _lock = dw_lock();
+        let factory: IDWriteFactory = match isolated().filter(|_| in_isolated) {
+            Some(f) => f.cast().ok()?,
+            None => unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()? },
+        };
         let factory2 = factory.cast::<IDWriteFactory2>().ok();
         let face2 = face.cast::<IDWriteFontFace2>().ok();
         let real = spec.real_size;
@@ -262,6 +318,7 @@ impl Strike {
     /// The font's metrics (`generateFontMetrics`): DirectWrite's GDI compatible metrics at the render size through the
     /// strike's matrix in the GDI measuring modes, its design metrics otherwise, scaled to the render size.
     pub(crate) fn metrics(&self) -> Option<SystemMetrics> {
+        let _lock = dw_lock();
         let mut m = DWRITE_FONT_METRICS::default();
         unsafe {
             if self.measuring == DWRITE_MEASURING_MODE_NATURAL {
@@ -284,6 +341,7 @@ impl Strike {
         if glyph >= self.glyph_count {
             return None;
         }
+        let _lock = dw_lock();
         let mut gm = DWRITE_GLYPH_METRICS::default();
         let mut m = DWRITE_FONT_METRICS::default();
         unsafe {
@@ -308,6 +366,7 @@ impl Strike {
         if glyph >= self.glyph_count {
             return GlyphImage::Empty;
         }
+        let _lock = dw_lock();
         if let Some(face4) = &self.color {
             // The colour images Skia draws (`generateColorMetrics`, `generateSVGMetrics`, `generatePngMetrics`).
             const COLOR_FORMATS: i32 = DWRITE_GLYPH_IMAGE_FORMATS_COLR.0 | DWRITE_GLYPH_IMAGE_FORMATS_SVG.0 | DWRITE_GLYPH_IMAGE_FORMATS_PNG.0;
@@ -318,10 +377,10 @@ impl Strike {
         if let Some(image) = self.mask(glyph, sub_x, sub_y, self.rendering, self.texture) {
             return image;
         }
-        if self.texture != DWRITE_TEXTURE_ALIASED_1x1 || self.antialias == DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE {
-            if let Some(image) = self.mask(glyph, sub_x, sub_y, DWRITE_RENDERING_MODE_ALIASED, DWRITE_TEXTURE_ALIASED_1x1) {
-                return image;
-            }
+        if (self.texture != DWRITE_TEXTURE_ALIASED_1x1 || self.antialias == DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE)
+            && let Some(image) = self.mask(glyph, sub_x, sub_y, DWRITE_RENDERING_MODE_ALIASED, DWRITE_TEXTURE_ALIASED_1x1)
+        {
+            return image;
         }
         GlyphImage::Outline
     }
@@ -384,6 +443,7 @@ impl Strike {
         if glyph >= self.glyph_count {
             return None;
         }
+        let _lock = dw_lock();
         let sink: ID2D1SimplifiedGeometrySink = GeometrySink::default().into();
         unsafe {
             self.face.GetGlyphRunOutline(self.render_size, &glyph, None, None, 1, false, false, &sink).ok()?;

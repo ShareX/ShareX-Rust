@@ -242,6 +242,7 @@ impl PhotoEditorWindow {
                 // `AfterHistoryChange`: the whole canvas again.
                 let bounds = entry.doc.bounds();
                 entry.display.mark_dirty(None, bounds);
+                self.finish_text_editing(false, cx);
                 cx.notify();
             }
             Err(e) => self.show_message(format(tr(s::EditorCommands_CouldNotRevert), &[&e.to_string()]), window, cx),

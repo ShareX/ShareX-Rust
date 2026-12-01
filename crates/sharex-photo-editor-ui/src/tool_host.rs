@@ -44,6 +44,8 @@ pub(crate) struct ToolState {
     busy_jobs: u32,
     /// The redraw loop that may run: a loop whose number isn't this one ends.
     busy_loop: u64,
+    /// The active tool when the tools last handled something (`Tools.Active`), which `EndTextEditing` reads.
+    active_tool: Option<ToolId>,
 }
 
 impl Default for ToolState {
@@ -64,6 +66,7 @@ impl Default for ToolState {
             busy_progress: Default::default(),
             busy_jobs: 0,
             busy_loop: 0,
+            active_tool: None,
         }
     }
 }
@@ -78,6 +81,8 @@ struct Effects {
     start_timers: Vec<(ToolId, u32)>,
     stop_timers: Vec<ToolId>,
     status: Option<Option<String>>,
+    /// The text box opened (true) or closed (false) during the event.
+    text_box: Option<bool>,
 }
 
 /// The core's view of a document from the window's (`DocumentView` with the window's size and scaling).
@@ -169,6 +174,11 @@ impl EditorHost for Host<'_> {
                 r
             });
             self.w.docs[i].doc.invalidate(area);
+        }
+        // While a type layer is edited, the editing follows the layer (`TextEditing.sync`).
+        if let Some(mut editor) = self.w.text_editing.take() {
+            editor.core.sync(self);
+            self.w.text_editing = Some(editor);
         }
     }
 
@@ -284,16 +294,26 @@ impl EditorHost for Host<'_> {
         s.default_resample = resample_setting(settings.default_resample);
     }
 
-    /// Editing text in place comes with #122 part 9.
     fn is_text_editing(&self) -> bool {
-        false
+        self.w.text_editing.is_some()
     }
 
-    fn begin_text_editing(&mut self, _layer: LayerId, _is_new: bool) {
-        log::warn!("Photo editor: editing text in place is not ported yet");
+    /// `BeginTextEditing`: any editing ends first (keeping its text); the box opens after the event.
+    fn begin_text_editing(&mut self, layer: LayerId, is_new: bool) {
+        self.end_text_editing(true);
+        let Some(core) = sharex_photo_editor::tools::TextEditing::begin(self, layer, is_new) else { return };
+        self.w.text_editing = Some(crate::text_editing::TextEditor::new(core));
+        self.fx.text_box = Some(true);
+        sharex_photo_editor::tools::TextEditing::announce(self);
     }
 
-    fn end_text_editing(&mut self, _commit: bool) {}
+    /// `EndTextEditing`, with the tool active then.
+    fn end_text_editing(&mut self, commit: bool) {
+        let Some(editor) = self.w.text_editing.take() else { return };
+        let tool = self.w.tools.active_tool.unwrap_or(ToolId::Move);
+        editor.core.end(self, tool, commit);
+        self.fx.text_box = Some(false);
+    }
 }
 
 /// `ToolInput.Modifiers`.
@@ -558,6 +578,19 @@ impl PhotoEditorWindow {
         self.with_tools(window, cx, |m, h| m.select(h, id));
     }
 
+    /// The tools, once a manager is made.
+    pub(crate) fn tools_manager(&self) -> Option<&ToolManager> {
+        self.tools.manager.as_ref()
+    }
+
+    /// `RebuildToolbar`: the toolbar's groups from the settings' layout and hidden tools (`ApplyLayout`).
+    pub(crate) fn apply_toolbar_layout(&mut self) {
+        let toolbar: Vec<Vec<String>> = self.settings.toolbar.iter().map(|g| g.tools.clone()).collect();
+        if let Some(m) = self.tools.manager.as_mut() {
+            m.apply_layout(&toolbar, &self.settings.hidden_tools);
+        }
+    }
+
     /// Runs `f` with the manager and the window as its host for document `doc`; what the tools asked for comes back.
     fn run_tools<R>(&mut self, doc: Option<usize>, f: impl FnOnce(&mut ToolManager, &mut dyn EditorHost) -> R) -> (R, Effects) {
         // The document's size is the document's (a crop changes it before the canvas is drawn again).
@@ -570,6 +603,9 @@ impl PhotoEditorWindow {
         });
         let mut fx = Effects::default();
         let manager = self.tools.manager.take();
+        if let Some(m) = manager.as_ref() {
+            self.tools.active_tool = Some(m.active_id());
+        }
         let (manager, result) = {
             let mut host = Host { w: self, doc, views: &mut views, fx: &mut fx };
             let mut manager = manager.unwrap_or_else(|| {
@@ -614,7 +650,37 @@ impl PhotoEditorWindow {
         self.tools.doc = now;
     }
 
+    /// `EndTextEditing` from outside the tools (a command, another document, a history change): the editing ends and
+    /// its box closes; the keyboard goes back to the canvas.
+    pub(crate) fn end_text_editing_now(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text_editing.is_none() {
+            return;
+        }
+        self.with_tools(window, cx, |_, h| h.end_text_editing(commit));
+    }
+
+    /// [`Self::end_text_editing_now`] where no window is at hand: the status the editing leaves applies, and the box
+    /// closes; the keyboard stays where it is.
+    pub(crate) fn finish_text_editing(&mut self, commit: bool, cx: &mut Context<Self>) {
+        if self.text_editing.is_none() {
+            return;
+        }
+        let (_, fx) = self.run_tools(self.active, |_, h| h.end_text_editing(commit));
+        if let Some(text) = fx.status {
+            let text = text.or_else(|| self.tools.manager.as_ref().map(|m| m.active().hint().to_string()));
+            self.set_status(text, cx);
+        }
+        if fx.text_box.is_some() {
+            self.close_text_box(None, cx);
+        }
+    }
+
     fn apply_tool_effects(&mut self, fx: Effects, window: &mut Window, cx: &mut Context<Self>) {
+        match fx.text_box {
+            Some(true) if self.text_editing.is_some() => self.open_text_box(window, cx),
+            Some(_) => self.close_text_box(Some(window), cx),
+            None => {}
+        }
         if let Some(text) = fx.status {
             // `SetStatus(null)` shows the tool's hint.
             let text = text.or_else(|| self.tools.manager.as_ref().map(|m| m.active().hint().to_string()));

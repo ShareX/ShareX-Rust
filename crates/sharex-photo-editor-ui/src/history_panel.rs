@@ -242,6 +242,7 @@ impl PhotoEditorWindow {
                     // `AfterHistoryChange`.
                     let bounds = entry.doc.bounds();
                     entry.display.mark_dirty(None, bounds);
+                    v.finish_text_editing(false, cx);
                 }
                 cx.notify();
             }))
