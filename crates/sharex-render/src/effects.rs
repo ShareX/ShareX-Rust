@@ -5,12 +5,30 @@ use sharex_annotate::{IntRect, Rgba8};
 use tiny_skia::{IntSize, Pixmap, PremultipliedColorU8};
 
 /// Gaussian blur with standard deviation `sigma`, approximated by three box blurs (as Skia does for large
-/// sigmas). Edges are clamped, like `SKShaderTileMode.Clamp` padding in `BlurAnnotation`.
+/// sigmas). Edges are clamped, like `SKShaderTileMode.Clamp` padding in `BlurAnnotation`. The channels stay bytes
+/// between the passes, as each pass rounds to whole values of at most 255, and the passes run in 16-bit lanes; each
+/// channel is a rounded average of premultiplied pixels and rounding keeps their order, so no color passes its alpha.
 pub fn gaussian_blur(src: &Pixmap, sigma: f32) -> Pixmap {
-    let mut out = src.clone();
     if sigma <= 0.0 {
-        return out;
+        return src.clone();
     }
+    let radii: Vec<usize> = box_sizes(sigma, 3).into_iter().map(|b| (b - 1) / 2).filter(|&r| r > 0).collect();
+    let Some(divides) = radii.iter().map(|&r| Divide::new((2 * r + 1) as u32)).collect::<Option<Vec<_>>>() else {
+        return wide_gaussian_blur(src, sigma);
+    };
+    let (w, h) = (src.width() as usize, src.height() as usize);
+    let mut buf = src.data().to_vec();
+    let mut tmp = vec![0u8; buf.len()];
+    for (&r, &d) in radii.iter().zip(&divides) {
+        blur_h::<4>(&buf, &mut tmp, w, h, r, d);
+        blur_v(&tmp, &mut buf, w * 4, h, w * h, r, d);
+    }
+    IntSize::from_wh(src.width(), src.height()).and_then(|size| Pixmap::from_vec(buf, size)).unwrap_or_else(|| src.clone())
+}
+
+/// [`gaussian_blur`] in 32-bit sums, for boxes too wide for [`Divide`] (a sigma over about 100).
+fn wide_gaussian_blur(src: &Pixmap, sigma: f32) -> Pixmap {
+    let mut out = src.clone();
     let boxes = box_sizes(sigma, 3);
     let (w, h) = (src.width() as usize, src.height() as usize);
     let pixels = src.pixels();
@@ -36,22 +54,39 @@ pub fn gaussian_blur(src: &Pixmap, sigma: f32) -> Pixmap {
     out
 }
 
-/// Runs `f(first_row, rows)` over bands of whole rows of a `w` x `h` buffer, on up to one thread per 256K pixels. The
-/// bands are disjoint, so each thread writes only its own rows. Threads are started for each call, and starting more
-/// costs more than they save: a 2030 x 1130 alpha blur took 3.7 ms on 8 threads and 7.7 ms on 32 (measured).
-fn par_rows<T: Send>(data: &mut [T], w: usize, h: usize, f: impl Fn(usize, &mut [T]) + Sync) {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(h.max(1)).min(w * h / (256 * 1024));
-    if threads <= 1 {
-        f(0, data);
-        return;
-    }
-    let band = h.div_ceil(threads);
-    std::thread::scope(|s| {
-        for (i, rows) in data.chunks_mut(band * w).enumerate() {
-            let f = &f;
-            s.spawn(move || f(i * band, rows));
+/// Runs `f(first_row, rows)` over bands of whole rows of a `w` x `h` buffer on the render thread pool, or on this
+/// thread for buffers under 256K pixels, where waking the pool costs more than it saves. The bands are disjoint, so
+/// each call writes only its own rows.
+pub(crate) fn par_rows<T: Send>(data: &mut [T], w: usize, h: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    par_bands(data, w, h, w * h, f);
+}
+
+/// [`par_rows`] over rows of `w` items each that hold `pixels` pixels of work in all. Bands of at least 32K pixels,
+/// two per thread, so a thread that finishes early takes another.
+pub(crate) fn par_bands<T: Send>(data: &mut [T], w: usize, h: usize, pixels: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    use rayon::prelude::*;
+    let pool = if pixels < 256 * 1024 { None } else { pool() };
+    let bands = pool.map_or(1, |pool| (pixels / (32 * 1024)).min(pool.current_num_threads() * 2).min(h));
+    match pool {
+        Some(pool) if bands > 1 => {
+            let band = h.div_ceil(bands);
+            pool.install(|| data.par_chunks_mut(band * w).enumerate().for_each(|(i, rows)| f(i * band, rows)));
         }
-    });
+        _ => f(0, data),
+    }
+}
+
+/// The threads that blur and composite, started on first use and asleep while idle; `None` if they couldn't be
+/// started, and the work runs on the calling thread. At most six: these passes are bound by memory, and on a
+/// 32-thread desktop a 1600 x 900 shadow took 1.25 ms on 6 threads, 1.37 ms on 8, 1.41 ms on 12 and 1.48 ms on all 32
+/// (measured, `examples/bench_shadow.rs`).
+fn pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6);
+        rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("sharex-render-{i}")).build().ok()
+    })
+    .as_ref()
 }
 
 /// How far, in pixels, [`gaussian_blur`] reaches: the sum of its box radii.
@@ -141,31 +176,159 @@ fn box_blur_v(src: &[[u32; 4]], dst: &mut [[u32; 4]], w: usize, h: usize, r: usi
 /// needs the coverage, so this moves a sixteenth of the memory. Each pass rounds to whole values of at most 255, so
 /// bytes hold them without loss, and rows that are empty stay empty without being summed.
 pub fn blur_alpha(src: &Pixmap, sigma: f32) -> Vec<u8> {
+    let mut buf = Vec::new();
+    blur_alpha_into(src, sigma, &mut buf, &mut Vec::new());
+    buf
+}
+
+/// [`blur_alpha`] into `buf`, with `tmp` for the passes in between: buffers kept from an earlier call are reused, so a
+/// shadow redrawn every frame doesn't fault in fresh memory each time.
+pub fn blur_alpha_into(src: &Pixmap, sigma: f32, buf: &mut Vec<u8>, tmp: &mut Vec<u8>) {
+    alpha_into(src, buf);
+    blur_alpha_in_place(buf, src.width() as usize, src.height() as usize, sigma, tmp);
+}
+
+/// The alpha channel of `src` into `buf`, one byte per pixel.
+pub fn alpha_into(src: &Pixmap, buf: &mut Vec<u8>) {
     let (w, h) = (src.width() as usize, src.height() as usize);
-    let mut buf: Vec<u8> = src.pixels().iter().map(|p| p.alpha()).collect();
+    buf.resize(w * h, 0);
+    let pixels = src.pixels();
+    par_rows(buf, w, h, |y0, rows| {
+        for (b, p) in rows.iter_mut().zip(&pixels[y0 * w..]) {
+            *b = p.alpha();
+        }
+    });
+}
+
+/// Blurs the `w` x `h` coverage in `buf` as [`blur_alpha`] does, with `tmp` for the passes in between.
+pub fn blur_alpha_in_place(buf: &mut [u8], w: usize, h: usize, sigma: f32, tmp: &mut Vec<u8>) {
     if sigma <= 0.0 {
-        return buf;
+        return;
     }
-    let mut tmp = vec![0u8; w * h];
+    tmp.resize(w * h, 0);
+    let (buf, tmp) = (&mut buf[..w * h], &mut tmp[..w * h]);
     for r in box_sizes(sigma, 3) {
         let r = (r - 1) / 2;
         if r == 0 {
             continue;
         }
-        alpha_blur_h(&buf, &mut tmp, w, h, r);
-        alpha_blur_v(&tmp, &mut buf, w, h, r);
+        match Divide::new((2 * r + 1) as u32) {
+            Some(d) => {
+                blur_h::<1>(buf, tmp, w, h, r, d);
+                blur_v(tmp, buf, w, h, w * h, r, d);
+            }
+            None => {
+                wide_alpha_blur_h(buf, tmp, w, h, r);
+                wide_alpha_blur_v(tmp, buf, w, h, r);
+            }
+        }
     }
-    buf
 }
 
-/// The rounded average of a window of `2r + 1` bytes for every possible sum, so the passes look it up instead of
-/// dividing.
+/// The rounded average `(sum + div / 2) / div` of a window of `div` bytes in 16-bit lanes, as the high half of a
+/// multiply and a shift, which SSE2 and NEON do eight lanes at a time in the vertical pass, where they can't look up
+/// a table. With
+/// `n = sum + div / 2` and `m = ceil(2^(16 + s) / div)`, `n * m >> (16 + s)` is `n / div` whenever
+/// `n * (m * div - 2^(16 + s)) < 2^(16 + s)`; `new` finds a shift for which that holds for every sum the window can
+/// hold (up to `255 * div`). Every window up to 201 bytes has one (a blur of about 170 pixels); for some wider ones,
+/// and all over 257 bytes, whose sums don't fit 16 bits, it gives `None` and the passes look the average up instead.
+#[derive(Clone, Copy)]
+struct Divide {
+    half: u16,
+    m: u16,
+    s: u32,
+}
+
+impl Divide {
+    fn new(div: u32) -> Option<Self> {
+        let (div, max) = (div as u64, 255 * div as u64 + div as u64 / 2);
+        if max > u16::MAX as u64 {
+            return None;
+        }
+        (0..16).rev().find_map(|s| {
+            let m = (1u64 << (16 + s)).div_ceil(div);
+            let error = m * div - (1u64 << (16 + s));
+            (m <= u16::MAX as u64 && max * error < 1 << (16 + s)).then_some(Self { half: (div / 2) as u16, m: m as u16, s })
+        })
+    }
+
+    #[inline(always)]
+    fn apply(self, sum: u16) -> u8 {
+        ((((sum + self.half) as u32 * self.m as u32) >> 16) as u16 >> self.s) as u8
+    }
+}
+
+/// The horizontal pass over rows of `w` pixels of `N` channels each.
+fn blur_h<const N: usize>(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, d: Divide) {
+    par_bands(dst, w * N, h, w * h, |y0, rows| {
+        // The row with its first pixel repeated `r` times before it and its last `r + 1` times after, so the window
+        // slides over it without clamping.
+        let mut padded = vec![[0u8; N]; w + 2 * r + 1];
+        for (row, out) in src[y0 * w * N..].chunks_exact(w * N).zip(rows.chunks_exact_mut(w * N)) {
+            if row.iter().all(|&v| v == 0) {
+                out.fill(0);
+                continue;
+            }
+            let (row, out) = (row.as_chunks::<N>().0, out.as_chunks_mut::<N>().0);
+            padded[..r].fill(row[0]);
+            padded[r..r + w].copy_from_slice(row);
+            padded[r + w..].fill(row[w - 1]);
+            slide_pixels(&padded, out, r, d);
+        }
+    });
+}
+
+/// One padded row of the horizontal pass: the window sums of each channel, averaged into `out`.
+#[inline(never)]
+fn slide_pixels<const N: usize>(padded: &[[u8; N]], out: &mut [[u8; N]], r: usize, d: Divide) {
+    let mut acc = [0u16; N];
+    for p in &padded[..=2 * r] {
+        for (a, &v) in acc.iter_mut().zip(p) {
+            *a += v as u16;
+        }
+    }
+    for ((o, add), sub) in out.iter_mut().zip(&padded[2 * r + 1..]).zip(padded) {
+        for (((o, a), &p), &q) in o.iter_mut().zip(acc.iter_mut()).zip(add).zip(sub) {
+            *o = d.apply(*a);
+            *a = *a + p as u16 - q as u16;
+        }
+    }
+}
+
+/// The vertical pass over `h` rows of `row` bytes, holding `pixels` pixels in all.
+fn blur_v(src: &[u8], dst: &mut [u8], row: usize, h: usize, pixels: usize, r: usize, d: Divide) {
+    par_bands(dst, row, h, pixels, |y0, rows| {
+        let line = |i: isize| &src[i.clamp(0, h as isize - 1) as usize * row..][..row];
+        let mut acc = vec![0u16; row];
+        for i in y0 as isize - r as isize..=y0 as isize + r as isize {
+            for (a, &p) in acc.iter_mut().zip(line(i)) {
+                *a += p as u16;
+            }
+        }
+        for (k, out) in rows.chunks_exact_mut(row).enumerate() {
+            let y = (y0 + k) as isize;
+            slide_row(out, &mut acc, line(y + r as isize + 1), line(y - r as isize), d);
+        }
+    });
+}
+
+/// One row of the vertical pass: the column sums averaged into `out`, then moved down a row. A function of its own so
+/// the compiler knows the slices don't overlap, and vectorizes it.
+#[inline(never)]
+fn slide_row(out: &mut [u8], acc: &mut [u16], add: &[u8], sub: &[u8], d: Divide) {
+    for (((o, a), &p), &q) in out.iter_mut().zip(acc).zip(add).zip(sub) {
+        *o = d.apply(*a);
+        *a = *a + p as u16 - q as u16;
+    }
+}
+
+/// The rounded average of a window of `2r + 1` bytes for every possible sum, for windows too wide for [`Divide`].
 fn averages(r: usize) -> Vec<u8> {
     let div = (2 * r + 1) as u32;
     (0..=255 * div).map(|sum| ((sum + div / 2) / div) as u8).collect()
 }
 
-fn alpha_blur_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
+fn wide_alpha_blur_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
     let avg = averages(r);
     par_rows(dst, w, h, |y0, rows| {
         for (k, out) in rows.chunks_exact_mut(w).enumerate() {
@@ -184,7 +347,7 @@ fn alpha_blur_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
     });
 }
 
-fn alpha_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
+fn wide_alpha_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
     let avg = averages(r);
     par_rows(dst, w, h, |y0, rows| {
         let row = |i: isize| &src[i.clamp(0, h as isize - 1) as usize * w..][..w];
@@ -259,14 +422,18 @@ pub fn pixelate(src: &Pixmap, pixel_size: f32) -> Pixmap {
         }
     }
     let mut out = Pixmap::new(w, h).unwrap();
-    let px = out.pixels_mut();
-    for y in 0..h {
-        let ty = (((y as f32 + 0.5) * sh as f32 / h as f32) as u32).min(sh - 1);
-        for x in 0..w {
-            let tx = (((x as f32 + 0.5) * sw as f32 / w as f32) as u32).min(sw - 1);
-            px[(y * w + x) as usize] = small[(ty * sw + tx) as usize];
+    // The block column of each pixel column, worked out once rather than for every row.
+    let columns: Vec<u32> = (0..w).map(|x| (((x as f32 + 0.5) * sw as f32 / w as f32) as u32).min(sw - 1)).collect();
+    par_rows(out.pixels_mut(), w as usize, h as usize, |y0, rows| {
+        for (k, row) in rows.chunks_exact_mut(w as usize).enumerate() {
+            let y = (y0 + k) as u32;
+            let ty = (((y as f32 + 0.5) * sh as f32 / h as f32) as u32).min(sh - 1);
+            let blocks = &small[(ty * sw) as usize..][..sw as usize];
+            for (p, &tx) in row.iter_mut().zip(&columns) {
+                *p = blocks[tx as usize];
+            }
         }
-    }
+    });
     out
 }
 
@@ -284,14 +451,17 @@ pub fn highlight(src: &Pixmap, color: Rgba8) -> Pixmap {
         }
         (v as i32 - (((v as i32 - h as i32) * alpha) + 127) / 255) as u8
     };
-    for p in out.pixels_mut() {
-        // The source is premultiplied; ShareX works on straight colors of (mostly opaque) screenshots.
-        let c = p.demultiply();
-        let r = limit(c.red(), color.r);
-        let g = limit(c.green(), color.g);
-        let b = limit(c.blue(), color.b);
-        *p = tiny_skia::ColorU8::from_rgba(r, g, b, c.alpha()).premultiply();
-    }
+    let (w, h) = (out.width() as usize, out.height() as usize);
+    par_rows(out.pixels_mut(), w, h, |_, rows| {
+        for p in rows {
+            // The source is premultiplied; ShareX works on straight colors of (mostly opaque) screenshots.
+            let c = p.demultiply();
+            let r = limit(c.red(), color.r);
+            let g = limit(c.green(), color.g);
+            let b = limit(c.blue(), color.b);
+            *p = tiny_skia::ColorU8::from_rgba(r, g, b, c.alpha()).premultiply();
+        }
+    });
     out
 }
 
@@ -438,6 +608,69 @@ mod parallel_blur_tests {
         let got = gaussian_blur(&src, 6.0);
         for (g, e) in got.pixels().iter().zip(&expected) {
             assert_eq!([g.red() as u32, g.green() as u32, g.blue() as u32, g.alpha() as u32], *e);
+        }
+    }
+
+    /// A pixmap whose alpha varies, with empty rows and runs (premultiplied, so the color follows the alpha).
+    fn coverage_pattern(w: u32, h: u32) -> Pixmap {
+        let raw: Vec<u8> = (0..w * h).flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            let a = if y % 9 == 4 || (x / 5) % 4 == 1 { 0 } else { ((x * 37 + y * 101 + (x * y) % 13) % 256) as u8 };
+            [0, 0, 0, a]
+        }).collect();
+        pixmap_from_rgba(w, h, &raw).unwrap()
+    }
+
+    #[test]
+    fn alpha_blur_matches_the_serial_blur() {
+        // Tiny images, an odd width that leaves a ragged end, one large enough to run on the thread pool, and a sigma
+        // whose boxes are too wide for 16-bit sums.
+        let cases = [(1, 1, 3.0), (5, 3, 2.0), (3, 40, 6.0), (37, 29, 0.6), (37, 29, 4.0), (61, 23, 25.0), (37, 29, 160.0), (700, 500, 6.0)];
+        for (w, h, sigma) in cases {
+            let src = coverage_pattern(w, h);
+            let expected: Vec<u8> = serial_blur(&src, sigma).iter().map(|p| p[3] as u8).collect();
+            assert_eq!(blur_alpha(&src, sigma), expected, "{w} x {h}, sigma {sigma}");
+        }
+    }
+
+    #[test]
+    fn color_blur_matches_the_serial_blur() {
+        // Colors over varying alpha, with transparent rows and runs, at the sizes `alpha_blur_matches_the_serial_blur`
+        // tries, the last one with boxes too wide for 16-bit sums.
+        let cases = [(1, 1, 3.0), (5, 3, 2.0), (3, 40, 6.0), (37, 29, 0.6), (61, 23, 25.0), (300, 200, 9.0), (37, 29, 160.0)];
+        for (w, h, sigma) in cases {
+            let raw: Vec<u8> = (0..w * h).flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let a = if y % 7 == 3 || (x / 4) % 5 == 2 { 0 } else { ((x * 53 + y * 29) % 256) as u8 };
+                [(x * 7 % 256) as u8, (y * 13 % 256) as u8, ((x ^ y) % 256) as u8, a]
+            }).collect();
+            let src = pixmap_from_rgba(w, h, &raw).unwrap();
+            let expected = serial_blur(&src, sigma);
+            let got = gaussian_blur(&src, sigma);
+            for (i, (g, e)) in got.pixels().iter().zip(&expected).enumerate() {
+                assert_eq!([g.red() as u32, g.green() as u32, g.blue() as u32, g.alpha() as u32], *e, "{w} x {h}, sigma {sigma}, pixel {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn alpha_blur_reuses_dirty_buffers() {
+        let src = coverage_pattern(61, 23);
+        let (mut buf, mut tmp) = (vec![77u8; 10_000], vec![200u8; 3]);
+        blur_alpha_into(&src, 5.0, &mut buf, &mut tmp);
+        assert_eq!(buf, blur_alpha(&src, 5.0));
+    }
+
+    #[test]
+    fn divide_matches_rounded_division() {
+        for div in (3..=515u32).step_by(2) {
+            let Some(d) = Divide::new(div) else {
+                assert!(div > 201, "no 16-bit divide for {div}");
+                continue;
+            };
+            for sum in 0..=255 * div {
+                assert_eq!(d.apply(sum as u16) as u32, (sum + div / 2) / div, "{sum} / {div}");
+            }
         }
     }
 }
