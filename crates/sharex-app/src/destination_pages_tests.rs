@@ -256,6 +256,72 @@ fn a_selection_out_of_range_shows_the_first_account() {
     assert_eq!(selected_index(&config, Accounts::Ftp, &path), Some(0));
 }
 
+#[test]
+fn removing_ftp_accounts_updates_selected_indices_before_at_after_and_last() {
+    let mut config = UploadersConfig::default();
+    for _ in 0..4 {
+        Accounts::Ftp.add(&mut config);
+    }
+    config.ftp_selected_image = 0;
+    config.ftp_selected_text = 2;
+    config.ftp_selected_file = 3;
+
+    // Remove before `text` (2 -> 1) and `file` (3 -> 2), after `image` (0 stays 0).
+    Accounts::Ftp.remove(&mut config, 1);
+    assert_eq!(config.ftp_account_list.len(), 3);
+    assert_eq!((config.ftp_selected_image, config.ftp_selected_text, config.ftp_selected_file), (0, 1, 2));
+
+    // Remove after all selected indices (only when selected < removed): set file = 1, remove 2 -> all stay.
+    config.ftp_selected_file = 1;
+    Accounts::Ftp.remove(&mut config, 2);
+    assert_eq!(config.ftp_account_list.len(), 2);
+    assert_eq!((config.ftp_selected_image, config.ftp_selected_text, config.ftp_selected_file), (0, 1, 1));
+
+    // Remove at the tail selected index (index 1, `new_len = 1`): `text` and `file` clamp to 0.
+    Accounts::Ftp.remove(&mut config, 1);
+    assert_eq!(config.ftp_account_list.len(), 1);
+    assert_eq!((config.ftp_selected_image, config.ftp_selected_text, config.ftp_selected_file), (0, 0, 0));
+
+    // Remove the last remaining account (`new_len = 0`): all three become -1.
+    Accounts::Ftp.remove(&mut config, 0);
+    assert!(config.ftp_account_list.is_empty());
+    assert_eq!((config.ftp_selected_image, config.ftp_selected_text, config.ftp_selected_file), (-1, -1, -1));
+
+    // Adding an account back when empty heals -1 back to 0.
+    Accounts::Ftp.add(&mut config);
+    assert_eq!((config.ftp_selected_image, config.ftp_selected_text, config.ftp_selected_file), (0, 0, 0));
+}
+
+#[test]
+fn removing_shared_folder_accounts_and_clamping_selections_match_csharp() {
+    let mut config = UploadersConfig::default();
+    // Empty lists clamp to -1.
+    assert!(clamp_selections(&mut config));
+    assert_eq!((config.ftp_selected_image, config.ftp_selected_text, config.ftp_selected_file), (-1, -1, -1));
+    assert_eq!((config.localhost_selected_images, config.localhost_selected_text, config.localhost_selected_files), (-1, -1, -1));
+    assert_eq!(config.pushbullet_settings.selected_device, -1);
+    assert!(!clamp_selections(&mut config));
+
+    for _ in 0..3 {
+        Accounts::SharedFolder.add(&mut config);
+    }
+    config.localhost_selected_images = 1;
+    config.localhost_selected_text = 2;
+    config.localhost_selected_files = 99;
+    assert!(clamp_page_selections("shared-folder", &mut config));
+    assert_eq!((config.localhost_selected_images, config.localhost_selected_text, config.localhost_selected_files), (1, 2, 0));
+
+    // Remove index 0 (before `images = 1` and `text = 2`, at `files = 0`): shifts `1 -> 0`, `2 -> 1`, keeps `0`.
+    Accounts::SharedFolder.remove(&mut config, 0);
+    assert_eq!((config.localhost_selected_images, config.localhost_selected_text, config.localhost_selected_files), (0, 1, 0));
+
+    Accounts::SharedFolder.remove(&mut config, 1);
+    assert_eq!((config.localhost_selected_images, config.localhost_selected_text, config.localhost_selected_files), (0, 0, 0));
+
+    Accounts::SharedFolder.remove(&mut config, 0);
+    assert_eq!((config.localhost_selected_images, config.localhost_selected_text, config.localhost_selected_files), (-1, -1, -1));
+}
+
 /// An edit survives a save of `UploadersConfig.json` and a load of it, as closing and opening ShareX does.
 #[test]
 fn an_edit_survives_save_and_reload() {
