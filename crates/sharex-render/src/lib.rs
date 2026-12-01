@@ -357,13 +357,20 @@ impl Renderer {
                 let c = rect.center();
                 let pattern_transform = view.transform.pre_concat(Transform::from_row(zoom, 0.0, 0.0, zoom, c.x - c.x * zoom, c.y - c.y * zoom));
                 if let Some(path) = region_path(rect, *ellipse) {
-                    let paint = Paint {
-                        // Bilinear while dragged: bicubic costs about twice as much per pixel.
-                        shader: Pattern::new(source.as_ref().as_ref(), SpreadMode::Pad, if self.interacting == Some(a.id) { FilterQuality::Bilinear } else { FilterQuality::Bicubic }, 1.0, local_shader(transform, pattern_transform)),
-                        anti_alias: true,
-                        ..Default::default()
-                    };
-                    target.fill_path(&path, &paint, FillRule::Winding, transform, None);
+                    if self.interacting == Some(a.id) {
+                        // While dragged: bilinear, as bicubic costs about three times as much per pixel, on the thread
+                        // pool.
+                        if let Some(device) = path.transform(transform) {
+                            fill_pattern_in_bands(target, &device, source, FilterQuality::Bilinear, pattern_transform);
+                        }
+                    } else {
+                        let paint = Paint {
+                            shader: Pattern::new(source.as_ref().as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, local_shader(transform, pattern_transform)),
+                            anti_alias: true,
+                            ..Default::default()
+                        };
+                        target.fill_path(&path, &paint, FillRule::Winding, transform, None);
+                    }
                 }
                 if a.stroke_color.a > 0 && a.stroke_width > 0.0 {
                     let w = a.stroke_width;
@@ -886,6 +893,39 @@ mod tests {
     }
 
     #[test]
+    fn banded_pattern_fills_are_at_most_a_level_apart() {
+        // A magnifier's fill, large enough for the thread pool: a rectangle and an ellipse, zoomed about a center off the
+        // pixel grid through views at 100% and zoomed with fractional offsets, drawn in bands and in one fill over the
+        // whole target.
+        let image = RgbaImage::from_fn(900, 700, |x, y| image::Rgba([(x * 7 % 256) as u8, (y * 5 % 256) as u8, ((x ^ y) % 256) as u8, 255]));
+        let source = effects::pixmap_from_rgba(900, 700, image.as_raw()).unwrap();
+        let rect = Rect::new(60.5, 40.25, 840.0, 660.75);
+        let c = rect.center();
+        let views = [Transform::identity(), Transform::from_row(1.5, 0.0, 0.0, 1.5, -7.3, -4.6), Transform::from_row(0.75, 0.0, 0.0, 0.75, 12.25, 30.5), Transform::from_row(1.25, 0.0, 0.0, 1.25, -3.0, 2.0)];
+        for zoom in [2.0f32, 3.5] {
+            for view in views {
+                let shader = view.pre_concat(Transform::from_row(zoom, 0.0, 0.0, zoom, c.x - c.x * zoom, c.y - c.y * zoom));
+                for ellipse in [false, true] {
+                    for quality in [FilterQuality::Bilinear, FilterQuality::Bicubic] {
+                        let path = region_path(rect, ellipse).unwrap().transform(view).unwrap();
+                        let mut whole = Pixmap::new(1100, 900).unwrap();
+                        whole.fill(Color::WHITE);
+                        let mut banded = whole.clone();
+                        let paint = Paint { shader: Pattern::new(source.as_ref(), SpreadMode::Pad, quality, 1.0, shader), anti_alias: true, ..Default::default() };
+                        whole.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+                        fill_pattern_in_bands(&mut banded, &path, &source, quality, shader);
+                        let channels = |p: &tiny_skia::PremultipliedColorU8| [p.red(), p.green(), p.blue(), p.alpha()];
+                        let diffs: Vec<u8> = whole.pixels().iter().zip(banded.pixels()).map(|(x, y)| channels(x).iter().zip(channels(y)).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0)).collect();
+                        let (apart, differ) = (diffs.iter().max().copied().unwrap_or(0), diffs.iter().filter(|&&d| d > 0).count());
+                        // Measured: at most 128 of 500K pixels, one level apart, and none at 100% with a 2x zoom.
+                        assert!(apart <= 1 && differ <= 200, "zoom {zoom}, view {view:?}, ellipse {ellipse}, {quality:?}: {differ} pixels up to {apart} levels apart");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn banded_spotlights_match_the_whole_target() {
         // Large enough to draw in bands on the thread pool: two overlapping spotlights, one an ellipse, at 100% with and
         // without a whole-pixel offset, zoomed in and out with fractional offsets, with and without blur.
@@ -1094,6 +1134,44 @@ fn image_filter(t: &Transform) -> FilterQuality {
 /// tiny-skia applies a fill's transform to its shader too, so a pattern that should land at `device` (its transform
 /// to device pixels) is given relative to the path: `path_transform⁻¹ · device`. Without this the view's offset and
 /// zoom were applied twice, which moved images and effect regions whenever the view was not the identity.
+/// Fills `path` (target pixels) with `image` through the target pixel transform `shader`, in bands of rows on the render
+/// thread pool, each band moved up by its first row. A curve cut at a band's edge would be divided differently and
+/// antialiased tens of levels apart there, so the path's coverage is filled once as a mask over the target, and each
+/// band fills its rows of it. Rounding the pattern's transform per band can still put a zoomed pattern a level apart in
+/// a few pixels (`banded_pattern_fills_are_at_most_a_level_apart`): for drawing while dragged, not for what is saved.
+fn fill_pattern_in_bands(target: &mut Pixmap, path: &Path, image: &Pixmap, quality: FilterQuality, shader: Transform) {
+    let b = path.bounds();
+    let (w, h) = (target.width(), target.height());
+    let y0 = (b.top().floor().max(0.0) as u32).min(h);
+    let y1 = (b.bottom().ceil().max(0.0) as u32).min(h);
+    let pixels = (b.width() * b.height()) as usize;
+    let paint = || Paint { shader: Pattern::new(image.as_ref(), SpreadMode::Pad, quality, 1.0, shader), anti_alias: true, ..Default::default() };
+    if pixels < effects::POOLED_PIXELS {
+        // Too small for the pool: one fill, without a mask.
+        target.fill_path(path, &paint(), FillRule::Winding, Transform::identity(), None);
+        return;
+    }
+    let Some(mut mask) = Mask::new(w, h) else { return };
+    if y1 <= y0 {
+        return;
+    }
+    mask.fill_path(path, FillRule::Winding, true, Transform::identity());
+    let Some(area) = tiny_skia::Rect::from_ltrb(0.0, y0 as f32, w as f32, y1 as f32).map(tiny_skia::PathBuilder::from_rect) else { return };
+    let rows = &mut target.data_mut()[(y0 * w * 4) as usize..(y1 * w * 4) as usize];
+    effects::par_bands(rows, w as usize * 4, (y1 - y0) as usize, pixels, |first, rows| {
+        let n = (rows.len() / (w as usize * 4)) as u32;
+        let top = y0 as usize + first;
+        let covered = &mask.data()[top * w as usize..][..(n * w) as usize];
+        let (Some(mut band), Some(mask)) = (
+            tiny_skia::PixmapMut::from_bytes(rows, w, n),
+            tiny_skia::IntSize::from_wh(w, n).and_then(|size| Mask::from_vec(covered.to_vec(), size)),
+        ) else {
+            return;
+        };
+        band.fill_path(&area, &paint(), FillRule::Winding, Transform::from_translate(0.0, -(top as f32)), Some(&mask));
+    });
+}
+
 fn local_shader(path_transform: Transform, device: Transform) -> Transform {
     path_transform.invert().map_or(device, |inverse| inverse.pre_concat(device))
 }
