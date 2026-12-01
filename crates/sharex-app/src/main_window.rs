@@ -291,6 +291,13 @@ pub fn refresh(cx: &mut App) {
     }
 }
 
+/// The pixel density to keep fallback thumbnails at: the main window's when higher, and at least 200% so a window
+/// opened later or moved to a high-DPI monitor stays sharp (`AnimatedImagePreview` uses `2x` for the same reason).
+pub(crate) fn thumbnail_scale(cx: &mut App) -> f32 {
+    let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle);
+    handle.and_then(|h| h.update(cx, |_, window, _| window.scale_factor()).ok()).unwrap_or(2.0).max(2.0)
+}
+
 /// Sets the main window's title, in its title bar and for the system (`MainWindow.SetTitle`).
 pub fn set_title(text: &str, cx: &mut App) {
     if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
