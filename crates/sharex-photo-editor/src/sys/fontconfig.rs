@@ -168,7 +168,7 @@ fn strong_families(pattern: *mut FcPattern) -> Vec<CString> {
     let mut values = Vec::new();
     let mut last_strong = None;
     for id in 0.. {
-        let mut value = Value { kind: 0, u: std::ptr::null() };
+        let mut value = Value { kind: 0, u: ValueUnion { s: std::ptr::null() } };
         let mut binding = 0;
         let result = unsafe { FcPatternGetWithBinding(pattern, FC_FAMILY.as_ptr(), id, &mut value, &mut binding) };
         // `NoMatch`: the pattern has no family at all (a configuration rule can delete it).

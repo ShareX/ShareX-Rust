@@ -688,7 +688,9 @@ mod tests {
                     }
                 };
                 if dump {
-                    println!("match\t{name}\t{bold}\t{italic}\t{}", first.as_ref().map_or(String::new(), |f| format!("{}:{}", f.path.display(), f.index)));
+                    // File, face, and whether a variable font's named instance applies (fc-match's index high bits).
+                    let face = first.as_ref().map_or(String::new(), |f| format!("{}:{}:{}", f.path.display(), f.index, u8::from(!f.axes.is_empty())));
+                    println!("\nmatch\t{name}\t{bold}\t{italic}\t{face}");
                 }
                 let got = face_for(name, bold, italic).map(|(id, _, _)| id);
                 if want.is_none() || got != want {
