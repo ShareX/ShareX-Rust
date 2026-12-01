@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{div, px, AnyElement, Context, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window};
-use sharex_l10n::{photo_editor as s, tr};
+use sharex_l10n::{Key, photo_editor as s, tr};
 use sharex_photo_editor::color::Color;
 use sharex_photo_editor::geometry::Matrix;
 use sharex_photo_editor::kinds::SmartObjectContent;
@@ -691,10 +691,10 @@ impl PhotoEditorWindow {
         });
     }
 
-    /// A folder picked in the system's dialog, then `done` with it.
-    fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static) {
+    /// A folder picked in the system's dialog titled `title`, then `done` with it.
+    fn pick_folder(&mut self, title: Key, window: &mut Window, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static) {
         crate::dialogs::system_dialog_opened();
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(title)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(mut paths))) = receiver.await
                 && !paths.is_empty()
@@ -710,7 +710,7 @@ impl PhotoEditorWindow {
     /// named by the slice or `slice_01` and on.
     pub(crate) fn export_slices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.active_id() else { return };
-        self.pick_folder(window, cx, move |v, folder, window, cx| {
+        self.pick_folder(s::EditorCommands_SaveSlices, window, cx, move |v, folder, window, cx| {
             let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
             let doc = &v.docs[i].doc;
             let flat = compositor::flatten(doc);
@@ -740,7 +740,7 @@ impl PhotoEditorWindow {
     /// PNG in a picked folder, numbered from `000_`.
     pub(crate) fn export_layers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.active_id() else { return };
-        self.pick_folder(window, cx, move |v, folder, window, cx| {
+        self.pick_folder(s::EditorCommands_LayersToFiles, window, cx, move |v, folder, window, cx| {
             let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
             let doc = &v.docs[i].doc;
             let mut index = 0;
@@ -761,10 +761,10 @@ impl PhotoEditorWindow {
         });
     }
 
-    /// One image file picked in the system's dialog, then placed (`PlaceFile`).
-    fn pick_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// One image file picked in the system's dialog titled `title`, then placed (`PlaceFile`).
+    fn pick_place(&mut self, title: Key, window: &mut Window, cx: &mut Context<Self>) {
         crate::dialogs::system_dialog_opened();
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(title)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(path) = paths.into_iter().next()
@@ -777,7 +777,7 @@ impl PhotoEditorWindow {
 
     /// `PlaceAsync` (File > Place Embedded).
     pub(crate) fn place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_place(window, cx);
+        self.pick_place(s::EditorCommands_PlaceEmbedded, window, cx);
     }
 
     /// `PlaceIntoFrame` (the Frame tool's Place Image): only with a frame layer active.
@@ -786,7 +786,7 @@ impl PhotoEditorWindow {
         if !is_frame {
             return self.show_message(tr(s::EditorCommands_SelectFrameLayerFirst).to_string(), window, cx);
         }
-        self.pick_place(window, cx);
+        self.pick_place(s::EditorCommands_PlaceImageIntoFrame, window, cx);
     }
 
     /// `PlaceFile`: the image into the active frame layer, or as a smart object scaled down to fit the canvas and

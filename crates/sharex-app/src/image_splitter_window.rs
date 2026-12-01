@@ -151,12 +151,7 @@ impl ImageSplitterWindow {
 
     /// `BrowseImageAsync`: an image file picker (`FilePickerFileTypes.ImageAll`).
     fn browse_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(s::ImageSplitterWindow_Choose_image_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(s::ImageSplitterWindow_Choose_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(file) = paths.into_iter().next()
@@ -172,12 +167,7 @@ impl ImageSplitterWindow {
 
     /// `BrowseOutputFolderAsync`.
     fn browse_output_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(tr(s::ImageSplitterWindow_Choose_output_folder_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(s::ImageSplitterWindow_Choose_output_folder_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(folder) = paths.into_iter().next()

@@ -397,7 +397,7 @@ impl PhotoEditorWindow {
     /// `EditorCommands.OpenAsync`: the files picked in the system's dialog, one after another.
     pub(crate) fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::dialogs::system_dialog_opened();
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().multiple(true).title(tr(s::EditorCommands_Open)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |v, window, cx| {

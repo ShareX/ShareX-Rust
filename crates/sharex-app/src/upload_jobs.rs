@@ -7,6 +7,7 @@ use gpui::App;
 use sharex_core::settings::TaskSettings;
 use sharex_core::task_helpers::{self, ExistingFile, TaskMetadata};
 use sharex_core::{AfterCaptureTasks, TaskJob, TaskStatus};
+use sharex_l10n::{main as m, tr};
 use sharex_uploaders::DataKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -172,7 +173,7 @@ fn start_directory(cx: &App) -> PathBuf {
 
 /// `UploadManager.UploadFile`: picks files and uploads them.
 pub fn upload_file_dialog(task: TaskSettings, cx: &mut App) {
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().multiple(true).title(format!("ShareX - {}", tr(m::UploadManager_UploadFile_File_upload))), cx);
     let _ = start_directory(cx);
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await {
@@ -189,7 +190,7 @@ pub fn upload_file_dialog(task: TaskSettings, cx: &mut App) {
 
 /// `UploadManager.UploadFolder`: picks a folder and uploads its files.
 pub fn upload_folder_dialog(task: TaskSettings, cx: &mut App) {
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(format!("ShareX - {}", tr(m::UploadManager_UploadFolder_Folder_upload))), cx);
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await {
             if let Some(dir) = paths.into_iter().next() {

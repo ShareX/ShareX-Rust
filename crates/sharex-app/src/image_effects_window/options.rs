@@ -693,9 +693,13 @@ impl ImageEffectsWindow {
         }
     }
 
-    /// The Browse... button of a file or folder property: the picked path goes into its box.
+    /// The Browse... button of a file or folder property: the picked path goes into its box. The picker's title is
+    /// `ImageEffectOptionsPanel_Select_property` with the property's name.
     fn browse(&mut self, row: usize, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: !folder, directories: folder, multiple: false, prompt: None });
+        let name = self.editors.get(row).map(|e| fx::prop_label(e.prop)).unwrap_or_default();
+        let title = tr(s::ImageEffectOptionsPanel_Select_property).replace("{0}", &name);
+        let options = if folder { sharex_ui::open_dialog::OpenOptions::folder() } else { sharex_ui::open_dialog::OpenOptions::file() };
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(options.title(title), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(path) = paths.into_iter().next()
