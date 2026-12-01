@@ -162,10 +162,14 @@ pub(crate) fn font_families() -> Option<Vec<String>> {
     None
 }
 
-/// Whether the system font manager matches a family through aliases to another family's face: fontconfig does (its
-/// metric aliases give Liberation Sans for Arial); DirectWrite matches only a family's own names.
+/// Whether the system font manager matches a family through aliases to another family's face: fontconfig does, when it
+/// has a configuration (its metric aliases give Liberation Sans for Arial); DirectWrite matches only a family's own
+/// names, and so does the font database that stands in without either.
 pub(crate) fn matches_through_aliases() -> bool {
-    cfg!(all(unix, not(target_vendor = "apple"), not(target_os = "android")))
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    return fontconfig::available();
+    #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+    false
 }
 
 /// Whether .NET's `StringComparer.OrdinalIgnoreCase` there compares by Unicode scalar with surrogate pairs last (ICU,
