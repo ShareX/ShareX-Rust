@@ -59,6 +59,7 @@ mod brushes_panel;
 mod brush_tip;
 mod canvas;
 mod menu_bar;
+pub mod menu_keys;
 mod start_screen;
 mod sys;
 mod window;
