@@ -187,8 +187,8 @@ pub fn right_placement(anchor: (f32, f32, f32, f32), size: (f32, f32)) -> (f32, 
 /// GPUI from rounding the box's top and bottom apart.
 fn right_offsets(anchor: (f32, f32, f32, f32), pointer: (f32, f32)) -> (f32, f32) {
     let left = anchor.0 + anchor.2 - (pointer.0 + GPUI_POINTER_GAP);
-    let middle = anchor.1 + anchor.3 / 2.0 + POINTER_OFFSET - (pointer.1 + GPUI_POINTER_GAP);
-    (left.max(0.0), middle.floor().max(0.0))
+    let middle = (anchor.1 + anchor.3 / 2.0 + POINTER_OFFSET).floor() - (pointer.1 + GPUI_POINTER_GAP);
+    (left.max(0.0), middle.max(0.0))
 }
 
 /// The bounds of the control a [`right_of`] tooltip goes beside, as it was last drawn: add [`TipAnchor::tracker`] to
@@ -206,20 +206,25 @@ impl TipAnchor {
 
 /// A `.tooltip(..)` builder for `body` placed beside the control as Avalonia's `Placement="Right"` places it
 /// ([`right_placement`]). GPUI places a tooltip from the pointer, which it reads as the builder runs, so the view puts
-/// its box that far from there; a box taller than the room above its middle reaches up past GPUI's origin.
+/// its box that far from there; a box taller than the room above its middle reaches up past GPUI's origin. GPUI flips
+/// or pushes the tooltip by the view's own size, not the box's, so near the window's bottom edge the box can move up
+/// sooner, or later, than it has to (it stays inside the window either way, D096).
 pub fn right_of(anchor: &TipAnchor, body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let anchor = anchor.0.clone();
-    let body: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement> = Rc::new(body);
+    let body: TipBody = Rc::new(body);
     move |window, cx| {
         let (pointer, at, body) = (window.mouse_position(), anchor.get(), body.clone());
         cx.new(|_| RightTip { pointer, at, body }).into()
     }
 }
 
+/// What a [`right_of`] tooltip draws.
+type TipBody = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
 struct RightTip {
     pointer: Point<Pixels>,
     at: Option<Bounds<Pixels>>,
-    body: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>,
+    body: TipBody,
 }
 
 impl Render for RightTip {
@@ -269,13 +274,7 @@ impl Render for Tooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let style = self.style.clone().unwrap_or_else(|| TooltipStyle::theme(theme));
-        // Avalonia lays the text out in the font's own line height and rounds the `TextBlock`'s height up to whole
-        // pixels, not each line's: one line of 13px Segoe UI (17.3) is 18 high, two are 35 (measured on the C# Task
-        // settings' PNG compression level tooltip: 49 high, where a whole 18 a line made ours 50). GPUI rounds a line
-        // to whole pixels (17), so the text gets the pixel the rounding up adds once, below it: 18, 35 and 52 for one,
-        // two and three lines, as Avalonia's.
-        let exact = style.text_size * theme.line_height;
-        let line = exact.floor();
+        let (line, below) = text_lines(style.text_size * theme.line_height);
         let boxed = div()
             .font_family(theme.font_family)
             .text_size(px(style.text_size))
@@ -291,10 +290,22 @@ impl Render for Tooltip {
             .pr(px(style.padding[2]))
             .pb(px(style.padding[3]))
             .max_w(px(style.max_width))
-            .child(div().pb(px(exact.ceil() - line)).child(self.text.clone()));
+            .child(div().pb(px(below)).child(self.text.clone()));
         let pad = POINTER_OFFSET - GPUI_POINTER_GAP;
         div().when(self.at_pointer, |d| d.py(px(pad))).child(boxed.when(self.at_pointer, |b| b.relative().left(px(-GPUI_POINTER_GAP))))
     }
+}
+
+/// The line height to give GPUI for tooltip text whose font's line is `exact` pixels, and the padding below the text.
+/// Avalonia lays the text out in the font's own line height and rounds the `TextBlock`'s height up to whole pixels,
+/// not each line's: one line of 13px Segoe UI (17.3) is 18 high, two are 35 (measured on the C# Task settings' PNG
+/// compression level tooltip: 49 high, where a whole 18 a line made ours 50). GPUI rounds a line to whole pixels
+/// (`line_height_in_pixels`: 17.3 to 17), so where that rounds down the text gets the pixel rounding up adds once,
+/// below it: 18, 35 and 52 for one, two and three lines, as Avalonia's. Where it rounds up (12px Segoe UI, 15.96 to
+/// 16) there is nothing to add: 16, 32, 48.
+fn text_lines(exact: f32) -> (f32, f32) {
+    let line = exact.round();
+    (line, exact.ceil() - line)
 }
 
 /// Tooltips on any element with an id.
@@ -360,6 +371,20 @@ mod tests {
         let (left, middle) = right_offsets((5.0, 126.0, 32.0, 29.0), (20.0, 140.0));
         assert_eq!((left, middle), (16.0, 19.0));
         assert_eq!((20.0 + 1.0 + left, 140.0 + 1.0 + middle - 44.0 / 2.0), (37.0, 138.0));
+    }
+
+    #[test]
+    fn tooltip_text_is_as_tall_as_avalonias_text_block_for_one_two_and_three_lines() {
+        let height = |exact: f32, lines: f32| {
+            let (line, below) = text_lines(exact);
+            line * lines + below
+        };
+        // 13px Segoe UI (2724/2048 a pixel): Avalonia rounds 17.3, 34.6 and 51.9 up.
+        let segoe_13 = 13.0 * 2724.0 / 2048.0;
+        assert_eq!([1.0, 2.0, 3.0].map(|n| height(segoe_13, n)), [18.0, 35.0, 52.0]);
+        // 12px Segoe UI, the editors' tooltips: 15.96, 31.92, 47.88 up.
+        let segoe_12 = 12.0 * 2724.0 / 2048.0;
+        assert_eq!([1.0, 2.0, 3.0].map(|n| height(segoe_12, n)), [16.0, 32.0, 48.0]);
     }
 
     #[test]
