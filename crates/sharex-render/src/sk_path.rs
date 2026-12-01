@@ -67,9 +67,13 @@ impl SkPath {
         self.verbs.push(Verb::Quad(pt(x1, y1), pt(x, y)));
     }
 
-    /// `conicTo`: a weight of 1 is a quad, and a weight that isn't positive and finite a line to the end.
+    /// `conicTo`: a weight that isn't above 0 is a line to the end, an infinite one lines through the control point,
+    /// and a weight of 1 a quad.
     pub fn conic_to(&mut self, x1: f32, y1: f32, x: f32, y: f32, w: f32) {
-        if !(w > 0.0) || !w.is_finite() {
+        if !(w > 0.0) {
+            self.line_to(x, y);
+        } else if !w.is_finite() {
+            self.line_to(x1, y1);
             self.line_to(x, y);
         } else if w == 1.0 {
             self.quad_to(x1, y1, x, y);
@@ -184,6 +188,24 @@ impl SkPath {
         self.close();
     }
 
+    /// The path moved by (`dx`, `dy`) (`SkPath::transform` by a translation).
+    pub fn translated(&self, dx: f32, dy: f32) -> SkPath {
+        let m = |p: Point| pt(p.x + dx, p.y + dy);
+        let verbs = self
+            .verbs
+            .iter()
+            .map(|v| match *v {
+                Verb::Move(p) => Verb::Move(m(p)),
+                Verb::Line(p) => Verb::Line(m(p)),
+                Verb::Quad(c, p) => Verb::Quad(m(c), m(p)),
+                Verb::Conic(c, p, w) => Verb::Conic(m(c), m(p), w),
+                Verb::Cubic(a, b, p) => Verb::Cubic(m(a), m(b), m(p)),
+                Verb::Close => Verb::Close,
+            })
+            .collect();
+        SkPath { verbs, last_move: self.last_move.map(m), needs_move: self.needs_move }
+    }
+
     /// `SkPath::countPoints`: a move's point, a line's end, a quad's and a conic's two and a cubic's three.
     pub fn count_points(&self) -> usize {
         self.verbs
@@ -278,7 +300,11 @@ pub fn conic_to_quads(pts: [Point; 3], w: f32) -> Vec<[Point; 3]> {
     if pow2 == MAX_CONIC_TO_QUAD_POW2 {
         // An extreme weight: a first chop that makes a pair of lines is drawn as them.
         let (a, b) = chop(pts, w);
-        let near = |p: Point, q: Point| (p.x - q.x).abs() <= 1.0 / 4096.0 && (p.y - q.y).abs() <= 1.0 / 4096.0;
+        // `SkPointPriv::EqualsWithinTolerance(p, q)`: the difference can't be normalized, so it is zero or not finite.
+        let near = |p: Point, q: Point| {
+            let (dx, dy) = (p.x - q.x, p.y - q.y);
+            !(dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0))
+        };
         if near(a.0[1], a.0[2]) && near(b.0[0], b.0[1]) {
             out.extend([a.0[1], a.0[1], a.0[1], b.0[2]]);
             pow2 = 1;
@@ -370,6 +396,25 @@ mod tests {
         let mut r = SkPath::new();
         r.add_round_rect(0.0, 0.0, 10.0, 10.0, 0.0, 0.0);
         assert_eq!(r.count_points(), 4);
+    }
+
+    #[test]
+    fn odd_weights_follow_skia() {
+        // An infinite weight lines through the control point; a huge finite one whose first chop isn't a pair of
+        // exactly equal points is still split into 32 quads.
+        let mut p = SkPath::new();
+        p.move_to(0.0, 0.0);
+        p.conic_to(10.0, 10.0, 20.0, 0.0, f32::INFINITY);
+        assert_eq!(p.verbs[1..], [Verb::Line(pt(10.0, 10.0)), Verb::Line(pt(20.0, 0.0))]);
+        assert_eq!(conic_to_quads([pt(0.0, 0.0), pt(0.0, 1000.0), pt(10.0, 0.0)], 1e5).len(), 32);
+        // A flat conic's bounds are its control points', which the quads fall well short of.
+        let mut c = SkPath::new();
+        c.move_to(0.0, 0.0);
+        c.conic_to(5.0, 200.0, 10.0, 0.0, 0.05);
+        c.close();
+        assert_eq!(c.to_hull_path().unwrap().bounds().height(), 200.0);
+        assert!(c.to_path().unwrap().bounds().height() < 20.0);
+        assert_eq!(c.translated(3.0, 4.0).verbs[1], Verb::Conic(pt(8.0, 204.0), pt(13.0, 4.0), 0.05));
     }
 
     #[test]

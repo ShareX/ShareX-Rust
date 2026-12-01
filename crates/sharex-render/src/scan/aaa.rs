@@ -1259,14 +1259,14 @@ pub fn fill(path: &Path, facts: super::Facts, rule: FillRule, inverse: bool, ir:
             storage: vec![0; (ir.width() * ir.height()) as usize + 2],
         };
         let mut b = Blit { add: Additive::Mask(m), target };
-        fill_path(path, facts.points, rule, false, convex, clip, &mut b, ir.top(), ir.bottom(), contained, true, false);
+        fill_path(path, facts, rule, false, convex, clip, &mut b, ir.top(), ir.bottom(), contained, true, false);
         b.finish();
     } else {
         let sect = if inverse { Some(clip) } else { ir.intersect(&clip) };
         let (left, width, top) = sect.map_or((0, 0, 0), |s| (s.left(), s.width() as i32, s.top()));
         let r = RunBlitter { safe: !(!inverse && convex), left, width, top, curr_y: top - 1, row: vec![0; width.max(0) as usize] };
         let mut b = Blit { add: Additive::Runs(r), target };
-        fill_path(path, facts.points, rule, inverse, convex, clip, &mut b, ir.top(), ir.bottom(), contained, false, force_rle);
+        fill_path(path, facts, rule, inverse, convex, clip, &mut b, ir.top(), ir.bottom(), contained, false, force_rle);
         b.finish();
     }
 }
@@ -1274,7 +1274,7 @@ pub fn fill(path: &Path, facts: super::Facts, rule: FillRule, inverse: bool, ir:
 #[allow(clippy::too_many_arguments)]
 fn fill_path(
     path: &Path,
-    points: usize,
+    facts: super::Facts,
     rule: FillRule,
     inverse: bool,
     convex: bool,
@@ -1324,7 +1324,7 @@ fn fill_path(
     let mut left_bound = int_to_fixed(clip.left());
     let mut right_bound = int_to_fixed(clip.right());
     if using_mask {
-        let bounds = path.bounds();
+        let bounds = facts.bounds;
         let (il, ir) = (bounds.left().floor() as i32, bounds.right().ceil() as i32);
         left_bound = left_bound.max(int_to_fixed(il));
         right_bound = right_bound.min(int_to_fixed(ir));
@@ -1335,7 +1335,7 @@ fn fill_path(
         let tail_prev = l.e[TAIL].prev;
         let head_next = l.e[HEAD].next;
         let use_deferred = count as i32 > (fixed_floor_to_int(l.e[tail_prev].lower_y - l.e[head_next].upper_y) + 1) * 4;
-        let skip_intersect = points as i32 > (stop_y - start_y) * 2;
+        let skip_intersect = facts.points as i32 > (stop_y - start_y) * 2;
         walk_edges(&mut l, b, rule, inverse, start_y, stop_y, left_bound, right_bound, use_deferred, skip_intersect, force_rle);
     }
 }

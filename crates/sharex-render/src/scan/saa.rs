@@ -860,7 +860,7 @@ pub fn fill(path: &Path, facts: super::Facts, rule: FillRule, inverse: bool, ir:
 pub fn fill_aliased(path: &Path, facts: super::Facts, rule: FillRule, inverse: bool, clip: IntRect, target: &mut Target) {
     const BIAS: f64 = 0.5 + 1.5 / 64.0;
     // Bounds past `SkRectPriv::MakeLargeS32` (2^29 each way) are cut to it.
-    let b = path.bounds();
+    let b = facts.bounds;
     const LARGE: f32 = (1 << 29) as f32;
     let (l, t, r, bt) = (b.left().max(-LARGE), b.top().max(-LARGE), b.right().min(LARGE), b.bottom().min(LARGE));
     let down = |v: f32| (v as f64 - BIAS).ceil() as i32;
