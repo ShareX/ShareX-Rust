@@ -392,8 +392,7 @@ impl Render for ColorPicker {
         // A palette colour is an item of the C# panel's `ColorView` (its tip SemiBold), a recent one a `Button` (Regular).
         let swatch = |id: SharedString, c: Rgba8, selected: bool, on: crate::tooltip::TipOn| {
             let tip: SharedString = format_hex(c).into();
-            let style = crate::tooltip::TooltipStyle::on(Theme::get(cx), on);
-            div()
+            let swatch = div()
                 .id(id)
                 .size(px(SWATCH))
                 .flex_none()
@@ -405,8 +404,11 @@ impl Render for ColorPicker {
                 .cursor_pointer()
                 .relative()
                 .child(crate::controls::checker(SWATCH, 5.0, p.checker_base, p.checker_alt))
-                .child(div().absolute().inset_0().bg(hsla(c)))
-                .tip_styled(tip.clone(), style)
+                .child(div().absolute().inset_0().bg(hsla(c)));
+            match on {
+                crate::tooltip::TipOn::Button => swatch.button_tip(tip),
+                crate::tooltip::TipOn::Other => swatch.tip(tip),
+            }
         };
 
         let empty = || div().size(px(SWATCH)).flex_none().rounded(px(4.0)).border_1().border_color(hsla(p.border)).opacity(0.6);

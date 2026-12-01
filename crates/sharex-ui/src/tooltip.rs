@@ -303,27 +303,30 @@ pub fn titled_body(title: SharedString, hint: SharedString, style: &TooltipStyle
 /// layout rounding rounds a desired size. `None` when no line wraps, where the text's own width is already right.
 /// GPUI would make a wrapping text as wide as the room it wraps in (measured on the C# Image converter's PNG
 /// compression hint, SemiBold: 315 wide, its first line 293 and 297 with the space, where ours was the 320 maximum).
-fn wrapped_text_width(text: &str, style: &TooltipStyle, window: &mut Window, cx: &App) -> Option<f32> {
+fn wrapped_text_width(text: &SharedString, style: &TooltipStyle, window: &mut Window, cx: &App) -> Option<f32> {
     let theme = Theme::get(cx);
     let font = gpui::Font { weight: style.weight, ..gpui::font(theme.font_family) };
-    let size = px(style.text_size);
-    let room = px(style.max_width - (style.padding[0] + style.padding[2] + 2.0));
-    let mut wrapper = cx.text_system().line_wrapper(font.clone(), size);
-    let (mut wrapped, mut widest) = (false, 0.0_f32);
-    for line in text.split('\n') {
-        let fragments = [gpui::LineFragment::text(line)];
-        let mut ends: Vec<usize> = wrapper.wrap_line(&fragments, room, gpui::IndentAdjustment::NoIndent).map(|b| b.ix).collect();
-        wrapped |= !ends.is_empty();
-        ends.push(line.len());
-        let mut start = 0;
-        for end in ends {
-            let part = SharedString::from(line[start..end].to_owned());
-            let run = gpui::TextRun { len: part.len(), font: font.clone(), color: hsla(style.foreground), background_color: None, underline: None, strikethrough: None };
-            widest = widest.max(f32::from(window.text_system().shape_line(part, size, &[run], None).width));
-            start = end;
-        }
+    let room = px((style.max_width - (style.padding[0] + style.padding[2] + 2.0)).max(0.0));
+    let run = gpui::TextRun { len: text.len(), font, color: hsla(style.foreground), background_color: None, underline: None, strikethrough: None };
+    // Wrapped as GPUI's text element wraps it, so the rows are the ones it draws. A row ends where the next starts,
+    // at the first glyph after the space it breaks at, so its width takes in that space.
+    let lines = window.text_system().shape_text(text.clone(), px(style.text_size), &[run], Some(room), None).ok()?;
+    if lines.iter().all(|line| line.wrap_boundaries.is_empty()) {
+        return None;
     }
-    wrapped.then(|| widest.ceil())
+    let mut widest = px(0.0);
+    for line in &lines {
+        let layout = &line.unwrapped_layout;
+        let mut start = px(0.0);
+        for b in &line.wrap_boundaries {
+            let x = layout.runs[b.run_ix].glyphs[b.glyph_ix].position.x;
+            widest = widest.max(x - start);
+            start = x;
+        }
+        widest = widest.max(layout.width - start);
+    }
+    // No row is wider than this, so GPUI breaks the text at the same places in it.
+    Some(f32::from(widest).ceil().min(f32::from(room)))
 }
 
 impl Render for Tooltip {

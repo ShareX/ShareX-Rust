@@ -653,12 +653,9 @@ impl MainWindow {
         let clickable = is_clickable(action, &task, Path::is_file);
         let details = details(&task);
         let title_text = title(&task);
-        // The C# title's tip is a `TextBlock` of its own with `FontWeight="Normal"`, so it is Regular on this `Border`.
-        let details_tip = sharex_ui::tooltip::TooltipStyle::on(sharex_ui::Theme::get(cx), sharex_ui::tooltip::TipOn::Button);
 
         let title_row = |id_suffix: &'static str| {
             let details = details.clone();
-            let details_tip = details_tip.clone();
             let task = task.clone();
             div()
                 .id((id_suffix, id as usize))
@@ -672,7 +669,8 @@ impl MainWindow {
                 .font_weight(gpui::FontWeight::NORMAL)
                 .text_color(hsla(p.text))
                 .child(title_text.clone())
-                .when(!details.is_empty(), |d| d.tip_styled(details.clone(), details_tip))
+                // Regular, though the title is a `Border`: the C# tip is a `TextBlock` of its own with `FontWeight="Normal"`.
+                .when(!details.is_empty(), |d| d.button_tip(details.clone()))
                 // `OnThumbnailTitlePointerPressed`: the press is the title's, so it neither selects nor drags the card.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |e, _, cx| {
