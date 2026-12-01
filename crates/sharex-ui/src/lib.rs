@@ -40,6 +40,7 @@ pub mod text_menu;
 pub mod tooltip;
 pub mod vector;
 pub mod wheel;
+pub mod window_place;
 mod sys;
 
 pub use sys::{application, file_thumbnail, native, set_min_size, FILE_THUMBNAILS};
