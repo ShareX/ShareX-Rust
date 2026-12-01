@@ -14,7 +14,7 @@ mod fixed;
 mod geometry;
 mod path_info;
 mod saa;
-mod target;
+pub(crate) mod target;
 
 use crate::sk_path::SkPath;
 use tiny_skia::{FillRule, IntRect, Path, PathSegment, Point};
@@ -241,8 +241,8 @@ fn draw(path: &Path, facts: Facts, rule: FillRule, inverse: bool, anti_alias: bo
     // The antialiasing can't take a clip past 32767 (`kMaxClipCoord`), so it is cut there.
     let clip = clip.intersect(&IntRect::from_ltrb(0, 0, 32767, 32767).expect("limit")).unwrap_or(clip);
     // `SkScanClipper`: an `SkRectClipBlitter` when the clip cuts the path's bounds on the left or the right. Only the
-    // record of masked pixels depends on it, so a plain A8 fill leaves it off.
-    t.rect_clipped = t.masked.is_some() && (clip.left() > ir.left() || clip.right() < ir.right());
+    // record of masked pixels and the write log depend on it, so a plain A8 fill leaves it off.
+    t.rect_clipped = (t.masked.is_some() || t.log.is_some()) && (clip.left() > ir.left() || clip.right() < ir.right());
     if inverse && ir.top() > clip.top() {
         t.blit_rect(clip.left(), clip.top(), clip.width() as i32, ir.top() - clip.top());
     }
@@ -273,6 +273,32 @@ pub fn clip_sk_path_mask(path: &SkPath, rule: FillRule, inverse: bool, width: u3
         t.blit_rect(0, 0, w, h);
     }
     t.data
+}
+
+/// Every write a fill of `path` makes on a `width` x `height` device, in the order Skia's blitter gets them
+/// (`SkScan::AntiFillPath` or `SkScan::FillPath` through an `SkRasterClip`), with the call each came through.
+/// `clip` is the device clip's bounds; `through_aa_clip` says an antialiased clip wraps the blitter
+/// (`SkAAClipBlitter`), which makes an antialiased fill force run-length blitting.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fill_sk_path_writes(
+    path: &SkPath,
+    rule: FillRule,
+    inverse: bool,
+    anti_alias: bool,
+    width: u32,
+    height: u32,
+    clip: IntRect,
+    through_aa_clip: bool,
+) -> Vec<target::Write> {
+    let (w, h) = (width.max(1).min(i32::MAX as u32) as i32, height.max(1).min(i32::MAX as u32) as i32);
+    let mut t = target::Target::new(w, h);
+    t.log = Some(Vec::new());
+    match Source::Sk(path).at(0.0, 0.0) {
+        Some((flat, facts)) => draw(&flat, facts, rule, inverse, anti_alias, clip, through_aa_clip && anti_alias, &mut t),
+        None if inverse => t.blit_rect(clip.left(), clip.top(), clip.width() as i32, clip.height() as i32),
+        None => {}
+    }
+    t.log.take().unwrap_or_default()
 }
 
 /// What a path fill hands SkiaSharp's raster pipeline blitter when the paint has a shader (an image drawn through a

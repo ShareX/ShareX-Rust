@@ -96,6 +96,21 @@ impl SkPath {
         self.needs_move = true;
     }
 
+    /// A path of lines, quads and cubics as Skia would store it.
+    pub fn from_path(path: &tiny_skia::Path) -> SkPath {
+        let mut p = SkPath::new();
+        for seg in path.segments() {
+            match seg {
+                tiny_skia::PathSegment::MoveTo(a) => p.move_to(a.x, a.y),
+                tiny_skia::PathSegment::LineTo(a) => p.line_to(a.x, a.y),
+                tiny_skia::PathSegment::QuadTo(c, a) => p.quad_to(c.x, c.y, a.x, a.y),
+                tiny_skia::PathSegment::CubicTo(c1, c2, a) => p.cubic_to(c1.x, c1.y, c2.x, c2.y, a.x, a.y),
+                tiny_skia::PathSegment::Close => p.close(),
+            }
+        }
+        p
+    }
+
     /// The rectangle's corners from the top left, clockwise (`SkPath_RectPointIterator`).
     fn rect_points(l: f32, t: f32, r: f32, b: f32) -> [Point; 4] {
         [pt(l, t), pt(r, t), pt(r, b), pt(l, b)]

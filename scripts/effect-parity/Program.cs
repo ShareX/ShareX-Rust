@@ -30,6 +30,13 @@ static class Program
             Console.WriteLine(Environment.ExpandEnvironmentVariables(args[1]));
             return 0;
         }
+        if (args[0] == "fillscene")
+        {
+            // Solid colour path fills and antialiased clips, as `sharex_render::sk_canvas` draws them: the scene its
+            // parity test (`crates/sharex-render/tests/sk_canvas_parity.rs`) draws, written as premultiplied RGBA.
+            File.WriteAllBytes(args[1], FillScene.Draw(args.Length > 2 && args[2] == "unpremul"));
+            return 0;
+        }
         if (args[0] == "random")
         {
             var r = new Random(int.Parse(args[1]));
@@ -63,6 +70,100 @@ static class Program
         using var data = img.Encode(SKEncodedImageFormat.Png, 100);
         File.WriteAllBytes(args[2], data.ToArray());
         return 0;
+    }
+
+    static class FillScene
+    {
+        const int W = 160, H = 120;
+        static uint state = 12345;
+
+        static uint Next() { state = state * 1664525u + 1013904223u; return state >> 8; }
+        static float Coord(int range) => (Next() % (uint)(range * 4 + 80)) / 4f - 10f;
+
+        static void Shape(SKCanvas canvas, int i)
+        {
+            uint kind = Next() % 4;
+            byte[] alphas = [255, 255, 128, 40, 200];
+            byte a = alphas[Next() % 5];
+            byte r = (byte)(Next() % 256), g = (byte)(Next() % 256), b = (byte)(Next() % 256);
+            SKColor color = i % 7 == 3 ? new SKColor(0, 0, 0, 255) : new SKColor(r, g, b, a);
+            bool aa = Next() % 5 != 0;
+            bool evenOdd = Next() % 3 == 0;
+            using var path = new SKPath();
+            if (kind == 0)
+            {
+                uint n = 3 + Next() % 4;
+                path.MoveTo(Coord(W), Coord(H));
+                for (uint k = 1; k < n; k++) path.LineTo(Coord(W), Coord(H));
+                path.Close();
+            }
+            else if (kind == 1)
+            {
+                float cx = Coord(W), cy = Coord(H);
+                path.AddCircle(cx, cy, (Next() % 80 + 1) / 4f);
+            }
+            else
+            {
+                float l = Coord(W), t = Coord(H);
+                float w = (Next() % 240 + 4) / 4f, h = (Next() % 160 + 4) / 4f;
+                var rect = new SKRect(l, t, l + w, t + h);
+                if (kind == 2)
+                {
+                    float rx = (Next() % 40) / 4f, ry = (Next() % 40) / 4f;
+                    path.AddRoundRect(rect, rx, ry);
+                }
+                else
+                {
+                    path.AddOval(rect);
+                }
+            }
+            path.FillType = evenOdd ? SKPathFillType.EvenOdd : SKPathFillType.Winding;
+            using var paint = new SKPaint { Color = color, IsAntialias = aa, Style = SKPaintStyle.Fill };
+            canvas.DrawPath(path, paint);
+        }
+
+        public static byte[] Draw(bool unpremul)
+        {
+            state = 12345;
+            using var bitmap = new SKBitmap(new SKImageInfo(W, H, SKColorType.Bgra8888, unpremul ? SKAlphaType.Unpremul : SKAlphaType.Premul));
+            using (var canvas = new SKCanvas(bitmap))
+            {
+                canvas.Clear(SKColors.Transparent);
+                using (var bg = new SKPath())
+                {
+                    bg.AddRect(new SKRect(0, 0, W, H));
+                    using var paint = new SKPaint { Color = new SKColor(20, 40, 60, 160), IsAntialias = true };
+                    canvas.DrawPath(bg, paint);
+                }
+                int i = 0;
+                for (int k = 0; k < 40; k++) Shape(canvas, i++);
+                canvas.Save();
+                using (var clip = new SKPath())
+                {
+                    clip.AddRoundRect(new SKRect(20, 15, W - 20, H - 15), 18, 18);
+                    canvas.ClipPath(clip, SKClipOperation.Intersect, true);
+                }
+                for (int k = 0; k < 20; k++) Shape(canvas, i++);
+                using (var clip = new SKPath())
+                {
+                    clip.AddCircle(W / 2f, H / 2f, 45);
+                    canvas.ClipPath(clip, SKClipOperation.Intersect, true);
+                }
+                for (int k = 0; k < 15; k++) Shape(canvas, i++);
+                canvas.Restore();
+                for (int k = 0; k < 10; k++) Shape(canvas, i++);
+            }
+            byte[] bgra = bitmap.Bytes;
+            byte[] rgba = new byte[bgra.Length];
+            for (int p = 0; p < bgra.Length; p += 4)
+            {
+                rgba[p] = bgra[p + 2];
+                rgba[p + 1] = bgra[p + 1];
+                rgba[p + 2] = bgra[p];
+                rgba[p + 3] = bgra[p + 3];
+            }
+            return rgba;
+        }
     }
 
     static SKBitmap ToUnpremul(SKBitmap source)
