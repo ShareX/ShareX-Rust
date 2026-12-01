@@ -403,6 +403,19 @@ pub fn text_input(input: gpui::component::input::Input, name: impl Into<SharedSt
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_rows_help_text_reaches_only_the_controls_built_inside_it() {
+        let read = || SCOPED_HELP.with(|h| h.borrow().clone());
+        assert_eq!(read(), None);
+        let inside = with_help("outer".into(), || {
+            let nested = with_help("inner".into(), read);
+            (read(), nested)
+        });
+        assert_eq!(inside, (Some("outer".into()), Some("inner".into())));
+        assert_eq!(read(), None);
+    }
+
     use super::*;
 
     #[test]

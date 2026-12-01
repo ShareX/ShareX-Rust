@@ -1,56 +1,32 @@
 //! Tooltips as ShareX's C# app shows them: Avalonia's `ToolTip` in the Fluent theme, its text in the window's font at
 //! `ShareX.FontSize.Default`, Regular, in `Text.Secondary` (measured: see [`TooltipStyle::theme`]).
 //!
-//! Give an element its tooltip with [`TooltipExt::tip`]: the tooltip shows by the pointer after Avalonia's delays
-//! ([`show_delay`]) and the text reaches screen readers as the element's help text, as ShareX's C# app gives
-//! `ToolTip.Tip` to UI Automation. `.tooltip(|w, cx| Tooltip::view(..))` gives the same look and placement, with
-//! GPUI's own delay and no help text.
+//! Give an element its tooltip with [`TooltipExt::tip`]: the tooltip shows by the pointer after Avalonia's
+//! [`SHOW_DELAY`] and the text reaches screen readers as the element's description ([`crate::a11y::help_text`]), as
+//! ShareX's C# app gives `ToolTip.Tip` to UI Automation. `.tooltip(|w, cx| Tooltip::view(..))` gives the same look and
+//! placement, with GPUI's own 500 ms delay and no description.
 //!
-//! GPUI draws a tooltip inside its window, where Avalonia opens a popup window of its own that can reach past the
-//! window's edges (DIFFERENCES.md).
+//! What GPUI decides differs from Avalonia (DIFFERENCES.md): the tooltip is drawn inside its window, where Avalonia
+//! opens a popup window of its own that can reach past the window's edges; the wheel closes it; and moving straight
+//! from one control to the next waits the full delay again, where Avalonia shows the next tooltip at once
+//! (`BetweenShowDelay`): GPUI fixes an element's delay when it is drawn and tells it nothing about other tooltips.
 
 use crate::{hsla, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyView, App, AppContext, Context, FontWeight, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window,
+    StatefulInteractiveElement, Styled, Window,
 };
 use sharex_theme::{Palette, Rgba8};
-use std::cell::Cell;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// `ToolTip.ShowDelay`'s default: how long the pointer rests on a control before its tooltip opens.
 pub const SHOW_DELAY: Duration = Duration::from_millis(400);
-/// `ToolTip.BetweenShowDelay`'s default: within this time of a tooltip closing, the next control's opens at once.
-pub const BETWEEN_SHOW_DELAY: Duration = Duration::from_millis(100);
 /// `ToolTip.VerticalOffset`'s default: the tooltip opens this far below the pointer (`Placement="Pointer"`), or as far
 /// above it where it doesn't fit below.
 pub const POINTER_OFFSET: f32 = 20.0;
 /// GPUI puts a tooltip 1px right of and below the pointer (`Window::prepaint_tooltip`); [`Tooltip::view`] takes that
 /// back so the box starts at the pointer's x, as Avalonia's does.
 const GPUI_POINTER_GAP: f32 = 1.0;
-
-/// How long the pointer rests on a control before its tooltip opens (`ToolTipService.OnTipControlChanged`): at once
-/// while another tooltip is open or within [`BETWEEN_SHOW_DELAY`] of one closing, so moving along a toolbar shows
-/// each button's tooltip in turn, otherwise [`SHOW_DELAY`]. `since_close` is how long ago a tooltip last closed.
-pub fn show_delay(open: usize, since_close: Option<Duration>) -> Duration {
-    if open > 0 || since_close.is_some_and(|d| d <= BETWEEN_SHOW_DELAY) {
-        Duration::ZERO
-    } else {
-        SHOW_DELAY
-    }
-}
-
-thread_local! {
-    /// The pointer tooltips ([`Tooltip::view`]) shown now, and when one last closed.
-    static OPEN: Cell<usize> = const { Cell::new(0) };
-    static CLOSED_AT: Cell<Option<Instant>> = const { Cell::new(None) };
-}
-
-/// The delay an element drawn now gives its tooltip ([`show_delay`]). GPUI keeps the delay an element had when it was
-/// last drawn, so windows are drawn again when a tooltip closes and once [`BETWEEN_SHOW_DELAY`] later.
-fn current_delay() -> Duration {
-    show_delay(OPEN.with(Cell::get), CLOSED_AT.with(Cell::get).map(|t| t.elapsed()))
-}
 
 /// Where Avalonia puts a tooltip of `size` for the pointer at `pointer` in `area` (`Placement="Pointer"`): its top
 /// left at the pointer's x and [`POINTER_OFFSET`] below it; where that would pass the bottom of `area`, above the
@@ -91,7 +67,6 @@ pub struct Tooltip {
     style: Option<TooltipStyle>,
     /// Pads the box for GPUI's pointer placement ([`gpui_placement`]); off for a box its caller places.
     at_pointer: bool,
-    _closed: Option<Subscription>,
 }
 
 /// A window's own `ToolTip` style, for windows that restyle it (the Photo editor's light tooltips).
@@ -148,35 +123,17 @@ fn tooltip_border(p: &Palette) -> Rgba8 {
 impl Tooltip {
     /// The tooltip GPUI shows by the pointer (`.tooltip(|w, cx| Tooltip::view(..))`), placed as Avalonia places it.
     pub fn view(text: SharedString, _window: &mut Window, cx: &mut App) -> AnyView {
-        cx.new(|cx| Tooltip::shown(text, None, cx)).into()
+        cx.new(|_| Tooltip { text, style: None, at_pointer: true }).into()
     }
 
     /// [`Tooltip::view`] drawn in `style` instead of the theme's.
     pub fn view_styled(text: SharedString, style: TooltipStyle, _window: &mut Window, cx: &mut App) -> AnyView {
-        cx.new(|cx| Tooltip::shown(text, Some(style), cx)).into()
+        cx.new(|_| Tooltip { text, style: Some(style), at_pointer: true }).into()
     }
 
     /// The tooltip's box alone, for a caller that places it itself (a tooltip window of its own, a chart's hover).
     pub fn content(text: SharedString, _window: &mut Window, cx: &mut App) -> AnyView {
-        cx.new(|_| Tooltip { text, style: None, at_pointer: false, _closed: None }).into()
-    }
-
-    /// A pointer tooltip, counted as open until GPUI lets it go.
-    fn shown(text: SharedString, style: Option<TooltipStyle>, cx: &mut Context<Self>) -> Self {
-        OPEN.with(|o| o.set(o.get() + 1));
-        let closed = cx.on_release(|_, cx| {
-            OPEN.with(|o| o.set(o.get().saturating_sub(1)));
-            CLOSED_AT.with(|c| c.set(Some(Instant::now())));
-            // The elements drawn while it was open would show the next tooltip at once: draw them again now, and
-            // after `BETWEEN_SHOW_DELAY`, when the full delay is back.
-            cx.refresh_windows();
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(BETWEEN_SHOW_DELAY).await;
-                cx.update(|cx| cx.refresh_windows());
-            })
-            .detach();
-        });
-        Tooltip { text, style, at_pointer: true, _closed: Some(closed) }
+        cx.new(|_| Tooltip { text, style: None, at_pointer: false }).into()
     }
 }
 
@@ -209,8 +166,8 @@ impl Render for Tooltip {
 
 /// Tooltips on any element with an id.
 pub trait TooltipExt: StatefulInteractiveElement + Sized {
-    /// `ToolTip.Tip = text`: the tooltip in the theme's style, after [`show_delay`], and `text` as the element's help
-    /// text for screen readers ([`crate::a11y::help_text`]).
+    /// `ToolTip.Tip = text`: the tooltip in the theme's style after [`SHOW_DELAY`], and `text` as the element's
+    /// description for screen readers ([`crate::a11y::help_text`]).
     fn tip(self, text: impl Into<SharedString>) -> Self {
         attach(self, text.into(), None)
     }
@@ -230,21 +187,13 @@ fn attach<E: StatefulInteractiveElement>(element: E, text: SharedString, style: 
             Some(style) => Tooltip::view_styled(tip.clone(), style.clone(), window, cx),
             None => Tooltip::view(tip.clone(), window, cx),
         })
-        .tooltip_show_delay(current_delay());
+        .tooltip_show_delay(SHOW_DELAY);
     crate::a11y::help_text(element, text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_next_tooltip_opens_at_once_while_one_is_open_or_just_closed() {
-        assert_eq!(show_delay(0, None), Duration::from_millis(400));
-        assert_eq!(show_delay(1, None), Duration::ZERO);
-        assert_eq!(show_delay(0, Some(Duration::from_millis(80))), Duration::ZERO);
-        assert_eq!(show_delay(0, Some(Duration::from_millis(101))), SHOW_DELAY);
-    }
 
     #[test]
     fn a_tooltip_opens_20px_below_the_pointer_or_above_it_near_the_bottom() {
