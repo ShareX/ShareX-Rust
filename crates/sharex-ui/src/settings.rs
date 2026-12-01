@@ -503,6 +503,8 @@ pub struct SettingsView {
     /// the item rather than on it: the first Left or keypad - on an expanded parent then only focuses it
     /// ([`settings_nav::still_pressed`]). A key that moves to an item, or the list losing the focus, ends it.
     nav_pressed: bool,
+    /// Whether the navigation list had the keyboard focus at the last render.
+    nav_had_focus: bool,
     /// The page list's focus handle ([`crate::focus::list_focus`]), from the last render.
     nav_handle: Option<FocusHandle>,
     /// The page the list scrolls to on its next render, once the rows it shows are known.
@@ -617,6 +619,7 @@ impl SettingsView {
             collapsed: HashSet::new(),
             nav_focus: None,
             nav_pressed: false,
+            nav_had_focus: false,
             nav_handle: None,
             reveal: None,
             closing: None,
@@ -1361,10 +1364,17 @@ impl Render for SettingsView {
         self.nav_handle = Some(focus.clone());
         // Tab back into the list goes to the selected page (`TreeView` re-enters on `SelectedItem`), not to the page a
         // chevron press focused before the list lost the focus.
-        if !focus.is_focused(window) {
+        let nav_focused = focus.is_focused(window);
+        if !nav_focused {
             self.nav_focus = None;
             self.nav_pressed = false;
         }
+        // Taking the focus (Tab, or a press that focuses the list) brings the item the keyboard is on into view, as the
+        // C# `TreeView` brings its focused item into view (#982): the selected page after Tab, a pressed chevron's page.
+        if let Some(id) = reveal_on_focus(self.nav_had_focus, nav_focused, self.reveal.is_some(), self.nav_focus, self.selected) {
+            self.reveal = Some(id);
+        }
+        self.nav_had_focus = nav_focused;
         if let Some(n) = self.reveal.take().and_then(|id| visible.iter().position(|pg| pg.id == id)) {
             crate::focus::keyed_scroll("settings-nav", window, cx).scroll_to_item(n);
         }
@@ -1550,6 +1560,9 @@ impl Render for SettingsView {
                     }),
             );
         }
+        // The last item's bottom margins count towards how far the list scrolls, as in the C# `TreeView` (#982); a
+        // scroll container leaves out its last child's margin, so a child of no height after it takes it in.
+        let nav = nav.child(div().flex_none().h(px(0.0)));
         let sidebar = div()
             .w(px(220.0))
             .flex_none()
@@ -1815,6 +1828,13 @@ const TREE_CHEVRON_MARGIN: f32 = 12.0;
 /// Where a level-0 item's content starts: the chevron's column, as wide on an item without children.
 const TREE_CHEVRON_COLUMN: f32 = TREE_CHEVRON_MARGIN + TREE_CHEVRON_SIZE + TREE_CHEVRON_MARGIN;
 
+/// The page the navigation list brings into view at this render: when it has just taken the focus and no other page is
+/// already to be brought into view, the page the keyboard is on (`focused`, a page a chevron press focused) or else the
+/// selected page.
+fn reveal_on_focus(had_focus: bool, has_focus: bool, pending: bool, focused: Option<&'static str>, selected: &'static str) -> Option<&'static str> {
+    (has_focus && !had_focus && !pending).then(|| focused.unwrap_or(selected))
+}
+
 /// `v` rounded to whole device pixels at `scale` device pixels a pixel, as Avalonia's layout rounding does
 /// (`Math.Round`: halves to even).
 fn layout_round(v: f32, scale: f32) -> f32 {
@@ -2070,5 +2090,15 @@ mod tests {
         assert_eq!(shown.control_name().as_ref(), "Show tray icon");
         assert_eq!(Row::text_buttons(|_| String::new(), |_, _| {}, Vec::new()).control_name().as_ref(), "");
         assert_eq!(Row::hint("A hint").control_name().as_ref(), "");
+    }
+
+    #[test]
+    fn the_list_brings_the_selected_page_into_view_when_it_takes_the_focus() {
+        assert_eq!(reveal_on_focus(false, true, false, None, "imgur"), Some("imgur"), "Tab into the list: the selected page");
+        // A press on a parent's chevron focuses that page, which is under the pointer: the list doesn't jump away.
+        assert_eq!(reveal_on_focus(false, true, false, Some("text"), "imgur"), Some("text"));
+        assert_eq!(reveal_on_focus(true, true, false, None, "imgur"), None, "while it keeps the focus the user scrolls freely");
+        assert_eq!(reveal_on_focus(false, false, false, None, "imgur"), None);
+        assert_eq!(reveal_on_focus(false, true, true, None, "imgur"), None, "a page already being revealed wins");
     }
 }

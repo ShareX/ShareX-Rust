@@ -102,9 +102,33 @@ $license_entry
     dst: /usr/lib/mozilla/native-messaging-hosts/ShareX.json
 overrides:
   deb:
+    depends:
+      - libfontconfig1
+      - libfreetype6
+      - libgbm1
+      - libdrm2
+      - "libpipewire-0.3-0t64 | libpipewire-0.3-0"
+      - libxcb1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libwayland-client0
+      - libvulkan1
+      - "libasound2t64 | libasound2"
     recommends: [wl-clipboard, xclip, ffmpeg, xdg-utils, libnotify-bin]
     suggests: [gstreamer1.0-pipewire]
   rpm:
+    depends:
+      - fontconfig
+      - freetype
+      - mesa-libgbm
+      - libdrm
+      - pipewire-libs
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - libwayland-client
+      - vulkan-loader
+      - alsa-lib
     recommends: [wl-clipboard, xclip, ffmpeg-free, xdg-utils, libnotify]
     suggests: [pipewire-gstreamer]
 rpm:
