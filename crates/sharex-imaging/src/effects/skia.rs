@@ -881,6 +881,39 @@ pub fn draw_bitmap(pixmap: &mut tiny_skia::Pixmap, source: &RgbaImage, x: i32, y
     pixmap.draw_pixmap(x, y, src.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
 }
 
+/// `SKCanvas.ClipPath(path, Intersect, antialias: true)` then `DrawBitmap(source, 0, 0)` on a cleared canvas: the
+/// clip's coverage from the port of Skia's scan converters (`SkAAClip`), each premultiplied channel scaled by it as the shader
+/// blitter does (`SkAlpha255To256`, then `SkAlphaMul`). On an unpremultiplied bitmap ([`straight_store`]) Skia
+/// draws in floats: the colour stays and the alpha is `a * coverage / 255`, rounded half up.
+pub fn clip_bitmap(source: &RgbaImage, path: &sharex_render::sk_path::SkPath) -> RgbaImage {
+    let (w, h) = (source.width(), source.height());
+    let mask = sharex_render::scan::clip_sk_path_mask(path, tiny_skia::FillRule::Winding, false, w, h);
+    let straight = straight_store();
+    let mut out = source.clone();
+    for (p, &m) in out.pixels_mut().zip(&mask) {
+        if m == 255 {
+            continue;
+        }
+        if straight {
+            let a = (p.0[3] as f32 * (1.0 / 255.0)) * (m as f32 * (1.0 / 255.0));
+            let a = (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            p.0 = if a == 0 { TRANSPARENT } else { [p.0[0], p.0[1], p.0[2], a] };
+            continue;
+        }
+        let pm = tiny_skia::ColorU8::from_rgba(p.0[0], p.0[1], p.0[2], p.0[3]).premultiply();
+        let scale = m as u32 + 1;
+        let ch = |v: u8| ((v as u32 * scale) >> 8) as u8;
+        p.0 = match tiny_skia::PremultipliedColorU8::from_rgba(ch(pm.red()), ch(pm.green()), ch(pm.blue()), ch(pm.alpha())) {
+            Some(c) => {
+                let d = c.demultiply();
+                [d.red(), d.green(), d.blue(), d.alpha()]
+            }
+            None => TRANSPARENT,
+        };
+    }
+    out
+}
+
 /// A stroke of `path` with `width` and Skia's defaults (miter join, butt cap).
 pub fn stroke_path(pm: &mut Pixmap, path: &tiny_skia::Path, width: f32, paint: &tiny_skia::Paint) {
     let stroke = tiny_skia::Stroke { width, ..Default::default() };

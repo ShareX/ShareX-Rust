@@ -616,14 +616,6 @@ enum ProbeKind {
 /// A zero-size first child that records where its parent is while the parent's children are prepainted.
 struct Probe(ProbeKind);
 
-impl IntoElement for Probe {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Probe {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -690,14 +682,6 @@ fn arrived(key: &FocusHandle, focused: bool, window: &Window, cx: &mut App) -> b
         _ => {}
     }
     focused && !current
-}
-
-impl IntoElement for FocusMark {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for FocusMark {
