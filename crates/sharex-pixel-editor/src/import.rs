@@ -11,6 +11,7 @@ use crate::buffer::PixelBuffer;
 use crate::codec;
 use crate::geometry::RectI;
 use crate::layers::{Cel, CelImage, FrameInfo, GroupLayer};
+use crate::net_errors;
 use crate::project;
 use crate::sprite::Sprite;
 
@@ -57,7 +58,8 @@ pub fn load(path: &Path, layer_name: &str) -> Result<Sprite> {
     if project::is_project(path) {
         return project::load_project(path);
     }
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    // `SkiaImageHelpers.LoadImage` gets no codec for a file it can't read either: `InvalidDataException`.
+    let bytes = std::fs::read(path).map_err(|_| net_errors::invalid_data())?;
     let mut sprite = load_image_bytes(&bytes, &extension_of(path), &title_of(path), layer_name)?;
     sprite.file_path = Some(path.to_path_buf());
     Ok(sprite)
@@ -71,23 +73,29 @@ pub fn load_image_bytes(bytes: &[u8], extension: &str, title: &str, layer_name: 
     {
         return Ok(sprite);
     }
-    // `SkiaImageHelpers.LoadImage`: any failure to decode is "cannot be opened".
-    let buffer = match single_frame_webp(bytes)? {
-        Some(buffer) => buffer,
-        None => codec::decode_image(bytes, true).ok().flatten().context("the image cannot be opened")?,
-    };
+    // `SkiaImageHelpers.LoadImage(path) ?? throw new InvalidDataException()`, and the same for an image larger than
+    // `Sprite.MaxSize`.
+    let buffer = decode_still(bytes)?;
     if buffer.width() > Sprite::MAX_SIZE || buffer.height() > Sprite::MAX_SIZE {
-        bail!("the image is larger than {0} x {0}", Sprite::MAX_SIZE);
+        return Err(net_errors::invalid_data());
     }
     Ok(Sprite::from_buffer(buffer, title, layer_name))
 }
 
 /// `SkiaImageHelpers.LoadImage`: the file's image (an animation's first frame), turned upright as Skia reads it.
 pub fn load_image(path: &Path) -> Result<PixelBuffer> {
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    match single_frame_webp(&bytes)? {
-        Some(buffer) => Ok(buffer),
-        None => codec::decode_image(&bytes, true).ok().flatten().context("the image cannot be opened"),
+    // A file that can't be read gives no codec in C# either: `InvalidDataException`.
+    let bytes = std::fs::read(path).map_err(|_| net_errors::invalid_data())?;
+    decode_still(&bytes)
+}
+
+/// The still image of `bytes` (an animation's first frame), or C#'s `InvalidDataException` when Skia's codec gives
+/// nothing: not an image, cut short, or more than the memory allows.
+fn decode_still(bytes: &[u8]) -> Result<PixelBuffer> {
+    match single_frame_webp(bytes) {
+        Ok(Some(buffer)) => Ok(buffer),
+        Ok(None) => codec::decode_image(bytes, true).ok().flatten().ok_or_else(net_errors::invalid_data),
+        Err(_) => Err(net_errors::invalid_data()),
     }
 }
 
@@ -625,5 +633,25 @@ mod tests {
     fn a_padding_near_the_limit_does_not_overflow() {
         let sheet = PixelBuffer::new(4, 4);
         assert_eq!(from_sheet(&sheet, 2, 2, i32::MAX - 1, 0, false, "s", "c", 100).frame_count(), 1);
+    }
+
+    #[test]
+    fn images_that_cant_be_opened_read_as_csharps_invalid_data() {
+        let invalid = |r: Result<Sprite>| r.err().map(|e| format!("{e:#}"));
+        let msg = Some(crate::net_errors::INVALID_DATA.to_owned());
+        // Not an image, empty, cut short (the first 40 bytes of a PNG).
+        assert_eq!(invalid(load_image_bytes(b"this is not an image\n", ".png", "t", "L")), msg);
+        assert_eq!(invalid(load_image_bytes(b"", ".png", "t", "L")), msg);
+        let png = codec::encode_png(&PixelBuffer::new(12, 10)).unwrap();
+        assert_eq!(invalid(load_image_bytes(&png[..40], ".png", "t", "L")), msg);
+        // Wider than `Sprite.MaxSize`.
+        let wide = codec::encode_png(&PixelBuffer::new(Sprite::MAX_SIZE + 1, 4)).unwrap();
+        assert_eq!(invalid(load_image_bytes(&wide, ".png", "t", "L")), msg);
+        // A file that isn't there: Skia gets no codec either.
+        let missing = std::env::temp_dir().join(format!("px-missing-{}.png", std::process::id()));
+        assert_eq!(invalid(load(&missing, "L")), msg);
+        assert_eq!(load_image(&missing).err().map(|e| format!("{e:#}")), msg);
+        // The image itself opens.
+        assert!(load_image_bytes(&png, ".png", "t", "L").is_ok());
     }
 }

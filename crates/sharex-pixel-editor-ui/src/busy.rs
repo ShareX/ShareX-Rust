@@ -14,6 +14,11 @@ use sharex_ui::hsla;
 use crate::window::PixelEditorWindow;
 
 /// `_busy`'s background: black at 120 of 255.
+/// The busy message's line box: 14px text in the theme's line height, rounded up as Avalonia rounds a `TextBlock`.
+fn busy_text_height(line_height: f32) -> f32 {
+    (14.0 * line_height).ceil()
+}
+
 const DIM: Rgba8 = Rgba8 { r: 0, g: 0, b: 0, a: 120 };
 /// Fluent's `ProgressBar` track (`SystemControlBackgroundBaseLowBrush` in the dark theme).
 const TRACK: Rgba8 = Rgba8 { r: 255, g: 255, b: 255, a: 0x33 };
@@ -97,7 +102,7 @@ impl PixelEditorWindow {
     }
 
     /// The layer over the window while work runs: the text and the bar, centred, 10 apart.
-    pub(crate) fn busy_layer(&self, accent: Rgba8) -> Option<AnyElement> {
+    pub(crate) fn busy_layer(&self, accent: Rgba8, line_height: f32) -> Option<AnyElement> {
         if !self.is_busy() {
             return None;
         }
@@ -119,8 +124,27 @@ impl PixelEditorWindow {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().flex().flex_col().gap(px(10.0)).child(div().text_size(px(14.0)).text_color(gpui::white()).child(self.busy.text.clone())).child(bar))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        // Avalonia rounds the text's line up to whole pixels (19 for 14px Segoe UI), which the centred
+                        // stack's height and so its place come from (measured: 1px lower than GPUI's 18.67).
+                        .child(div().h(px(busy_text_height(line_height))).text_size(px(14.0)).text_color(gpui::white()).child(self.busy.text.clone()))
+                        .child(bar),
+                )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_busy_message_line_rounds_up_as_avalonia_does() {
+        // Segoe UI: 1.33 x 14 = 18.67, which Avalonia lays out 19 high.
+        assert_eq!(super::busy_text_height(1.3333), 19.0);
+        assert_eq!(super::busy_text_height(1.0), 14.0);
     }
 }
