@@ -69,14 +69,15 @@ impl ComparisonSlider {
         cx.notify();
     }
 
-    /// An image no longer shown, unless it is still the other side's.
+    /// An image no longer shown goes to be freed, unless it is still the other side's; one shown again before that
+    /// (the Clipboard viewer's image, after its text) is kept, so its texture isn't freed and uploaded again.
     fn retire(&mut self, old: Option<SliderImage>) {
         if let Some((image, _)) = old {
-            let shown = |side: &Option<SliderImage>| side.as_ref().is_some_and(|(i, _)| Arc::ptr_eq(i, &image));
-            if !shown(&self.left) && !shown(&self.right) {
-                self.stale.push(image);
-            }
+            self.stale.push(image);
         }
+        let shown = |image: &Arc<RenderImage>, side: &Option<SliderImage>| side.as_ref().is_some_and(|(i, _)| Arc::ptr_eq(i, image));
+        let (left, right) = (&self.left, &self.right);
+        self.stale.retain(|image| !shown(image, left) && !shown(image, right));
     }
 
     pub fn set_position(&mut self, position: f64, cx: &mut Context<Self>) {
@@ -200,5 +201,25 @@ mod tests {
         // An image at the control's origin starts with a light cell.
         assert_eq!(dark_cells((0.0, 0.0), (0.0, 0.0, 24.0, 12.0)), [(12.0, 0.0)]);
         assert!(dark_cells((0.0, 0.0), (0.0, 0.0, 0.0, 0.0)).is_empty());
+    }
+
+    #[test]
+    fn an_image_shown_again_is_not_freed() {
+        let image = Arc::new(RenderImage::new([image::Frame::new(image::RgbaImage::new(1, 1))]));
+        let mut slider = ComparisonSlider::new();
+        slider.left = Some((image.clone(), (1, 1)));
+        // Hidden: it is to be freed.
+        let old = slider.left.take();
+        slider.retire(old);
+        assert_eq!(slider.stale.len(), 1);
+        // Shown again before the next frame: kept.
+        slider.left = Some((image.clone(), (1, 1)));
+        slider.retire(None);
+        assert!(slider.stale.is_empty());
+        // Replaced while the other side still shows it: kept.
+        slider.right = Some((image.clone(), (1, 1)));
+        let old = slider.left.take();
+        slider.retire(old);
+        assert!(slider.stale.is_empty());
     }
 }

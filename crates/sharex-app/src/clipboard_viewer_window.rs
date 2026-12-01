@@ -38,13 +38,13 @@ const LIST_ICON_SIZE: f32 = 14.0;
 const LIST_LINE_HEIGHT: f32 = 18.0;
 
 /// Fluent's `ListBoxItem` backgrounds unselected: none at rest, `SystemListLowColor` (the base colour at 0x19) with the
-/// pointer over it and `SystemListMediumColor` (0x33) pressed. ShareX draws the selected ones with the accent fill.
+/// pointer over it and `SystemListMediumColor` (0x33) pressed. The selected fields aren't drawn from here: ShareX gives
+/// a selected item the accent gradient in every state, which the list paints itself.
 fn list_box_item_brushes(p: &Palette) -> sharex_theme::ListItemBrushes {
-    let base = |a: u8| Rgba8 { a, ..p.text_strong };
     sharex_theme::ListItemBrushes {
         rest: Rgba8::TRANSPARENT,
-        pointer_over: base(0x19),
-        pressed: base(0x33),
+        pointer_over: Rgba8 { a: 0x19, ..p.text_strong },
+        pressed: p.list_medium(),
         selected: p.accent_start,
         selected_pointer_over: p.accent_start,
         selected_pressed: p.accent_start,
