@@ -1097,7 +1097,7 @@ pub fn open(cx: &mut App) {
     {
         return;
     }
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(1100.0), px(760.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(1100.0), px(760.0)), cx);
     let title = SharedString::from(tr(s::DestinationSettingsWindow_ShareX_Destination_settings));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

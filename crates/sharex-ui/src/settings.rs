@@ -12,7 +12,7 @@ use crate::code_menu::CodeEntry;
 use crate::numeric::NumberBox;
 use crate::settings_nav::{self, TreeKey};
 use crate::form::{check_box, compact_button, frame_input, hint, section_title, settings_text_box_for, text_box_frame_for};
-use crate::{hsla, icon, Theme};
+use crate::{hsla, icon, layout_round, Theme};
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::component::Sizable as _;
 use gpui::{
@@ -1529,7 +1529,7 @@ impl Render for SettingsView {
                         }
                     })
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
-                    .when(ring && keyboard, |d| d.child(crate::combo::focus_ring(&p)))
+                    .when(ring && keyboard, |d| d.child(crate::combo::focus_ring_over_bars(&p)))
                     // A left press on the row leaves the focus inside the item ([`SettingsView::nav_pressed`]), which
                     // ends the item's adorner, even on the item the keyboard was on (`NavigationMethod.Pointer`). One on
                     // the chevron does the same itself, having prevented the default.
@@ -1781,7 +1781,7 @@ pub fn open_settings_window(
     cx: &mut App,
 ) -> anyhow::Result<gpui::WindowHandle<SettingsView>> {
     let width = Theme::get(cx).density.settings_window_width;
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(720.0)), cx);
+    let bounds = crate::window_place::centered(None, gpui::size(px(width), px(720.0)), cx);
     let title = SharedString::from(title.to_string());
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -1833,12 +1833,6 @@ const TREE_CHEVRON_COLUMN: f32 = TREE_CHEVRON_MARGIN + TREE_CHEVRON_SIZE + TREE_
 /// selected page.
 fn reveal_on_focus(had_focus: bool, has_focus: bool, pending: bool, focused: Option<&'static str>, selected: &'static str) -> Option<&'static str> {
     (has_focus && !had_focus && !pending).then(|| focused.unwrap_or(selected))
-}
-
-/// `v` rounded to whole device pixels at `scale` device pixels a pixel, as Avalonia's layout rounding does
-/// (`Math.Round`: halves to even).
-fn layout_round(v: f32, scale: f32) -> f32 {
-    (v * scale).round_ties_even() / scale
 }
 
 /// The height of a row label, a 13px `TextBlock` in a font whose lines are `line_height` times its size: Avalonia rounds

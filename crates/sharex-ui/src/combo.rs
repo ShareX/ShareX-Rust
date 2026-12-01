@@ -499,6 +499,51 @@ pub fn focus_ring(p: &Palette) -> impl IntoElement {
         .child(div().size_full().border_1().border_color(hsla(secondary)))
 }
 
+/// [`focus_ring`] over its item, drawn after the rest of the window yet clipped where the item is: Avalonia draws its
+/// focus adorner in the adorner layer, over the thin scroll bar that lies over the item's right edge, and clips it to
+/// the item's scroll viewer, so a half scrolled-out item's rectangle stops at the list's edge (measured on the C#
+/// Destination settings' list, #982: over the bar at the list's start, middle and end; cut at its top when scrolled).
+/// Make it a child of the item, which is `relative`.
+pub fn focus_ring_over_bars(p: &Palette) -> impl IntoElement {
+    OverBars { palette: p.clone() }
+}
+
+/// Above the window's own content, its scroll bars included, and below its popups (2 and up).
+const OVER_BARS_PRIORITY: usize = 1;
+
+struct OverBars {
+    palette: Palette,
+}
+
+impl gpui::Element for OverBars {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
+        // As large as the item, and nothing drawn in its place.
+        let style = gpui::Style { position: gpui::Position::Absolute, inset: gpui::Edges::all(gpui::Length::Definite(px(0.0).into())), ..gpui::Style::default() };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        let mut ring = div().relative().w(bounds.size.width).h(bounds.size.height).child(focus_ring(&self.palette)).into_any_element();
+        ring.layout_as_root(bounds.size.into(), window, cx);
+        // The clip in force here is the list's: the ring keeps it when it is drawn later.
+        let mask = window.content_mask();
+        window.defer_draw(ring, bounds.origin, OVER_BARS_PRIORITY, Some(mask));
+    }
+
+    fn paint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), _: &mut Window, _: &mut App) {}
+}
+
 /// Where an open drop-down goes, in window coordinates, for a box at `anchor` and a list of `size` in a window of
 /// `viewport`: Fluent's `ComboBox` popup is `Placement="Bottom"` with Avalonia's default constraint adjustment
 /// (`ManagedPopupPositioner.Calculate`, Avalonia 12.2.0):
@@ -510,7 +555,12 @@ pub fn focus_ring(p: &Palette) -> impl IntoElement {
 ///
 /// The reference's bounds are the screen's work area, since its popup is a window of its own; a GPUI list is drawn in
 /// its window, so the window's are used (D071 in `DIFFERENCES.md`).
-pub fn place_drop_down(anchor: Bounds<Pixels>, size: gpui::Size<Pixels>, viewport: gpui::Size<Pixels>) -> gpui::Point<Pixels> {
+///
+/// The popup window goes to the whole device pixel at or before that point (`ManagedPopupPositionerPopupImplHelper.
+/// MoveAndResize` makes a `PixelPoint` with `(int)`), so a list centred at a half pixel lands on the pixel to its left
+/// or above it, at `scale` device pixels a pixel: GPUI would round it the other way (#975 row 11: a 403px list under
+/// a 250px box at x 479 is at 402 in C#).
+pub fn place_drop_down(anchor: Bounds<Pixels>, size: gpui::Size<Pixels>, viewport: gpui::Size<Pixels>, scale: f32) -> gpui::Point<Pixels> {
     let (w, h) = (size.width, size.height);
     let mut x = anchor.origin.x + (anchor.size.width - w) / 2.0;
     x = x.max(px(0.0));
@@ -527,7 +577,12 @@ pub fn place_drop_down(anchor: Bounds<Pixels>, size: gpui::Size<Pixels>, viewpor
     if y + h > viewport.height {
         y = viewport.height - h;
     }
-    gpui::point(x, y.max(px(0.0)))
+    gpui::point(popup_pixel(x, scale), popup_pixel(y.max(px(0.0)), scale))
+}
+
+/// `v` on the whole device pixel at or before it, as Avalonia places a popup window (see [`place_drop_down`]).
+fn popup_pixel(v: Pixels, scale: f32) -> Pixels {
+    px((f32::from(v) * scale).floor() / scale)
 }
 
 /// Adds a combo box's open `list` to `wrapper`, the element that holds the closed box as its first child: the list is
@@ -595,7 +650,7 @@ impl gpui::Element for DropDown {
         let Some(child) = self.child.as_mut() else { return };
         let laid_out = window.layout_bounds(*child_id);
         let anchor = self.anchor.get().unwrap_or(bounds);
-        let target = place_drop_down(anchor, laid_out.size, window.viewport_size());
+        let target = place_drop_down(anchor, laid_out.size, window.viewport_size(), window.scale_factor());
         let offset = window.pixel_snap_point(target - laid_out.origin);
         window.with_element_offset(offset, |window| child.prepaint(window, cx));
     }
@@ -684,8 +739,35 @@ mod tests {
     }
 
     fn at(anchor: Bounds<Pixels>, w: f32, h: f32) -> (f32, f32) {
-        let p = place_drop_down(anchor, gpui::size(px(w), px(h)), gpui::size(px(966.0), px(759.0)));
+        at_scale(anchor, w, h, 1.0)
+    }
+
+    fn at_scale(anchor: Bounds<Pixels>, w: f32, h: f32, scale: f32) -> (f32, f32) {
+        let p = place_drop_down(anchor, gpui::size(px(w), px(h)), gpui::size(px(966.0), px(759.0)), scale);
         (f32::from(p.x), f32::from(p.y))
+    }
+
+    #[test]
+    fn a_drop_down_centred_at_a_half_pixel_goes_to_the_pixel_before_it() {
+        // Task settings > Image > GIF quality (#975 row 11): a 403px list under the 250px box at 479 is centred at
+        // 402.5; the reference's popup is at 402, where GPUI would round to 403.
+        assert_eq!(at(b(479.0, 147.0, 250.0, 32.0), 403.0, 184.0), (402.0, 179.0));
+        // Truncated, not rounded to even: 403.5 goes to 403 as well.
+        assert_eq!(at(b(480.0, 147.0, 250.0, 32.0), 403.0, 184.0), (403.0, 179.0));
+        // At 150% the half pixel is 0.75 device pixels: 402.5 * 1.5 = 603.75, so device pixel 603, 402 logical (the box's
+        // bottom, 178, is a whole device pixel there, 267, as GPUI's layout makes it).
+        assert_eq!(at_scale(b(479.0, 146.0, 250.0, 32.0), 403.0, 184.0, 1.5), (402.0, 178.0));
+        // At 125%, 402.5 is device pixel 503.125, so 503 (402.4 logical).
+        let (x, _) = at_scale(b(479.0, 147.0, 250.0, 32.0), 403.0, 184.0, 1.25);
+        assert!((x - 402.4).abs() < 1e-3, "{x}");
+    }
+
+    #[test]
+    fn a_drop_down_no_wider_than_its_box_and_one_slid_to_the_edge_stay_on_whole_pixels() {
+        // A list as wide as the box (Fluent's `MinWidth`) starts at the box.
+        assert_eq!(at(b(479.0, 147.0, 250.0, 32.0), 250.0, 184.0), (479.0, 179.0));
+        // At the window's right edge: slid in to end on the edge, 966 - 403.
+        assert_eq!(at(b(800.0, 147.0, 151.0, 32.0), 403.0, 184.0), (563.0, 179.0));
     }
 
     #[test]

@@ -40,6 +40,7 @@ pub mod text_menu;
 pub mod tooltip;
 pub mod vector;
 pub mod wheel;
+pub mod window_place;
 mod sys;
 
 pub use sys::{application, file_thumbnail, native, set_min_size, FILE_THUMBNAILS};
@@ -112,6 +113,12 @@ impl Theme {
 /// on `WM_MOUSELEAVE`, so a view that tracks the pointer checks this when it renders.
 pub fn pointer_left_window(window: &gpui::Window) -> bool {
     sys::pointer_left_window(window)
+}
+
+/// `v` rounded to whole device pixels at `scale` device pixels a pixel, as Avalonia's layout rounding does
+/// (`Math.Round`: halves to even).
+pub(crate) fn layout_round(v: f32, scale: f32) -> f32 {
+    (v * scale).round_ties_even() / scale
 }
 
 /// The bundled fonts.
