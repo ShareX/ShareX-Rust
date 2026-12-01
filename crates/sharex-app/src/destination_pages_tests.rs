@@ -439,3 +439,54 @@ fn set_with_rejects_dpapi_prefix_off_windows_and_allows_encrypted_fields_on_wind
     assert_eq!(config.mega_password, "$DPAPIEncrypted$literal");
     assert_eq!(sharex_uploaders::legacy_secrets::refusal(&config, "Mega"), None);
 }
+
+#[test]
+fn duplicating_and_removing_accounts_preserves_legacy_secret_and_entered_provenance() {
+    let dir = scratch(line!());
+    let path = dir.join("UploadersConfig.json");
+    let raw = serde_json::json!({
+        "FTPAccountList": [
+            {
+                "Name": "One",
+                "Host": "one.example",
+                "Port": 21,
+                "Username": "u1",
+                "Password": "$DPAPIEncrypted$ZnRwMF9wd19ibG9i"
+            }
+        ],
+        "FTPSelectedFile": 0
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+    let mut config = UploadersConfig::load(&path, None);
+
+    // Duplicating an FTP account with an unreadable blob preserves its blob and refusal on the copy.
+    Accounts::Ftp.duplicate(&mut config, 0);
+    assert_eq!(config.ftp_account_list.len(), 2);
+    config.ftp_selected_file = 1;
+    assert!(sharex_uploaders::legacy_secrets::refusal(&config, "FTP").is_some());
+
+    // Entering a `$DPAPIEncrypted$`-prefixed password on Windows (`has_dpapi = true`), duplicating it,
+    // and removing the original shifts provenance cleanly to the remaining copy.
+    Accounts::SharedFolder.add(&mut config);
+    set_with(
+        &mut config,
+        &[Step::Key("LocalhostAccountList"), Step::Index(0), Step::Key("Password")],
+        Value::String("$DPAPIEncrypted$shared-pw".into()),
+        true,
+    )
+    .unwrap();
+    Accounts::SharedFolder.duplicate(&mut config, 0);
+    assert_eq!(config.localhost_account_list.len(), 2);
+    config.localhost_selected_files = 1;
+    assert_eq!(sharex_uploaders::legacy_secrets::refusal(&config, "SharedFolder"), None);
+
+    Accounts::SharedFolder.remove(&mut config, 0);
+    assert_eq!(config.localhost_account_list.len(), 1);
+    assert_eq!(config.localhost_selected_files, 0);
+    assert_eq!(sharex_uploaders::legacy_secrets::refusal(&config, "SharedFolder"), None);
+
+    config.save(&path, None).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved.pointer("/FTPAccountList/0/Password").and_then(Value::as_str), Some("$DPAPIEncrypted$ZnRwMF9wd19ibG9i"));
+    assert_eq!(saved.pointer("/FTPAccountList/1/Password").and_then(Value::as_str), Some("$DPAPIEncrypted$ZnRwMF9wd19ibG9i"));
+}

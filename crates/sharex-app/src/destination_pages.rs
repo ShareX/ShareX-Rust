@@ -104,20 +104,27 @@ impl Accounts {
         self.clamp_selections(config);
     }
 
-    /// Duplicate: a copy of account `index` at the end of the list.
+    /// Duplicate: a copy of account `index` at the end of the list, carrying any remembered secret provenance.
     pub fn duplicate(self, config: &mut UploadersConfig, index: usize) {
-        match self {
+        let dest_index = match self {
             Accounts::Ftp => {
-                if let Some(copy) = config.ftp_account_list.get(index).cloned() {
-                    config.ftp_account_list.push(copy);
-                }
+                let Some(copy) = config.ftp_account_list.get(index).cloned() else {
+                    return;
+                };
+                let dest = config.ftp_account_list.len();
+                config.ftp_account_list.push(copy);
+                dest
             }
             Accounts::SharedFolder => {
-                if let Some(copy) = config.localhost_account_list.get(index).cloned() {
-                    config.localhost_account_list.push(copy);
-                }
+                let Some(copy) = config.localhost_account_list.get(index).cloned() else {
+                    return;
+                };
+                let dest = config.localhost_account_list.len();
+                config.localhost_account_list.push(copy);
+                dest
             }
-        }
+        };
+        config.legacy_secrets.duplicate_list_item(self.property(), index, dest_index);
         self.clamp_selections(config);
     }
 

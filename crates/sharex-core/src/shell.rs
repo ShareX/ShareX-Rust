@@ -11,9 +11,9 @@ pub fn validate_open_url(raw: &str) -> Option<&str> {
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
     }
-    let rest = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+    let rest = if trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")) {
         &trimmed[7..]
-    } else if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+    } else if trimmed.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
         &trimmed[8..]
     } else {
         return None;
@@ -157,6 +157,9 @@ mod tests {
             "https://:8080/path",
             "https://example.com:abc/path",
             "https://attacker\\share/path",
+            "abcdefé",
+            "abcdefgé",
+            "éhttp://example.com",
         ] {
             assert_eq!(validate_open_url(bad), None, "expected rejection for {bad:?}");
         }

@@ -285,10 +285,7 @@ impl PlatformSecretStore {
         os_set: impl FnOnce(&str, &str, &str) -> Result<(), OsSecretError>,
     ) -> Result<(), SecretError> {
         match os_set(&self.service, key, value) {
-            Ok(()) => {
-                let _ = self.fallback.delete(key);
-                Ok(())
-            }
+            Ok(()) => self.fallback.delete(key),
             Err(OsSecretError::Unavailable(_)) => self.fallback.set(key, value),
             Err(e) => Err(e.into()),
         }
@@ -415,6 +412,18 @@ mod tests {
         // Once OS secret store succeeds, the stale fallback entry is deleted.
         store.set_with_os("k1", "new-secret", |_, _, _| Ok(())).unwrap();
         assert_eq!(store.fallback.get("k1").unwrap(), None);
+
+        // First-time OS write when no fallback file exists also succeeds.
+        let missing_dir = dir.join("missing");
+        let fresh_store = PlatformSecretStore::new("ShareX-Test", missing_dir.join("Secrets.dat"));
+        fresh_store.set_with_os("k1", "new-secret", |_, _, _| Ok(())).unwrap();
+
+        // Failing fallback deletion propagates instead of silently succeeding.
+        let corrupt_path = dir.join("CorruptSecrets.dat");
+        std::fs::write(&corrupt_path, "not valid json").unwrap();
+        let corrupt_store = PlatformSecretStore::new("ShareX-Test", &corrupt_path);
+        let del_err = corrupt_store.set_with_os("k1", "new-secret", |_, _, _| Ok(())).unwrap_err();
+        assert!(matches!(del_err, SecretError::Corrupted(_)), "unexpected error: {del_err:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -203,10 +203,10 @@ impl std::fmt::Debug for CustomUploaderItem {
             .field("arguments", &redact_optional_map(self.arguments.as_ref()))
             .field("file_form_name", &self.file_form_name)
             .field("data", &redact_str(&self.data))
-            .field("url", &self.url)
-            .field("thumbnail_url", &self.thumbnail_url)
-            .field("deletion_url", &self.deletion_url)
-            .field("error_message", &self.error_message)
+            .field("url", &redact_str(&self.url))
+            .field("thumbnail_url", &redact_str(&self.thumbnail_url))
+            .field("deletion_url", &redact_str(&self.deletion_url))
+            .field("error_message", &redact_str(&self.error_message))
             .finish_non_exhaustive()
     }
 }
@@ -854,11 +854,25 @@ mod tests {
         item.parameters = Some(IndexMap::from([("token".into(), "SECRET_PARAM".into())]));
         item.arguments = Some(IndexMap::from([("secret".into(), "SECRET_ARG".into())]));
         item.data = r#"{"password":"SECRET_BODY"}"#.into();
+        item.url = "https://cdn.example.com/{json:id}?token=SECRET_RES_URL".into();
+        item.thumbnail_url = "https://cdn.example.com/thumb?token=SECRET_THUMB_URL".into();
+        item.deletion_url = "https://cdn.example.com/delete?secret=SECRET_DEL_URL".into();
+        item.error_message = "key=SECRET_ERR_MSG".into();
 
         let dbg = format!("{item:?}");
         assert!(dbg.contains("My Uploader"), "{dbg}");
         assert!(dbg.contains("Authorization"), "{dbg}");
-        for secret in ["SECRET_URL_KEY", "SECRET_HDR", "SECRET_PARAM", "SECRET_ARG", "SECRET_BODY"] {
+        for secret in [
+            "SECRET_URL_KEY",
+            "SECRET_HDR",
+            "SECRET_PARAM",
+            "SECRET_ARG",
+            "SECRET_BODY",
+            "SECRET_RES_URL",
+            "SECRET_THUMB_URL",
+            "SECRET_DEL_URL",
+            "SECRET_ERR_MSG",
+        ] {
             assert!(!dbg.contains(secret), "CustomUploaderItem Debug leaked {secret}: {dbg}");
         }
     }
