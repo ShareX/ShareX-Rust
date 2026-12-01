@@ -549,7 +549,7 @@ impl Render for OptionsDialog {
                 self.icon_button("analyze-api-key-page", i::KEY, tr(t::AnalyzeImageOptionsWindow_API_key_page), true, &p, |this, _, _| {
                     sharex_core::shell::open_url(ai::api_key_page(provider(this.options.provider)))
                 }, cx)
-                .tip(tr(t::AnalyzeImageOptionsWindow_Get_API_key)),
+                .button_tip(tr(t::AnalyzeImageOptionsWindow_Get_API_key)),
             );
         let o = &self.options;
         let behavior = tool_panel(&p)

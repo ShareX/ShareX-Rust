@@ -466,7 +466,7 @@ impl PinnedImage {
                             .font_weight(FontWeight::NORMAL)
                             .text_color(hsla(p.text))
                             .child(SharedString::from(format!("{}%", self.scale)))
-                            .tip(tr(t::PinToScreenWindow_Reset_scale_and_opacity))
+                            .button_tip(tr(t::PinToScreenWindow_Reset_scale_and_opacity))
                             .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
                     )
                     .child(icon_button("pin-options", i::SETTINGS, tr(t::PinToScreenWindow_Options), p).on_click(cx.listener(|this, _, window, cx| this.open_options(window, cx))))
@@ -486,7 +486,7 @@ fn picker_button(id: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
 
 /// A 34x32 `picker-button` with a 13px icon (it takes the button's font size) and a tooltip.
 fn icon_button(id: &'static str, icon_key: &'static str, tip: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    sharex_ui::a11y::name(picker_button(id, p), tip).w(px(34.0)).child(sharex_ui::controls::button_icon(icon_key, 13.0, false, true, p)).tip(tip)
+    sharex_ui::a11y::name(picker_button(id, p), tip).w(px(34.0)).child(sharex_ui::controls::button_icon(icon_key, 13.0, false, true, p)).button_tip(tip)
 }
 
 impl Render for PinnedImage {

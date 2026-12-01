@@ -566,7 +566,7 @@ fn square_button(id: &'static str, key: &'static str, tip: &'static str, enabled
         .items_center()
         .justify_center()
         .child(button_icon(key, 17.0, highlight.is_some(), enabled, p))
-        .tip(tip)
+        .button_tip(tip)
 }
 
 /// A button with a string, as `Button Content="..."`.

@@ -27,7 +27,7 @@ fn picker_button(id: &'static str, icon_key: &'static str, tip: &'static str, en
         .items_center()
         .justify_center()
         .child(sharex_ui::controls::button_icon(icon_key, 16.0, false, enabled, p))
-        .tip(tip_text.clone())
+        .button_tip(tip_text.clone())
 }
 
 /// A bottom button: an icon and its text.

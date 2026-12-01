@@ -440,7 +440,7 @@ impl Render for HotkeySettingsWindow {
                         v.snippet_copied = false;
                         cx.notify();
                     })
-                    .tip("Compositor hotkey snippet"),
+                    .button_tip("Compositor hotkey snippet"),
                 )
             })
             .child(self.toolbar_button("reset", i::RESET, tr(m::HotkeySettingsWindow_ResetWithEllipsis), true, cx, |v, cx| {
@@ -507,7 +507,7 @@ impl Render for HotkeySettingsWindow {
                 .child(div().w(px(18.0)).flex().justify_center().child(icon(crate::menus::job_icon(job), 16.0, p.accent_icon)))
                 .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(sharex_core::text::hotkey_type_description(job)))
                 .children(customized.then(|| {
-                    div().id(("custom-mark", index)).flex().tip(tr(m::HotkeySettingsWindow_ThisTaskHasCustomSettings)).child(icon(i::EDIT, 14.0, p.accent_icon))
+                    div().id(("custom-mark", index)).flex().button_tip(tr(m::HotkeySettingsWindow_ThisTaskHasCustomSettings)).child(icon(i::EDIT, 14.0, p.accent_icon))
                 }))
                 .child(sharex_ui::controls::button_icon(i::CHEVRON_DOWN, 14.0, false, true, &p))
                 .on_click(cx.listener(move |v, _, _, cx| {
@@ -550,7 +550,7 @@ impl Render for HotkeySettingsWindow {
                     .child(task_cell)
                     .child(
                         sharex_ui::a11y::name(button_frame(("edit-row", index), &p, false, false), tr(m::HotkeySettingsWindow_EditTaskSettings))
-                            .tip(tr(m::HotkeySettingsWindow_EditTaskSettings))
+                            .button_tip(tr(m::HotkeySettingsWindow_EditTaskSettings))
                             .tab_stop(false)
                             .size(px(34.0))
                             .flex()

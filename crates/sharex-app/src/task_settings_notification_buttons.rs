@@ -201,7 +201,7 @@ fn arrow_button(id: &'static str, glyph: &'static str, tip: &'static str, enable
         .items_center()
         .justify_center()
         .child(button_icon(glyph, 16.0, false, enabled, p))
-        .tip(tip)
+        .button_tip(tip)
 }
 
 fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &mut Window, cx: &mut App) -> AnyElement {

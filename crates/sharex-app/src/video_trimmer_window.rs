@@ -593,7 +593,7 @@ impl VideoTrimmerWindow {
             .w(px(40.0))
             .flex_none()
             .child(button_icon(key, 13.0, false, enabled, p))
-            .tip(tip)
+            .button_tip(tip)
     }
 
     fn time_field(&self, state: &Entity<InputState>, name: &'static str, enabled: bool, p: &Palette) -> AnyElement {

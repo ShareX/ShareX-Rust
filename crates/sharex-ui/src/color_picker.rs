@@ -389,9 +389,10 @@ impl Render for ColorPicker {
         let color = self.color();
         let original = self.original;
 
-        let swatch = |id: SharedString, c: Rgba8, selected: bool| {
+        // A palette colour is an item of the C# panel's `ColorView` (its tip SemiBold), a recent one a `Button` (Regular).
+        let swatch = |id: SharedString, c: Rgba8, selected: bool, on: crate::tooltip::TipOn| {
             let tip: SharedString = format_hex(c).into();
-            div()
+            let swatch = div()
                 .id(id)
                 .size(px(SWATCH))
                 .flex_none()
@@ -403,8 +404,11 @@ impl Render for ColorPicker {
                 .cursor_pointer()
                 .relative()
                 .child(crate::controls::checker(SWATCH, 5.0, p.checker_base, p.checker_alt))
-                .child(div().absolute().inset_0().bg(hsla(c)))
-                .tip(tip.clone())
+                .child(div().absolute().inset_0().bg(hsla(c)));
+            match on {
+                crate::tooltip::TipOn::Button => swatch.button_tip(tip),
+                crate::tooltip::TipOn::Other => swatch.tip(tip),
+            }
         };
 
         let empty = || div().size(px(SWATCH)).flex_none().rounded(px(4.0)).border_1().border_color(hsla(p.border)).opacity(0.6);
@@ -414,7 +418,7 @@ impl Render for ColorPicker {
                 // The transparent swatch keeps its place in the grid, empty.
                 grid.child(empty())
             } else {
-                grid.child(swatch(format!("palette-{i}").into(), c, c == color).on_click(cx.listener(move |this, _, window, cx| this.set_color(c, window, cx))))
+                grid.child(swatch(format!("palette-{i}").into(), c, c == color, crate::tooltip::TipOn::Other).on_click(cx.listener(move |this, _, window, cx| this.set_color(c, window, cx))))
             };
         }
 
@@ -425,7 +429,7 @@ impl Render for ColorPicker {
         let mut recent_row = div().flex().flex_row().gap(px(4.0)).items_center();
         for i in 0..RECENT_SHOWN {
             recent_row = match recent.get(i).copied() {
-                Some(c) => recent_row.child(swatch(format!("recent-{i}").into(), c, false).on_click(cx.listener(move |this, _, window, cx| this.set_color(c, window, cx)))),
+                Some(c) => recent_row.child(swatch(format!("recent-{i}").into(), c, false, crate::tooltip::TipOn::Button).on_click(cx.listener(move |this, _, window, cx| this.set_color(c, window, cx)))),
                 None => recent_row.child(empty()),
             };
         }

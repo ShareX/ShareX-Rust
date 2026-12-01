@@ -669,7 +669,8 @@ impl MainWindow {
                 .font_weight(gpui::FontWeight::NORMAL)
                 .text_color(hsla(p.text))
                 .child(title_text.clone())
-                .when(!details.is_empty(), |d| d.tip(details.clone()))
+                // Regular, though the title is a `Border`: the C# tip is a `TextBlock` of its own with `FontWeight="Normal"`.
+                .when(!details.is_empty(), |d| d.button_tip(details.clone()))
                 // `OnThumbnailTitlePointerPressed`: the press is the title's, so it neither selects nor drags the card.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |e, _, cx| {

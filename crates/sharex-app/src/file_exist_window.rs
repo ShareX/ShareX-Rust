@@ -315,7 +315,7 @@ impl FileExistWindow {
                     .text_ellipsis()
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.text_secondary))
-                    .when(!tip.is_empty(), |d| d.tip(tip.clone()))
+                    .when(!tip.is_empty(), |d| d.button_tip(tip.clone()))
                     .child(file)
             }));
         sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, false, !enabled), name)

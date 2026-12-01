@@ -9,7 +9,10 @@
 //! The text is Regular on a `Button`, whose `Button TextBlock` style ShareX sets to Normal, and SemiBold on anything
 //! else: the tooltip's `TextBlock` is a logical descendant of its control, and ShareX's global `TextBlock` style is
 //! SemiBold (measured on the actions toolbar: the buttons' tips Regular, the title handle's SemiBold, 6px wider).
-//! [`TooltipStyle::theme`] is the button's; [`TooltipStyle::with_weight`] gives the other.
+//! Avalonia's `Button` selector matches that type alone, so a `ToggleButton`, `RepeatButton`, `DropDownButton`,
+//! `HyperlinkButton`, check box, combo box, label or `Border` gets SemiBold, and anything inside a `Button` gets
+//! Regular (measured with ShareX's own styles, #1049). [`TooltipExt::tip`] is SemiBold, [`TooltipExt::button_tip`]
+//! Regular ([`TipOn`]); [`TooltipStyle::theme`] is the button's and [`TooltipStyle::with_weight`] gives the other.
 //!
 //! What GPUI decides differs from Avalonia (DIFFERENCES.md): the tooltip is drawn inside its window, where Avalonia
 //! opens a popup window of its own that can reach past the window's edges; the wheel closes it; and moving straight
@@ -134,6 +137,31 @@ impl TooltipStyle {
     /// module's notes).
     pub fn with_weight(self, weight: FontWeight) -> Self {
         Self { weight, ..self }
+    }
+
+    /// The theme's style for a tooltip on `on`: Regular on a `Button`, SemiBold on anything else.
+    pub fn on(theme: &Theme, on: TipOn) -> Self {
+        Self::theme(theme).with_weight(on.weight())
+    }
+}
+
+/// What a tooltip's control is in ShareX's C# app, which sets the weight of the tooltip's text (see the module's
+/// notes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TipOn {
+    /// A `Button`, or anything inside one: `Button TextBlock` is Normal.
+    Button,
+    /// Anything else (a label, `Border`, check box, combo box, `ToggleButton`, `DropDownButton`...): the global
+    /// `TextBlock` style is SemiBold.
+    Other,
+}
+
+impl TipOn {
+    pub fn weight(self) -> FontWeight {
+        match self {
+            TipOn::Button => FontWeight::NORMAL,
+            TipOn::Other => FontWeight::SEMIBOLD,
+        }
     }
 }
 
@@ -270,11 +298,43 @@ pub fn titled_body(title: SharedString, hint: SharedString, style: &TooltipStyle
         .into_any_element()
 }
 
+/// The width Avalonia gives a tooltip's `TextBlock` of `text` in `style` once its lines wrap inside the box's
+/// `max_width`: its widest line with the space it breaks after (`WidthIncludingTrailingWhitespace`), rounded up as
+/// layout rounding rounds a desired size. `None` when no line wraps, where the text's own width is already right.
+/// GPUI would make a wrapping text as wide as the room it wraps in (measured on the C# Image converter's PNG
+/// compression hint, SemiBold: 315 wide, its first line 293 and 297 with the space, where ours was the 320 maximum).
+fn wrapped_text_width(text: &SharedString, style: &TooltipStyle, window: &mut Window, cx: &App) -> Option<f32> {
+    let theme = Theme::get(cx);
+    let font = gpui::Font { weight: style.weight, ..gpui::font(theme.font_family) };
+    let room = px((style.max_width - (style.padding[0] + style.padding[2] + 2.0)).max(0.0));
+    let run = gpui::TextRun { len: text.len(), font, color: hsla(style.foreground), background_color: None, underline: None, strikethrough: None };
+    // Wrapped as GPUI's text element wraps it, so the rows are the ones it draws. A row ends where the next starts,
+    // at the first glyph after the space it breaks at, so its width takes in that space.
+    let lines = window.text_system().shape_text(text.clone(), px(style.text_size), &[run], Some(room), None).ok()?;
+    if lines.iter().all(|line| line.wrap_boundaries.is_empty()) {
+        return None;
+    }
+    let mut widest = px(0.0);
+    for line in &lines {
+        let layout = &line.unwrapped_layout;
+        let mut start = px(0.0);
+        for b in &line.wrap_boundaries {
+            let x = layout.runs[b.run_ix].glyphs[b.glyph_ix].position.x;
+            widest = widest.max(x - start);
+            start = x;
+        }
+        widest = widest.max(layout.width - start);
+    }
+    // No row is wider than this, so GPUI breaks the text at the same places in it.
+    Some(f32::from(widest).ceil().min(f32::from(room)))
+}
+
 impl Render for Tooltip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let style = self.style.clone().unwrap_or_else(|| TooltipStyle::theme(theme));
         let (line, below) = text_lines(style.text_size * theme.line_height);
+        let wrapped = wrapped_text_width(&self.text, &style, window, cx);
         let boxed = div()
             .font_family(theme.font_family)
             .text_size(px(style.text_size))
@@ -290,7 +350,7 @@ impl Render for Tooltip {
             .pr(px(style.padding[2]))
             .pb(px(style.padding[3]))
             .max_w(px(style.max_width))
-            .child(div().pb(px(below)).child(self.text.clone()));
+            .child(div().pb(px(below)).when_some(wrapped, |d, w| d.w(px(w))).child(self.text.clone()));
         let pad = POINTER_OFFSET - GPUI_POINTER_GAP;
         div().when(self.at_pointer, |d| d.py(px(pad))).child(boxed.when(self.at_pointer, |b| b.relative().left(px(-GPUI_POINTER_GAP))))
     }
@@ -310,26 +370,41 @@ fn text_lines(exact: f32) -> (f32, f32) {
 
 /// Tooltips on any element with an id.
 pub trait TooltipExt: StatefulInteractiveElement + Sized {
-    /// `ToolTip.Tip = text`: the tooltip in the theme's style after [`SHOW_DELAY`], and `text` as the element's
+    /// `ToolTip.Tip = text` on anything but a `Button` (a label, `Border`, check box, combo box, `ToggleButton`...):
+    /// the tooltip in the theme's style, its text SemiBold, after [`SHOW_DELAY`], and `text` as the element's
     /// description for screen readers ([`crate::a11y::help_text`]).
     fn tip(self, text: impl Into<SharedString>) -> Self {
-        attach(self, text.into(), None)
+        attach(self, text.into(), Look::On(TipOn::Other))
+    }
+
+    /// [`TooltipExt::tip`] on a `Button` or on something inside one: its text Regular.
+    fn button_tip(self, text: impl Into<SharedString>) -> Self {
+        attach(self, text.into(), Look::On(TipOn::Button))
     }
 
     /// [`TooltipExt::tip`] in a window's own tooltip style.
     fn tip_styled(self, text: impl Into<SharedString>, style: TooltipStyle) -> Self {
-        attach(self, text.into(), Some(style))
+        attach(self, text.into(), Look::Styled(style))
     }
 }
 
 impl<E: StatefulInteractiveElement + Sized> TooltipExt for E {}
 
-fn attach<E: StatefulInteractiveElement>(element: E, text: SharedString, style: Option<TooltipStyle>) -> E {
+/// How an attached tooltip looks: the theme's for its control, read when it opens, or a window's own.
+enum Look {
+    On(TipOn),
+    Styled(TooltipStyle),
+}
+
+fn attach<E: StatefulInteractiveElement>(element: E, text: SharedString, look: Look) -> E {
     let tip = text.clone();
     let element = element
-        .tooltip(move |window, cx| match &style {
-            Some(style) => Tooltip::view_styled(tip.clone(), style.clone(), window, cx),
-            None => Tooltip::view(tip.clone(), window, cx),
+        .tooltip(move |window, cx| {
+            let style = match &look {
+                Look::On(on) => TooltipStyle::on(Theme::get(cx), *on),
+                Look::Styled(style) => style.clone(),
+            };
+            Tooltip::view_styled(tip.clone(), style, window, cx)
         })
         .tooltip_show_delay(SHOW_DELAY);
     crate::a11y::help_text(element, text)
@@ -394,5 +469,16 @@ mod tests {
         assert_eq!((dark.text_size, dark.weight), (13.0, FontWeight::NORMAL));
         let light = TooltipStyle::theme(&Theme::new(sharex_theme::ThemeKind::Light));
         assert_eq!((light.background, light.border), (Rgba8::rgb(0xF2F2F2), Rgba8::rgb(0xD0D0D0)));
+    }
+
+    #[test]
+    fn a_tooltips_text_is_regular_on_a_button_and_semibold_on_anything_else() {
+        // Measured with ShareX's styles (#1049): "Edit task settings..." 124 wide on a `Button`, 128 elsewhere.
+        assert_eq!((TipOn::Button.weight(), TipOn::Other.weight()), (FontWeight::NORMAL, FontWeight::SEMIBOLD));
+        for kind in [sharex_theme::ThemeKind::Dark, sharex_theme::ThemeKind::Light] {
+            let theme = Theme::new(kind);
+            assert_eq!(TooltipStyle::on(&theme, TipOn::Button), TooltipStyle::theme(&theme));
+            assert_eq!(TooltipStyle::on(&theme, TipOn::Other), TooltipStyle::theme(&theme).with_weight(FontWeight::SEMIBOLD));
+        }
     }
 }

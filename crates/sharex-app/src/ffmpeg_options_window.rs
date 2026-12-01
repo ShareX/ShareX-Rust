@@ -1211,7 +1211,7 @@ impl FfmpegOptionsWindow {
             .gap(px(8.0))
             .child(icon(i::RESET, 15.0, p.text))
             .child(tr(sc::FFmpegOptionsWindow_Reset_options))
-            .tip(tip)
+            .button_tip(tip)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.model.reset_confirm_open = true;
                 cx.notify();
@@ -1361,7 +1361,7 @@ impl FfmpegOptionsWindow {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .tip(browse_tip)
+                        .button_tip(browse_tip)
                         .child(icon(
                             i::FOLDER_OPEN,
                             16.0,

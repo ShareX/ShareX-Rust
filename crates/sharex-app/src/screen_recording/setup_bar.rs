@@ -1074,7 +1074,7 @@ impl ScreenRecorderBarWindow {
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover_bg))
             .cursor_pointer()
-            .tip(tip.clone())
+            .button_tip(tip.clone())
             .child(icon(i::CHEVRON_DOWN, 14.0, p.text))
     }
 
@@ -1166,7 +1166,7 @@ impl ScreenRecorderBarWindow {
             .flex()
             .items_center()
             .justify_center()
-            .tip(tr(m::ScreenRecorderBar_RefreshDevices))
+            .button_tip(tr(m::ScreenRecorderBar_RefreshDevices))
             .child(icon(i::REFRESH, 15.0, p.text))
             .on_click(cx.listener(|this, _, window, cx| this.refresh_sources(window, cx)));
 
@@ -1829,7 +1829,7 @@ impl Render for ScreenRecorderBarWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.request_record(window, cx)))
             })
             .when(!can_record, |d| d.opacity(0.35))
-            .tip(tr(m::ScreenRecorderBar_Record))
+            .button_tip(tr(m::ScreenRecorderBar_Record))
             .child(icon(i::CIRCLE, 16.0, Rgba8::WHITE))
             .when(show_labels, |d| {
                 d.child(div().whitespace_nowrap().child(tr(m::ScreenRecorderBar_Record)))
@@ -2030,7 +2030,7 @@ impl Render for ScreenRecorderBarWindow {
             .items_center()
             .gap(px(6.0))
             .text_color(hsla(p.text))
-            .tip(tr(m::ScreenRecorderBar_Options))
+            .button_tip(tr(m::ScreenRecorderBar_Options))
             .child(icon(i::SETTINGS, 16.0, p.text))
             .when(show_labels, |d| {
                 d.child(div().whitespace_nowrap().child(tr(m::ScreenRecorderBar_Options)))
@@ -2050,7 +2050,7 @@ impl Render for ScreenRecorderBarWindow {
             .justify_center()
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
-            .tip(tr(m::TaskSettingsWindow_Cancel))
+            .button_tip(tr(m::TaskSettingsWindow_Cancel))
             .child(icon(i::CLOSE, 16.0, p.text))
             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)));
 
@@ -2139,7 +2139,7 @@ impl Render for ScreenRecorderBarWindow {
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
-                .tip(tr(m::ActionsToolbarWindow_Close))
+                .button_tip(tr(m::ActionsToolbarWindow_Close))
                 .child(icon(i::CLOSE, 15.0, p.text))
                 .on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx)));
 
