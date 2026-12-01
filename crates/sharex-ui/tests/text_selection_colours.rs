@@ -71,3 +71,57 @@ fn selection_is_the_accent_with_its_foreground(cx: &mut gpui::TestAppContext) {
     assert_eq!(cx.update(|_, cx| gpui::component::Theme::global(cx).selection), text_selection::kit_selection(&red));
     assert_eq!(area.read_with(cx, |s, _| text_colours(s.decorations())), vec![(1..6, Some(text_selection::selected_text(&red)))]);
 }
+
+/// A selection with the window inactive: GPUI Kit paints no fill then (C# keeps drawing it), so the text keeps its
+/// colour too, and gets the accent foreground back when the window is active again (`DIFFERENCES.md`).
+#[gpui::test]
+fn the_selection_hides_while_the_window_is_inactive(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        gpui::init(cx);
+        Theme::init(cx, ThemeKind::Dark);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| Boxes {
+        input: cx.new(|cx| InputState::new(window, cx).default_value("hash value")),
+        area: cx.new(|cx| TextareaState::new(window, cx)),
+    });
+    let input = view.read_with(cx, |v, _| v.input.clone());
+    cx.update(|window, _| window.activate_window());
+    cx.update(|window, cx| input.update(cx, |s, cx| {
+        s.focus(window, cx);
+        s.select_all(window, cx);
+    }));
+    cx.run_until_parked();
+    let text = cx.update(|_, cx| text_selection::selected_text(&Theme::get(cx).palette));
+    assert_eq!(input.read_with(cx, |s, _| text_colours(s.decorations())), vec![(0..10, Some(text))]);
+
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert!(input.read_with(cx, |s, _| s.decorations().is_empty()));
+
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(input.read_with(cx, |s, _| text_colours(s.decorations())), vec![(0..10, Some(text))]);
+}
+
+/// A masked box (a password): GPUI Kit draws no text decorations in it, so its dots keep the text colour on the accent
+/// fill, where C# draws them in the accent foreground (`DIFFERENCES.md`).
+#[gpui::test]
+fn a_masked_box_keeps_its_dots_in_the_text_colour(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        gpui::init(cx);
+        Theme::init(cx, ThemeKind::Dark);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| Boxes {
+        input: cx.new(|cx| InputState::new(window, cx).masked(true).default_value("password123")),
+        area: cx.new(|cx| TextareaState::new(window, cx)),
+    });
+    let input = view.read_with(cx, |v, _| v.input.clone());
+    cx.update(|window, _| window.activate_window());
+    cx.update(|window, cx| input.update(cx, |s, cx| {
+        s.focus(window, cx);
+        s.select_all(window, cx);
+    }));
+    cx.run_until_parked();
+    assert_eq!(input.read_with(cx, |s, _| s.selected_range()), 0..11);
+    assert!(input.read_with(cx, |s, _| s.decorations().is_empty()));
+}
