@@ -27,11 +27,13 @@ impl Default for ExportOptions {
 
 impl gpui::Global for ExportOptions {}
 
-/// `StatusMessage` and `IsBusy`: the banner's text, and when the export or import that is running began.
+/// `StatusMessage` and `IsBusy`: the banner's text, when the export or import that is running began, and when the
+/// window was made (its `ProgressBar`'s animation runs from then, shown or not).
 #[derive(Default)]
 struct Status {
     text: String,
     busy_since: Option<Instant>,
+    clock: Option<Instant>,
 }
 
 impl gpui::Global for Status {}
@@ -52,6 +54,17 @@ impl Status {
     fn is_busy(&self) -> bool {
         self.busy_since.is_some()
     }
+
+    /// Where the bar's loop is at `now` while busy: the time since the window was made, as the C# bar's animation
+    /// has been running since then, or since the start of the export or import when that isn't known.
+    fn bar_elapsed(&self, now: Instant) -> Option<Duration> {
+        self.busy_since.map(|start| now.saturating_duration_since(self.clock.unwrap_or(start)))
+    }
+}
+
+/// The Application settings window was made: the busy bar's loop is timed from now.
+pub fn window_opened(cx: &mut App) {
+    cx.default_global::<Status>().clock = Some(Instant::now());
 }
 
 /// `CanExport`: not busy, and Settings or History ticked.
@@ -91,7 +104,7 @@ pub fn status(cx: &App) -> String {
 
 /// How long the running export or import has taken, while one runs (`IsBusy`), for the banner's bar.
 pub fn busy(cx: &App) -> Option<Duration> {
-    cx.try_global::<Status>().and_then(|s| s.busy_since).map(|start| start.elapsed())
+    cx.try_global::<Status>().and_then(|s| s.bar_elapsed(Instant::now()))
 }
 
 /// The Export and import card (`StackPanel Spacing="6"`).
@@ -357,5 +370,20 @@ mod message_box_tests {
         assert!(can_export(status.is_busy(), true, false) && can_import_or_reset(status.is_busy()));
         // Nothing to export still greys Export alone.
         assert!(!can_export(false, false, false));
+    }
+
+    #[test]
+    fn the_bar_runs_from_when_the_window_was_made_and_only_while_busy() {
+        let opened = Instant::now();
+        let mut status = Status { clock: Some(opened), ..Status::default() };
+        assert_eq!(status.bar_elapsed(opened + Duration::from_secs(5)), None);
+        status.begin("Exporting backup...".into(), opened + Duration::from_secs(3));
+        assert_eq!(status.bar_elapsed(opened + Duration::from_millis(3250)), Some(Duration::from_millis(3250)));
+        status.finish("done".into());
+        assert_eq!(status.bar_elapsed(opened + Duration::from_secs(4)), None);
+        // Without the window's time, from the start of the work.
+        let mut status = Status::default();
+        status.begin("Importing backup...".into(), opened);
+        assert_eq!(status.bar_elapsed(opened + Duration::from_millis(40)), Some(Duration::from_millis(40)));
     }
 }

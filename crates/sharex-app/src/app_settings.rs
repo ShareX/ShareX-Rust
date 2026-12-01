@@ -726,6 +726,7 @@ pub fn open(cx: &mut App) {
                 // `StatusMessage`: the banner above the pages.
                 view.status = Some(std::rc::Rc::new(backup::status));
                 view.busy = Some(std::rc::Rc::new(backup::busy));
+                backup::window_opened(cx);
                 view.on_select = Some(std::rc::Rc::new(|id, cx| {
                     if id == "integration" {
                         crate::startup::refresh(cx);
