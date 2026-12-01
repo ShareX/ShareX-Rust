@@ -1,7 +1,35 @@
 //! Platform code for `sharex-core` (R003 §6 rule 4): each function here picks the platform's module.
 
+#[cfg(unix)]
+mod unix;
 #[cfg(windows)]
 mod windows;
+
+use std::path::Path;
+
+/// Restricts `path` to owner-only read/write permissions (`0600`) on Unix, so another user of the computer cannot
+/// read a file that holds a password or a token. Nothing on Windows, where the permissions of a file come from the
+/// folder it is in.
+pub fn set_owner_only_permissions(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return unix::set_owner_only_permissions(path);
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// Writes `bytes` to `path`, which is created with owner-only permissions (`0600`) on Unix: the file holds a secret
+/// from the moment it is written.
+pub fn write_owner_only(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return unix::write_owner_only(path, bytes);
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+    }
+}
 
 /// The registry key ShareX's system options live under, in `HKEY_LOCAL_MACHINE` and `HKEY_CURRENT_USER`
 /// (`SystemOptions.RegistryPath`).
