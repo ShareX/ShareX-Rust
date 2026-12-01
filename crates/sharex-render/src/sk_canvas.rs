@@ -246,7 +246,7 @@ impl Canvas {
     /// - A wider stroke is the outline from tiny-skia's port of Skia's stroker (`SkStroke`), filled as Skia fills it
     ///   (non-zero winding); its round joins and caps are quads where Skia's are conics.
     pub fn stroke_path(&mut self, path: &SkPath, stroke: &tiny_skia::Stroke, color: [u8; 4], anti_alias: bool) {
-        if !(stroke.width >= 0.0) || self.clipped_out() {
+        if stroke.width.is_nan() || stroke.width < 0.0 || self.clipped_out() {
             return;
         }
         let Some(flat) = path.to_path() else { return };

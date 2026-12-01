@@ -70,7 +70,7 @@ impl SkPath {
     /// `conicTo`: a weight that isn't above 0 is a line to the end, an infinite one lines through the control point,
     /// and a weight of 1 a quad.
     pub fn conic_to(&mut self, x1: f32, y1: f32, x: f32, y: f32, w: f32) {
-        if !(w > 0.0) {
+        if w.is_nan() || w <= 0.0 {
             self.line_to(x, y);
         } else if !w.is_finite() {
             self.line_to(x1, y1);
