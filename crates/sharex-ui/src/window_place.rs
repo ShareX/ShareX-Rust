@@ -55,6 +55,14 @@ pub fn centered_on_owner(owner: Option<(i32, i32, i32, i32)>, display_id: Option
     }
 }
 
+/// An owner window's rectangle (desktop pixels, where it is known) and display ([`owner_place`]).
+pub type OwnerPlace = (Option<(i32, i32, i32, i32)>, Option<DisplayId>);
+
+/// The window rectangle and the display of `owner`: where [`centered_on_owner`] centres a window it owns.
+pub fn owner_place(owner: &gpui::Window, cx: &App) -> OwnerPlace {
+    (crate::native::window_rect(owner), owner.display(cx).map(|d| d.id()))
+}
+
 /// `Bounds::centered`, moved to the origin `origin` gives for the display's metrics where they are known.
 fn place(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App, origin: impl FnOnce(DisplayMetrics, (f32, f32)) -> (f32, f32)) -> Bounds<Pixels> {
     let bounds = Bounds::centered(display_id, size, cx);

@@ -71,12 +71,14 @@ fn show(cx: &mut App) {
     }
     let owner = crate::main_window::owner(cx);
     // `Width="620"`; the height follows the content once it is laid out, centred over the main window.
-    let bounds = sharex_ui::window_place::centered_on_owner(owner.and_then(|(_, rect)| rect), None, size(px(620.0), px(400.0)), cx);
+    let display = crate::main_window::visible_display(cx);
+    let bounds = sharex_ui::window_place::centered_on_owner(owner.and_then(|(_, rect)| rect), display, size(px(620.0), px(400.0)), cx);
     let title = SharedString::from(tr(m::IconPackPrompt_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         is_resizable: false,
+        display_id: display,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };

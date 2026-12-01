@@ -14,18 +14,20 @@ use sharex_ui::{dialog, fields, hsla, Theme};
 use std::path::{Path, PathBuf};
 
 /// Opens the window for `preset` (`PackagePresetAsync`): the assets folder and package file start as
-/// `<effects folder>/<name>` and `<effects folder>/<name>.sxie`.
-pub fn show(preset: &ImageEffectPreset, effects_folder: PathBuf, cx: &mut App) {
+/// `<effects folder>/<name>` and `<effects folder>/<name>.sxie`. It opens centred on `owner`, the Image effects window
+/// (`CenterOwner`; [`sharex_ui::window_place::owner_place`]).
+pub fn show(preset: &ImageEffectPreset, effects_folder: PathBuf, owner: sharex_ui::window_place::OwnerPlace, cx: &mut App) {
     let json = sharex_image_effects::package::package_json(preset);
     let name = preset.name.clone();
-    // Width 680, SizeToContent height, not resizable.
-    let bounds = sharex_ui::window_place::centered(None, size(px(680.0), px(330.0)), cx);
+    // Width 680, SizeToContent height, not resizable, CenterOwner.
+    let bounds = sharex_ui::window_place::centered_on_owner(owner.0, owner.1, size(px(680.0), px(330.0)), cx);
     let title = SharedString::from(tr(s::ImageEffectPackagerWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         is_resizable: false,
         is_minimizable: false,
+        display_id: owner.1,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };

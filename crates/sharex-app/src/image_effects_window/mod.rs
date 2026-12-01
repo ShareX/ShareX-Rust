@@ -731,7 +731,7 @@ impl ImageEffectsWindow {
     }
 
     /// `PackagePresetCommand`: the preset needs a name first.
-    fn package(&mut self, cx: &mut Context<Self>) {
+    fn package(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.preset().name.trim().is_empty() {
             self.error = tr(s::ImageEffectsWindow_Enter_preset_name).to_string();
             cx.notify();
@@ -739,7 +739,7 @@ impl ImageEffectsWindow {
         }
         self.error.clear();
         let folder = AppState::get(cx).paths.image_effects_folder();
-        packager::show(&self.model.preset().clone(), folder, cx);
+        packager::show(&self.model.preset().clone(), folder, sharex_ui::window_place::owner_place(window, cx), cx);
         cx.notify();
     }
 

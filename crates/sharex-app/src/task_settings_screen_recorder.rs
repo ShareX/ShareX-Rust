@@ -326,8 +326,9 @@ fn target_hotkey_index(t: Target) -> Option<usize> {
 }
 
 /// Opens FFmpeg screen recording options for `t` (`ShowScreenRecordingOptions`).
-fn open_screen_recording_options(t: Target, _window: &mut Window, cx: &mut App) {
-    crate::ffmpeg_options_window::open_for_task_settings(target_hotkey_index(t), cx);
+fn open_screen_recording_options(t: Target, window: &mut Window, cx: &mut App) {
+    let owner = sharex_ui::window_place::owner_place(window, cx);
+    crate::ffmpeg_options_window::open_for_task_settings(target_hotkey_index(t), owner, cx);
 }
 
 fn enablement(t: Target, cx: &App) -> ScreenRecorderEnablement {
