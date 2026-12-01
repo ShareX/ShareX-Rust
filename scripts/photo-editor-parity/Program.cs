@@ -8,7 +8,7 @@
 // transforms.bin, transforms.txt, project_cs.sxpe and project_cs.txt, and project_rs.txt from the Rust-written
 // project_rs.sxpe when it is there; io/cs_* with image_io.bin and image_io.txt (decoding io/rs_* too). "bench"
 // instead prints the time to flatten a few document sizes and to rotate, resize and flip a 1920 x 1080 one; "cut"
-// "glyphs" and "families" write only Part15's, Part16's or Part17's files.
+// "glyphs", "families" and "heif" write only Part15's, Part16's, Part17's or Part18's files.
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -51,6 +51,11 @@ if (args.Length > 1 && args[1] == "families")
     Part17.Write(output);
     return;
 }
+if (args.Length > 1 && args[1] == "heif")
+{
+    Part18.Write(output);
+    return;
+}
 if (args.Length > 2 && args[1] == "glyph-case")
 {
     Part16.WriteCase(output, int.Parse(args[2]));
@@ -77,6 +82,7 @@ Part14.Write(output);
 Part15.Write(output);
 Part16.Write(output);
 Part17.Write(output);
+Part18.Write(output);
 Part7.Write(output);
 Part8.Write(output);
 Part9.Write(output);

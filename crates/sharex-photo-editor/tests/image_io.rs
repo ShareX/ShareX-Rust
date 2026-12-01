@@ -398,3 +398,74 @@ fn cut_off_bmps_and_gifs_open_as_in_csharp() {
     assert!(checked > 4000, "only {checked} cut-off files checked");
     assert!(failures.is_empty(), "{} of {checked}:\n{}", failures.len(), failures.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
 }
+
+fn heif_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/heif")
+}
+
+/// HEIF and AVIF files (#1022), from `Part18` in `scripts/photo-editor-parity/Part18.cs`. C# opens none of them, on
+/// any platform: Skia has no codec for them and GDI+, its fallback, has none either (#1028). Here they open on
+/// Windows through WIC's HEIF decoder, to exactly the pixels C#'s fallback would hand on if its decoder were WIC (the
+/// same decoder through WPF, saved as PNG and opened with `SKBitmap.Decode`). Where the system has no decoder or codec
+/// for a file (Linux, macOS, a Windows without the HEIF, HEVC or AV1 extension), it fails with C#'s message, as does a
+/// cut-off file everywhere.
+#[test]
+fn heif_and_avif_open_through_the_system_codecs() {
+    let goldens = read_pixels("heif.bin");
+    let text = read_text("heif.txt");
+    let scratch = std::env::temp_dir().join(format!("photo-editor-heif-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    // Part18's cut-off copies: half of the HEIC, the AVIF without its last 60 bytes.
+    for (file, keep) in [("hevc.heic", (|n: usize| n / 2) as fn(usize) -> usize), ("av1.avif", |n| n - 60)] {
+        let bytes = std::fs::read(heif_dir().join(file)).unwrap();
+        std::fs::write(scratch.join(format!("cut_{file}")), &bytes[..keep(bytes.len())]).unwrap();
+    }
+    let mut failures = Vec::new();
+    let (mut opened, mut failed, mut no_codec) = (0, 0, 0);
+    for line in text.lines().filter_map(|l| l.strip_prefix("file ")) {
+        let (file, outcome) = line.split_once(": ").expect("a file line");
+        assert_ne!(outcome, "opened", "{file}: C# opens it now, so #1028 no longer holds");
+        let path = if file.starts_with("cut_") { scratch.join(file) } else { heif_dir().join(file) };
+        let wic = text.lines().find_map(|l| l.strip_prefix(&format!("wic {file}: "))).expect("a wic line");
+        let missing = image_io::system_codec_missing(&path);
+        if wic.starts_with("failed") || missing.is_some() {
+            if let Some(reason) = &missing {
+                println!("{file}: no system codec here ({reason}), so it must fail as in C#");
+                no_codec += 1;
+            } else {
+                failed += 1;
+            }
+            match image_io::open(&path) {
+                Ok(_) => failures.push(format!("{file}: opens here, C# says {outcome}")),
+                Err(e) if e.to_string() != outcome => failures.push(format!("{file}: {e}, C# says {outcome}")),
+                Err(_) => {}
+            }
+            continue;
+        }
+        let golden = &goldens.iter().find(|(n, _)| *n == format!("wic/{file}")).unwrap_or_else(|| panic!("no golden for {file}")).1;
+        let Some(decoded) = image_io::decode_image(&path) else {
+            failures.push(format!("{file}: does not decode here"));
+            continue;
+        };
+        if (decoded.width() as i32, decoded.height() as i32) != (golden.width, golden.height) {
+            failures.push(format!("{file}: {}x{}, WIC through C# {}x{}", decoded.width(), decoded.height(), golden.width, golden.height));
+            continue;
+        }
+        let d = diff(decoded.data(), &golden.rgba);
+        if d.max > 0 {
+            failures.push(format!("{file}: max {} in {} channels", d.max, d.channels));
+        }
+        // It opens as any opaque image does: one locked Background layer, titled by the file.
+        match image_io::open(&path) {
+            Ok(doc) if doc.title == file && doc.root().children().len() == 1 && doc.root().children()[0].is_background => {}
+            Ok(doc) => failures.push(format!("{file}: opened as \"{}\" with {} layers", doc.title, doc.root().children().len())),
+            Err(e) => failures.push(format!("{file}: {e}")),
+        }
+        opened += 1;
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    println!("{opened} opened, {failed} failed as in C#, {no_codec} without a codec here");
+    assert_eq!(opened + failed + no_codec, 8, "files checked");
+    assert!(failed >= 2 || no_codec == 8, "the cut-off files fail");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

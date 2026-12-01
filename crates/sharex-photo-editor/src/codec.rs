@@ -111,6 +111,20 @@ fn decode_whole(bytes: &[u8], format: Option<image::ImageFormat>, orient: bool) 
     Ok(pixmap)
 }
 
+/// A HEIF file (HEIC, AVIF) through the system's decoder (`sys::decode_heif`), premultiplied as `SKBitmap.Decode`
+/// premultiplies the PNG C#'s fallback hands it.
+pub(crate) fn decode_system_heif(bytes: &[u8]) -> Result<Pixmap, crate::sys::SystemDecodeError> {
+    let image = crate::sys::decode_heif(bytes, MAX_DECODE_BYTES)?;
+    let failed = || crate::sys::SystemDecodeError::Failed("the image has no pixels".into());
+    let mut pixmap = Pixmap::new(image.width, image.height).ok_or_else(failed)?;
+    let mut rgba = image.bgra;
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    premultiply_into(&mut pixmap, &rgba, false, false);
+    Ok(pixmap)
+}
+
 /// Straight RGBA into `pixmap` (from the top, as far as `rgba` goes) premultiplied as Skia's codecs do, or copied for
 /// a TIFF whose alpha is already associated.
 fn premultiply_into(pixmap: &mut Pixmap, rgba: &[u8], premultiplied: bool, webp: bool) {
