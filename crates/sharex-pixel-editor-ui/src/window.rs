@@ -645,7 +645,8 @@ impl PixelEditorWindow {
 
     /// The document tabs (`RefreshTabs`): each sprite's name and zoom, the active one lighter with an accent line on
     /// top. Pressing a tab shows its sprite, the middle button or its close button closes it.
-    fn tabs(&self, accent: sharex_theme::Rgba8, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn tabs(&self, accent: sharex_theme::Rgba8, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let tabs_scroll = sharex_ui::focus::keyed_scroll("px-tabs", window, cx);
         let active = self.editor.active_index();
         let tabs: Vec<_> = self
             .editor
@@ -691,7 +692,17 @@ impl PixelEditorWindow {
                     .child(close)
             })
             .collect();
-        div().id("px-tabs").flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP)).flex().overflow_x_scroll().children(tabs)
+        // `HorizontalScrollBarVisibility="Hidden"`: no bar, Shift+wheel 50px a notch.
+        div()
+            .id("px-tabs")
+            .flex_none()
+            .h(px(m::TAB_STRIP_HEIGHT))
+            .bg(hsla(c::TAB_STRIP))
+            .flex()
+            .overflow_x_scroll()
+            .track_scroll(&tabs_scroll)
+            .children(tabs)
+            .child(sharex_ui::scroll_bar::horizontal(&tabs_scroll).wheel_only())
     }
 
     /// A press on a tab shows its sprite, unless the canvas holds the pointer.
@@ -899,7 +910,7 @@ impl Render for PixelEditorWindow {
             .relative()
             .child(gpui::canvas(move |b, _, _| canvas_height.set(f32::from(b.size.height)), |_, _, _, _| {}).absolute().inset_0())
             .child(div().absolute().inset_0().child(with_rulers))
-            .when(vis.start_screen, |d| d.child(div().absolute().inset_0().child(start_screen::render(self, scale, cx))));
+            .when(vis.start_screen, |d| d.child(div().absolute().inset_0().child(start_screen::render(self, scale, window, cx))));
         // The timeline, built only while shown; hiding it ends its splitter's drag.
         if !vis.timeline {
             self.timeline_hidden();
@@ -915,10 +926,10 @@ impl Render for PixelEditorWindow {
             .min_w_0()
             .flex()
             .flex_col()
-            .when(vis.tabs, |d| d.child(self.tabs(accent, cx)))
+            .when(vis.tabs, |d| d.child(self.tabs(accent, window, cx)))
             .child(canvas_area)
             .when_some(timeline, |d, (splitter, timeline)| d.child(splitter).child(div().flex_none().h(px(timeline_height)).child(timeline)));
-        let toolbar = vis.toolbar.then(|| self.toolbar(cx));
+        let toolbar = vis.toolbar.then(|| self.toolbar(window, cx));
         // `ApplyVisibility` runs as the sprite shown changes (`ActivateView`, the last one closed).
         let shown_view = self.editor.view().map(|v| v.id());
         if shown_view != self.shown_view {

@@ -10,6 +10,7 @@ use sharex_theme::Rgba8;
 use sharex_theme::photo_editor::colors as c;
 use sharex_theme::pixel_editor::colors as pc;
 use sharex_ui::hsla;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 
 use crate::window::PixelEditorWindow;
 
@@ -121,7 +122,16 @@ impl PixelEditorWindow {
                             .into_any_element()
                     })
                     .collect();
-                div().id("px-tiles").flex_1().min_h_0().overflow_y_scroll().child(div().m(px(6.0)).flex().flex_wrap().children(boxes)).into_any_element()
+                let tiles_scroll = sharex_ui::focus::keyed_scroll("px-tiles", window, cx);
+                div()
+                    .id("px-tiles")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&tiles_scroll)
+                    .child(div().m(px(6.0)).flex().flex_wrap().children(boxes))
+                    .vertical_scroll_bar(&tiles_scroll, cx)
+                    .into_any_element()
             }
         };
         let shared = set.is_some().then(|| {

@@ -73,8 +73,8 @@ impl DockHost for PixelEditorWindow {
     fn panel_body(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match id {
             "color" => self.color_panel(window, cx),
-            "palette" => self.palette_panel(cx),
-            "history" => self.history_panel(cx),
+            "palette" => self.palette_panel(window, cx),
+            "history" => self.history_panel(window, cx),
             "tiles" => self.tiles_panel(window, cx),
             "layers" => self.layers_panel(window, cx),
             "preview" => self.preview_panel(window, cx),

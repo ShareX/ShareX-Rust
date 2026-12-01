@@ -16,6 +16,7 @@ use sharex_pixel_editor::tools::{ToolId, ToolManager};
 use sharex_theme::photo_editor::colors as c;
 use sharex_theme::pixel_editor::{colors as pc, metrics as pm};
 use sharex_ui::hsla;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 
 use crate::commands::{self, Host, MENU_HEADERS, MenuNode};
 use crate::window::PixelEditorWindow;
@@ -437,7 +438,7 @@ impl PixelEditorWindow {
             )
             .when(empty, |d| d.child(div().mx(px(8.0)).my(px(10.0)).text_color(hsla(c::TEXT_DIM)).child(tr(s::CommandPalette_NoResults))))
             .when(!empty, |d| {
-                d.child(div().id("px-palette-list").mt(px(6.0)).max_h(px(pm::PALETTE_LIST_MAX_HEIGHT)).overflow_y_scroll().track_scroll(&scroll).flex().flex_col().children(rows))
+                d.child(div().id("px-palette-list").mt(px(6.0)).max_h(px(pm::PALETTE_LIST_MAX_HEIGHT)).overflow_y_scroll().track_scroll(&scroll).flex().flex_col().children(rows).vertical_scroll_bar(&scroll, cx))
             });
         Some(
             div()
