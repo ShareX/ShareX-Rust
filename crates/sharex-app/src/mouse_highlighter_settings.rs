@@ -315,10 +315,11 @@ impl MouseHighlighterSettings {
     fn check(&self, id: &'static str, label: &'static str, value: bool, enabled: bool, f: fn(&mut MouseHighlighterOptions, bool), p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let view = cx.entity().downgrade();
         // `Content = new TextBlock { FontWeight = Normal, TextWrapping = Wrap }`: the global `TextBlock` style's font and
-        // secondary color, checked or not; a plain `CheckBox` has no margin.
+        // secondary color, checked or not and enabled or not: the style's setter outranks the foreground a disabled
+        // `CheckBox` hands its content (measured on the C# page of a hotkey that takes the default tools settings: 216
+        // dark, where a check box with a string label greys to 124). A plain `CheckBox` has no margin.
         let font = Theme::get(cx).font_family;
-        let text = if enabled { p.text_secondary } else { sharex_ui::controls::disabled_foreground(p) };
-        let label_el = div().font_family(font).font_weight(FontWeight::NORMAL).text_color(hsla(text)).child(label);
+        let label_el = div().font_family(font).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(label);
         sharex_ui::a11y::name(
             form::check_box_with(id, label_el, value, enabled, p, move |on, _, cx| {
                 let _ = view.update(cx, |this, cx| this.change(|o| f(o, on), cx));
@@ -491,7 +492,14 @@ impl Render for MouseHighlighterSettings {
                 .flex_col()
                 .gap(px(10.0))
                 .child(Self::row(tr(t::MouseHighlighter_AlwaysColor), self.color_button(ColorTarget::Always, enabled, &p, viewport, cx)))
-                .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(Rgba8::rgb(0x808080))).child(tr(t::MouseHighlighter_AlwaysColorHelp)))
+                // `Foreground = Brushes.Gray`, wrapping, in a 13px `TextBlock` whose lines Avalonia rounds up to whole
+                // pixels (18, not 17.3: the rows after it would sit a pixel high).
+                .child(
+                    sharex_ui::size_to_content::text_block(13.0, Theme::get(cx).line_height)
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(hsla(Rgba8::rgb(0x808080)))
+                        .child(tr(t::MouseHighlighter_AlwaysColorHelp)),
+                )
                 .child(self.number(Number::Radius, enabled, &p, cx))
                 .child(self.number(Number::FadeDelay, enabled, &p, cx))
                 .child(self.number(Number::FadeDuration, enabled, &p, cx))
