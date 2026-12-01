@@ -67,19 +67,23 @@ pub(crate) fn footer_height(scale: f32) -> f64 {
 /// (`RoundLayoutSizeUp`), centred in the room above the footer (the `Border` that clips it), and its origin rounded
 /// half to even (`RoundLayoutPoint`, .NET `Math.Round`). An explicit size wins over a smaller room, so a picture
 /// larger than the room stays centred and is cut on both sides. `panel` is the panel's size as laid out, which is
-/// already whole device pixels.
+/// already whole device pixels. The arithmetic is Avalonia's, in logical `f64` pixels, so its rounding of halves
+/// that land a hair off (163.49999999999997 at 125%) comes out the same.
 pub(crate) fn preview_fit(fixed: i32, panel: (f32, f32), sprite: (i32, i32), scale: f32) -> PreviewFit {
     let scale = scale as f64;
-    // The panel in whole device pixels, and its size in logical pixels as Avalonia has it (GPUI's `f32` is a little
-    // off at scales like 125%: 369 / 1.25 is 295.20001).
-    let panel = ((panel.0 as f64 * scale).round().max(0.0), (panel.1 as f64 * scale).round().max(0.0));
-    let zoom = preview_zoom(fixed, (panel.0 / scale, panel.1 / scale), sprite);
-    // In device pixels.
-    let (w, h) = (device_up(sprite.0 as f64 * zoom, scale), device_up(sprite.1 as f64 * zoom, scale));
-    let room = (panel.0, (panel.1 - device_up(FOOTER, scale)).max(0.0));
-    let (x, y) = (((room.0 - w) / 2.0).round_ties_even(), ((room.1 - h) / 2.0).round_ties_even());
+    // The panel's `Bounds`: its whole device pixels over the scale (GPUI's `f32` is a little off at scales like 125%:
+    // 369 / 1.25 is 295.20001).
+    let panel = ((panel.0 as f64 * scale).round().max(0.0) / scale, (panel.1 as f64 * scale).round().max(0.0) / scale);
+    let zoom = preview_zoom(fixed, panel, sprite);
+    let up = |v: f64| device_up(v, scale) / scale;
+    let round = |v: f64| (v * scale).round_ties_even() / scale;
+    let (w, h) = (up(sprite.0 as f64 * zoom), up(sprite.1 as f64 * zoom));
+    // The DockPanel gives the footer its rounded-up height and the clipping border the rest, which its arrange
+    // rounds up again.
+    let room = (up(panel.0), up((panel.1 - up(FOOTER)).max(0.0)));
+    let (x, y) = (round((room.0 - w) / 2.0), round((room.1 - h) / 2.0));
     let percent = format!("{}%", crate::documents::format_number(zoom * 100.0, 0));
-    PreviewFit { percent, fitted: fixed <= 0, image: (x / scale, y / scale, w / scale, h / scale) }
+    PreviewFit { percent, fitted: fixed <= 0, image: (x, y, w, h) }
 }
 
 impl PixelEditorWindow {
@@ -284,12 +288,16 @@ mod tests {
         // at 300% is 120 × 90, at (124.5 → 124, 21).
         let scale = 1.25;
         let fit = preview_fit(0, (369.0 / scale, 165.0 / scale), (32, 24), scale);
-        let device = |v: f64| v * scale as f64;
+        let device = |v: f64| (v * scale as f64).round();
         assert_eq!((device(fit.image.0), device(fit.image.1), device(fit.image.2), device(fit.image.3)), (124.0, 21.0, 120.0, 90.0));
         assert_eq!(device(footer_height(scale)), 33.0);
         // Limited by the width: (295.2 − 12) / 2000 makes 2000 px 354 device pixels wide, at (369 − 354) / 2 = 7.5 → 8.
         let fit = preview_fit(0, (369.0 / scale, 165.0 / scale), (2000, 40), scale);
         assert_eq!((device(fit.image.0), device(fit.image.2)), (8.0, 354.0));
+        // 33 px at 100% is 42 device pixels; Avalonia centres in logical pixels, (295.2 − 33.6) / 2 = 130.79999999999998,
+        // 163.49999999999997 device pixels, which rounds to 163 (not the 164 an exact 163.5 would give).
+        let fit = preview_fit(1, (369.0 / scale, 165.0 / scale), (33, 33), scale);
+        assert_eq!((device(fit.image.0), device(fit.image.2)), (163.0, 42.0));
     }
 
     #[test]
