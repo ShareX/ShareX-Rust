@@ -116,6 +116,12 @@ fn style(italic: bool) -> Style {
     if italic { Style::Italic } else { Style::Normal }
 }
 
+/// Whether [`families`] has `family`, ignoring case as fontconfig does.
+fn listed(family: &str) -> bool {
+    let family = family.to_lowercase();
+    families().iter().any(|f| f.to_lowercase() == family)
+}
+
 /// The installed families, ordered as .NET's `StringComparer.OrdinalIgnoreCase` orders them
 /// (`SKFontManager.Default.FontFamilies`, as the Type tools list them): the system font manager's families where it
 /// lists them (DirectWrite on Windows; on Linux every family name of every font fontconfig has, so a font's legacy,
@@ -242,9 +248,10 @@ impl Font {
 
     /// Whether a family is installed under that name (for the system font manager where it decides, DirectWrite on
     /// Windows). A family fontconfig only substitutes is not: it matches Arial to Liberation Sans through its metric
-    /// aliases, which [`Font::new`] draws with, as Skia does, but Arial isn't installed (#997).
+    /// aliases, which [`Font::new`] draws with, as Skia does, but Arial isn't installed (#997). So where fontconfig
+    /// matches, the family must also be in its list of family names.
     pub fn family_exists(family: &str) -> bool {
-        resolve(family, false, false).is_some() && families().iter().any(|f| f.eq_ignore_ascii_case(family))
+        resolve(family, false, false).is_some() && (!sys::matches_through_aliases() || listed(family))
     }
 
     /// The revision of the font file this font draws with (`head.fontRevision`, 16.16 fixed point), to tell versions of
@@ -673,10 +680,10 @@ mod tests {
     #[test]
     fn a_family_fontconfig_only_substitutes_is_not_installed() {
         // On a Linux machine without Arial, fontconfig's metric aliases match it to Liberation Sans; the tests that
-        // compare text with C#'s Arial must then skip (#997). A family is installed when the font list has its name.
-        for family in ["Arial", "Times New Roman", "Courier New", "Helvetica", "Segoe UI"] {
-            if Font::family_exists(family) {
-                assert!(families().iter().any(|f| f.eq_ignore_ascii_case(family)), "{family} exists but isn't in the font list");
+        // compare text with C#'s Arial must then skip (#997). Where no such alias resolves, there is nothing to check.
+        for family in ["Arial", "Times New Roman", "Courier New", "Helvetica"] {
+            if sys::matches_through_aliases() && resolve(family, false, false).is_some() && !listed(family) {
+                assert!(!Font::family_exists(family), "{family} is only fontconfig's substitute here");
             }
         }
     }

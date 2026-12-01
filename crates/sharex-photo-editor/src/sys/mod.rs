@@ -162,6 +162,12 @@ pub(crate) fn font_families() -> Option<Vec<String>> {
     None
 }
 
+/// Whether the system font manager matches a family through aliases to another family's face: fontconfig does (its
+/// metric aliases give Liberation Sans for Arial); DirectWrite matches only a family's own names.
+pub(crate) fn matches_through_aliases() -> bool {
+    cfg!(all(unix, not(target_vendor = "apple"), not(target_os = "android")))
+}
+
 /// Whether .NET's `StringComparer.OrdinalIgnoreCase` there compares by Unicode scalar with surrogate pairs last (ICU,
 /// as on Linux) rather than by UTF-16 code unit (NLS, which the ShareX host turns on for Windows).
 pub(crate) fn ordinal_ignore_case_by_scalar() -> bool {
