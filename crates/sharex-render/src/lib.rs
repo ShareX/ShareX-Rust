@@ -13,7 +13,7 @@ pub mod sk_path;
 mod sys;
 pub mod text;
 
-use effects::{blur_alpha, blur_reach, crop, gaussian_blur, highlight, pixelate, pixmap_from_rgba, radius_to_sigma};
+use effects::{blur_reach, crop, gaussian_blur, highlight, pixelate, pixmap_from_rgba, radius_to_sigma};
 use image::RgbaImage;
 use sharex_annotate::{Annotation, Document, IntRect, Kind, Point, Rect, Rgba8, TextMeasure};
 use shapes::{outline, region_path, step_path, Figure};
@@ -613,33 +613,65 @@ fn draw_shadow(target: &mut Pixmap, view: View, shadow: &sharex_annotate::Shadow
     if !(x1 > x0 && y1 > y0) {
         return;
     }
-    let Some(mut layer) = Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32) else { return };
+    let (lw, lh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    // The memory is kept between frames and cleared rather than allocated, so a shape dragged with its shadow doesn't
+    // fault in fresh pages every frame. It is taken out while in use, so a shadow drawn inside `paint` would only
+    // allocate its own.
+    let mut scratch = SHADOW_SCRATCH.take();
+    let mut data = std::mem::take(&mut scratch.layer);
+    data.clear();
+    data.resize(lw * lh * 4, 0);
+    let Some(mut layer) = tiny_skia::IntSize::from_wh(lw as u32, lh as u32).and_then(|size| Pixmap::from_vec(data, size)) else { return };
     paint(&mut layer, offset.post_translate(-x0, -y0));
-    let coverage = blur_alpha(&layer, sigma);
+    effects::blur_alpha_into(&layer, sigma, &mut scratch.coverage, &mut scratch.tmp);
+    scratch.layer = layer.take();
     // Tint: keep the coverage, take the shadow color, one premultiplied color per coverage value.
     let c = shadow.color;
     let opacity = (shadow.opacity.clamp(0.0, 1.0) * c.a as f32 / 255.0).clamp(0.0, 1.0);
-    let tint: Vec<[u16; 4]> = (0..=255u8)
-        .map(|a| {
-            let p = tiny_skia::ColorU8::from_rgba(c.r, c.g, c.b, (a as f32 * opacity).round() as u8).premultiply();
-            [p.red(), p.green(), p.blue(), p.alpha()].map(u16::from)
-        })
-        .collect();
-    // Source over, as tiny-skia blends (`s + div255(d * (255 - sa))`), only where the shadow covers something.
-    let (tw, lw) = (target.width() as usize, layer.width() as usize);
-    let pixels = target.pixels_mut();
-    for (y, row) in coverage.chunks_exact(lw).enumerate() {
-        let start = (y0 as usize + y) * tw + x0 as usize;
-        for (d, &a) in pixels[start..start + lw].iter_mut().zip(row) {
-            let s = tint[a as usize];
-            if s[3] == 0 {
-                continue;
+    let tint: [[u16; 4]; 256] = std::array::from_fn(|a| {
+        let p = tiny_skia::ColorU8::from_rgba(c.r, c.g, c.b, (a as f32 * opacity).round() as u8).premultiply();
+        [p.red(), p.green(), p.blue(), p.alpha()].map(u16::from)
+    });
+    // Source over, as tiny-skia blends (`s + div255(d * (255 - sa))`), only where the shadow covers something. Both
+    // colors are premultiplied, so no channel of the result passes its alpha or 255.
+    let tw = target.width() as usize;
+    let coverage = &scratch.coverage[..lw * lh];
+    let rows = &mut target.data_mut()[y0 as usize * tw * 4..(y0 as usize + lh) * tw * 4];
+    effects::par_bands(rows, tw * 4, lh, lw * lh, |first, rows| {
+        for (row, cover) in rows.chunks_exact_mut(tw * 4).zip(coverage[first * lw..].chunks_exact(lw)) {
+            for (d, &a) in row[x0 as usize * 4..][..lw * 4].as_chunks_mut::<4>().0.iter_mut().zip(cover) {
+                let s = tint[a as usize];
+                if s[3] == 0 {
+                    continue;
+                }
+                let inv = 255 - s[3];
+                for (d, s) in d.iter_mut().zip(s) {
+                    *d = (s + ((*d as u16 * inv + 255) >> 8)) as u8;
+                }
             }
-            let inv = 255 - s[3];
-            let over = |s: u16, d: u8| (s + ((d as u16 * inv + 255) >> 8)) as u8;
-            *d = tiny_skia::PremultipliedColorU8::from_rgba(over(s[0], d.red()), over(s[1], d.green()), over(s[2], d.blue()), over(s[3], d.alpha())).unwrap_or(*d);
         }
+    });
+    if lw * lh <= ShadowScratch::MAX_KEPT {
+        SHADOW_SCRATCH.set(scratch);
     }
+}
+
+/// Memory [`draw_shadow`] keeps between calls on a thread: the layer's pixels and the blur's buffers.
+#[derive(Default)]
+struct ShadowScratch {
+    layer: Vec<u8>,
+    coverage: Vec<u8>,
+    tmp: Vec<u8>,
+}
+
+impl ShadowScratch {
+    /// The most pixels whose memory is kept: a 2560 x 1440 shadow, 22 MB in all. A larger one gives its memory back
+    /// after drawing rather than hold it while the app sits in the tray.
+    const MAX_KEPT: usize = 2560 * 1440;
+}
+
+thread_local! {
+    static SHADOW_SCRATCH: std::cell::Cell<ShadowScratch> = std::cell::Cell::new(ShadowScratch::default());
 }
 
 /// How far a stroke reaches outside its path: half its width, more at miter joins and square caps.
@@ -746,6 +778,38 @@ mod tests {
                 let differ = expected.pixels().iter().zip(actual.pixels()).filter(|(x, y)| x != y).count();
                 assert_eq!(differ, 0, "{:?} at scale {}: {differ} pixels differ", a.tool, view.scale);
             }
+        }
+    }
+
+    #[test]
+    fn large_shadows_match_blurring_the_whole_target() {
+        // Shadows big enough to blur and composite on the thread pool, drawn one after another on this thread so each
+        // reuses the memory the one before kept, smaller after larger and larger after smaller.
+        let mut e = Editor::new(RgbaImage::new(900, 700), EditorOptions::default());
+        e.options.shadow = true;
+        // Each press is outside the shapes drawn before it, so it draws rather than selects.
+        for (a, b) in [(Point::new(300.0, 200.0), Point::new(420.0, 300.0)), (Point::new(40.0, 30.0), Point::new(860.0, 650.0)), (Point::new(20.0, 60.0), Point::new(880.0, 690.0))] {
+            e.set_tool(EditorTool::Rectangle);
+            e.press(a, Modifiers::default());
+            e.drag(b, Modifiers::default());
+            e.release(b, Modifiers::default());
+        }
+        assert_eq!(e.document.annotations.len(), 3);
+        e.document.annotations[1].fill_color = Rgba8::rgb(0x2080FF);
+        if let Some(s) = e.document.annotations[2].shadow.as_mut() {
+            s.blur_radius = 30.0;
+            s.color = Rgba8::argb(0xC0103050);
+        }
+        for i in [1, 0, 2] {
+            let a = e.document.annotations[i].clone();
+            let mut r = Renderer::new();
+            let mut expected = Pixmap::new(900, 700).unwrap();
+            expected.fill(Color::WHITE);
+            let mut actual = expected.clone();
+            whole_target_shadow(&mut r, &mut expected, &e, &a, View::identity());
+            r.draw(&mut actual, &e.document, [&a], View::identity(), &|a| e.step_radius(a));
+            let differ = expected.pixels().iter().zip(actual.pixels()).filter(|(x, y)| x != y).count();
+            assert_eq!(differ, 0, "{differ} pixels differ");
         }
     }
 
