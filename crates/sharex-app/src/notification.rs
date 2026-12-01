@@ -1027,8 +1027,9 @@ fn count_body_lines(text: &str, width: f32, cx: &App) -> usize {
     wrap_text(text, width, BODY_MAX_LINES + 1, |paragraph| pen_positions(paragraph, &font, 13.0, &shaper)).1.len().max(1)
 }
 
-/// Avalonia's paragraphs, the text between its required line breaks (CR LF, CR, LF, VT, FF, NEL, LS and PS). A line
-/// break that ends the text starts no line of its own: measured on the reference, "One line\n" is a one-line card.
+/// Avalonia's paragraphs, the text between its required line breaks (CR LF, CR, LF, VT, FF, NEL, LS and PS). A text
+/// that ends with a line break has an empty paragraph after it, as `TextLayout.CreateTextLines` adds an empty line
+/// (measured on the reference: "One line\n" makes a card two body lines tall).
 fn paragraphs(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -1042,9 +1043,7 @@ fn paragraphs(text: &str) -> Vec<&str> {
             }
         }
     }
-    if start < text.len() || out.is_empty() {
-        out.push(&text[start..]);
-    }
+    out.push(&text[start..]);
     out
 }
 
@@ -1062,13 +1061,14 @@ fn pen_positions(paragraph: &str, font: &gpui::Font, size: f32, shaper: &gpui::W
 }
 
 /// Where Avalonia ends the lines of one paragraph wrapped at `width` (`TextFormatterImpl.PerformTextWrapping`), as
-/// byte ranges that keep the spaces hanging past the width. `pen` is [`pen_positions`]. At most `limit` lines.
+/// byte ranges that keep the spaces hanging past the width. `pen` is [`pen_positions`]. `last` is the text's last
+/// paragraph, the only one no line break ends. At most `limit` lines.
 ///
 /// Each line takes the clusters whose advances fit the width (`MeasureLength`), or its first cluster when none does,
 /// and ends at the last UAX #14 break opportunity whose text, without the spaces before the break, fits: spaces after
 /// the last word hang past the width, and a word that doesn't fit goes down whole, leaving a short word before it alone.
 /// Only a line with no opportunity in reach (an over-long word, a path without spaces) breaks at what fits.
-fn wrap_paragraph(paragraph: &str, pen: &[(usize, f32)], width: f32, limit: usize) -> Vec<(usize, usize)> {
+fn wrap_paragraph(paragraph: &str, pen: &[(usize, f32)], width: f32, last: bool, limit: usize) -> Vec<(usize, usize)> {
     let x_at = |i: usize| pen.get(pen.partition_point(|p| p.0 < i)).or(pen.last()).map_or(0.0, |p| p.1);
     let mut lines = Vec::new();
     let mut start = 0;
@@ -1085,9 +1085,10 @@ fn wrap_paragraph(paragraph: &str, pen: &[(usize, f32)], width: f32, limit: usiz
         let mut after = pen.iter().filter(|p| p.0 > start).map(|&(b, x)| (b - start, x - x0));
         let fit = after.clone().take_while(|p| p.1 <= width + 0.001).last().map(|p| p.0);
         let fit = fit.unwrap_or_else(|| after.next().map_or(rest.len(), |p| p.0));
-        // Up to the paragraph's end, when only spaces after it overflow: they hang too (measured on the reference, "abc"
-        // and 120 spaces is a one-line card).
-        let mut end = rest.len();
+        // When only spaces after the paragraph's last word overflow, the required break after them is within reach and
+        // they hang; at the end of the text there is none, so the line stops where they stop fitting and the rest of
+        // them make lines of their own (measured on the reference: "abc" and 120 spaces make a card two lines tall).
+        let mut end = if last { fit } else { rest.len() };
         let mut previous = None;
         for (wrap, _) in unicode_linebreak::linebreaks(rest) {
             let measure = rest[..wrap].trim_end_matches(' ').len();
@@ -1113,7 +1114,8 @@ fn wrap_text(text: &str, width: f32, limit: usize, mut pen: impl FnMut(&str) -> 
         if lines.len() >= limit {
             break;
         }
-        let wrapped = wrap_paragraph(paragraph, &pen(paragraph), width, limit - lines.len());
+        let last = p + 1 == paragraphs.len();
+        let wrapped = wrap_paragraph(paragraph, &pen(paragraph), width, last, limit - lines.len());
         lines.extend(wrapped.into_iter().map(|(start, end)| (p, start, end)));
     }
     (paragraphs, lines)
@@ -2385,9 +2387,12 @@ mod tests {
             body(cjk),
             ["スクリーンショットを保存しました。ファイルは「ドキュメント」フォ", "ルダーにあります。画像をアップロードしています、しばらくお待ち", "ください。截图已保存到文件夹，正在上传图片。"]
         );
-        // Line breaks, a trailing one starting no line, and spaces hanging at the end: one line each.
-        assert_eq!(body("One line\n"), ["One line"]);
-        assert_eq!(body(&format!("abc{}", " ".repeat(120))), ["abc"]);
+        // A line break at the end adds an empty line, and so do spaces at the end that don't fit: both cards are two
+        // body lines tall on the reference.
+        assert_eq!(body("One line\n"), ["One line", ""]);
+        assert_eq!(body(&format!("abc{}", " ".repeat(120))), ["abc", ""]);
+        // Six lines and a line break: still six lines on the card, the sixth whole.
+        assert_eq!(clamped("1\n2\n3\n4\n5\n6\n", 13.0, width, BODY_MAX_LINES, true), "1\n2\n3\n4\n5\n6");
         // Six lines, the sixth cut by words (`WordEllipsis`).
         let words: Vec<String> = (1..=40).map(|n| format!("word{n}")).collect();
         let words = words.join(" ");
@@ -2440,10 +2445,8 @@ mod tests {
     #[test]
     fn paragraphs_end_at_every_required_break() {
         assert_eq!(paragraphs("a\r\nb\rc\nd\u{2028}e\u{0C}f"), ["a", "b", "c", "d", "e", "f"]);
-        // A line break that ends the text starts no line ("One line\n" is one line on the reference), while a blank line
-        // is a paragraph of its own.
-        assert_eq!(paragraphs("a\n"), ["a"]);
-        assert_eq!(paragraphs("a\n\n"), ["a", ""]);
+        // A line break at the end leaves an empty last line, and a blank line is a paragraph of its own.
+        assert_eq!(paragraphs("a\n"), ["a", ""]);
         assert_eq!(paragraphs("a\n\nb"), ["a", "", "b"]);
         assert_eq!(paragraphs(""), [""]);
     }
@@ -2459,10 +2462,10 @@ mod tests {
         assert_eq!(mono("i ABCDEFGHIJ", 5.0), ["i ", "ABCDE", "FGHIJ"]);
         // Nothing fits: the first character on each line.
         assert_eq!(mono("abc", 0.0), ["a", "b", "c"]);
-        // Spaces at the end of a paragraph hang too, before a line break and at the end of the text ("abc" and 120
-        // spaces is one line on the reference).
+        // Spaces at the end of a paragraph hang before a line break, while at the end of the text the line stops
+        // where they stop fitting and the rest of them make a line of their own.
         assert_eq!(mono("abcd   \nx", 5.0), ["abcd   ", "x"]);
-        assert_eq!(mono("abcd   ", 5.0), ["abcd   "]);
+        assert_eq!(mono("abcd   ", 5.0), ["abcd ", "  "]);
         // An empty paragraph is one empty line.
         assert_eq!(mono("a\n\nb", 5.0), ["a", "", "b"]);
     }
