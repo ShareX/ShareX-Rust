@@ -578,6 +578,19 @@ impl PhotoEditorWindow {
         self.with_tools(window, cx, |m, h| m.select(h, id));
     }
 
+    /// The tools, once a manager is made.
+    pub(crate) fn tools_manager(&self) -> Option<&ToolManager> {
+        self.tools.manager.as_ref()
+    }
+
+    /// `RebuildToolbar`: the toolbar's groups from the settings' layout and hidden tools (`ApplyLayout`).
+    pub(crate) fn apply_toolbar_layout(&mut self) {
+        let toolbar: Vec<Vec<String>> = self.settings.toolbar.iter().map(|g| g.tools.clone()).collect();
+        if let Some(m) = self.tools.manager.as_mut() {
+            m.apply_layout(&toolbar, &self.settings.hidden_tools);
+        }
+    }
+
     /// Runs `f` with the manager and the window as its host for document `doc`; what the tools asked for comes back.
     fn run_tools<R>(&mut self, doc: Option<usize>, f: impl FnOnce(&mut ToolManager, &mut dyn EditorHost) -> R) -> (R, Effects) {
         // The document's size is the document's (a crop changes it before the canvas is drawn again).
