@@ -185,6 +185,19 @@ pub fn tooltip_origin(anchor: (f32, f32, f32, f32), size: (f32, f32), area: (f32
     (x, y.min(y1 - h).max(y0))
 }
 
+/// The toolbar's tooltip style: the theme's, SemiBold for the title handle (see `sharex_ui::tooltip`).
+fn tooltip_style(title: bool, cx: &App) -> sharex_ui::tooltip::TooltipStyle {
+    let style = sharex_ui::tooltip::TooltipStyle::theme(sharex_ui::Theme::get(cx));
+    if title { style.with_weight(gpui::FontWeight::SEMIBOLD) } else { style }
+}
+
+/// The desktop pixel a tooltip window goes to for a position `v` worked out in desktop pixels: Avalonia's popup takes
+/// the whole part (`(int)devicePoint.X`), so a tooltip centred at a half pixel goes to the pixel before it (measured:
+/// "Capture region" centred at 904.5 is at 904), allowing a thousandth for float drift.
+fn popup_pixel(v: f32) -> i32 {
+    if v >= 0.0 { (v + 1e-3).floor() as i32 } else { (v - 1e-3).ceil() as i32 }
+}
+
 /// The monitors in desktop pixels, with their work areas where the system reports them.
 pub(crate) fn screens() -> Vec<Screen> {
     let work_areas = crate::sys::monitor_work_areas();
@@ -573,8 +586,10 @@ impl ActionsToolbarWindow {
 
     /// Opens the tooltip over the item at `anchor_x` (from the window's left edge, logical pixels).
     fn open_tooltip(&mut self, text: SharedString, anchor_x: f32, anchor_w: f32, window: &mut Window, cx: &mut Context<Self>) {
-        // The tooltip's box in the shared style, one line.
-        let tip = sharex_ui::tooltip::measure(&text, window, cx);
+        // The tooltip's box in the shared style, one line: SemiBold on the title handle, a `Border`, Regular on the
+        // buttons (measured on the C# toolbar: the title's tip 223 wide, "Capture region" 105, as ours now).
+        let style = tooltip_style(self.hovered == Some(TITLE_KEY), cx);
+        let tip = sharex_ui::tooltip::measure_styled(&text, &style, window, cx);
         let anchor_y = FRAME_BORDER + FRAME_PADDING;
         let (bounds, physical, display_id) = match crate::platform::window_rect(window) {
             Some((wx, wy, _, _)) => {
@@ -585,7 +600,7 @@ impl ActionsToolbarWindow {
                     (sc.bounds.x as f32, sc.bounds.y as f32, sc.bounds.width as f32, sc.bounds.height as f32)
                 });
                 let (x, y) = tooltip_origin(anchor, tip_px, area);
-                let rect = (x.round() as i32, y.round() as i32, tip_px.0.ceil() as i32, tip_px.1.ceil() as i32);
+                let rect = (popup_pixel(x), popup_pixel(y), tip_px.0.ceil() as i32, tip_px.1.ceil() as i32);
                 // On the toolbar's monitor, which the tooltip was kept inside, so placing it exactly does not move it
                 // to another monitor.
                 let (bounds, display) = placement((wx, wy), size(px(tip.0), px(tip.1)), cx)
@@ -609,7 +624,7 @@ impl ActionsToolbarWindow {
         // The kept window: new text, then moved and shown after this event (it may go to another monitor).
         if let (Some(rect), Some(t)) = (physical, cx.default_global::<OpenToolbar>().tooltip) {
             let native = t.update(cx, |view, window, cx| {
-                view.content = Some(sharex_ui::tooltip::Tooltip::content(text.clone(), window, cx));
+                view.content = Some(sharex_ui::tooltip::Tooltip::content_styled(text.clone(), style.clone(), window, cx));
                 cx.notify();
                 crate::platform::native_handle(window)
             });
@@ -637,7 +652,7 @@ impl ActionsToolbarWindow {
             // A plain popup without the Windows 11 frame, where GPUI placed it; it never takes the focus. Its exact
             // place and size follow after this event.
             crate::platform::make_menu_popup(window, false, None, cx);
-            let content = Some(sharex_ui::tooltip::Tooltip::content(text, window, cx));
+            let content = Some(sharex_ui::tooltip::Tooltip::content_styled(text, style, window, cx));
             cx.new(|_| TooltipWindow { content })
         });
         match opened {
@@ -1127,5 +1142,15 @@ mod tests {
         // Kept inside the monitor horizontally.
         assert_eq!(tooltip_origin((1900.0, 500.0, 20.0, 34.0), (80.0, 26.0), area), (1840.0, 470.0));
         assert_eq!(tooltip_origin((0.0, 500.0, 20.0, 34.0), (80.0, 26.0), area), (0.0, 470.0));
+    }
+
+    #[test]
+    fn a_tooltip_centred_at_a_half_pixel_goes_to_the_pixel_before_it() {
+        // The C# toolbar's first button (x 940..973 on screen) and its 105px "Capture region" tooltip: 904, not 905.
+        let (x, _) = tooltip_origin((940.0, 523.0, 34.0, 34.0), (105.0, 32.0), (0.0, 0.0, 1920.0, 1032.0));
+        assert_eq!((x, popup_pixel(x)), (904.5, 904));
+        // Whole pixels stay where they are, a hair under one included; left of the primary monitor it goes toward 0.
+        assert_eq!((popup_pixel(904.0), popup_pixel(903.9999)), (904, 904));
+        assert_eq!(popup_pixel(-904.5), -904);
     }
 }
