@@ -24,7 +24,11 @@ use sharex_tools::image_watermark::{
     self as watermark, ImageWatermarkOptions, ImageWatermarkOutputFormat as Format, ImageWatermarkPosition as Position,
     ImageWatermarkType as WatermarkType,
 };
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// The text and background colors' picker: `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
+/// (`ImageWatermarkWindow.axaml:102`, `:170`).
+const COLOR_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
@@ -558,7 +562,7 @@ impl ImageWatermarkWindow {
             cx.notify();
             return;
         }
-        let picker = cx.new(|cx| ColorPicker::new(self.picker_color(which), window, cx).rgb_only());
+        let picker = cx.new(|cx| ColorPicker::new(self.picker_color(which), window, cx).kind(COLOR_PICKER));
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 // `IsAlphaEnabled="False"`: the colour is always opaque.
@@ -1139,6 +1143,11 @@ impl Render for ImageWatermarkWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_pickers_have_no_alpha_and_no_eyedropper() {
+        assert!(!COLOR_PICKER.has_alpha() && !COLOR_PICKER.has_eyedropper());
+    }
 
     #[test]
     fn combos_list_the_view_model_options() {

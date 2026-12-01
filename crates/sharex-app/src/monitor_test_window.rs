@@ -17,7 +17,17 @@ use sharex_region::overlay::{layer_shell_unsupported, overlay_style, overlay_win
 use sharex_l10n::{tools as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::monitor_test::{self as mt, GradientDirection, ImageKey, Mode, MonitorTest, MotionDirection, Pattern};
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// The picker of a color: a `ColorView` in a `Button.Flyout` (`MonitorTestWindow.axaml:136`, `:182`, `:196`), which has
+/// no eyedropper. The gradient colors keep their alpha. `RgbColor`'s setter drops it, so the RGB picker has no alpha
+/// bar either (a difference from C#, whose bar snaps back to opaque: `DIFFERENCES.md`).
+fn picker_kind(target: ColorTarget) -> ColorPickerKind {
+    match target {
+        ColorTarget::Rgb => ColorPickerKind::FlyoutViewOpaque,
+        ColorTarget::GradientStart | ColorTarget::GradientEnd => ColorPickerKind::FlyoutView,
+    }
+}
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{fields, form::combo_list_weighted, hsla, slider::Slider, Theme};
 use std::sync::Arc;
@@ -351,14 +361,8 @@ impl MonitorTestWindow {
             cx.notify();
             return;
         }
-        // `ColorView` has no eyedropper. The gradient colors keep their alpha. `RgbColor`'s setter drops it, so the RGB
-        // picker has no alpha bar either: one would only make the picker translucent while the pattern stays opaque.
         let color = rgba8(self.color(target));
-        let picker = cx.new(|cx| {
-            // In a `Button.Flyout` (MonitorTestWindow.axaml:134, :180, :194).
-            let picker = ColorPicker::new(color, window, cx).in_button_flyout();
-            if target == ColorTarget::Rgb { picker.rgb_only() } else { picker.without_eyedropper() }
-        });
+        let picker = cx.new(|cx| ColorPicker::new(color, window, cx).kind(picker_kind(target)));
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, _, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 let c = [c.r, c.g, c.b, c.a];
@@ -785,6 +789,16 @@ impl Render for MonitorTestWindow {
 mod tests {
     use super::*;
     use sharex_capture::PixelRect;
+
+    #[test]
+    fn pickers_are_color_views_without_an_eyedropper() {
+        for target in [ColorTarget::Rgb, ColorTarget::GradientStart, ColorTarget::GradientEnd] {
+            let kind = picker_kind(target);
+            assert!(!kind.has_eyedropper() && kind.in_button_flyout(), "{target:?}");
+            // Only the RGB color drops its alpha.
+            assert_eq!(kind.has_alpha(), target != ColorTarget::Rgb, "{target:?}");
+        }
+    }
 
     fn monitor(x: i32, primary: bool) -> MonitorInfo {
         MonitorInfo { name: String::new(), primary, bounds: PixelRect { x, y: 0, width: 100, height: 100 }, scale_factor: 1.0, logical: (x as f32, 0.0, 100.0, 100.0) }

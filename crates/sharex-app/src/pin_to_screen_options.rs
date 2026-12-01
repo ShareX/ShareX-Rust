@@ -13,7 +13,11 @@ use sharex_core::ContentAlignment;
 use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::Palette;
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// The border and background colors' picker: a bare `ColorView` in a `Button.Flyout`
+/// (`PinToScreenOptionsWindow.axaml:82`, `:89`). `ColorView` has alpha and no eyedropper.
+const COLOR_PICKER: ColorPickerKind = ColorPickerKind::FlyoutView;
 use sharex_ui::controls::disabled_foreground;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{dialog, fields, form, hsla, icon, Theme};
@@ -255,8 +259,7 @@ impl OptionsWindow {
             return;
         }
         let color = if target == ColorTarget::Border { self.options.border_color.0 } else { self.options.background_color.0 };
-        // In a `Button.Flyout` (PinToScreenOptionsWindow.axaml:82, :89).
-        let picker = cx.new(|cx| ColorPicker::new(color, window, cx).in_button_flyout());
+        let picker = cx.new(|cx| ColorPicker::new(color, window, cx).kind(COLOR_PICKER));
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, _, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 match target {
@@ -534,6 +537,12 @@ impl Render for OptionsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_picker_has_alpha_and_no_eyedropper() {
+        // #1069: `ColorView` has no eyedropper, and this window ignores `PickFromScreen`.
+        assert!(COLOR_PICKER.has_alpha() && !COLOR_PICKER.has_eyedropper() && COLOR_PICKER.in_button_flyout());
+    }
 
     #[test]
     fn each_number_box_is_named_after_its_label() {
