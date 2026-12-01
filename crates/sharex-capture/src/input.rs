@@ -1,7 +1,8 @@
 //! Sending input to other windows (`InputHelpers`, `WindowInfo.Activate`), for Scrolling capture.
 //!
-//! Windows sends input with `SendInput` and `WM_VSCROLL`, as ShareX does. The other platforms return `false` for now:
-//! the C# app sends input on Windows only.
+//! Windows sends input with `SendInput` and `WM_VSCROLL`, as ShareX does (the C# app sends input on Windows only).
+//! X11 sessions send it with XTEST and macOS with Quartz events; neither has a scroll bar message. Wayland returns
+//! `false`: input to other windows needs the RemoteDesktop portal there.
 
 /// The keys Scrolling capture presses (`VirtualKeyCode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,13 +33,22 @@ pub fn number_pad_digit_down(digit: u8) -> Option<bool> {
     }
 }
 
-/// Brings a window to the front (`SetForegroundWindow`). Returns whether it worked.
+/// Brings a window to the front (`SetForegroundWindow`; `_NET_ACTIVE_WINDOW` on X11; its app on macOS). Returns
+/// whether it worked.
 pub fn activate_window(handle: u64) -> bool {
     #[cfg(target_os = "windows")]
     {
         crate::sys::windows::input::activate_window(handle)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::sys::linux::x11::input::activate_window(handle)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::window_by_handle(handle).is_some_and(|(w, _)| crate::sys::macos::input::activate_app(w.pid))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = handle;
         false
@@ -51,7 +61,15 @@ pub fn send_key_press(key: Key) -> bool {
     {
         crate::sys::windows::input::send_key_press(key)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::sys::linux::x11::input::send_key_press(key)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::sys::macos::input::send_key_press(key)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = key;
         false
@@ -64,14 +82,22 @@ pub fn send_mouse_wheel(delta: i32) -> bool {
     {
         crate::sys::windows::input::send_mouse_wheel(delta)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::sys::linux::x11::input::send_mouse_wheel(delta)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::sys::macos::input::send_mouse_wheel(delta)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = delta;
         false
     }
 }
 
-/// Sends a vertical scroll bar command to a window (`WM_VSCROLL`).
+/// Sends a vertical scroll bar command to a window (`WM_VSCROLL`). Windows only: `false` elsewhere.
 pub fn send_scroll_message(handle: u64, command: ScrollCommand) -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -84,7 +110,15 @@ pub fn send_scroll_message(handle: u64, command: ScrollCommand) -> bool {
     }
 }
 
-/// Whether this platform can send input to other windows, which Scrolling capture needs.
+/// Whether this platform can send input to other windows, which Scrolling capture needs: Windows, macOS (with the
+/// Accessibility permission) and X11 sessions.
 pub fn supported() -> bool {
-    cfg!(target_os = "windows")
+    #[cfg(target_os = "linux")]
+    {
+        crate::sys::linux::x11::input::available()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(any(target_os = "windows", target_os = "macos"))
+    }
 }
