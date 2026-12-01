@@ -6,8 +6,7 @@
 //! `uniform_list`; its scroll handle is the one it tracks (`track_scroll`), and one of those calls must take the same
 //! handle in the same file.
 //!
-//! The Photo editor and its kit shared with the Pixel editor wait for #122, and the Image editor is its own area, so
-//! those crates aren't scanned yet (#958, #959).
+//! The Image editor (`sharex-editor`) is its own area and isn't scanned yet (#959).
 
 use std::path::{Path, PathBuf};
 

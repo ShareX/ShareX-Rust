@@ -196,6 +196,12 @@ impl PhotoEditorWindow {
         out
     }
 
+    /// Whether one of the flyout's own controls has the keyboard ([`Self::brush_focus_order`]); its keys are the
+    /// flyout's then, and not while the preset list's scroll bar menu has them.
+    fn brush_has_keyboard(&self, window: &Window) -> bool {
+        self.brush_focus_order().iter().any(|h| h.is_focused(window))
+    }
+
     /// Tab and Shift+Tab go round the flyout's controls (a popup is a focus scope of its own).
     fn brush_tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut order = self.brush_focus_order();
@@ -305,7 +311,7 @@ impl PhotoEditorWindow {
                         .occlude()
                         // Escape closes the flyout (light dismiss) and gives the keyboard back to the window.
                         .capture_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, window, cx| {
-                            if e.keystroke.key == "escape" {
+                            if e.keystroke.key == "escape" && v.brush_has_keyboard(window) {
                                 cx.stop_propagation();
                                 v.close_brush_picker_in(window, cx);
                                 cx.notify();
@@ -313,12 +319,16 @@ impl PhotoEditorWindow {
                         }))
                         // Tab stays in the flyout: before the window's own Tab (`TogglePanels`) hears it.
                         .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
-                            cx.stop_propagation();
-                            v.brush_tab(false, window, cx);
+                            if v.brush_has_keyboard(window) {
+                                cx.stop_propagation();
+                                v.brush_tab(false, window, cx);
+                            }
                         }))
                         .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusPreviousControl, window, cx| {
-                            cx.stop_propagation();
-                            v.brush_tab(true, window, cx);
+                            if v.brush_has_keyboard(window) {
+                                cx.stop_propagation();
+                                v.brush_tab(true, window, cx);
+                            }
                         }))
                         .p(px(crate::options_bar::FLYOUT_PADDING))
                         .rounded(px(3.0))
