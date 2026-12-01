@@ -1224,7 +1224,10 @@ impl SettingsView {
                 let id = SharedString::from(format!("{key}-tip"));
                 let control = crate::a11y::with_help(text.clone(), || self.row(key, row, label_width, window, cx));
                 use crate::tooltip::TooltipExt as _;
-                div().id(id).tip(text.clone()).child(control).into_any_element()
+                // SemiBold: the tip is on the row's label and its control, not on a `Button` (measured on the C#
+                // Task settings > Image > PNG compression level: 315 wide, where Regular is narrower).
+                let style = crate::tooltip::TooltipStyle::theme(Theme::get(cx)).with_weight(FontWeight::SEMIBOLD);
+                div().id(id).tip_styled(text.clone(), style).child(control).into_any_element()
             }
             Row::Hint(text) => hint(text.clone(), &p).my(px(self.compact_margin)).into_any_element(),
             Row::Custom(build) => build(window, cx),

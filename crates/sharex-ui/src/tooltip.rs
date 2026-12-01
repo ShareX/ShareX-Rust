@@ -6,6 +6,11 @@
 //! ShareX's C# app gives `ToolTip.Tip` to UI Automation. `.tooltip(|w, cx| Tooltip::view(..))` gives the same look and
 //! placement, with GPUI's own 500 ms delay and no description.
 //!
+//! The text is Regular on a `Button`, whose `Button TextBlock` style ShareX sets to Normal, and SemiBold on anything
+//! else: the tooltip's `TextBlock` is a logical descendant of its control, and ShareX's global `TextBlock` style is
+//! SemiBold (measured on the actions toolbar: the buttons' tips Regular, the title handle's SemiBold, 6px wider).
+//! [`TooltipStyle::theme`] is the button's; [`TooltipStyle::with_weight`] gives the other.
+//!
 //! What GPUI decides differs from Avalonia (DIFFERENCES.md): the tooltip is drawn inside its window, where Avalonia
 //! opens a popup window of its own that can reach past the window's edges; the wheel closes it; and moving straight
 //! from one control to the next waits the full delay again, where Avalonia shows the next tooltip at once
@@ -13,10 +18,12 @@
 
 use crate::{hsla, Theme};
 use gpui::{
-    div, prelude::FluentBuilder, px, AnyView, App, AppContext, Context, FontWeight, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, px, AnyElement, AnyView, App, AppContext, Bounds, Context, FontWeight, IntoElement, ParentElement, Pixels,
+    Point, Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_theme::{Palette, Rgba8};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// `ToolTip.ShowDelay`'s default: how long the pointer rests on a control before its tooltip opens.
@@ -66,8 +73,12 @@ pub fn gpui_placement(pointer: (f32, f32), size: (f32, f32), viewport: (f32, f32
 /// of its own around it: the text's width plus the padding and border, at most the style's `max_width`, and one line
 /// high.
 pub fn measure(text: &SharedString, window: &mut Window, cx: &App) -> (f32, f32) {
+    measure_styled(text, &TooltipStyle::theme(Theme::get(cx)), window, cx)
+}
+
+/// [`measure`] for a box in `style`.
+pub fn measure_styled(text: &SharedString, style: &TooltipStyle, window: &mut Window, cx: &App) -> (f32, f32) {
     let theme = Theme::get(cx);
-    let style = TooltipStyle::theme(theme);
     let font = gpui::Font { weight: style.weight, ..gpui::font(theme.font_family) };
     let run = gpui::TextRun { len: text.len(), font, color: hsla(style.foreground), background_color: None, underline: None, strikethrough: None };
     let width = f32::from(window.text_system().shape_line(text.clone(), px(style.text_size), &[run], None).width).ceil();
@@ -118,6 +129,12 @@ impl TooltipStyle {
             weight: FontWeight::NORMAL,
         }
     }
+
+    /// This style with its text in `weight`: [`FontWeight::SEMIBOLD`] for a tooltip on anything but a `Button` (see the
+    /// module's notes).
+    pub fn with_weight(self, weight: FontWeight) -> Self {
+        Self { weight, ..self }
+    }
 }
 
 /// `SystemChromeMediumLowColor`.
@@ -148,14 +165,116 @@ impl Tooltip {
     pub fn content(text: SharedString, _window: &mut Window, cx: &mut App) -> AnyView {
         cx.new(|_| Tooltip { text, style: None, at_pointer: false }).into()
     }
+
+    /// [`Tooltip::content`] drawn in `style` instead of the theme's.
+    pub fn content_styled(text: SharedString, style: TooltipStyle, _window: &mut Window, cx: &mut App) -> AnyView {
+        cx.new(|_| Tooltip { text, style: Some(style), at_pointer: false }).into()
+    }
+}
+
+/// Where Avalonia puts a tooltip of `size` with `Placement="Right"` for a control at `anchor` (x, y, width, height):
+/// its left edge on the control's right edge and its middle on the control's, moved down by the `VerticalOffset`
+/// that still applies, [`POINTER_OFFSET`]. Measured on the C# Photo editor's Lasso tool (a 32x29 button): the
+/// 299x44 tooltip at the button's right edge, its top 2px above the button's middle.
+pub fn right_placement(anchor: (f32, f32, f32, f32), size: (f32, f32)) -> (f32, f32) {
+    (anchor.0 + anchor.2, anchor.1 + anchor.3 / 2.0 - size.1 / 2.0 + POINTER_OFFSET)
+}
+
+/// How far [`right_of`]'s box starts right of GPUI's tooltip origin (the pointer plus its 1px gap), and how far down
+/// its middle is, for a control at `anchor` and the pointer at `pointer`, so that it lands at [`right_placement`]. A
+/// middle at a half pixel (an odd-height control) is taken a half pixel up, as Avalonia's popup drops the fraction of
+/// its position (measured: the 44px tooltip at 138, not 139, for the Lasso button's middle at 140.5), which also keeps
+/// GPUI from rounding the box's top and bottom apart.
+fn right_offsets(anchor: (f32, f32, f32, f32), pointer: (f32, f32)) -> (f32, f32) {
+    let left = anchor.0 + anchor.2 - (pointer.0 + GPUI_POINTER_GAP);
+    let middle = (anchor.1 + anchor.3 / 2.0 + POINTER_OFFSET).floor() - (pointer.1 + GPUI_POINTER_GAP);
+    (left.max(0.0), middle.max(0.0))
+}
+
+/// The bounds of the control a [`right_of`] tooltip goes beside, as it was last drawn: add [`TipAnchor::tracker`] to
+/// the control (a `relative` element).
+#[derive(Clone, Default)]
+pub struct TipAnchor(Rc<Cell<Option<Bounds<Pixels>>>>);
+
+impl TipAnchor {
+    /// An element over the whole control that keeps its bounds, drawing nothing.
+    pub fn tracker(&self) -> impl IntoElement {
+        let cell = self.0.clone();
+        gpui::canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()
+    }
+}
+
+/// A `.tooltip(..)` builder for `body` placed beside the control as Avalonia's `Placement="Right"` places it
+/// ([`right_placement`]). GPUI places a tooltip from the pointer, which it reads as the builder runs, so the view puts
+/// its box that far from there; a box taller than the room above its middle reaches up past GPUI's origin. GPUI flips
+/// or pushes the tooltip by the view's own size, not the box's, so near the window's bottom edge the box can move up
+/// sooner, or later, than it has to (it stays inside the window either way, D096).
+pub fn right_of(anchor: &TipAnchor, body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let anchor = anchor.0.clone();
+    let body: TipBody = Rc::new(body);
+    move |window, cx| {
+        let (pointer, at, body) = (window.mouse_position(), anchor.get(), body.clone());
+        cx.new(|_| RightTip { pointer, at, body }).into()
+    }
+}
+
+/// What a [`right_of`] tooltip draws.
+type TipBody = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+struct RightTip {
+    pointer: Point<Pixels>,
+    at: Option<Bounds<Pixels>>,
+    body: TipBody,
+}
+
+impl Render for RightTip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = (self.body)(window, cx);
+        let Some(at) = self.at else { return div().child(body) };
+        let anchor = (f32::from(at.origin.x), f32::from(at.origin.y), f32::from(at.size.width), f32::from(at.size.height));
+        let (left, middle) = right_offsets(anchor, (f32::from(self.pointer.x), f32::from(self.pointer.y)));
+        // A column twice as tall as the box's middle is from the top, the box centred in it.
+        div().pl(px(left)).h(px(2.0 * middle)).flex().flex_col().justify_center().items_start().child(body)
+    }
+}
+
+/// The body of a tool's tooltip in the Photo and Pixel editors (`ToolbarControl.UpdateTip`): a `StackPanel` at most
+/// 300 wide with 2px between the tool's name and shortcut, SemiBold black, and its hint, wrapping, in #404040, in the
+/// editor's `ToolTip` style (`style`, whose `max_width` is the box's).
+pub fn titled_body(title: SharedString, hint: SharedString, style: &TooltipStyle, cx: &App) -> AnyElement {
+    let theme = Theme::get(cx);
+    let line = (style.text_size * theme.line_height).ceil();
+    div()
+        .font_family(theme.font_family)
+        .text_size(px(style.text_size))
+        .line_height(px(line))
+        .font_weight(style.weight)
+        .bg(hsla(style.background))
+        .border_1()
+        .border_color(hsla(style.border))
+        .rounded(px(style.radius))
+        .pl(px(style.padding[0]))
+        .pt(px(style.padding[1]))
+        .pr(px(style.padding[2]))
+        .pb(px(style.padding[3]))
+        .max_w(px(style.max_width))
+        .child(
+            div()
+                .max_w(px(300.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(Rgba8::rgb(0x000000))).child(title))
+                .when(!hint.is_empty(), |d| d.child(div().text_color(hsla(Rgba8::rgb(0x404040))).child(hint))),
+        )
+        .into_any_element()
 }
 
 impl Render for Tooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let style = self.style.clone().unwrap_or_else(|| TooltipStyle::theme(theme));
-        // Avalonia rounds a `TextBlock`'s line up to whole pixels.
-        let line = (style.text_size * theme.line_height).ceil();
+        let (line, below) = text_lines(style.text_size * theme.line_height);
         let boxed = div()
             .font_family(theme.font_family)
             .text_size(px(style.text_size))
@@ -171,10 +290,22 @@ impl Render for Tooltip {
             .pr(px(style.padding[2]))
             .pb(px(style.padding[3]))
             .max_w(px(style.max_width))
-            .child(self.text.clone());
+            .child(div().pb(px(below)).child(self.text.clone()));
         let pad = POINTER_OFFSET - GPUI_POINTER_GAP;
         div().when(self.at_pointer, |d| d.py(px(pad))).child(boxed.when(self.at_pointer, |b| b.relative().left(px(-GPUI_POINTER_GAP))))
     }
+}
+
+/// The line height to give GPUI for tooltip text whose font's line is `exact` pixels, and the padding below the text.
+/// Avalonia lays the text out in the font's own line height and rounds the `TextBlock`'s height up to whole pixels,
+/// not each line's: one line of 13px Segoe UI (17.3) is 18 high, two are 35 (measured on the C# Task settings' PNG
+/// compression level tooltip: 49 high, where a whole 18 a line made ours 50). GPUI rounds a line to whole pixels
+/// (`line_height_in_pixels`: 17.3 to 17), so where that rounds down the text gets the pixel rounding up adds once,
+/// below it: 18, 35 and 52 for one, two and three lines, as Avalonia's. Where it rounds up (12px Segoe UI, 15.96 to
+/// 16) there is nothing to add: 16, 32, 48.
+fn text_lines(exact: f32) -> (f32, f32) {
+    let line = exact.round();
+    (line, exact.ceil() - line)
 }
 
 /// Tooltips on any element with an id.
@@ -229,6 +360,31 @@ mod tests {
         assert_eq!(pointer_placement((400.0, 660.0), (200.0, 32.0), area), (400.0, 680.0));
         // Flipped left at the right edge GPUI keeps a gap of its own: 2px left of Avalonia's.
         assert_eq!(gpui_placement((900.0, 160.0), (124.0, 32.0), viewport), (774.0, 180.0));
+    }
+
+    #[test]
+    fn a_right_placed_tooltip_starts_at_the_controls_right_edge_20px_below_its_middle() {
+        // A button like the C# Photo editor's Lasso tool, client 5,126 32x29 (its middle at 140.5); the tooltip 299x44.
+        assert_eq!(right_placement((5.0, 126.0, 32.0, 29.0), (299.0, 44.0)), (37.0, 138.5));
+        // From GPUI's origin, the pointer at 20,140 plus its 1px gap: 16 right, the middle 19.5 down, taken as 19, so
+        // the box's top is at 138, where Avalonia's popup drops the half pixel of 138.5.
+        let (left, middle) = right_offsets((5.0, 126.0, 32.0, 29.0), (20.0, 140.0));
+        assert_eq!((left, middle), (16.0, 19.0));
+        assert_eq!((20.0 + 1.0 + left, 140.0 + 1.0 + middle - 44.0 / 2.0), (37.0, 138.0));
+    }
+
+    #[test]
+    fn tooltip_text_is_as_tall_as_avalonias_text_block_for_one_two_and_three_lines() {
+        let height = |exact: f32, lines: f32| {
+            let (line, below) = text_lines(exact);
+            line * lines + below
+        };
+        // 13px Segoe UI (2724/2048 a pixel): Avalonia rounds 17.3, 34.6 and 51.9 up.
+        let segoe_13 = 13.0 * 2724.0 / 2048.0;
+        assert_eq!([1.0, 2.0, 3.0].map(|n| height(segoe_13, n)), [18.0, 35.0, 52.0]);
+        // 12px Segoe UI, the editors' tooltips: 15.96, 31.92, 47.88 up.
+        let segoe_12 = 12.0 * 2724.0 / 2048.0;
+        assert_eq!([1.0, 2.0, 3.0].map(|n| height(segoe_12, n)), [16.0, 32.0, 48.0]);
     }
 
     #[test]
