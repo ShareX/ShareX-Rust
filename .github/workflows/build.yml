@@ -228,6 +228,7 @@ jobs:
     env:
       HAS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE != '' }}
       MACOS_NOTARY_TIMEOUT: 14400
+      MACOSX_DEPLOYMENT_TARGET: "13.4"
     steps:
       - uses: actions/checkout@v4
         with:
