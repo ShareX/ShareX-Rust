@@ -175,7 +175,7 @@ fn owners(code: &str, viewers: &[Viewer]) -> Vec<Option<usize>> {
             if let Some(i) = viewers.iter().position(|v| named(v) && same_statement(v)) {
                 return Some(i);
             }
-            let before = viewers.iter().enumerate().filter(|(_, v)| v.at < at && named(v)).map(|(i, _)| i).last();
+            let before = viewers.iter().rposition(|v| v.at < at && named(v));
             before.or_else(|| viewers.iter().position(|v| v.at > at && named(v)))
         })
         .collect()
