@@ -1081,11 +1081,15 @@ fn word_class(c: char) -> WordClass {
         | '\u{FE54}' | '\u{FF0C}' | '\u{FF1B}' => MidNum,
         '_' | '\u{202F}' | '\u{203F}' | '\u{2040}' | '\u{2054}' | '\u{FE33}' | '\u{FE34}' | '\u{FE4D}'..='\u{FE4F}' | '\u{FF3F}' => ExtendNumLet,
         '\u{AD}' | '\u{200C}' | '\u{200D}' | '\u{200E}' | '\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{300}'..='\u{36F}'
-        | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE00}'..='\u{FE0F}' | '\u{FE20}'..='\u{FE2F}' => Extend,
+        | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE00}'..='\u{FE0F}' | '\u{FE20}'..='\u{FE2F}'
+        | '\u{3099}' | '\u{309A}' | '\u{1F3FB}'..='\u{1F3FF}' => Extend,
         // Ideographs and kana are not `ALetter`: each is a segment of its own.
         '\u{3040}'..='\u{30FF}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3134F}' => Other,
-        c if c.is_numeric() => Numeric,
+        // Superscripts, fractions and circled numbers are numbers but not `Numeric`; Roman numerals are letters.
+        '\u{B2}' | '\u{B3}' | '\u{B9}' | '\u{BC}'..='\u{BE}' | '\u{2070}'..='\u{209F}' | '\u{2150}'..='\u{215F}' | '\u{2460}'..='\u{24FF}'
+        | '\u{2776}'..='\u{2793}' => Other,
         c if c.is_alphabetic() => Letter,
+        c if c.is_numeric() => Numeric,
         _ => Other,
     }
 }
@@ -2219,6 +2223,8 @@ mod tests {
         assert_eq!(segments("(x)-y"), ["(", "x", ")", "-", "y"]);
         // A combining mark stays with its letter; ideographs are a segment each.
         assert_eq!(segments("e\u{301}t\u{e9} 日本"), ["e\u{301}t\u{e9}", " ", "日", "本"]);
+        // A superscript is not a digit; a Roman numeral is a letter.
+        assert_eq!(segments("x² Ⅻb 2½"), ["x", "²", " ", "Ⅻb", " ", "2", "½"]);
         assert!(segments("").is_empty());
     }
 
