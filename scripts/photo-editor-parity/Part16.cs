@@ -111,6 +111,27 @@ static class Part16
             yield return C($"family/{family}/13", t => { t.FontFamily = family; t.FontSize = 13; });
             yield return C($"family/{family}/31", t => { t.FontFamily = family; t.FontSize = 31; t.Bold = true; t.Italic = true; });
         }
+        // #1025: the 256 px threshold itself (256 is still a mask, Skia compares strictly) and a much larger size,
+        // drawn from paths as Skia's drawPath fills them.
+        yield return C("path/smooth/256", t => { t.FontSize = 256; t.Text = "g"; });
+        yield return C("path/smooth/600", t => { t.FontSize = 600; t.Text = "l"; });
+        yield return C("path/translucent/300", t => { t.FontSize = 300; t.Text = "a"; t.Color = new SKColor(20, 40, 200, 140); }, new SKColor(240, 225, 200));
+        // Perspective at a mild and a strong tilt: quads become conics, cubics are cut in four.
+        yield return C("transform/perspective_mild", t => { t.Transform = new SKMatrix(1, 0, 0, 0, 1, 0, 0.0005f, 0, 1); t.Text = "Mild tilt"; t.FontSize = 28; });
+        yield return C("transform/perspective_strong", t => { t.Transform = new SKMatrix(1, 0.2f, 0, 0, 1, 0, 0.004f, 0.001f, 1); t.Text = "Strong"; t.FontSize = 30; t.FontFamily = "Georgia"; });
+        // Colour glyphs (Segoe UI Emoji's COLR layers): alone, with plain glyphs of the same font, in each anti-alias
+        // mode, translucent, over a colour, through a transform, and large (drawn as a drawable in a layer).
+        const string emoji = "\U0001F600\U0001F525❤";
+        yield return C("colour/alone", t => { t.FontFamily = "Segoe UI Emoji"; t.FontSize = 32; t.Text = emoji; });
+        yield return C("colour/mixed", t => { t.FontFamily = "Segoe UI Emoji"; t.FontSize = 24; t.Text = "Ax\U0001F600 1❤#"; t.Color = new SKColor(200, 40, 40); });
+        foreach (TextAntiAlias aa in new[] { TextAntiAlias.None, TextAntiAlias.Sharp, TextAntiAlias.Smooth })
+            yield return C($"colour/mode/{aa}", t => { t.FontFamily = "Segoe UI Emoji"; t.FontSize = 20; t.Text = emoji; t.AntiAlias = aa; });
+        yield return C("colour/translucent", t => { t.FontFamily = "Segoe UI Emoji"; t.FontSize = 26; t.Text = emoji; t.Color = new SKColor(20, 40, 200, 140); }, new SKColor(240, 225, 200));
+        yield return C("colour/rotate", t => { t.FontFamily = "Segoe UI Emoji"; t.FontSize = 26; t.Text = emoji; t.Transform = SKMatrix.CreateRotationDegrees(25); });
+        yield return C("colour/faux_bold", t => { t.FontFamily = "Segoe UI Emoji"; t.FontSize = 26; t.Text = "B\U0001F600"; t.FauxBold = true; });
+        yield return C("colour/large", t => { t.FontFamily = "Segoe UI Emoji"; t.FontSize = 260; t.Text = "\U0001F600"; });
+        yield return C("colour/large_translucent", t => { t.FontFamily = "Segoe UI Emoji"; t.FontSize = 258; t.Text = "❤"; t.Color = new SKColor(0, 0, 0, 120); }, new SKColor(30, 90, 160));
+        yield return C("colour/perspective", t => { t.FontFamily = "Segoe UI Emoji"; t.FontSize = 40; t.Text = emoji; t.Transform = new SKMatrix(1, 0.1f, 0, 0, 1, 0, 0.002f, 0, 1); });
     }
 
     /// <summary>Writes every case, each drawn in a process of its own (`PhotoEditorRef &lt;folder&gt; glyph-case &lt;n&gt;`):

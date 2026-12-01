@@ -22,12 +22,17 @@ use tiny_skia::{FillRule, PathBuilder, Pixmap, Transform};
 use crate::color::Color;
 use crate::font::{Font, embolden};
 use crate::geometry::{Matrix, Point};
-use crate::sys::{self, GlyphFace, GlyphImage, OutlineVerb, StrikeSpec, SystemMetrics, SystemStrike};
+use crate::sys::{self, ColorLayer, GlyphFace, GlyphImage, OutlineVerb, StrikeSpec, SystemMetrics, SystemStrike};
 
 /// Draws a run of `text` with its baseline origin at `origin` (in the matrix's source space), as `canvas.DrawText`
 /// draws it; with `tracking`, a character at a time as C#'s `DrawRun` draws it, each `tracking` after the last.
 pub(crate) fn draw_run(target: &mut Pixmap, font: &Font, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) {
     if ctm.has_perspective() || should_draw_as_path(font, ctm) {
+        if let Some(paths) = path_strike(font)
+            && draw_run_from_paths(target, font, &paths, text, origin, tracking, color, ctm)
+        {
+            return;
+        }
         let fill = fill_paint(font, color);
         font.for_each_glyph_path(text, origin, font.path_embolden_width(), tracking, |path| crate::text::fill_through(target, &path, &fill, ctm));
         return;
@@ -41,6 +46,13 @@ pub(crate) fn draw_run(target: &mut Pixmap, font: &Font, text: &str, origin: Poi
     font.with_face(|face| {
         for (glyph, draw_origin, pos) in font.glyph_run(face, text, origin, tracking) {
             let (glyph_origin, sub) = strike.place(ctm, draw_origin, pos);
+            // A colour glyph is an ARGB image (`neverRequestPath`, so fake bold doesn't change it), drawn as a sprite.
+            if let Some(layers) = strike.cached.color_layers(glyph.0) {
+                if let Some(image) = strike.color_image(glyph.0, &layers, sub, color) {
+                    blit_sprite(target, glyph_origin.0 + image.left, glyph_origin.1 + image.top, &image, color.a);
+                }
+                continue;
+            }
             let Some(image) = strike.image(face, glyph, sub) else { continue };
             let (x, y) = (glyph_origin.0 + image.left, glyph_origin.1 + image.top);
             if image.bw {
@@ -50,6 +62,181 @@ pub(crate) fn draw_run(target: &mut Pixmap, font: &Font, text: &str, origin: Poi
             }
         }
     });
+}
+
+/// The path drawing of `drawForBitmapDevice` (#1025): each glyph's 64 px path, the canvas concatenating
+/// `scaleTranslate(size / 64, drawOrigin + pos)`, then `drawPath` with the text colour, anti-aliased unless the font
+/// is aliased (`hasSomeAntiAliasing`). `false`, with nothing drawn, where Skia would clip a glyph at the perspective's
+/// horizon or the target is too large for the canvas: the caller fills the outlines as before.
+#[allow(clippy::too_many_arguments)]
+fn draw_run_from_paths(target: &mut Pixmap, font: &Font, paths: &PathStrike, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) -> bool {
+    use crate::glyph_paths::{DevicePath, PathCanvas, m44_concat, transform};
+    let frame = font.embolden.then_some(font.path_embolden_width() / paths.scale);
+    let target_size = (target.width(), target.height());
+    let mut glyphs = Vec::new();
+    let mut whole = true;
+    font.with_face(|face| {
+        for (glyph, draw_origin, pos) in font.glyph_run(face, text, origin, tracking) {
+            let (x, y) = (draw_origin.x + pos.x, draw_origin.y + pos.y);
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            let m = Matrix::new([paths.scale, 0.0, x, 0.0, paths.scale, y, 0.0, 0.0, 1.0]);
+            // A colour glyph has no path (`neverRequestPath`): Skia draws it as a drawable into a layer.
+            if let Some(layers) = paths.cached.color_layers(glyph.0) {
+                match color_drawable(&layers, paths.xform, &m, ctm, target_size, color, font.aliased) {
+                    Some(Some(image)) => glyphs.push(PathGlyph::Sprite(image)),
+                    Some(None) => {}
+                    None => whole = false,
+                }
+                continue;
+            }
+            let Some((path, rule)) = paths.glyph_path_and_rule(glyph.0, frame) else { continue };
+            match transform(&path, &m44_concat(ctm, &m)) {
+                DevicePath::Path(p) => glyphs.push(PathGlyph::Fill(p, rule)),
+                DevicePath::Hidden => {}
+                DevicePath::Clipped => whole = false,
+            }
+        }
+    });
+    if !whole {
+        return false;
+    }
+    let Some(mut canvas) = PathCanvas::new(target) else { return false };
+    // Skia fills every path glyph of the run first, then draws the drawables (colour glyphs) the path strike rejected.
+    for glyph in &glyphs {
+        if let PathGlyph::Fill(path, rule) = glyph {
+            canvas.fill(path, *rule, color, !font.aliased);
+        }
+    }
+    if glyphs.iter().any(|g| matches!(g, PathGlyph::Sprite(_))) {
+        canvas.with_pixmap(|target| {
+            for glyph in &glyphs {
+                if let PathGlyph::Sprite(image) = glyph {
+                    blit_sprite(target, image.left, image.top, image, color.a);
+                }
+            }
+        });
+    }
+    true
+}
+
+/// A glyph of a run drawn from paths: a path filled with the text colour, or a colour glyph's layer.
+enum PathGlyph {
+    Fill(sharex_render::sk_path::SkPath, FillRule),
+    Sprite(ColorImage),
+}
+
+/// A colour glyph as the path drawing draws it (#1025): `canvas->saveLayer(m.mapRect(glyph bounds), paint)`, whose
+/// layer lies in device space over those bounds mapped by `ctm`, rounded out and cut to the target; then the drawable
+/// (`drawColorImage` at 64 px without subpixel offsets) under `ctm`, `m` and `fSkXform`, each concatenated as SkM44
+/// does, then moved to the layer's origin (`setGlobalCTM`). The layer is drawn back with the paint's alpha.
+/// `Some(None)` when nothing is drawn, `None` where a layer would need the perspective clip.
+#[allow(clippy::too_many_arguments)]
+fn color_drawable(layers: &[ColorLayer], xform: [f32; 4], m: &Matrix, ctm: &Matrix, target: (u32, u32), color: Color, aliased: bool) -> Option<Option<ColorImage>> {
+    use crate::glyph_paths::{DevicePath, m44_concat, transform};
+    let x = xform_matrix(xform);
+    let paths = layer_paths(layers);
+    let Some(bounds) = layer_bounds(&paths, &x) else { return Some(None) };
+    // The glyph's bounds are whole pixels (`roundOut`).
+    let bounds = crate::geometry::Rect::new(bounds.left.floor(), bounds.top.floor(), bounds.right.ceil(), bounds.bottom.ceil());
+    let local = m.map_rect(bounds);
+    let device = ctm.map_rect(local);
+    let (l, t) = ((device.left.floor() as i32).max(0), (device.top.floor() as i32).max(0));
+    let (r, b) = ((device.right.ceil() as i32).min(target.0 as i32), (device.bottom.ceil() as i32).min(target.1 as i32));
+    if r <= l || b <= t {
+        return Some(None);
+    }
+    let global = m44_concat(&m44_concat(ctm, m), &x);
+    let to_layer = m44_concat(&Matrix::new([1.0, 0.0, -l as f32, 0.0, 1.0, -t as f32, 0.0, 0.0, 1.0]), &global);
+    let (w, h) = ((r - l) as u32, (b - t) as u32);
+    let mut canvas = sharex_render::sk_canvas::Canvas::new(w, h);
+    for (path, rule, layer_color) in &paths {
+        let c = layer_color.unwrap_or([color.r, color.g, color.b, color.a]);
+        match transform(path, &to_layer) {
+            DevicePath::Path(p) => canvas.fill_path(&p, *rule, c, !aliased),
+            DevicePath::Hidden => {}
+            DevicePath::Clipped => return None,
+        }
+    }
+    Some(Some(ColorImage { left: l, top: t, width: w, height: h, pixels: canvas.into_pixels() }))
+}
+
+/// A colour glyph's image: premultiplied red, green, blue, alpha, at its bounds.
+pub(crate) struct ColorImage {
+    left: i32,
+    top: i32,
+    width: u32,
+    height: u32,
+    pixels: Vec<[u8; 4]>,
+}
+
+/// `fSkXform` as a matrix (`DWRITE_MATRIX` order: scale x, skew y, skew x, scale y).
+fn xform_matrix(x: [f32; 4]) -> Matrix {
+    Matrix::new([x[0], x[2], 0.0, x[1], x[3], 0.0, 0.0, 0.0, 1.0])
+}
+
+/// A colour glyph's layers: each outline at the render size (y down, before `fSkXform`), its fill rule and colour.
+type LayerPaths = Vec<(tiny_skia::Path, FillRule, Option<[u8; 4]>)>;
+
+fn layer_paths(layers: &[ColorLayer]) -> LayerPaths {
+    layers
+        .iter()
+        .filter_map(|layer| {
+            let path = outline_path(&layer.outline, [1.0, 0.0, 0.0, 1.0], (0.0, 0.0))?;
+            Some((path, if layer.outline.1 { FillRule::EvenOdd } else { FillRule::Winding }, layer.color))
+        })
+        .collect()
+}
+
+/// `generateColorMetrics`'s bounds before rounding: the layers' bounds joined (`SkRect::join`, which skips empty
+/// ones), through `matrix` (`mapRect`). `None` when empty.
+fn layer_bounds(paths: &LayerPaths, matrix: &Matrix) -> Option<crate::geometry::Rect> {
+    let mut joined: Option<crate::geometry::Rect> = None;
+    for (path, _, _) in paths {
+        let b = path.bounds();
+        if !(b.left() < b.right() && b.top() < b.bottom()) {
+            continue;
+        }
+        let r = crate::geometry::Rect::new(b.left(), b.top(), b.right(), b.bottom());
+        joined = Some(match joined {
+            Some(j) => crate::geometry::Rect::new(j.left.min(r.left), j.top.min(r.top), j.right.max(r.right), j.bottom.max(r.bottom)),
+            None => r,
+        });
+    }
+    Some(matrix.map_rect(joined?))
+}
+
+/// `Sprite_D32_S32` (`SkDraw::drawSprite`): a premultiplied image over the target at (`x`, `y`), cut to it, through
+/// `S32A_Opaque` (`s + (d * (256 - sa) >> 8)`) or, with a translucent paint, `S32A_Blend` (`SkBlendARGB32`).
+fn blit_sprite(target: &mut Pixmap, x: i32, y: i32, image: &ColorImage, alpha: u8) {
+    let (tw, th) = (target.width() as i32, target.height() as i32);
+    let (x0, y0, x1, y1) = (x.max(0), y.max(0), (x + image.width as i32).min(tw), (y + image.height as i32).min(th));
+    if x0 >= x1 || y0 >= y1 || alpha == 0 {
+        return;
+    }
+    let data = target.data_mut();
+    let src_scale = alpha as u32 + 1;
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let s = image.pixels[((py - y) as u32 * image.width + (px - x) as u32) as usize];
+            let i = ((py * tw + px) * 4) as usize;
+            let d = &mut data[i..i + 4];
+            if alpha == 255 {
+                let scale = 256 - s[3] as u32;
+                for c in 0..4 {
+                    d[c] = (s[c] as u32 + ((d[c] as u32 * scale) >> 8)).min(255) as u8;
+                }
+            } else {
+                // `SkAlphaMulInv256(sa, src_scale)`.
+                let prod = 0xFFFF - s[3] as u32 * src_scale;
+                let dst_scale = (prod + (prod >> 8)) >> 8;
+                for c in 0..4 {
+                    d[c] = (((s[c] as u32 * src_scale + d[c] as u32 * dst_scale) >> 8) & 0xFF) as u8;
+                }
+            }
+        }
+    }
 }
 
 fn fill_paint(font: &Font, color: Color) -> tiny_skia::Paint<'static> {
@@ -121,12 +308,30 @@ struct CachedStrike {
     advances: Mutex<HashMap<u16, f32>>,
     metrics: OnceLock<Option<SystemMetrics>>,
     outlines: Mutex<HashMap<u16, Option<Arc<Outline>>>>,
+    /// Each glyph's colour layers, `None` for a glyph without (or a font that isn't a colour font).
+    colors: Mutex<HashMap<u16, Option<Arc<Vec<ColorLayer>>>>>,
+    /// Colour glyph images by glyph, subpixel step and the text colour their layers take (0 when none does).
+    color_images: Mutex<HashMap<ColorKey, Option<Arc<ColorImage>>>>,
 }
 
 /// A glyph outline from the system scaler context, and whether it fills even-odd.
 type Outline = (Vec<OutlineVerb>, bool);
 
 impl CachedStrike {
+    /// A glyph's colour layers (`TranslateColorGlyphRun`), cached.
+    fn color_layers(&self, glyph: u16) -> Option<Arc<Vec<ColorLayer>>> {
+        if let Some(found) = self.colors.lock().unwrap().get(&glyph) {
+            return found.clone();
+        }
+        let made = self.system.color_layers(glyph).map(Arc::new);
+        let mut colors = self.colors.lock().unwrap();
+        if colors.len() >= MAX_GLYPHS_PER_STRIKE {
+            colors.clear();
+        }
+        colors.insert(glyph, made.clone());
+        made
+    }
+
     /// A glyph's outline at the render size (`generatePath` before `fSkXform`), cached.
     fn outline(&self, glyph: u16) -> Option<Arc<Outline>> {
         if let Some(found) = self.outlines.lock().unwrap().get(&glyph) {
@@ -209,6 +414,17 @@ pub(crate) fn path_strike(font: &Font) -> Option<PathStrike> {
 }
 
 impl PathStrike {
+    /// [`Self::glyph_path`] with the rule Skia fills it with: the outline's own (DirectWrite's fill mode), winding once
+    /// fake bold has stroked it.
+    pub(crate) fn glyph_path_and_rule(&self, glyph: u16, frame: Option<f32>) -> Option<(tiny_skia::Path, FillRule)> {
+        let outline = self.cached.outline(glyph)?;
+        let path = outline_path(&outline, self.xform, (0.0, 0.0))?;
+        Some(match frame {
+            Some(width) => (embolden(&path, width), FillRule::Winding),
+            None => (path, if outline.1 { FillRule::EvenOdd } else { FillRule::Winding }),
+        })
+    }
+
     /// A glyph's path at 64 px, its origin at (0, 0): the system's outline through `fSkXform`, and with `frame` (the
     /// fake bold width at 64 px) stroked and filled as `internalGetPath` does. `None` for an empty glyph or one the
     /// system gives no outline for.
@@ -236,6 +452,8 @@ fn cached_strike(face: GlyphFace, real_size: f32, xform: [f32; 4], aliased: bool
         advances: Mutex::new(HashMap::new()),
         metrics: OnceLock::new(),
         outlines: Mutex::new(HashMap::new()),
+        colors: Mutex::new(HashMap::new()),
+        color_images: Mutex::new(HashMap::new()),
     });
     if cache.len() >= MAX_STRIKES {
         cache.clear();
@@ -285,6 +503,9 @@ impl MeasureStrike {
 
 /// A glyph, its subpixel steps, and with fake bold the frame width and the device matrix it is stroked under.
 type GlyphKey = (u16, u8, u8, Option<(u32, [u32; 4])>);
+
+/// A colour glyph image: the glyph, its subpixel steps and the text colour its layers take (0 when none does).
+type ColorKey = (u16, u8, u8, u32);
 
 /// Strikes by face, size, matrix and whether they are aliased.
 type StrikeKey = (GlyphFace, u32, [u32; 4], bool);
@@ -351,6 +572,52 @@ impl Strike {
         let field = |v: f32| ((((v - v.floor()) + 1.0) * 4.0) as i32 & 3) as u8;
         let sub = (if self.rounding.sub_x { field(x) } else { 0 }, if self.rounding.sub_y { field(y) } else { 0 });
         ((x.floor() as i32, y.floor() as i32), sub)
+    }
+
+    /// A colour glyph's image at a subpixel step (`generateColorMetrics` and `generateColorImage`), cached by glyph,
+    /// step and, where a layer takes the text colour, that colour: the layers' bounds through `fSkXform` and the step,
+    /// rounded out; each layer filled on a transparent N32 canvas translated to those bounds, moved by the step and
+    /// concatenated with `fSkXform` (as SkM44 does), anti-aliased unless the strike is aliased. `None` when empty.
+    fn color_image(&self, glyph: u16, layers: &[ColorLayer], sub: (u8, u8), color: Color) -> Option<Arc<ColorImage>> {
+        use crate::glyph_paths::{DevicePath, m44_concat, transform};
+        let foreground = if layers.iter().any(|l| l.color.is_none()) { u32::from_be_bytes([color.a, color.r, color.g, color.b]) } else { 0 };
+        let key = (glyph, sub.0, sub.1, foreground);
+        if let Some(found) = self.cached.color_images.lock().unwrap().get(&key) {
+            return found.clone();
+        }
+        let (sx, sy) = (sub.0 as f32 / 4.0, sub.1 as f32 / 4.0);
+        let x = xform_matrix(self.xform);
+        let paths = layer_paths(layers);
+        // `matrix.postTranslate(subX, subY)` when positioned in subpixels.
+        let mut moved = x;
+        moved.values[2] += sx;
+        moved.values[5] += sy;
+        let made = layer_bounds(&paths, &moved).and_then(|b| {
+            let (l, t, r, bt) = (b.left.floor() as i32, b.top.floor() as i32, b.right.ceil() as i32, b.bottom.ceil() as i32);
+            if r <= l || bt <= t {
+                return None;
+            }
+            let (w, h) = ((r - l) as u32, (bt - t) as u32);
+            // `canvas.translate(-left, -top)`, `canvas.translate(subX, subY)` (`SkM44::preTranslate`), then
+            // `canvas.concat(fSkXform)`.
+            let z = 0.0f32 * 0.0;
+            let tx = 1.0 * sx + (0.0 * sy + (z + -l as f32));
+            let ty = 0.0 * sx + (1.0 * sy + (z + -t as f32));
+            let m = m44_concat(&Matrix::new([1.0, 0.0, tx, 0.0, 1.0, ty, 0.0, 0.0, 1.0]), &x);
+            let mut canvas = sharex_render::sk_canvas::Canvas::new(w, h);
+            for (path, rule, layer_color) in &paths {
+                if let DevicePath::Path(p) = transform(path, &m) {
+                    canvas.fill_path(&p, *rule, layer_color.unwrap_or([color.r, color.g, color.b, color.a]), !self.aliased);
+                }
+            }
+            Some(Arc::new(ColorImage { left: l, top: t, width: w, height: h, pixels: canvas.into_pixels() }))
+        });
+        let mut images = self.cached.color_images.lock().unwrap();
+        if images.len() >= MAX_GLYPHS_PER_STRIKE {
+            images.clear();
+        }
+        images.insert(key, made.clone());
+        made
     }
 
     /// A glyph's mask at a subpixel step, from the strike's cache or made now: from the outline with fake bold

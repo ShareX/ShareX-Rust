@@ -87,6 +87,15 @@ pub(crate) enum OutlineVerb {
     Close,
 }
 
+/// A layer of a colour glyph from the system scaler context: its outline at the render size (as
+/// [`SystemStrike::outline`]) and its colour, straight red, green, blue, alpha, or `None` for the text colour.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct ColorLayer {
+    pub color: Option<[u8; 4]>,
+    pub outline: (Vec<OutlineVerb>, bool),
+}
+
 /// Font metrics from the system scaler context, in pixels (`SkFontMetrics`: the ascent is negative).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SystemMetrics {
@@ -132,6 +141,17 @@ impl SystemStrike {
     pub(crate) fn outline(&self, glyph: u16) -> Option<(Vec<OutlineVerb>, bool)> {
         #[cfg(windows)]
         return self.0.outline(glyph);
+        #[cfg(not(windows))]
+        {
+            let _ = glyph;
+            None
+        }
+    }
+
+    /// A colour glyph's COLR layers (`TranslateColorGlyphRun`), or `None` when it has none.
+    pub(crate) fn color_layers(&self, glyph: u16) -> Option<Vec<ColorLayer>> {
+        #[cfg(windows)]
+        return self.0.color_layers(glyph);
         #[cfg(not(windows))]
         {
             let _ = glyph;
