@@ -36,20 +36,49 @@ pub fn button_for(id: impl Into<ElementId>, content: ButtonContent, enabled: boo
 
 /// `SizeToContent="Height"`: put this inside the element whose natural height the window's content should have
 /// (an element that is not stretched to the window). The window is resized to it after layout whenever it differs,
-/// for example when a validation message appears.
+/// for example when a validation message appears. The first time, a window that opened centred
+/// ([`crate::window_place::centered`]) at a guess of its height is centred again at its real height, as `CenterScreen`
+/// places it once it is measured; later changes keep its top left corner, as Avalonia does.
 pub fn size_to_content() -> impl IntoElement {
     gpui::canvas(
         |bounds, window, _| {
             let viewport = window.viewport_size();
             let height = bounds.size.height.ceil();
+            let first = FITTED.with(|f| f.borrow_mut().insert(window.window_handle().window_id()));
             if (viewport.height - height).abs() > px(0.5) {
-                window.on_next_frame(move |window, _| window.resize(gpui::size(viewport.width, height)));
+                window.on_next_frame(move |window, cx| {
+                    if first && recentre(window, f32::from(height - viewport.height), cx) {
+                        return;
+                    }
+                    window.resize(gpui::size(viewport.width, height))
+                });
             }
         },
         |_, _, _, _| {},
     )
     .absolute()
     .inset_0()
+}
+
+thread_local! {
+    /// The windows [`size_to_content`] has laid out once.
+    static FITTED: std::cell::RefCell<std::collections::HashSet<gpui::WindowId>> = Default::default();
+}
+
+/// Grows the window by `grow` pixels (shrinks it when negative) and centres it in its display's work area again
+/// (`PixelRect.CenterRect`), in desktop pixels. Windows only: elsewhere there are no window rectangles, and this
+/// returns false.
+fn recentre(window: &mut Window, grow: f32, cx: &mut App) -> bool {
+    let Some((_, _, w, h)) = crate::native::window_rect(window) else { return false };
+    let Some(work) = window.display(cx).map(|d| d.visible_bounds()) else { return false };
+    let scale = window.scale_factor();
+    // The work area in desktop pixels: GPUI gives it in the display's logical pixels.
+    let device = |v: gpui::Pixels| (f32::from(v) * scale).round() as i32;
+    let area = (device(work.origin.x), device(work.origin.y), device(work.size.width), device(work.size.height));
+    let height = h + (grow * scale).round() as i32;
+    let (x, y) = crate::window_place::center_rect(area, (w, height));
+    crate::native::set_window_rect(window, (x, y, w, height), cx);
+    true
 }
 
 /// The modal scrim (`Border.modal-scrim`, `Overlay.Modal`) with `content` centered on it. Clicking the scrim

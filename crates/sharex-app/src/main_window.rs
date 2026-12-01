@@ -190,7 +190,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     // A silent start has no window to observe the system's colors with until now.
     crate::theme::system_colors_changed(cx);
     let height = fitting_height(&Theme::get(cx).density, cx);
-    let bounds = sharex_ui::window_place::centered(None, size(px(WINDOW_WIDTH), px(height)), cx);
+    let bounds = sharex_ui::window_place::centered_with_own_title_bar(None, size(px(WINDOW_WIDTH), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(crate::progress_ui::shown_title(cx).into()), appears_transparent: true, traffic_light_position: None }),
