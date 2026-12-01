@@ -4,7 +4,7 @@
 //! runs.
 
 use gpui::component::input::{Input, InputState, TextareaState};
-use gpui::{div, AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render, Window};
+use gpui::{div, AppContext as _, Context, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, Window};
 use sharex_theme::{Rgba8, ThemeKind};
 use sharex_ui::{text_selection, Theme};
 
@@ -123,5 +123,66 @@ fn a_masked_box_keeps_its_dots_in_the_text_colour(cx: &mut gpui::TestAppContext)
     }));
     cx.run_until_parked();
     assert_eq!(input.read_with(cx, |s, _| s.selected_range()), 0..11);
+    assert!(input.read_with(cx, |s, _| s.decorations().is_empty()));
+}
+
+/// The app sets the configured accent right after `Theme::init`, in the same update (`theme::apply`): the kit's
+/// selection takes that accent, not the default one `Theme::init` starts with.
+#[gpui::test]
+fn the_accent_set_right_after_init_reaches_the_kit(cx: &mut gpui::TestAppContext) {
+    let red = sharex_theme::Palette::get(ThemeKind::Dark).with_accent(Rgba8::rgb(0xE81123));
+    cx.update(|cx| {
+        gpui::init(cx);
+        Theme::init(cx, ThemeKind::Dark);
+        cx.global_mut::<Theme>().palette = red.clone();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| gpui::component::Theme::global(cx).selection), text_selection::kit_selection(&red));
+}
+
+/// A box and a popup that keeps the box's selection showing while it has the focus (the text menu's).
+struct WithPopup {
+    input: Entity<InputState>,
+    popup: FocusHandle,
+    other: FocusHandle,
+}
+
+impl Render for WithPopup {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(Input::new(&self.input)).child(div().track_focus(&self.popup)).child(div().track_focus(&self.other))
+    }
+}
+
+/// While the popup has the focus the selected text stays in the accent foreground, as the kit keeps the fill; when
+/// the focus leaves the popup for another control, the fill goes and so does the text colour.
+#[gpui::test]
+fn the_text_colour_follows_the_popup_that_keeps_the_selection(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        gpui::init(cx);
+        Theme::init(cx, ThemeKind::Dark);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| WithPopup {
+        input: cx.new(|cx| InputState::new(window, cx).default_value("Custom")),
+        popup: cx.focus_handle(),
+        other: cx.focus_handle(),
+    });
+    let (input, popup, other) = view.read_with(cx, |v, _| (v.input.clone(), v.popup.clone(), v.other.clone()));
+    cx.update(|window, _| window.activate_window());
+    cx.update(|window, cx| input.update(cx, |s, cx| {
+        s.focus(window, cx);
+        s.select_all(window, cx);
+    }));
+    cx.run_until_parked();
+    let text = cx.update(|_, cx| text_selection::selected_text(&Theme::get(cx).palette));
+
+    cx.update(|window, cx| {
+        input.update(cx, |s, cx| s.set_selection_focus(Some(popup.clone()), cx));
+        window.focus(&popup, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(input.read_with(cx, |s, _| text_colours(s.decorations())), vec![(0..6, Some(text))]);
+
+    cx.update(|window, cx| window.focus(&other, cx));
+    cx.run_until_parked();
     assert!(input.read_with(cx, |s, _| s.decorations().is_empty()));
 }

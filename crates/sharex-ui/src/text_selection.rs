@@ -36,6 +36,9 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(Installed);
     sync_kit_selection(cx);
     cx.observe_global::<Theme>(sync_kit_selection).detach();
+    // The observer starts only after this update's effects, which already include the palette a caller sets right
+    // after `Theme::init` (the configured or system accent): sync once more after them.
+    cx.defer(sync_kit_selection);
     cx.observe_new(|s: &mut InputState, window, cx| follow(s, window, cx)).detach();
     cx.observe_new(|s: &mut TextareaState, window, cx| follow(s, window, cx)).detach();
 }
@@ -52,7 +55,7 @@ pub fn selected_text(p: &Palette) -> Hsla {
 
 /// The text decorations of a box whose selection is `range`: the selected text in `colour` while the selection
 /// `shows`, none otherwise. `range` may run backwards.
-pub fn decorations(range: Range<usize>, shows: bool, colour: Hsla) -> Vec<TextDecoration> {
+fn decorations(range: Range<usize>, shows: bool, colour: Hsla) -> Vec<TextDecoration> {
     let range = range.start.min(range.end)..range.start.max(range.end);
     if !shows || range.is_empty() {
         return Vec::new();
@@ -108,6 +111,12 @@ fn follow<S: Selectable>(s: &mut S, window: Option<&mut Window>, cx: &mut Contex
     let Some(window) = window else { return };
     // The focus outside the box that keeps its selection showing (the text menu's): when it goes, so does the fill.
     let popup: Rc<RefCell<Option<Subscription>>> = Rc::default();
+    // The focus-out listener lives in the window's focus listeners, which also hold `popup`: drop it with the box.
+    cx.on_release({
+        let popup = popup.clone();
+        move |_, _| drop(popup.borrow_mut().take())
+    })
+    .detach();
     let this = cx.entity();
     let focus = s.focus(cx);
     cx.observe_in(&this, window, {
@@ -143,7 +152,7 @@ fn refresh<S: Selectable>(s: &mut S, popup: &Rc<RefCell<Option<Subscription>>>, 
     let colour = selected_text(&theme.palette);
     let range = s.shows_selection(window, cx);
     // Shown through a popup's focus: look again when that focus leaves.
-    let through_popup = range.is_some() && !s.focus(cx).is_focused(window);
+    let through_popup = range.as_ref().is_some_and(|r| !r.is_empty()) && !s.focus(cx).is_focused(window);
     *popup.borrow_mut() = through_popup.then(|| window.focused(cx)).flatten().map(|f| {
         let popup = popup.clone();
         cx.on_focus_out(&f, window, move |s, _, window, cx| refresh(s, &popup, window, cx))
@@ -191,7 +200,7 @@ mod tests {
         let red = gpui::red();
         let one = |r: Range<usize>| vec![TextDecoration::new(r, HighlightStyle { color: Some(red), ..Default::default() })];
         assert_eq!(decorations(2..5, true, red), one(2..5));
-        assert_eq!(decorations(5..2, true, red), one(2..5));
+        assert_eq!(decorations(Range { start: 5, end: 2 }, true, red), one(2..5));
         assert!(decorations(2..5, false, red).is_empty());
         assert!(decorations(3..3, true, red).is_empty());
     }
