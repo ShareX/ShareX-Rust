@@ -59,26 +59,46 @@ thread_local! {
     static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
 }
 
-/// Whether the receiver has been dropped or the owner window is gone, so nobody waits for the picker any more.
+/// Whether the receiver has been dropped or the owner window is closing, so nobody waits for the picker any more. GPUI
+/// hides a window it closes and destroys it later (after its own dialogs have gone), so a hidden owner counts as
+/// gone: without that the window lingers, hidden, until the picker is closed by hand.
 fn abandoned() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
     WATCH.with(|watch| {
-        watch
-            .borrow()
-            .as_ref()
-            .is_none_or(|watch| watch.sender.is_canceled() || (watch.owner != 0 && unsafe { IsWindow(watch.owner as _) } == 0))
+        watch.borrow().as_ref().is_none_or(|watch| {
+            let owner = watch.owner as _;
+            watch.sender.is_canceled() || (watch.owner != 0 && unsafe { IsWindow(owner) == 0 || IsWindowVisible(owner) == 0 })
+        })
     })
 }
 
 /// Every 100 ms while the dialog is open (GPUI's `CancellationTimer`): closes it, as cancelled, once it is
-/// [`abandoned`].
+/// [`abandoned`]. As GPUI does (`close_dialog`), it closes every dialog window on this thread, so a message box the
+/// picker has opened over itself goes first; `IFileDialog::Close` called from a timer leaves the picker open.
 unsafe extern "system" fn check_abandoned(_: windows_sys::Win32::Foundation::HWND, _: u32, _: usize, _: u32) {
-    if abandoned() {
-        let dialog = WATCH.with(|watch| watch.borrow().as_ref().and_then(|watch| watch.dialog.clone()));
-        if let Some(dialog) = dialog {
-            let _ = unsafe { dialog.Close(ERROR_CANCELLED.to_hresult()) };
-        }
+    use windows::core::Interface;
+    use windows::Win32::System::Ole::IOleWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetWindowThreadProcessId};
+    if !abandoned() {
+        return;
     }
+    let dialog = WATCH.with(|watch| watch.borrow().as_ref().and_then(|watch| watch.dialog.clone()));
+    let Some(window) = dialog.and_then(|d| d.cast::<IOleWindow>().ok()).and_then(|w| unsafe { w.GetWindow() }.ok()) else { return };
+    let thread = unsafe { GetWindowThreadProcessId(window.0 as _, std::ptr::null_mut()) };
+    if thread != 0 {
+        unsafe { EnumThreadWindows(thread, Some(close_dialog_window), 0) };
+    }
+}
+
+/// Posts `WM_CLOSE` (Cancel) to a dialog window (`#32770`), leaving the thread's other windows alone.
+unsafe extern "system" fn close_dialog_window(hwnd: windows_sys::Win32::Foundation::HWND, _: isize) -> i32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, PostMessageW, WM_CLOSE};
+    let mut class = [0u16; 16];
+    let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) } as usize;
+    if class.get(..length) == Some("#32770".encode_utf16().collect::<Vec<_>>().as_slice()) {
+        unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+    }
+    1
 }
 
 /// A thread timer that runs [`check_abandoned`] in the dialog's message loop, stopped when dropped.
