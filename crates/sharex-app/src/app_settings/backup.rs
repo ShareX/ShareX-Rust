@@ -239,7 +239,7 @@ fn import(cx: &mut App) {
     if !can_import_or_reset(is_busy(cx)) {
         return;
     }
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(m::ApplicationSettingsWindow_ImportShareXBackup)), cx);
     cx.spawn(async move |cx| {
         let Some(path) = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|paths| paths.into_iter().next()) else { return };
         if !path.is_file() {

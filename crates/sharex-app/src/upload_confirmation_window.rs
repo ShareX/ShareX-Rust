@@ -88,7 +88,7 @@ pub fn ask(kind: Kind, cx: &mut App) -> async_channel::Receiver<Answer> {
     let (reply, answer) = async_channel::bounded(1);
     let texts = kind.texts();
     // `Width="440"`, `SizeToContent="Height"`, `CanResize="False"`, `CenterScreen`; the height follows the content.
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(440.0), px(170.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(440.0), px(170.0)), cx);
     let title = SharedString::from(texts.title.clone());
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

@@ -168,7 +168,7 @@ fn save_editor(state: &Entity<ActionsState>, t: Target, window: &mut Window, cx:
 /// `OnBrowseActionPathClick`: a program picked from the file picker goes into the path box.
 fn browse(state: &Entity<ActionsState>, window: &mut Window, cx: &mut App) {
     let Some(path_input) = state.read(cx).editor.as_ref().map(|e| e.path.clone()) else { return };
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(m::TaskSettingsWindow_ChooseProgram).into()) });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(m::TaskSettingsWindow_ChooseProgram)), cx);
     let state = state.clone();
     let handle = window.window_handle();
     cx.spawn(async move |cx| {

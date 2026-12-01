@@ -7,7 +7,7 @@
 //! a button that opens the update window (`update_check`).
 
 use gpui::{
-    div, img, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, FocusHandle, FontWeight, Global,
+    div, img, prelude::FluentBuilder, px, size, App, AppContext, Context, FocusHandle, FontWeight, Global,
     ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, RenderImage, SharedString,
     StatefulInteractiveElement, Styled, TextAlign, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
 };
@@ -88,7 +88,7 @@ pub fn show(cx: &mut App) {
     }
     cx.global_mut::<OpenAboutWindow>().0 = None;
 
-    let bounds = Bounds::centered(None, size(px(920.0), px(540.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(920.0), px(540.0)), cx);
     let title = SharedString::from(tr(m::AboutWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

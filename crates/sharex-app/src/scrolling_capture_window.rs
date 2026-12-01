@@ -60,7 +60,7 @@ pub fn start_stop(task: TaskSettings, cx: &mut App) {
         return;
     }
     // Width 900, Height 650, MinWidth 620, MinHeight 440, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(650.0)), cx);
     let title = SharedString::from(tr(s::ScrollingCaptureWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

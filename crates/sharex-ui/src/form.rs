@@ -8,7 +8,7 @@ use gpui::{
     FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Style, Styled, Window,
 };
-use sharex_theme::{Palette, Rgba8, ThemeKind};
+use sharex_theme::{Palette, Rgba8};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -23,6 +23,21 @@ fn check_box_text(checked: bool, enabled: bool, p: &Palette) -> StateText {
         (false, _) => StateText { rest: p.text_disabled, hover: p.text_disabled },
         (true, true) => StateText { rest: p.text_strong, hover: p.text_strong },
         (true, false) => StateText { rest: p.text, hover: p.text_strong },
+    }
+}
+
+/// The colour of a check box's check mark, `None` while it is unchecked (Fluent's template hides `CheckGlyph`). Checked
+/// and enabled it is the accent's foreground over the accent; ShareX's style leaves the glyph to Fluent otherwise, and
+/// Fluent's `CheckBoxCheckGlyphForegroundCheckedDisabled` is white in both themes: `SystemControlHighlightAltChromeWhiteBrush`
+/// on dark, `SystemControlForegroundChromeWhiteBrush` on light, both `SystemChromeWhiteColor` (#FFFFFFFF), read from
+/// Avalonia 12.1.6's and 12.2.0's Fluent theme. Measured on the reference (Task settings > Image, #975 row 13): the
+/// mark peaks at 243 over the disabled box's 56 on dark and 250 over 174 on light. `...IndeterminateDisabled` is the
+/// same white, but no ShareX check box is three-state.
+fn check_glyph(checked: bool, enabled: bool, p: &Palette) -> Option<Rgba8> {
+    match (checked, enabled) {
+        (false, _) => None,
+        (true, true) => Some(p.accent_foreground),
+        (true, false) => Some(Rgba8::argb(0xFFFFFFFF)),
     }
 }
 
@@ -68,18 +83,12 @@ pub fn check_box_with(
     let text = check_box_text(checked, enabled, p);
     let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
     boxed = if checked && enabled {
-        boxed.bg(accent_gradient(p)).border_color(hsla(p.accent_border)).child(icon(sharex_icons::app::CHECK, 14.0, p.accent_foreground))
-    } else if checked {
-        // `^:disabled /template/ Border#NormalRectangle`: the disabled background, with the check still shown in
-        // Fluent's `TextOnAccentFillColorDisabled` (ShareX's style leaves the glyph alone).
-        let glyph = match p.kind {
-            ThemeKind::Dark => Rgba8::argb(0x87FFFFFF),
-            ThemeKind::Light => Rgba8::argb(0xFFFFFFFF),
-        };
-        boxed.bg(hsla(p.control_background_disabled)).border_color(hsla(p.border)).child(icon(sharex_icons::app::CHECK, 14.0, glyph))
+        boxed.bg(accent_gradient(p)).border_color(hsla(p.accent_border))
     } else {
+        // `^:disabled /template/ Border#NormalRectangle`: the disabled background, the check (if any) still shown.
         boxed.bg(hsla(if enabled { p.control_background } else { p.control_background_disabled })).border_color(hsla(p.border))
     };
+    let boxed = boxed.when_some(check_glyph(checked, enabled, p), |b, glyph| b.child(icon(sharex_icons::app::CHECK, 14.0, glyph)));
     // The label is the `CheckBox`'s string content, drawn by its `ContentPresenter` in Inter.
     content_text(crate::a11y::check_box(div().id(id), "", checked))
         .self_start()
@@ -874,8 +883,11 @@ pub fn number_box_spin(
     // between the border and the spinner, not inside `ControlPadding` (measured on the C# Destination settings, 256 in
     // ImageShack's thumbnail width: x 502..521 in a text part from 481 to 540).
     let frame = settings_text_box(enabled, p, d).w(px(width)).h(px(d.settings_number_box_height)).pl(px(0.0)).pr(px(0.0));
-    // Without its border the box keeps the text where the border left it.
-    let frame = if look.text_border { frame } else { frame.border_0().pl(px(TEXT_BOX_BORDER)) };
+    // Disabled, the box has neither border nor fill of its own: the text part is a rounded box of the disabled fill
+    // as wide as the enabled box's text part and its left border, and the spinner's buttons draw their own borders
+    // (measured on the C# Task settings > Image, #975 row 14: the text part 479..540 with 4px corners over the card's
+    // background, the spinner's top and bottom border from 540, its fill from 541).
+    let frame = if look.text_border { frame } else { frame.border_0().bg(gpui::transparent_black()) };
     let button = |suffix: &str, up: bool, on: bool| {
         let look = if on { &look } else { &off };
         div()
@@ -904,8 +916,23 @@ pub fn number_box_spin(
     };
     let up_button = up_button.when(up_on, |b| b.hover(move |s| s.bg(hover)).on_click(up));
     let down_button = down_button.when(down_on, |b| b.hover(move |s| s.bg(hover)).on_click(down));
-    let text = div().flex_1().when(!enabled, |t| t.capture_any_mouse_down(|_, _, cx| cx.stop_propagation()));
-    frame.child(text.child(input)).child(crate::text_menu::keeps_press(div().h_full().flex()).child(up_button).child(down_button))
+    // The value's line is a pixel lower than GPUI centres it: Avalonia centres the 32px `TextBox` in the box on whole
+    // pixels and its 17px line in that, 7.5px down, which layout rounding makes 8, so the line's top is 12px into the
+    // 40px box and its baseline at 25.6, drawn at 26; GPUI centres the input's 20px line at 10, baseline 25.1, drawn at
+    // 25 (#975 row 12: the reference's "3" at y 336..347 in a box at 321..360, ours at 335..346). Two pixels of padding
+    // above move GPUI's centre down one.
+    let text = div().flex_1().pt(px(2.0)).when(!enabled, |t| t.capture_any_mouse_down(|_, _, cx| cx.stop_propagation()));
+    let spinner = crate::text_menu::keeps_press(div().h_full().flex());
+    if look.text_border {
+        return frame.child(text.child(input)).child(spinner.child(up_button).child(down_button));
+    }
+    // The spinner starts a pixel left of the up button, under the text part's last column, with only its top and
+    // bottom border there: the text part's rounded corners show the background between them. The buttons' fill lies
+    // over the box's disabled fill (96 on dark), which the frame no longer draws.
+    let text = text.h_full().flex().flex_col().justify_center().rounded(px(4.0)).bg(hsla(p.control_background_disabled));
+    let edge = div().w(px(TEXT_BOX_BORDER)).h_full().flex_none().border_t_1().border_b_1().border_color(hsla(p.border));
+    let buttons = div().h_full().flex().rounded_tr(px(4.0)).rounded_br(px(4.0)).bg(hsla(p.control_background_disabled)).child(up_button).child(down_button);
+    frame.child(text.child(input)).child(spinner.ml(px(-TEXT_BOX_BORDER)).child(edge).child(buttons))
 }
 
 /// Fluent's `ButtonSpinnerIncreaseButtonIcon` (`M0,9 L10,0 20,9 19,10 10,2 1,10 z`) and its decrease twin.
@@ -1819,6 +1846,17 @@ mod tests {
         // Light: the same brushes over black.
         let light = number_spinner_look(false, &Palette::light());
         assert_eq!((light.fill.map(|f| (f.r, f.a)), light.glyph), (Some((0, 0x33)), Palette::light().text_disabled));
+    }
+
+    #[test]
+    fn a_check_mark_is_fluents_white_when_disabled_in_both_themes() {
+        for p in [Palette::dark(), Palette::light()] {
+            assert_eq!(check_glyph(false, true, &p), None);
+            assert_eq!(check_glyph(false, false, &p), None);
+            assert_eq!(check_glyph(true, true, &p), Some(p.accent_foreground));
+            // #975 row 13: it was #87FFFFFF on dark, 155 over 56 where the reference draws 243.
+            assert_eq!(check_glyph(true, false, &p), Some(Rgba8::argb(0xFFFFFFFF)));
+        }
     }
 
     #[test]

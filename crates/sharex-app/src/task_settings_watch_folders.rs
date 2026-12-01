@@ -123,7 +123,7 @@ fn save_editor(state: &Entity<WatchFoldersState>, t: Target, cx: &mut App) {
 /// `OnBrowseWatchFolderClick`: a folder picked from the folder picker goes into the path box.
 fn browse(state: &Entity<WatchFoldersState>, window: &mut Window, cx: &mut App) {
     let Some(path_input) = state.read(cx).editor.as_ref().map(|e| e.path.clone()) else { return };
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr(m::TaskSettingsWindow_ChooseWatchFolder).into()) });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(m::TaskSettingsWindow_ChooseWatchFolder)), cx);
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await

@@ -309,7 +309,7 @@ impl ImageEffectsWindow {
                 );
         }
         bar = bar
-            .child(bar_button("effects-package", i::PACKAGE, tr(s::ImageEffectsWindow_Package_preset), p, cx).on_click(cx.listener(|this, _, _, cx| this.package(cx))))
+            .child(bar_button("effects-package", i::PACKAGE, tr(s::ImageEffectsWindow_Package_preset), p, cx).on_click(cx.listener(|this, _, window, cx| this.package(window, cx))))
             .child(bar_button("effects-help", i::EXTERNAL_LINK, tr(s::ImageEffectsWindow_Image_effects_page), p, cx).on_click(|_, _, _| sharex_core::shell::open_url(IMAGE_EFFECTS_PAGE)))
             .child(div().flex_1());
         if tool {

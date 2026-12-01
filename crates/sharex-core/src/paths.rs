@@ -1777,6 +1777,48 @@ mod tests {
         );
     }
 
+    /// A policy set while ShareX runs, pointing where no folder can be made (#467): the launch gets the "Unable to
+    /// create folder" box with `Registry`, ends up on the default folder (whose running instance it then forwards to),
+    /// and neither reads `PersonalPath.cfg` nor migrates the old one.
+    #[test]
+    fn a_policy_folder_that_cannot_be_created_is_the_error_and_the_default_is_used() {
+        let layout = Layout::new("detect-policy-blocked");
+        std::fs::write(layout.dir.join("file"), "").unwrap();
+        let blocked = layout.dir.join("file").join("ShareX");
+        write_personal_path_config(
+            &layout.documents.join("PersonalPath.cfg"),
+            &layout.dir.join("FromCfg").to_string_lossy(),
+        )
+        .unwrap();
+        layout.write_previous_config("Old");
+        let policy_text = blocked.to_string_lossy().into_owned();
+        let startup = layout.detect(&[], &move || Some(policy_text.clone()));
+        assert_eq!(startup.paths.personal_folder, layout.documents);
+        assert!(!startup.paths.portable);
+        assert_eq!(startup.detection_method.as_deref(), Some("Registry"));
+        match startup.errors.as_slice() {
+            [
+                StartupError::PersonalFolder {
+                    folder,
+                    detection_method,
+                    ..
+                },
+            ] => {
+                assert_eq!(folder, &blocked);
+                assert_eq!(detection_method.as_deref(), Some("Registry"));
+            }
+            other => panic!("expected only the personal folder error, got {other:?}"),
+        }
+        assert!(
+            !layout.dir.join("FromCfg").exists(),
+            "PersonalPath.cfg is not read under a policy"
+        );
+        assert!(
+            layout.previous_config().is_file(),
+            "the policy does not migrate"
+        );
+    }
+
     #[test]
     fn without_anything_set_the_default_folder_is_used() {
         let layout = Layout::new("detect-default");

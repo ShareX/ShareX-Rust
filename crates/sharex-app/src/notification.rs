@@ -1034,23 +1034,156 @@ fn count_body_lines(text: &str, width: f32, cx: &App) -> usize {
 
 /// The wrapped lines of `paragraphs` (each line its paragraph and byte range in it) cut to `max_lines`, as Avalonia's
 /// `MaxLines` and `TextTrimming` do (`TextLayout.CreateTextLines`): only the last line kept is cut, by `cut`, which
-/// gets it with its trailing spaces; and only when the line after it has text, so a blank line next adds no "…". The
-/// lines come back joined by line breaks.
+/// gets it with its trailing spaces; and only when wrapping broke it, not when it ends its paragraph. Measured on the
+/// reference: a last line that ends at a line break keeps no "…" however long it is ("The sixth line is quite long,
+/// nearly full", "abcd", "i" before more lines), nor before a blank line. The lines come back joined by line breaks.
 fn clamp_lines(paragraphs: &[&str], lines: &[(usize, usize, usize)], max_lines: usize, cut: impl FnOnce(&str) -> String) -> String {
     let text = |&(p, start, end): &(usize, usize, usize)| &paragraphs[p][start..end];
     if lines.len() <= max_lines || max_lines == 0 {
         return lines.iter().map(|l| text(l).trim_end()).collect::<Vec<_>>().join("\n");
     }
     let mut kept: Vec<String> = lines[..max_lines - 1].iter().map(|l| text(l).trim_end().to_string()).collect();
+    let (p, _, end) = lines[max_lines - 1];
     let last = text(&lines[max_lines - 1]);
-    kept.push(if text(&lines[max_lines]).is_empty() { last.trim_end().to_string() } else { cut(last) });
+    kept.push(if end == paragraphs[p].len() { last.trim_end().to_string() } else { cut(last) });
     kept.join("\n")
 }
 
+/// The word-break classes of UAX #29 (Avalonia's `WordBreakClass`) for the characters toast text holds: letters,
+/// digits, the marks that join them (`.` `'` `:` `,` `_` ...), spaces, line breaks and combining marks; everything else
+/// is `Other`, a segment of its own (a path's `\` and `/`, brackets, dashes, ideographs and kana).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WordClass {
+    Cr,
+    Lf,
+    Newline,
+    Space,
+    Letter,
+    Numeric,
+    MidLetter,
+    MidNumLet,
+    MidNum,
+    ExtendNumLet,
+    Extend,
+    Other,
+}
+
+fn word_class(c: char) -> WordClass {
+    use WordClass::*;
+    match c {
+        '\r' => Cr,
+        '\n' => Lf,
+        '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}' => Newline,
+        ' ' | '\u{1680}' | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200A}' | '\u{205F}' | '\u{3000}' => Space,
+        ':' | '\u{B7}' | '\u{387}' | '\u{55F}' | '\u{5F4}' | '\u{2027}' | '\u{FE13}' | '\u{FE55}' | '\u{FF1A}' => MidLetter,
+        '.' | '\'' | '\u{2018}' | '\u{2019}' | '\u{2024}' | '\u{FE52}' | '\u{FF07}' | '\u{FF0E}' => MidNumLet,
+        ',' | ';' | '\u{37E}' | '\u{589}' | '\u{60C}' | '\u{60D}' | '\u{66C}' | '\u{7F8}' | '\u{2044}' | '\u{FE10}' | '\u{FE14}' | '\u{FE50}'
+        | '\u{FE54}' | '\u{FF0C}' | '\u{FF1B}' => MidNum,
+        '_' | '\u{202F}' | '\u{203F}' | '\u{2040}' | '\u{2054}' | '\u{FE33}' | '\u{FE34}' | '\u{FE4D}'..='\u{FE4F}' | '\u{FF3F}' => ExtendNumLet,
+        '\u{AD}' | '\u{200C}' | '\u{200D}' | '\u{200E}' | '\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{300}'..='\u{36F}'
+        | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE00}'..='\u{FE0F}' | '\u{FE20}'..='\u{FE2F}'
+        | '\u{3099}' | '\u{309A}' | '\u{1F3FB}'..='\u{1F3FF}' => Extend,
+        // Ideographs and kana are not `ALetter`: each is a segment of its own.
+        '\u{3040}'..='\u{30FF}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3134F}' => Other,
+        // Letters, Roman numerals included, and the letters among superscripts and circled characters (ⁿ, ₐ, Ⓐ).
+        c if c.is_alphabetic() => Letter,
+        // Superscripts, fractions and circled numbers are numbers but not `Numeric`.
+        '\u{B2}' | '\u{B3}' | '\u{B9}' | '\u{BC}'..='\u{BE}' | '\u{2070}'..='\u{209F}' | '\u{2150}'..='\u{215F}' | '\u{2460}'..='\u{24FF}'
+        | '\u{2776}'..='\u{2793}' => Other,
+        c if c.is_numeric() => Numeric,
+        _ => Other,
+    }
+}
+
+/// The word segments of `text` as byte ranges, by UAX #29's rules for [`WordClass`] (WB3 to WB13b): a word of letters
+/// and digits holds `.` `'` `:` between letters and `.` `,` `;` between digits (`file.txt`, `don't`, `1,000.5`), `_`
+/// joins (`snake_case`), spaces run together, combining marks stay with what they follow, and `\r\n` is one segment.
+fn word_segments(text: &str) -> Vec<(usize, usize)> {
+    use WordClass::*;
+    // WB4: a combining mark or format character belongs to the character before it, unless that is a line break.
+    let mut units: Vec<(usize, WordClass)> = Vec::new();
+    for (i, c) in text.char_indices() {
+        let class = word_class(c);
+        if class == Extend && units.last().is_some_and(|&(_, k)| !matches!(k, Cr | Lf | Newline)) {
+            continue;
+        }
+        units.push((i, class));
+    }
+    let mid_letter = |k: WordClass| matches!(k, MidLetter | MidNumLet);
+    let mid_number = |k: WordClass| matches!(k, MidNum | MidNumLet);
+    let mut segments = Vec::new();
+    let mut start = 0;
+    for j in 1..units.len() {
+        let (a, b) = (units[j - 1].1, units[j].1);
+        let before = j.checked_sub(2).map(|i| units[i].1);
+        let after = units.get(j + 1).map(|u| u.1);
+        let join = match (a, b) {
+            (Cr, Lf) => true,
+            (Cr | Lf | Newline, _) | (_, Cr | Lf | Newline) => false,
+            (Space, Space) => true,
+            (Letter | Numeric, Letter | Numeric) => true,
+            (Letter, m) if mid_letter(m) => after == Some(Letter),
+            (m, Letter) if mid_letter(m) => before == Some(Letter),
+            (Numeric, m) if mid_number(m) => after == Some(Numeric),
+            (m, Numeric) if mid_number(m) => before == Some(Numeric),
+            (Letter | Numeric | ExtendNumLet, ExtendNumLet) | (ExtendNumLet, Letter | Numeric) => true,
+            _ => false,
+        };
+        if !join {
+            segments.push((start, units[j].0));
+            start = units[j].0;
+        }
+    }
+    if !text.is_empty() {
+        segments.push((start, text.len()));
+    }
+    segments
+}
+
+/// `TextEllipsisHelper.Collapse` with `isWordEllipsis`: a cut after byte `length` of `line` steps back to the end of
+/// the last word segment that ends before it, or to the start of a run of spaces. A segment that ends right at the cut
+/// doesn't count, so a word that just fits is dropped too, and a first word that doesn't fit leaves nothing.
+fn word_cut(line: &str, length: usize) -> usize {
+    let mut cut = 0;
+    for (start, end) in word_segments(line) {
+        if end == 0 || end >= length {
+            break;
+        }
+        let space = line[start..].chars().next().is_some_and(|c| word_class(c) == WordClass::Space);
+        cut = if space { start } else { end };
+    }
+    cut
+}
+
+/// The last kept line cut short with "…" as `TextEllipsisHelper.Collapse` cuts it, at the line's own width with its
+/// trailing spaces (`CollapseForTruncation`): a line narrower than "…" is drawn empty; otherwise it keeps the characters
+/// that fit with "…" after them, spaces included (`CharacterEllipsis`), or, with `words`, only up to a word segment
+/// ([`word_cut`], `WordEllipsis`). `width_of` gives a character's advance.
+fn ellipsis_line(line: &str, width_of: impl Fn(char) -> f32, words: bool) -> String {
+    let ellipsis = width_of('…');
+    let width: f32 = line.chars().map(&width_of).sum();
+    if width < ellipsis {
+        return String::new();
+    }
+    // `FindLeadingCharCountWithinWidth`: the characters whose advances add up to the room left, give or take rounding.
+    let room = width - ellipsis;
+    let (mut used, mut length) = (0.0, 0);
+    for (i, c) in line.char_indices() {
+        used += width_of(c);
+        if used > room + 0.001 {
+            break;
+        }
+        length = i + c.len_utf8();
+    }
+    if words && length > 0 && length < line.len() {
+        length = word_cut(line, length);
+    }
+    format!("{}…", &line[..length])
+}
+
 /// `text` as Avalonia lays a `TextBlock` with `TextWrapping="Wrap"`, `MaxLines` and a `TextTrimming` out at `width`:
-/// wrapped, and the last line kept cut short with "…" when more is left. The cut keeps that line within its own width
-/// with the "…" added (`TextEllipsisHelper.Collapse`); `words` then steps back to the last space before it
-/// (`WordEllipsis`), otherwise it cuts at any character (`CharacterEllipsis`).
+/// wrapped, and the last line kept cut short with "…" ([`ellipsis_line`]) when wrapping broke it and more is left
+/// ([`clamp_lines`]); `words` is `WordEllipsis`, otherwise `CharacterEllipsis`.
 fn clamp_text(text: &str, font: gpui::Font, size: f32, width: f32, max_lines: usize, words: bool, cx: &App) -> String {
     let text_system = cx.text_system();
     let font_id = text_system.resolve_font(&font);
@@ -1067,17 +1200,7 @@ fn clamp_text(text: &str, font: gpui::Font, size: f32, width: f32, max_lines: us
         }
         lines.push((p, start, paragraph.len()));
     }
-    clamp_lines(&paragraphs, &lines, max_lines, |line| {
-        let line_width: Pixels = line.chars().map(|c| text_system.layout_width(font_id, px(size), c)).sum();
-        let ix = wrapper
-            .should_truncate_line(&format!("{line}…"), line_width, "…", gpui::TruncateFrom::End)
-            .map_or(line.len(), |ix| ix.min(line.len()));
-        let mut kept = &line[..ix];
-        if words && let Some(space) = kept.rfind(char::is_whitespace) {
-            kept = &kept[..space];
-        }
-        format!("{}…", kept.trim_end())
-    })
+    clamp_lines(&paragraphs, &lines, max_lines, |line| ellipsis_line(line, |c| f32::from(text_system.layout_width(font_id, px(size), c)), words))
 }
 
 /// A monitor's work area in GPUI's logical coordinates, with its display and scale.
@@ -2078,10 +2201,61 @@ mod tests {
             "clipboard a…".to_string()
         });
         assert_eq!(cut, "Screenshot saved to\nclipboard a…");
-        // A paragraph after it: cut the same way.
-        assert_eq!(clamp_lines(&["a", "b", "c"], &[(0, 0, 1), (1, 0, 1), (2, 0, 1)], 2, |line| format!("{line}…")), "a\nb…");
-        // A blank line after it: no "…" (`Length > NewLineLength`).
+        // A last line that ends its paragraph is kept whole, whatever follows (measured on the reference: "abcd" and
+        // "The sixth line is quite long, nearly full" stay whole before a seventh line), and so before a blank line.
+        assert_eq!(clamp_lines(&["a", "abcd", "c"], &[(0, 0, 1), (1, 0, 4), (2, 0, 1)], 2, |_| unreachable!()), "a\nabcd");
         assert_eq!(clamp_lines(&["a", "b", "", "c"], &[(0, 0, 1), (1, 0, 1), (2, 0, 0), (3, 0, 1)], 2, |_| unreachable!()), "a\nb");
+        // A paragraph wrapped onto the last line and on past it: cut.
+        assert_eq!(clamp_lines(&["a", "bb cc"], &[(0, 0, 1), (1, 0, 3), (1, 3, 5)], 2, |line| format!("{line}…")), "a\nbb …");
+    }
+
+    /// The segments of `text` as strings.
+    fn segments(text: &str) -> Vec<&str> {
+        word_segments(text).into_iter().map(|(s, e)| &text[s..e]).collect()
+    }
+
+    #[test]
+    fn word_segments_follow_uax_29_for_paths_words_and_numbers() {
+        assert_eq!(segments(r"C:\Users\dev"), ["C", ":", "\\", "Users", "\\", "dev"]);
+        assert_eq!(segments("/home/a b"), ["/", "home", "/", "a", " ", "b"]);
+        assert_eq!(segments("file.txt don't e.g."), ["file.txt", " ", "don't", " ", "e.g", "."]);
+        assert_eq!(segments("1,000.5 v2 snake_case _x"), ["1,000.5", " ", "v2", " ", "snake_case", " ", "_x"]);
+        assert_eq!(segments("a  b\r\nc"), ["a", "  ", "b", "\r\n", "c"]);
+        assert_eq!(segments("(x)-y"), ["(", "x", ")", "-", "y"]);
+        // A combining mark stays with its letter; ideographs are a segment each.
+        assert_eq!(segments("e\u{301}t\u{e9} 日本"), ["e\u{301}t\u{e9}", " ", "日", "本"]);
+        // A superscript is not a digit; a Roman numeral is a letter.
+        assert_eq!(segments("x² Ⅻb 2½"), ["x", "²", " ", "Ⅻb", " ", "2", "½"]);
+        // Letters in those blocks stay letters.
+        assert_eq!(segments("xⁿ Ⓐb"), ["xⁿ", " ", "Ⓐb"]);
+        assert!(segments("").is_empty());
+    }
+
+    #[test]
+    fn a_word_cut_steps_back_to_a_segment_as_avalonia_does() {
+        // A path cuts after its last whole separator: "…\Folder15\…" as on the reference, not "…\Folder15\Fold…".
+        assert_eq!(word_cut(r"Folder14\Folder15\Folder16", 22), 18);
+        // Before a run of spaces.
+        assert_eq!(word_cut("ab cd ef", 7), 5);
+        // A word that ends right at the cut is dropped with what follows it (`segmentEnd >= length`).
+        assert_eq!(word_cut("ab cd ", 5), 2);
+        // A first word that doesn't fit leaves nothing.
+        assert_eq!(word_cut("Supercalifragilistic", 19), 0);
+    }
+
+    #[test]
+    fn the_last_line_is_cut_as_avalonia_cuts_it() {
+        // One unit a character, "…" two: what's left of the line's own width after "…".
+        let w = |c: char| if c == '…' { 2.0 } else { 1.0 };
+        // `CharacterEllipsis` keeps a space before "…" ("x yy zzz x …" on the reference); `WordEllipsis` cuts before it.
+        assert_eq!(ellipsis_line("ab cd", w, false), "ab …");
+        assert_eq!(ellipsis_line("ab cd", w, true), "ab…");
+        assert_eq!(ellipsis_line(r"Folder14\Folder15\Folder16", w, true), "Folder14\\Folder15\\…");
+        assert_eq!(ellipsis_line(r"Folder14\Folder15\Folder16", w, false), "Folder14\\Folder15\\Folder…");
+        // Narrower than "…": drawn empty (the reference leaves a wrapped "i " line blank).
+        assert_eq!(ellipsis_line("i ", |c| if c == '…' { 10.0 } else { 3.0 }, true), "");
+        // Exactly as wide as "…": only "…".
+        assert_eq!(ellipsis_line("ab", w, false), "…");
     }
 
     #[test]

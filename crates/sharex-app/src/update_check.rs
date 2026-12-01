@@ -9,7 +9,7 @@
 //! a timeout; the startup check is silent unless a newer version exists.
 
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    div, prelude::FluentBuilder, px, size, App, AppContext, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_core::UpdateChannel;
@@ -363,7 +363,7 @@ pub fn show(release: Release, cx: &mut App) {
     cx.global_mut::<OpenUpdateWindow>().0 = None;
     // `Width="400"`, `SizeToContent="Height"`, `CanResize="False"`, `CenterScreen`: it opens at a guess and fits
     // its height to the content on the first frame.
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(300.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(WIDTH), px(300.0)), cx);
     let title = SharedString::from(tr(h::UpdateMessageBox_UpdateMessageBox_update_is_available));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

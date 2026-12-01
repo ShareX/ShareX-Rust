@@ -12,6 +12,10 @@ mod windows_drop;
 mod windows_keypad;
 #[cfg(windows)]
 mod windows_save;
+#[cfg(windows)]
+mod windows_open;
+#[cfg(windows)]
+mod windows_place;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux_save;
 pub mod native;
@@ -56,6 +60,36 @@ pub(crate) fn prompt_for_new_path(
     {
         let _ = types;
         cx.prompt_for_new_path(directory, suggested_name)
+    }
+}
+
+/// The open-file or folder picker ([`crate::open_dialog`]): the system's `IFileOpenDialog` with the C# app's title,
+/// file types and start folder on Windows. Linux and macOS use GPUI's prompt for now, which shows the title as the OK
+/// button's text and has no file types or start folder (#829).
+pub(crate) fn prompt_for_paths(options: crate::open_dialog::OpenOptions, cx: &gpui::App) -> crate::open_dialog::OpenReceiver {
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        windows_open::prompt_for_paths(options)
+    }
+    #[cfg(not(windows))]
+    {
+        cx.prompt_for_paths(options.to_gpui())
+    }
+}
+
+/// The work area, scale and window frame of the display `display`, whose work area GPUI reports as `visible`, for placing a
+/// window where the reference does ([`crate::window_place`]). Windows only: elsewhere a window's frame isn't known
+/// before it opens (and Wayland doesn't let a window place itself), so GPUI's own centring stays.
+pub(crate) fn display_metrics(display: gpui::DisplayId, visible: gpui::Bounds<gpui::Pixels>) -> Option<crate::window_place::DisplayMetrics> {
+    #[cfg(windows)]
+    {
+        windows_place::display_metrics(display, visible)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (display, visible);
+        None
     }
 }
 

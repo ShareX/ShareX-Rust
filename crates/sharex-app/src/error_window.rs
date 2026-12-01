@@ -99,7 +99,7 @@ pub fn show(report: ErrorReport, cx: &mut App) {
         log::error!("Unhandled exception:\n{}", report.message);
     }
     // Width 760, Height 560, MinWidth 620, MinHeight 440, CenterScreen.
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(760.0), px(560.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(760.0), px(560.0)), cx);
     let title = SharedString::from(tr(h::ErrorWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

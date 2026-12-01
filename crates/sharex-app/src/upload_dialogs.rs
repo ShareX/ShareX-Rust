@@ -197,7 +197,7 @@ fn open(kind: Kind, task: TaskSettings, show_dont_show_again: bool, done: Option
         Kind::Text => (680.0, 560.0, true),
         Kind::Clipboard => (620.0, 500.0, true),
     };
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(height)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(width), px(height)), cx);
     let title = SharedString::from(title(kind));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -1103,7 +1103,7 @@ fn open_prompt(req: PromptRequest, cx: &mut App) {
             ("ShareX - Choose destination".to_string(), 480.0, h, 360.0, 260.0, true, PromptReply::Value(Arc::new(Mutex::new(Some(reply.clone())))))
         }
     };
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(height)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(width), px(height)), cx);
     let title = SharedString::from(title);
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

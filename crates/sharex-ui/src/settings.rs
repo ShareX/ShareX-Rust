@@ -1529,7 +1529,7 @@ impl Render for SettingsView {
                         }
                     })
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
-                    .when(ring && keyboard, |d| d.child(crate::combo::focus_ring(&p)))
+                    .when(ring && keyboard, |d| d.child(crate::combo::focus_ring_over_bars(&p)))
                     // A left press on the row leaves the focus inside the item ([`SettingsView::nav_pressed`]), which
                     // ends the item's adorner, even on the item the keyboard was on (`NavigationMethod.Pointer`). One on
                     // the chevron does the same itself, having prevented the default.
@@ -1781,7 +1781,7 @@ pub fn open_settings_window(
     cx: &mut App,
 ) -> anyhow::Result<gpui::WindowHandle<SettingsView>> {
     let width = Theme::get(cx).density.settings_window_width;
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(720.0)), cx);
+    let bounds = crate::window_place::centered(None, gpui::size(px(width), px(720.0)), cx);
     let title = SharedString::from(title.to_string());
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

@@ -39,7 +39,7 @@ pub fn show(cx: &mut App) {
     let paths = &AppState::get(cx).paths;
     let log_file = paths.log_file().map(|_| paths.logs_folder().join("NetworkMonitor.log"));
     // 1080x760, MinWidth 840, MinHeight 620, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1080.0), px(760.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1080.0), px(760.0)), cx);
     let title = SharedString::from(tr(t::NetworkMonitorWindow_ShareX_Network_Monitor));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

@@ -75,7 +75,7 @@ pub fn selected_subtitle(d: &WindowDetails) -> String {
 /// Opens an Inspect window.
 pub fn show(cx: &mut App) {
     // 940x650, MinWidth 800, MinHeight 540, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(940.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(940.0), px(650.0)), cx);
     let title = SharedString::from(tr(t::InspectWindowWindow_ShareX_Inspect_Window));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

@@ -5,7 +5,7 @@
 use gpui::component::input::{InputEvent, InputState};
 use gpui::component::progress::Progress;
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Entity,
+    div, prelude::FluentBuilder, px, relative, size, App, AppContext, ClickEvent, ClipboardItem, Context, Entity,
     ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 /// `ToolsIntegration.ShowMetadataWindow(filePath)`: opens a new window on `file`, or asks for one.
 pub fn show(file: Option<PathBuf>, cx: &mut App) {
     // Width 900, Height 650, MinWidth 700, MinHeight 500, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(650.0)), cx);
     let state = MetadataState::new(file);
     let title = SharedString::from(state.window_title());
     let options = WindowOptions {
@@ -329,12 +329,7 @@ impl MetadataWindow {
         if !self.state.can_open() {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(s::MetadataWindow_Open_file_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(s::MetadataWindow_Open_file_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(file) = paths.into_iter().next()

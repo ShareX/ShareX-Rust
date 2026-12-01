@@ -141,7 +141,7 @@ pub async fn handle_exists_file(path: PathBuf, action: FileExistAction, cx: &Asy
 pub fn ask(path: PathBuf, cx: &mut App) -> async_channel::Receiver<Option<PathBuf>> {
     let (reply, answer) = async_channel::bounded(1);
     // `Width="580"`, `SizeToContent="Height"`, `CanResize="False"`, `CenterScreen`; the height follows the content.
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(580.0), px(420.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(580.0), px(420.0)), cx);
     let title = SharedString::from(tr(m::FileExistWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

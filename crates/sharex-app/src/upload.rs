@@ -264,6 +264,7 @@ fn stop_before_upload(item_id: u64, cx: &mut App) {
         t.status = TaskStatus::Stopped;
         t.upload_cancel = None;
     }
+    crate::tasks::release_image(item_id, cx);
     crate::main_window::refresh(cx);
 }
 
@@ -680,6 +681,7 @@ fn finish(
     let item = item.clone();
     delete_captured_file(delete_file.as_ref(), item.file_path.as_deref(), succeeded);
     if cancelled {
+        crate::tasks::release_image(item_id, cx);
         crate::main_window::refresh(cx);
         return;
     }
@@ -721,6 +723,7 @@ fn finish(
             crate::after_upload_window::show(item.clone(), Some(elapsed), advanced.auto_close_after_upload_form, cx);
         }
     }
+    crate::tasks::release_image(item_id, cx);
     crate::main_window::refresh(cx);
 }
 

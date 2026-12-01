@@ -5,7 +5,7 @@
 
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths,
+    div, prelude::FluentBuilder, px, relative, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths,
     Focusable, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollEvent, SharedString, StatefulInteractiveElement,
     Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 pub fn show(cx: &mut App) {
     // Width 680, MinWidth 580, `SizeToContent="Height"`, CenterScreen. The height is a first guess that
     // `dialog::size_to_content` corrects after the first layout.
-    let bounds = Bounds::centered(None, size(px(680.0), px(390.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(680.0), px(390.0)), cx);
     let title = SharedString::from(tr(s::ImageSplitterWindow_ShareX_Image_Splitter));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -151,12 +151,7 @@ impl ImageSplitterWindow {
 
     /// `BrowseImageAsync`: an image file picker (`FilePickerFileTypes.ImageAll`).
     fn browse_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(s::ImageSplitterWindow_Choose_image_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(s::ImageSplitterWindow_Choose_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(file) = paths.into_iter().next()
@@ -172,12 +167,7 @@ impl ImageSplitterWindow {
 
     /// `BrowseOutputFolderAsync`.
     fn browse_output_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(tr(s::ImageSplitterWindow_Choose_output_folder_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(s::ImageSplitterWindow_Choose_output_folder_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(folder) = paths.into_iter().next()

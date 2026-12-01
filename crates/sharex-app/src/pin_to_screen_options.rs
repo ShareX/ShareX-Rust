@@ -4,7 +4,7 @@
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight,
+    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Window, WindowBounds,
 };
@@ -144,17 +144,26 @@ pub fn placement_name(p: ContentAlignment) -> &'static str {
 
 type OnSave = Rc<dyn Fn(PinToScreenOptions, &mut App)>;
 
-/// Opens the options window for `options`, above `owner` (the pinned image, which may be always on top); Save hands
-/// the changed options to `on_save`.
-pub fn show(options: PinToScreenOptions, owner: Option<crate::platform::Owner>, on_save: impl Fn(PinToScreenOptions, &mut App) + 'static, cx: &mut App) {
-    // 760x560, MinWidth 700, MinHeight 520.
-    let bounds = Bounds::centered(None, size(px(760.0), px(560.0)), cx);
+/// Opens the options window for `options`, above `owner` (the pinned image, which may be always on top) and centred on
+/// it (`CenterOwner`; `owner_rect` in desktop pixels, on the display `display`); Save hands the changed options to
+/// `on_save`.
+pub fn show(
+    options: PinToScreenOptions,
+    owner: Option<crate::platform::Owner>,
+    owner_rect: Option<(i32, i32, i32, i32)>,
+    display: Option<gpui::DisplayId>,
+    on_save: impl Fn(PinToScreenOptions, &mut App) + 'static,
+    cx: &mut App,
+) {
+    // 760x560, MinWidth 700, MinHeight 520, CenterOwner.
+    let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, size(px(760.0), px(560.0)), cx);
     let title = SharedString::from(tr(t::PinToScreenOptionsWindow_ShareX_Pin_to_Screen_options));
     let window_options = gpui::WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(700.0), px(520.0))),
         is_resizable: true,
+        display_id: display,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };

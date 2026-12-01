@@ -41,7 +41,7 @@ pub fn parse_margin(text: &str) -> Option<i32> {
 
 /// `PrintWindowIntegration.Show`: the Print window for `image`; with `preview_only` its Print button is off.
 pub fn show(image: Arc<RgbaImage>, settings: PrintSettings, preview_only: bool, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(470.0), px(330.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(470.0), px(330.0)), cx);
     let title = SharedString::from(tr(h::PrintWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -127,8 +127,8 @@ impl PrintWindow {
     }
 
     /// `OnPreviewClick`.
-    fn preview(&mut self, cx: &mut Context<Self>) {
-        show_preview(self.image.clone(), self.settings.clone(), cx);
+    fn preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        show_preview(self.image.clone(), self.settings.clone(), sharex_ui::window_place::owner_place(window, cx), cx);
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -274,7 +274,7 @@ impl Render for PrintWindow {
             .mb(px(18.0))
             .flex()
             .gap(px(7.0))
-            .child(compact("print-preview", tr(h::PrintWindow_Preview).into(), ButtonContent::Text, true, &p).on_click(cx.listener(|this, _, _, cx| this.preview(cx))))
+            .child(compact("print-preview", tr(h::PrintWindow_Preview).into(), ButtonContent::Text, true, &p).on_click(cx.listener(|this, _, window, cx| this.preview(window, cx))))
             .child(div().flex_1())
             .child(compact("print-print", print_label, ButtonContent::Primary, !self.preview_only, &p).when(!self.preview_only, |d| d.on_click(cx.listener(|this, _, window, cx| this.print(window, cx)))))
             .child(compact("print-cancel", tr(h::MyMessageBox_MyMessageBox_Cancel).into(), ButtonContent::Text, true, &p).on_click(|_, window, _| window.remove_window()));
@@ -321,7 +321,7 @@ impl Render for PrintWindow {
 }
 
 /// `PrintHelper.ShowPreview`: the page on the default printer's sheet.
-pub fn show_preview(image: Arc<RgbaImage>, settings: PrintSettings, cx: &mut App) {
+pub fn show_preview(image: Arc<RgbaImage>, settings: PrintSettings, owner: sharex_ui::window_place::OwnerPlace, cx: &mut App) {
     let page = crate::sys::print::default_page_size().unwrap_or((850, 1100));
     let rendered = render_image_page(&image, page, &settings);
     let (pw, ph) = (rendered.width(), rendered.height());
@@ -330,12 +330,14 @@ pub fn show_preview(image: Arc<RgbaImage>, settings: PrintSettings, cx: &mut App
         px.0.swap(0, 2);
     }
     let render = Arc::new(RenderImage::new([image::Frame::new(bgra)]));
-    let bounds = Bounds::centered(None, size(px(850.0), px(900.0)), cx);
+    // `CenterOwner` over the Print window, the active window when Preview is clicked (`DesktopServices.GetWindow`).
+    let bounds = sharex_ui::window_place::centered_on_owner(owner.0, owner.1, size(px(850.0), px(900.0)), cx);
     let title = SharedString::from(tr(h::PrintWindow_Preview).trim_end_matches('.').to_string());
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(400.0), px(300.0))),
+        display_id: owner.1,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
