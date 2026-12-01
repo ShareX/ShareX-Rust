@@ -6,10 +6,9 @@
 //! (`org.freedesktop.Notifications`) when the session plan picks it, as the plan says
 //! (`sharex-session`, `Feature::Notifications`): a Wayland client cannot place its own window in a screen corner.
 //!
-//! Not ported yet: dragging the file out of the notification (GPUI's Windows backend cannot start a drag to other
-//! apps), the Pin to screen and Delete file actions (their features are not ported, so their buttons and clicks do
-//! nothing, as for any action with nothing to act on), and `DisableNotificationsOnFullscreen` (the full screen check is
-//! not ported). The desktop's notifications on Linux keep their own timeout and show no preview.
+//! Not ported yet: dragging the file out of the notification (#995; `sharex_ui::file_drag` can start the drag on
+//! Windows now). The hover buttons' tooltips are drawn inside the toast window, where ShareX opens a popup for them.
+//! The desktop's notifications on Linux keep their own timeout and show no preview.
 
 use crate::state::AppState;
 use gpui::{
@@ -278,6 +277,146 @@ pub fn fade_opacity(elapsed: Duration, fade_ms: u32) -> Option<f32> {
     (progress < 1.0).then_some(1.0 - progress)
 }
 
+/// The duration, the hover state and the fade of a notification (`_durationTimer`, `_fadeTimer` and
+/// `UpdatePointerInside`), apart from its window: what it shows at a time, with the pointer over the card or not.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToastClock {
+    duration_ms: u32,
+    fade_ms: u32,
+    shown: Instant,
+    duration_ended: bool,
+    fade_started: Option<Instant>,
+    hovered: bool,
+}
+
+/// What a notification does after a [`ToastClock::step`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ClockStep {
+    /// It shows at this opacity; the next step is due after `next`.
+    Show { opacity: f32, next: Duration },
+    /// It has faded out, or ended with no fade: the window closes.
+    Close,
+}
+
+impl ToastClock {
+    /// The clock of a notification shown at `now` (the duration timer starts as the window shows).
+    pub fn new(duration_ms: u32, fade_ms: u32, now: Instant) -> Self {
+        Self { duration_ms, fade_ms, shown: now, duration_ended: false, fade_started: None, hovered: false }
+    }
+
+    /// The state at `now` with the pointer over the card or not. Over the card the notification stays opaque and
+    /// the fade stops (`_fadeTimer.Stop()`, `Opacity = 1`); the duration keeps running. Once the duration has ended,
+    /// the fade starts from the beginning whenever the pointer is not over the card (`EndDuration`, `StartFade`).
+    pub fn step(&mut self, now: Instant, hovered: bool) -> ClockStep {
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            self.fade_started = None;
+        }
+        if !self.duration_ended && now.saturating_duration_since(self.shown) >= Duration::from_millis(self.duration_ms as u64) {
+            self.duration_ended = true;
+        }
+        if !self.duration_ended || self.hovered {
+            return ClockStep::Show { opacity: 1.0, next: HOVER_TICK };
+        }
+        let started = *self.fade_started.get_or_insert(now);
+        match fade_opacity(now.saturating_duration_since(started), self.fade_ms) {
+            Some(opacity) => ClockStep::Show { opacity, next: FADE_TICK },
+            None => ClockStep::Close,
+        }
+    }
+}
+
+/// The hover buttons' bar (`ActionsPanel`, 6 px padding) at the bottom of the card, and the buttons in it: a
+/// `WrapPanel` centred in the bar, whose rows start at its left edge, each button with a 3 px margin. In card pixels,
+/// the card's 1 px border included.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ButtonBar {
+    /// The bar's height (0 without buttons).
+    pub height: f32,
+    /// The buttons' size.
+    pub size: f32,
+    /// Each button's top left corner.
+    pub buttons: Vec<(f32, f32)>,
+}
+
+impl ButtonBar {
+    pub fn new(card: (f32, f32), count: usize, size: f32) -> Self {
+        const PADDING: f32 = 6.0;
+        const MARGIN: f32 = 3.0;
+        if count == 0 {
+            return Self { height: 0.0, size, buttons: Vec::new() };
+        }
+        let cell = size + 2.0 * MARGIN;
+        let room = (card.0 - 2.0 - 2.0 * PADDING).max(0.0);
+        let per_row = ((room / cell).floor() as usize).max(1);
+        let rows = count.div_ceil(per_row);
+        let block = count.min(per_row) as f32 * cell;
+        let height = rows as f32 * cell + 2.0 * PADDING;
+        // Layout rounding puts the centred panel on a whole pixel (`Math.Round`, halves to even).
+        let left = 1.0 + PADDING + ((room - block) / 2.0).max(0.0).round_ties_even();
+        let top = card.1 - 1.0 - height + PADDING;
+        let buttons = (0..count).map(|i| (left + (i % per_row) as f32 * cell + MARGIN, top + (i / per_row) as f32 * cell + MARGIN)).collect();
+        Self { height, size, buttons }
+    }
+
+    /// The button at a card point.
+    pub fn button_at(&self, p: (f32, f32)) -> Option<usize> {
+        self.buttons.iter().position(|&(x, y)| p.0 >= x && p.0 < x + self.size && p.1 >= y && p.1 < y + self.size)
+    }
+}
+
+/// How long the pointer rests on a hover button before its tooltip shows (`ToolTip.SetShowDelay(button, 400)`).
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
+/// After a tooltip closes, the next button's shows at once within this time (`ToolTip.SetBetweenShowDelay(button, 100)`).
+pub const TOOLTIP_BETWEEN_DELAY: Duration = Duration::from_millis(100);
+
+/// Which hover button's tooltip shows, from the button under the pointer over time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TooltipClock {
+    /// The button under the pointer, and when its tooltip is due.
+    over: Option<(usize, Instant)>,
+    shown: Option<usize>,
+    closed: Option<Instant>,
+}
+
+impl TooltipClock {
+    /// The button whose tooltip shows at `now`, with `over` the button under the pointer.
+    pub fn step(&mut self, now: Instant, over: Option<usize>) -> Option<usize> {
+        if self.over.map(|(b, _)| b) != over {
+            if self.shown.take().is_some() {
+                self.closed = Some(now);
+            }
+            let between = self.closed.is_some_and(|c| now.saturating_duration_since(c) < TOOLTIP_BETWEEN_DELAY);
+            self.over = over.map(|b| (b, if between { now } else { now + TOOLTIP_DELAY }));
+        }
+        if let Some((b, due)) = self.over
+            && self.shown.is_none()
+            && now >= due
+        {
+            self.shown = Some(b);
+        }
+        self.shown
+    }
+}
+
+/// Where the tooltip of `size` for the hover button at `button` (card pixels, `button_size` square) goes in the toast
+/// window: centred 4 px above the button (`Placement="Top"`, `VerticalOffset="-4"`), as ShareX's popup goes, but kept
+/// inside the window (the card and its shadow margin), where ShareX's popup could reach past the card. On a whole
+/// device pixel at `scale`, as Avalonia places a popup (`PixelPoint.FromPoint`).
+pub fn tooltip_place(card: (f32, f32), button: (f32, f32), button_size: f32, size: (f32, f32), scale: f32) -> (f32, f32) {
+    let room = (card.0 + 2.0 * SHADOW_MARGIN, card.1 + 2.0 * SHADOW_MARGIN);
+    let anchor = (SHADOW_MARGIN + button.0, SHADOW_MARGIN + button.1, button_size, button_size);
+    let (x, y) = crate::actions_toolbar::tooltip_origin(anchor, size, (0.0, 0.0, room.0, room.1));
+    ((x * scale).floor() / scale, (y * scale).floor() / scale)
+}
+
+/// The scale of a pressed hover button (`Button.notification-action:pressed`, `RenderTransform` `scale(0.97)`).
+const PRESSED_SCALE: f32 = 0.97;
+
+/// The card's shadow (`BoxShadow="0 0 15 #80000000"`): Avalonia draws a blur of 15 as a Gaussian of Skia's sigma for
+/// half of it (`SkBlurMask::ConvertRadiusToSigma(7.5)`, 4.83), and GPUI's `blur_radius` is that sigma.
+const SHADOW_SIGMA: f32 = 0.57735 * 7.5 + 0.5;
+
 /// A monitor a notification can go on: its name, whether it is the primary one, whether the pointer is on it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MonitorChoice {
@@ -487,7 +626,8 @@ pub fn show(config: NotificationConfig, cx: &mut App) {
             if (pw, ph) == image.dimensions() {
                 sharex_editor::surface::render_image(image, 0, 0, pw, ph)
             } else {
-                let resized = image::imageops::resize(&**image, pw, ph, image::imageops::FilterType::Triangle);
+                // `CreatePreview`: Skia's Mitchell cubic, which keeps edges as sharp as ShareX shows them.
+                let resized = sharex_history_ui::resize_preview(image, pw, ph);
                 sharex_editor::surface::render_image(&resized, 0, 0, pw, ph)
             }
         });
@@ -586,14 +726,22 @@ pub fn close_active(cx: &mut App) -> bool {
     global.generation += 1;
     global.pending = None;
     let Some(handle) = global.window.take() else { return false };
-    handle
-        .update(cx, |view, window, _| {
-            view.closed = true;
-            // Hidden now on Windows; GPUI destroys the window later.
-            crate::platform::hide_window_now(window);
-            window.remove_window();
-        })
-        .is_ok()
+    close_window(handle, cx)
+}
+
+/// Closes a notification window at once, and the one it was replacing if that is still up; whether it was open.
+fn close_window(handle: WindowHandle<NotificationWindow>, cx: &mut App) -> bool {
+    let closed = handle.update(cx, |view, window, _| {
+        view.closed = true;
+        // Hidden now on Windows; GPUI destroys the window later.
+        crate::platform::hide_window_now(window);
+        window.remove_window();
+        view.replaces.take()
+    });
+    if let Ok(Some(previous)) = closed {
+        close_window(previous, cx);
+    }
+    closed.is_ok()
 }
 
 /// How a toast is shown.
@@ -872,7 +1020,8 @@ fn card_layout(config: &NotificationConfig, body_lines: impl FnOnce(f32) -> usiz
 /// The body's line count when wrapped at `width`, as the window will lay it out.
 fn count_body_lines(text: &str, width: f32, cx: &App) -> usize {
     let theme = sharex_ui::Theme::get(cx);
-    let font = gpui::font(theme.font_family);
+    // SemiBold, as ShareX's `TextBlock` style sets it.
+    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
     let mut wrapper = cx.text_system().line_wrapper(font, px(13.0));
     text.lines()
         .map(|line| {
@@ -881,6 +1030,54 @@ fn count_body_lines(text: &str, width: f32, cx: &App) -> usize {
         })
         .sum::<usize>()
         .max(1)
+}
+
+/// The wrapped lines of `paragraphs` (each line its paragraph and byte range in it) cut to `max_lines`, as Avalonia's
+/// `MaxLines` and `TextTrimming` do (`TextLayout.CreateTextLines`): only the last line kept is cut, by `cut`, which
+/// gets it with its trailing spaces; and only when the line after it has text, so a blank line next adds no "…". The
+/// lines come back joined by line breaks.
+fn clamp_lines(paragraphs: &[&str], lines: &[(usize, usize, usize)], max_lines: usize, cut: impl FnOnce(&str) -> String) -> String {
+    let text = |&(p, start, end): &(usize, usize, usize)| &paragraphs[p][start..end];
+    if lines.len() <= max_lines || max_lines == 0 {
+        return lines.iter().map(|l| text(l).trim_end()).collect::<Vec<_>>().join("\n");
+    }
+    let mut kept: Vec<String> = lines[..max_lines - 1].iter().map(|l| text(l).trim_end().to_string()).collect();
+    let last = text(&lines[max_lines - 1]);
+    kept.push(if text(&lines[max_lines]).is_empty() { last.trim_end().to_string() } else { cut(last) });
+    kept.join("\n")
+}
+
+/// `text` as Avalonia lays a `TextBlock` with `TextWrapping="Wrap"`, `MaxLines` and a `TextTrimming` out at `width`:
+/// wrapped, and the last line kept cut short with "…" when more is left. The cut keeps that line within its own width
+/// with the "…" added (`TextEllipsisHelper.Collapse`); `words` then steps back to the last space before it
+/// (`WordEllipsis`), otherwise it cuts at any character (`CharacterEllipsis`).
+fn clamp_text(text: &str, font: gpui::Font, size: f32, width: f32, max_lines: usize, words: bool, cx: &App) -> String {
+    let text_system = cx.text_system();
+    let font_id = text_system.resolve_font(&font);
+    let mut wrapper = text_system.line_wrapper(font, px(size));
+    let paragraphs: Vec<&str> = text.lines().collect();
+    let mut lines = Vec::new();
+    for (p, paragraph) in paragraphs.iter().enumerate() {
+        let fragments = [gpui::LineFragment::text(paragraph)];
+        let mut start = 0;
+        let breaks: Vec<usize> = wrapper.wrap_line(&fragments, px(width), gpui::IndentAdjustment::NoIndent).map(|b| b.ix).collect();
+        for ix in breaks {
+            lines.push((p, start, ix));
+            start = ix;
+        }
+        lines.push((p, start, paragraph.len()));
+    }
+    clamp_lines(&paragraphs, &lines, max_lines, |line| {
+        let line_width: Pixels = line.chars().map(|c| text_system.layout_width(font_id, px(size), c)).sum();
+        let ix = wrapper
+            .should_truncate_line(&format!("{line}…"), line_width, "…", gpui::TruncateFrom::End)
+            .map_or(line.len(), |ix| ix.min(line.len()));
+        let mut kept = &line[..ix];
+        if words && let Some(space) = kept.rfind(char::is_whitespace) {
+            kept = &kept[..space];
+        }
+        format!("{}…", kept.trim_end())
+    })
 }
 
 /// A monitor's work area in GPUI's logical coordinates, with its display and scale.
@@ -922,7 +1119,9 @@ fn fallback_action(is_layer: bool, unsupported: bool) -> (bool, bool) {
 }
 
 fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, place: Placement, cx: &mut App) {
-    close_active(cx);
+    // ShareX loads the new notification into the window on screen (`LoadConfig`), so one replacing another never
+    // leaves the screen empty: the one on screen stays until the new window has drawn its first frame.
+    let previous = cx.default_global::<NotificationGlobal>().window.take();
     let layout = card_layout(&config, |width| count_body_lines(&config.text, width, cx));
     let window_size = (layout.width + 2.0 * SHADOW_MARGIN, layout.height + 2.0 * SHADOW_MARGIN);
     // `Offset` is in device pixels, as in ShareX, while the shadow margin scales with the monitor.
@@ -964,7 +1163,8 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
             crate::sys::layer_toast::restrict_input(window, card);
         }
         cx.new(|cx| {
-            let view = NotificationWindow::new(config, layout, preview, card_rect);
+            let mut view = NotificationWindow::new(config, layout, preview, card_rect);
+            view.replaces = previous;
             cx.spawn_in(window, async move |this, cx| {
                 loop {
                     let tick = this.update_in(cx, |view: &mut NotificationWindow, window, cx| view.tick(window, cx)).unwrap_or(None);
@@ -989,6 +1189,9 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
             } else {
                 log::error!("opening the notification failed: {e:#}");
             }
+            if let Some(previous) = previous {
+                close_window(previous, cx);
+            }
             if fall_back && let Some(config) = fallback {
                 let generation = cx.default_global::<NotificationGlobal>().generation;
                 show_system(config, generation, cx);
@@ -1001,77 +1204,108 @@ pub struct NotificationWindow {
     config: Arc<NotificationConfig>,
     layout: CardLayout,
     preview: Option<Arc<RenderImage>>,
-    shown: Instant,
-    duration_ended: bool,
-    fade_started: Option<Instant>,
+    /// The duration, hover and fade.
+    clock: ToastClock,
     opacity: f32,
     /// Whether the pointer is over the card, from the card's hover events, for where the pointer position is unknown.
     card_hovered: bool,
-    /// The card in desktop pixels (x, y, width, height), to check the pointer against.
+    /// The hover button under the pointer, from the buttons' hover events, for the same case.
+    button_hovered: Option<usize>,
+    /// The card in desktop pixels (x, y, width, height) when the window opened, for where the window's place cannot
+    /// be read.
     card_rect: (i32, i32, i32, i32),
     /// A hover button was pressed, so the card's own click does not run.
     button_pressed: bool,
+    /// The hover button held down by the left button, drawn pressed.
+    held_button: Option<usize>,
     /// The hover state the window shows: the caption and the buttons.
     hovered: bool,
+    /// The hover button whose tooltip shows, and the clock that decides it.
+    tooltip: Option<usize>,
+    tooltip_clock: TooltipClock,
     /// The mouse button pressed on the card, for a click when it is released there.
     pressed: Option<MouseButton>,
+    /// The notification this one replaces, closed once this one has drawn.
+    replaces: Option<WindowHandle<NotificationWindow>>,
     closed: bool,
 }
 
 impl NotificationWindow {
     fn new(config: Arc<NotificationConfig>, layout: CardLayout, preview: Option<Arc<RenderImage>>, card_rect: (i32, i32, i32, i32)) -> Self {
+        let clock = ToastClock::new(config.duration, config.fade_duration, Instant::now());
         Self {
             config,
             layout,
             preview,
-            shown: Instant::now(),
-            duration_ended: false,
-            fade_started: None,
+            clock,
             opacity: 1.0,
             card_hovered: false,
+            button_hovered: None,
             card_rect,
             button_pressed: false,
+            held_button: None,
             hovered: false,
+            tooltip: None,
+            tooltip_clock: TooltipClock::default(),
             pressed: None,
+            replaces: None,
             closed: false,
         }
     }
 
-    /// Advances the hover state, the duration and the fade. Returns when to check again, or `None` once closed.
+    /// The hover buttons' places on this card.
+    fn button_bar(&self) -> ButtonBar {
+        ButtonBar::new((self.layout.width, self.layout.height), self.config.visible_buttons().len(), self.config.button_size())
+    }
+
+    /// Advances the hover state, the tooltips, the duration and the fade. Returns when to check again, or `None` once
+    /// closed.
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Duration> {
         if self.closed {
             return None;
         }
-        // `UpdatePointerInside`: the pointer position itself, so a notification that opens under a still pointer
-        // stays; where it is unknown, the card's hover events.
-        let hovered = match sharex_capture::cursor_position() {
-            Some(pointer) => point_in_rect(pointer, self.card_rect),
+        // `UpdatePointerInside`: the pointer position itself against the card where the window is now, so a
+        // notification that opens under a still pointer stays; where it is unknown, the card's hover events.
+        let scale = window.scale_factor();
+        let card = crate::platform::window_rect(window).map_or(self.card_rect, |(x, y, w, h)| {
+            let margin = (SHADOW_MARGIN * scale).round() as i32;
+            (x + margin, y + margin, w - 2 * margin, h - 2 * margin)
+        });
+        let pointer = sharex_capture::cursor_position();
+        let hovered = match pointer {
+            Some(p) => point_in_rect(p, card),
             None => self.card_hovered,
         };
         if hovered != self.hovered {
             self.hovered = hovered;
-            if hovered {
-                self.fade_started = None;
-                self.opacity = 1.0;
-            } else {
+            if !hovered {
                 self.pressed = None;
+                self.held_button = None;
             }
             cx.notify();
         }
-        if !self.duration_ended && self.shown.elapsed() >= Duration::from_millis(self.config.duration as u64) {
-            self.duration_ended = true;
+        // The buttons only take the pointer while the card is hovered (`ActionsPanel.IsHitTestVisible`).
+        let over_button = match pointer {
+            _ if !hovered => None,
+            Some((x, y)) => self.button_bar().button_at(((x - card.0) as f32 / scale, (y - card.1) as f32 / scale)),
+            None => self.button_hovered,
+        };
+        let now = Instant::now();
+        let tooltip = self.tooltip_clock.step(now, over_button);
+        if tooltip != self.tooltip {
+            self.tooltip = tooltip;
+            cx.notify();
         }
-        if !self.duration_ended || self.hovered {
-            return Some(HOVER_TICK);
-        }
-        let started = *self.fade_started.get_or_insert_with(Instant::now);
-        match fade_opacity(started.elapsed(), self.config.fade_duration) {
-            Some(opacity) => {
-                self.opacity = opacity;
-                cx.notify();
-                Some(FADE_TICK)
+        match self.clock.step(now, hovered) {
+            ClockStep::Show { opacity, next } => {
+                if opacity != self.opacity {
+                    self.opacity = opacity;
+                    cx.notify();
+                }
+                // A tooltip that is due needs no more than the hover tick to show.
+                Some(next)
             }
-            None => {
+            ClockStep::Close => {
                 self.close(window, cx);
                 None
             }
@@ -1086,6 +1320,11 @@ impl NotificationWindow {
         let global = cx.default_global::<NotificationGlobal>();
         if global.window.is_some_and(|h| h.window_id() == window.window_handle().window_id()) {
             global.window = None;
+        }
+        if let Some(previous) = self.replaces.take() {
+            cx.defer(move |cx| {
+                close_window(previous, cx);
+            });
         }
         window.remove_window();
     }
@@ -1109,6 +1348,9 @@ impl NotificationWindow {
     }
 
     fn on_card_up(&mut self, button: MouseButton, window: &mut Window, cx: &mut Context<Self>) {
+        if button == MouseButton::Left && self.held_button.take().is_some() {
+            cx.notify();
+        }
         if self.pressed.take() != Some(button) {
             return;
         }
@@ -1116,73 +1358,142 @@ impl NotificationWindow {
         self.run_and_close(action, true, window, cx);
     }
 
-    fn action_buttons(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let size = self.config.button_size();
-        let icon_size = size / 2.0;
+    /// The bar and its buttons, at the places [`ButtonBar`] gives (the card's children are placed inside its border).
+    fn action_buttons(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let bar = self.button_bar();
+        let size = bar.size;
         let radius = (size / 4.0).clamp(4.0, 16.0);
+        let group = sharex_ui::controls::BUTTON_GROUP;
         let buttons: Vec<AnyElement> = self
             .config
             .visible_buttons()
             .into_iter()
+            .zip(bar.buttons.iter().copied())
             .enumerate()
-            .map(|(index, b)| {
+            .map(|(index, (b, (x, y)))| {
                 let action = b.action;
                 let dismiss = b.dismiss_notification;
                 let key = button_icon(b);
-                let label = SharedString::from(button_label(b));
                 let accent = sharex_ui::accent_gradient(p);
                 let accent_border = hsla(p.accent_border);
-                let accent_fg = p.accent_foreground;
-                let id = SharedString::from(format!("notification-action-{index}"));
+                // `:pressed` scales the button about its centre (`RenderTransform`, layout unchanged).
+                let scale = if self.held_button == Some(index) { PRESSED_SCALE } else { 1.0 };
+                let inset = size * (1.0 - scale) / 2.0;
                 div()
-                    .id(id)
-                    .group("notification-action")
+                    .id(SharedString::from(format!("notification-action-{index}")))
+                    .group(group)
+                    .absolute()
+                    .left(px(x - 1.0))
+                    .top(px(y - 1.0))
                     .size(px(size))
-                    .m(px(3.0))
-                    .rounded(px(radius))
-                    .bg(hsla(Rgba8::argb(0xCC383838)))
-                    .border_1()
-                    .border_color(hsla(Rgba8::argb(0x33FFFFFF)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .hover(move |s| s.bg(accent).border_color(accent_border))
-                    .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(label.clone(), window, cx))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.button_pressed = true))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(inset))
+                            .top(px(inset))
+                            .size(px(size - 2.0 * inset))
+                            .rounded(px(radius * scale))
+                            .bg(hsla(Rgba8::argb(0xCC383838)))
+                            .border_1()
+                            .border_color(hsla(Rgba8::argb(0x33FFFFFF)))
+                            .group_hover(group, move |s| s.bg(accent).border_color(accent_border)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(key, size / 2.0 * scale, Rgba8::argb(0xF2FFFFFF)).hover_color(p.accent_foreground)),
+                    )
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, _| {
+                        if *hovered {
+                            this.button_hovered = Some(index);
+                        } else if this.button_hovered == Some(index) {
+                            this.button_hovered = None;
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.button_pressed = true;
+                            this.held_button = Some(index);
+                            cx.notify();
+                        }),
+                    )
                     .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, _| this.button_pressed = true))
                     .on_mouse_down(MouseButton::Middle, cx.listener(|this, _, _, _| this.button_pressed = true))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
+                        this.held_button = None;
                         this.run_and_close(action, dismiss, window, cx);
                     }))
-                    .child(
-                        div()
-                            .relative()
-                            .size(px(icon_size))
-                            .child(div().absolute().inset_0().group_hover("notification-action", |s| s.invisible()).child(icon(key, icon_size, Rgba8::argb(0xF2FFFFFF))))
-                            .child(div().absolute().inset_0().invisible().group_hover("notification-action", |s| s.visible()).child(icon(key, icon_size, accent_fg))),
-                    )
                     .into_any_element()
             })
             .collect();
-        div()
+        let bar_background = div()
             .absolute()
             .bottom_0()
             .left_0()
             .right_0()
-            .p(px(6.0))
+            .h(px(bar.height))
             .rounded_b(px(3.0))
             .bg(hsla(Rgba8::argb(0xC01B1B1B)))
-            .flex()
-            .flex_wrap()
-            .justify_center()
-            .items_center()
-            .children(buttons)
-            .into_any_element()
+            .into_any_element();
+        std::iter::once(bar_background).chain(buttons).collect()
     }
 
-    fn text_content(&self, p: &Palette) -> AnyElement {
+    /// The tooltip of the hover button `index` (`ToolTip.Placement="Top"`, `VerticalOffset="-4"`): centred 4 px
+    /// above the button, in the toast's dark theme. ShareX shows it in a popup of its own; here it is drawn in the
+    /// toast window, kept inside it, which puts it in the same place unless the card is too small to hold it.
+    /// Measured on Windows: Fluent's dark tooltip (#2B2B2B, a translucent black border, padding 8,5,8,7) with the
+    /// text at 13 px, which the tooltip takes from the window, so 87 x 32 for "Open folder".
+    fn tooltip_element(&self, index: usize, window: &mut Window, cx: &App) -> Option<AnyElement> {
+        let b = *self.config.visible_buttons().get(index)?;
+        let bar = self.button_bar();
+        let &(bx, by) = bar.buttons.get(index)?;
+        let text = SharedString::from(button_label(b));
+        let theme = sharex_ui::Theme::get(cx);
+        const FONT_SIZE: f32 = 13.0;
+        let font = gpui::font(theme.font_family);
+        // The text is `ShareX.Brush.Text.Secondary` (#D8DADB measured), in the regular weight (the 87 px width).
+        let color = hsla(Palette::dark().text_secondary);
+        let run = gpui::TextRun { len: text.len(), font, color, background_color: None, underline: None, strikethrough: None };
+        let text_width = f32::from(window.text_system().shape_line(text.clone(), px(FONT_SIZE), &[run], None).width).ceil();
+        // Padding 8,5,8,7 and a 1px border, at most 320 wide; the line is the font's own spacing, rounded up.
+        let line = (FONT_SIZE * theme.line_height).ceil();
+        let size = ((text_width + 18.0).min(320.0), line + 14.0);
+        let (x, y) = tooltip_place((self.layout.width, self.layout.height), (bx, by), bar.size, size, window.scale_factor());
+        Some(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .max_w(px(320.0))
+                .font_family(theme.font_family)
+                .text_size(px(FONT_SIZE))
+                .line_height(px(line))
+                .text_color(color)
+                .bg(hsla(Rgba8::rgb(0x2B2B2B)))
+                .border_1()
+                .border_color(hsla(Rgba8::argb(0x66000000)))
+                .rounded(px(4.0))
+                .pl(px(8.0))
+                .pt(px(5.0))
+                .pr(px(8.0))
+                .pb(px(7.0))
+                .child(text)
+                .into_any_element(),
+        )
+    }
+
+    fn text_content(&self, p: &Palette, cx: &App) -> AnyElement {
         let c = &self.config;
+        let font = sharex_ui::Theme::get(cx).font_family;
+        let semibold = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(font) };
+        // `TextTrimming="WordEllipsis"`, `MaxLines="6"`.
+        let body = clamp_text(&c.text, semibold, 13.0, body_wrap_width(self.layout.width), BODY_MAX_LINES, true, cx);
         let has_title = !c.title.trim().is_empty();
         let has_text = !c.text.trim().is_empty();
         let has_buttons = !c.visible_buttons().is_empty();
@@ -1226,9 +1537,10 @@ impl NotificationWindow {
                             div()
                                 .text_size(px(13.0))
                                 .line_height(px(BODY_LINE_HEIGHT))
+                                // ShareX's `TextBlock` style makes every text block SemiBold.
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(hsla(c.text_color))
-                                .line_clamp(BODY_MAX_LINES)
-                                .child(SharedString::from(c.text.clone())),
+                                .child(SharedString::from(body)),
                         )
                     }),
             );
@@ -1237,13 +1549,21 @@ impl NotificationWindow {
         div().pt(px(TEXT_MARGIN_TOP)).pb(px(bottom)).px(px(TEXT_MARGIN_X)).child(clip).into_any_element()
     }
 
-    fn image_caption(&self) -> Option<AnyElement> {
+    fn image_caption(&self, cx: &App) -> Option<AnyElement> {
         let c = &self.config;
         let has_title = !c.title.trim().is_empty();
         let has_text = !c.text.trim().is_empty();
         if !has_title && !has_text {
             return None;
         }
+        // Avalonia's lines are the font's own spacing, rounded up to whole pixels.
+        let theme = sharex_ui::Theme::get(cx);
+        let line = |size: f32| px((size * theme.line_height).ceil());
+        // `TextTrimming="CharacterEllipsis"`, `MaxLines="2"`, inside the 10 px padding.
+        let semibold = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
+        let width = self.layout.width - 2.0 - 20.0;
+        let title = clamp_text(&c.title, semibold.clone(), 13.0, width, 2, false, cx);
+        let body = clamp_text(&c.text, semibold, 12.0, width, 2, false, cx);
         Some(
             div()
                 .absolute()
@@ -1261,19 +1581,20 @@ impl NotificationWindow {
                     d.child(
                         div()
                             .text_size(px(13.0))
+                            .line_height(line(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(Rgba8::WHITE))
-                            .line_clamp(2)
-                            .child(SharedString::from(c.title.clone())),
+                            .child(SharedString::from(title)),
                     )
                 })
                 .when(has_text, |d| {
                     d.child(
                         div()
                             .text_size(px(12.0))
+                            .line_height(line(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(Rgba8::argb(0xD9FFFFFF)))
-                            .line_clamp(2)
-                            .child(SharedString::from(c.text.clone())),
+                            .child(SharedString::from(body)),
                     )
                 })
                 .into_any_element(),
@@ -1282,7 +1603,12 @@ impl NotificationWindow {
 }
 
 impl Render for NotificationWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(previous) = self.replaces.take() {
+            cx.defer(move |cx| {
+                close_window(previous, cx);
+            });
+        }
         // The card is dark whatever the app theme (`RequestedThemeVariant = ShareXDark`).
         let p = Palette::dark();
         let font = sharex_ui::Theme::get(cx).font_family;
@@ -1302,7 +1628,7 @@ impl Render for NotificationWindow {
             .shadow(vec![gpui::BoxShadow {
                 color: hsla(Rgba8::argb(0x80000000)),
                 offset: point(px(0.0), px(0.0)),
-                blur_radius: px(15.0),
+                blur_radius: px(SHADOW_SIGMA),
                 spread_radius: px(0.0),
                 inset: false,
             }])
@@ -1318,16 +1644,19 @@ impl Render for NotificationWindow {
         let card = match (&self.preview, layout.preview) {
             (Some(preview), Some((w, h))) => card
                 .child(img(ImageSource::Render(preview.clone())).w(px(w)).h(px(h)).rounded(px(3.0)))
-                .when(self.hovered, |d| d.children(self.image_caption())),
-            _ => card.child(self.text_content(&p)),
+                .when(self.hovered, |d| d.children(self.image_caption(cx))),
+            _ => card.child(self.text_content(&p, cx)),
         };
-        let card = card.when(show_buttons, |d| d.child(self.action_buttons(&p, cx)));
+        let card = card.when(show_buttons, |d| d.children(self.action_buttons(&p, cx)));
+        let tooltip = self.tooltip.filter(|_| show_buttons).and_then(|index| self.tooltip_element(index, window, cx));
         div()
+            .relative()
             .size_full()
             .p(px(SHADOW_MARGIN))
             .font_family(font)
             .opacity(self.opacity)
             .child(card)
+            .children(tooltip)
     }
 }
 
@@ -1637,6 +1966,137 @@ mod tests {
         assert_eq!(fade_opacity(Duration::from_millis(250), 1000), Some(0.75));
         assert_eq!(fade_opacity(Duration::from_millis(1000), 1000), None);
         assert_eq!(fade_opacity(Duration::ZERO, 0), None, "no fade closes at once");
+    }
+
+    #[test]
+    fn the_clock_waits_for_the_duration_then_fades_out() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut c = ToastClock::new(3000, 1000, t0);
+        assert_eq!(c.step(ms(0), false), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
+        assert_eq!(c.step(ms(2999), false), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
+        // The fade starts at the first step after the duration and runs linearly from there.
+        assert_eq!(c.step(ms(3000), false), ClockStep::Show { opacity: 1.0, next: FADE_TICK });
+        assert_eq!(c.step(ms(3250), false), ClockStep::Show { opacity: 0.75, next: FADE_TICK });
+        assert_eq!(c.step(ms(4000), false), ClockStep::Close);
+    }
+
+    #[test]
+    fn the_pointer_over_the_card_holds_it() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut c = ToastClock::new(1000, 1000, t0);
+        // Over the card past the duration: it stays opaque.
+        assert_eq!(c.step(ms(100), true), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
+        assert_eq!(c.step(ms(5000), true), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
+        // Leaving after the duration starts the fade at once, from the beginning.
+        assert_eq!(c.step(ms(5000), false), ClockStep::Show { opacity: 1.0, next: FADE_TICK });
+        assert_eq!(c.step(ms(5500), false), ClockStep::Show { opacity: 0.5, next: FADE_TICK });
+        // Back over it mid-fade: opaque again; leaving again fades from the beginning.
+        assert_eq!(c.step(ms(5600), true), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
+        assert_eq!(c.step(ms(5700), false), ClockStep::Show { opacity: 1.0, next: FADE_TICK });
+        assert_eq!(c.step(ms(6450), false), ClockStep::Show { opacity: 0.25, next: FADE_TICK });
+        assert_eq!(c.step(ms(6700), false), ClockStep::Close);
+
+        // Leaving before the duration ends changes nothing: the duration keeps running while hovered.
+        let mut c = ToastClock::new(1000, 1000, t0);
+        c.step(ms(100), true);
+        assert_eq!(c.step(ms(500), false), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
+        assert_eq!(c.step(ms(1000), false), ClockStep::Show { opacity: 1.0, next: FADE_TICK });
+    }
+
+    #[test]
+    fn no_duration_or_no_fade() {
+        let t0 = Instant::now();
+        // No duration: the fade starts at once.
+        let mut c = ToastClock::new(0, 1000, t0);
+        assert_eq!(c.step(t0, false), ClockStep::Show { opacity: 1.0, next: FADE_TICK });
+        // No fade: it closes when the duration ends.
+        let mut c = ToastClock::new(1000, 0, t0);
+        assert_eq!(c.step(t0 + Duration::from_millis(999), false), ClockStep::Show { opacity: 1.0, next: HOVER_TICK });
+        assert_eq!(c.step(t0 + Duration::from_millis(1000), false), ClockStep::Close);
+    }
+
+    #[test]
+    fn buttons_sit_in_a_centred_block_at_the_bottom_of_the_card() {
+        // The default four on a 402 x 227 card (a 1920 x 1080 capture at 400 x 300): one row of 46 px cells.
+        let bar = ButtonBar::new((402.0, 227.0), 4, 40.0);
+        assert_eq!(bar.height, 58.0);
+        assert_eq!(bar.buttons, vec![(112.0, 177.0), (158.0, 177.0), (204.0, 177.0), (250.0, 177.0)]);
+        // Three on a 190 x 108 card, as measured in ShareX: the middle one at 75 to 115 across, 58 to 98 down.
+        let bar = ButtonBar::new((190.0, 108.0), 3, 40.0);
+        assert_eq!(bar.buttons, vec![(29.0, 58.0), (75.0, 58.0), (121.0, 58.0)]);
+        // Five there wrap: the block keeps the first row's width and the second row starts at its left.
+        let bar = ButtonBar::new((190.0, 160.0), 5, 40.0);
+        assert_eq!(bar.height, 104.0);
+        assert_eq!(bar.buttons, vec![(29.0, 64.0), (75.0, 64.0), (121.0, 64.0), (29.0, 110.0), (75.0, 110.0)]);
+        // Nothing to show: no bar.
+        assert_eq!(ButtonBar::new((190.0, 108.0), 0, 40.0).height, 0.0);
+        // A button wider than the room starts at the left.
+        assert_eq!(ButtonBar::new((60.0, 108.0), 1, 64.0).buttons, vec![(10.0, 34.0)]);
+    }
+
+    #[test]
+    fn the_pointer_finds_the_button_under_it() {
+        let bar = ButtonBar::new((190.0, 108.0), 3, 40.0);
+        assert_eq!(bar.button_at((95.0, 78.0)), Some(1));
+        assert_eq!(bar.button_at((75.0, 58.0)), Some(1));
+        assert_eq!(bar.button_at((115.0, 78.0)), None, "the right edge is the next pixel");
+        assert_eq!(bar.button_at((72.0, 78.0)), None, "between buttons");
+        assert_eq!(bar.button_at((30.0, 10.0)), None);
+    }
+
+    #[test]
+    fn tooltips_wait_then_follow_the_pointer() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut t = TooltipClock::default();
+        assert_eq!(t.step(ms(0), Some(1)), None);
+        assert_eq!(t.step(ms(399), Some(1)), None);
+        assert_eq!(t.step(ms(400), Some(1)), Some(1));
+        // Over the gap to the next button and on it within 100 ms: its tooltip shows at once.
+        assert_eq!(t.step(ms(500), None), None);
+        assert_eq!(t.step(ms(560), Some(2)), Some(2));
+        // Straight from one button to the next: the same.
+        assert_eq!(t.step(ms(600), Some(0)), Some(0));
+        // Away for longer: the full delay again.
+        assert_eq!(t.step(ms(700), None), None);
+        assert_eq!(t.step(ms(900), Some(1)), None);
+        assert_eq!(t.step(ms(1299), Some(1)), None);
+        assert_eq!(t.step(ms(1300), Some(1)), Some(1));
+    }
+
+    #[test]
+    fn text_is_cut_to_its_lines_with_an_ellipsis() {
+        let path = r"C:\Users\dev\AppData\x.png";
+        // Fits: unchanged, line by line, trailing spaces at a break dropped.
+        assert_eq!(clamp_lines(&[path], &[(0, 0, 2), (0, 2, path.len())], 2, |_| unreachable!()), "C:\n\\Users\\dev\\AppData\\x.png");
+        // More than fits: only the last kept line is cut, with its trailing spaces, whatever follows it.
+        let title = "Screenshot saved to clipboard and uploaded";
+        let cut = clamp_lines(&[title], &[(0, 0, 20), (0, 20, 34), (0, 34, title.len())], 2, |line| {
+            assert_eq!(line, "clipboard and ");
+            "clipboard a…".to_string()
+        });
+        assert_eq!(cut, "Screenshot saved to\nclipboard a…");
+        // A paragraph after it: cut the same way.
+        assert_eq!(clamp_lines(&["a", "b", "c"], &[(0, 0, 1), (1, 0, 1), (2, 0, 1)], 2, |line| format!("{line}…")), "a\nb…");
+        // A blank line after it: no "…" (`Length > NewLineLength`).
+        assert_eq!(clamp_lines(&["a", "b", "", "c"], &[(0, 0, 1), (1, 0, 1), (2, 0, 0), (3, 0, 1)], 2, |_| unreachable!()), "a\nb");
+    }
+
+    #[test]
+    fn a_tooltip_goes_above_its_button_inside_the_toast() {
+        // "Open folder" (87 x 32) over the middle of three buttons on a 190 x 108 card: centred, 4 px above, on a
+        // whole pixel as Avalonia places its popup.
+        let card = (190.0, 108.0);
+        assert_eq!(tooltip_place(card, (75.0, 58.0), 40.0, (87.0, 32.0), 1.0), (65.0, 14.0 + 58.0 - 4.0 - 32.0));
+        assert_eq!(tooltip_place(card, (75.0, 58.0), 40.0, (87.0, 32.0), 2.0).0, 65.5);
+        // Over the first button a wide tooltip would leave the window: it is kept inside it.
+        assert_eq!(tooltip_place(card, (29.0, 58.0), 40.0, (160.0, 32.0), 1.0).0, 0.0);
+        assert_eq!(tooltip_place(card, (121.0, 58.0), 40.0, (160.0, 32.0), 1.0).0, 218.0 - 160.0);
+        // A card too short for it above the button: below the button, then kept inside.
+        let (_, y) = tooltip_place((190.0, 50.0), (75.0, 4.0), 40.0, (87.0, 32.0), 1.0);
+        assert_eq!(y, 78.0 - 32.0);
     }
 
     #[test]
