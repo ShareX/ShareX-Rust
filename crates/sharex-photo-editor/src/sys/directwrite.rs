@@ -493,9 +493,10 @@ impl Strike {
         let layers = layers.ok()?;
         let mut out = Vec::new();
         unsafe {
-            // Skia stops at a failed step and keeps the layers it drew before it.
+            // `generateColorMetrics` decides whether the glyph is a colour glyph: a failed `MoveNext` ends the layers,
+            // a failed run or outline (`HRBM`) makes it a plain glyph.
             while layers.MoveNext().is_ok_and(|more| more.as_bool()) {
-                let Ok(current) = layers.GetCurrentRun() else { break };
+                let current = layers.GetCurrentRun().ok()?;
                 let current = &*current;
                 let r = &current.glyphRun;
                 // The run lends its face; it stays the enumerator's.
@@ -507,7 +508,7 @@ impl Strike {
                 let Some(outline) = outline_of(face, |sink| {
                     face.GetGlyphRunOutline(r.fontEmSize, indices.as_ptr(), advances, offsets, count, r.isSideways.as_bool(), r.bidiLevel % 2 != 0, sink)
                 }) else {
-                    break;
+                    return None;
                 };
                 let color = match current.paletteIndex {
                     0xFFFF => None,
