@@ -105,12 +105,15 @@ fn stepped_handles(code: &str) -> Vec<&str> {
     step_calls(code).into_iter().map(|(_, name)| name).collect()
 }
 
-/// A viewer in a file: its line, its element id (if one is near) and the handle it tracks (if it tracks one).
+/// A viewer in a file: where it is, its element id (if one is near) and the handle it tracks (if it tracks one).
 #[derive(Debug, PartialEq)]
 struct Viewer {
+    at: usize,
     line: usize,
     id: Option<String>,
     handle: Option<String>,
+    /// The step call its handle was read from, when it tracks none of its own (a drop-down list).
+    step: Option<usize>,
 }
 
 /// The viewers of a file. A viewer's handle is the first `track_scroll` after it and before the next viewer, or else
@@ -131,14 +134,15 @@ fn viewers(code: &str) -> Vec<Viewer> {
         if let Some(t) = after.or(before) {
             last_track = t + 1;
         }
-        let handle = after.or(before).map(|t| last_name(first_arg(code, t + ".track_scroll(".len())).to_string());
-        let handle = handle.or_else(|| steps.iter().rev().find(|(at, _)| (before_from..start).contains(at)).map(|(_, name)| name.to_string()));
+        let tracked = after.or(before).map(|t| last_name(first_arg(code, t + ".track_scroll(".len())).to_string());
+        let step = if tracked.is_some() { None } else { steps.iter().rev().find(|(at, _)| (before_from..start).contains(at)) };
+        let handle = tracked.or_else(|| step.map(|(_, name)| name.to_string()));
         let id_from = start.saturating_sub(400);
         let id = code[id_from..start].rfind(".id(\"").map(|i| {
             let s = &code[id_from + i + 5..];
             s[..s.find('"').unwrap_or(0)].to_string()
         });
-        out.push(Viewer { line: code[..start].lines().count(), id, handle });
+        out.push(Viewer { at: start, line: code[..start].lines().count(), id, handle, step: step.map(|(at, _)| *at) });
     }
     out
 }
@@ -153,43 +157,46 @@ fn without_tests(source: &str) -> &str {
     source
 }
 
-/// What is wrong in one file (`rel`, relative to `crates/`, its `code` without tests): viewers without the step, and
-/// entries of `allowed` that match no viewer, more than one, or one that has the step now. Each handle name needs as
-/// many step calls as viewers that track a handle of that name and aren't allowed, so another viewer's bar on a handle
-/// of the same name doesn't count for a viewer that has none. Also returns how many viewers it checked.
+/// Which viewer each step call in `code` belongs to (an index into `viewers`): the one whose handle was read from it,
+/// or else the nearest viewer before it that tracks a handle of its name (a bar is its viewer's last child), or else the
+/// nearest one after it. So another viewer's bar on a handle of the same name doesn't count for a viewer that has none.
+fn owners(code: &str, viewers: &[Viewer]) -> Vec<Option<usize>> {
+    step_calls(code)
+        .into_iter()
+        .map(|(at, name)| {
+            if let Some(i) = viewers.iter().position(|v| v.step == Some(at)) {
+                return Some(i);
+            }
+            let named = |v: &Viewer| v.handle.as_deref() == Some(name);
+            let before = viewers.iter().enumerate().filter(|(_, v)| v.at < at && named(v)).map(|(i, _)| i).last();
+            before.or_else(|| viewers.iter().position(|v| v.at > at && named(v)))
+        })
+        .collect()
+}
+
+/// What is wrong in one file (`rel`, relative to `crates/`, its `code` without tests): viewers without a step call of
+/// their own ([`owners`]), and entries of `allowed` that match no viewer, more than one, or one that has its step now.
+/// Also returns how many viewers it checked.
 fn problems(rel: &str, code: &str, allowed: &[(&str, &str, &str)]) -> (usize, Vec<String>) {
-    use std::collections::HashMap;
     let code = code.replace("\r\n", "\n");
     let viewers = viewers(&code);
-    let mut steps: HashMap<&str, usize> = HashMap::new();
-    for name in stepped_handles(&code) {
-        *steps.entry(name).or_default() += 1;
+    let mut stepped = vec![false; viewers.len()];
+    for i in owners(&code, &viewers).into_iter().flatten() {
+        stepped[i] = true;
     }
     let entries: Vec<_> = allowed.iter().filter(|(f, _, _)| *f == rel).collect();
-    let allowed_by = |v: &Viewer| entries.iter().position(|(_, k, _)| v.id.as_deref() == Some(*k) || v.handle.as_deref() == Some(*k));
-    let (mut all, mut needed): (HashMap<&str, usize>, HashMap<&str, usize>) = (HashMap::new(), HashMap::new());
-    for v in &viewers {
-        if let Some(h) = v.handle.as_deref() {
-            *all.entry(h).or_default() += 1;
-            if allowed_by(v).is_none() {
-                *needed.entry(h).or_default() += 1;
-            }
-        }
-    }
-    let count = |m: &HashMap<&str, usize>, h: &str| m.get(h).copied().unwrap_or(0);
     let (mut checked, mut out, mut used) = (0, Vec::new(), vec![0; entries.len()]);
-    for v in &viewers {
-        let has_step = |n: usize| v.handle.as_deref().is_some_and(|h| count(&steps, h) >= n.max(1));
-        match allowed_by(v) {
+    for (v, stepped) in viewers.iter().zip(stepped) {
+        match entries.iter().position(|(_, k, _)| v.id.as_deref() == Some(*k) || v.handle.as_deref() == Some(*k)) {
             Some(i) => {
                 used[i] += 1;
-                if has_step(v.handle.as_deref().map_or(0, |h| count(&all, h))) {
+                if stepped {
                     out.push(format!("{rel}:{} {:?} is allowed but has the step now; take it off the list", v.line, entries[i].1));
                 }
             }
             None => {
                 checked += 1;
-                if !has_step(v.handle.as_deref().map_or(0, |h| count(&needed, h))) {
+                if !stepped {
                     out.push(format!("{rel}:{} (id {:?}, handle {:?}) has no wheel step", v.line, v.id, v.handle));
                 }
             }
@@ -231,12 +238,17 @@ fn a_bar_on_another_handle_of_the_same_name_doesnt_count() {
     let both = one("a", true) + &one("b", true);
     assert_eq!(problems("f.rs", &both, &[]), (2, vec![]));
     // Viewer b lost its bar: a's bar on its own `scroll` doesn't cover it.
-    // Two viewers share the name and one step is left, so both are named: the guard can't tell which lost it.
+    // Viewer b lost its bar: a's bar on its own `scroll` doesn't cover it.
     let (_, p) = problems("f.rs", &(one("a", true) + &one("b", false)), &[]);
-    assert_eq!(p.len(), 2);
+    assert_eq!(p.len(), 1, "{p:?}");
+    assert!(p[0].starts_with("f.rs:4 "), "{p:?}");
     // The same in CRLF.
     let (_, p) = problems("f.rs", &(one("a", true) + &one("b", false)).replace('\n', "\r\n"), &[]);
-    assert_eq!(p.len(), 2);
+    assert_eq!(p.len(), 1, "{p:?}");
+    // b lost its bar while allowed c gained one, with all three on a `scroll`: both are reported.
+    let swapped = one("a", true) + &one("b", false) + &one("c", true);
+    let (_, p) = problems("f.rs", &swapped, &[("f.rs", "c", "why")]);
+    assert_eq!(p.len(), 2, "{p:?}");
 }
 
 #[test]
