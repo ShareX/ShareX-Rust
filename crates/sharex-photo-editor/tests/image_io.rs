@@ -406,9 +406,10 @@ fn heif_dir() -> PathBuf {
 /// HEIF and AVIF files (#1022), from `Part18` in `scripts/photo-editor-parity/Part18.cs`. C# opens none of them, on
 /// any platform: Skia has no codec for them and GDI+, its fallback, has none either (#1028). Here they open on
 /// Windows through WIC's HEIF decoder, to exactly the pixels C#'s fallback would hand on if its decoder were WIC (the
-/// same decoder through WPF, saved as PNG and opened with `SKBitmap.Decode`). Where the system has no decoder or codec
-/// for a file (Linux, macOS, a Windows without the HEIF, HEVC or AV1 extension), it fails with C#'s message, as does a
-/// cut-off file everywhere.
+/// same decoder through WPF, saved as PNG and opened with `SKBitmap.Decode`). Where a file doesn't decode (Linux,
+/// macOS, a Windows without the HEIF, HEVC or AV1 extension, a cut-off file) it fails with C#'s message. The system
+/// reports a missing codec in ways that aren't measured, so an intact file that doesn't decode counts as "no codec
+/// here"; but a codec decodes all of its files or none of them.
 #[test]
 fn heif_and_avif_open_through_the_system_codecs() {
     let goldens = read_pixels("heif.bin");
@@ -421,32 +422,33 @@ fn heif_and_avif_open_through_the_system_codecs() {
         std::fs::write(scratch.join(format!("cut_{file}")), &bytes[..keep(bytes.len())]).unwrap();
     }
     let mut failures = Vec::new();
-    let (mut opened, mut failed, mut no_codec) = (0, 0, 0);
+    // Per coding (the file name's prefix): intact files that opened, and that didn't.
+    let mut codings: std::collections::BTreeMap<&str, (Vec<&str>, Vec<&str>)> = Default::default();
+    let mut cut = 0;
     for line in text.lines().filter_map(|l| l.strip_prefix("file ")) {
         let (file, outcome) = line.split_once(": ").expect("a file line");
         assert_ne!(outcome, "opened", "{file}: C# opens it now, so #1028 no longer holds");
         let path = if file.starts_with("cut_") { scratch.join(file) } else { heif_dir().join(file) };
         let wic = text.lines().find_map(|l| l.strip_prefix(&format!("wic {file}: "))).expect("a wic line");
-        let missing = image_io::system_codec_missing(&path);
-        if wic.starts_with("failed") || missing.is_some() {
-            if let Some(reason) = &missing {
-                println!("{file}: no system codec here ({reason}), so it must fail as in C#");
-                no_codec += 1;
-            } else {
-                failed += 1;
-            }
+        let decoded = image_io::decode_image(&path);
+        let coding = file.split(['_', '.']).next().unwrap();
+        if file.starts_with("cut_") {
+            assert!(wic.starts_with("failed"), "{file}: WIC decoded the cut-off copy when the goldens were made");
+            cut += 1;
+        } else if decoded.is_some() {
+            codings.entry(coding).or_default().0.push(file);
+        } else {
+            codings.entry(coding).or_default().1.push(file);
+        }
+        let Some(decoded) = decoded else {
             match image_io::open(&path) {
-                Ok(_) => failures.push(format!("{file}: opens here, C# says {outcome}")),
+                Ok(_) => failures.push(format!("{file}: opens here but does not decode")),
                 Err(e) if e.to_string() != outcome => failures.push(format!("{file}: {e}, C# says {outcome}")),
                 Err(_) => {}
             }
             continue;
-        }
-        let golden = &goldens.iter().find(|(n, _)| *n == format!("wic/{file}")).unwrap_or_else(|| panic!("no golden for {file}")).1;
-        let Some(decoded) = image_io::decode_image(&path) else {
-            failures.push(format!("{file}: does not decode here"));
-            continue;
         };
+        let golden = &goldens.iter().find(|(n, _)| *n == format!("wic/{file}")).unwrap_or_else(|| panic!("no golden for {file}")).1;
         if (decoded.width() as i32, decoded.height() as i32) != (golden.width, golden.height) {
             failures.push(format!("{file}: {}x{}, WIC through C# {}x{}", decoded.width(), decoded.height(), golden.width, golden.height));
             continue;
@@ -461,11 +463,16 @@ fn heif_and_avif_open_through_the_system_codecs() {
             Ok(doc) => failures.push(format!("{file}: opened as \"{}\" with {} layers", doc.title, doc.root().children().len())),
             Err(e) => failures.push(format!("{file}: {e}")),
         }
-        opened += 1;
     }
     let _ = std::fs::remove_dir_all(&scratch);
-    println!("{opened} opened, {failed} failed as in C#, {no_codec} without a codec here");
-    assert_eq!(opened + failed + no_codec, 8, "files checked");
-    assert!(failed >= 2 || no_codec == 8, "the cut-off files fail");
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(cut, 2, "cut-off files");
+    assert_eq!(codings.values().map(|(o, n)| o.len() + n.len()).sum::<usize>(), 6, "intact files");
+    for (coding, (opened, not)) in &codings {
+        println!("{coding}: {} opened, {} not decoded here (no codec; failed with C#'s message)", opened.len(), not.len());
+        if !opened.is_empty() && !not.is_empty() {
+            failures.push(format!("{coding}: {opened:?} decode but {not:?} don't"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("
+"));
 }

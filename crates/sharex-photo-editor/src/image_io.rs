@@ -140,25 +140,13 @@ pub fn open(path: &Path) -> Result<PhotoDocument, OpenError> {
 pub fn decode_image(path: &Path) -> Option<Pixmap> {
     let bytes = std::fs::read(path).ok()?;
     // Skia applies the EXIF orientation; TIFF, which C# opens through GDI+, keeps its pixels as stored (`codec`).
-    codec::decode_oriented(&bytes).ok().or_else(|| looks_like_heif(&bytes).then(|| codec::decode_system_heif(&bytes).ok()).flatten())
+    codec::decode_oriented(&bytes).ok().or_else(|| looks_like_heif(&bytes).then(|| codec::decode_system_heif(&bytes)).flatten())
 }
 
 /// An ISO base media file (`ftyp` first), the container HEIF and AVIF use; anything else isn't handed to the system's
 /// HEIF decoder.
 fn looks_like_heif(bytes: &[u8]) -> bool {
     bytes.get(4..8) == Some(b"ftyp")
-}
-
-/// Why this system can't decode the HEIF or AVIF file at `path`, where the reason is a missing decoder or codec (not
-/// Windows, or Windows without its HEIF, HEVC or AV1 extension) rather than the file; `None` when it decodes or the
-/// file is at fault. For tests that skip a format the machine has no codec for.
-#[doc(hidden)]
-pub fn system_codec_missing(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    match codec::decode_system_heif(&bytes) {
-        Err(crate::sys::SystemDecodeError::NoCodec(reason)) => Some(reason),
-        _ => None,
-    }
 }
 
 /// A one-layer document of an image (`FromBitmap`). An opaque image becomes a locked Background layer, anything

@@ -5,19 +5,13 @@
 //! them the way that fallback would have handed them on: frame 0, as the decoder gives it (the HEIF decoder applies
 //! the file's `irot` and `imir` itself and returns 8-bit pixels), no colour management, converted to straight BGRA.
 
-use windows::Win32::Foundation::{WINCODEC_ERR_BADIMAGE, WINCODEC_ERR_COMPONENTINITIALIZEFAILURE, WINCODEC_ERR_COMPONENTNOTFOUND};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatHeif, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory, WICConvertBitmapSource,
     WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
-use windows::core::HRESULT;
 
-use super::{SystemDecodeError, SystemImage};
-
-/// Media Foundation found no decoder for the image's coding (`MF_E_TOPO_CODEC_NOT_FOUND`), without building the
-/// whole of its bindings for one code.
-const MF_E_TOPO_CODEC_NOT_FOUND: HRESULT = HRESULT(0xC00D5212_u32 as i32);
+use super::SystemImage;
 
 /// COM for the calling thread, released when dropped if this call initialised it. A thread already in a
 /// single-threaded apartment (`RPC_E_CHANGED_MODE`) keeps it: WIC's components run in either.
@@ -31,37 +25,28 @@ impl Drop for Com {
     }
 }
 
-/// Whether a failure means the system can't decode this kind of image at all (no HEIF decoder, or no codec for the
-/// image's coding) rather than that the file is damaged. Measured here: an image coded in a format the HEIF decoder
-/// doesn't know fails with `WINCODEC_ERR_BADIMAGE`; a cut-off file with `MF_E_INVALID_FILE_FORMAT`. The codes for a
-/// missing HEVC or AV1 extension are the documented ones; this machine has both, so they aren't measured.
-fn codec_missing(code: HRESULT) -> bool {
-    [WINCODEC_ERR_COMPONENTNOTFOUND, WINCODEC_ERR_COMPONENTINITIALIZEFAILURE, WINCODEC_ERR_BADIMAGE, MF_E_TOPO_CODEC_NOT_FOUND].contains(&code)
-}
-
-/// Decodes a HEIF file (HEIC, AVIF) to straight BGRA, row by row, or says why it can't.
-pub(crate) fn decode_heif(bytes: &[u8], max_bytes: u64) -> Result<SystemImage, SystemDecodeError> {
+/// Decodes a HEIF file (HEIC, AVIF) to straight BGRA, or `None` where WIC can't: no HEIF decoder or no codec for the
+/// image's coding on this Windows, or a damaged, cut-off or too large file.
+pub(crate) fn decode_heif(bytes: &[u8], max_bytes: u64) -> Option<SystemImage> {
     let _com = Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
-    let missing = |e: windows::core::Error| if codec_missing(e.code()) { SystemDecodeError::NoCodec(e.message()) } else { SystemDecodeError::Failed(e.message()) };
     unsafe {
-        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(|e| SystemDecodeError::NoCodec(e.message()))?;
-        // The HEIF decoder by name, so only the HEIF container comes this way whatever the file is called; without it
-        // (a Windows without the HEIF extension) creating it fails.
-        let decoder = factory.CreateDecoder(&GUID_ContainerFormatHeif, std::ptr::null()).map_err(|e| SystemDecodeError::NoCodec(e.message()))?;
-        let stream = factory.CreateStream().map_err(missing)?;
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        // The HEIF decoder by name, so only the HEIF container comes this way whatever the file is called.
+        let decoder = factory.CreateDecoder(&GUID_ContainerFormatHeif, std::ptr::null()).ok()?;
+        let stream = factory.CreateStream().ok()?;
         // The stream reads `bytes` in place; it and the decoder are dropped before this returns.
-        stream.InitializeFromMemory(bytes).map_err(missing)?;
-        decoder.Initialize(&stream, WICDecodeMetadataCacheOnDemand).map_err(missing)?;
-        let frame = decoder.GetFrame(0).map_err(missing)?;
+        stream.InitializeFromMemory(bytes).ok()?;
+        decoder.Initialize(&stream, WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
         let (mut width, mut height) = (0, 0);
-        frame.GetSize(&mut width, &mut height).map_err(missing)?;
-        if width == 0 || height == 0 || u64::from(width) * u64::from(height) * 4 > max_bytes {
-            return Err(SystemDecodeError::Failed("the image is too large to decode".into()));
+        frame.GetSize(&mut width, &mut height).ok()?;
+        // tiny-skia's limit on a row, and the decode limit on the whole image.
+        if width == 0 || height == 0 || width > i32::MAX as u32 / 4 || u64::from(width) * u64::from(height) * 4 > max_bytes {
+            return None;
         }
-        let source = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &frame).map_err(missing)?;
-        let stride = width * 4;
-        let mut bgra = vec![0u8; stride as usize * height as usize];
-        source.CopyPixels(std::ptr::null(), stride, &mut bgra).map_err(missing)?;
-        Ok(SystemImage { width, height, bgra })
+        let source = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &frame).ok()?;
+        let mut bgra = vec![0u8; width as usize * 4 * height as usize];
+        source.CopyPixels(std::ptr::null(), width * 4, &mut bgra).ok()?;
+        Some(SystemImage { width, height, bgra })
     }
 }

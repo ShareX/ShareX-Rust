@@ -256,25 +256,15 @@ pub(crate) struct SystemImage {
     pub bgra: Vec<u8>,
 }
 
-/// Why a system decoder returned no image.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) enum SystemDecodeError {
-    /// The system can't decode this kind of image here: no decoder, or no codec for its coding (or not Windows).
-    NoCodec(String),
-    /// The decoder refused the file: damaged, cut off, not that format, or too large.
-    Failed(String),
-}
-
 /// Decodes a HEIF file (HEIC, AVIF) through the system's codecs: WIC's HEIF decoder on Windows (#1022). C# can open
-/// neither anywhere (#1028), so Linux and macOS have no decoder, as C# has none there. `max_bytes` caps the decoded
-/// pixels.
-pub(crate) fn decode_heif(bytes: &[u8], max_bytes: u64) -> Result<SystemImage, SystemDecodeError> {
+/// neither anywhere (#1028), so Linux and macOS have no decoder, as C# has none there. `None` where the system has
+/// no decoder or codec for the file, or the file is damaged; `max_bytes` caps the decoded pixels.
+pub(crate) fn decode_heif(bytes: &[u8], max_bytes: u64) -> Option<SystemImage> {
     #[cfg(windows)]
     return wic::decode_heif(bytes, max_bytes);
     #[cfg(not(windows))]
     {
         let _ = (bytes, max_bytes);
-        Err(SystemDecodeError::NoCodec("no system HEIF decoder on this platform".into()))
+        None
     }
 }
