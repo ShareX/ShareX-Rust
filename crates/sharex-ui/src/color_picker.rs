@@ -146,6 +146,70 @@ pub fn palette() -> Vec<Rgba8> {
     colors
 }
 
+/// Each [`palette`] colour with the tooltip C# would give it: Avalonia's `ColorView` labels a palette item with
+/// `ColorToDisplayNameConverter`, which takes the `KnownColor` nearest in hue, saturation and value
+/// (`ColorHelper.ToDisplayName`) and splits its enum name at the capitals. The names are English in every language
+/// (the converter doesn't look at the culture), and a transparent colour has no tooltip. Worked out by running
+/// Avalonia 12.2.0's converter on these colours.
+const PALETTE_TIPS: [(u32, Option<&str>); 40] = [
+    (0x000000, None),
+    (0xFFFFFF, Some("White")),
+    (0xE0E0E0, Some("Gainsboro")),
+    (0xBDBDBD, Some("Dark Gray")),
+    (0x9E9E9E, Some("Dark Gray")),
+    (0x757575, Some("Gray")),
+    (0x616161, Some("Dim Gray")),
+    (0x424242, Some("Dim Gray")),
+    (0x212121, Some("Black")),
+    (0x000000, Some("Black")),
+    (0xF23C3C, Some("Firebrick")),
+    (0xF2883D, Some("Chocolate")),
+    (0xF2C53D, Some("Goldenrod")),
+    (0xF2F23D, Some("Yellow")),
+    (0x97F23D, Some("Chartreuse")),
+    (0x3DF279, Some("Sea Green")),
+    (0x3DF2E3, Some("Turquoise")),
+    (0x3DB6F2, Some("Sky Blue")),
+    (0x3D6AF2, Some("Royal Blue")),
+    (0xB63DF2, Some("Dark Orchid")),
+    (0xFFB3B3, Some("Light Coral")),
+    (0xFFD2B3, Some("Sea Shell")),
+    (0xFFECB3, Some("Goldenrod")),
+    (0xFFFFB3, Some("Light Goldenrod Yellow")),
+    (0xD9FFB3, Some("Chartreuse")),
+    (0xB3FFCC, Some("Sea Green")),
+    (0xB3FFF9, Some("Turquoise")),
+    (0xB3E6FF, Some("Sky Blue")),
+    (0xB3C6FF, Some("Royal Blue")),
+    (0xE6B3FF, Some("Dark Orchid")),
+    (0x8C0E0E, Some("Maroon")),
+    (0x8C430E, Some("Saddle Brown")),
+    (0x8C6D0E, Some("Goldenrod")),
+    (0x8C8C0E, Some("Olive")),
+    (0x4D8C0E, Some("Chartreuse")),
+    (0x0E8C38, Some("Sea Green")),
+    (0x0E8C82, Some("Turquoise")),
+    (0x0E628C, Some("Sky Blue")),
+    (0x0E2E8C, Some("Royal Blue")),
+    (0x620E8C, Some("Dark Orchid")),
+];
+
+/// The tooltip of the palette swatch at `index`: the colour's name as C# shows it ([`PALETTE_TIPS`]), or none.
+fn palette_tip(index: usize) -> Option<&'static str> {
+    PALETTE_TIPS.get(index).and_then(|(_, name)| *name)
+}
+
+/// The weight of the palette's tooltips, from where the C# window puts its `ColorView`: Regular in a `Button`'s
+/// `Flyout` (a tip inside a `Button` is Normal), SemiBold elsewhere (under Avalonia's `ColorPicker`, a
+/// `DropDownButton`, and in ShareX's `ColorPickerPanel`, a `Popup` beside its `Button`).
+fn palette_tip_on(in_button_flyout: bool) -> crate::tooltip::TipOn {
+    if in_button_flyout {
+        crate::tooltip::TipOn::Button
+    } else {
+        crate::tooltip::TipOn::Other
+    }
+}
+
 /// What the picker reports to its host.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ColorPickerEvent {
@@ -174,6 +238,8 @@ pub struct ColorPicker {
     rgb_only: bool,
     /// Hides the eyedropper only ([`ColorPicker::without_eyedropper`]).
     no_eyedropper: bool,
+    /// Regular palette tooltips ([`ColorPicker::in_button_flyout`]).
+    in_button_flyout: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -191,7 +257,7 @@ impl ColorPicker {
             InputEvent::Blur | InputEvent::PressEnter { .. } => this.sync_hex(window, cx),
             _ => {}
         });
-        Self { hsv: Hsv::from_rgb(color), alpha: color.a, original: color, hex, drag: None, syncing: false, rgb_only: false, no_eyedropper: false, _subscriptions: vec![sub] }
+        Self { hsv: Hsv::from_rgb(color), alpha: color.a, original: color, hex, drag: None, syncing: false, rgb_only: false, no_eyedropper: false, in_button_flyout: false, _subscriptions: vec![sub] }
     }
 
     /// Avalonia's `ColorPicker` with `IsAlphaEnabled="False"`, as the tool windows use it: no alpha bar and no
@@ -207,6 +273,13 @@ impl ColorPicker {
     /// Avalonia's `ColorView` with its alpha: the alpha bar stays, and there is no eyedropper (that control has none).
     pub fn without_eyedropper(mut self) -> Self {
         self.no_eyedropper = true;
+        self
+    }
+
+    /// The C# window opens this picker's `ColorView` from a `Button.Flyout` (Monitor test, Pin to screen options,
+    /// Image effects, Mouse highlighter), so the palette's tooltips are Regular instead of SemiBold.
+    pub fn in_button_flyout(mut self) -> Self {
+        self.in_button_flyout = true;
         self
     }
 
@@ -389,9 +462,10 @@ impl Render for ColorPicker {
         let color = self.color();
         let original = self.original;
 
-        // A palette colour is an item of the C# panel's `ColorView` (its tip SemiBold), a recent one a `Button` (Regular).
-        let swatch = |id: SharedString, c: Rgba8, selected: bool, on: crate::tooltip::TipOn| {
-            let tip: SharedString = format_hex(c).into();
+        // A palette colour is an item of C#'s `ColorView`, named and weighted as its host has it ([`palette_tip`],
+        // [`palette_tip_on`]); a recent one is a `Button` with the colour's hex (Regular).
+        let palette_on = palette_tip_on(self.in_button_flyout);
+        let swatch = |id: SharedString, c: Rgba8, selected: bool, tip: Option<SharedString>, on: crate::tooltip::TipOn| {
             let swatch = div()
                 .id(id)
                 .size(px(SWATCH))
@@ -405,9 +479,10 @@ impl Render for ColorPicker {
                 .relative()
                 .child(crate::controls::checker(SWATCH, 5.0, p.checker_base, p.checker_alt))
                 .child(div().absolute().inset_0().bg(hsla(c)));
-            match on {
-                crate::tooltip::TipOn::Button => swatch.button_tip(tip),
-                crate::tooltip::TipOn::Other => swatch.tip(tip),
+            match (tip, on) {
+                (None, _) => swatch,
+                (Some(tip), crate::tooltip::TipOn::Button) => swatch.button_tip(tip),
+                (Some(tip), crate::tooltip::TipOn::Other) => swatch.tip(tip),
             }
         };
 
@@ -418,7 +493,7 @@ impl Render for ColorPicker {
                 // The transparent swatch keeps its place in the grid, empty.
                 grid.child(empty())
             } else {
-                grid.child(swatch(format!("palette-{i}").into(), c, c == color, crate::tooltip::TipOn::Other).on_click(cx.listener(move |this, _, window, cx| this.set_color(c, window, cx))))
+                grid.child(swatch(format!("palette-{i}").into(), c, c == color, palette_tip(i).map(SharedString::from), palette_on).on_click(cx.listener(move |this, _, window, cx| this.set_color(c, window, cx))))
             };
         }
 
@@ -429,7 +504,7 @@ impl Render for ColorPicker {
         let mut recent_row = div().flex().flex_row().gap(px(4.0)).items_center();
         for i in 0..RECENT_SHOWN {
             recent_row = match recent.get(i).copied() {
-                Some(c) => recent_row.child(swatch(format!("recent-{i}").into(), c, false, crate::tooltip::TipOn::Button).on_click(cx.listener(move |this, _, window, cx| this.set_color(c, window, cx)))),
+                Some(c) => recent_row.child(swatch(format!("recent-{i}").into(), c, false, Some(format_hex(c).into()), crate::tooltip::TipOn::Button).on_click(cx.listener(move |this, _, window, cx| this.set_color(c, window, cx)))),
                 None => recent_row.child(empty()),
             };
         }
@@ -516,5 +591,41 @@ mod tests {
         assert_eq!(p[0], Rgba8::TRANSPARENT);
         assert_eq!(p[9], Rgba8::BLACK);
         assert_eq!(p[10], Rgba8::rgb(0xF23C3C));
+    }
+
+    #[test]
+    fn palette_tips_follow_the_palette() {
+        // The names were worked out from these exact colours: if the palette changes, run Avalonia's converter again.
+        let p = palette();
+        assert_eq!(p.len(), PALETTE_TIPS.len());
+        for (i, (c, (rgb, name))) in p.iter().zip(PALETTE_TIPS).enumerate() {
+            assert_eq!(Rgba8 { a: 255, ..*c }, Rgba8::rgb(rgb), "palette colour {i}");
+            // Only a transparent colour goes without a name.
+            assert_eq!(c.a == 0, name.is_none(), "palette colour {i}");
+        }
+    }
+
+    #[test]
+    fn palette_tips_are_avalonia_colour_names() {
+        // Transparent has no tooltip in C# (the converter gives `UnsetValue` for alpha 0).
+        assert_eq!(palette_tip(0), None);
+        assert_eq!(palette_tip(1), Some("White"));
+        assert_eq!(palette_tip(3), Some("Dark Gray"));
+        assert_eq!(palette_tip(10), Some("Firebrick"));
+        assert_eq!(palette_tip(20), Some("Light Coral"));
+        assert_eq!(palette_tip(23), Some("Light Goldenrod Yellow"));
+        assert_eq!(palette_tip(39), Some("Dark Orchid"));
+        assert_eq!(palette_tip(40), None);
+        // Every opaque colour has a name.
+        assert!((1..40).all(|i| palette_tip(i).is_some_and(|n| !n.is_empty())));
+    }
+
+    #[test]
+    fn palette_tip_weight_follows_the_host() {
+        use gpui::FontWeight;
+        // In a `Button.Flyout` the tip is inside the `Button`: Regular.
+        assert_eq!(palette_tip_on(true).weight(), FontWeight::NORMAL);
+        // Under a `DropDownButton` or in `ColorPickerPanel`'s `Popup`: SemiBold.
+        assert_eq!(palette_tip_on(false).weight(), FontWeight::SEMIBOLD);
     }
 }

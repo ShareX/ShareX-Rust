@@ -246,7 +246,8 @@ impl MouseHighlighterSettings {
             return;
         }
         // `ColorView IsAlphaEnabled="True" IsAlphaVisible="True"`, which has no screen color picker.
-        let picker = cx.new(|cx| ColorPicker::new(target.get(&(self.get)(cx)), window, cx).without_eyedropper());
+        // In the `Button`'s `Flyout` (MouseHighlighterSettingsControl.cs:139, :154).
+        let picker = cx.new(|cx| ColorPicker::new(target.get(&(self.get)(cx)), window, cx).without_eyedropper().in_button_flyout());
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, _, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 this.change(|o| target.set(o, c), cx);
