@@ -16,6 +16,7 @@ use sharex_pixel_editor::PixelBuffer;
 use sharex_pixel_editor::settings::EditorSettings;
 use sharex_theme::photo_editor::colors as c;
 use sharex_theme::pixel_editor::{colors as pc, metrics as pm};
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::{Theme, accent_gradient, hsla, icon};
 
 use crate::start;
@@ -223,7 +224,8 @@ fn recent_row(i: usize, path: &Path, date: String, scale: f32, view: &mut PixelE
         )
 }
 
-pub(crate) fn render(view: &mut PixelEditorWindow, scale: f32, cx: &mut Context<PixelEditorWindow>) -> impl IntoElement {
+pub(crate) fn render(view: &mut PixelEditorWindow, scale: f32, window: &mut gpui::Window, cx: &mut Context<PixelEditorWindow>) -> impl IntoElement {
+    let page_scroll = sharex_ui::focus::keyed_scroll("px-start-screen", window, cx);
     let files = std::mem::take(&mut view.start.recent);
     let divider = || div().h(px(1.0)).bg(hsla(c::DIVIDER));
     let heading_line = (22.0 * Theme::get(cx).line_height).ceil();
@@ -296,6 +298,7 @@ pub(crate) fn render(view: &mut PixelEditorWindow, scale: f32, cx: &mut Context<
         .inset_0()
         .bg(hsla(pc::START_BACKGROUND))
         .overflow_y_scroll()
+        .track_scroll(&page_scroll)
         // A stretched grid with a maximum width: Avalonia centres it in what the 56px margin leaves.
         .child(
             div().p(px(pm::START_MARGIN)).flex().justify_center().child(
@@ -309,4 +312,5 @@ pub(crate) fn render(view: &mut PixelEditorWindow, scale: f32, cx: &mut Context<
                     .child(recent),
             ),
         )
+        .vertical_scroll_bar(&page_scroll, cx)
 }

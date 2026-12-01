@@ -16,17 +16,7 @@ const CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "share
 
 /// Viewers left without the step, each with why: the file (relative to `crates/`), the viewer's element id (or its
 /// handle's name when it has no id), and the reason.
-const ALLOWED: &[(&str, &str, &str)] = &[
-    ("sharex-pixel-editor-ui/src/command_palette.rs", "px-palette-list", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/layers_panel.rs", "px-layers-list", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/options_bar.rs", "px-options-left", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/palette_panel.rs", "px-palette-swatches", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/palette_panel.rs", "px-history-list", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/start_screen.rs", "px-start-screen", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/tiles_panel.rs", "px-tiles", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/toolbar.rs", "px-toolbar", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/window.rs", "px-tabs", "#917: the Pixel editor comes in a later pull request"),
-];
+const ALLOWED: &[(&str, &str, &str)] = &[];
 
 const VIEWERS: &[&str] = &[".overflow_y_scroll()", ".overflow_x_scroll()", ".overflow_scroll()", "uniform_list("];
 

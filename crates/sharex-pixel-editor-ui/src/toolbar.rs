@@ -15,6 +15,7 @@ use sharex_photo_editor_ui::chrome;
 use sharex_pixel_editor::tools::ToolId;
 use sharex_theme::Rgba8;
 use sharex_theme::photo_editor::colors as c;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::{hsla, icon};
 
 use crate::options_bar::tool_icon;
@@ -100,7 +101,8 @@ impl PixelEditorWindow {
     }
 
     /// The toolbar, the width [`toolbar_width`] gives, on the chrome colour.
-    pub(crate) fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let bar_scroll = sharex_ui::focus::keyed_scroll("px-toolbar", window, cx);
         self.fit_columns();
         let two = self.toolbar_two_columns();
         let tip = tr(if two { s::Toolbar_Collapse } else { s::Toolbar_Expand }).to_owned();
@@ -156,6 +158,7 @@ impl PixelEditorWindow {
             .h_full()
             .bg(hsla(c::CHROME))
             .overflow_y_scroll()
+            .track_scroll(&bar_scroll)
             .child(measure)
             .child(
                 div()
@@ -167,6 +170,8 @@ impl PixelEditorWindow {
                     .child(div().h(px(SECTION_GAP)))
                     .child(self.color_widget(cx)),
             )
+            // `VerticalScrollBarVisibility="Hidden"`: no bar, the wheel 50px a notch.
+            .wheel_step(&bar_scroll)
     }
 
     /// `CreateToolButton`: the group's current tool (20px icon) in a 32 by 29 `Button.tool`, the corner mark when the

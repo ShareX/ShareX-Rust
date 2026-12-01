@@ -17,6 +17,7 @@ use sharex_pixel_editor::layers::{BlendMode, LayerId, LayerKind};
 use sharex_theme::Rgba8;
 use sharex_theme::photo_editor::colors as c;
 use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu, Toggle};
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::{hsla, icon};
 
 use crate::commands;
@@ -402,11 +403,13 @@ impl PixelEditorWindow {
         }
         let drop_line = self.layers_panel.drag.filter(|d| d.dragging).map(|d| div().absolute().left_0().right_0().top(px(d.slot as f32 * ROW - 1.0)).h(px(2.0)).bg(hsla(accent.accent_border)));
         let list_top = self.layers_panel.list_top.clone();
+        let list_scroll = sharex_ui::focus::keyed_scroll("px-layers-list", window, cx);
         let list = div()
             .id("px-layers-list")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&list_scroll)
             .bg(hsla(c::DEEP))
             .child(
                 div()
@@ -416,7 +419,8 @@ impl PixelEditorWindow {
                     .child(canvas(move |b, _, _| list_top.set(f32::from(b.origin.y)), |_, _, _, _| {}).absolute().inset_0())
                     .children(rows)
                     .children(drop_line),
-            );
+            )
+            .vertical_scroll_bar(&list_scroll, cx);
         let host = self.command_host();
         let button = |this: &Self, key: &'static str, id: &'static str, cx: &mut Context<Self>| {
             let text = commands::get(id).map(|c| c.text().replace("...", "")).unwrap_or_default();
