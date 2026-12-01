@@ -4,9 +4,9 @@
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::{
-    div, prelude::FluentBuilder, px, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Window, WindowHandle,
+    div, prelude::FluentBuilder, px, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowHandle,
 };
 use sharex_core::input_key::{HotkeyInfo, InputKey};
 use sharex_core::settings::{hotkeys::default_hotkeys, HotkeySettings};
@@ -35,6 +35,8 @@ pub struct HotkeySettingsWindow {
     seen_while_capturing: Option<i32>,
     task_menu: Option<(usize, Entity<FlyoutMenu>)>,
     confirm_reset: bool,
+    show_snippet: bool,
+    snippet_copied: bool,
     focus: FocusHandle,
 }
 
@@ -63,7 +65,7 @@ pub fn open(cx: &mut App) {
         window.on_window_should_close(cx, closing);
         // The root takes the focus back when the focused control goes (the reset question's buttons), so Escape
         // and Tab still reach the window.
-        cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, task_menu: None, confirm_reset: false, focus: sharex_ui::focus::initial_focus(window, cx) })
+        cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, task_menu: None, confirm_reset: false, show_snippet: false, snippet_copied: false, focus: sharex_ui::focus::initial_focus(window, cx) })
     });
     match result {
         Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
@@ -236,7 +238,7 @@ impl HotkeySettingsWindow {
     /// navigation keys).
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.capturing.is_none() && !window.default_prevented() {
-            match escape::route(&e.keystroke.key, escape::blocked(window, cx), self.task_menu.is_some(), self.confirm_reset) {
+            match escape::route(&e.keystroke.key, escape::blocked(window, cx), self.task_menu.is_some(), self.confirm_reset || self.show_snippet) {
                 Escape::Ignore => {}
                 Escape::ClosePopup => {
                     self.task_menu = None;
@@ -244,7 +246,12 @@ impl HotkeySettingsWindow {
                     return cx.stop_propagation();
                 }
                 Escape::CloseModal => {
-                    self.confirm_reset = false;
+                    if self.confirm_reset {
+                        self.confirm_reset = false;
+                    } else {
+                        self.show_snippet = false;
+                        self.snippet_copied = false;
+                    }
                     cx.notify();
                     return cx.stop_propagation();
                 }
@@ -270,7 +277,7 @@ impl HotkeySettingsWindow {
         }
     }
 
-    fn toolbar_button(&self, id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>, action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> impl IntoElement {
+    fn toolbar_button(&self, id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>, action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> gpui::Stateful<gpui::Div> {
         let p = Theme::get(cx).palette.clone();
         sharex_ui::a11y::name(button_frame(id, &p, false, !enabled), label)
             .h(px(34.0))
@@ -346,6 +353,8 @@ impl Render for HotkeySettingsWindow {
         let disabled = state.config.disable_hotkeys;
         let has_selection = self.selected.is_some_and(|s| s < hotkeys.len());
         let can_move = has_selection && hotkeys.len() > 1;
+        let wayland_snippet = crate::hotkeys::wayland_snippet_context(cx);
+        let show_trigger_banner = wayland_snippet.as_ref().is_some_and(|ctx| ctx.trigger_only);
 
         // Toolbar: `Border.tool-panel.docked-top-toolbar` (padding 8, border 1,0,1,1, radius 0,0,4,4, spacing 6).
         let toolbar = div()
@@ -424,6 +433,16 @@ impl Render for HotkeySettingsWindow {
                 }),
             )
             .child(div().flex_1())
+            .when(wayland_snippet.is_some(), |d| {
+                d.child(
+                    self.toolbar_button("compositor-snippet", i::CODE, "Snippet", true, cx, |v, cx| {
+                        v.show_snippet = !v.show_snippet;
+                        v.snippet_copied = false;
+                        cx.notify();
+                    })
+                    .tip("Compositor hotkey snippet"),
+                )
+            })
             .child(self.toolbar_button("reset", i::RESET, tr(m::HotkeySettingsWindow_ResetWithEllipsis), true, cx, |v, cx| {
                 v.confirm_reset = true;
                 cx.notify();
@@ -662,7 +681,7 @@ impl Render for HotkeySettingsWindow {
                     .gap(px(5.0))
                     .child(toolbar)
                     // The grid keeps its 5px row spacing around the hidden banner row.
-                    .when(!disabled, |d| d.child(div().h(px(0.0))))
+                    .when(!disabled && !show_trigger_banner, |d| d.child(div().h(px(0.0))))
                     .when(disabled, |d| {
                         d.child(
                             div()
@@ -682,6 +701,40 @@ impl Render for HotkeySettingsWindow {
                                     sharex_ui::form::compact_button("enable-hotkeys", tr(m::HotkeySettingsWindow_EnableHotkeys), true, &p, |_, cx| {
                                         // `EnableHotkeys`: `TaskHelpers.ToggleHotkeys(false)`, which registers them again.
                                         crate::hotkeys::set_disabled(false, cx);
+                                    })
+                                    .h(px(34.0))
+                                    .px(px(9.0)),
+                                ),
+                        )
+                    })
+                    .when_some(wayland_snippet.as_ref().filter(|ctx| ctx.trigger_only), |d, ctx| {
+                        let e = cx.entity();
+                        d.child(
+                            div()
+                                .id("wayland-trigger-banner")
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .bg(hsla(p.control_background))
+                                .border_1()
+                                .border_color(hsla(p.border))
+                                .rounded(px(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(9.0))
+                                .child(icon(i::INFO, 18.0, p.accent_icon))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .font_weight(FontWeight::NORMAL)
+                                        .child(format!("Global shortcuts use compositor bindings on {}.", ctx.compositor.name())),
+                                )
+                                .child(
+                                    sharex_ui::form::compact_button("banner-compositor-snippet", "Compositor snippet", true, &p, move |_, cx| {
+                                        e.update(cx, |v, cx| {
+                                            v.show_snippet = true;
+                                            v.snippet_copied = false;
+                                            cx.notify();
+                                        });
                                     })
                                     .h(px(34.0))
                                     .px(px(9.0)),
@@ -757,6 +810,109 @@ impl Render for HotkeySettingsWindow {
                                                     v.selected = None;
                                                     cx.notify();
                                                 })
+                                            }),
+                                    ),
+                            ),
+                    ),
+                )
+            })
+            .when_some(self.show_snippet.then_some(wayland_snippet).flatten(), |d, ctx| {
+                let snippet = crate::hotkey_snippets::build_snippet(&hotkeys, &ctx.compositor);
+                let snippet_for_copy = snippet.clone();
+                let compositor_label = match &ctx.compositor {
+                    sharex_session::Compositor::Unknown => "Wayland",
+                    other => other.name(),
+                };
+                let title = format!("Compositor hotkey snippet ({compositor_label})");
+                let snippet_scroll = sharex_ui::focus::keyed_scroll("hotkey-snippet", window, cx);
+                let e_copy = cx.entity();
+                let e_close = cx.entity();
+                let mut footer = div().flex().items_center().justify_end().gap(px(8.0));
+                if self.snippet_copied {
+                    footer = footer.child(div().text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child("Copied"));
+                }
+                d.child(
+                    sharex_ui::focus::modal_scope(div()).absolute().inset_0().bg(hsla(p.overlay_modal)).flex().items_center().justify_center().child(
+                        div()
+                            .id("compositor-snippet-dialog")
+                            .occlude()
+                            .w(px(560.0))
+                            .max_h(px(440.0))
+                            .p(px(18.0))
+                            .bg(hsla(p.background_panel))
+                            .border_1()
+                            .border_color(hsla(p.border))
+                            .rounded(px(4.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(icon(i::CODE, 20.0, p.accent_icon))
+                                    .child(div().text_size(px(15.0)).child(title)),
+                            )
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(hsla(p.text_secondary))
+                                    .child("Copy these read-only bindings into your compositor config; ShareX does not edit your config files."),
+                            )
+                            .child(
+                                div()
+                                    .id("snippet-scroll")
+                                    .min_h(px(72.0))
+                                    .max_h(px(230.0))
+                                    .p(px(10.0))
+                                    .bg(hsla(p.control_background))
+                                    .border_1()
+                                    .border_color(hsla(p.border))
+                                    .rounded(px(4.0))
+                                    .track_scroll(&snippet_scroll)
+                                    .overflow_scroll()
+                                    .vertical_scroll_bar(&snippet_scroll, cx)
+                                    .child(
+                                        div()
+                                            .font_family("Cascadia Mono")
+                                            .text_size(px(12.0))
+                                            .line_height(px(16.0))
+                                            .font_weight(FontWeight::NORMAL)
+                                            .text_color(hsla(p.text))
+                                            .flex()
+                                            .flex_col()
+                                            .children(snippet.lines().map(|line| {
+                                                if line.is_empty() {
+                                                    div().h(px(16.0)).into_any_element()
+                                                } else {
+                                                    div().whitespace_nowrap().child(SharedString::from(line.to_string())).into_any_element()
+                                                }
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                footer
+                                    .child(
+                                        sharex_ui::a11y::name(sharex_ui::dialog::button("snippet-copy", &p), "Copy")
+                                            .child("Copy")
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(snippet_for_copy.clone()));
+                                                e_copy.update(cx, |v, cx| {
+                                                    v.snippet_copied = true;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        sharex_ui::a11y::name(sharex_ui::dialog::button("snippet-close", &p), "Close")
+                                            .child("Close")
+                                            .on_click(move |_, _, cx| {
+                                                e_close.update(cx, |v, cx| {
+                                                    v.show_snippet = false;
+                                                    v.snippet_copied = false;
+                                                    cx.notify();
+                                                });
                                             }),
                                     ),
                             ),
