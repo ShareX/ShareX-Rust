@@ -23,7 +23,8 @@ fn busy_text_height(line_height: f32, scale: f32) -> f32 {
 /// line, 10, the 4px bar) rounded up to device pixels and rounds the centred origin to even device pixels, where
 /// GPUI's centring rounds it down (measured: 1px higher in a window 880 high at 100%).
 fn busy_top(height: f32, line_height: f32, scale: f32) -> f32 {
-    let stack = (busy_text_height(line_height, scale) * scale + (10.0 + 4.0) * scale).ceil();
+    // Each child's height is rounded up first (the text line, the 4px bar), then the stack with its 10px spacing.
+    let stack = (busy_text_height(line_height, scale) * scale + 10.0 * scale + (4.0 * scale).ceil()).ceil();
     let free = (height * scale - stack) / 2.0;
     (free.round_ties_even().max(0.0)) / scale
 }
@@ -167,5 +168,8 @@ mod tests {
         assert_eq!(super::busy_top(10.0, 1.3333, 1.0), 0.0);
         // At 125%: the stack is 24 + 12.5 + 5 = 41.5, rounded up to 42 device pixels; (1100 - 42) / 2 = 529.
         assert_eq!(super::busy_top(880.0, 1.3333, 1.25), 529.0 / 1.25);
+        // At 112.5%: the bar's 4.5 rounds up to 5 on its own: 21 + 11.25 + 5 = 37.25, so 38; (991 - 38) / 2 = 476.5,
+        // even 476.
+        assert_eq!(super::busy_top(991.0 / 1.125, 1.3333, 1.125), 476.0 / 1.125);
     }
 }

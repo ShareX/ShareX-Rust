@@ -20,7 +20,8 @@ pub(crate) fn invalid_data() -> anyhow::Error {
 
 /// The message of the exception .NET's file methods throw for `error` on `path`: `FileNotFoundException`,
 /// `DirectoryNotFoundException`, `UnauthorizedAccessException` or the `IOException` of a file another program holds
-/// (Windows' sharing violation). Anything else keeps the system's own text.
+/// (Windows' sharing violation). Any other system error is the system's text and the quoted path, as .NET words an
+/// `IOException` it has no special sentence for.
 fn io_message(error: &io::Error, path: &Path) -> String {
     let p = path.display();
     match error.kind() {
@@ -33,7 +34,14 @@ fn io_message(error: &io::Error, path: &Path) -> String {
         _ if crate::sys::is_sharing_violation(error) => {
             format!("The process cannot access the file '{p}' because it is being used by another process.")
         }
-        _ => error.to_string(),
+        _ => match error.raw_os_error() {
+            Some(code) => {
+                let text = io::Error::from_raw_os_error(code).to_string();
+                let text = text.strip_suffix(&format!(" (os error {code})")).unwrap_or(&text).trim_end();
+                format!("{text} : '{p}'")
+            }
+            None => error.to_string(),
+        },
     }
 }
 
@@ -66,6 +74,11 @@ mod tests {
         }
         let other = io::Error::other("disk on fire");
         assert_eq!(io_message(&other, &missing), "disk on fire");
+        // Any other system error: its text, then the quoted path.
+        let system = io::Error::from_raw_os_error(28);
+        let text = system.to_string();
+        let text = text.strip_suffix(" (os error 28)").unwrap().trim_end().to_owned();
+        assert_eq!(io_message(&system, &missing), format!("{text} : '{}'", missing.display()));
         assert_eq!(format!("{:#}", invalid_data()), INVALID_DATA);
         let _ = std::fs::remove_dir_all(&dir);
     }
