@@ -16,7 +16,7 @@ use crate::destination_accounts::{self as accounts, Pending};
 use crate::destination_pages::{self as pages, Accounts, Editor, Kind, Section, Step};
 use crate::state::AppState;
 use gpui::{
-    App, AppContext, Entity, FontWeight, Global, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    App, AppContext, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, WindowHandle, div, prelude::FluentBuilder, px,
 };
 use serde_json::Value;
@@ -141,16 +141,11 @@ impl DestinationUiState {
         self.requests.get(page).is_some_and(|r| r.0 == generation)
     }
 
-    /// Disconnect: drops the page's request, waiting sign-in, typed code, status line, and provider controls state.
-    pub(crate) fn forget(&mut self, page: &'static str) {
-        self.invalidate_config();
-        self.restart(page);
+    /// Cancels any in-flight provider control request and clears transient provider UI state for `page`.
+    pub(crate) fn reset_provider_state(&mut self, page: &'static str) {
         if let Some(provider_key) = provider_request_key(page) {
             self.restart(provider_key);
         }
-        self.pending.remove(page);
-        self.status.remove(page);
-        self.fields.remove(&(page, "code"));
         match page {
             "imgur" => {
                 self.imgur_status = None;
@@ -166,6 +161,16 @@ impl DestinationUiState {
             }
             _ => {}
         }
+    }
+
+    /// Disconnect: drops the page's request, waiting sign-in, typed code, status line, and provider controls state.
+    pub(crate) fn forget(&mut self, page: &'static str) {
+        self.invalidate_config();
+        self.restart(page);
+        self.pending.remove(page);
+        self.status.remove(page);
+        self.fields.remove(&(page, "code"));
+        self.reset_provider_state(page);
     }
 
     pub(crate) fn closed(&self) -> bool {
@@ -379,7 +384,6 @@ pub(crate) fn settings_list_box(
     min_h: f32,
     max_h: f32,
     pick: ListIndexCallback,
-    on_activate: Option<ListIndexCallback>,
     window: &mut gpui::Window,
     cx: &mut App,
 ) -> gpui::AnyElement {
@@ -415,7 +419,7 @@ pub(crate) fn settings_list_box(
         let is_selected = selected == Some(index);
         let a11y = sharex_ui::a11y::OptionA11y::new(title.clone(), index, is_selected, is_selected && list_focused);
         let pick = pick.clone();
-        let mut item = a11y
+        let item = a11y
             .apply(div().id((id, index)))
             .relative()
             .flex_none()
@@ -430,14 +434,6 @@ pub(crate) fn settings_list_box(
             .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
             .child(SharedString::from(title))
             .when(is_selected && ring, |d| d.child(sharex_ui::combo::focus_ring(&p)));
-        if let Some(activate) = &on_activate {
-            let activate = activate.clone();
-            item = item.on_mouse_down(MouseButton::Left, move |e, window, cx| {
-                if e.click_count == 2 && !window.default_prevented() {
-                    activate(index, cx);
-                }
-            });
-        }
         list = list.child(sharex_ui::focus::select_on_press(sharex_ui::focus::list_item(item), &focus, index, selected, move |_, cx| {
             pick(index, cx)
         }));
@@ -460,7 +456,7 @@ fn account_list(ui: &Entity<DestinationUiState>, accounts: Accounts, title: Stri
             });
             cx.refresh_windows();
         });
-        settings_list_box(id, title.clone(), titles, selected, 150.0, 230.0, pick, None, window, cx)
+        settings_list_box(id, title.clone(), titles, selected, 150.0, 230.0, pick, window, cx)
     }))
 }
 

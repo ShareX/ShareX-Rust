@@ -3,9 +3,7 @@
 //! `BuildRemoteFolderCard`), and MEGA lazy folder tree (`BuildMegaFolderTreeCard`).
 
 use crate::destination_accounts::{self as accounts, sanitize_status_error};
-use crate::destination_settings::{
-    DestinationUiState, ListIndexCallback, custom_combo_row, hint_line, settings_list_box, window_density,
-};
+use crate::destination_settings::{DestinationUiState, ListIndexCallback, custom_combo_row, hint_line, settings_list_box};
 use crate::state::AppState;
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -19,26 +17,45 @@ use sharex_ui::settings::{Card, Row};
 use sharex_ui::{Theme, hsla};
 use sharex_uploaders::config::{BoxFileEntry, ImgurAlbumData, MegaFolderInfo, OneDriveFileInfo, UploadersConfig};
 use sharex_uploaders::legacy_secrets as legacy;
-use sharex_uploaders::oauth::OAuth2Info;
+use sharex_uploaders::oauth::{OAuth2Info, OAuth2Token};
 use sharex_uploaders::{box_storage, imgur, mega, onedrive};
 use std::rc::Rc;
 
 const TREE_CHEVRON_EXPANDED: [(f32, f32); 6] = [(0.0, 1.0), (10.0, 10.0), (20.0, 1.0), (19.0, 0.0), (10.0, 8.0), (1.0, 0.0)];
 const TREE_CHEVRON_COLLAPSED: [(f32, f32); 6] = [(1.0, 0.0), (10.0, 10.0), (1.0, 20.0), (0.0, 19.0), (8.0, 10.0), (0.0, 1.0)];
 const TREE_CHEVRON_SIZE: f32 = 12.0;
-const TREE_CHEVRON_MARGIN: f32 = 12.0;
-const TREE_CHEVRON_COLUMN: f32 = 36.0;
+const TREE_CHEVRON_MARGIN: f32 = 6.0;
+const TREE_CHEVRON_COLUMN: f32 = 22.0;
 const TREE_LEVEL_INDENT: f32 = 16.0;
+const MEGA_TREE_ROW_MIN_HEIGHT: f32 = 24.0;
 const PLACEHOLDER_LABEL: &str = "\u{2026}";
 
-/// Runs `work` off the UI thread with a request slot key distinct from `accounts::card`, dropping stale results
-/// after cancellation, window close, or account disconnect.
+/// Persists a rotated OAuth2 token when the underlying account still holds `initial_token`.
+/// Keeps concurrent client edits intact and never resurrects a disconnected or re-logged account.
+pub(crate) fn persist_refreshed_oauth(
+    stored: &mut Option<OAuth2Info>,
+    initial_token: &Option<OAuth2Token>,
+    updated_token: Option<OAuth2Token>,
+) -> bool {
+    let Some(current) = stored.as_mut() else {
+        return false;
+    };
+    if updated_token.is_none() || updated_token == *initial_token || current.token != *initial_token {
+        return false;
+    }
+    current.token = updated_token;
+    true
+}
+
+/// Runs `work` off the UI thread with a request slot key distinct from `accounts::card`.
+/// Always runs `persist_token` before checking cancellation/window close, then guards UI updates.
 fn run_provider_task<T: Send + 'static>(
     ui: &Entity<DestinationUiState>,
     request_key: &'static str,
     cx: &mut App,
     work: impl FnOnce(sharex_uploaders::Job) -> T + Send + 'static,
-    apply: impl FnOnce(T, &mut App) + 'static,
+    persist_token: impl FnOnce(&T, &mut App) -> bool + 'static,
+    apply_ui: impl FnOnce(T, &mut App) + 'static,
 ) {
     let generation = ui.update(cx, |ui, _| ui.restart(request_key));
     let job = accounts::job(cx, ui, request_key);
@@ -47,10 +64,16 @@ fn run_provider_task<T: Send + 'static>(
     cx.spawn(async move |cx| {
         let result = work.await;
         cx.update(|cx| {
+            if persist_token(&result, cx) {
+                ui.read(cx).invalidate_config();
+                if ui.read(cx).closed() {
+                    AppState::get_mut(cx).save_uploaders();
+                }
+            }
             if !ui.read(cx).is_current(request_key, generation) || ui.read(cx).closed() {
                 return;
             }
-            apply(result, cx);
+            apply_ui(result, cx);
             ui.update(cx, |ui, cx| {
                 ui.invalidate_config();
                 cx.notify();
@@ -120,6 +143,7 @@ fn refresh_imgur_albums(ui: &Entity<DestinationUiState>, cx: &mut App) {
         cx.refresh_windows();
         return;
     };
+    let initial_token = info.token.clone();
     let ui_ref = ui.clone();
     run_provider_task(
         ui,
@@ -130,7 +154,10 @@ fn refresh_imgur_albums(ui: &Entity<DestinationUiState>, cx: &mut App) {
             let albums = imgur::get_albums(&job, &mut errors, &mut info, 10, 50);
             (albums, errors, info)
         },
-        move |(albums, errors, info), cx| {
+        move |(_, _, info), cx| {
+            persist_refreshed_oauth(&mut AppState::get_mut(cx).uploaders.imgur_oauth2_info, &initial_token, info.token.clone())
+        },
+        move |(albums, errors, _), cx| {
             if !errors.is_empty() {
                 let text = errors
                     .iter()
@@ -142,9 +169,6 @@ fn refresh_imgur_albums(ui: &Entity<DestinationUiState>, cx: &mut App) {
             let count = albums.len();
             {
                 let uploaders = &mut AppState::get_mut(cx).uploaders;
-                if uploaders.imgur_oauth2_info.is_some() {
-                    uploaders.imgur_oauth2_info = Some(info);
-                }
                 uploaders.imgur_selected_album = reconcile_imgur_selected_album(&albums, uploaders.imgur_selected_album.as_ref());
                 uploaders.imgur_album_list = Some(albums);
             }
@@ -239,7 +263,7 @@ impl RemoteProvider {
     fn root_label(self) -> &'static str {
         match self {
             Self::OneDrive => tr(s::OneDrive_Root_folder),
-            Self::Box => tr(s::DestinationSettings_Root_folder),
+            Self::Box => "Root folder",
         }
     }
 }
@@ -425,6 +449,7 @@ fn load_remote_folder(ui: &Entity<DestinationUiState>, provider: RemoteProvider,
         ensure_remote_state(ui, provider).loading = true;
         cx.notify();
     });
+    let initial_token = auth.token.clone();
     let ui_ref = ui.clone();
     run_provider_task(
         ui,
@@ -438,18 +463,15 @@ fn load_remote_folder(ui: &Entity<DestinationUiState>, provider: RemoteProvider,
             };
             (items, errors, auth)
         },
-        move |(items, errors, auth), cx| {
+        move |(_, _, auth), cx| {
+            let stored = match provider {
+                RemoteProvider::OneDrive => &mut AppState::get_mut(cx).uploaders.onedrive_v2_oauth2_info,
+                RemoteProvider::Box => &mut AppState::get_mut(cx).uploaders.box_oauth2_info,
+            };
+            persist_refreshed_oauth(stored, &initial_token, auth.token.clone())
+        },
+        move |(items, errors, _), cx| {
             if let Some(items) = items && errors.is_empty() {
-                let uploaders = &mut AppState::get_mut(cx).uploaders;
-                match provider {
-                    RemoteProvider::OneDrive if uploaders.onedrive_v2_oauth2_info.is_some() => {
-                        uploaders.onedrive_v2_oauth2_info = Some(auth);
-                    }
-                    RemoteProvider::Box if uploaders.box_oauth2_info.is_some() => {
-                        uploaders.box_oauth2_info = Some(auth);
-                    }
-                    _ => {}
-                }
                 ui_ref.update(cx, |ui, _| ensure_remote_state(ui, provider).apply_children(items));
             } else {
                 ui_ref.update(cx, |ui, _| ensure_remote_state(ui, provider).apply_error(&errors));
@@ -498,19 +520,6 @@ pub(crate) fn remote_folder_card(provider: RemoteProvider, ui: &Entity<Destinati
                 cx.refresh_windows();
             }
         });
-        let open_ui = list_ui.clone();
-        let on_activate: ListIndexCallback = Rc::new(move |idx, cx| {
-            let next = open_ui.update(cx, |ui, _| {
-                let s = ensure_remote_state(ui, provider);
-                s.list_selected = Some(idx);
-                s.prepare_open_selected()
-            });
-            if let Some(folder) = next {
-                write_selected_remote_folder(provider, &mut AppState::get_mut(cx).uploaders, &folder);
-                open_ui.read(cx).invalidate_config();
-                load_remote_folder(&open_ui, provider, folder.id, cx);
-            }
-        });
         settings_list_box(
             list_id,
             tr(s::DestinationSettings_Upload_folder).into(),
@@ -519,7 +528,6 @@ pub(crate) fn remote_folder_card(provider: RemoteProvider, ui: &Entity<Destinati
             130.0,
             220.0,
             on_pick,
-            Some(on_activate),
             window,
             cx,
         )
@@ -837,7 +845,6 @@ pub(crate) fn mega_folder_card(ui: &Entity<DestinationUiState>) -> Card {
 
     let tree_ui = ui.clone();
     let tree_row = Row::Custom(Rc::new(move |window, cx| {
-        let d = window_density();
         let p = Theme::get(cx).palette.clone();
         let scroll = sharex_ui::focus::keyed_scroll("mega-folder-tree", window, cx);
         let focus = sharex_ui::focus::list_focus("mega-folder-tree", window, cx);
@@ -976,7 +983,7 @@ pub(crate) fn mega_folder_card(ui: &Entity<DestinationUiState>) -> Card {
                     let indent = TREE_CHEVRON_COLUMN + TREE_LEVEL_INDENT * *depth as f32;
                     let item = div()
                         .id(("mega-placeholder", row_idx))
-                        .min_h(px(d.settings_nav_item_min_height))
+                        .min_h(px(MEGA_TREE_ROW_MIN_HEIGHT))
                         .flex()
                         .items_center()
                         .pl(px(indent))
@@ -1001,7 +1008,6 @@ pub(crate) fn mega_folder_card(ui: &Entity<DestinationUiState>) -> Card {
                     let ui_expand = tree_ui.clone();
                     let ui_collapse = tree_ui.clone();
                     let ui_pick = tree_ui.clone();
-                    let ui_double = tree_ui.clone();
 
                     let mut tree_item = div()
                         .id(item_key.clone())
@@ -1020,15 +1026,15 @@ pub(crate) fn mega_folder_card(ui: &Entity<DestinationUiState>) -> Card {
                         .when(list_focused && keyboard_here, |d| d.aria_active_descendant());
 
                     tree_item = sharex_ui::focus::list_item(tree_item)
-                        .min_h(px(d.settings_nav_item_min_height))
+                        .min_h(px(MEGA_TREE_ROW_MIN_HEIGHT))
                         .rounded(px(4.0))
                         .flex()
                         .items_center()
                         .relative()
+                        .my(px(1.0))
                         .map(|el| {
-                            let m = d.settings_nav_item_margin;
                             sharex_ui::list_item::item(
-                                el.pl(px(m.left)).pt(px(m.top)).pr(px(m.right)).pb(px(m.bottom)),
+                                el.px(px(2.0)).py(px(2.0)),
                                 &brushes,
                                 is_selected,
                                 item_key.clone(),
@@ -1077,14 +1083,7 @@ pub(crate) fn mega_folder_card(ui: &Entity<DestinationUiState>) -> Card {
                                 .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
                                 .child(SharedString::from(label.clone())),
                         )
-                        .when(ring && keyboard_here, |el| el.child(sharex_ui::combo::focus_ring(&p)))
-                        .when(has_chevron, |el| {
-                            el.on_mouse_down(MouseButton::Left, move |e, window, cx| {
-                                if e.click_count == 2 && !window.default_prevented() {
-                                    toggle_mega_expand(&ui_double, node_id, !expanded, cx);
-                                }
-                            })
-                        });
+                        .when(ring && keyboard_here, |el| el.child(sharex_ui::combo::focus_ring(&p)));
 
                     tree = tree.child(sharex_ui::focus::select_on_press(
                         tree_item,

@@ -310,7 +310,9 @@ fn onedrive_and_box_remote_folder_navigation_filter_and_guards() {
     let reset_root = state.prepare_root(RemoteProvider::Box);
     write_selected_remote_folder(RemoteProvider::Box, &mut cfg, &reset_root);
     assert_eq!(cfg.box_selected_folder.id, "0");
-    assert_eq!(selected_remote_folder_text(RemoteProvider::Box, &cfg), tr(s::DestinationSettings_Root_folder));
+    assert_eq!(selected_remote_folder_text(RemoteProvider::Box, &cfg), "Root folder");
+    cfg.box_selected_folder.name = "   ".into();
+    assert_eq!(selected_remote_folder_text(RemoteProvider::Box, &cfg), "Root folder");
 
     state.apply_not_connected();
     assert_eq!(state.status, tr(s::DestinationSettings_Not_connected));
@@ -394,5 +396,108 @@ fn mega_lazy_tree_expand_retry_selection_and_cleanup() {
     assert!(ui.open_combo.is_none());
     assert!(ui.imgur_status.is_none());
     assert!(ui.remote_folders.is_empty());
+    assert_eq!(ui.mega_tree.nodes.len(), 1);
+}
+
+#[test]
+fn persist_refreshed_oauth_handles_rotation_disconnect_relogin_and_concurrent_edits() {
+    use super::providers::persist_refreshed_oauth;
+    use sharex_uploaders::oauth::{OAuth2Info, OAuth2Token};
+
+    let initial = Some(OAuth2Token {
+        access_token: "at-1".into(),
+        refresh_token: "rt-1".into(),
+        ..Default::default()
+    });
+    let rotated = Some(OAuth2Token {
+        access_token: "at-2".into(),
+        refresh_token: "rt-2".into(),
+        ..Default::default()
+    });
+
+    // 1. Token rotated + downstream error -> rotated token persisted when account is still at initial token.
+    let mut stored = Some(OAuth2Info { token: initial.clone(), ..OAuth2Info::new("cid", "csec") });
+    assert!(persist_refreshed_oauth(&mut stored, &initial, rotated.clone()));
+    assert_eq!(stored.as_ref().and_then(|i| i.token.as_ref()), rotated.as_ref());
+
+    // 2. Token unchanged -> returns false and leaves stored untouched.
+    let mut unchanged = Some(OAuth2Info { token: initial.clone(), ..OAuth2Info::new("cid", "csec") });
+    assert!(!persist_refreshed_oauth(&mut unchanged, &initial, initial.clone()));
+    assert_eq!(unchanged.as_ref().and_then(|i| i.token.as_ref()), initial.as_ref());
+
+    // 3. Disconnected while request was in flight (`signed_out` leaves `Some(OAuth2Info { token: None, .. })`) -> does not resurrect.
+    let mut disconnected = Some(OAuth2Info::new("cid", "csec"));
+    assert!(!persist_refreshed_oauth(&mut disconnected, &initial, rotated.clone()));
+    assert!(disconnected.as_ref().unwrap().token.is_none());
+    let mut none_stored = None;
+    assert!(!persist_refreshed_oauth(&mut none_stored, &initial, rotated.clone()));
+    assert!(none_stored.is_none());
+
+    // 4. Re-logged in with a new token while request was in flight -> does not clobber the new login.
+    let newer_login = Some(OAuth2Token {
+        access_token: "at-new".into(),
+        refresh_token: "rt-new".into(),
+        ..Default::default()
+    });
+    let mut relogged = Some(OAuth2Info { token: newer_login.clone(), ..OAuth2Info::new("cid", "csec") });
+    assert!(!persist_refreshed_oauth(&mut relogged, &initial, rotated.clone()));
+    assert_eq!(relogged.as_ref().and_then(|i| i.token.as_ref()), newer_login.as_ref());
+
+    // 5. Concurrent client_id / client_secret edit preserved when only token is updated.
+    let mut edited = Some(OAuth2Info { token: initial.clone(), ..OAuth2Info::new("new-cid", "new-csec") });
+    assert!(persist_refreshed_oauth(&mut edited, &initial, rotated.clone()));
+    let updated = edited.unwrap();
+    assert_eq!(updated.client_id, "new-cid");
+    assert_eq!(updated.client_secret, "new-csec");
+    assert_eq!(updated.token, rotated);
+}
+
+#[test]
+fn reset_provider_state_clears_transient_ui_and_cancels_inflight_requests() {
+    use super::providers::{MegaTreeState, RemoteFolderState, RemoteProvider};
+    use sharex_uploaders::config::MegaFolderInfo;
+    use std::sync::atomic::Ordering;
+
+    let mut ui = super::DestinationUiState::default();
+
+    let g_imgur = ui.restart("imgur-albums");
+    let c_imgur = ui.cancel_flag("imgur-albums");
+    ui.imgur_status = Some("2 albums loaded".into());
+    ui.open_combo = Some("ImgurAlbum");
+
+    let g_od = ui.restart("onedrive-folders");
+    let c_od = ui.cancel_flag("onedrive-folders");
+    ui.remote_folders.insert("onedrive", RemoteFolderState::new(RemoteProvider::OneDrive));
+
+    let g_box = ui.restart("box-folders");
+    let c_box = ui.cancel_flag("box-folders");
+    ui.remote_folders.insert("box", RemoteFolderState::new(RemoteProvider::Box));
+
+    let g_mega = ui.restart("mega-folders");
+    let c_mega = ui.cancel_flag("mega-folders");
+    let mut tree = MegaTreeState::default();
+    tree.apply_loaded(0, vec![MegaFolderInfo { id: "m1".into(), name: "Folder".into() }]);
+    ui.mega_tree = tree;
+
+    ui.reset_provider_state("imgur");
+    assert!(c_imgur.load(Ordering::Relaxed));
+    assert!(!ui.is_current("imgur-albums", g_imgur));
+    assert!(ui.imgur_status.is_none());
+    assert!(ui.open_combo.is_none());
+
+    ui.reset_provider_state("onedrive");
+    assert!(c_od.load(Ordering::Relaxed));
+    assert!(!ui.is_current("onedrive-folders", g_od));
+    assert!(!ui.remote_folders.contains_key("onedrive"));
+    assert!(ui.remote_folders.contains_key("box"));
+
+    ui.reset_provider_state("box");
+    assert!(c_box.load(Ordering::Relaxed));
+    assert!(!ui.is_current("box-folders", g_box));
+    assert!(!ui.remote_folders.contains_key("box"));
+
+    ui.reset_provider_state("mega");
+    assert!(c_mega.load(Ordering::Relaxed));
+    assert!(!ui.is_current("mega-folders", g_mega));
     assert_eq!(ui.mega_tree.nodes.len(), 1);
 }
