@@ -1311,8 +1311,11 @@ impl PhotoEditorWindow {
         let alt = e.keystroke.modifiers.alt;
         let access = |v: &Self| alt && v.title_bar_shown() && !v.tools.pointer_down;
         if self.open_menu.is_some() {
-            // The open menu kept the keys it answers; Alt keys come through.
-            if access(self) && self.menu_access_key(e, window, cx) {
+            // The open menu kept the keys it answers; Alt keys come through, to the window's own handler first.
+            if alt && !self.tools.pointer_down && self.run_shortcut(e, window, cx) {
+                self.menu_keys.keys.window_took_key();
+                cx.stop_propagation();
+            } else if access(self) && self.menu_access_key(e, window, cx) {
                 cx.stop_propagation();
             }
             return;
