@@ -277,7 +277,7 @@ impl HotkeySettingsWindow {
         }
     }
 
-    fn toolbar_button(&self, id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>, action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> impl IntoElement {
+    fn toolbar_button(&self, id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>, action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> gpui::Stateful<gpui::Div> {
         let p = Theme::get(cx).palette.clone();
         sharex_ui::a11y::name(button_frame(id, &p, false, !enabled), label)
             .h(px(34.0))
@@ -434,11 +434,14 @@ impl Render for HotkeySettingsWindow {
             )
             .child(div().flex_1())
             .when(wayland_snippet.is_some(), |d| {
-                d.flex_wrap().child(self.toolbar_button("compositor-snippet", i::CODE, "Compositor snippet", true, cx, |v, cx| {
-                    v.show_snippet = !v.show_snippet;
-                    v.snippet_copied = false;
-                    cx.notify();
-                }))
+                d.child(
+                    self.toolbar_button("compositor-snippet", i::CODE, "Snippet", true, cx, |v, cx| {
+                        v.show_snippet = !v.show_snippet;
+                        v.snippet_copied = false;
+                        cx.notify();
+                    })
+                    .tip("Compositor hotkey snippet"),
+                )
             })
             .child(self.toolbar_button("reset", i::RESET, tr(m::HotkeySettingsWindow_ResetWithEllipsis), true, cx, |v, cx| {
                 v.confirm_reset = true;
@@ -860,7 +863,8 @@ impl Render for HotkeySettingsWindow {
                             .child(
                                 div()
                                     .id("snippet-scroll")
-                                    .h(px(230.0))
+                                    .min_h(px(72.0))
+                                    .max_h(px(230.0))
                                     .p(px(10.0))
                                     .bg(hsla(p.control_background))
                                     .border_1()
@@ -876,8 +880,15 @@ impl Render for HotkeySettingsWindow {
                                             .line_height(px(16.0))
                                             .font_weight(FontWeight::NORMAL)
                                             .text_color(hsla(p.text))
-                                            .whitespace_nowrap()
-                                            .child(snippet),
+                                            .flex()
+                                            .flex_col()
+                                            .children(snippet.lines().map(|line| {
+                                                if line.is_empty() {
+                                                    div().h(px(16.0)).into_any_element()
+                                                } else {
+                                                    div().whitespace_nowrap().child(SharedString::from(line.to_string())).into_any_element()
+                                                }
+                                            })),
                                     ),
                             )
                             .child(

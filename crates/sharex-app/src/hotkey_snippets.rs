@@ -28,6 +28,13 @@ fn has_control_chars(s: &str) -> bool {
     s.chars().any(char::is_control)
 }
 
+/// Returns `true` when `desc` is non-blank and free of control characters or compositor config/shell metacharacters
+/// (`;`, `,`, `#`, `$`, backtick, `"`, `\`) that could split Sway/Hyprland directives or expand variables.
+pub fn is_compositor_safe_workflow_name(desc: &str) -> bool {
+    !desc.trim().is_empty()
+        && !desc.chars().any(|c| c.is_control() || matches!(c, ';' | ',' | '#' | '$' | '`' | '"' | '\\'))
+}
+
 fn shell_quote(s: &str) -> String {
     if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/')) {
         s.to_string()
@@ -37,10 +44,10 @@ fn shell_quote(s: &str) -> String {
 }
 
 /// Builds the read-only `sharex-trigger` command for a hotkey row, falling back to `-<Job>` if the workflow
-/// description is blank or contains control characters (including newlines).
+/// description is blank or contains control characters or compositor metacharacters.
 pub fn trigger_command(hk: &HotkeySettings) -> String {
     let desc = &hk.task_settings.description;
-    if !desc.trim().is_empty() && !has_control_chars(desc) {
+    if is_compositor_safe_workflow_name(desc) {
         format!("sharex-trigger -workflow {}", shell_quote(desc))
     } else {
         format!("sharex-trigger -{}", hk.task_settings.job.name())
@@ -255,13 +262,40 @@ mod tests {
     }
 
     #[test]
-    fn workflow_name_with_control_chars_falls_back_to_job_flag() {
-        let mut injected = hotkey_with_win(HotkeyType::RectangleRegion, 44, true, false, false, false);
-        injected.task_settings.description = "bad\nbindsym Return exec evil".into();
-        assert_eq!(trigger_command(&injected), "sharex-trigger -RectangleRegion");
+    fn workflow_name_with_unsafe_chars_falls_back_to_job_flag() {
+        let unsafe_names = [
+            "bad\nbindsym Return exec evil",
+            "foo; exec evil",
+            "foo, bar",
+            "foo # comment",
+            "foo $HOME",
+            "foo `id`",
+            "foo \"bar\"",
+            "foo\\bar",
+            "   ",
+        ];
 
-        let mut single_quoted = hotkey_with_win(HotkeyType::RectangleRegion, 44, true, false, false, false);
-        single_quoted.task_settings.description = "Bob's $(capture)".into();
-        assert_eq!(trigger_command(&single_quoted), "sharex-trigger -workflow 'Bob'\\''s $(capture)'");
+        for name in unsafe_names {
+            let mut hk = hotkey_with_win(HotkeyType::RectangleRegion, 44, true, false, false, false);
+            hk.task_settings.description = name.into();
+            assert!(!is_compositor_safe_workflow_name(name), "expected unsafe: {name:?}");
+            assert_eq!(trigger_command(&hk), "sharex-trigger -RectangleRegion", "for {name:?}");
+
+            let sway = build_snippet(std::slice::from_ref(&hk), &Compositor::Sway);
+            assert!(sway.contains("bindsym Ctrl+Print exec sharex-trigger -RectangleRegion"), "{sway}");
+            assert!(!sway.contains("-workflow"), "{sway}");
+
+            let hypr = build_snippet(std::slice::from_ref(&hk), &Compositor::Hyprland);
+            assert!(hypr.contains("bind = CTRL, Print, exec, sharex-trigger -RectangleRegion"), "{hypr}");
+            assert!(!hypr.contains("-workflow"), "{hypr}");
+        }
+
+        let mut safe_amp = hotkey_with_win(HotkeyType::RectangleRegion, 44, true, false, false, false);
+        safe_amp.task_settings.description = "Snap & S3".into();
+        assert_eq!(trigger_command(&safe_amp), "sharex-trigger -workflow 'Snap & S3'");
+
+        let mut safe_quote = hotkey_with_win(HotkeyType::RectangleRegion, 44, true, false, false, false);
+        safe_quote.task_settings.description = "Bob's capture".into();
+        assert_eq!(trigger_command(&safe_quote), "sharex-trigger -workflow 'Bob'\\''s capture'");
     }
 }
