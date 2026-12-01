@@ -192,6 +192,36 @@ pub fn combo_box_with(
     open: bool,
     p: &Palette,
 ) -> gpui::Stateful<gpui::Div> {
+    combo_frame(id, enabled, open, min_width, p)
+        .children(leading)
+        .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(text.into()))
+        .child(div().ml(px(16.0)).mr(px(4.0)).child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, p.text)))
+}
+
+/// [`combo_box_with`] drawn as Fluent's `ComboBox` template draws it, which every C# settings window's
+/// `ComboBox.form-control` has: the selection in the first column, with the padding round it, and
+/// [`drop_down_glyph`] in a 32px column on the right, 10px from the box's edge. The template's grid lies over the
+/// border rather than inside it, so its columns and margins count from the outer edge: a caller that sets its own
+/// padding takes [`COMBO_BORDER`] off it (measured on the C# Destination settings: the glyph's ink at x 707..718 and
+/// the selection's from 487, in a box from 480 to 728).
+pub fn fluent_combo_box_with(
+    id: impl Into<ElementId>,
+    leading: Option<AnyElement>,
+    text: impl Into<SharedString>,
+    min_width: f32,
+    enabled: bool,
+    open: bool,
+    p: &Palette,
+) -> gpui::Stateful<gpui::Div> {
+    combo_frame(id, enabled, open, min_width, p)
+        .relative()
+        .children(leading)
+        .child(div().flex_1().mr(px(DROP_DOWN_COLUMN)).whitespace_nowrap().overflow_hidden().child(text.into()))
+        .child(div().absolute().top_0().bottom_0().right(px(DROP_DOWN_GLYPH_RIGHT - COMBO_BORDER)).flex().items_center().child(drop_down_glyph(enabled, p)))
+}
+
+/// The closed combo box's frame: min width `min_width`, height 32, padding 8,4, the selection in SemiBold.
+fn combo_frame(id: impl Into<ElementId>, enabled: bool, open: bool, min_width: f32, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
     div()
         .id(id)
@@ -209,9 +239,31 @@ pub fn combo_box_with(
         .when(enabled && !open, |d| d.hover(move |s| s.bg(hover)))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
-        .children(leading)
-        .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(text.into()))
-        .child(div().ml(px(16.0)).mr(px(4.0)).child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, p.text)))
+}
+
+/// A combo box's border.
+pub const COMBO_BORDER: f32 = 1.0;
+/// The width of Fluent's drop-down column (`ColumnDefinitions="*,32"`).
+const DROP_DOWN_COLUMN: f32 = 32.0;
+/// `DropDownGlyph`'s `Margin="0,0,10,0"`: its distance from the box's outer edge.
+const DROP_DOWN_GLYPH_RIGHT: f32 = 10.0;
+/// The glyph's path spans 2010 x 1095 units, stretched to the icon's 12px width.
+const DROP_DOWN_GLYPH_HEIGHT: f32 = 12.0 * 1095.0 / 2010.0;
+
+/// Fluent's `ComboBox` drop-down glyph (`PathIcon#DropDownGlyph`, 12px, `Stretch` uniform), centred on the box's
+/// height, in `ComboBoxDropDownGlyphForeground` (`SystemBaseMediumHighColor`: the base colour at 80%) or, disabled,
+/// `ComboBoxDropDownGlyphForegroundDisabled` (`SystemBaseMediumLowColor`: 40%).
+pub fn drop_down_glyph(enabled: bool, p: &Palette) -> impl IntoElement {
+    let (fill, opacity) = drop_down_glyph_fill(enabled, p.is_dark());
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="19 486 2010 1095"><path fill="{fill}" fill-opacity="{opacity}" d="M1939 486L2029 576L1024 1581L19 576L109 486L1024 1401L1939 486Z"/></svg>"#
+    );
+    crate::vector::vector(svg, 12.0, DROP_DOWN_GLYPH_HEIGHT)
+}
+
+/// The glyph's colour and opacity: Fluent's base colour (white on dark, black on light) at 80%, or 40% disabled.
+fn drop_down_glyph_fill(enabled: bool, dark: bool) -> (&'static str, f32) {
+    (if dark { "#FFFFFF" } else { "#000000" }, if enabled { 0.8 } else { 0.4 })
 }
 
 /// The weight of a C# combo box's item text, in its list and in its closed box, from the `FontWeight` its
@@ -482,6 +534,27 @@ mod list_tests {
     }
 
     #[test]
+    fn the_drop_down_glyph_is_fluents_12px_chevron_in_the_base_colour_at_80_or_40_percent() {
+        assert_eq!(drop_down_glyph_fill(true, true), ("#FFFFFF", 0.8));
+        assert_eq!(drop_down_glyph_fill(true, false), ("#000000", 0.8));
+        assert_eq!(drop_down_glyph_fill(false, true), ("#FFFFFF", 0.4));
+        assert_eq!(drop_down_glyph_fill(false, false), ("#000000", 0.4));
+        // 12px wide, 6.5px high, in a 32px column, 10px from the border.
+        assert!((DROP_DOWN_GLYPH_HEIGHT - 6.537).abs() < 0.001);
+        assert_eq!((DROP_DOWN_COLUMN, DROP_DOWN_GLYPH_RIGHT), (32.0, 10.0));
+    }
+
+    #[test]
+    fn spinner_chevrons_are_fluents_paths_scaled_into_16_by_8() {
+        assert_eq!(spinner_points(true)[1], (8.0, 0.0));
+        assert_eq!(spinner_points(true)[3], (15.2, 8.0));
+        assert_eq!(spinner_points(false)[1], (8.0, 8.0));
+        let xs = spinner_points(false).map(|p| p.0);
+        assert_eq!(xs.iter().copied().fold(f32::MAX, f32::min), 0.0);
+        assert_eq!(xs.iter().copied().fold(f32::MIN, f32::max), 16.0);
+    }
+
+    #[test]
     fn combo_lists_are_capped_as_fluent_caps_them() {
         assert_eq!(ListRows::ComboBox.geometry().max_height, 504.0);
         assert_eq!(ListRows::ListBox.geometry().max_height, 374.0);
@@ -744,16 +817,16 @@ pub struct NumberSpinnerLook {
 }
 
 /// The spinner of a `NumericUpDown.form-control`, enabled or not. Enabled, the buttons show the box's fill with
-/// [`Palette::text`] chevrons. Disabled, Fluent's `RepeatButtonBackgroundDisabled` (`SystemBaseLowColor`, #33 of
+/// chevrons in `RepeatButtonForeground` (`SystemBaseHighColor`, [`Palette::text_strong`]). Disabled, Fluent's `RepeatButtonBackgroundDisabled` (`SystemBaseLowColor`, #33 of
 /// [`Palette::text_strong`]) lies over the box's disabled fill, with `RepeatButtonForegroundDisabled`
 /// ([`Palette::text_disabled`]) chevrons, and the text part loses its border. Measured on the reference's Region
 /// capture with a hotkey's capture settings inherited (#722), dark: the text part is 56 to its edges, the buttons
 /// 96 with 156 chevrons inside a 31 border on the top, right and bottom and between them, against 46 with 31 borders
-/// everywhere and 216 chevrons when enabled. The value keeps `ShareX.Brush.Text` either way (ShareX's
+/// everywhere when enabled. The value keeps `ShareX.Brush.Text` either way (ShareX's
 /// `NumericUpDown /template/ TextBox` sets it).
 pub fn number_spinner_look(enabled: bool, p: &Palette) -> NumberSpinnerLook {
     if enabled {
-        NumberSpinnerLook { fill: None, glyph: p.text, text_border: true }
+        NumberSpinnerLook { fill: None, glyph: p.text_strong, text_border: true }
     } else {
         NumberSpinnerLook { fill: Some(Rgba8 { a: 0x33, ..p.text_strong }), glyph: p.text_disabled, text_border: false }
     }
@@ -799,10 +872,13 @@ pub fn number_box_spin(
     let off = number_spinner_look(false, p);
     let (up_on, down_on) = (enabled && spin.0, enabled && spin.1);
     let hover = hsla(p.control_background_hover);
-    let frame = settings_text_box(enabled, p, d).w(px(width)).h(px(d.settings_number_box_height)).pr(px(0.0));
+    // ShareX's `NumericUpDown /template/ TextBox` style takes the `TextBox`'s padding away, so the value is centred
+    // between the border and the spinner, not inside `ControlPadding` (measured on the C# Destination settings, 256 in
+    // ImageShack's thumbnail width: x 502..521 in a text part from 481 to 540).
+    let frame = settings_text_box(enabled, p, d).w(px(width)).h(px(d.settings_number_box_height)).pl(px(0.0)).pr(px(0.0));
     // Without its border the box keeps the text where the border left it.
-    let frame = if look.text_border { frame } else { frame.border_0().pl(px(d.settings_control_padding.left + TEXT_BOX_BORDER)) };
-    let button = |suffix: &str, glyph: &'static str, on: bool| {
+    let frame = if look.text_border { frame } else { frame.border_0().pl(px(TEXT_BOX_BORDER)) };
+    let button = |suffix: &str, up: bool, on: bool| {
         let look = if on { &look } else { &off };
         div()
             .id(SharedString::from(format!("{id}-{suffix}")))
@@ -811,24 +887,55 @@ pub fn number_box_spin(
             .items_center()
             .justify_center()
             .when_some(look.fill, |b, fill| b.bg(hsla(fill)))
-            .child(icon(glyph, 16.0, look.glyph))
+            .child(spinner_glyph(up, look.glyph))
     };
     let (up_button, down_button) = if look.text_border {
+        // The 16px chevron is centred in the 33px after the button's left border, 8.5px in, which Avalonia's layout
+        // rounding puts at 9 (measured: 10px from the border's left edge) and GPUI's at 8: start it a pixel in.
         (
-            button("up", sharex_icons::app::SPINNER_UP, up_on).w(px(34.0)).border_l_1().border_color(hsla(p.border)),
-            button("down", sharex_icons::app::SPINNER_DOWN, down_on).w(px(34.0)).border_l_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
+            button("up", true, up_on).w(px(34.0)).pl(px(1.0)).border_l_1().border_color(hsla(p.border)),
+            button("down", false, down_on).w(px(34.0)).pl(px(1.0)).border_l_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
         )
     } else {
         // The frame has no border here: the buttons draw the spinner's own on the top, right and bottom.
         (
-            button("up", sharex_icons::app::SPINNER_UP, false).w(px(34.0 - TEXT_BOX_BORDER)).border_t_1().border_b_1().border_color(hsla(p.border)),
-            button("down", sharex_icons::app::SPINNER_DOWN, false).w(px(34.0 + TEXT_BOX_BORDER)).border_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
+            button("up", true, false).w(px(34.0 - TEXT_BOX_BORDER)).border_t_1().border_b_1().border_color(hsla(p.border)),
+            button("down", false, false).w(px(34.0 + TEXT_BOX_BORDER)).border_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
         )
     };
     let up_button = up_button.when(up_on, |b| b.hover(move |s| s.bg(hover)).on_click(up));
     let down_button = down_button.when(down_on, |b| b.hover(move |s| s.bg(hover)).on_click(down));
     let text = div().flex_1().when(!enabled, |t| t.capture_any_mouse_down(|_, _, cx| cx.stop_propagation()));
     frame.child(text.child(input)).child(crate::text_menu::keeps_press(div().h_full().flex()).child(up_button).child(down_button))
+}
+
+/// Fluent's `ButtonSpinnerIncreaseButtonIcon` (`M0,9 L10,0 20,9 19,10 10,2 1,10 z`) and its decrease twin.
+const SPINNER_UP_PATH: [(f32, f32); 6] = [(0.0, 9.0), (10.0, 0.0), (20.0, 9.0), (19.0, 10.0), (10.0, 2.0), (1.0, 10.0)];
+const SPINNER_DOWN_PATH: [(f32, f32); 6] = [(0.0, 1.0), (10.0, 10.0), (20.0, 1.0), (19.0, 0.0), (10.0, 8.0), (1.0, 0.0)];
+
+/// A spinner button's chevron as Fluent's `ButtonSpinner` draws it: a 16x8 `PathIcon` (the 20x10 path at 80%) filled
+/// in `color`, as a path rather than an icon image, so its strokes come out as heavy as Avalonia's (measured on the C#
+/// Destination settings, light: #0E0E0F at the darkest, where the icon image gave #595959).
+fn spinner_glyph(up: bool, color: Rgba8) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let points = spinner_points(up).map(|(px_, py_)| gpui::point(px(x + px_), px(y + py_)));
+            let mut path = gpui::PathBuilder::fill();
+            path.add_polygon(&points, true);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, hsla(color));
+            }
+        },
+    )
+    .w(px(16.0))
+    .h(px(8.0))
+}
+
+/// The chevron's outline in its 16x8 box.
+fn spinner_points(up: bool) -> [(f32, f32); 6] {
+    (if up { SPINNER_UP_PATH } else { SPINNER_DOWN_PATH }).map(|(x, y)| (x * 0.8, y * 0.8))
 }
 
 /// A section title in a settings card (`TextBlock.section-title`: 15px SemiBold, margin 0,4,0,3).
@@ -1698,11 +1805,13 @@ mod tests {
 
     #[test]
     fn a_disabled_number_box_fills_its_spinner_with_fluents_disabled_brushes() {
-        // Measured on the reference's Region capture, dark (#722): enabled, the buttons show the box's 46 with 216
-        // chevrons; disabled, 96 over the box's 56, with 156 chevrons (anti-aliased) and no border round the text.
+        // Measured on the reference's Region capture, dark (#722): enabled, the buttons show the box's 46; disabled,
+        // 96 over the box's 56, with 156 chevrons (anti-aliased) and no border round the text. Enabled chevrons are
+        // the base colour, brighter than the text: #F3F3F3 at their brightest on dark and #0E0E0F at their darkest on
+        // light, where the text is #D8DADB and #4E4E4E (the C# Destination settings, #975).
         let over = |c: Rgba8, bg: u8| (bg as f32 + (c.r as f32 - bg as f32) * c.a as f32 / 255.0).round() as u8;
         let p = Palette::dark();
-        assert_eq!(number_spinner_look(true, &p), NumberSpinnerLook { fill: None, glyph: p.text, text_border: true });
+        assert_eq!(number_spinner_look(true, &p), NumberSpinnerLook { fill: None, glyph: p.text_strong, text_border: true });
         let off = number_spinner_look(false, &p);
         assert!(!off.text_border);
         let fill = off.fill.expect("a disabled spinner is filled");

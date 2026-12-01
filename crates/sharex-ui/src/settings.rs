@@ -886,11 +886,13 @@ impl SettingsView {
                 })
                 .enabled(enabled);
                 let shown = leading.as_ref().and_then(|l| l(selected, window, cx));
-                let trigger = crate::form::combo_box_with(SharedString::from(format!("{key}-box")), shown, text, *min_width, enabled, open, &p)
+                // Fluent's template lays the selection out over the border, not inside it: its padding counts from the
+                // outer edge.
+                let trigger = crate::form::fluent_combo_box_with(SharedString::from(format!("{key}-box")), shown, text, *min_width, enabled, open, &p)
                     .map(|t| crate::a11y::name(t, row.control_name()))
                     .h(px(control_h))
-                    .pl(px(d.settings_control_padding.left))
-                    .pr(px(d.settings_control_padding.right))
+                    .pl(px(d.settings_control_padding.left - crate::form::COMBO_BORDER))
+                    .pr(px(d.settings_control_padding.right - crate::form::COMBO_BORDER))
                     .when(enabled, |d| {
                     d.on_click(cx.listener(move |v, _, _, cx| {
                         v.open_combo = if v.open_combo.as_deref() == Some(k.as_str()) { None } else { Some(k.clone()) };
@@ -1220,7 +1222,13 @@ impl SettingsView {
             }
             Row::Hint(text) => hint(text.clone(), &p).my(px(self.compact_margin)).into_any_element(),
             Row::Custom(build) => build(window, cx),
-            Row::LabeledCustom { label, build } => labeled(&Some(label.clone()), build(window, cx)),
+            Row::LabeledCustom { label, build } => {
+                // The label is a `TextBlock`, which Avalonia makes a whole number of pixels high, rounded up (13px
+                // Segoe UI: 17.3 to 18). Beside a line of text rather than a taller control that is the row's height,
+                // so the row keeps it below its content, which stays where it is.
+                let line = label_line_height(Theme::get(cx).line_height);
+                div().flex().flex_col().min_h(px(line)).child(labeled(&Some(label.clone()), build(window, cx))).into_any_element()
+            }
         }
     }
 }
@@ -1802,6 +1810,12 @@ fn layout_round(v: f32, scale: f32) -> f32 {
     (v * scale).round_ties_even() / scale
 }
 
+/// The height of a row label, a 13px `TextBlock` in a font whose lines are `line_height` times its size: Avalonia rounds
+/// a `TextBlock`'s line up to whole pixels.
+fn label_line_height(line_height: f32) -> f32 {
+    (13.0 * line_height).ceil()
+}
+
 /// The top and bottom margins of an item at `level` followed by one at `next` (`None` at the end), at `scale` device
 /// pixels a pixel. Each `TreeViewItem` has `Margin` 0,1 around its header and its children, so a parent's bottom margin
 /// comes after its last child: 1px from a parent to its first child, 2 between siblings, 3 from a last child to the next
@@ -1861,6 +1875,14 @@ fn tree_chevron(color: Rgba8, expanded: bool) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_beside_a_line_of_text_is_as_tall_as_avalonias_rounded_text_block() {
+        // Segoe UI 13px: 17.29 rounded up (the destination settings' Status rows, measured 18 in the C# app).
+        assert_eq!(label_line_height(2724.0 / 2048.0), 18.0);
+        // Inter 13px: 15.73.
+        assert_eq!(label_line_height(1.21), 16.0);
+    }
 
     #[test]
     fn a_stored_value_that_changed_while_its_box_was_edited_is_shown_once_the_box_is_left() {
