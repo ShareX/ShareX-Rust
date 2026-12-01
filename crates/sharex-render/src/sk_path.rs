@@ -70,7 +70,7 @@ impl SkPath {
     /// `conicTo`: a weight that isn't above 0 is a line to the end, an infinite one lines through the control point,
     /// and a weight of 1 a quad.
     pub fn conic_to(&mut self, x1: f32, y1: f32, x: f32, y: f32, w: f32) {
-        if !(w > 0.0) {
+        if w.is_nan() || w <= 0.0 {
             self.line_to(x, y);
         } else if !w.is_finite() {
             self.line_to(x1, y1);
@@ -94,6 +94,21 @@ impl SkPath {
             self.verbs.push(Verb::Close);
         }
         self.needs_move = true;
+    }
+
+    /// A path of lines, quads and cubics as Skia would store it.
+    pub fn from_path(path: &tiny_skia::Path) -> SkPath {
+        let mut p = SkPath::new();
+        for seg in path.segments() {
+            match seg {
+                tiny_skia::PathSegment::MoveTo(a) => p.move_to(a.x, a.y),
+                tiny_skia::PathSegment::LineTo(a) => p.line_to(a.x, a.y),
+                tiny_skia::PathSegment::QuadTo(c, a) => p.quad_to(c.x, c.y, a.x, a.y),
+                tiny_skia::PathSegment::CubicTo(c1, c2, a) => p.cubic_to(c1.x, c1.y, c2.x, c2.y, a.x, a.y),
+                tiny_skia::PathSegment::Close => p.close(),
+            }
+        }
+        p
     }
 
     /// The rectangle's corners from the top left, clockwise (`SkPath_RectPointIterator`).

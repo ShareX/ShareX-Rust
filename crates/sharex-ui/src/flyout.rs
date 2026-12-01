@@ -22,6 +22,7 @@
 mod nav;
 mod scroll;
 
+use crate::scroll_bar::ScrollBarExt as _;
 use crate::tool_grid::{ToolGrid, ToolGridSource};
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
 use gpui::{
@@ -1323,7 +1324,17 @@ impl Render for FlyoutMenu {
                     .flex()
                     .flex_col()
                     .when(buttons.up, |d| d.child(self.scroll_button(scroll::Dir::Up, &p, cx)))
-                    .child(div().id("flyout-scroll").flex_1().min_h_0().when(!self.passive, |d| d.overflow_y_scroll()).track_scroll(&self.scroll).child(list))
+                    // A wheel notch scrolls 50px (`ScrollContentPresenter`), with no bar, as the template has none.
+                    .child(
+                        div()
+                            .id("flyout-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .when(!self.passive, |d| d.overflow_y_scroll())
+                            .track_scroll(&self.scroll)
+                            .child(list)
+                            .when(!self.passive, |d| d.wheel_step(&self.scroll)),
+                    )
                     .when(buttons.down, |d| d.child(self.scroll_button(scroll::Dir::Down, &p, cx))),
             )
     }
