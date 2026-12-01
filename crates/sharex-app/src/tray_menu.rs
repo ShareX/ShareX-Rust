@@ -126,7 +126,7 @@ pub fn show(physical: (i32, i32), cx: &mut App) {
         close(cx);
         return;
     }
-    let menu = cx.new(|_| FlyoutMenu::new("tray-menu", crate::menus::tray_menu, |_, cx| close(cx)));
+    let menu = cx.new(|_| FlyoutMenu::new("tray-menu", crate::menus::tray_menu, |_, cx| close(cx)).to_window_edges());
     if let Some(place) = place_at(physical) {
         open_menu(place, menu, cx);
     }
@@ -142,7 +142,7 @@ pub fn show_context_menu(
     cx: &mut App,
 ) {
     let place = physical.and_then(place_at).or_else(|| fallback.map(|(bounds, local)| (bounds, local, None)));
-    let menu = cx.new(|_| FlyoutMenu::context("context-menu", source, |_, cx| close(cx)));
+    let menu = cx.new(|_| FlyoutMenu::context("context-menu", source, |_, cx| close(cx)).to_window_edges());
     if let Some(place) = place {
         open_menu(place, menu, cx);
     }
@@ -151,16 +151,24 @@ pub fn show_context_menu(
 /// Where the menu window goes: its logical bounds, the menu position in them, and the monitor in desktop pixels.
 type MenuPlace = (Bounds<Pixels>, Point<Pixels>, Option<crate::sys::DesktopRect>);
 
-/// The menu window over the monitor under a desktop pixel position: its logical bounds, the position in them, and
-/// the monitor in desktop pixels.
+/// The menu window over the work area of the monitor under a desktop pixel position: its logical bounds, the position
+/// in them, and the work area in desktop pixels. C#'s tray menus are popups the system keeps inside the work area,
+/// clear of the taskbar (#999).
 fn place_at(physical: (i32, i32)) -> Option<MenuPlace> {
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let monitor = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first())?;
-    let (lx, ly, lw, lh) = monitor.logical;
-    let physical_rect = (monitor.bounds.x, monitor.bounds.y, monitor.bounds.width as i32, monitor.bounds.height as i32);
-    let scale = monitor.scale_factor.max(0.1);
-    let local = point(px((physical.0 - monitor.bounds.x) as f32 / scale), px((physical.1 - monitor.bounds.y) as f32 / scale));
-    Some((Bounds::new(point(px(lx), px(ly)), size(px(lw), px(lh))), local, Some(physical_rect)))
+    let bounds = (monitor.bounds.x, monitor.bounds.y, monitor.bounds.width as i32, monitor.bounds.height as i32);
+    let work = crate::sys::monitor_work_areas().into_iter().find(|(b, _)| *b == bounds).map_or(bounds, |(_, w)| w);
+    Some(work_area_place(physical, bounds, monitor.logical, monitor.scale_factor.max(0.1), work))
+}
+
+/// [`place_at`] for a monitor at `bounds` in desktop pixels and `logical` in global logical coordinates, `scale` device
+/// pixels a logical pixel, whose work area is `work`.
+fn work_area_place(physical: (i32, i32), bounds: crate::sys::DesktopRect, logical: (f32, f32, f32, f32), scale: f32, work: crate::sys::DesktopRect) -> MenuPlace {
+    let to_logical = |v: i32| v as f32 / scale;
+    let origin = point(px(logical.0 + to_logical(work.0 - bounds.0)), px(logical.1 + to_logical(work.1 - bounds.1)));
+    let local = point(px(to_logical(physical.0 - work.0)), px(to_logical(physical.1 - work.1)));
+    (Bounds::new(origin, size(px(to_logical(work.2)), px(to_logical(work.3)))), local, Some(work))
 }
 
 fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>, cx: &mut App) {
@@ -236,4 +244,22 @@ fn to_logical(physical: (i32, i32)) -> Option<Point<Pixels>> {
     let (lx, ly, _, _) = monitor.logical;
     let scale = monitor.scale_factor.max(0.1);
     Some(point(px(lx + (physical.0 - monitor.bounds.x) as f32 / scale), px(ly + (physical.1 - monitor.bounds.y) as f32 / scale)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_menu_window_covers_the_work_area_not_the_taskbar() {
+        // 1920x1080 at 100% with a 48px taskbar at the bottom, the tray icon on the taskbar (#999).
+        let (bounds, local, rect) = work_area_place((1800, 1060), (0, 0, 1920, 1080), (0.0, 0.0, 1920.0, 1080.0), 1.0, (0, 0, 1920, 1032));
+        assert_eq!(bounds, Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1032.0))));
+        assert_eq!(local, point(px(1800.0), px(1060.0)));
+        assert_eq!(rect, Some((0, 0, 1920, 1032)));
+        // A taskbar at the top of a 150% monitor right of the primary: the window starts below it.
+        let (bounds, local, _) = work_area_place((2000, 100), (1920, 0, 2880, 1620), (1920.0, 0.0, 1920.0, 1080.0), 1.5, (1920, 72, 2880, 1548));
+        assert_eq!(bounds, Bounds::new(point(px(1920.0), px(48.0)), size(px(1920.0), px(1032.0))));
+        assert_eq!(local, point(px(80.0 / 1.5), px(28.0 / 1.5)));
+    }
 }
