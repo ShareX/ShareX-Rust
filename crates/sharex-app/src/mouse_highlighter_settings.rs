@@ -21,6 +21,9 @@ use sharex_ui::{combo, fields, form, hsla, icon, Theme};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// Steps a number box up (`true`) or down.
+type StepNumber = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
 /// Reads the options being edited.
 pub type GetOptions = Rc<dyn Fn(&App) -> MouseHighlighterOptions>;
 /// Stores the edited options.
@@ -84,16 +87,18 @@ impl Number {
         let (min, max, _) = self.range();
         let v = v.clamp(min, max);
         match self {
-            Number::Radius => o.radius = v.round() as i32,
-            Number::FadeDelay => o.fade_delay = v.round() as i32,
-            Number::FadeDuration => o.fade_duration = v.round() as i32,
-            Number::RippleSize => o.ripple_size = v.round() as i32,
+            // `options.Radius = (int)value`: a typed 20.7 is stored as 20 (and shown as 21, `FormatString="0"`).
+            Number::Radius => o.radius = v.trunc() as i32,
+            Number::FadeDelay => o.fade_delay = v.trunc() as i32,
+            Number::FadeDuration => o.fade_duration = v.trunc() as i32,
+            Number::RippleSize => o.ripple_size = v.trunc() as i32,
             Number::RippleIntensity => o.ripple_intensity = v,
-            Number::RippleDuration => o.ripple_duration = v.round() as i32,
+            Number::RippleDuration => o.ripple_duration = v.trunc() as i32,
         }
     }
 
-    /// `FormatString`: `0`, or `0.00` for the ripple intensity, rounding halves away from zero as .NET does.
+    /// `FormatString`: `0`, or `0.00` for the ripple intensity, rounding halves away from zero as .NET does (in doubles:
+    /// a typed third digit that a double can't hold, such as 0.285, can round the other way).
     fn format(self, v: f64) -> String {
         if self == Number::RippleIntensity { format!("{:.2}", (v * 100.0).round() / 100.0) } else { format!("{}", v.round() as i64) }
     }
@@ -339,7 +344,7 @@ impl MouseHighlighterSettings {
         let key = format!("mh-number-{n:?}");
         let (min, max, step) = n.range();
         let view = cx.entity().downgrade();
-        let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |up, window, cx| {
+        let on_step: StepNumber = Rc::new(move |up, window, cx| {
             if enabled {
                 let _ = view.update(cx, |this, cx| this.step(n, up, window, cx));
             }
@@ -438,7 +443,9 @@ fn clamp(o: &mut MouseHighlighterOptions) {
 impl Render for MouseHighlighterSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Theme::get(cx).palette.clone();
-        let o = (self.get)(cx);
+        // The boxes show the options as `Validate` leaves them, as when the control was made.
+        let mut o = (self.get)(cx);
+        clamp(&mut o);
         let enabled = (self.enabled)(cx);
         // A box shows a value changed elsewhere unless it is being typed in, and its own value once it is left.
         let active = window.is_window_active();
@@ -641,7 +648,7 @@ mod tests {
         let mut o = MouseHighlighterOptions::default();
         Number::Radius.set(&mut o, 2.0);
         Number::RippleIntensity.set(&mut o, 9.0);
-        Number::FadeDelay.set(&mut o, 123.4);
+        Number::FadeDelay.set(&mut o, 123.6);
         assert_eq!((o.radius, o.ripple_intensity, o.fade_delay), (5, 1.35, 123));
         assert_eq!(Number::RippleIntensity.format(0.7), "0.70");
         assert_eq!(Number::RippleDuration.format(500.0), "500");
