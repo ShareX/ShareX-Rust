@@ -1,5 +1,6 @@
 //! Times drawing one rectangle annotation with and without its drop shadow on a 1920 x 1080 target, at a few sizes,
-//! blur radii and zooms, and the shadow's alpha blur on its own:
+//! blur radii and zooms, while it is dragged (its blurred shadow cached) and resized (blurred every frame), and the
+//! shadow's alpha blur on its own:
 //! `cargo run --release -p sharex-render --example bench_shadow`.
 
 use std::hint::black_box;
@@ -40,16 +41,28 @@ fn main() {
             if let (Some(s), Some(b)) = (a.shadow.as_mut(), blur) {
                 s.blur_radius = b;
             }
-            let view = View { transform: Transform::from_scale(scale, scale), scale };
             let mut r = Renderer::new();
             let mut target = Pixmap::new(W, H).unwrap();
-            let ms = time(|| {
-                target.fill(Color::TRANSPARENT);
-                r.draw(&mut target, &e.document, [&a], view, &|a| e.step_radius(a));
-                black_box(&target);
-            });
+            // Dragged: moved a pixel each frame, so the shadow's coverage repeats (or cycles through the sub-pixel
+            // positions of a zoom). Resized: a slightly different blur every frame, so nothing repeats.
+            let mut frame = 0;
+            let mut run = |dragged: bool| {
+                time(|| {
+                    frame += 1;
+                    let mut a = a.clone();
+                    if let (false, Some(s)) = (dragged, a.shadow.as_mut()) {
+                        s.blur_radius += (frame % 16) as f32 * 0.01;
+                    }
+                    let dx = if dragged { (frame % 40) as f32 * scale } else { 0.0 };
+                    let view = View { transform: Transform::from_row(scale, 0.0, 0.0, scale, dx, 0.0), scale };
+                    target.fill(Color::TRANSPARENT);
+                    r.draw(&mut target, &e.document, [&a], view, &|a| e.step_radius(a));
+                    black_box(&target);
+                })
+            };
+            let (dragged, resized) = (run(true), run(false));
             let shadow = blur.map_or("no shadow".to_string(), |b| format!("blur {b}"));
-            println!("rectangle {label}, {shadow}: {ms:.2} ms");
+            println!("rectangle {label}, {shadow}: dragged {dragged:.2} ms, resized {resized:.2} ms");
         }
     }
     // The alpha blur alone, on a filled 1700 x 1000 layer (the 1600 x 900 shape's shadow area).

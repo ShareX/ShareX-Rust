@@ -166,6 +166,12 @@ pub fn blur_alpha(src: &Pixmap, sigma: f32) -> Vec<u8> {
 /// [`blur_alpha`] into `buf`, with `tmp` for the passes in between: buffers kept from an earlier call are reused, so a
 /// shadow redrawn every frame doesn't fault in fresh memory each time.
 pub fn blur_alpha_into(src: &Pixmap, sigma: f32, buf: &mut Vec<u8>, tmp: &mut Vec<u8>) {
+    alpha_into(src, buf);
+    blur_alpha_in_place(buf, src.width() as usize, src.height() as usize, sigma, tmp);
+}
+
+/// The alpha channel of `src` into `buf`, one byte per pixel.
+pub fn alpha_into(src: &Pixmap, buf: &mut Vec<u8>) {
     let (w, h) = (src.width() as usize, src.height() as usize);
     buf.resize(w * h, 0);
     let pixels = src.pixels();
@@ -174,11 +180,15 @@ pub fn blur_alpha_into(src: &Pixmap, sigma: f32, buf: &mut Vec<u8>, tmp: &mut Ve
             *b = p.alpha();
         }
     });
+}
+
+/// Blurs the `w` x `h` coverage in `buf` as [`blur_alpha`] does, with `tmp` for the passes in between.
+pub fn blur_alpha_in_place(buf: &mut [u8], w: usize, h: usize, sigma: f32, tmp: &mut Vec<u8>) {
     if sigma <= 0.0 {
         return;
     }
     tmp.resize(w * h, 0);
-    let (buf, tmp) = (&mut buf[..], &mut tmp[..w * h]);
+    let (buf, tmp) = (&mut buf[..w * h], &mut tmp[..w * h]);
     for r in box_sizes(sigma, 3) {
         let r = (r - 1) / 2;
         if r == 0 {

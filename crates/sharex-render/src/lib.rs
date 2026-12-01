@@ -623,8 +623,36 @@ fn draw_shadow(target: &mut Pixmap, view: View, shadow: &sharex_annotate::Shadow
     data.resize(lw * lh * 4, 0);
     let Some(mut layer) = tiny_skia::IntSize::from_wh(lw as u32, lh as u32).and_then(|size| Pixmap::from_vec(data, size)) else { return };
     paint(&mut layer, offset.post_translate(-x0, -y0));
-    effects::blur_alpha_into(&layer, sigma, &mut scratch.coverage, &mut scratch.tmp);
+    effects::alpha_into(&layer, &mut scratch.alpha);
     scratch.layer = layer.take();
+    // The blur depends only on the coverage painted, its size and the sigma, so a shape drawn again with the same
+    // coverage (moved by whole pixels, recolored, or a frame where something else changed) takes the blur it had.
+    let hit = scratch.cache.iter().position(|e| (e.width, e.height, e.sigma) == (lw, lh, sigma.to_bits()) && e.source == scratch.alpha);
+    let entry = match hit {
+        Some(i) => {
+            #[cfg(test)]
+            SHADOW_HITS.set(SHADOW_HITS.get() + 1);
+            scratch.cache.remove(i)
+        }
+        None => {
+            // The oldest entries make room, and the last one out lends its memory, so a shadow resized every frame
+            // doesn't fault in fresh pages either.
+            let mut kept: usize = scratch.cache.iter().map(|e| e.width * e.height).sum();
+            let mut spare = None;
+            while scratch.cache.len() >= ShadowScratch::CACHED || (!scratch.cache.is_empty() && kept + lw * lh > ShadowScratch::MAX_KEPT) {
+                let Some(e) = scratch.cache.pop() else { break };
+                kept -= e.width * e.height;
+                spare = Some(e);
+            }
+            let mut e: CachedShadow = spare.unwrap_or_default();
+            (e.width, e.height, e.sigma) = (lw, lh, sigma.to_bits());
+            e.source.clear();
+            e.source.extend_from_slice(&scratch.alpha);
+            std::mem::swap(&mut e.coverage, &mut scratch.alpha);
+            effects::blur_alpha_in_place(&mut e.coverage, lw, lh, sigma, &mut scratch.tmp);
+            e
+        }
+    };
     // Tint: keep the coverage, take the shadow color, one premultiplied color per coverage value.
     let c = shadow.color;
     let opacity = (shadow.opacity.clamp(0.0, 1.0) * c.a as f32 / 255.0).clamp(0.0, 1.0);
@@ -635,7 +663,7 @@ fn draw_shadow(target: &mut Pixmap, view: View, shadow: &sharex_annotate::Shadow
     // Source over, as tiny-skia blends (`s + div255(d * (255 - sa))`), only where the shadow covers something. Both
     // colors are premultiplied, so no channel of the result passes its alpha or 255.
     let tw = target.width() as usize;
-    let coverage = &scratch.coverage[..lw * lh];
+    let coverage = &entry.coverage[..lw * lh];
     let rows = &mut target.data_mut()[y0 as usize * tw * 4..(y0 as usize + lh) * tw * 4];
     effects::par_bands(rows, tw * 4, lh, lw * lh, |first, rows| {
         for (row, cover) in rows.chunks_exact_mut(tw * 4).zip(coverage[first * lw..].chunks_exact(lw)) {
@@ -652,26 +680,53 @@ fn draw_shadow(target: &mut Pixmap, view: View, shadow: &sharex_annotate::Shadow
         }
     });
     if lw * lh <= ShadowScratch::MAX_KEPT {
-        SHADOW_SCRATCH.set(scratch);
+        scratch.cache.insert(0, entry);
+    } else {
+        scratch.layer = Vec::new();
+        scratch.alpha = Vec::new();
+        scratch.tmp = Vec::new();
     }
+    SHADOW_SCRATCH.set(scratch);
 }
 
-/// Memory [`draw_shadow`] keeps between calls on a thread: the layer's pixels and the blur's buffers.
+/// Memory [`draw_shadow`] keeps between calls on a thread: the layer's pixels, the blur's buffers, and the shadows
+/// blurred last, most recent first.
 #[derive(Default)]
 struct ShadowScratch {
     layer: Vec<u8>,
-    coverage: Vec<u8>,
+    alpha: Vec<u8>,
     tmp: Vec<u8>,
+    cache: Vec<CachedShadow>,
 }
 
 impl ShadowScratch {
-    /// The most pixels whose memory is kept: a 2560 x 1440 shadow, 22 MB in all. A larger one gives its memory back
-    /// after drawing rather than hold it while the app sits in the tray.
+    /// The most pixels whose memory is kept, in the buffers and in all the cached shadows together: a 2560 x 1440
+    /// shadow, 22 MB of buffers and 7 MB of cache. A larger shadow gives its buffers back after drawing and isn't
+    /// cached, rather than hold that memory while the app sits in the tray.
     const MAX_KEPT: usize = 2560 * 1440;
+    /// The shadows kept: the one being dragged in each of the sub-pixel positions a zoom puts it in, and a few others.
+    const CACHED: usize = 4;
+}
+
+/// A shadow's coverage before and after its blur.
+#[derive(Default)]
+struct CachedShadow {
+    width: usize,
+    height: usize,
+    /// The sigma's bits.
+    sigma: u32,
+    source: Vec<u8>,
+    coverage: Vec<u8>,
 }
 
 thread_local! {
     static SHADOW_SCRATCH: std::cell::Cell<ShadowScratch> = std::cell::Cell::new(ShadowScratch::default());
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Shadows drawn from the cache on this thread.
+    static SHADOW_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How far a stroke reaches outside its path: half its width, more at miter joins and square caps.
@@ -779,6 +834,55 @@ mod tests {
                 assert_eq!(differ, 0, "{:?} at scale {}: {differ} pixels differ", a.tool, view.scale);
             }
         }
+    }
+
+    #[test]
+    fn cached_shadows_match_fresh_ones() {
+        // Frames of a drag at 100% and 150% (whole and sub-pixel moves), a recolor, a resize and a different shape of
+        // the same size, each drawn with whatever the cache holds from the frames before and again with it emptied.
+        let mut e = Editor::new(RgbaImage::new(400, 300), EditorOptions::default());
+        e.options.shadow = true;
+        for (tool, a, b) in [(EditorTool::Rectangle, Point::new(60.0, 50.0), Point::new(260.0, 180.0)), (EditorTool::Ellipse, Point::new(280.0, 40.0), Point::new(380.0, 170.0))] {
+            e.set_tool(tool);
+            e.press(a, Modifiers::default());
+            e.drag(b, Modifiers::default());
+            e.release(b, Modifiers::default());
+        }
+        let rect = e.document.annotations[0].clone();
+        let mut frames = Vec::new();
+        for scale in [1.0f32, 1.5] {
+            for dx in 0..4 {
+                frames.push((rect.clone(), View { transform: Transform::from_row(scale, 0.0, 0.0, scale, dx as f32 * scale, 0.0), scale }));
+            }
+        }
+        let mut recolored = rect.clone();
+        recolored.stroke_color = Rgba8::rgb(0x20C040);
+        frames.push((recolored, View::identity()));
+        let mut resized = rect.clone();
+        resized.shadow.as_mut().unwrap().blur_radius = 9.0;
+        frames.push((resized, View::identity()));
+        frames.push((e.document.annotations[1].clone(), View::identity()));
+        frames.push((rect, View::identity()));
+        // Rectangles and ellipses have no step radius, so the drawing needs only the document, which another thread
+        // can share.
+        let document = &e.document;
+        // The target holds the shadow at 150% whole, as the editor's target holds the annotation's area; a shadow cut
+        // by the target's edge changes size as it moves, and isn't the same coverage.
+        let draw = |a: &Annotation, view: View| {
+            let mut target = Pixmap::new(640, 480).unwrap();
+            target.fill(Color::WHITE);
+            Renderer::new().draw(&mut target, document, [a], view, &|_| 0.0);
+            target
+        };
+        let hits_before = SHADOW_HITS.get();
+        for (i, (a, view)) in frames.iter().enumerate() {
+            let cached = draw(a, *view);
+            // A new thread starts with an empty cache.
+            let fresh = std::thread::scope(|s| s.spawn(|| draw(a, *view)).join().unwrap());
+            assert!(cached == fresh, "frame {i} differs from a fresh blur");
+        }
+        // 1x moves 1 to 3, 1.5x moves 2 and 3, the recolor and the last frame.
+        assert!(SHADOW_HITS.get() - hits_before >= 7, "{} cache hits", SHADOW_HITS.get() - hits_before);
     }
 
     #[test]
