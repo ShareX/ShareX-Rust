@@ -29,6 +29,17 @@ pub fn native_handle(window: &Window) -> isize {
     }
 }
 
+/// Makes a window the system closes (its caption's close button, Alt+F4, the taskbar) go the way GPUI closes one
+/// itself, for every window of the app from now on (#1039). On Windows GPUI lets the system destroy the native window
+/// first and keeps using its handle until it removes the window, which logs "Invalid window handle". Elsewhere this
+/// does nothing.
+pub fn close_windows_through_gpui(cx: &mut App) {
+    #[cfg(windows)]
+    super::windows_close::install(cx);
+    #[cfg(not(windows))]
+    let _ = cx;
+}
+
 /// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it.
 pub fn set_topmost(window: &mut Window, topmost: bool) {
     #[cfg(windows)]
@@ -155,28 +166,32 @@ pub fn set_window_enabled(native_handle: isize, enabled: bool) -> bool {
 /// Takes a window off the taskbar (`ShowInTaskbar="False"`), by its native handle. GPUI gives every window
 /// `WS_EX_APPWINDOW`, which puts even an owned window there; a window without an owner also needs one
 /// ([`hidden_owner`]). The taskbar only sees the change while the window is hidden, so a visible window is hidden for
-/// it and shown again (call it before the window's first frame). Returns whether it was handled (Windows only;
-/// elsewhere a dialog's place there is up to the desktop).
+/// it and shown again (call it before the window's first frame). That is done with `SetWindowPos`, not `ShowWindow`:
+/// this runs inside GPUI's `open_window`, and `ShowWindow`'s `WM_SHOWWINDOW` makes GPUI draw the window there, which
+/// fails while the app is busy (#1039). Returns whether it was handled (Windows only; elsewhere a dialog's place there
+/// is up to the desktop).
 pub fn hide_from_taskbar(native_handle: isize) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, SW_HIDE, SW_SHOW, WS_EX_APPWINDOW,
+            GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_EX_APPWINDOW,
         };
         if native_handle == 0 {
             return false;
         }
         let h = native_handle as HWND;
+        let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
         unsafe {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
             if ex & WS_EX_APPWINDOW != 0 {
                 let visible = IsWindowVisible(h) != 0;
                 if visible {
-                    ShowWindow(h, SW_HIDE);
+                    SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, keep | SWP_HIDEWINDOW);
                 }
                 SetWindowLongPtrW(h, GWL_EXSTYLE, (ex & !WS_EX_APPWINDOW) as isize);
                 if visible {
-                    ShowWindow(h, SW_SHOW);
+                    SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, keep | SWP_SHOWWINDOW);
                 }
             }
         }

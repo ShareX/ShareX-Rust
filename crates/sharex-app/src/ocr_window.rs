@@ -482,7 +482,7 @@ impl OcrWindow {
         if self.busy {
             return;
         }
-        crate::platform::set_window_visible(window, false);
+        crate::platform::set_window_visible(window, false, cx);
         let handle = window.window_handle();
         let task = self.task.clone();
         cx.spawn(async move |this, cx| {
@@ -492,7 +492,7 @@ impl OcrWindow {
                     &task,
                     Box::new(move |image, cx| {
                         let _ = handle.update(cx, |_, window, cx| {
-                            crate::platform::set_window_visible(window, true);
+                            crate::platform::set_window_visible(window, true, cx);
                             window.activate_window();
                             if let Some(image) = image {
                                 let _ = this.update(cx, |this, cx| this.replace_source(image, window, cx));

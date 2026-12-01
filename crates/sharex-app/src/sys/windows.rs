@@ -165,15 +165,60 @@ pub fn window_placement(rect: super::DesktopRect, cx: &gpui::App) -> Option<(gpu
     Some(crate::actions_toolbar::placement_on(m, (rect.0, rect.1), size, cx))
 }
 
+/// What [`show_later`] does to a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    Hide,
+    Show,
+    /// Shows it and restores it when it is minimized (`MainWindowIntegration.Activate`).
+    ShowRestored,
+}
+
+/// Shows or hides a window by its native handle right after the current app update (#1039). Windows answers
+/// `ShowWindow` with messages GPUI handles at once and that update the app: `WM_SHOWWINDOW` draws the window, a
+/// window that gets activated reports its modifier keys, and the first `ShowWindow` of a window created hidden sends
+/// its `WM_SIZE` and `WM_MOVE`. Inside an update those fail ("RefCell already borrowed"), so GPUI drops that frame, key
+/// state, size or move. A window gone by then is left alone.
+pub fn show_later(native_handle: isize, how: Show, cx: &gpui::App) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW};
+    if native_handle == 0 {
+        return;
+    }
+    cx.foreground_executor()
+        .spawn(async move {
+            let h = native_handle as windows_sys::Win32::Foundation::HWND;
+            unsafe {
+                if IsWindow(h) == 0 {
+                    return;
+                }
+                match how {
+                    Show::Hide => {
+                        ShowWindow(h, SW_HIDE);
+                    }
+                    Show::Show => {
+                        ShowWindow(h, SW_SHOW);
+                    }
+                    Show::ShowRestored => {
+                        ShowWindow(h, SW_SHOW);
+                        if IsIconic(h) != 0 {
+                            ShowWindow(h, SW_RESTORE);
+                        }
+                    }
+                }
+            }
+        })
+        .detach();
+}
+
 /// The way to move a GPUI window from inside an app update (an `open_window` builder, a window update or an event)
 /// (#416): moves it over `rect` (desktop pixels; where it is when `None`) in front of everything, without activating
-/// it, and applies a style change (`SWP_FRAMECHANGED`), right after the update. GPUI's `WM_MOVE` and `WM_SIZE`
-/// handlers update the app: inside the update they fail ("RefCell already borrowed"), so GPUI drops the new size and
-/// keeps drawing the old one, and on another monitor it aborts ShareX. Even a style change alone resizes the client
-/// area, so nothing here happens before the update is done.
-pub fn place_popup(native_handle: isize, rect: Option<super::DesktopRect>, cx: &gpui::App) {
+/// it unless `activate`, and applies a style change (`SWP_FRAMECHANGED`), right after the update. GPUI's `WM_MOVE` and
+/// `WM_SIZE` handlers update the app: inside the update they fail ("RefCell already borrowed"), so GPUI drops the new
+/// size and keeps drawing the old one, and on another monitor it aborts ShareX. Even a style change alone resizes the
+/// client area, and an activation reports the modifier keys, so nothing here happens before the update is done.
+pub fn place_popup(native_handle: isize, rect: Option<super::DesktopRect>, activate: bool, cx: &gpui::App) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsWindow, SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        IsWindow, SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     };
     if native_handle == 0 {
         return;
@@ -189,6 +234,9 @@ pub fn place_popup(native_handle: isize, rect: Option<super::DesktopRect>, cx: &
                 // The window may be gone by then.
                 if IsWindow(h) != 0 {
                     SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, flags);
+                    if activate {
+                        SetForegroundWindow(h);
+                    }
                 }
             }
         })

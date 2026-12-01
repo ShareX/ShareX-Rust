@@ -706,6 +706,8 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
     notification::init(cx);
     // ShareX keeps running in the tray when its windows close; `exit` quits.
     cx.set_quit_mode(gpui::QuitMode::Explicit);
+    // A window the system closes is removed the way GPUI closes one itself (#1039).
+    sharex_ui::native::close_windows_through_gpui(cx);
 
     // The personal folder errors come before any other window (`PersonalPathManager.Initialize`). Then the start
     // screen, and ShareX starts when it closes (`Program.cs`).

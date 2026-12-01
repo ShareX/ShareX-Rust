@@ -1,0 +1,167 @@
+//! Windows: closing a window without GPUI using its native window after it is gone (#1039).
+//!
+//! GPUI (gpui-pre-windows 0.3.15) logs errors around a window that closes, in two ways this works around:
+//!
+//! - **The system closes it** (its caption's close button, Alt+F4, the taskbar's Close, a `WM_CLOSE`): when the
+//!   window's `on_window_should_close` allows it, GPUI (`events.rs` `handle_close_msg`) lets `DefWindowProc` destroy the
+//!   native window at once and removes its GPUI window later, from a task. Until then it still uses the destroyed
+//!   handle: the deactivation the destruction sends reads its placement and the pointer (`window.rs`
+//!   `on_active_status_change` → `bounds_changed`: `GetWindowPlacement`, `ScreenToClient`), and dropping the window
+//!   hides, unregisters and destroys it again (`WindowsWindow::drop`: `ShowWindowAsync`, `RevokeDragDrop`,
+//!   `DestroyWindow`). Three to five "Invalid window handle" lines a window. So the destruction inside a `WM_CLOSE` is
+//!   refused (a thread `WH_CBT` hook) and the window goes through GPUI's `remove_window`, as `Escape` closes windows;
+//!   GPUI destroys the native window when it drops it.
+//! - **GPUI destroys a window it removed while the window is still active** (`WindowsWindow::drop` destroys it from a
+//!   task): the destruction deactivates it, and GPUI reports that from another task, after the window is gone
+//!   ("handling active status change: window not found"). So a GPUI window's own deactivation while it is being
+//!   destroyed stays with Windows: GPUI has nothing left to tell. With the first point, every GPUI window destroyed
+//!   on this thread is one GPUI removed already, or one Windows destroys with its owner.
+//!
+//! Only GPUI's own windows (class `Zed::Window`) are touched.
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, CallWindowProcW, DefWindowProcW, EnumThreadWindows, GetClassNameW, GetWindowLongPtrW, SetWindowLongPtrW,
+    SetWindowsHookExW, GWLP_WNDPROC, HCBT_CREATEWND, HCBT_DESTROYWND, WA_INACTIVE, WH_CBT, WM_ACTIVATE, WM_CLOSE,
+    WM_NCDESTROY, WNDPROC,
+};
+
+/// GPUI's window class (gpui-pre-windows `WINDOW_CLASS_NAME`).
+const GPUI_CLASS: &str = "Zed::Window";
+
+/// GPUI's window procedure, which all its windows share.
+static GPUI_PROC: AtomicIsize = AtomicIsize::new(0);
+
+thread_local! {
+    static APP: RefCell<Option<gpui::AsyncApp>> = const { RefCell::new(None) };
+    /// The windows whose `WM_CLOSE` GPUI is handling, innermost last, and whether it let them be destroyed.
+    static CLOSING: RefCell<Vec<(isize, bool)>> = const { RefCell::new(Vec::new()) };
+    /// GPUI's windows being destroyed (from `HCBT_DESTROYWND` to their `WM_NCDESTROY`).
+    static DESTROYING: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentThreadId() -> u32;
+}
+
+/// Starts closing GPUI's windows this way on this (the UI) thread: the windows open now and every one opened later.
+pub fn install(cx: &mut gpui::App) {
+    if APP.with_borrow(Option::is_some) {
+        return;
+    }
+    unsafe {
+        let thread = GetCurrentThreadId();
+        // Kept for the life of the process.
+        let hook = SetWindowsHookExW(WH_CBT, Some(cbt), std::ptr::null_mut(), thread);
+        if hook.is_null() {
+            log::warn!("closing windows through GPUI: {}", std::io::Error::last_os_error());
+            return;
+        }
+        APP.set(Some(cx.to_async()));
+        EnumThreadWindows(thread, Some(existing), 0);
+    }
+}
+
+unsafe extern "system" fn existing(h: HWND, _: LPARAM) -> windows_sys::core::BOOL {
+    unsafe { subclass(h) };
+    1
+}
+
+fn is_gpui_window(h: HWND) -> bool {
+    let mut name = [0u16; 32];
+    let n = unsafe { GetClassNameW(h, name.as_mut_ptr(), name.len() as i32) };
+    n > 0 && String::from_utf16_lossy(&name[..n as usize]) == GPUI_CLASS
+}
+
+unsafe fn subclass(h: HWND) {
+    if !is_gpui_window(h) {
+        return;
+    }
+    let ours = window_proc as *const () as isize;
+    let current = unsafe { GetWindowLongPtrW(h, GWLP_WNDPROC) };
+    if current == 0 || current == ours {
+        return;
+    }
+    // Every GPUI window starts with GPUI's procedure; one another hook put in first is left alone.
+    let gpui = match GPUI_PROC.compare_exchange(0, current, Ordering::Relaxed, Ordering::Relaxed) {
+        Ok(_) => current,
+        Err(known) => known,
+    };
+    if gpui == current {
+        unsafe { SetWindowLongPtrW(h, GWLP_WNDPROC, ours) };
+    }
+}
+
+unsafe extern "system" fn cbt(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match code as u32 {
+        // Before the window gets its first message, so GPUI still sees all of them.
+        HCBT_CREATEWND => unsafe { subclass(wparam as HWND) },
+        HCBT_DESTROYWND => {
+            let refused = CLOSING.with_borrow_mut(|closing| match closing.last_mut() {
+                Some((h, destroyed)) if *h == wparam as isize => {
+                    *destroyed = true;
+                    true
+                }
+                _ => false,
+            });
+            if refused {
+                return 1;
+            }
+            if is_gpui_window(wparam as HWND) {
+                DESTROYING.with_borrow_mut(|d| d.push(wparam as isize));
+            }
+        }
+        _ => {}
+    }
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+unsafe extern "system" fn window_proc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: set from a GPUI window's procedure before this procedure was given to any window.
+    let gpui: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(GPUI_PROC.load(Ordering::Relaxed)) };
+    match msg {
+        WM_CLOSE => {
+            CLOSING.with_borrow_mut(|closing| closing.push((h as isize, false)));
+            let result = unsafe { CallWindowProcW(gpui, h, msg, wparam, lparam) };
+            let allowed = CLOSING.with_borrow_mut(|closing| closing.pop()).is_some_and(|(_, destroyed)| destroyed);
+            if allowed {
+                remove_through_gpui(h as isize);
+            }
+            result
+        }
+        WM_ACTIVATE if wparam & 0xFFFF == WA_INACTIVE as usize && DESTROYING.with_borrow(|d| d.contains(&(h as isize))) => unsafe {
+            DefWindowProcW(h, msg, wparam, lparam)
+        },
+        WM_NCDESTROY => {
+            DESTROYING.with_borrow_mut(|d| d.retain(|&w| w != h as isize));
+            unsafe { CallWindowProcW(gpui, h, msg, wparam, lparam) }
+        }
+        _ => unsafe { CallWindowProcW(gpui, h, msg, wparam, lparam) },
+    }
+}
+
+fn spawn(f: impl AsyncFnOnce(&mut gpui::AsyncApp) + 'static) {
+    APP.with_borrow(|app| {
+        if let Some(app) = app {
+            app.spawn(f).detach();
+        }
+    });
+}
+
+/// Removes the window from GPUI, outside any app update; GPUI destroys it when it drops it.
+fn remove_through_gpui(native: isize) {
+    spawn(async move |cx| {
+        cx.update(|cx| {
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| {
+                    if super::native::native_handle(window) == native {
+                        window.remove_window();
+                    }
+                });
+            }
+        });
+    });
+}

@@ -378,6 +378,11 @@ fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String
     {
         return None;
     }
+    // A debug build names the ShareX code that sent GPUI a window message while the app was busy (#1039).
+    if cfg!(debug_assertions) && level == log::Level::Error && is_busy_app_error(message) {
+        let frames = sharex_frames(&std::backtrace::Backtrace::force_capture().to_string());
+        return Some(format!("{message}\n  ShareX code on the stack (debug build):\n{frames}"));
+    }
     let (prefix, line) = match message.find("OUT: ") {
         Some(i) if message[..i].trim_start_matches(|c: char| c.is_ascii_uppercase() || c == ' ').is_empty() => message.split_at(i + 5),
         _ => ("", message),
@@ -388,6 +393,31 @@ fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String
         }
     }
     Some(message.to_string())
+}
+
+/// GPUI's error for a window event it dropped because the app was already being updated: on Windows, a native call
+/// made inside an update (`ShowWindow`, `SetWindowPos`, `SetForegroundWindow`) whose window messages GPUI handles at
+/// once (#416, #1039). The window procedure is still on the stack when GPUI logs it.
+fn is_busy_app_error(message: &str) -> bool {
+    message.contains("RefCell already borrowed") && message.contains("mutable App borrow")
+}
+
+/// The ShareX frames of a backtrace (`Backtrace`'s text), each function with its file and line, at most twelve.
+fn sharex_frames(backtrace: &str) -> String {
+    let mut out = Vec::new();
+    let mut lines = backtrace.lines().peekable();
+    while let Some(line) = lines.next() {
+        let function = line.trim_start().split_once(": ").map_or("", |(_, f)| f);
+        if !function.starts_with("sharex") || function.starts_with("sharex::guard_record") || function.starts_with("sharex::init_logger") {
+            continue;
+        }
+        let at = lines.peek().map(|l| l.trim_start()).filter(|l| l.starts_with("at ")).unwrap_or("");
+        out.push(format!("    {function} {at}").trim_end().to_string());
+        if out.len() == 12 {
+            break;
+        }
+    }
+    if out.is_empty() { "    (none)".to_string() } else { out.join("\n") }
 }
 
 /// Logs to the console (`RUST_LOG`, information and up by default) and to the debug log (`DebugHelper`), which the
@@ -498,6 +528,36 @@ mod tests {
 
     use super::guard_record;
     use log::Level;
+
+    const BUSY: &str = "dispatching input for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at \
+        gpui-pre-0.3.15\\src\\window.rs:2298:22; existing mutable borrow group began at gpui-pre-0.3.15\\src\\app\\async_context.rs:178:28";
+
+    #[test]
+    fn a_busy_app_error_names_the_sharex_code_on_the_stack_in_a_debug_build() {
+        assert!(super::is_busy_app_error(BUSY));
+        assert!(!super::is_busy_app_error("Invalid window handle. (0x80070578)"));
+        let logged = guard_record("gpui::window", Level::Error, BUSY).unwrap();
+        assert!(logged.starts_with(BUSY));
+        assert_eq!(logged.contains("ShareX code on the stack"), cfg!(debug_assertions));
+        // Below error level the message is left as it is.
+        assert_eq!(guard_record("gpui::window", Level::Warn, BUSY).as_deref(), Some(BUSY));
+    }
+
+    #[test]
+    fn sharex_frames_keeps_sharex_functions_with_their_place() {
+        let backtrace = "   0: std::backtrace::Backtrace::force_capture\n             at /rustc/library/std/src/backtrace.rs:312\n   \
+            1: sharex::guard_record\n             at .\\crates\\sharex\\src\\main.rs:383\n   \
+            2: <sharex::init_logger::Logger as log::Log>::log\n             at .\\crates\\sharex\\src\\main.rs:420\n   \
+            3: gpui_pre_windows::events::WindowsWindowInner::handle_msg\n             at C:\\registry\\events.rs:109\n   \
+            4: sharex_app::platform::show_window\n             at .\\crates\\sharex-app\\src\\platform.rs:50\n   \
+            5: sharex_app::main_window::show::closure$0\n   \
+            6: gpui::app::App::update\n";
+        assert_eq!(
+            super::sharex_frames(backtrace),
+            "    sharex_app::platform::show_window at .\\crates\\sharex-app\\src\\platform.rs:50\n    sharex_app::main_window::show::closure$0"
+        );
+        assert_eq!(super::sharex_frames("   0: std::rt::lang_start\n"), "    (none)");
+    }
 
     #[test]
     fn ftp_library_records_below_info_are_dropped_and_password_lines_are_redacted() {
