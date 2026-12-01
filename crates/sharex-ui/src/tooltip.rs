@@ -1,5 +1,5 @@
-//! Tooltips as ShareX's C# app shows them: Avalonia's `ToolTip` in the Fluent theme, whose text is a `TextBlock` that
-//! ShareX's global `TextBlock` style sets (the window's font, `ShareX.FontSize.Default`, SemiBold, `Text.Secondary`).
+//! Tooltips as ShareX's C# app shows them: Avalonia's `ToolTip` in the Fluent theme, its text in the window's font at
+//! `ShareX.FontSize.Default`, Regular, in `Text.Secondary` (measured: see [`TooltipStyle::theme`]).
 //!
 //! Give an element its tooltip with [`TooltipExt::tip`]: the tooltip shows by the pointer after Avalonia's delays
 //! ([`show_delay`]) and the text reaches screen readers as the element's help text, as ShareX's C# app gives
@@ -113,8 +113,10 @@ pub struct TooltipStyle {
 impl TooltipStyle {
     /// Fluent's `ToolTip` (`ToolTipBackground` = `SystemChromeMediumLowColor`, `ToolTipBorderBrush` =
     /// `SystemControlTransientBorderBrush`, `OverlayCornerRadius` 5, `ToolTipBorderThemePadding` 8,5,8,7,
-    /// `ToolTipContentMaxWidth` 320) around text in ShareX's global `TextBlock` style. Measured on the C# app, dark and
-    /// light: #2B2B2B and #F2F2F2, the text 216 and 78, 13px in an 18px line, the box 32 high for one line.
+    /// `ToolTipContentMaxWidth` 320) around the window's text. Measured on the C# app, dark and light: #2B2B2B and
+    /// #F2F2F2, the text 216 and 78 (`Text.Secondary`), 13px Segoe UI (a 9px cap height in an 18px line, the box 32
+    /// high for one line) and Regular: "Edit task settings..." and "Ellipse (E, NumPad2)" are 104 and 115px of ink,
+    /// as wide as GPUI draws them Regular, where GPUI's SemiBold, which matches C#'s elsewhere, is 5px wider.
     pub fn theme(theme: &Theme) -> Self {
         let p = &theme.palette;
         Self {
@@ -125,7 +127,7 @@ impl TooltipStyle {
             padding: [8.0, 5.0, 8.0, 7.0],
             max_width: 320.0,
             text_size: theme.font_size,
-            weight: FontWeight::SEMIBOLD,
+            weight: FontWeight::NORMAL,
         }
     }
 }
@@ -271,7 +273,7 @@ mod tests {
     fn the_theme_style_is_fluents_tooltip_around_sharexs_text_block() {
         let dark = TooltipStyle::theme(&Theme::new(sharex_theme::ThemeKind::Dark));
         assert_eq!((dark.background, dark.border, dark.radius, dark.padding, dark.max_width), (Rgba8::rgb(0x2B2B2B), Rgba8::rgb(0x1C1C1C), 5.0, [8.0, 5.0, 8.0, 7.0], 320.0));
-        assert_eq!((dark.text_size, dark.weight), (13.0, FontWeight::SEMIBOLD));
+        assert_eq!((dark.text_size, dark.weight), (13.0, FontWeight::NORMAL));
         let light = TooltipStyle::theme(&Theme::new(sharex_theme::ThemeKind::Light));
         assert_eq!((light.background, light.border), (Rgba8::rgb(0xF2F2F2), Rgba8::rgb(0xD0D0D0)));
     }

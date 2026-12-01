@@ -487,7 +487,9 @@ impl Render for HotkeySettingsWindow {
                 .gap(px(7.0))
                 .child(div().w(px(18.0)).flex().justify_center().child(icon(crate::menus::job_icon(job), 16.0, p.accent_icon)))
                 .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(sharex_core::text::hotkey_type_description(job)))
-                .children(customized.then(|| icon(i::EDIT, 14.0, p.accent_icon)))
+                .children(customized.then(|| {
+                    div().id(("custom-mark", index)).flex().tip(tr(m::HotkeySettingsWindow_ThisTaskHasCustomSettings)).child(icon(i::EDIT, 14.0, p.accent_icon))
+                }))
                 .child(sharex_ui::controls::button_icon(i::CHEVRON_DOWN, 14.0, false, true, &p))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.selected = Some(index);
@@ -529,6 +531,7 @@ impl Render for HotkeySettingsWindow {
                     .child(task_cell)
                     .child(
                         sharex_ui::a11y::name(button_frame(("edit-row", index), &p, false, false), tr(m::HotkeySettingsWindow_EditTaskSettings))
+                            .tip(tr(m::HotkeySettingsWindow_EditTaskSettings))
                             .tab_stop(false)
                             .size(px(34.0))
                             .flex()

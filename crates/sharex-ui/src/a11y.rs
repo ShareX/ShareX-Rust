@@ -189,12 +189,14 @@ pub fn name<E: StatefulInteractiveElement>(element: E, name: impl Into<SharedStr
     }
 }
 
-/// Gives `element` `text` as its help text, as Avalonia gives a control's `ToolTip.Tip` to screen readers
-/// (`AutomationProperties.HelpText`): UI Automation's `HelpText` on Windows, the accessibility help on macOS and the
-/// description on Linux. A no-op on an element that isn't a node (no id or no role).
+/// Gives `element` `text` as its description, the nearest AccessKit has to the help text Avalonia makes of a control's
+/// `ToolTip.Tip` (`AutomationProperties.HelpText`): the accessibility help on macOS, where Avalonia puts `HelpText`
+/// too, AT-SPI's description on Linux (X11 and Wayland), and UI Automation's `FullDescription` on Windows. Windows
+/// screen readers find C#'s text under `HelpText`, which AccessKit 0.34 fills only from an empty text box's
+/// placeholder (DIFFERENCES.md). A no-op on an element that isn't a node (no id or no role).
 pub fn help_text<E: StatefulInteractiveElement>(element: E, text: impl Into<SharedString>) -> E {
     match non_empty(text.into()) {
-        Some(text) => crate::sys::help_text(element, text),
+        Some(text) => element.aria_description(text),
         None => element,
     }
 }

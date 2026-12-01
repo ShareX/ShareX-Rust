@@ -10,6 +10,7 @@ pub(crate) use task_list::size_string;
 pub(crate) mod task_menu;
 pub(crate) mod thumbnails;
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::menus::{self, NavAction};
 use crate::state::AppState;
 use gpui::{
@@ -449,7 +450,9 @@ impl MainWindow {
                     .child(div().mt(px(-1.0)).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(crate::progress_ui::shown_title(cx))),
             )
             .child(
+                // `ToolTip.Tip="{Binding ThemeToggleText}"`: the only caption button with a tooltip.
                 caption("theme-toggle", tr(if is_dark { m::ApplicationSettingsWindow_Dark } else { m::ApplicationSettingsWindow_Light }), None)
+                    .tip(tr(if is_dark { m::ApplicationSettingsWindow_Dark } else { m::ApplicationSettingsWindow_Light }))
                     .hover(move |s| s.bg(hover))
                     .child(sharex_ui::controls::button_icon(if is_dark { i::CAPTION_MOON } else { i::CAPTION_SUN }, 16.0, false, true, &p))
                     .on_click(cx.listener(|_, _, _, cx| crate::theme::toggle(cx))),
