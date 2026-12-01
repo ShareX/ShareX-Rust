@@ -135,16 +135,24 @@ pub(crate) fn pointer_left_window(window: &gpui::Window) -> bool {
     cfg!(windows) && !window.is_window_hovered()
 }
 
-/// Starts dragging `files` out of `window` (copy only). Windows has ShareX's own drag; elsewhere this does nothing.
-pub(crate) fn start_file_drag(window: &gpui::Window, cx: &mut gpui::App, files: Vec<std::path::PathBuf>) {
+/// Starts dragging `files` out of `window` with `effects`, and calls `on_end` when it is over. Windows has ShareX's own
+/// drag; elsewhere this does nothing and returns false.
+pub(crate) fn start_file_drag(
+    window: &gpui::Window,
+    cx: &mut gpui::App,
+    files: Vec<std::path::PathBuf>,
+    effects: crate::file_drag::Effects,
+    on_end: Box<dyn FnOnce(&mut gpui::App)>,
+) -> bool {
     #[cfg(windows)]
     {
-        windows_drag::start_file_drag(window, cx, files);
+        windows_drag::start_file_drag(window, cx, files, effects, on_end)
     }
     #[cfg(not(windows))]
     {
-        let _ = (window, cx);
+        let _ = (window, cx, effects, on_end);
         log::debug!("dragging {} file(s) out of a window is not supported on this system", files.len());
+        false
     }
 }
 
