@@ -14,7 +14,7 @@
 
 use crate::state::AppState;
 use gpui::{
-    div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity,
+    div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, ClickEvent, Context, Entity,
     FocusHandle, FontWeight, ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
     RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription, TextAlign, TitlebarOptions, Window,
     WindowBounds, WindowOptions,
@@ -301,7 +301,7 @@ pub fn show(on_closed: impl FnOnce(&mut App) + 'static, cx: &mut App) {
     log::info!("Start screen opening.");
     let on_closed: Rc<RefCell<Option<OnClosed>>> = Rc::new(RefCell::new(Some(Box::new(on_closed))));
     // `Width="700"`; the height follows the content once it is laid out.
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(680.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(WIDTH), px(680.0)), cx);
     let title = SharedString::from(tr(m::StartScreen_Welcome));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

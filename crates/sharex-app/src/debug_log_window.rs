@@ -31,7 +31,7 @@ pub fn show(cx: &mut App) {
         return;
     }
     // 850x600, MinWidth 600, MinHeight 420, CenterScreen.
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(850.0), px(600.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(850.0), px(600.0)), cx);
     let title = SharedString::from(tr(m::DebugLogWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

@@ -300,7 +300,7 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
     });
     let display = owner.as_ref().and_then(|o| o.display);
     // `Width="480"`; the height follows the content once it is laid out.
-    let bounds = Bounds::centered(display, gpui::size(px(480.0), px(160.0)), cx);
+    let bounds = crate::window_place::centered_on_owner(owner.as_ref().and_then(|o| o.rect), display, gpui::size(px(480.0), px(160.0)), cx);
     let caption = SharedString::from(mb.caption.clone());
     let options = window_options(bounds, display, caption.clone());
     let owner_info = owner.as_ref().map(|o| (o.handle, o.platform, o.rect));

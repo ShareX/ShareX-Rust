@@ -32,7 +32,7 @@ use std::time::Duration;
 /// `TaskHelpers.OpenAnimatedGifTrimmer(inputFilePath, taskSettings)`: a new window, loading `file` when given.
 pub fn show(file: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
     // Width 900, Height 720, MinWidth 760, MinHeight 620, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(720.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(720.0)), cx);
     let title = SharedString::from(tr(t::AnimatedGifTrimmer_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -523,7 +523,7 @@ impl GifTrimmerWindow {
         if !self.can_browse() {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::AnimatedGifTrimmer_Open).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(t::AnimatedGifTrimmer_Open)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             if let Some(path) = paths.into_iter().next() {

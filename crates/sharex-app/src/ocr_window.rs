@@ -175,7 +175,7 @@ fn show(image: RgbaImage, file_path: Option<PathBuf>, task: TaskSettings, on_clo
     if ws.size.width > 0 && ws.size.height > 0 {
         window_size = size(px((ws.size.width as f32).max(MIN_SIZE.0)), px((ws.size.height as f32).max(MIN_SIZE.1)));
     }
-    let mut bounds = Bounds::centered(None, window_size, cx);
+    let mut bounds = sharex_ui::window_place::centered(None, window_size, cx);
     if ws.location.x != 0 || ws.location.y != 0 {
         // Only a position still on a connected screen.
         let origin = point(px(ws.location.x as f32), px(ws.location.y as f32));
@@ -511,7 +511,7 @@ impl OcrWindow {
         if self.busy {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::OCRWindow_Select_image_dialog).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(t::OCRWindow_Select_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             let Some(path) = paths.into_iter().next() else { return };

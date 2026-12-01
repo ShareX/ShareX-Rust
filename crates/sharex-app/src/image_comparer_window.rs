@@ -21,7 +21,7 @@ const SAME_COLOR: Rgba8 = Rgba8::rgb(0x10B981);
 /// `TaskHelpers.OpenImageComparer`: a new Image comparer window.
 pub fn show(cx: &mut App) {
     // Width 1180, Height 760, MinWidth 900, MinHeight 600, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1180.0), px(760.0)), cx);
     let title = SharedString::from(tr(t::ImageComparerWindow_ShareX_Image_Comparer));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -71,12 +71,7 @@ pub struct ImageComparerWindow {
 impl ImageComparerWindow {
     /// `SelectImageAsync`: the file picker, then the image, then the comparison.
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(t::ImageComparerViewModel_Select_image_dialog).replace("{0}", &(index + 1).to_string()).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(t::ImageComparerViewModel_Select_image_dialog).replace("{0}", &(index + 1).to_string())), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             let Some(path) = paths.into_iter().next() else { return };

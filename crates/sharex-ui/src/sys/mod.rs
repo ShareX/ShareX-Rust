@@ -13,6 +13,8 @@ mod windows_keypad;
 #[cfg(windows)]
 mod windows_save;
 #[cfg(windows)]
+mod windows_open;
+#[cfg(windows)]
 mod windows_place;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux_save;
@@ -58,6 +60,21 @@ pub(crate) fn prompt_for_new_path(
     {
         let _ = types;
         cx.prompt_for_new_path(directory, suggested_name)
+    }
+}
+
+/// The open-file or folder picker ([`crate::open_dialog`]): the system's `IFileOpenDialog` with the C# app's title,
+/// file types and start folder on Windows. Linux and macOS use GPUI's prompt for now, which shows the title as the OK
+/// button's text and has no file types or start folder (#829).
+pub(crate) fn prompt_for_paths(options: crate::open_dialog::OpenOptions, cx: &gpui::App) -> crate::open_dialog::OpenReceiver {
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        windows_open::prompt_for_paths(options)
+    }
+    #[cfg(not(windows))]
+    {
+        cx.prompt_for_paths(options.to_gpui())
     }
 }
 
