@@ -94,8 +94,7 @@ fn the_hide_made_at_once_hands_its_activation_to_gpui_after_the_update() {
     let source = std::fs::read_to_string(crates.join("sharex-ui/src/sys/native.rs")).unwrap();
     let start = source.find("pub fn hide_now(").expect("native::hide_now");
     let body = &source[start..];
-    let body = &body[..body[1..].find("
-pub fn ").map_or(body.len(), |i| i + 1)];
+    let body = &body[..body[1..].find("\npub fn ").map_or(body.len(), |i| i + 1)];
     let deferral = body.find("activation_after_update_during(").expect("hide_now defers the activation");
     let hide = body.find("SetWindowPos(").expect("hide_now hides with SetWindowPos");
     assert!(deferral < hide, "the SetWindowPos in hide_now must run inside activation_after_update_during");
