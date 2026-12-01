@@ -50,7 +50,7 @@ fn probe<H: Copy>(override_version: Option<&str>, mut open: impl FnMut(&str) -> 
             }
         }
     };
-    let parsed: Option<Vec<i32>> = override_version.map(|v| v.split('.').map_while(|p| p.parse().ok()).take(3).collect());
+    let parsed: Option<Vec<i32>> = override_version.map(scan_version);
     for prefix in ["", "suse"] {
         if let Some(parts) = parsed.as_ref().filter(|p| !p.is_empty()) {
             let get = |i: usize| parts.get(i).copied().unwrap_or(-1);
@@ -81,6 +81,39 @@ fn probe<H: Copy>(override_version: Option<&str>, mut open: impl FnMut(&str) -> 
         }
     }
     None
+}
+
+/// `sscanf(text, "%d.%d.%d", ...)`'s numbers, as many as it matches: each `%d` skips leading whitespace and reads an
+/// optional sign and digits, and each `.` must follow the previous number at once.
+fn scan_version(text: &str) -> Vec<i32> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    let mut numbers = Vec::new();
+    while numbers.len() < 3 {
+        if !numbers.is_empty() {
+            if bytes.get(at) != Some(&b'.') {
+                break;
+            }
+            at += 1;
+        }
+        while bytes.get(at).is_some_and(|b| b.is_ascii_whitespace()) {
+            at += 1;
+        }
+        let start = at;
+        if matches!(bytes.get(at), Some(b'+' | b'-')) {
+            at += 1;
+        }
+        let digits = at;
+        while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+        }
+        if at == digits {
+            break;
+        }
+        let Ok(number) = text[start..at].parse::<i32>() else { break };
+        numbers.push(number);
+    }
+    numbers
 }
 
 type ToUpper = unsafe extern "C" fn(c: i32) -> i32;
@@ -162,5 +195,16 @@ mod tests {
     fn the_override_is_tried_first() {
         let (found, _) = run(&[("libicuuc.so.80", &["u_strlen_80"]), ("libicui18n.so.80", &[]), ("libicuuc.so.70.1", &["u_strlen_70_1"]), ("libicui18n.so.70.1", &[])], Some("70.1"));
         assert_eq!(found, Some(("libicuuc.so.70.1".into(), "_70_1".into())));
+        let (found, _) = run(&[("libicuuc.so.80", &["u_strlen_80"]), ("libicui18n.so.80", &[]), ("libicuuc.so.70.1", &["u_strlen_70_1"]), ("libicui18n.so.70.1", &[])], Some(" 70.1 "));
+        assert_eq!(found, Some(("libicuuc.so.70.1".into(), "_70_1".into())));
+    }
+
+    #[test]
+    fn the_override_is_read_as_sscanf_reads_it() {
+        assert_eq!(scan_version("70.1 "), [70, 1]);
+        assert_eq!(scan_version(" 70. 1.2x"), [70, 1, 2]);
+        assert_eq!(scan_version("70 .1"), [70]);
+        assert_eq!(scan_version("+70.1.2.3"), [70, 1, 2]);
+        assert_eq!(scan_version("build"), Vec::<i32>::new());
     }
 }
