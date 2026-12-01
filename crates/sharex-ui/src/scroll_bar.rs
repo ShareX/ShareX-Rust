@@ -17,7 +17,9 @@
 //!
 //! A wheel notch over the viewer scrolls it 50px (`WHEEL_STEP`), as `ScrollContentPresenter` does, where GPUI scrolls
 //! three of its lines (about 78px); touchpad scrolling stays GPUI's (`wheel_offset`). The innermost viewer the notch
-//! moves takes it, and one that can't passes it on to the viewers around it (`chain`).
+//! moves takes it, and one that can't passes it on to the viewers around it (`chain`). A viewer whose C# bar is hidden
+//! (a menu flyout, a tool bar) gets the same step without the bar ([`ScrollBar::wheel_only`], [`ScrollBarExt::wheel_step`]);
+//! every scroll viewer has one or the other, or [`ScrollBar::own_wheel`] (`tests/wheel_step_everywhere.rs`).
 
 use crate::flyout::{FlyoutEntry, FlyoutMenu};
 use crate::Theme;
@@ -613,9 +615,10 @@ pub fn both<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
     ScrollBar::new(handle, true, true)
 }
 
-/// The horizontal bar alone, for a viewer that never scrolls up and down (a centred text box, which grows instead).
+/// The horizontal bar alone, for a viewer that never scrolls up and down (a centred text box, which grows instead, or
+/// a tab strip).
 #[track_caller]
-pub(crate) fn horizontal<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
+pub fn horizontal<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
     ScrollBar::new(handle, false, true)
 }
 
@@ -635,18 +638,28 @@ pub struct ScrollBar {
     steps: Option<(f32, f32)>,
     /// The viewer handles the wheel itself ([`ScrollBar::own_wheel`]).
     own_wheel: bool,
+    /// Only the wheel step, no bar ([`ScrollBar::wheel_only`]).
+    wheel_only: bool,
 }
 
 impl ScrollBar {
     #[track_caller]
     fn new<H: ScrollbarHandle + Clone>(handle: &H, vertical: bool, horizontal: bool) -> Self {
-        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0, padding_top: None, reserved_in_layout: None, steps: None, own_wheel: false }
+        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0, padding_top: None, reserved_in_layout: None, steps: None, own_wheel: false, wheel_only: false }
     }
 
     /// Leaves the wheel to a viewer that handles it itself (the C# control overrides `OnPointerWheelChanged`), instead of
     /// stepping 50px a notch.
     pub fn own_wheel(mut self) -> Self {
         self.own_wheel = true;
+        self
+    }
+
+    /// Draws no bar and keeps no space for one, and only makes a wheel notch over the viewer [`WHEEL_STEP`], with the
+    /// same scroll chaining: for a C# `ScrollViewer` that shows no bar but scrolls with the wheel
+    /// (`ScrollBarVisibility.Hidden`, or a menu flyout's `FluentMenuScrollViewer`, which has arrow buttons instead).
+    pub fn wheel_only(mut self) -> Self {
+        self.wheel_only = true;
         self
     }
 
@@ -737,6 +750,13 @@ pub trait ScrollBarExt: ParentElement + Styled + Sized {
     fn vertical_scroll_bar<H: ScrollbarHandle + Clone>(self, handle: &H, cx: &App) -> Self {
         let bar = vertical(handle).reserved_in_layout(reserved_width(handle, cx) > 0.0);
         reserve(self, handle, cx).child(bar)
+    }
+
+    /// Adds [`vertical`] with [`ScrollBar::wheel_only`] as the last child: a notch scrolls the viewer 50px, and no bar
+    /// shows. For a C# `ScrollViewer` whose vertical bar is hidden.
+    #[track_caller]
+    fn wheel_step<H: ScrollbarHandle + Clone>(self, handle: &H) -> Self {
+        self.child(vertical(handle).wheel_only())
     }
 
     /// [`Self::vertical_scroll_bar`] for a viewer with a border `width` wide ([`ScrollBar::inside_border`]).
@@ -867,8 +887,14 @@ impl Element for ScrollBar {
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Prepaint {
         let state = window.use_state(cx, |_, _| BarState::new());
-        let steps = self.steps;
-        state.update(cx, |s, _| s.steps = steps);
+        let (steps, wheel_only) = (self.steps, self.wheel_only);
+        state.update(cx, |s, _| {
+            s.steps = steps;
+            if wheel_only {
+                // No bar to keep a menu open for.
+                s.menu = None;
+            }
+        });
         // The viewer's own prepaint, which runs before its children's and before a later sibling's, has just set
         // these for this frame.
         let b = px(self.border);
@@ -876,7 +902,7 @@ impl Element for ScrollBar {
         let viewport = Bounds::new(viewport.origin + point(b, b), size((viewport.size.width - b * 2.0).max(px(0.0)), (viewport.size.height - b * 2.0).max(px(0.0))));
         let content = self.handle.content_size();
         let content = size(content.width - b * 2.0, content.height - b * 2.0);
-        let [v_bounds, h_bounds, corner] = layout(viewport, content, self.vertical, self.horizontal);
+        let [v_bounds, h_bounds, corner] = if self.wheel_only { [None; 3] } else { layout(viewport, content, self.vertical, self.horizontal) };
         // Blocks nothing; clipped to what shows of the viewer, under whatever is drawn above it.
         let viewer = (!self.own_wheel).then(|| window.insert_hitbox(viewport, HitboxBehavior::Normal));
         let always = Theme::get(cx).always_expand_scroll_bars;
