@@ -38,7 +38,7 @@ use std::time::Duration;
 /// `ToolsIntegration.ShowImageConverterWindow`: opens a new window, with `files` already added (`AddFiles`).
 pub fn show(files: Vec<PathBuf>, cx: &mut App) {
     // Width 1180, Height 650, MinWidth 960, MinHeight 560, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1180.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1180.0), px(650.0)), cx);
     let title = SharedString::from(tr(s::ImageConverterWindow_Image_converter));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -348,12 +348,7 @@ impl ImageConverterWindow {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(tr(s::ImageThumbnailerWindow_Add_images_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().multiple(true).title(tr(s::ImageThumbnailerWindow_Add_images_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |this, window, cx| this.add_files(paths, window, cx));
@@ -368,12 +363,7 @@ impl ImageConverterWindow {
     }
 
     fn browse_output_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(folder) = paths.into_iter().next()

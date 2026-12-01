@@ -325,10 +325,14 @@ impl PinnedImage {
         let handle = window.window_handle();
         let options = self.options.clone();
         let owner = crate::platform::owner(window);
+        let owner_rect = crate::platform::window_rect(window);
+        let display = window.display(cx).map(|d| d.id());
         cx.defer(move |cx| {
             crate::pin_to_screen_options::show(
                 options,
                 owner,
+                owner_rect,
+                display,
                 move |options, cx| {
                     let _ = handle.update(cx, |_, window, cx| {
                         let _ = this.update(cx, |view, cx| view.apply_options(options, window, cx));
@@ -612,7 +616,7 @@ pub fn pin_from_clipboard(task: TaskSettings, cx: &mut App) {
 
 /// Asks for an image file (`SkiaImageHelpers.LoadImageWithFileDialog`); `None` when none was chosen.
 fn choose_image_file(cx: &mut App, done: impl FnOnce(Option<PathBuf>, &mut App) + 'static) {
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file(), cx);
     cx.spawn(async move |cx| {
         let path = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|paths| paths.into_iter().next());
         let _ = cx.update(|cx| done(path, cx));
@@ -631,7 +635,7 @@ pub fn pin_from_file(task: TaskSettings, cx: &mut App) {
 
 /// `PinToScreenStartupWindow`: choose a region, the clipboard or a file to pin (`TaskHelpers.PinToScreen()`).
 pub fn show_startup(task: TaskSettings, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(560.0), px(210.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(560.0), px(210.0)), cx);
     let title = SharedString::from(tr(t::PinToScreenStartupWindow_ShareX_Pin_to_Screen));
     let options = gpui::WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

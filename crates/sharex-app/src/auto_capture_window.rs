@@ -7,7 +7,7 @@ use crate::state::AppState;
 use crate::tray::ToolTrayIcon;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight, Global,
+    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, Global,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
 };
@@ -58,7 +58,7 @@ fn with_window(cx: &mut App, f: impl FnOnce(&mut AutoCaptureWindow, &mut Window,
 
 fn open(cx: &mut App, f: impl FnOnce(&mut AutoCaptureWindow, &mut Window, &mut Context<AutoCaptureWindow>) + 'static) {
     // Width 460, Height 430, CanResize False, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(460.0), px(430.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(460.0), px(430.0)), cx);
     let title = SharedString::from(tr(m::AutoCaptureWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

@@ -274,12 +274,7 @@ impl ImageViewer {
     /// `SelectImageAsync`: asks for an image file; when one is chosen and loads, shows it with the other images of its
     /// folder and activates the window again, otherwise closes the window.
     fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(h::ImageViewerWindow_Open_image).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(h::ImageViewerWindow_Open_image)), cx);
         let viewport = window.viewport_size();
         self.screen = (f32::from(viewport.width), f32::from(viewport.height), window.scale_factor());
         let (w, h, scale) = self.screen;

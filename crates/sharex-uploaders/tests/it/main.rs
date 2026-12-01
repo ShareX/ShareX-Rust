@@ -25,6 +25,7 @@ mod oauth;
 mod oauth_null_roundtrip;
 mod oauth_signin;
 mod proxy;
+mod request_replay;
 mod routes;
 mod s3;
 mod secret_isolation;

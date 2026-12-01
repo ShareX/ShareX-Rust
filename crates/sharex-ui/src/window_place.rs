@@ -1,0 +1,192 @@
+//! Where a window opens.
+
+use gpui::{App, Bounds, DisplayId, Pixels, Size};
+
+/// A display's work area and frame, in device pixels, for placing a window on it ([`centered`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DisplayMetrics {
+    /// The work area: left, top, width, height.
+    pub area: (i32, i32, i32, i32),
+    /// Device pixels a pixel.
+    pub scale: f32,
+    /// What a titled, resizable window's frame adds to its client area: width, height (`GetWindowRect` against
+    /// `GetClientRect`, invisible resize borders included).
+    pub frame: (i32, i32),
+    /// The frame's bottom border, also invisible resize border included: all the frame there is below a window that
+    /// draws its own title bar ([`centered_with_own_title_bar`]).
+    pub bottom_border: i32,
+}
+
+impl DisplayMetrics {
+    /// The metrics for a window that draws its own title bar (`appears_transparent`): GPUI's Windows backend keeps the
+    /// frame's top edge as the client area's (`handle_calc_client_size`), so the frame adds the side borders and the
+    /// bottom one (16x8 at 100%).
+    fn own_title_bar(self) -> Self {
+        DisplayMetrics { frame: (self.frame.0, self.bottom_border), ..self }
+    }
+}
+
+/// Bounds for a window of client `size` centred on the display `display_id` (the primary display when `None`), where
+/// Avalonia's `WindowStartupLocation.CenterScreen` puts a window of that client size: GPUI's `Bounds::centered` centres
+/// the client area and rounds it to device pixels, which on Windows leaves the window 1px lower (#975 row 8) and, for
+/// an odd difference in width, 1px further right than the reference.
+///
+/// Where the frame can't be known before the window opens (Linux, macOS), this is `Bounds::centered`.
+pub fn centered(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    place(display_id, size, cx, centred_origin)
+}
+
+/// [`centered`] for a window that draws its own title bar (`TitlebarOptions::appears_transparent`; the main window and
+/// the editors, `ExtendClientAreaToDecorationsHint` in the reference): its outer rectangle, which is the client area
+/// with the side and bottom borders around it, is centred.
+pub fn centered_with_own_title_bar(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    place(display_id, size, cx, |metrics, client| centred_origin(metrics.own_title_bar(), client))
+}
+
+/// Bounds for a window of client `size` centred on its owner, whose window rectangle is `owner` (desktop pixels,
+/// `GetWindowRect`, as [`crate::native::window_rect`] gives it) on the display `display_id`, where Avalonia's
+/// `WindowStartupLocation.CenterOwner` puts it: centred on the owner's frame and kept inside the work area of the
+/// owner's display where it fits. Without an owner rectangle this is [`centered`] (Avalonia falls back to
+/// `CenterScreen` without an owner), which is also what it is wherever window rectangles aren't known (Linux, macOS).
+pub fn centered_on_owner(owner: Option<(i32, i32, i32, i32)>, display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    match owner {
+        Some(owner) => place(display_id, size, cx, move |metrics, client| owner_origin(metrics, owner, client)),
+        None => centered(display_id, size, cx),
+    }
+}
+
+/// An owner window's rectangle (desktop pixels, where it is known) and display ([`owner_place`]).
+pub type OwnerPlace = (Option<(i32, i32, i32, i32)>, Option<DisplayId>);
+
+/// The window rectangle and the display of `owner`: where [`centered_on_owner`] centres a window it owns.
+pub fn owner_place(owner: &gpui::Window, cx: &App) -> OwnerPlace {
+    (crate::native::window_rect(owner), owner.display(cx).map(|d| d.id()))
+}
+
+/// `Bounds::centered`, moved to the origin `origin` gives for the display's metrics where they are known.
+fn place(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App, origin: impl FnOnce(DisplayMetrics, (f32, f32)) -> (f32, f32)) -> Bounds<Pixels> {
+    let bounds = Bounds::centered(display_id, size, cx);
+    let Some(display) = display_id.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display()) else { return bounds };
+    let Some(metrics) = crate::sys::display_metrics(display.id(), display.visible_bounds()) else { return bounds };
+    let client = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let (x, y) = origin(metrics, client);
+    Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), bounds.size)
+}
+
+/// Avalonia's `PixelRect.CenterRect`: where a rectangle of `size` goes to be centred in `rect` (x, y, width, height),
+/// with an integer division that drops the half pixel (towards zero, as C#'s does).
+pub fn center_rect(rect: (i32, i32, i32, i32), size: (i32, i32)) -> (i32, i32) {
+    (rect.0 + (rect.2 - size.0) / 2, rect.1 + (rect.3 - size.1) / 2)
+}
+
+/// The window's outer size in device pixels: the client size rounded up (`PixelSize.FromSize`) plus the frame.
+fn frame_size(metrics: DisplayMetrics, client: (f32, f32)) -> (i32, i32) {
+    let DisplayMetrics { scale, frame: (fw, fh), .. } = metrics;
+    ((client.0 * scale).ceil() as i32 + fw, (client.1 * scale).ceil() as i32 + fh)
+}
+
+/// The client origin to give GPUI for a window whose outer rectangle should start at `outer`: GPUI's Windows backend
+/// puts the outer rectangle half the frame (rounded down) before the client origin it is given
+/// (`calculate_window_rect`).
+fn client_origin(metrics: DisplayMetrics, outer: (i32, i32)) -> (f32, f32) {
+    let DisplayMetrics { scale, frame: (fw, fh), .. } = metrics;
+    ((outer.0 + fw / 2) as f32 / scale, (outer.1 + fh / 2) as f32 / scale)
+}
+
+/// The origin to give GPUI for a window whose client area is `client` pixels, so that the window lands where Avalonia
+/// centres it in `metrics`' work area: Avalonia (`Window.SetWindowStartupLocation`) takes the window's frame size in
+/// device pixels ([`frame_size`]) and centres it with `PixelRect.CenterRect` ([`center_rect`]).
+fn centred_origin(metrics: DisplayMetrics, client: (f32, f32)) -> (f32, f32) {
+    client_origin(metrics, center_rect(metrics.area, frame_size(metrics, client)))
+}
+
+/// [`centred_origin`] for `CenterOwner`: Avalonia centres the frame on the owner's (`owner.Position` and
+/// `owner.FrameSize`, which on Windows are its `GetWindowRect`), then keeps it inside the work area of the owner's display
+/// on each axis where it fits there (`ApplyScreenConstraint`).
+fn owner_origin(metrics: DisplayMetrics, owner: (i32, i32, i32, i32), client: (f32, f32)) -> (f32, f32) {
+    let size = frame_size(metrics, client);
+    let (mut x, mut y) = center_rect(owner, size);
+    let (ax, ay, aw, ah) = metrics.area;
+    if ax <= ax + aw - size.0 {
+        x = x.clamp(ax, ax + aw - size.0);
+    }
+    if ay <= ay + ah - size.1 {
+        y = y.clamp(ay, ay + ah - size.1);
+    }
+    client_origin(metrics, (x, y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CUBE-WIN-01: a 1920x1080 display at 100% with a 48px taskbar; a resizable window's frame is 16x39.
+    const HD: DisplayMetrics = DisplayMetrics { area: (0, 0, 1920, 1032), scale: 1.0, frame: (16, 39), bottom_border: 8 };
+
+    /// Where GPUI's Windows backend then puts the window's outer rectangle (`calculate_window_rect`).
+    fn window_rect_origin(metrics: DisplayMetrics, origin: (f32, f32)) -> (i32, i32) {
+        let device = |v: f32| (v * metrics.scale).round() as i32;
+        (device(origin.0) - metrics.frame.0 / 2, device(origin.1) - metrics.frame.1 / 2)
+    }
+
+    #[test]
+    fn a_centred_window_drops_the_half_pixel_as_avalonia_does() {
+        // Measured on the reference (`GetWindowRect`): Task settings (950x720 client) at 477,136, Destination settings
+        // (1100x760) at 402,116; GPUI's `Bounds::centered` put them at 477,137 and 402,117.
+        assert_eq!(window_rect_origin(HD, centred_origin(HD, (950.0, 720.0))), (477, 136));
+        assert_eq!(window_rect_origin(HD, centred_origin(HD, (1100.0, 760.0))), (402, 116));
+        // The Clipboard viewer (900x580): 502,206 in the reference.
+        assert_eq!(window_rect_origin(HD, centred_origin(HD, (900.0, 580.0))), (502, 206));
+        // An odd difference in width drops the half pixel on the left too: (1920 - 917) / 2 = 501.5.
+        assert_eq!(window_rect_origin(HD, centred_origin(HD, (901.0, 580.0))), (501, 206));
+    }
+
+    #[test]
+    fn a_centred_window_uses_the_work_area_and_scale_of_its_display() {
+        // A second display to the right at 150%, work area 2560x1392 from 1920,0, frame 22x53 (illustrative).
+        let m = DisplayMetrics { area: (1920, 0, 2560, 1392), scale: 1.5, frame: (22, 53), bottom_border: 11 };
+        // 950x720 is 1425x1080 device pixels, a 1447x1133 frame: 1920 + 556 = 2476 (556.5 dropped), 0 + 129 (129.5).
+        assert_eq!(window_rect_origin(m, centred_origin(m, (950.0, 720.0))), (2476, 129));
+    }
+
+    #[test]
+    fn a_window_with_its_own_title_bar_centres_its_outer_rectangle() {
+        // Tesseract: 2560x1440 at 100% with a 48px taskbar. Measured on the reference: the main window at 822,340,
+        // 916x712; here its client area is 900x704 and the frame adds 16x8.
+        let qhd = DisplayMetrics { area: (0, 0, 2560, 1392), scale: 1.0, frame: (16, 39), bottom_border: 8 }.own_title_bar();
+        assert_eq!(qhd.frame, (16, 8));
+        assert_eq!(window_rect_origin(qhd, centred_origin(qhd, (900.0, 704.0))), (822, 340));
+        // The Photo editor (1500x920): a 1516x928 rectangle, (1392 - 928) / 2 = 232. The reference's is 1px taller
+        // (Avalonia keeps a 1px top border above the client area), at 231: the client areas are at the same place.
+        assert_eq!(window_rect_origin(qhd, centred_origin(qhd, (1500.0, 920.0))), (522, 232));
+    }
+
+    #[test]
+    fn center_rect_divides_towards_zero_as_csharp_does() {
+        assert_eq!(center_rect((10, 20, 101, 51), (10, 10)), (55, 40));
+        // A bigger rectangle than the one it is centred in: -417 / 2 is -208 in C#, not -209.
+        assert_eq!(center_rect((0, 0, 500, 500), (917, 3)), (-208, 248));
+    }
+
+    #[test]
+    fn a_window_centred_on_its_owner_is_centred_on_the_owners_frame() {
+        // Task settings' frame where the reference opens it (477,136, 966x759), and FFmpeg options (940x720 client, a
+        // 956x759 frame) over it: 477 + 10 / 2.
+        let owner = (477, 136, 966, 759);
+        assert_eq!(window_rect_origin(HD, owner_origin(HD, owner, (940.0, 720.0))), (482, 136));
+        // An odd difference drops the half pixel: 966 - 696 = 270, 759 - 369 = 390; 966 - 697 = 269.
+        assert_eq!(window_rect_origin(HD, owner_origin(HD, owner, (680.0, 330.0))), (612, 331));
+        assert_eq!(window_rect_origin(HD, owner_origin(HD, owner, (681.0, 330.0))), (611, 331));
+    }
+
+    #[test]
+    fn a_window_centred_on_its_owner_stays_inside_the_owners_work_area_where_it_fits() {
+        // An owner near the bottom right corner: 1500 - 48 and 800 + 15 would run past the work area (1920x1032).
+        let owner = (1500, 800, 600, 400);
+        assert_eq!(window_rect_origin(HD, owner_origin(HD, owner, (680.0, 330.0))), (1920 - 696, 1032 - 369));
+        // An owner off the top left corner.
+        assert_eq!(window_rect_origin(HD, owner_origin(HD, (-400, -300, 300, 200), (680.0, 330.0))), (0, 0));
+        // Taller than the work area: that axis stays centred on the owner (`ApplyScreenConstraint` skips it).
+        assert_eq!(window_rect_origin(HD, owner_origin(HD, (100, 100, 800, 600), (400.0, 1100.0))), (292, 100 + (600 - 1139) / 2));
+    }
+}

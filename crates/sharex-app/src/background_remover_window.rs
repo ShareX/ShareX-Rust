@@ -8,7 +8,7 @@ use sharex_ui::tooltip::TooltipExt as _;
 use crate::comparison_slider::{ComparisonSlider, SliderImage};
 use crate::state::AppState;
 use gpui::{
-    div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, BoxShadow, Context, CursorStyle, Entity, ExternalPaths,
+    div, point, prelude::FluentBuilder, px, size, App, AppContext, BoxShadow, Context, CursorStyle, Entity, ExternalPaths,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
@@ -33,7 +33,7 @@ const NOTIFICATION_DURATION: Duration = Duration::from_millis(2400);
 /// `TaskHelpers.OpenBackgroundRemover`: a new window with the task's options and the models folder.
 pub fn show(task: &TaskSettings, cx: &mut App) {
     // Width 1080, Height 720, MinWidth 760, MinHeight 520, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1080.0), px(720.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1080.0), px(720.0)), cx);
     let title = SharedString::from(tr(t::BackgroundRemoverWindow_ShareX_Background_Remover));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -243,7 +243,7 @@ impl BackgroundRemoverWindow {
         if self.processing {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::BackgroundRemoverViewModel_Select_image_dialog).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(t::BackgroundRemoverViewModel_Select_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             if let Some(path) = paths.into_iter().next() {
