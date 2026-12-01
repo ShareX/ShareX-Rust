@@ -17,6 +17,24 @@ pub(crate) fn direct_capture(_monitors: &[crate::MonitorInfo]) -> Option<crate::
 #[cfg(target_os = "linux")]
 pub(crate) use linux::direct_capture;
 
+/// [`linux::xcap_unsupported`]; on the other systems xcap's monitor calls cannot panic.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn xcap_unsupported() -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::xcap_unsupported;
+
+/// [`linux::fallback_monitors`]; the other systems always list monitors through xcap.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn fallback_monitors() -> Option<anyhow::Result<Vec<crate::MonitorInfo>>> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::fallback_monitors;
+
 /// [`windows::grab_monitors`]; elsewhere xcap grabs one monitor after another.
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn grab_monitors(list: &[xcap::Monitor], infos: &[crate::MonitorInfo]) -> anyhow::Result<Vec<image::RgbaImage>> {

@@ -312,6 +312,11 @@ pub fn visible_display(cx: &mut App) -> Option<gpui::DisplayId> {
         .flatten()
 }
 
+/// The main window, while it is open (even hidden in the tray), as the owner of a window shown over it.
+pub fn handle(cx: &App) -> Option<gpui::AnyWindowHandle> {
+    cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle).map(Into::into)
+}
+
 /// The main window's native handle (`TaskbarManager.MainWindowHandle`), while it is open, even hidden in the tray.
 pub fn native_handle(cx: &mut App) -> Option<isize> {
     let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)?;

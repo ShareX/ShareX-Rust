@@ -15,21 +15,37 @@ fn u24(b: &[u8], o: usize) -> i64 {
     b[o] as i64 | (b[o + 1] as i64) << 8 | (b[o + 2] as i64) << 16
 }
 
+/// The chunks of which only the start is read: their headers (at most 10 bytes are looked at) come first, and the
+/// rest is image data.
+const WEBP_HEADER_PREFIX: u64 = 16;
+
+/// Reads the chunk headers and the metadata chunks, stepping over image data (`VP8 `, `VP8L`, `ALPH`, `ANMF`).
 pub(super) fn read_webp(path: &std::path::Path, c: &mut Collector) -> std::io::Result<()> {
-    let d = std::fs::read(path)?;
-    let len = d.len() as u64;
+    let mut src = super::stream::Source::open(path)?;
     let mut pos = 12u64;
     let mut frames: i32 = 0;
-    while pos + 8 <= len {
-        let p = pos as usize;
-        let ty = ascii(&d[p..p + 4]);
-        let size = le32(&d, p + 4) as u64;
-        pos += 8;
-        let next = pos + size + (size & 1);
-        if next > len {
+    while src.len().saturating_sub(pos) >= 8 {
+        src.seek(pos);
+        let header = src.bytes(8)?;
+        if header.len() < 8 {
             break;
         }
-        let s: &[u8] = if size <= MAXIMUM_CHUNK { &d[pos as usize..(pos + size) as usize] } else { &[] };
+        let ty = ascii(&header[..4]);
+        let size = le32(&header, 4) as u64;
+        pos += 8;
+        let Some(next) = pos.checked_add(size).and_then(|end| end.checked_add(size & 1)) else {
+            break;
+        };
+        if next > src.len() {
+            break;
+        }
+        let want = match ty.as_str() {
+            "VP8X" | "VP8 " | "VP8L" | "ANIM" => size.min(WEBP_HEADER_PREFIX),
+            "EXIF" | "XMP " | "ICCP" if size <= MAXIMUM_CHUNK => size,
+            _ => 0,
+        };
+        let chunk = if want > 0 { src.bytes(want as usize)? } else { Vec::new() };
+        let s = chunk.as_slice();
         match ty.as_str() {
             "VP8X" if s.len() >= 10 => {
                 c.add_size("WebP", 1 + u24(s, 4), 1 + u24(s, 7));
