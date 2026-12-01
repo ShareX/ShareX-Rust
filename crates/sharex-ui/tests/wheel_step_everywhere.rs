@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 /// The crates scanned, under `crates/`.
-const CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "sharex-pixel-editor-ui"];
+const CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "sharex-pixel-editor-ui", "sharex-photo-editor-ui"];
 
 /// Viewers left without the step, each with why: the file (relative to `crates/`), the viewer's element id (or its
 /// handle's name when it has no id), and the reason.

@@ -8,6 +8,7 @@ use sharex_photo_editor::resources::BrushTipShape;
 use sharex_photo_editor::tools::{BrushBase, OptionValue, ToolId};
 use sharex_theme::photo_editor::colors as c;
 use sharex_ui::hsla;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 
 use crate::controls;
 use crate::window::PhotoEditorWindow;
@@ -279,7 +280,14 @@ impl PhotoEditorWindow {
             .collect();
         // The scroller holds the rows only (inside the border, which GPUI's scroll range leaves out): the border, the
         // keyboard, its adorner and the busy layer stay put on the box round it.
-        let scroller = div().id("pe-brush-presets-rows").max_h(px(258.0)).overflow_y_scroll().track_scroll(&self.brushes.list_scroll).children(rows);
+        let scroller = div()
+            .id("pe-brush-presets-rows")
+            .max_h(px(258.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.brushes.list_scroll)
+            .children(rows)
+            // The `ListBox`'s own `ScrollViewer` bar.
+            .vertical_scroll_bar(&self.brushes.list_scroll, cx);
         let list = div().id("pe-brush-presets").relative().border_1().border_color(hsla(c::FIELD_BORDER)).bg(hsla(c::DEEP)).child(scroller);
         match focus {
             Some(focus) => {
