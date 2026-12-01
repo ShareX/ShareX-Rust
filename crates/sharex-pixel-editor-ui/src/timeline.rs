@@ -3,6 +3,7 @@
 //! names on the left; and the playback timer (`PixelEditorWindow.Editing`'s `StartPlayback`, `AdvancePlayback`).
 //! Pressing and dragging in the grid comes with the next part of #125.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -388,7 +389,7 @@ impl PixelEditorWindow {
                 None => text,
             };
             controls::icon_button(id, tip.clone(), key, 16.0, (28.0, 26.0), checked)
-                .tooltip(chrome::tooltip(tip))
+                .tip_styled(tip, chrome::tooltip_style())
                 .on_click(cx.listener(move |v, _, window, cx| v.execute(command, window, cx)))
                 .into_any_element()
         };
@@ -420,7 +421,7 @@ impl PixelEditorWindow {
                 .w(px(56.0))
                 .h(px(22.0))
                 .overflow_hidden()
-                .tooltip(chrome::tooltip(tr(s::Timeline_Duration_Tip)))
+                .tip_styled(tr(s::Timeline_Duration_Tip), chrome::tooltip_style())
                 .on_scroll(cx.listener(|v, e: &gpui::ScrollEvent, window, cx| {
                     let (_, dy) = sharex_ui::wheel::notches(e.delta, e.modifiers.shift);
                     if dy != 0.0 && v.spin_duration(dy > 0.0, window, cx) {

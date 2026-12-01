@@ -4,6 +4,7 @@
 //! `sharex_background_remover`, off the UI thread; the options are the task's tools settings
 //! (`ToolsSettingsReference.BackgroundRemoverOptions`), saved as they change.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::comparison_slider::{ComparisonSlider, SliderImage};
 use crate::state::AppState;
 use gpui::{
@@ -486,7 +487,7 @@ impl BackgroundRemoverWindow {
         let text = self.selected_model.and_then(|i| names.get(i).cloned());
         let trigger = sharex_ui::a11y::name(fields::combo("bg-model", text, "", enabled, p), tr(t::BackgroundRemoverWindow_Background_removal_model))
             .font_weight(FontWeight::SEMIBOLD)
-            .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(tr(t::BackgroundRemoverWindow_Background_removal_model).into(), window, cx))
+            .tip(tr(t::BackgroundRemoverWindow_Background_removal_model))
             .when(enabled, |d| {
                 d.on_click(cx.listener(|this, e, _, cx| {
                     if sharex_ui::dismiss::just_closed("bg-model", e) {
@@ -531,7 +532,7 @@ impl BackgroundRemoverWindow {
         let trigger = sharex_ui::a11y::name(fields::combo("bg-device", selected.and_then(|i| names.get(i).cloned()), "", enabled, p), tr(t::BackgroundRemoverWindow_Processing_device))
             .font_weight(FontWeight::SEMIBOLD)
             .min_w(px(88.0))
-            .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(tr(t::BackgroundRemoverWindow_Processing_device).into(), window, cx))
+            .tip(tr(t::BackgroundRemoverWindow_Processing_device))
             .when(enabled, |d| {
                 d.on_click(cx.listener(|this, e, _, cx| {
                     if sharex_ui::dismiss::just_closed("bg-device", e) {
@@ -565,7 +566,7 @@ fn square_button(id: &'static str, key: &'static str, tip: &'static str, enabled
         .items_center()
         .justify_center()
         .child(button_icon(key, 17.0, highlight.is_some(), enabled, p))
-        .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
+        .tip(tip)
 }
 
 /// A button with a string, as `Button Content="..."`.

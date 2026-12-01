@@ -5,6 +5,7 @@
 
 mod preview;
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
@@ -803,7 +804,7 @@ fn icon_button(id: &'static str, key: &'static str, tip: &'static str, enabled: 
         .items_center()
         .justify_center()
         .child(button_icon(key, 13.0, false, enabled, p))
-        .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
+        .tip(tip)
 }
 
 /// A button holding an icon and text, 8 apart.

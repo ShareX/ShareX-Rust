@@ -2,8 +2,9 @@
 //! `AdjustmentsPanel.cs`, `BrushesPanel.cs`). The Brushes panel's form edits the active painting tool's tip, which
 //! comes with the toolbar (#122 part 6); until then it shows what the reference shows with no painting tool active.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::controls;
-use crate::window::{tooltip, PhotoEditorWindow};
+use crate::window::PhotoEditorWindow;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -321,7 +322,7 @@ impl PhotoEditorWindow {
                 .border_color(hsla(if active { SWATCH_ACTIVE } else { SWATCH_INACTIVE }))
                 .bg(opaque(color))
                 .cursor_pointer()
-                .tooltip(tooltip(tr(tip)))
+                .tip_styled(tr(tip), crate::window::tooltip_style())
                 // A double click opens the colour picker on that colour (the editor's, with Add to Swatches);
                 // a single press picks which colour the panel edits.
                 .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, window, cx| {
@@ -564,7 +565,7 @@ impl PhotoEditorWindow {
                     .border(px(edge))
                     .border_color(gpui::black())
                     .cursor_pointer()
-                    .tooltip(tooltip(tip))
+                    .tip_styled(tip, crate::window::tooltip_style())
                     .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                         if e.button == MouseButton::Right {
                             if let Some(i) = v.settings.swatches.iter().position(|h| *h == hex) {
@@ -581,7 +582,7 @@ impl PhotoEditorWindow {
         });
         let footer = div().flex_none().m(px(4.0)).flex().justify_end().child(
             controls::icon_button("pe-swatch-new", tr(s::SwatchesPanel_NewSwatchTip), icons::PLUS, 16.0, (28.0, 26.0), false)
-                .tooltip(tooltip(tr(s::SwatchesPanel_NewSwatchTip)))
+                .tip_styled(tr(s::SwatchesPanel_NewSwatchTip), crate::window::tooltip_style())
                 .on_click(cx.listener(|v, _, _, cx| {
                     let hex = setting_hex(v.foreground_color());
                     v.settings.swatches.push(hex);
@@ -619,7 +620,7 @@ impl PhotoEditorWindow {
                         let tip = tr(s::AdjustmentsPanel_CreateAdjustmentLayerTip).replacen("{0}", &name, 1);
                         let id = format!("layer.adjust.{}", crate::commands::kind_id(kind));
                         controls::icon_button(("pe-adjustment", r * 16 + n), tip.clone(), adjustment_icon(kind), 16.0, (30.0, 30.0), false)
-                            .tooltip(tooltip(tip))
+                            .tip_styled(tip, crate::window::tooltip_style())
                             .on_hover(cx.listener(move |v, hovered: &bool, _, cx| {
                                 v.colors.hovered_adjustment = if *hovered { Some(kind) } else { v.colors.hovered_adjustment.filter(|k| *k != kind) };
                                 cx.notify();

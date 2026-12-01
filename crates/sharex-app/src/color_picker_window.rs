@@ -4,6 +4,7 @@
 //! and picking from the screen or the clipboard. The logic is `sharex_tools::color_picker` and
 //! `sharex_imaging::color_convert`.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -21,7 +22,6 @@ use sharex_tools::color_picker::{self as model, DrawStyle};
 use sharex_ui::color_picker::RecentColors;
 use sharex_ui::controls::button_icon;
 use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
-use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{combo, dialog, fields, form, hsla, icon, Theme};
 use std::sync::Arc;
 
@@ -743,7 +743,7 @@ impl ColorPickerWindow {
             .items_center()
             .justify_center()
             .child(button_icon(key, 16.0, false, true, p))
-            .tooltip(move |window, cx| Tooltip::view(tip.into(), window, cx))
+            .tip(tip)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)))
     }
 

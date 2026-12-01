@@ -5,6 +5,7 @@
 //! Rows are 22px high and only the rows on screen are built, as the reference's `VirtualizingStackPanel` does. The
 //! six fixed columns can be resized from the header; the URL column fills the rest of the row.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use super::selection::NavKey;
 use super::thumbnails::{focus_brushes, result_url, title};
 use super::MainWindow;
@@ -12,7 +13,7 @@ use crate::state::AppState;
 use crate::tasks::TaskItem;
 use gpui::{
     div, prelude::FluentBuilder, px, uniform_list, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Window,
+    MouseDownEvent, MouseMoveEvent, ParentElement, ScrollStrategy, SharedString, Styled, Window,
 };
 use sharex_core::locale::decimal;
 use sharex_core::TaskStatus;
@@ -458,7 +459,7 @@ impl MainWindow {
             .child(
                 cell(title_text, Some(columns.width(0)))
                     .id(("task-row-title", id as usize))
-                    .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(title_tip.clone(), window, cx)),
+                    .tip(title_tip.clone()),
             )
             .child(cell(cells.status, Some(columns.width(1))))
             .child(cell(cells.progress, Some(columns.width(2))))
@@ -468,7 +469,7 @@ impl MainWindow {
             .child(
                 cell(cells.url, None)
                     .id(("task-row-url", id as usize))
-                    .when_some(url_tip, |d, tip| d.tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx))),
+                    .when_some(url_tip, |d, tip| d.tip(tip.clone())),
             );
         // `TaskTile`: a list item named after its file, focused when the arrow keys move to it (`FocusTaskItem`).
         sharex_ui::a11y::list_item(div().id(("task-row", id as usize)), a11y_name, keyboard_focused, Self::focus_task_listener(id, cx))

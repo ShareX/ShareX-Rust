@@ -1,6 +1,7 @@
 //! `OptionsBuilder.BrushPicker`: the brush tools' preset button (the tip over its size, a chevron) and its flyout with
 //! the Size and Hardness rows and the presets.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -270,7 +271,7 @@ impl PhotoEditorWindow {
                             // offset, so they start at the top.
                             .justify_start()
                             .hover(|s| s.bg(hsla(c::HOVER)))
-                            .tooltip(crate::window::tooltip(name))
+                            .tip_styled(name, crate::window::tooltip_style())
                             .on_click(cx.listener(move |v, _, window, cx| {
                                 // `set(preset.Clone())`, its size, then the flyout hides.
                                 v.close_brush_picker_in(window, cx);

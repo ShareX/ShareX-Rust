@@ -2,6 +2,7 @@
 //! selected and moved (its group up or down, earlier in its group, into its own group, into the group above) or
 //! hidden; hidden tools listed to restore; the defaults back; Done saves the layout and rebuilds the toolbar.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -161,7 +162,7 @@ impl Render for ToolbarView {
             .map(|&tool| {
                 let state = self.edit.clone();
                 self.tool_button(SharedString::from(format!("pe-tb-hidden-{}", tool.name())), tool, (self.names)(tool), false)
-                    .tooltip(crate::window::tooltip(tr(s::ToolbarCustomizeDialog_RestoreTip)))
+                    .tip_styled(tr(s::ToolbarCustomizeDialog_RestoreTip), crate::window::tooltip_style())
                     .on_click(cx.listener(move |_, _, _, cx| {
                         state.borrow_mut().restore(tool);
                         cx.notify();

@@ -2,6 +2,7 @@
 //! background, drag: reorder, Ctrl+right or middle press: the swatch's menu), the count and the buttons below; and the
 //! History panel (`HistoryPanel`): the undo history, a press on a state going back to it.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -255,12 +256,12 @@ impl PixelEditorWindow {
                 })
                 .child(canvas(move |b, _, _| store.borrow_mut()[i] = b, |_, _, _, _| {}).absolute().inset_0())
                 .child(div().absolute().inset_0().border_1().when_some(inner, |d, c| d.border_color(hsla(c))).when(inner.is_none(), |d| d.border_color(gpui::transparent_black())).when(!opaque, |d| d.bg(hsla(Rgba8::argb(color)))))
-                .tooltip(chrome::tooltip(tip))
+                .tip_styled(tip, chrome::tooltip_style())
                 .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, window, cx| v.press_swatch(i, color, e, window, cx)))
         });
         let area = self.palette_panel.area.clone();
         let count = tr(s::Palette_Count).replace("{0}", &colors.len().to_string()) + &if self.editor.settings.lock_to_palette { format!("  \u{b7}  {}", tr(s::Palette_Locked)) } else { String::new() };
-        let button = |id: &'static str, key: &'static str, tip: &'static str| controls::icon_button(id, tip, key, 12.0, (24.0, 22.0), false).tooltip(chrome::tooltip(tip));
+        let button = |id: &'static str, key: &'static str, tip: &'static str| controls::icon_button(id, tip, key, 12.0, (24.0, 22.0), false).tip_styled(tip, chrome::tooltip_style());
         let bar = div()
             .flex_none()
             .h(px(26.0))

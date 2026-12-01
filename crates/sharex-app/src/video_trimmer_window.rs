@@ -7,6 +7,7 @@
 //! Timeline keys: Left and Right move 0.1 s (Shift 1 s), Home and End go to the selection's ends, I and O set them,
 //! Space plays or pauses, comma and period step a frame.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::trimmer_timeline::{self, Cell, Drag, TimelineHost, TimelineModel, CELLS};
 use crate::video_thumbnailer_window::{heading, row_label, tool_panel};
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -592,7 +593,7 @@ impl VideoTrimmerWindow {
             .w(px(40.0))
             .flex_none()
             .child(button_icon(key, 13.0, false, enabled, p))
-            .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
+            .tip(tip)
     }
 
     fn time_field(&self, state: &Entity<InputState>, name: &'static str, enabled: bool, p: &Palette) -> AnyElement {
@@ -621,7 +622,7 @@ impl VideoTrimmerWindow {
             .when(!enabled, |d| d.opacity(0.5))
             .child(sharex_ui::form::radio_glyph(checked, "vtr-mode", p))
             .child(label)
-            .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(hint.into(), window, cx))
+            .tip(hint)
             .when(enabled, |d| {
                 d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     this.precise = precise;

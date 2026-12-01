@@ -5,6 +5,7 @@
 //! arrows move it. Save stores the list (`GeneralSettings.ToastWindowButtons`); Cancel, Escape or a click beside the
 //! editor drop the changes.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use super::{Pages, Target};
 use gpui::{
     div, point, prelude::FluentBuilder, px, AnyElement, App, AppContext, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
@@ -200,7 +201,7 @@ fn arrow_button(id: &'static str, glyph: &'static str, tip: &'static str, enable
         .items_center()
         .justify_center()
         .child(button_icon(glyph, 16.0, false, enabled, p))
-        .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
+        .tip(tip)
 }
 
 fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &mut Window, cx: &mut App) -> AnyElement {

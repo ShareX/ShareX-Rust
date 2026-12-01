@@ -1,6 +1,7 @@
 //! Pin to screen options (`ShareX.Tools/Tools/PinToScreen/PinToScreenOptionsWindow.axaml`): size and opacity,
 //! placement, appearance and the minimized preview of a pinned image, saved with Save and dropped with Cancel.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight,
@@ -321,7 +322,7 @@ impl OptionsWindow {
             .items_center()
             .justify_center()
             .child(div().size(px(20.0)).rounded(px(3.0)).border_1().border_color(hsla(p.border)).bg(hsla(color)))
-            .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
+            .tip(tip)
             .when(enabled, |d| d.on_click(cx.listener(move |this, e, window, cx| this.toggle_picker(target, e, window, cx))));
         let mut el = div().relative().flex_none().child(button);
         if let Some((open, picker, _)) = &self.picker

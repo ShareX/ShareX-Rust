@@ -1,6 +1,7 @@
 //! The Stats window (`StatsWindow.axaml`, `StatsCharts.cs`): totals, highlights, a calendar heat map, the time of
 //! day chart and the breakdowns by day of week, application, destination and file type.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use chrono::{Datelike, Duration, Local, NaiveDate, Weekday};
 use gpui::{
     canvas, div, fill, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Corners, FontWeight,
@@ -492,7 +493,7 @@ fn stats_row(id: SharedString, label: String, label_width: f32, fraction: f32, v
         .flex()
         .items_center()
         .gap(px(10.0))
-        .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tooltip.clone(), window, cx))
+        .tip(tooltip.clone())
         .child(
             div()
                 .w(px(label_width))
@@ -570,7 +571,7 @@ impl StatsView {
                         let tip = SharedString::from(tr(s::StatsWindow_ShareToolTip));
                         d.child(
                             action("stats-share", i::SHARE, tr(s::StatsWindow_Share), share_disabled)
-                                .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx))
+                                .tip(tip.clone())
                                 .when(!share_disabled, |d| d.on_click(cx.listener(|this, _, window, cx| this.share_page(window, cx)))),
                         )
                     }),
@@ -643,7 +644,7 @@ impl StatsView {
                     .rounded(px(3.0))
                     .bg(normal)
                     .hover(move |s| s.bg(peak))
-                    .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx)),
+                    .tip(tip.clone()),
             );
         }
         let legend = KINDS.iter().map(|&kind| {
@@ -1125,7 +1126,7 @@ impl Render for StatsView {
                 page = page.child(card(&p).p(px(24.0)).flex().justify_center().child(hint(text, &p)));
             }
         }
-        let tooltip = self.hover.as_ref().map(|(_, pos, text)| (*pos, sharex_ui::tooltip::Tooltip::view(SharedString::from(text.clone()), window, cx)));
+        let tooltip = self.hover.as_ref().map(|(_, pos, text)| (*pos, sharex_ui::tooltip::Tooltip::content(SharedString::from(text.clone()), window, cx)));
         let scroll = sharex_ui::focus::keyed_scroll("stats-window", window, cx);
         sharex_ui::focus::scroll_viewer(div(), &scroll)
             .id("stats-window")

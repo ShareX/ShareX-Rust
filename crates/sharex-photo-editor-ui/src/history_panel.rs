@@ -1,6 +1,7 @@
 //! The Photo editor's panels in the shared dock ([`crate::dock_view`]): the History panel (`HistoryPanel.cs`), and
 //! what the dock asks of the window (titles, bodies, the menu's texts).
 
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::dock;
 use crate::dock_view::{DockHost, DockState, DockTexts, LastItem};
 use crate::window::PhotoEditorWindow;
@@ -109,7 +110,7 @@ fn icon_button(id: impl Into<gpui::ElementId>, key: &'static str, tip: &'static 
         .rounded(px(3.0))
         .hover(|s| s.bg(hsla(c::HOVER)))
         .child(icon(key, 16.0, c::TEXT))
-        .tooltip(crate::window::tooltip(tip))
+        .tip_styled(tip, crate::window::tooltip_style())
 }
 
 impl PhotoEditorWindow {
@@ -211,7 +212,7 @@ impl PhotoEditorWindow {
             .border_color(hsla(SOURCE_BORDER))
             .cursor_pointer()
             .when(is_source, |d| d.child(icon(icons::HISTORY_BRUSH, 16.0, c::TEXT)))
-            .tooltip(crate::window::tooltip(tr(s::HistoryPanel_HistoryBrushSourceTip)))
+            .tip_styled(tr(s::HistoryPanel_HistoryBrushSourceTip), crate::window::tooltip_style())
             // `PointerPressed` with any button, handled: the row under it doesn't hear it.
             .on_any_mouse_down(cx.listener(move |v, _, _, cx| {
                 cx.stop_propagation();

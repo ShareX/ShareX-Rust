@@ -1,5 +1,6 @@
 //! Live screen recording control bar & 1px region border (`ScreenRecordWindow.axaml(.cs)`).
 
+use sharex_ui::tooltip::TooltipExt as _;
 use super::region_border::{
     match_layer_monitor, monitor_local_border_rect, paint_dashed_rect, BorderAccent, LayerMonitor,
     BORDER_PIXELS, GOLDENROD, RECORDING_RED,
@@ -17,7 +18,6 @@ use sharex_l10n::{screen_capture as sc, tr};
 use sharex_record::PixelRect;
 use sharex_theme::Palette;
 use sharex_ui::cursor::size_all;
-use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{hsla, icon, Theme};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -950,7 +950,7 @@ impl ScreenRecordWindow {
             .when(!enabled, |d| d.bg(hsla(p.control_background_disabled)))
             .text_color(hsla(fg))
             .when(!show_labels, |d| {
-                d.tooltip(move |window, cx| Tooltip::view(label.into(), window, cx))
+                d.tip(label)
             })
             .child(icon(icon_key, 15.0, icon_color))
             .when(show_labels, |d| d.child(div().whitespace_nowrap().child(label)))

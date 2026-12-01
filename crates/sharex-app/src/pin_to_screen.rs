@@ -2,6 +2,7 @@
 //! for pixel at 100%. Drag to move, wheel to scale, Ctrl+wheel for opacity, double click to shrink to a preview,
 //! middle click to reset, right click to close; arrow keys move it, Ctrl+C copies it, and a toolbar shows on hover.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use gpui::{
     div, img, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, CursorStyle, FocusHandle,
     FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
@@ -461,7 +462,7 @@ impl PinnedImage {
                             .font_weight(FontWeight::NORMAL)
                             .text_color(hsla(p.text))
                             .child(SharedString::from(format!("{}%", self.scale)))
-                            .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(tr(t::PinToScreenWindow_Reset_scale_and_opacity).into(), window, cx))
+                            .tip(tr(t::PinToScreenWindow_Reset_scale_and_opacity))
                             .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
                     )
                     .child(icon_button("pin-options", i::SETTINGS, tr(t::PinToScreenWindow_Options), p).on_click(cx.listener(|this, _, window, cx| this.open_options(window, cx))))
@@ -481,7 +482,7 @@ fn picker_button(id: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
 
 /// A 34x32 `picker-button` with a 13px icon (it takes the button's font size) and a tooltip.
 fn icon_button(id: &'static str, icon_key: &'static str, tip: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    sharex_ui::a11y::name(picker_button(id, p), tip).w(px(34.0)).child(sharex_ui::controls::button_icon(icon_key, 13.0, false, true, p)).tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
+    sharex_ui::a11y::name(picker_button(id, p), tip).w(px(34.0)).child(sharex_ui::controls::button_icon(icon_key, 13.0, false, true, p)).tip(tip)
 }
 
 impl Render for PinnedImage {

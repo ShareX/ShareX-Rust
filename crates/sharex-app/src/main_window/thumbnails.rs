@@ -6,6 +6,7 @@
 //! the pointer is over its thumbnail. A video file shows the system's thumbnail of it with a play icon over it, on
 //! Windows, where the shell makes one.
 
+use sharex_ui::tooltip::TooltipExt as _;
 use super::selection::NavKey;
 use super::MainWindow;
 use crate::state::AppState;
@@ -663,7 +664,7 @@ impl MainWindow {
                 .font_weight(gpui::FontWeight::NORMAL)
                 .text_color(hsla(p.text))
                 .child(title_text.clone())
-                .when(!details.is_empty(), |d| d.tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(details.clone().into(), window, cx)))
+                .when(!details.is_empty(), |d| d.tip(details.clone()))
                 // `OnThumbnailTitlePointerPressed`: the press is the title's, so it neither selects nor drags the card.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |e, _, cx| {
