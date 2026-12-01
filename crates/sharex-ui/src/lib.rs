@@ -37,6 +37,7 @@ pub mod scroll_bar;
 pub mod selectable_text;
 pub mod text_area;
 pub mod text_menu;
+pub mod text_selection;
 pub mod tooltip;
 pub mod vector;
 pub mod wheel;
@@ -106,6 +107,7 @@ impl Theme {
         focus::init(cx);
         date_picker::init(cx);
         cx.set_global(Theme::new(kind));
+        text_selection::init(cx);
     }
 }
 
