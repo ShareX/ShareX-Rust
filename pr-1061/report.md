@@ -1,6 +1,6 @@
 # Parity report
 
-Reference `C:\Users\dev\AppData\Local\Temp\cubityfirst-toast-line-wrapping\batch\ref`, port `C:\Users\dev\AppData\Local\Temp\cubityfirst-toast-line-wrapping\batch\before`. Threshold 8.
+Reference `C:\Users\dev\AppData\Local\Temp\cubityfirst-toast-line-wrapping\batch\ref`, port `C:\Users\dev\AppData\Local\Temp\cubityfirst-toast-line-wrapping\batch\after`. Threshold 8.
 
 16 screens: 0 identical, 16 differ, 0 missing.
 
@@ -9,19 +9,19 @@ Reference `C:\Users\dev\AppData\Local\Temp\cubityfirst-toast-line-wrapping\batch
 | `body-cjk` | differs | 7.892% | 6 |  |
 | `body-hyphen` | differs | 7.666% | 6 |  |
 | `body-long` | differs | 5.540% | 8 |  |
-| `body-para` | differs | 5.430% | 7 |  |
+| `body-para` | differs | 5.144% | 7 |  |
 | `body-path` | differs | 6.844% | 7 |  |
 | `body-punct` | differs | 6.812% | 6 |  |
 | `body-six-nl` | differs | 1.191% | 9 |  |
-| `body-trailnl` | differs | 13.102% | 4 | size 428x166 vs 428x147 |
+| `body-trailnl` | differs | 1.778% | 7 |  |
 | `body-trailsp` | differs | 1.567% | 7 |  |
 | `body-words` | differs | 10.453% | 8 |  |
 | `cap-cjk` | differs | 5.070% | 8 |  |
 | `cap-hyphen` | differs | 4.192% | 8 |  |
-| `cap-long` | differs | 5.642% | 8 |  |
+| `cap-long` | differs | 3.238% | 8 |  |
 | `cap-path` | differs | 3.176% | 8 |  |
 | `cap-punct` | differs | 4.674% | 8 |  |
-| `cap-words` | differs | 5.069% | 8 |  |
+| `cap-words` | differs | 5.047% | 8 |  |
 
 ## `body-cjk`
 
