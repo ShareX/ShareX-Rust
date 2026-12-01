@@ -278,6 +278,7 @@ impl PhotoEditorWindow {
         }
         row.push(div().flex().items_center().gap(px(4.0)).children(built).into_any_element());
         let scrubbing = self.options.scrub.is_some();
+        let options_scroll = sharex_ui::focus::keyed_scroll("pe-options", window, cx);
         div()
             .id("pe-options")
             .flex()
@@ -285,9 +286,12 @@ impl PhotoEditorWindow {
             .gap(px(4.0))
             .h_full()
             .overflow_x_scroll()
+            .track_scroll(&options_scroll)
             // `VerticalScrollBarVisibility = Disabled`: the wheel doesn't scroll the bar sideways.
             .restrict_scroll_to_axis()
             .children(row)
+            // `HorizontalScrollBarVisibility = Hidden`: no bar, Shift+wheel 50px a notch.
+            .child(sharex_ui::scroll_bar::horizontal(&options_scroll).wheel_only())
             .when(scrubbing, |d| d.child(self.scrub_listener(cx)))
     }
 
