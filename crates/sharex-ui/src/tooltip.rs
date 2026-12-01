@@ -298,11 +298,40 @@ pub fn titled_body(title: SharedString, hint: SharedString, style: &TooltipStyle
         .into_any_element()
 }
 
+/// The width Avalonia gives a tooltip's `TextBlock` of `text` in `style` once its lines wrap inside the box's
+/// `max_width`: its widest line with the space it breaks after (`WidthIncludingTrailingWhitespace`), rounded up as
+/// layout rounding rounds a desired size. `None` when no line wraps, where the text's own width is already right.
+/// GPUI would make a wrapping text as wide as the room it wraps in (measured on the C# Image converter's PNG
+/// compression hint, SemiBold: 315 wide, its first line 293 and 297 with the space, where ours was the 320 maximum).
+fn wrapped_text_width(text: &str, style: &TooltipStyle, window: &mut Window, cx: &App) -> Option<f32> {
+    let theme = Theme::get(cx);
+    let font = gpui::Font { weight: style.weight, ..gpui::font(theme.font_family) };
+    let size = px(style.text_size);
+    let room = px(style.max_width - (style.padding[0] + style.padding[2] + 2.0));
+    let mut wrapper = cx.text_system().line_wrapper(font.clone(), size);
+    let (mut wrapped, mut widest) = (false, 0.0_f32);
+    for line in text.split('\n') {
+        let fragments = [gpui::LineFragment::text(line)];
+        let mut ends: Vec<usize> = wrapper.wrap_line(&fragments, room, gpui::IndentAdjustment::NoIndent).map(|b| b.ix).collect();
+        wrapped |= !ends.is_empty();
+        ends.push(line.len());
+        let mut start = 0;
+        for end in ends {
+            let part = SharedString::from(line[start..end].to_owned());
+            let run = gpui::TextRun { len: part.len(), font: font.clone(), color: hsla(style.foreground), background_color: None, underline: None, strikethrough: None };
+            widest = widest.max(f32::from(window.text_system().shape_line(part, size, &[run], None).width));
+            start = end;
+        }
+    }
+    wrapped.then(|| widest.ceil())
+}
+
 impl Render for Tooltip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let style = self.style.clone().unwrap_or_else(|| TooltipStyle::theme(theme));
         let (line, below) = text_lines(style.text_size * theme.line_height);
+        let wrapped = wrapped_text_width(&self.text, &style, window, cx);
         let boxed = div()
             .font_family(theme.font_family)
             .text_size(px(style.text_size))
@@ -318,7 +347,7 @@ impl Render for Tooltip {
             .pr(px(style.padding[2]))
             .pb(px(style.padding[3]))
             .max_w(px(style.max_width))
-            .child(div().pb(px(below)).child(self.text.clone()));
+            .child(div().pb(px(below)).when_some(wrapped, |d, w| d.w(px(w))).child(self.text.clone()));
         let pad = POINTER_OFFSET - GPUI_POINTER_GAP;
         div().when(self.at_pointer, |d| d.py(px(pad))).child(boxed.when(self.at_pointer, |b| b.relative().left(px(-GPUI_POINTER_GAP))))
     }
