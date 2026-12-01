@@ -78,15 +78,28 @@ uuid = { version = "1", features = ["v4", "serde"] }
 gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux", rev = "4a9e3cc6a11aab14259025462553d487041f4298" }
 
 [profile.dev]
-# GPUI is slow in unoptimized builds; optimize dependencies but keep our own crates fast to compile.
-opt-level = 1
+# Keep workspace crates at opt-level 0 for fast incremental UI rebuilds; hot imaging/rendering workspace crates and
+# third-party dependencies are optimized below so GPUI stays responsive.
+opt-level = 0
 # Full debug info made `target/` grow to 70+ GB on a developer machine (every rebuild of every test binary keeps its own
 # copy). Line tables are enough for backtraces and panics. Use `--profile debug-full` when a debugger needs variables.
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
-opt-level = 3
+opt-level = 2
 debug = false
+
+[profile.dev.package.sharex-imaging]
+opt-level = 2
+
+[profile.dev.package.sharex-render]
+opt-level = 2
+
+[profile.dev.package.sharex-photo-editor]
+opt-level = 2
+
+[profile.dev.package.sharex-pixel-editor]
+opt-level = 2
 
 # Full debug info for stepping through code in a debugger: cargo run --profile debug-full
 [profile.debug-full]
@@ -96,7 +109,7 @@ debug = true
 [profile.debug-full.package."*"]
 debug = true
 
-# CI builds and tests with nothing optimised and no debug info. Compiling every dependency at opt-level 3 (above, for
+# CI builds and tests with nothing optimised and no debug info. Compiling every dependency at opt-level 2+ (above, for
 # GPUI's speed when running locally) is what made cold CI runs take 35 to 43 minutes. Use: cargo test --profile ci.
 [profile.ci]
 inherits = "dev"
@@ -106,7 +119,30 @@ debug = false
 [profile.ci.package."*"]
 opt-level = 0
 
+[profile.ci.package.sharex-imaging]
+opt-level = 0
+
+[profile.ci.package.sharex-render]
+opt-level = 0
+
+[profile.ci.package.sharex-photo-editor]
+opt-level = 0
+
+[profile.ci.package.sharex-pixel-editor]
+opt-level = 0
+
+# Fast optimized build without cross-crate LTO, for day-to-day local deploys (`redeploy.sh`) and perf testing.
+[profile.release-fast]
+inherits = "release"
+lto = false
+incremental = true
+
 [profile.release]
+# Keep default parallel codegen-units (16) so ThinLTO and large crates like `sharex-app` compile across all cores.
 lto = "thin"
-codegen-units = 1
 strip = true
+
+# Maximum single-CGU ThinLTO for tagged public releases (`cargo build --profile dist`).
+[profile.dist]
+inherits = "release"
+codegen-units = 1

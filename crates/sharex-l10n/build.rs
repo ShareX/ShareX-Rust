@@ -5,7 +5,11 @@
 //! cross-referenced with the original ShareX sources. Every language gets a table with one slot per key, and
 //! every catalog a sorted name table for lookups by name (enum descriptions: `AfterCaptureTasks_DoOCR`).
 
-use std::{collections::BTreeMap, env, fs, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    env, fs,
+    path::Path,
+};
 
 /// Rust module name and the ShareX project whose `Localization` folder holds the catalog.
 const CATALOGS: &[(&str, &str)] = &[
@@ -36,6 +40,30 @@ fn parse(path: &Path) -> BTreeMap<String, String> {
         map.insert(name.to_string(), value.to_string());
     }
     map
+}
+
+fn push_slot(
+    blob: &mut String,
+    pool: &mut HashMap<String, (u32, u32)>,
+    slots: &mut Vec<u8>,
+    value: Option<&str>,
+) {
+    let (start, len) = match value {
+        Some(s) if !s.is_empty() => {
+            if let Some(&entry) = pool.get(s) {
+                entry
+            } else {
+                let start = u32::try_from(blob.len()).expect("l10n string blob exceeds u32::MAX");
+                let len = u32::try_from(s.len()).expect("l10n string exceeds u32::MAX");
+                blob.push_str(s);
+                pool.insert(s.to_owned(), (start, len));
+                (start, len)
+            }
+        }
+        _ => (0, 0),
+    };
+    slots.extend_from_slice(&start.to_le_bytes());
+    slots.extend_from_slice(&len.to_le_bytes());
 }
 
 fn main() {
@@ -117,40 +145,59 @@ fn main() {
         out.push_str("}\n\n");
     }
 
-    // Names per catalog, sorted (BTreeMap order), for binary search.
-    out.push_str("pub(crate) static NAMES: &[&[&str]] = &[\n");
-    for (catalog, _) in CATALOGS {
-        out.push_str("    &[");
-        for name in english[*catalog].keys() {
-            out.push_str(&format!("{name:?},"));
-        }
-        out.push_str("],\n");
-    }
-    out.push_str("];\n\n");
-
-    // tables[catalog][language][index]
-    out.push_str("pub(crate) static TABLES: &[&[&[Option<&str>]]] = &[\n");
+    // Names per catalog, sorted (BTreeMap order), packed into a deduplicated UTF-8 blob + (start, len) u32 LE slots.
+    let mut names_blob = String::new();
+    let mut names_pool: HashMap<String, (u32, u32)> = HashMap::new();
+    let mut names_slots: Vec<u8> = Vec::new();
+    let mut catalog_key_counts: Vec<usize> = Vec::with_capacity(CATALOGS.len());
+    let mut catalog_name_offsets: Vec<usize> = Vec::with_capacity(CATALOGS.len());
+    let mut name_slot_offset = 0usize;
     for (catalog, _) in CATALOGS {
         let en = &english[*catalog];
-        out.push_str("    &[\n        &[");
-        for value in en.values() {
-            out.push_str(&format!("Some({value:?}),"));
+        catalog_key_counts.push(en.len());
+        catalog_name_offsets.push(name_slot_offset);
+        for name in en.keys() {
+            push_slot(&mut names_blob, &mut names_pool, &mut names_slots, Some(name.as_str()));
         }
-        out.push_str("],\n");
+        name_slot_offset += en.len();
+    }
+
+    // String tables packed as [catalog][language][index] slots into a deduplicated UTF-8 blob, avoiding ~400k static
+    // `&str` pointer relocations and keeping `strings.rs` small for fast compilation.
+    let mut strings_blob = String::new();
+    let mut strings_pool: HashMap<String, (u32, u32)> = HashMap::new();
+    let mut strings_slots: Vec<u8> = Vec::new();
+    let mut catalog_slot_offsets: Vec<usize> = Vec::with_capacity(CATALOGS.len());
+    let mut slot_offset = 0usize;
+    let lang_count = 1 + languages.len();
+    for (catalog, _) in CATALOGS {
+        let en = &english[*catalog];
+        catalog_slot_offsets.push(slot_offset);
+        for value in en.values() {
+            push_slot(&mut strings_blob, &mut strings_pool, &mut strings_slots, Some(value.as_str()));
+        }
         for lang_map in languages.values() {
-            out.push_str("        &[");
             let translated = lang_map.get(*catalog);
             for name in en.keys() {
-                match translated.and_then(|m| m.get(name)).filter(|v| !v.is_empty()) {
-                    Some(v) => out.push_str(&format!("Some({v:?}),")),
-                    None => out.push_str("None,"),
-                }
+                let value = translated.and_then(|m| m.get(name)).filter(|v| !v.is_empty()).map(String::as_str);
+                push_slot(&mut strings_blob, &mut strings_pool, &mut strings_slots, value);
             }
-            out.push_str("],\n");
         }
-        out.push_str("    ],\n");
+        slot_offset += lang_count * en.len();
     }
-    out.push_str("];\n");
 
-    fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("strings.rs"), out).unwrap();
+    out.push_str(&format!("pub(crate) const CATALOG_KEY_COUNTS: &[usize] = &{catalog_key_counts:?};\n"));
+    out.push_str(&format!("pub(crate) const CATALOG_SLOT_OFFSETS: &[usize] = &{catalog_slot_offsets:?};\n"));
+    out.push_str(&format!("pub(crate) const CATALOG_NAME_OFFSETS: &[usize] = &{catalog_name_offsets:?};\n"));
+    out.push_str("pub(crate) static STRINGS_BLOB: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/strings.txt\"));\n");
+    out.push_str("pub(crate) static STRINGS_SLOTS: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/strings_slots.bin\"));\n");
+    out.push_str("pub(crate) static NAMES_BLOB: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/names.txt\"));\n");
+    out.push_str("pub(crate) static NAMES_SLOTS: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/names_slots.bin\"));\n");
+
+    let out_dir = Path::new(&env::var("OUT_DIR").unwrap()).to_path_buf();
+    fs::write(out_dir.join("strings.txt"), strings_blob).unwrap();
+    fs::write(out_dir.join("strings_slots.bin"), strings_slots).unwrap();
+    fs::write(out_dir.join("names.txt"), names_blob).unwrap();
+    fs::write(out_dir.join("names_slots.bin"), names_slots).unwrap();
+    fs::write(out_dir.join("strings.rs"), out).unwrap();
 }
