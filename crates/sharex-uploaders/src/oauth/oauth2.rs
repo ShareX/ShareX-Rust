@@ -74,6 +74,18 @@ pub fn build_authorization_url(
     url::with_query(&config.authorization_endpoint, &args)
 }
 
+/// Parses an OAuth 2.0 JSON token response, rejecting empty or `$DPAPIEncrypted$`-prefixed tokens.
+pub(crate) fn parse_token_response(text: &str) -> Option<OAuth2Token> {
+    let token = serde_json::from_str::<OAuth2Token>(text).ok()?;
+    if token.access_token.is_empty()
+        || crate::legacy_secrets::is_protected(&token.access_token)
+        || crate::legacy_secrets::is_protected(&token.refresh_token)
+    {
+        return None;
+    }
+    Some(token)
+}
+
 /// Exchanges an authorization `code` for an [`OAuth2Token`] (`grant_type=authorization_code`).
 pub fn exchange_code(
     job: &Job,
@@ -117,12 +129,9 @@ pub fn exchange_code(
         return false;
     }
 
-    let Ok(mut token) = serde_json::from_str::<OAuth2Token>(&resp.text) else {
+    let Some(mut token) = parse_token_response(&resp.text) else {
         return false;
     };
-    if token.access_token.is_empty() {
-        return false;
-    }
     if token.expires_in > 0 {
         token.update_expire_date();
     }
@@ -175,12 +184,9 @@ pub fn refresh_token(
         return false;
     }
 
-    let Ok(mut token) = serde_json::from_str::<OAuth2Token>(&resp.text) else {
+    let Some(mut token) = parse_token_response(&resp.text) else {
         return false;
     };
-    if token.access_token.is_empty() {
-        return false;
-    }
     if token.expires_in > 0 {
         token.update_expire_date();
     }
@@ -230,4 +236,18 @@ pub fn fetch_user_info(
         return None;
     }
     serde_json::from_str(&resp.text).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_token_response_rejects_dpapi_prefixed_tokens() {
+        assert!(parse_token_response(r#"{"access_token":"$DPAPIEncrypted$AQAA","refresh_token":"rt"}"#).is_none());
+        assert!(parse_token_response(r#"{"access_token":"at","refresh_token":"$DPAPIEncrypted$AQAA"}"#).is_none());
+        let ok = parse_token_response(r#"{"access_token":"at","refresh_token":"rt"}"#).unwrap();
+        assert_eq!(ok.access_token, "at");
+        assert_eq!(ok.refresh_token, "rt");
+    }
 }

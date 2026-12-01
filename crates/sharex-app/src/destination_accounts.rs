@@ -17,6 +17,7 @@ use serde_json::Value;
 use sharex_l10n::{tr, uploaders as s};
 use sharex_ui::settings::{Card, Row};
 use sharex_uploaders::instance_oauth::{self, PendingCode};
+use sharex_uploaders::legacy_secrets as legacy;
 use sharex_uploaders::oauth::{OAuth2Info, OAuthInfo, OAuthUserInfo};
 use sharex_uploaders::{Job, UploadersConfig, box_storage, file_hosts, image_hosts, imgur, mega, onedrive, shorteners, text_hosts};
 use std::rc::Rc;
@@ -729,8 +730,15 @@ fn mega_box(ui: &Entity<DestinationUiState>, page: &'static str, label: sharex_l
             let config = &mut AppState::get_mut(cx).uploaders;
             let stored = if password { &mut config.mega_password } else { &mut config.mega_email };
             if *stored != value {
-                *stored = value;
+                let protected_input = legacy::is_protected(&value);
+                if protected_input && (!password || !sharex_uploaders::sys::HAS_DPAPI) {
+                    return;
+                }
+                *stored = value.clone();
                 disconnect_mega(config);
+                if password && protected_input {
+                    config.legacy_secrets.mark_entered("/MegaPassword", &value);
+                }
                 ui.update(cx, |ui, _| ui.forget(page));
             }
         },
@@ -825,7 +833,7 @@ fn imageshack_card(page: &'static str, ui: &Entity<DestinationUiState>) -> Card 
                 }),
                 open_button(s::DestinationSettings_Public_profile, |cx| {
                     let name = AppState::get(cx).uploaders.image_shack_settings.username.clone().filter(|n| !n.trim().is_empty())?;
-                    Some(format!("https://imageshack.com/user/{name}"))
+                    Some(format!("https://imageshack.com/user/{}", sharex_uploaders::url::url_encode(name.trim(), false)))
                 }),
                 open_button(s::DestinationSettings_My_images, |_| Some("https://imageshack.com/my/images".into())),
             ]),

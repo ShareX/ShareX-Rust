@@ -333,7 +333,11 @@ pub fn imageshack_authenticate_at(
     let Ok(parsed) = serde_json::from_str::<ImageShackLoginResponse>(&resp.text) else {
         return false;
     };
-    if let Some(token) = parsed.result.map(|r| r.auth_token).filter(|t| !t.is_empty()) {
+    if let Some(token) = parsed
+        .result
+        .map(|r| r.auth_token)
+        .filter(|t| !t.is_empty() && !crate::legacy_secrets::is_protected(t))
+    {
         options.auth_token = Some(token);
         return true;
     }
