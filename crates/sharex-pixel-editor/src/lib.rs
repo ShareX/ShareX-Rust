@@ -27,7 +27,7 @@ pub mod gif;
 pub mod history;
 pub mod import;
 pub mod layers;
-pub mod net_errors;
+mod net_errors;
 pub mod painter;
 pub mod palette_file;
 pub mod palettes;

@@ -11,24 +11,25 @@ use std::io;
 use std::path::Path;
 
 /// `InvalidDataException()`'s message.
-pub const INVALID_DATA: &str = "Found invalid data while decoding.";
+pub(crate) const INVALID_DATA: &str = "Found invalid data while decoding.";
 
 /// The error C# shows for an image or palette it can't make sense of.
-pub fn invalid_data() -> anyhow::Error {
+pub(crate) fn invalid_data() -> anyhow::Error {
     anyhow::anyhow!(INVALID_DATA)
 }
 
 /// The message of the exception .NET's file methods throw for `error` on `path`: `FileNotFoundException`,
 /// `DirectoryNotFoundException`, `UnauthorizedAccessException` or the `IOException` of a file another program holds
-/// (Windows' sharing and lock violations). Anything else keeps the system's own text.
-pub fn io_message(error: &io::Error, path: &Path) -> String {
+/// (Windows' sharing violation). Anything else keeps the system's own text.
+fn io_message(error: &io::Error, path: &Path) -> String {
     let p = path.display();
     match error.kind() {
         io::ErrorKind::NotFound if path.parent().is_some_and(|d| !d.as_os_str().is_empty() && !d.exists()) => {
             format!("Could not find a part of the path '{p}'.")
         }
         io::ErrorKind::NotFound => format!("Could not find file '{p}'."),
-        io::ErrorKind::PermissionDenied => format!("Access to the path '{p}' is denied."),
+        // .NET reports a folder opened as a file as denied too.
+        io::ErrorKind::PermissionDenied | io::ErrorKind::IsADirectory => format!("Access to the path '{p}' is denied."),
         _ if crate::sys::is_sharing_violation(error) => {
             format!("The process cannot access the file '{p}' because it is being used by another process.")
         }
@@ -37,7 +38,7 @@ pub fn io_message(error: &io::Error, path: &Path) -> String {
 }
 
 /// [`io_message`] as an error.
-pub fn io_error(error: &io::Error, path: &Path) -> anyhow::Error {
+pub(crate) fn io_error(error: &io::Error, path: &Path) -> anyhow::Error {
     anyhow::anyhow!(io_message(error, path))
 }
 

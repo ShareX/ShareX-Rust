@@ -309,7 +309,8 @@ fn webp_frames(file: &[u8]) -> Result<Option<(i32, i32, Vec<WebpFrame<'_>>)>> {
         });
     }
     if !webp_demuxes(width, height, has_anim, &frames) {
-        bail!("the image cannot be opened");
+        // Skia gets no codec: `InvalidDataException`.
+        return Err(net_errors::invalid_data());
     }
     Ok(Some((width, height, frames)))
 }
@@ -653,5 +654,10 @@ mod tests {
         assert_eq!(load_image(&missing).err().map(|e| format!("{e:#}")), msg);
         // The image itself opens.
         assert!(load_image_bytes(&png, ".png", "t", "L").is_ok());
+        // An animated WebP libwebp's demuxer refuses (its frame outside the canvas).
+        let mut webp = animated_webp(1, 1);
+        let anmf = webp.windows(4).position(|w| w == b"ANMF").unwrap() + 8;
+        webp[anmf] = 10;
+        assert_eq!(invalid(load_image_bytes(&webp, ".webp", "t", "L")), msg);
     }
 }

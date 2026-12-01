@@ -1,12 +1,12 @@
 //! What differs between systems in the editor's core (AGENTS.md rule 7): only the file system's error codes.
 
-/// Whether a file system error is Windows' sharing or lock violation (another program has the file open), which .NET
-/// reports as an `IOException` naming the file. Other systems have no such error.
+/// Whether a file system error is Windows' sharing violation (another program has the file open), which .NET reports
+/// as an `IOException` naming the file. Other systems have no such error.
 pub(crate) fn is_sharing_violation(error: &std::io::Error) -> bool {
     #[cfg(windows)]
     {
-        // ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION.
-        matches!(error.raw_os_error(), Some(32 | 33))
+        // ERROR_SHARING_VIOLATION (.NET gives a lock violation the system's own message).
+        error.raw_os_error() == Some(32)
     }
     #[cfg(not(windows))]
     {
