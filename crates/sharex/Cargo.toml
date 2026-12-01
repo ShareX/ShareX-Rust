@@ -16,6 +16,7 @@ sharex-app.workspace = true
 sharex-core.workspace = true
 sharex-editor.workspace = true
 sharex-imaging.workspace = true
+sharex-ipc.workspace = true
 sharex-session.workspace = true
 sharex-theme.workspace = true
 sharex-ui.workspace = true
@@ -24,10 +25,6 @@ image.workspace = true
 log.workspace = true
 env_logger.workspace = true
 serde_json.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-# The single instance channel: a named pipe for the current user (`CreateNamedPipeW`, its DACL from the user's SID).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
