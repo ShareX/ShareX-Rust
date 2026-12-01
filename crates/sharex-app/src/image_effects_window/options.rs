@@ -282,7 +282,8 @@ impl ImageEffectsWindow {
             return;
         }
         // `ColorView IsAlphaVisible="True"`.
-        let picker = cx.new(|cx| ColorPicker::new(self.picked_color(row, stop), window, cx));
+        // In a `Button.Flyout` (ImageEffectOptionsPanel.axaml.cs:317, GradientOptionsPanel.axaml.cs:101).
+        let picker = cx.new(|cx| ColorPicker::new(self.picked_color(row, stop), window, cx).in_button_flyout());
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 let Some(prop) = this.editors.get(row).map(|e| e.prop) else { return };

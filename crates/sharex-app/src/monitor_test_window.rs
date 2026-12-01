@@ -355,7 +355,8 @@ impl MonitorTestWindow {
         // picker has no alpha bar either: one would only make the picker translucent while the pattern stays opaque.
         let color = rgba8(self.color(target));
         let picker = cx.new(|cx| {
-            let picker = ColorPicker::new(color, window, cx);
+            // In a `Button.Flyout` (MonitorTestWindow.axaml:134, :180, :194).
+            let picker = ColorPicker::new(color, window, cx).in_button_flyout();
             if target == ColorTarget::Rgb { picker.rgb_only() } else { picker.without_eyedropper() }
         });
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, _, cx| {
