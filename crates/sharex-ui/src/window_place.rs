@@ -23,7 +23,7 @@ pub(crate) struct DisplayMetrics {
 pub fn centered(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
     let bounds = Bounds::centered(display_id, size, cx);
     let Some(display) = display_id.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display()) else { return bounds };
-    let Some(metrics) = crate::sys::display_metrics(display.visible_bounds()) else { return bounds };
+    let Some(metrics) = crate::sys::display_metrics(display.id(), display.visible_bounds()) else { return bounds };
     let client = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     let (x, y) = centred_origin(metrics, client);
     Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), bounds.size)

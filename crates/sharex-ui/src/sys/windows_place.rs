@@ -1,7 +1,7 @@
 //! A display's work area, scale and window frame, for placing a window on it ([`crate::window_place`]).
 
 use crate::window_place::DisplayMetrics;
-use gpui::{Bounds, Pixels};
+use gpui::{Bounds, DisplayId, Pixels};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{LPARAM, RECT};
@@ -9,17 +9,20 @@ use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HD
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
 
-/// The metrics of the monitor whose work area GPUI reports as `visible`: GPUI's Windows backend gives a display's work
-/// area in device pixels divided by that monitor's effective DPI scale, so the monitor is the one that matches. The
-/// frame is what `AdjustWindowRectExForDpi` adds to a client area for a titled, resizable window at that DPI, which is
-/// what GPUI's windows measure (`WindowBorderOffset`: 16x39 at 100%).
-pub(crate) fn display_metrics(visible: Bounds<Pixels>) -> Option<DisplayMetrics> {
+/// The metrics of the monitor of `display`, whose work area GPUI reports as `visible`: GPUI's Windows backend gives a
+/// display's work area in device pixels divided by that monitor's effective DPI scale, so the monitor is the one that
+/// matches, and its display id is the monitor's handle, which is tried first (two monitors at different scales can
+/// have the same scaled work area). The frame is what `AdjustWindowRectExForDpi` adds to a client area for a titled,
+/// resizable window at that DPI, which is what GPUI's windows measure (`WindowBorderOffset`: 16x39 at 100%).
+pub(crate) fn display_metrics(display: DisplayId, visible: Bounds<Pixels>) -> Option<DisplayMetrics> {
     unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> windows_sys::core::BOOL {
         unsafe { &mut *(data as *mut Vec<HMONITOR>) }.push(monitor);
         1
     }
     let mut monitors: Vec<HMONITOR> = Vec::new();
     unsafe { EnumDisplayMonitors(null_mut(), null(), Some(collect), &mut monitors as *mut Vec<HMONITOR> as LPARAM) };
+    let own = u64::from(display) as usize;
+    monitors.sort_by_key(|m| *m as usize != own);
     monitors.into_iter().find_map(|monitor| {
         let mut info: MONITORINFO = unsafe { zeroed() };
         info.cbSize = size_of::<MONITORINFO>() as u32;

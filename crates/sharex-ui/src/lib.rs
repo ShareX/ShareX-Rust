@@ -115,12 +115,6 @@ pub fn pointer_left_window(window: &gpui::Window) -> bool {
     sys::pointer_left_window(window)
 }
 
-/// `v` rounded to whole device pixels at `scale` device pixels a pixel, as Avalonia's layout rounding does
-/// (`Math.Round`: halves to even).
-pub(crate) fn layout_round(v: f32, scale: f32) -> f32 {
-    (v * scale).round_ties_even() / scale
-}
-
 /// The bundled fonts.
 pub mod fonts {
     use gpui::App;

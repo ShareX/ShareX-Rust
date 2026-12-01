@@ -508,8 +508,9 @@ pub fn focus_ring_over_bars(p: &Palette) -> impl IntoElement {
     OverBars { palette: p.clone() }
 }
 
-/// Above the window's own content, its scroll bars included, and below its popups (2 and up).
-const OVER_BARS_PRIORITY: usize = 1;
+/// Above the window's own content, its scroll bars included, as the window's other focus rings
+/// (`focus::FocusMark`), and below its popups.
+const OVER_BARS_PRIORITY: usize = 0;
 
 struct OverBars {
     palette: Palette,
@@ -580,9 +581,11 @@ pub fn place_drop_down(anchor: Bounds<Pixels>, size: gpui::Size<Pixels>, viewpor
     gpui::point(popup_pixel(x, scale), popup_pixel(y.max(px(0.0)), scale))
 }
 
-/// `v` on the whole device pixel at or before it, as Avalonia places a popup window (see [`place_drop_down`]).
+/// `v` on the whole device pixel at or before it, as Avalonia places a popup window (see [`place_drop_down`]). A
+/// position GPUI laid out on a whole device pixel can come back a hair under it at a fractional scale (98 at 150% is
+/// 65.333336 pixels, 97.99999 again), so a thousandth of a pixel is allowed for before dropping the fraction.
 fn popup_pixel(v: Pixels, scale: f32) -> Pixels {
-    px((f32::from(v) * scale).floor() / scale)
+    px((f32::from(v) * scale + 1e-3).floor() / scale)
 }
 
 /// Adds a combo box's open `list` to `wrapper`, the element that holds the closed box as its first child: the list is
@@ -760,6 +763,11 @@ mod tests {
         // At 125%, 402.5 is device pixel 503.125, so 503 (402.4 logical).
         let (x, _) = at_scale(b(479.0, 147.0, 250.0, 32.0), 403.0, 184.0, 1.25);
         assert!((x - 402.4).abs() < 1e-3, "{x}");
+        // A box laid out on whole device pixels at 150% stays on them: its bottom at device pixel 98 is 65.333336
+        // pixels, which `* 1.5` gives back as 97.99999; the list still starts at 98, not 97.
+        let (_, y) = at_scale(b(479.0 * 2.0 / 3.0, 50.0 / 1.5, 250.0, 32.0), 250.0, 184.0, 1.5);
+        assert_eq!((y * 1.5).round(), 98.0, "{y}");
+        assert!((y * 1.5 - 98.0).abs() < 1e-3, "{y}");
     }
 
     #[test]

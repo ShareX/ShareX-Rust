@@ -61,17 +61,17 @@ pub(crate) fn prompt_for_new_path(
     }
 }
 
-/// The work area, scale and window frame of the display whose work area GPUI reports as `visible`, for placing a
+/// The work area, scale and window frame of the display `display`, whose work area GPUI reports as `visible`, for placing a
 /// window where the reference does ([`crate::window_place`]). Windows only: elsewhere a window's frame isn't known
 /// before it opens (and Wayland doesn't let a window place itself), so GPUI's own centring stays.
-pub(crate) fn display_metrics(visible: gpui::Bounds<gpui::Pixels>) -> Option<crate::window_place::DisplayMetrics> {
+pub(crate) fn display_metrics(display: gpui::DisplayId, visible: gpui::Bounds<gpui::Pixels>) -> Option<crate::window_place::DisplayMetrics> {
     #[cfg(windows)]
     {
-        windows_place::display_metrics(visible)
+        windows_place::display_metrics(display, visible)
     }
     #[cfg(not(windows))]
     {
-        let _ = visible;
+        let _ = (display, visible);
         None
     }
 }
