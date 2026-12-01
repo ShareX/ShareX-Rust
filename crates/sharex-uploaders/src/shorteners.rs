@@ -62,17 +62,15 @@ pub fn bitly_exchange_code_at(
     }
 
     // bit.ly returns form-urlencoded `access_token=...&login=...`, or JSON when requested.
-    let token_str = serde_json::from_str::<OAuth2Token>(&resp.text)
-        .ok()
+    let token_str = crate::oauth::oauth2::parse_token_response(&resp.text)
         .map(|t| t.access_token)
-        .filter(|t| !t.is_empty())
         .or_else(|| {
             resp.text.trim().split('&').find_map(|pair| {
                 let (k, v) = pair.split_once('=')?;
                 (url::url_decode(k) == "access_token").then(|| url::url_decode(v))
             })
         });
-    let Some(access_token) = token_str.filter(|t| !t.is_empty()) else {
+    let Some(access_token) = token_str.filter(|t| !t.is_empty() && !crate::legacy_secrets::is_protected(t)) else {
         return false;
     };
     info.token = Some(OAuth2Token { access_token, ..Default::default() });

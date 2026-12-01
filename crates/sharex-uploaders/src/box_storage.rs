@@ -67,12 +67,9 @@ pub fn exchange_code_at(
     if !resp.is_success() {
         return false;
     }
-    let Ok(mut token) = serde_json::from_str::<OAuth2Token>(&resp.text) else {
+    let Some(mut token) = crate::oauth::oauth2::parse_token_response(&resp.text) else {
         return false;
     };
-    if token.access_token.is_empty() {
-        return false;
-    }
     if token.expires_in > 0 {
         token.update_expire_date();
     }
@@ -113,12 +110,9 @@ pub fn refresh_token_at(
     if !resp.is_success() {
         return false;
     }
-    let Ok(mut token) = serde_json::from_str::<OAuth2Token>(&resp.text) else {
+    let Some(mut token) = crate::oauth::oauth2::parse_token_response(&resp.text) else {
         return false;
     };
-    if token.access_token.is_empty() {
-        return false;
-    }
     if token.expires_in > 0 {
         token.update_expire_date();
     }

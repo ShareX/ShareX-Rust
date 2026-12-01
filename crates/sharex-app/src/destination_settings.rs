@@ -108,12 +108,15 @@ impl DestinationUiState {
         self.closed
     }
 
-    /// The window closed: every in-flight sign-in or login request is cancelled.
+    /// The window closed: every in-flight sign-in or login request is cancelled and transient fields cleared.
     pub(crate) fn close(&mut self) {
         self.closed = true;
         for (_, cancel) in self.requests.values() {
             cancel.store(true, Ordering::Relaxed);
         }
+        self.fields.clear();
+        self.pending.clear();
+        self.invalidate_config();
     }
 
     /// The selected account of a list of `len` accounts.

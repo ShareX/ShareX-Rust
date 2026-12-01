@@ -4,17 +4,87 @@
 use std::path::Path;
 use std::process::Command;
 
+/// Validates that `raw` is a trimmed `http://` or `https://` URL with a non-empty host and no whitespace or control
+/// characters (`URLHelpers.OpenURL`).
+pub fn validate_open_url(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let rest = if trimmed.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")) {
+        &trimmed[7..]
+    } else if trimmed.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
+        &trimmed[8..]
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('\\') {
+        return None;
+    }
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let host = if host_port.starts_with('[') {
+        let end = host_port.find(']')?;
+        let after = &host_port[end + 1..];
+        if !after.is_empty() {
+            let port = after.strip_prefix(':')?;
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+        }
+        &host_port[..=end]
+    } else {
+        match host_port.rsplit_once(':') {
+            Some((h, port)) => {
+                if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                h
+            }
+            None => host_port,
+        }
+    };
+    if host.is_empty() || host == "[]" {
+        return None;
+    }
+    Some(trimmed)
+}
+
+/// Strips userinfo, path, query, and fragment from `raw` before logging, returning `<redacted>` if unparseable.
+pub fn redact_url_for_log(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return "<redacted>".into();
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return "<redacted>".into();
+    };
+    if scheme.is_empty() || !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
+        return "<redacted>".into();
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if host_port.is_empty() || host_port.contains('\\') {
+        return "<redacted>".into();
+    }
+    format!("{scheme}://{host_port}")
+}
+
 pub fn open_url(url: &str) {
+    let Some(valid) = validate_open_url(url) else {
+        log::warn!("refused to open invalid URL: {}", redact_url_for_log(url));
+        return;
+    };
     #[cfg(target_os = "windows")]
     let r = Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url])
+        .args(["url.dll,FileProtocolHandler", valid])
         .spawn();
     #[cfg(target_os = "macos")]
-    let r = Command::new("open").arg(url).spawn();
+    let r = Command::new("open").arg(valid).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let r = Command::new("xdg-open").arg(url).spawn();
+    let r = Command::new("xdg-open").arg(valid).spawn();
     if let Err(e) = r {
-        log::error!("cannot open {url}: {e}");
+        log::error!("cannot open {}: {e}", redact_url_for_log(valid));
     }
 }
 
@@ -45,5 +115,68 @@ pub fn show_in_explorer(path: &Path) {
         .spawn();
     if let Err(e) = result {
         log::error!("cannot show {}: {e}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_open_url_accepts_http_and_https_and_trims() {
+        assert_eq!(validate_open_url("https://getsharex.com"), Some("https://getsharex.com"));
+        assert_eq!(validate_open_url("  HTTP://Example.COM:8080/a/b?c=1#d  "), Some("HTTP://Example.COM:8080/a/b?c=1#d"));
+        assert_eq!(validate_open_url("Https://[::1]:3000/callback"), Some("Https://[::1]:3000/callback"));
+    }
+
+    #[test]
+    fn validate_open_url_rejects_unsafe_schemes_flags_and_controls() {
+        for bad in [
+            "",
+            "   ",
+            "file:///etc/passwd",
+            "ftp://example.com/file",
+            "javascript:alert(1)",
+            "ms-msdt:id",
+            r"\\attacker\share\payload.hta",
+            r"C:\Windows\System32\calc.exe",
+            "payload.lnk",
+            "-aCalculator",
+            "--args https://example.com",
+            "https://example.com/with space",
+            "https://example.com/with\nnewline",
+            "https://example.com/with\x00nul",
+            "https://example.com/with\x1bctrl",
+            "https://",
+            "https:///path",
+            "https://user@",
+            "https://:8080/path",
+            "https://example.com:abc/path",
+            "https://attacker\\share/path",
+            "abcdefé",
+            "abcdefgé",
+            "éhttp://example.com",
+        ] {
+            assert_eq!(validate_open_url(bad), None, "expected rejection for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn redact_url_for_log_strips_userinfo_path_query_and_fragment() {
+        assert_eq!(
+            redact_url_for_log("https://user:secret@api.example.com:8443/oauth/callback?code=abc&state=xyz#frag"),
+            "https://api.example.com:8443"
+        );
+        assert_eq!(redact_url_for_log("http://example.com?token=secret"), "http://example.com");
+        assert_eq!(redact_url_for_log("https://example.com/a/b"), "https://example.com");
+        assert_eq!(
+            redact_url_for_log("https://imgur.com/delete/SECRET_DELETE_HASH"),
+            "https://imgur.com"
+        );
+        assert_eq!(redact_url_for_log("file:///etc/passwd"), "<redacted>");
+        assert_eq!(redact_url_for_log("-aCalculator"), "<redacted>");
+        assert_eq!(redact_url_for_log("not a url"), "<redacted>");
+        assert_eq!(redact_url_for_log("https://user@"), "<redacted>");
+        assert_eq!(redact_url_for_log("https://attacker\\share/path"), "<redacted>");
     }
 }

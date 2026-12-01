@@ -132,6 +132,7 @@ impl AppState {
         let path = self.paths.uploaders_config_file(self.config.custom_uploaders_config_path.as_deref().unwrap_or(""));
         if let Err(e) = self.uploaders.save(&path, Some(&backup)) {
             log::error!("saving uploader settings failed: {e:#}");
+            self.save_failure = Some(save_failure_message(&e));
         }
     }
 
@@ -187,6 +188,24 @@ mod tests {
         let hk_mode = std::fs::metadata(&hk_cfg).unwrap().permissions().mode() & 0o777;
         assert_eq!(app_mode, 0o600, "ApplicationConfig.json must be owner-only");
         assert_eq!(hk_mode, 0o600, "HotkeysConfig.json must be owner-only");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_uploaders_records_save_failure_on_error() {
+        let dir = std::env::temp_dir().join(format!("sharex-app-state-uploaders-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let paths = AppPaths { personal_folder: dir.clone(), portable: false, sandbox: false };
+        let mut state = AppState::load(paths.clone());
+        // Make the target UploadersConfig path a directory so saving fails cleanly.
+        let uploaders_path = paths.uploaders_config_file("");
+        std::fs::create_dir_all(&uploaders_path).unwrap();
+
+        state.save_uploaders();
+        assert!(state.save_failure.is_some(), "expected save_uploaders failure to surface");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

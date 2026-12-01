@@ -63,7 +63,10 @@ pub fn pastebin_login_at(
             && resp.is_success()
         {
             let trimmed = resp.text.trim();
-            if !trimmed.is_empty() && !trimmed.starts_with("Bad API request") {
+            if !trimmed.is_empty()
+                && !trimmed.starts_with("Bad API request")
+                && !crate::legacy_secrets::is_protected(trimmed)
+            {
                 settings.user_key = Some(trimmed.to_string());
                 return true;
             }

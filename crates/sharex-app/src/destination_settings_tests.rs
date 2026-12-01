@@ -122,6 +122,23 @@ fn close_cancels_all_in_flight_page_requests() {
 }
 
 #[test]
+fn close_clears_transient_fields_pending_signins_and_cached_config() {
+    use crate::destination_accounts::Pending;
+    use sharex_uploaders::oauth::OAuthInfo;
+
+    let mut ui = super::DestinationUiState::default();
+    let config = sharex_uploaders::UploadersConfig { mega_password: "secret-pw".into(), ..Default::default() };
+    let _ = ui.config_json(&config);
+    ui.set_field("mega", "password", "typed-secret".into());
+    ui.set_pending("flickr", Pending::OAuth1(OAuthInfo::default()));
+
+    ui.close();
+    assert!(ui.field("mega", "password").is_empty());
+    assert!(ui.pending("flickr").is_none());
+    assert!(ui.config_json.borrow().is_none());
+}
+
+#[test]
 fn config_json_is_cached_across_reads_and_invalidated_on_mutation() {
     let mut ui = super::DestinationUiState::default();
     let mut config = sharex_uploaders::UploadersConfig { immich_url: "https://one.example".into(), ..Default::default() };

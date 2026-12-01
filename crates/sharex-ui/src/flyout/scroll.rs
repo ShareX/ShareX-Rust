@@ -96,14 +96,6 @@ pub(super) fn reveal(scrolled: f32, row: (f32, f32), view: (f32, f32)) -> Option
     }
 }
 
-/// Where row `index` starts in the items (`row_heights` the height of each row, after the 4px scroller margin):
-/// what a menu that opens with that row focused scrolls to. Before the popup is laid out its viewport is empty, so
-/// `BringIntoView` puts the row at the top: a submenu opened from the keyboard opens scrolled 4px, with its up
-/// button showing, when its items don't fit.
-pub(super) fn row_top(row_heights: impl IntoIterator<Item = f32>, index: usize) -> f32 {
-    4.0 + row_heights.into_iter().take(index).sum::<f32>()
-}
-
 /// A button's colours: `RepeatButtonBackgroundPointerOver` (the base colour at 10%) under the pointer,
 /// `RepeatButtonBackgroundPressed` (`SystemBaseMediumLowColor`, the base colour at 40%) pressed, and the chevron in
 /// `ScrollBarButtonArrowForeground` (`SystemBaseHighColor`) in every state. At rest the button is transparent.
@@ -213,9 +205,14 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_opened_focused_scrolls_to_the_rows_top() {
-        assert_eq!(row_top([28.0; 40], 0), 4.0);
-        assert_eq!(row_top([28.0, 9.0, 28.0], 2), 4.0 + 37.0);
+    fn a_submenu_opened_from_the_keyboard_shows_only_its_down_button() {
+        // The C# tray's Workflows submenu with 60 workflows, 28px rows in the 1030px it has between its borders
+        // (#960): it opens at the top with its first row focused and only the down button, and the up button comes
+        // once it has scrolled.
+        let extent = 8.0 + 60.0 * 28.0;
+        assert_eq!(Buttons::new(0.0, extent, 1030.0, NONE, None), DOWN);
+        assert_eq!(Buttons::new(0.0, extent, 1030.0, DOWN, None), DOWN);
+        assert_eq!(Buttons::new(31.0, extent, 1030.0, DOWN, None), BOTH);
     }
 
     #[test]

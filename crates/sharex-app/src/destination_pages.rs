@@ -12,6 +12,7 @@ use serde_json::Value;
 use sharex_icons::app as i;
 use sharex_l10n::uploaders as s;
 use sharex_uploaders::UploadersConfig;
+use sharex_uploaders::legacy_secrets as legacy;
 
 /// What a property holds, which decides its editor (`CreateEditor`).
 #[derive(Clone, Copy, Debug)]
@@ -103,20 +104,27 @@ impl Accounts {
         self.clamp_selections(config);
     }
 
-    /// Duplicate: a copy of account `index` at the end of the list.
+    /// Duplicate: a copy of account `index` at the end of the list, carrying any remembered secret provenance.
     pub fn duplicate(self, config: &mut UploadersConfig, index: usize) {
-        match self {
+        let dest_index = match self {
             Accounts::Ftp => {
-                if let Some(copy) = config.ftp_account_list.get(index).cloned() {
-                    config.ftp_account_list.push(copy);
-                }
+                let Some(copy) = config.ftp_account_list.get(index).cloned() else {
+                    return;
+                };
+                let dest = config.ftp_account_list.len();
+                config.ftp_account_list.push(copy);
+                dest
             }
             Accounts::SharedFolder => {
-                if let Some(copy) = config.localhost_account_list.get(index).cloned() {
-                    config.localhost_account_list.push(copy);
-                }
+                let Some(copy) = config.localhost_account_list.get(index).cloned() else {
+                    return;
+                };
+                let dest = config.localhost_account_list.len();
+                config.localhost_account_list.push(copy);
+                dest
             }
-        }
+        };
+        config.legacy_secrets.duplicate_list_item(self.property(), index, dest_index);
         self.clamp_selections(config);
     }
 
@@ -955,6 +963,20 @@ fn json_pointer(path: &[Step]) -> String {
 /// of the wrong type is refused and nothing changes. Untouched encrypted values from the loaded file stay, while the
 /// edited field's remembered pointer is dropped so clearing an unreadable `$DPAPIEncrypted$` field never resurrects it.
 pub fn set(config: &mut UploadersConfig, path: &[Step], value: Value) -> Result<(), String> {
+    set_with(config, path, value, sharex_uploaders::sys::HAS_DPAPI)
+}
+
+fn set_with(config: &mut UploadersConfig, path: &[Step], value: Value, has_dpapi: bool) -> Result<(), String> {
+    let pointer = json_pointer(path);
+    let entered_protected = match &value {
+        Value::String(s) if legacy::is_protected(s) => {
+            if !has_dpapi || !legacy::is_encrypted_pointer(&pointer) {
+                return Err("Values starting with $DPAPIEncrypted$ cannot be stored here.".into());
+            }
+            Some(s.clone())
+        }
+        _ => None,
+    };
     let mut json = json_of(config).map_err(|e| e.to_string())?;
     let (last, parents) = path.split_last().ok_or("empty path")?;
     let mut target = &mut json;
@@ -974,7 +996,10 @@ pub fn set(config: &mut UploadersConfig, path: &[Step], value: Value) -> Result<
     }
     let mut next: UploadersConfig = serde_json::from_value(json).map_err(|e| e.to_string())?;
     let mut legacy = std::mem::take(&mut config.legacy_secrets);
-    legacy.forget_pointer(&json_pointer(path));
+    legacy.forget_pointer(&pointer);
+    if let Some(entered) = entered_protected {
+        legacy.mark_entered(&pointer, &entered);
+    }
     next.legacy_secrets = legacy;
     *config = next;
     Ok(())

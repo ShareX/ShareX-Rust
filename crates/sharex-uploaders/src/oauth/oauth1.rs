@@ -20,13 +20,27 @@ pub const PARAM_VERIFIER: &str = "oauth_verifier";
 pub const PARAM_CALLBACK: &str = "oauth_callback";
 
 /// Signed OAuth 1.0a request output: query URL, `Authorization: OAuth ...` header, and parameter map.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SignedOAuth1Request {
     pub url: String,
     pub authorization_header: String,
     pub signature: String,
     pub signature_base: String,
     pub parameters: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for SignedOAuth1Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::oauth::redact_str;
+        let params: BTreeMap<&str, &str> = self.parameters.iter().map(|(k, v)| (k.as_str(), redact_str(v))).collect();
+        f.debug_struct("SignedOAuth1Request")
+            .field("url", &redact_str(&self.url))
+            .field("authorization_header", &redact_str(&self.authorization_header))
+            .field("signature", &redact_str(&self.signature))
+            .field("signature_base", &redact_str(&self.signature_base))
+            .field("parameters", &params)
+            .finish()
+    }
 }
 
 /// Normalizes a URL per RFC 5849 §3.4.1.2 (`OAuthManager.NormalizeUrl`):
@@ -194,11 +208,15 @@ pub fn parse_request_token_response(
 ) -> Option<String> {
     let pairs = parse_form_pairs(request_token_response);
     let token = pairs.get(PARAM_TOKEN)?;
-    if token.is_empty() {
+    if token.is_empty() || crate::legacy_secrets::is_protected(token) {
+        return None;
+    }
+    let secret = pairs.get(PARAM_TOKEN_SECRET);
+    if secret.is_some_and(|s| crate::legacy_secrets::is_protected(s)) {
         return None;
     }
     oauth.auth_token = token.clone();
-    if let Some(secret) = pairs.get(PARAM_TOKEN_SECRET) {
+    if let Some(secret) = secret {
         oauth.auth_secret = secret.clone();
     }
     let mut url = format!("{authorize_url}?{PARAM_TOKEN}={}", url::url_encode(token, false));
@@ -214,7 +232,11 @@ pub fn parse_access_token_response(access_token_response: &str, oauth: &mut OAut
     let pairs = parse_form_pairs(access_token_response);
     let token = pairs.get(PARAM_TOKEN)?;
     let secret = pairs.get(PARAM_TOKEN_SECRET)?;
-    if token.is_empty() || secret.is_empty() {
+    if token.is_empty()
+        || secret.is_empty()
+        || crate::legacy_secrets::is_protected(token)
+        || crate::legacy_secrets::is_protected(secret)
+    {
         return None;
     }
     oauth.user_token = token.clone();
@@ -294,4 +316,54 @@ fn parse_form_pairs(body: &str) -> BTreeMap<String, String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oauth1_parsers_reject_dpapi_prefixed_tokens_and_secrets() {
+        let mut oauth = OAuthInfo::default();
+        assert_eq!(
+            parse_request_token_response("oauth_token=$DPAPIEncrypted$AQAA&oauth_token_secret=sec", &mut oauth, "https://a/auth", None),
+            None
+        );
+        assert_eq!(
+            parse_request_token_response("oauth_token=tok&oauth_token_secret=$DPAPIEncrypted$AQAA", &mut oauth, "https://a/auth", None),
+            None
+        );
+        assert!(oauth.auth_token.is_empty() && oauth.auth_secret.is_empty());
+
+        assert_eq!(
+            parse_access_token_response("oauth_token=$DPAPIEncrypted$AQAA&oauth_token_secret=sec", &mut oauth),
+            None
+        );
+        assert_eq!(
+            parse_access_token_response("oauth_token=tok&oauth_token_secret=$DPAPIEncrypted$AQAA", &mut oauth),
+            None
+        );
+        assert!(oauth.user_token.is_empty() && oauth.user_secret.is_empty());
+
+        let pairs = parse_access_token_response("oauth_token=tok&oauth_token_secret=sec", &mut oauth).unwrap();
+        assert_eq!(pairs.get(PARAM_TOKEN).map(String::as_str), Some("tok"));
+        assert_eq!(oauth.user_token, "tok");
+        assert_eq!(oauth.user_secret, "sec");
+    }
+
+    #[test]
+    fn signed_oauth1_request_debug_redacts_secrets() {
+        let req = SignedOAuth1Request {
+            url: "https://api.example.com/oauth?oauth_signature=SECRET_SIG".into(),
+            authorization_header: r#"OAuth oauth_signature="SECRET_HDR""#.into(),
+            signature: "SECRET_SIG_FIELD".into(),
+            signature_base: "GET&https%3A%2F%2Fapi.example.com&SECRET_BASE".into(),
+            parameters: BTreeMap::from([(PARAM_TOKEN.into(), "SECRET_TOKEN".into())]),
+        };
+        let dbg = format!("{req:?}");
+        for secret in ["SECRET_SIG", "SECRET_HDR", "SECRET_SIG_FIELD", "SECRET_BASE", "SECRET_TOKEN"] {
+            assert!(!dbg.contains(secret), "SignedOAuth1Request Debug leaked {secret}: {dbg}");
+        }
+        assert!(dbg.contains("<redacted>"), "{dbg}");
+    }
 }
