@@ -1087,21 +1087,23 @@ impl UploadersConfig {
 
     pub fn save(&mut self, path: &std::path::Path, backup_folder: Option<&std::path::Path>) -> anyhow::Result<()> {
         self.application_version = sharex_core::settings::SHAREX_VERSION.into();
-        if self.legacy_secrets.is_empty() {
+        if self.legacy_secrets.is_empty() && !cfg!(target_os = "windows") {
             // The legacy file keeps its OAuth secrets and tokens, as C# ShareX writes them (SC-01).
             let _legacy = crate::oauth::legacy_file_guard();
-            return sharex_core::settings::save(self, path, backup_folder);
+            return sharex_core::settings::save_private(self, path, backup_folder);
         }
         let file = self.as_saved()?;
         let _legacy = crate::oauth::legacy_file_guard();
-        sharex_core::settings::save(&file, path, backup_folder)
+        sharex_core::settings::save_private(&file, path, backup_folder)
     }
 
     /// The settings as `UploadersConfig.json` holds them: the values the file held encrypted by legacy ShareX are
-    /// the encrypted values again, unless the user changed them. Serialize it with
+    /// the encrypted values again, unless the user changed them. On Windows the values C# saves encrypted are
+    /// encrypted again, so a password or a token that was entered is never written in plain text. Serialize it with
     /// [`crate::oauth::legacy_file_guard`] held, as [`Self::save`] and the settings export do.
     pub fn as_saved(&self) -> serde_json::Result<Self> {
-        if self.legacy_secrets.is_empty() {
+        if self.legacy_secrets.is_empty() && !cfg!(target_os = "windows") {
+            // Nothing to write back and nothing to encrypt: the settings as they are.
             return Ok(self.clone());
         }
         crate::legacy_secrets::as_saved(self)
@@ -1141,8 +1143,56 @@ mod tests {
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved["MegaPassword"], blob);
         assert_eq!(saved["FTPAccountList"][0]["Password"], blob);
-        assert_eq!(saved["EmailPassword"], "entered again");
+        if cfg!(windows) {
+            // The value that was entered is encrypted, as C# writes it.
+            let written = saved["EmailPassword"].as_str().unwrap();
+            assert!(written.starts_with("$DPAPIEncrypted$"), "{written}");
+            assert!(!written.contains("entered again"), "{written}");
+        } else {
+            assert_eq!(saved["EmailPassword"], "entered again");
+        }
         assert_eq!(saved["MegaEmail"], "a@b.c");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file that holds the passwords and tokens is readable by its owner only.
+    #[cfg(unix)]
+    #[test]
+    fn the_uploaders_config_file_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!("sharex-uploaders-mode-{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("UploadersConfig.json");
+        let backup = dir.join("Backup");
+        let mut cfg = UploadersConfig::default();
+        cfg.mega_password = "secret".into();
+        cfg.save(&path, Some(&backup)).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the file another user can read");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// On Windows the values C# saves encrypted are encrypted again, so the file holds no password in plain text and
+    /// C# ShareX can read it.
+    #[cfg(windows)]
+    #[test]
+    fn the_saved_file_holds_no_password_in_plain_text() {
+        let dir = std::env::temp_dir().join(format!("sharex-uploaders-plain-{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("UploadersConfig.json");
+        let mut cfg = UploadersConfig::default();
+        cfg.mega_password = "the password".into();
+        cfg.ftp_account_list[0].password = Some("the ftp password".into());
+        cfg.save(&path, None).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("the password"), "the password is in plain text");
+        assert!(!text.contains("the ftp password"), "the ftp password is in plain text");
+        assert!(text.contains("$DPAPIEncrypted$"), "no value is encrypted");
+        // The file reads back: the values are decrypted again.
+        let loaded = UploadersConfig::load(&path, None);
+        assert_eq!(loaded.mega_password, "the password");
+        assert_eq!(loaded.ftp_account_list[0].password.as_deref(), Some("the ftp password"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
