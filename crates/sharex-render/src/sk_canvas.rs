@@ -44,7 +44,9 @@ pub struct Canvas {
     height: u32,
     pixels: Vec<Pm>,
     clip: Clip,
-    saved: Vec<Clip>,
+    saved: Vec<(Clip, bool)>,
+    /// Whether the clip covers nothing.
+    empty: bool,
     /// Whether the pixels are unpremultiplied (`SKAlphaType.Unpremul`).
     unpremul: bool,
 }
@@ -209,7 +211,7 @@ impl Canvas {
     pub fn from_pixels(width: u32, height: u32, pixels: Vec<Pm>) -> Self {
         assert_eq!(pixels.len(), width as usize * height as usize, "one pixel each");
         let device = IntRect::from_xywh(0, 0, width.max(1), height.max(1)).expect("size");
-        Canvas { width, height, pixels, clip: Clip::Rect(device), saved: Vec::new(), unpremul: false }
+        Canvas { width, height, pixels, clip: Clip::Rect(device), saved: Vec::new(), empty: false, unpremul: false }
     }
 
     /// A transparent canvas over an unpremultiplied bitmap: its pixels are straight red, green, blue, alpha.
@@ -288,20 +290,27 @@ impl Canvas {
             .iter()
             .enumerate()
             .filter(|(_, p)| p.alpha() != 0)
-            .map(|(i, p)| Write { x: (l + i as i64 % pw) as i32, y: (t + i as i64 / pw) as i32, alpha: p.alpha(), op: Op::Pair })
+            // The antialiased hairline mostly blits pairs (`blitAntiH2`, `blitAntiV2`); the aliased one blits runs.
+            .map(|(i, p)| Write {
+                x: (l + i as i64 % pw) as i32,
+                y: (t + i as i64 / pw) as i32,
+                alpha: p.alpha(),
+                op: if anti_alias { Op::Pair } else { Op::Run },
+            })
             .filter(|w| w.x >= 0 && w.y >= 0 && (w.x as u32) < self.width && (w.y as u32) < self.height)
             .collect()
     }
 
     /// `SKCanvas.Save`.
     pub fn save(&mut self) {
-        self.saved.push(self.clip.clone());
+        self.saved.push((self.clip.clone(), self.empty));
     }
 
     /// `SKCanvas.Restore`: back to the clip at the matching save (nothing without one).
     pub fn restore(&mut self) {
-        if let Some(c) = self.saved.pop() {
+        if let Some((c, empty)) = self.saved.pop() {
             self.clip = c;
+            self.empty = empty;
         }
     }
 
@@ -310,7 +319,14 @@ impl Canvas {
     /// multiplied into it (`SkAAClip::op`, `SkMulDiv255Round`).
     pub fn clip_path(&mut self, path: &SkPath, rule: FillRule) {
         let (w, h) = (self.width, self.height);
-        let mask = scan::clip_sk_path_mask(path, rule, false, w, h);
+        if w == 0 || h == 0 {
+            return;
+        }
+        let within = match &self.clip {
+            Clip::Rect(r) => *r,
+            Clip::Aa { bounds, .. } => *bounds,
+        };
+        let mask = scan::clip_sk_path_mask_within(path, rule, false, w, h, within);
         let (alpha, bounds) = match &self.clip {
             Clip::Rect(r) => {
                 let mut alpha = mask;
@@ -338,14 +354,23 @@ impl Canvas {
             }
         }
         self.clip = match IntRect::from_ltrb(l, t, r, b) {
+            // A clip covering all of its bounds is a rectangle again (`SkRasterClip::updateCacheAndReturnNonEmpty`
+            // with `SkAAClip::isRect`): no `SkAAClipBlitter` after that.
+            Some(bounds)
+                if (bounds.top()..bounds.bottom())
+                    .all(|y| (bounds.left()..bounds.right()).all(|x| alpha[(y as u32 * w + x as u32) as usize] == 255)) =>
+            {
+                Clip::Rect(bounds)
+            }
             Some(bounds) => Clip::Aa { bounds, alpha },
             None => Clip::Aa { bounds: IntRect::from_xywh(0, 0, 1, 1).expect("size"), alpha: vec![0; alpha.len()] },
         };
+        self.empty = matches!(&self.clip, Clip::Aa { alpha, .. } if alpha.iter().all(|&a| a == 0));
     }
 
-    /// Whether everything is clipped away.
+    /// Whether nothing can be drawn: an empty bitmap, or everything clipped away.
     fn clipped_out(&self) -> bool {
-        matches!(&self.clip, Clip::Aa { alpha, .. } if alpha.iter().all(|&a| a == 0))
+        self.width == 0 || self.height == 0 || self.empty
     }
 
     /// `SKCanvas.DrawPath(path, paint)` with a fill paint of `color` (straight red, green, blue, alpha), Source Over.
@@ -397,6 +422,32 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_canvas_draws_nothing() {
+        let mut rect = SkPath::new();
+        rect.add_rect(0.0, 0.0, 10.0, 10.0, 0);
+        for (w, h) in [(0, 10), (10, 0)] {
+            let mut c = Canvas::new(w, h);
+            c.clip_path(&rect, FillRule::Winding);
+            c.fill_path(&rect, FillRule::Winding, [200, 100, 50, 255], true);
+            c.stroke_path(&rect, &tiny_skia::Stroke { width: 3.0, ..Default::default() }, [0, 0, 0, 255], true);
+            assert!(c.pixels().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_whole_pixel_rectangle_clip_is_a_rectangle() {
+        let mut c = Canvas::new(40, 40);
+        let mut rect = SkPath::new();
+        rect.add_rect(10.0, 10.0, 30.0, 30.0, 0);
+        c.clip_path(&rect, FillRule::Winding);
+        assert!(matches!(c.clip, Clip::Rect(r) if r == IntRect::from_ltrb(10, 10, 30, 30).unwrap()));
+        let mut circle = SkPath::new();
+        circle.add_circle(20.0, 20.0, 8.0);
+        c.clip_path(&circle, FillRule::Winding);
+        assert!(matches!(c.clip, Clip::Aa { .. }));
+    }
 
     #[test]
     fn blitter_formulas_keep_full_and_empty_coverage() {

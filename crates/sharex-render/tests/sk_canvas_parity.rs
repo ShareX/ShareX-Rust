@@ -98,6 +98,26 @@ fn draw(unpremul: bool) -> Vec<[u8; 4]> {
         shape(&mut canvas, &mut g, i);
         i += 1;
     }
+    // A whole-pixel rectangle clip, then a circle within it, with a translucent rectangle that crosses it.
+    canvas.save();
+    let mut clip = SkPath::new();
+    clip.add_rect(12.0, 8.0, W as f32 - 12.0, H as f32 - 8.0, 0);
+    canvas.clip_path(&clip, FillRule::Winding);
+    for _ in 0..10 {
+        shape(&mut canvas, &mut g, i);
+        i += 1;
+    }
+    let mut clip = SkPath::new();
+    clip.add_circle(W as f32 / 2.0, H as f32 / 2.0, 50.0);
+    canvas.clip_path(&clip, FillRule::Winding);
+    let mut cross = SkPath::new();
+    cross.add_rect(30.5, 0.0, 200.0, 200.0, 0);
+    canvas.fill_path(&cross, FillRule::Winding, [200, 100, 50, 128], true);
+    for _ in 0..12 {
+        shape(&mut canvas, &mut g, i);
+        i += 1;
+    }
+    canvas.restore();
     canvas.into_pixels()
 }
 

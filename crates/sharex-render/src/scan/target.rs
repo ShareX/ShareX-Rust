@@ -49,6 +49,8 @@ pub struct Target {
     /// left or right side). That wrapper has no `blitAntiH2`, so a pair goes through its `blitAntiH` as runs, and it
     /// turns a clipped `blitAntiRect`'s cut side to 255. Only the `masked` record depends on it.
     pub rect_clipped: bool,
+    /// The clip's bounds, which `SkRectClipBlitter` cuts to: the device unless the draw sets a smaller one.
+    pub clip_rect: IntRect,
     /// Every write on the device in order, when `Some`.
     pub log: Option<Vec<Write>>,
 }
@@ -73,8 +75,18 @@ impl Target {
             data: vec![0; n],
             masked: track_masks.then(|| vec![false; n]),
             rect_clipped: false,
+            clip_rect: IntRect::from_xywh(0, 0, width.max(1) as u32, height.max(1) as u32).expect("size"),
             log: None,
         }
+    }
+
+    /// A `width` x `height` device that stores no pixels and only logs its writes.
+    pub fn log_only(width: i32, height: i32) -> Self {
+        let mut t = Self::window(width, height, IntRect::from_xywh(0, 0, 1, 1).expect("size"), false);
+        t.cols = 0;
+        t.data = Vec::new();
+        t.log = Some(Vec::new());
+        t
     }
 
     /// One pixel at coverage `c`: the opaque white source scaled to `c`, then Source Over in the 8-bit pipeline,
@@ -148,8 +160,9 @@ impl Target {
             return self.blit_anti_rect_unclipped(x, y, width, height, left_alpha, right_alpha);
         }
         // `SkRectClipBlitter::blitAntiRect`: the rectangle is `width + 2` wide; a side cut by the clip becomes 255.
-        let (l, t) = (x.max(0), y.max(0));
-        let (r, b) = ((x + width + 2).min(self.width), (y + height).min(self.height));
+        let c = self.clip_rect;
+        let (l, t) = (x.max(c.left()), y.max(c.top()));
+        let (r, b) = ((x + width + 2).min(c.right()), (y + height).min(c.bottom()));
         if l >= r || t >= b {
             return;
         }

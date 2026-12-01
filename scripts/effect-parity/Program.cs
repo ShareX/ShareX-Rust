@@ -152,6 +152,27 @@ static class Program
                 for (int k = 0; k < 15; k++) Shape(canvas, i++);
                 canvas.Restore();
                 for (int k = 0; k < 10; k++) Shape(canvas, i++);
+                // A whole-pixel rectangle clip, then a circle within it, with a translucent rectangle that crosses it.
+                canvas.Save();
+                using (var clip = new SKPath())
+                {
+                    clip.AddRect(new SKRect(12, 8, W - 12, H - 8));
+                    canvas.ClipPath(clip, SKClipOperation.Intersect, true);
+                }
+                for (int k = 0; k < 10; k++) Shape(canvas, i++);
+                using (var clip = new SKPath())
+                {
+                    clip.AddCircle(W / 2f, H / 2f, 50);
+                    canvas.ClipPath(clip, SKClipOperation.Intersect, true);
+                }
+                using (var cross = new SKPath())
+                {
+                    cross.AddRect(new SKRect(30.5f, 0, 200, 200));
+                    using var paint = new SKPaint { Color = new SKColor(200, 100, 50, 128), IsAntialias = true };
+                    canvas.DrawPath(cross, paint);
+                }
+                for (int k = 0; k < 12; k++) Shape(canvas, i++);
+                canvas.Restore();
             }
             byte[] bgra = bitmap.Bytes;
             byte[] rgba = new byte[bgra.Length];

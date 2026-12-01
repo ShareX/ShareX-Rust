@@ -243,6 +243,7 @@ fn draw(path: &Path, facts: Facts, rule: FillRule, inverse: bool, anti_alias: bo
     // `SkScanClipper`: an `SkRectClipBlitter` when the clip cuts the path's bounds on the left or the right. Only the
     // record of masked pixels and the write log depend on it, so a plain A8 fill leaves it off.
     t.rect_clipped = (t.masked.is_some() || t.log.is_some()) && (clip.left() > ir.left() || clip.right() < ir.right());
+    t.clip_rect = clip;
     if inverse && ir.top() > clip.top() {
         t.blit_rect(clip.left(), clip.top(), clip.width() as i32, ir.top() - clip.top());
     }
@@ -261,16 +262,23 @@ fn draw(path: &Path, facts: Facts, rule: FillRule, inverse: bool, anti_alias: bo
 /// inverse fill) with `forceRLE`, which keeps small paths off the mask blitters, so the edge pixels can come out a
 /// level or two from a fill of the same path ([`fill_sk_path_mask`]).
 pub fn clip_sk_path_mask(path: &SkPath, rule: FillRule, inverse: bool, width: u32, height: u32) -> Vec<u8> {
+    let (w, h) = (width.max(1).min(i32::MAX as u32), height.max(1).min(i32::MAX as u32));
+    clip_sk_path_mask_within(path, rule, inverse, width, height, IntRect::from_xywh(0, 0, w, h).expect("device"))
+}
+
+/// [`clip_sk_path_mask`] within the current clip's bounds `within` (`SkRasterClip::op` builds the new clip there).
+pub(crate) fn clip_sk_path_mask_within(path: &SkPath, rule: FillRule, inverse: bool, width: u32, height: u32, within: IntRect) -> Vec<u8> {
     let (w, h) = (width.max(1).min(i32::MAX as u32) as i32, height.max(1).min(i32::MAX as u32) as i32);
     let mut t = target::Target::new(w, h);
     let device = IntRect::from_xywh(0, 0, w as u32, h as u32).expect("device");
+    let Some(device) = device.intersect(&within) else { return t.data };
     if let Some((flat, facts)) = Source::Sk(path).at(0.0, 0.0) {
         let snug = if inverse { Some(device) } else { round_out(facts.bounds).and_then(|ir| ir.intersect(&device)) };
         if let Some(snug) = snug {
             draw(&flat, facts, rule, inverse, true, snug, true, &mut t);
         }
     } else if inverse {
-        t.blit_rect(0, 0, w, h);
+        t.blit_rect(device.left(), device.top(), device.width() as i32, device.height() as i32);
     }
     t.data
 }
@@ -291,8 +299,7 @@ pub(crate) fn fill_sk_path_writes(
     through_aa_clip: bool,
 ) -> Vec<target::Write> {
     let (w, h) = (width.max(1).min(i32::MAX as u32) as i32, height.max(1).min(i32::MAX as u32) as i32);
-    let mut t = target::Target::new(w, h);
-    t.log = Some(Vec::new());
+    let mut t = target::Target::log_only(w, h);
     match Source::Sk(path).at(0.0, 0.0) {
         Some((flat, facts)) => draw(&flat, facts, rule, inverse, anti_alias, clip, through_aa_clip && anti_alias, &mut t),
         None if inverse => t.blit_rect(clip.left(), clip.top(), clip.width() as i32, clip.height() as i32),
