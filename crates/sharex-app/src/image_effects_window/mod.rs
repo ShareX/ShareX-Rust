@@ -16,7 +16,7 @@ mod sample;
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::{
-    px, size, App, AppContext, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable, KeyDownEvent, RenderImage, ScrollHandle,
+    px, size, App, AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, KeyDownEvent, RenderImage, ScrollHandle,
     SharedString, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use image::RgbaImage;
@@ -232,7 +232,7 @@ fn open_with(
     cx: &mut App,
 ) {
     // Width 1180, Height 760, MinWidth 1040, MinHeight 620, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1180.0), px(760.0)), cx);
     let title = SharedString::from(tr(s::ImageEffectsWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

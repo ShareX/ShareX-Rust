@@ -32,7 +32,7 @@ const PREVIEW_MAX: u32 = 2048;
 /// `ToolsIntegration.ShowIconConverterWindow`: opens a new Icon converter.
 pub fn show(cx: &mut App) {
     // Width 860, Height 570, MinWidth 720, MinHeight 500, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(860.0), px(570.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(860.0), px(570.0)), cx);
     let title = SharedString::from(tr(s::IconConverterWindow_ShareX_Icon_Converter));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

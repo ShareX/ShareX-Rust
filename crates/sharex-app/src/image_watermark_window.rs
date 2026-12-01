@@ -35,7 +35,7 @@ use std::time::Duration;
 /// `ToolsIntegration.ShowImageWatermarkWindow`: opens a new, empty window.
 pub fn show(cx: &mut App) {
     // Width 1220, Height 700, MinWidth 1000, MinHeight 600, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1220.0), px(700.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1220.0), px(700.0)), cx);
     let title = SharedString::from(tr(s::ImageWatermarkWindow_Image_watermark));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

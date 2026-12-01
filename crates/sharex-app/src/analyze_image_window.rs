@@ -33,7 +33,7 @@ pub fn open(task: &TaskSettings, cx: &mut App) {
 /// `TaskHelpers.AnalyzeImage(filePath, taskSettings)`: the window with `file`, or without an image.
 pub fn show(file: Option<PathBuf>, task: &TaskSettings, cx: &mut App) {
     // Width 1000, Height 650, MinWidth 820, MinHeight 560, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1000.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1000.0), px(650.0)), cx);
     let title = SharedString::from(tr(t::AnalyzeImageWindow_ShareX_Analyze_image));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

@@ -4,7 +4,7 @@
 use crate::image_resizer_window::{row_label, section_heading, tool_panel};
 use gpui::component::input::InputState;
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
+    div, prelude::FluentBuilder, px, relative, size, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions, Window,
     WindowBounds, WindowOptions,
 };
@@ -19,7 +19,7 @@ pub fn show(preset: &ImageEffectPreset, effects_folder: PathBuf, cx: &mut App) {
     let json = sharex_image_effects::package::package_json(preset);
     let name = preset.name.clone();
     // Width 680, SizeToContent height, not resizable.
-    let bounds = Bounds::centered(None, size(px(680.0), px(330.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(680.0), px(330.0)), cx);
     let title = SharedString::from(tr(s::ImageEffectPackagerWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

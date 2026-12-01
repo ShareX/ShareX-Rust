@@ -29,18 +29,26 @@ type OnClosed = Rc<dyn Fn(Option<AIOptions>, &mut App)>;
 pub fn show(options: AIOptions, owner: &mut Window, on_closed: impl Fn(Option<AIOptions>, &mut App) + 'static, cx: &mut App) -> bool {
     // Width 650, Height 590, MinWidth 580, MinHeight 540, CenterOwner.
     let dialog_size = size(px(650.0), px(590.0));
+    let display = owner.display(cx).map(|d| d.id());
     let owner_bounds = owner.bounds();
-    let origin = point(
-        owner_bounds.origin.x + (owner_bounds.size.width - dialog_size.width) / 2.0,
-        owner_bounds.origin.y + (owner_bounds.size.height - dialog_size.height) / 2.0,
-    );
+    // Centred on the owner's frame where window rectangles are known (Windows), else on its client area.
+    let bounds = match crate::platform::window_rect(owner) {
+        Some(rect) => sharex_ui::window_place::centered_on_owner(Some(rect), display, dialog_size, cx),
+        None => Bounds::new(
+            point(
+                owner_bounds.origin.x + (owner_bounds.size.width - dialog_size.width) / 2.0,
+                owner_bounds.origin.y + (owner_bounds.size.height - dialog_size.height) / 2.0,
+            ),
+            dialog_size,
+        ),
+    };
     let title = SharedString::from(tr(t::AnalyzeImageOptionsWindow_ShareX_Analyze_image_options));
     let window_options = gpui::WindowOptions {
-        window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, dialog_size))),
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(580.0), px(540.0))),
         is_resizable: true,
-        display_id: owner.display(cx).map(|d| d.id()),
+        display_id: display,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };

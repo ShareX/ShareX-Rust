@@ -187,7 +187,7 @@ pub fn open_tab(tab: usize, cx: &mut App) {
     {
         return;
     }
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(1020.0), px(700.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(1020.0), px(700.0)), cx);
     let title = SharedString::from(tr(m::MainMenuBuilder_DestinationSettings));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

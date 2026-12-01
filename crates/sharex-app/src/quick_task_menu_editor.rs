@@ -10,7 +10,7 @@ use crate::actions_toolbar_editor::{move_item, remove_at, toolbar_button};
 use crate::state::AppState;
 use gpui::component::input::InputState;
 use gpui::{
-    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable,
+    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable,
     FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
 };
@@ -118,7 +118,7 @@ pub fn open(cx: &mut App) {
     }
     let title = SharedString::from(tr(m::QuickTaskMenuEditorWindow_Title));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(760.0), px(640.0)), cx))),
+        window_bounds: Some(WindowBounds::Windowed(sharex_ui::window_place::centered(None, size(px(760.0), px(640.0)), cx))),
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(620.0), px(500.0))),
         app_id: Some("ShareX".into()),

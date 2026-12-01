@@ -18,7 +18,7 @@ use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::component::Sizable as _;
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, App, AppContext, Bounds, ClickEvent,
+    div, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, App, AppContext, ClickEvent,
     Context, Entity, ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
@@ -46,7 +46,7 @@ pub const MAX_DEPTH: i32 = 1000;
 pub fn show(cx: &mut App) {
     let task = AppState::get(cx).default_task_settings();
     // Width 980, Height 680, MinWidth 820, MinHeight 580, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(980.0), px(680.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(980.0), px(680.0)), cx);
     let title = SharedString::from(tr(s::DirectoryIndexerWindow_ShareX_Directory_Indexer));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

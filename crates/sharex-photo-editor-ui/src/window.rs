@@ -178,7 +178,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
     let window_size = size(px(placement.width), px(placement.height));
     let bounds = match placement.origin {
         Some((x, y)) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
-        None => Bounds::centered(display_id, window_size, cx),
+        None => sharex_ui::window_place::centered(display_id, window_size, cx),
     };
     let title = SharedString::from(tr(s::PhotoEditorWindow_WindowTitle));
     let options = WindowOptions {

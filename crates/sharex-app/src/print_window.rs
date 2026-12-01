@@ -41,7 +41,7 @@ pub fn parse_margin(text: &str) -> Option<i32> {
 
 /// `PrintWindowIntegration.Show`: the Print window for `image`; with `preview_only` its Print button is off.
 pub fn show(image: Arc<RgbaImage>, settings: PrintSettings, preview_only: bool, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(470.0), px(330.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(470.0), px(330.0)), cx);
     let title = SharedString::from(tr(h::PrintWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -330,7 +330,7 @@ pub fn show_preview(image: Arc<RgbaImage>, settings: PrintSettings, cx: &mut App
         px.0.swap(0, 2);
     }
     let render = Arc::new(RenderImage::new([image::Frame::new(bgra)]));
-    let bounds = Bounds::centered(None, size(px(850.0), px(900.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(850.0), px(900.0)), cx);
     let title = SharedString::from(tr(h::PrintWindow_Preview).trim_end_matches('.').to_string());
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

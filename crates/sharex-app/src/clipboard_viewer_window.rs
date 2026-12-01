@@ -9,7 +9,7 @@
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::component::Sizable as _;
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight,
+    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement,
     Styled, Task, Window,
 };
@@ -245,7 +245,7 @@ fn clear_system() {
 /// Opens a Clipboard viewer.
 pub fn show(cx: &mut App) {
     // 900x580, MinWidth 720, MinHeight 460, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(580.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(580.0)), cx);
     let title = SharedString::from(tr(t::ClipboardViewerWindow_ShareX_Clipboard_Viewer));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

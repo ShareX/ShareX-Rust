@@ -7,7 +7,7 @@ use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, ClickEvent,
+    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, ClickEvent,
     Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -635,7 +635,7 @@ pub fn open(
     draw_cursor: bool,
     cx: &mut App,
 ) {
-    let bounds = Bounds::centered(None, size(px(940.0), px(720.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(940.0), px(720.0)), cx);
     let title = SharedString::from(tr(sc::FFmpegOptionsWindow_Title));
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

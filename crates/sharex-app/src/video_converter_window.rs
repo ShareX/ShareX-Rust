@@ -7,7 +7,7 @@
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths, FocusHandle,
+    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths, FocusHandle,
     FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
@@ -67,7 +67,7 @@ pub fn show(file: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
     let Some(ffmpeg) = crate::video_thumbnailer_window::check_ffmpeg(&task, cx) else { return };
     let options = stored_options(&task, cx);
     // Width 850, Height 550, MinWidth 700, MinHeight 550, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(850.0), px(550.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(850.0), px(550.0)), cx);
     let title = SharedString::from(tr(t::VideoConverterWindow_ShareX_Video_Converter));
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

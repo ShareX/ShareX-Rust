@@ -213,7 +213,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
     let window_size = size(px(place.width), px(place.height));
     let bounds = match place.origin {
         Some((x, y)) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
-        None => Bounds::centered(display_id, window_size, cx),
+        None => sharex_ui::window_place::centered(display_id, window_size, cx),
     };
     let title = SharedString::from(tr(s::Window_Title));
     let options = WindowOptions {
