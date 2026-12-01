@@ -175,7 +175,7 @@ pub fn show_tool(path: Option<PathBuf>, task: Option<TaskSettings>, cx: &mut App
     match path {
         Some(path) => open_file(&path, task, cx),
         None => {
-            let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+            let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file(), cx);
             cx.spawn(async move |cx| {
                 if let Ok(Ok(Some(paths))) = receiver.await
                     && let Some(path) = paths.into_iter().next()
@@ -648,7 +648,7 @@ impl ImageEffectsWindow {
 
     /// `LoadFileCommand`: another image from a file dialog.
     fn load_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file(), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(path) = paths.into_iter().next()

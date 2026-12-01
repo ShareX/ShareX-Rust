@@ -404,7 +404,7 @@ impl VideoTrimmerWindow {
         if !self.can_browse() {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::VideoTrimmer_Open).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(t::VideoTrimmer_Open)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             if let Some(path) = paths.into_iter().next() {

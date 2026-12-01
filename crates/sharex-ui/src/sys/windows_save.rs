@@ -39,11 +39,11 @@ fn foreground_window_of_this_process() -> isize {
     }
 }
 
-/// COM for this thread, released when it goes.
-struct Apartment;
+/// COM for this thread, released when it goes (the open dialog's too, [`super::windows_open`]).
+pub(crate) struct Apartment;
 
 impl Apartment {
-    fn new() -> windows::core::Result<Self> {
+    pub(crate) fn new() -> windows::core::Result<Self> {
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()? };
         Ok(Self)
     }

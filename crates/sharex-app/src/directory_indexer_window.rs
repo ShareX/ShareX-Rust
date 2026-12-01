@@ -75,7 +75,7 @@ pub fn show(cx: &mut App) {
 /// (`TaskHelpers.ExecuteJob` passes none for this job).
 pub fn index_folder_dialog(cx: &mut App) {
     let task = AppState::get(cx).default_task_settings();
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder(), cx);
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await
             && let Some(folder) = paths.into_iter().next()
@@ -468,12 +468,7 @@ impl DirectoryIndexerWindow {
         if self.busy {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(tr(s::DirectoryIndexerWindow_Select_folder_to_index_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(s::DirectoryIndexerWindow_Select_folder_to_index_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(folder) = paths.into_iter().next()
@@ -496,12 +491,7 @@ impl DirectoryIndexerWindow {
         if self.busy {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(s::DirectoryIndexerWindow_Select_CSS_file_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(s::DirectoryIndexerWindow_Select_CSS_file_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(file) = paths.into_iter().next()

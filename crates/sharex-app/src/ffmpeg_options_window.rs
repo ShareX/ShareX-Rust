@@ -1007,12 +1007,7 @@ impl FfmpegOptionsWindow {
     }
 
     fn browse_ffmpeg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(sc::FFmpegOptionsWindow_Browse_for_ffmpeg).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(sc::FFmpegOptionsWindow_Browse_for_ffmpeg)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else {
                 return;
