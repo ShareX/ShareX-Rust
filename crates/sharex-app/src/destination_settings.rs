@@ -13,7 +13,7 @@ use crate::destination_accounts::{self as accounts, Pending};
 use crate::destination_pages::{self as pages, Accounts, Editor, Kind, Section, Step};
 use crate::state::AppState;
 use gpui::{
-    App, AppContext, Entity, Global, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    App, AppContext, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, WindowHandle, div, prelude::FluentBuilder, px,
 };
 use serde_json::Value;
@@ -296,9 +296,13 @@ fn account_list(ui: &Entity<DestinationUiState>, accounts: Accounts, title: Stri
             let item = a11y
                 .apply(div().id((id, index)))
                 .flex_none()
+                // Fluent's `ListBoxItem` padding, 12,9,12,12.
                 .px(px(12.0))
-                .py(px(6.0))
-                .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
+                .pt(px(9.0))
+                .pb(px(12.0))
+                // The item's default `TextBlock`: ShareX's SemiBold in `Text.Secondary`, `Accent.Foreground` when selected.
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(hsla(if is_selected { p.accent_foreground } else { p.text_secondary }))
                 .when(is_selected, |d| d.bg(sharex_ui::accent_gradient(&p)))
                 .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
                 .child(SharedString::from(title));
@@ -361,8 +365,18 @@ fn ftp_preview(ui: &Entity<DestinationUiState>) -> Row {
     })
 }
 
+/// A gap of `gap` between two rows of a card whose rows are `spacing` apart.
+fn gap_row(gap: f32, spacing: f32) -> Row {
+    Row::Custom(Rc::new(move |_, _| div().h(px(0.0)).mt(px(gap - 2.0 * spacing)).into_any_element()))
+}
+
+/// The card of an account list (`BuildListEditor`): the list, its buttons and the selected account's rows. The list, the
+/// buttons and the rows are 6 apart (`StackPanel Spacing = 6`), the rows 4 (`details`, `Spacing = 4`).
 fn account_card(ui: &Entity<DestinationUiState>, title: String, list: Accounts, config: &sharex_uploaders::UploadersConfig, selected: Option<usize>) -> Card {
-    let mut rows = vec![account_list(ui, list, title.clone()), account_buttons(ui, list)];
+    const SPACING: f32 = 4.0;
+    // The details panel is there, empty, when nothing is selected: the card still ends 6 below the buttons.
+    let after_buttons = if selected.is_some() { 6.0 } else { 6.0 + SPACING };
+    let mut rows = vec![account_list(ui, list, title.clone()), gap_row(6.0, SPACING), account_buttons(ui, list), gap_row(after_buttons, SPACING)];
     if let Some(selected) = selected {
         for editor in pages::account_editors(list, selected) {
             rows.extend(editor_row(&editor, Some((ui.clone(), list)), config));
@@ -372,7 +386,7 @@ fn account_card(ui: &Entity<DestinationUiState>, title: String, list: Accounts, 
         }
     }
     // The titles are searched too.
-    Card::new(title, rows).search_terms(list.titles(config).into_iter().map(SharedString::from).collect()).spacing(6.0)
+    Card::new(title, rows).search_terms(list.titles(config).into_iter().map(SharedString::from).collect()).spacing(SPACING)
 }
 
 /// The cards of page `def`: the account card, then the cards of its settings.
@@ -452,7 +466,7 @@ pub fn open(cx: &mut App) {
             view.button_spacing = 6.0;
             view.density = Some(sharex_theme::Density::default());
             view.max_page_width = Some(PAGE_MAX_WIDTH);
-            view.child_icons = false;
+            view.nav_icons = false;
             view.redirect = Some(Rc::new(first_page_of));
             view.on_close(window, cx, move |_, cx| closing(&ui, cx));
             view
