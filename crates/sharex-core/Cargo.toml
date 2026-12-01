@@ -23,3 +23,7 @@ image.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_Registry"] }
+
+[target.'cfg(unix)'.dependencies]
+# Regional number, date, and time formats (`locale`, #310, #371): thread-safe POSIX `newlocale` / `nl_langinfo_l`.
+libc = "0.2"
