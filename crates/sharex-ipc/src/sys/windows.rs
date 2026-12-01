@@ -5,7 +5,7 @@
 //! it is but cannot act as it) and, once connected, checks that the server process runs as the same user, so a squatter
 //! that got the name first is not given the arguments.
 
-use crate::single_instance::Location;
+use crate::Location;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -254,7 +254,7 @@ impl Stream {
     /// The server's end of an exchange: waits (within the deadline) for the client to close after reading the reply, then
     /// closes. Closing first could drop the reply; `FlushFileBuffers` would wait without a limit.
     pub fn finish(mut self) {
-        let _ = self.set_timeout(crate::single_instance::TIMEOUT);
+        let _ = self.set_timeout(crate::TIMEOUT);
         let mut buf = [0u8; 256];
         loop {
             match (&*self.file).read(&mut buf) {

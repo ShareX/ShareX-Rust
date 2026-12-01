@@ -1,13 +1,15 @@
-//! Single instance (`SingleInstanceManager`, `SingleInstanceCommandRouter`): the first ShareX of a data folder listens on a
-//! small local channel; a later launch sends its command line to it and exits, so `sharex -RectangleRegion` from a key
-//! binding runs in the running instance instead of starting a second one.
+//! Single-instance transport and trigger IPC (`SingleInstanceManager`, `SingleInstanceCommandRouter`): the first
+//! ShareX of a data folder listens on a small local channel; a later launch or trigger client sends its command line to
+//! it and exits, so `sharex -RectangleRegion` or `sharex-trigger -RectangleRegion` runs in the running instance.
 //!
 //! Protocol: one line of JSON per message. Request `{"args":["-RectangleRegion"]}` (the arguments as typed, with paths
 //! that exist relative to the caller's folder made absolute), reply `{"ok":true}` or `{"error":"..."}`, two seconds for the
 //! whole exchange. The channel is private to the user (socket 0600 in a 0700 directory, a pipe with a DACL for the user's
 //! SID) and named after the user and the personal folder, so a portable install and a normal install run side by side.
 
-use crate::sys;
+pub mod sys;
+
+use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,6 +19,8 @@ use std::time::{Duration, Instant};
 
 /// How long the whole exchange may take, for either side.
 pub const TIMEOUT: Duration = Duration::from_secs(2);
+/// Maximum wait for transient `WouldBlock` when connecting as a client-only trigger.
+const TRIGGER_WOULDBLOCK_RETRY: Duration = Duration::from_millis(100);
 /// A message larger than this is refused.
 const MAX_MESSAGE: usize = 64 * 1024;
 /// Requests handled at the same time; further connections are closed at once.
@@ -35,6 +39,12 @@ impl Location {
     fn describe(&self) -> String {
         if self.dir.as_os_str().is_empty() { format!("pipe ShareX-{}", self.key) } else { format!("{}/{}", self.dir.display(), self.key) }
     }
+}
+
+/// Derives the single-instance channel location for a personal folder and sandbox mode.
+pub fn location_for(personal_folder: &Path, sandbox: bool) -> std::io::Result<Location> {
+    let dir = sys::default_dir()?;
+    Ok(Location { dir, key: instance_key(&sys::user_id(), personal_folder, sandbox) })
 }
 
 /// Names the channel after the user and the data folder, so another user, a portable install and a sandboxed run each get
@@ -103,7 +113,9 @@ pub fn encode_request(args: &[String]) -> String {
 pub fn parse_request(line: &str) -> Result<Vec<String>, String> {
     let value: serde_json::Value = serde_json::from_str(line.trim()).map_err(|e| format!("bad request: {e}"))?;
     let list = value.get("args").and_then(|a| a.as_array()).ok_or("bad request: no \"args\" list")?;
-    list.iter().map(|a| a.as_str().map(str::to_string).ok_or_else(|| "bad request: an argument is not a string".to_string())).collect()
+    list.iter()
+        .map(|a| a.as_str().map(str::to_string).ok_or_else(|| "bad request: an argument is not a string".to_string()))
+        .collect()
 }
 
 pub fn encode_reply(result: &Result<(), String>) -> String {
@@ -142,6 +154,24 @@ pub enum Error {
     Failed(String),
 }
 
+/// Failure modes for the client-only [`send`] path used by `sharex-trigger`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendError {
+    NotRunning(String),
+    PermissionDenied(String),
+    Failed(String),
+}
+
+impl fmt::Display for SendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRunning(msg) | Self::PermissionDenied(msg) | Self::Failed(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for SendError {}
+
 /// Takes the instance lock, or sends `args` to the instance that holds it. Gives a starting first instance (lock taken, not
 /// listening yet, or its socket not closed to others yet) up to [`TIMEOUT`] to come up.
 pub fn acquire(loc: &Location, args: &[String]) -> Result<Outcome, Error> {
@@ -160,6 +190,32 @@ pub fn acquire(loc: &Location, args: &[String]) -> Result<Outcome, Error> {
             }
             Err(e) if e.kind() == PermissionDenied => return Err(Error::Unavailable(format!("the channel at {} is not ours: {e}", loc.describe()))),
             Err(e) => return Err(Error::Failed(format!("the running ShareX is not answering ({}): {e}", loc.describe()))),
+        }
+    }
+}
+
+/// Client-only send path for trigger binaries: never acquires the instance lock or starts a listener.
+pub fn send(loc: &Location, args: &[String]) -> Result<(), SendError> {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound, PermissionDenied, WouldBlock};
+    if encode_request(args).len() > MAX_MESSAGE {
+        return Err(SendError::Failed("the command line is too long to forward".to_string()));
+    }
+    let deadline = Instant::now() + TRIGGER_WOULDBLOCK_RETRY;
+    loop {
+        match sys::connect(loc) {
+            Ok(stream) => return forward(stream, args).map_err(SendError::Failed),
+            Err(e) if e.kind() == WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) if matches!(e.kind(), NotFound | ConnectionRefused | WouldBlock) => {
+                return Err(SendError::NotRunning(format!("ShareX is not running ({}): {e}", loc.describe())));
+            }
+            Err(e) if e.kind() == PermissionDenied => {
+                return Err(SendError::PermissionDenied(format!("the channel at {} is not ours: {e}", loc.describe())));
+            }
+            Err(e) => {
+                return Err(SendError::Failed(format!("cannot reach ShareX ({}): {e}", loc.describe())));
+            }
         }
     }
 }
@@ -237,7 +293,9 @@ fn forward(mut stream: sys::Stream, args: &[String]) -> Result<(), String> {
         drop(stream);
         let _ = done.send(outcome);
     });
-    result.recv_timeout(TIMEOUT + Duration::from_millis(200)).unwrap_or_else(|_| Err("the running ShareX did not answer in time".to_string()))
+    result
+        .recv_timeout(TIMEOUT + Duration::from_millis(200))
+        .unwrap_or_else(|_| Err("the running ShareX did not answer in time".to_string()))
 }
 
 /// What the first instance does with the arguments of a later launch.
@@ -580,5 +638,42 @@ mod tests {
         // Never fixed: gives up at the deadline with an error.
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
         assert!(matches!(acquire(&loc, &args(&["-x"])), Err(Error::Failed(_))));
+    }
+
+    #[test]
+    fn trigger_send_forwards_when_running_and_fails_when_not_running_or_rejected_or_oversized() {
+        let (send_loc, _guard) = loc("trigger_send");
+
+        // No listener running -> NotRunning without acquiring lock.
+        let started = Instant::now();
+        assert!(matches!(send(&send_loc, &args(&["-RectangleRegion"])), Err(SendError::NotRunning(_))));
+        assert!(started.elapsed() < Duration::from_millis(200));
+        assert!(!send_loc.dir.join(format!("{}.lock", send_loc.key)).exists());
+
+        // Oversized message refused cleanly.
+        let huge = vec!["a".repeat(MAX_MESSAGE + 128)];
+        assert!(matches!(send(&send_loc, &huge), Err(SendError::Failed(_))));
+
+        // Server running -> succeeds.
+        let Ok(Outcome::First(listener)) = acquire(&send_loc, &[]) else { panic!("first") };
+        let (handler, received) = recording();
+        serve(listener, handler);
+        assert_eq!(send(&send_loc, &args(&["-RectangleRegion"])), Ok(()));
+        assert_eq!(*received.lock().unwrap(), vec![args(&["-RectangleRegion"])]);
+
+        // Server rejects command -> SendError::Failed with message.
+        let (reject_loc, _reject_guard) = loc("trigger_reject");
+        let Ok(Outcome::First(reject_listener)) = acquire(&reject_loc, &[]) else { panic!("first") };
+        serve(reject_listener, Arc::new(|_| Err("invalid job".to_string())));
+        assert_eq!(send(&reject_loc, &args(&["-BadJob"])), Err(SendError::Failed("invalid job".to_string())));
+    }
+
+    #[test]
+    fn location_for_matches_instance_key_rules() {
+        let normal = location_for(Path::new("/tmp/sharex-a"), false).unwrap();
+        let portable = location_for(Path::new("/tmp/sharex-b"), false).unwrap();
+        let sandboxed = location_for(Path::new("/tmp/sharex-a"), true).unwrap();
+        assert_ne!(normal.key, portable.key);
+        assert_ne!(normal.key, sandboxed.key);
     }
 }
