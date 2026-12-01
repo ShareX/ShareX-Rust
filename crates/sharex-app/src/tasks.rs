@@ -152,6 +152,8 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         state.next_task_id += 1;
         id
     };
+    // One image shared by the task and the jobs below: a full screen capture is tens of MB, too much to copy.
+    let image = Arc::new(image);
     let mut item = TaskItem {
         id,
         file_name: String::new(),
@@ -160,7 +162,7 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         // `TaskStatus.Preparing` through the after capture tasks; it is working once it uploads.
         status: TaskStatus::Preparing,
         error: None,
-        image: Some(Arc::new(image.clone())),
+        image: Some(image.clone()),
         thumbnail_file: None,
         started: chrono::Local::now(),
         data_kind: sharex_uploaders::DataKind::Image,
@@ -182,12 +184,12 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
 
     // `TaskHelpers.PinToScreen(Image.Copy(), TaskSettings)`: the task's Pin to screen options, placed by `Placement`.
     if jobs.contains(AfterCaptureTasks::PinToScreen) {
-        crate::pin_to_screen::pin_image(image.clone(), &task, cx);
+        crate::pin_to_screen::pin_image((*image).clone(), &task, cx);
     }
 
     // `TaskHelpers.PrintImage(Image)`.
     if jobs.contains(AfterCaptureTasks::SendImageToPrinter) {
-        crate::print::print_image(Arc::new(image.clone()), cx);
+        crate::print::print_image(image.clone(), cx);
     }
 
     let image_settings = task.image();
@@ -512,6 +514,23 @@ fn stop_task(mut item: TaskItem, reason: &str, cx: &mut App) {
     log::warn!("task stopped: {reason}");
     item.status = TaskStatus::Stopped;
     list_task(&item, cx);
+    release_image(item.id, cx);
+}
+
+/// `WorkerTask.Dispose` (`KeepImage` off): a finished task lets go of its captured image once its image file is on disk,
+/// as the thumbnail and the task actions read that file. A full screen capture is tens of MB, and the task stays listed
+/// until it is removed. A toast or After upload window still showing the image holds its own reference. A task without
+/// an image file keeps the image: its thumbnail has nothing else to come from.
+pub(crate) fn release_image(id: u64, cx: &mut App) {
+    release_listed_image(&mut AppState::get_mut(cx).tasks, id);
+}
+
+fn release_listed_image(tasks: &mut [TaskItem], id: u64) {
+    if let Some(t) = tasks.iter_mut().find(|t| t.id == id)
+        && t.file_path.as_deref().is_some_and(|p| sharex_core::files::is_image_file(p) && p.is_file())
+    {
+        t.image = None;
+    }
 }
 
 /// The rest of the file jobs (`DoFileJobs`), then the upload, or the history and the notification when nothing is
@@ -570,6 +589,7 @@ fn after_ocr(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delet
             add_to_history(&item, "Image", "", &metadata, cx);
             crate::main_window::refresh(cx);
             notify_capture_done(&item, &task, cx);
+            release_image(item.id, cx);
         }
     }
 }
@@ -737,6 +757,60 @@ mod tests {
 
     fn poll<F: Future>(f: std::pin::Pin<&mut F>) -> Poll<F::Output> {
         f.poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    fn captured(id: u64, file_path: Option<PathBuf>) -> TaskItem {
+        TaskItem {
+            id,
+            file_name: String::new(),
+            file_path,
+            url: None,
+            status: TaskStatus::Completed,
+            error: None,
+            image: Some(Arc::new(image::RgbaImage::new(4, 4))),
+            thumbnail_file: None,
+            started: chrono::Local::now(),
+            data_kind: sharex_uploaders::DataKind::Image,
+            host: String::new(),
+            thumbnail_url: None,
+            deletion_url: None,
+            shortened_url: None,
+            progress: None,
+            upload_cancel: None,
+            upload_result: None,
+        }
+    }
+
+    #[test]
+    fn a_finished_task_lets_go_of_its_image_once_the_file_is_saved() {
+        let dir = temp_dir("release");
+        let saved = dir.join("capture.png");
+        std::fs::write(&saved, b"png").unwrap();
+        let mut tasks = vec![
+            captured(1, Some(saved.clone())),
+            // Copied to the clipboard only: the image is all its thumbnail has.
+            captured(2, None),
+            // Saving failed, or the file was deleted since.
+            captured(3, Some(dir.join("missing.png"))),
+            // Not an image file: the thumbnail cannot come from it.
+            captured(4, Some({
+                let text = dir.join("capture.txt");
+                std::fs::write(&text, b"text").unwrap();
+                text
+            })),
+            captured(5, Some(saved)),
+        ];
+        for id in 1..=4 {
+            release_listed_image(&mut tasks, id);
+        }
+        let kept: Vec<bool> = tasks.iter().map(|t| t.image.is_some()).collect();
+        assert_eq!(kept, [false, true, true, true, true], "only task 1 had its image released; task 5 was not asked");
+        // A toast still showing the image keeps its own reference.
+        let shown = tasks[4].image.clone().unwrap();
+        release_listed_image(&mut tasks, 5);
+        assert!(tasks[4].image.is_none());
+        assert_eq!(shown.dimensions(), (4, 4));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
