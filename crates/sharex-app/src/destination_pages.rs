@@ -3,10 +3,12 @@
 //! reflects over `UploadersConfig`: a page takes the properties whose names start with its prefixes, in declaration
 //! order, and gives each one an editor chosen by its type. Rust has no reflection, so [`CONFIG`] lists the properties
 //! of `legacy/ShareX.UploadersLib/UploadersConfig.cs` and of the classes they hold (a test compares the list with that
-//! file), and the values are read and written through the settings' JSON, whose names are the C# names.
+//! file), and the values are read and written directly on `UploadersConfig` via typed field accessors
+//! ([`crate::destination_fields`]).
 //!
 //! No window and no GPUI here; [`crate::destination_settings`] draws it.
 
+use crate::destination_fields as fields;
 use crate::destination_form::format_label;
 use serde_json::Value;
 use sharex_icons::app as i;
@@ -892,60 +894,30 @@ pub fn account_editors(accounts: Accounts, index: usize) -> Vec<Editor> {
         .collect()
 }
 
-/// The settings as JSON with everything `UploadersConfig.json` holds, credentials included.
-pub(crate) fn json_of(config: &UploadersConfig) -> serde_json::Result<Value> {
-    let _all = sharex_uploaders::oauth::legacy_file_guard();
-    serde_json::to_value(config)
+/// The value at `path`, `Null` when the settings hold none.
+pub fn get(config: &UploadersConfig, path: &[Step]) -> Value {
+    fields::get(config, path)
 }
 
+pub fn get_bool(config: &UploadersConfig, path: &[Step]) -> bool {
+    fields::get_bool(config, path)
+}
+
+/// The text at `path`, empty for `null`.
+pub fn get_text(config: &UploadersConfig, path: &[Step]) -> String {
+    fields::get_text(config, path)
+}
+
+pub fn get_number(config: &UploadersConfig, path: &[Step]) -> f64 {
+    fields::get_number(config, path)
+}
+
+#[cfg(test)]
 fn at<'a>(value: &'a Value, path: &[Step]) -> Option<&'a Value> {
     path.iter().try_fold(value, |v, step| match step {
         Step::Key(key) => v.get(*key),
         Step::Index(index) => v.get(*index),
     })
-}
-
-pub(crate) fn get_from(json: &Value, path: &[Step]) -> Value {
-    at(json, path).cloned().unwrap_or(Value::Null)
-}
-
-pub(crate) fn get_bool_from(json: &Value, path: &[Step]) -> bool {
-    at(json, path).and_then(Value::as_bool).unwrap_or(false)
-}
-
-pub(crate) fn get_text_from(json: &Value, path: &[Step]) -> String {
-    at(json, path).and_then(Value::as_str).unwrap_or("").to_string()
-}
-
-pub(crate) fn get_number_from(json: &Value, path: &[Step]) -> f64 {
-    at(json, path).and_then(Value::as_f64).unwrap_or(0.0)
-}
-
-pub(crate) fn selected_index_from(json: &Value, len: usize, path: &[Step]) -> Option<usize> {
-    let stored = at(json, path).and_then(Value::as_i64).unwrap_or(0);
-    (len > 0).then(|| usize::try_from(stored).ok().filter(|i| *i < len).unwrap_or(0))
-}
-
-/// The value at `path`, `Null` when the settings hold none.
-#[cfg(test)]
-pub fn get(config: &UploadersConfig, path: &[Step]) -> Value {
-    json_of(config).ok().map(|json| get_from(&json, path)).unwrap_or(Value::Null)
-}
-
-#[cfg(test)]
-pub fn get_bool(config: &UploadersConfig, path: &[Step]) -> bool {
-    json_of(config).ok().is_some_and(|json| get_bool_from(&json, path))
-}
-
-/// The text at `path`, empty for `null`.
-#[cfg(test)]
-pub fn get_text(config: &UploadersConfig, path: &[Step]) -> String {
-    json_of(config).ok().map(|json| get_text_from(&json, path)).unwrap_or_default()
-}
-
-#[cfg(test)]
-pub fn get_number(config: &UploadersConfig, path: &[Step]) -> f64 {
-    json_of(config).ok().map(|json| get_number_from(&json, path)).unwrap_or(0.0)
 }
 
 fn json_pointer(path: &[Step]) -> String {
@@ -960,9 +932,9 @@ fn json_pointer(path: &[Step]) -> String {
     out
 }
 
-/// Writes `value` at `path`. The settings are rebuilt from their JSON, as a save and a load would read them, so a value
-/// of the wrong type is refused and nothing changes. Untouched encrypted values from the loaded file stay, while the
-/// edited field's remembered pointer is dropped so clearing an unreadable `$DPAPIEncrypted$` field never resurrects it.
+/// Writes `value` directly into the typed field at `path`, refusing wrong types and invalid paths without mutating
+/// `config`. Untouched encrypted values from the loaded file stay, while the edited field's remembered pointer is
+/// dropped so clearing an unreadable `$DPAPIEncrypted$` field never resurrects it.
 pub fn set(config: &mut UploadersConfig, path: &[Step], value: Value) -> Result<(), String> {
     set_with(config, path, value, sharex_uploaders::sys::HAS_DPAPI)
 }
@@ -978,31 +950,11 @@ fn set_with(config: &mut UploadersConfig, path: &[Step], value: Value, has_dpapi
         }
         _ => None,
     };
-    let mut json = json_of(config).map_err(|e| e.to_string())?;
-    let (last, parents) = path.split_last().ok_or("empty path")?;
-    let mut target = &mut json;
-    for step in parents {
-        target = match step {
-            Step::Key(key) => target.get_mut(*key),
-            Step::Index(index) => target.get_mut(*index),
-        }
-        .ok_or_else(|| format!("no setting at {path:?}"))?;
-    }
-    match (last, target) {
-        (Step::Key(key), Value::Object(map)) => {
-            map.insert((*key).to_string(), value);
-        }
-        (Step::Index(index), Value::Array(items)) if *index < items.len() => items[*index] = value,
-        _ => return Err(format!("no setting at {path:?}")),
-    }
-    let mut next: UploadersConfig = serde_json::from_value(json).map_err(|e| e.to_string())?;
-    let mut legacy = std::mem::take(&mut config.legacy_secrets);
-    legacy.forget_pointer(&pointer);
+    fields::set(config, path, value)?;
+    config.legacy_secrets.forget_pointer(&pointer);
     if let Some(entered) = entered_protected {
-        legacy.mark_entered(&pointer, &entered);
+        config.legacy_secrets.mark_entered(&pointer, &entered);
     }
-    next.legacy_secrets = legacy;
-    *config = next;
     Ok(())
 }
 
@@ -1046,10 +998,10 @@ pub fn remote_storage_browser_enabled(config: &UploadersConfig, page_id: &str, h
 
 /// What a selection drop-down shows selected (`BetweenOrDefault`): the stored index, the first item when it is out of
 /// range, none without items. The stored value is left as it is until the user picks.
-#[cfg(test)]
 pub fn selected_index(config: &UploadersConfig, accounts: Accounts, path: &[Step]) -> Option<usize> {
     let len = accounts.len(config);
-    json_of(config).ok().and_then(|json| selected_index_from(&json, len, path))
+    let stored = fields::get_i64(config, path).unwrap_or(0);
+    (len > 0).then(|| usize::try_from(stored).ok().filter(|i| *i < len).unwrap_or(0))
 }
 
 #[cfg(test)]
