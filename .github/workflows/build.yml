@@ -87,7 +87,7 @@ jobs:
               exit 1
             fi
             version="$tag_ver"
-            profile="dist"
+            profile="release"
             prerelease=""
             is_tag="true"
           else
@@ -224,9 +224,7 @@ jobs:
           - arch: arm64
             target: aarch64-apple-darwin
             runner: macos-latest
-          - arch: x64
-            target: x86_64-apple-darwin
-            runner: macos-15-intel
+          # x86_64-apple-darwin omitted until ort-sys / dynamic ONNX Runtime publishes Intel macOS binaries.
     env:
       HAS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE != '' }}
       MACOS_NOTARY_TIMEOUT: 14400

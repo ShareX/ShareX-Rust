@@ -28,8 +28,8 @@ Optional store/dev channel assets (matching `ShareX/ShareX` `build.yml`):
 | --- | --- |
 | `ShareX-X.Y.Z-macos-arm64.dmg` | macOS Apple Silicon disk image |
 | `ShareX-X.Y.Z-macos-arm64.zip` | macOS Apple Silicon `.app` archive |
-| `ShareX-X.Y.Z-macos-x64.dmg` | macOS Intel disk image |
-| `ShareX-X.Y.Z-macos-x64.zip` | macOS Intel `.app` archive |
+
+Intel macOS (`ShareX-X.Y.Z-macos-x64.dmg` / `.zip`) is deferred until `ort-sys` / dynamic ONNX Runtime supports `x86_64-apple-darwin`.
 
 ### Linux
 

@@ -183,7 +183,8 @@ pub fn make_window_content_filter(window: &SendObj) -> Result<SendObj> {
         .ok_or_else(|| anyhow!("SCContentFilter class unavailable."))?;
     let filter: Option<Retained<AnyObject>> = unsafe {
         let alloc: *mut AnyObject = msg_send![cls, alloc];
-        msg_send![alloc, initWithDesktopIndependentWindow: window.as_obj()]
+        let raw: *mut AnyObject = msg_send![alloc, initWithDesktopIndependentWindow: window.as_obj()];
+        Retained::from_raw(raw)
     };
     filter
         .map(SendObj)
@@ -199,7 +200,8 @@ pub fn make_display_content_filter(display: &SendObj, excluded_windows: &[SendOb
     let ns_excluded = NSArray::from_slice(&refs);
     let filter: Option<Retained<AnyObject>> = unsafe {
         let alloc: *mut AnyObject = msg_send![cls, alloc];
-        msg_send![alloc, initWithDisplay: display.as_obj(), excludingWindows: &*ns_excluded]
+        let raw: *mut AnyObject = msg_send![alloc, initWithDisplay: display.as_obj(), excludingWindows: &*ns_excluded];
+        Retained::from_raw(raw)
     };
     filter
         .map(SendObj)
@@ -215,7 +217,8 @@ pub fn make_stream_configuration(
         .ok_or_else(|| anyhow!("SCStreamConfiguration class unavailable."))?;
     let cfg: Option<Retained<AnyObject>> = unsafe {
         let alloc: *mut AnyObject = msg_send![cls, alloc];
-        msg_send![alloc, init]
+        let raw: *mut AnyObject = msg_send![alloc, init];
+        Retained::from_raw(raw)
     };
     let cfg = cfg.ok_or_else(|| anyhow!("SCStreamConfiguration init failed."))?;
 
@@ -375,12 +378,13 @@ impl CaptureStream {
 
         let stream: Option<Retained<AnyObject>> = unsafe {
             let alloc: *mut AnyObject = msg_send![cls, alloc];
-            msg_send![
+            let raw: *mut AnyObject = msg_send![
                 alloc,
                 initWithFilter: filter.as_obj(),
                 configuration: config.as_obj(),
                 delegate: &*handler_obj
-            ]
+            ];
+            Retained::from_raw(raw)
         };
         let stream = stream.ok_or_else(|| anyhow!("SCStream initWithFilter:configuration:delegate failed."))?;
 
