@@ -15,6 +15,7 @@ use sharex_l10n::{tools as t, tr};
 use sharex_theme::Palette;
 use sharex_tools::analyze_image as ai;
 use sharex_ui::combo::{self, ComboKeys};
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::controls::{button_frame, button_icon, button_text, ButtonContent};
 use sharex_ui::fields::by_value;
 use sharex_ui::{dialog, edit_combo, fields, form, hsla, icon, Theme};
@@ -550,16 +551,19 @@ impl Render for OptionsDialog {
             .child(self.switch_row("analyze-auto-region", tr(t::AnalyzeImageOptionsWindow_Capture_a_region_when_opened_without_an_image), o.auto_start_region, |o, v| o.auto_start_region = v, &p, cx))
             .child(self.switch_row("analyze-auto-analyze", tr(t::AnalyzeImageOptionsWindow_Analyze_automatically_when_opened), o.auto_start_analyze, |o, v| o.auto_start_analyze = v, &p, cx))
             .child(self.switch_row("analyze-auto-copy", tr(t::AnalyzeImageOptionsWindow_Copy_result_automatically), o.auto_copy_result, |o, v| o.auto_copy_result = v, &p, cx));
+        let options_scroll = sharex_ui::focus::keyed_scroll("analyze-options-scroll", window, cx);
         let body = div()
             .id("analyze-options-scroll")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&options_scroll)
             .flex()
             .flex_col()
             .gap(px(12.0))
             .child(self.provider_panel(&p, window, cx))
-            .child(behavior);
+            .child(behavior)
+            .vertical_scroll_bar(&options_scroll, cx);
         let text_button = |id: &'static str, label: &'static str, f: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>| {
             sharex_ui::a11y::name(dialog::button_for(id, ButtonContent::Text, idle, &p), label)
                 .flex_none()

@@ -231,17 +231,21 @@ impl PixelEditorWindow {
                 d.child(div().absolute().top(px(30.0)).left_0().child(deferred(anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
             });
         let built: Vec<AnyElement> = items.into_iter().enumerate().map(|(i, item)| self.option_element(i, item, accent, window, cx)).collect();
+        let left_scroll = sharex_ui::focus::keyed_scroll("px-options-left", window, cx);
         let left = div()
             .id("px-options-left")
             .flex_1()
             .min_w_0()
             .overflow_x_scroll()
+            .track_scroll(&left_scroll)
             .flex()
             .items_center()
             .gap(px(4.0))
             .child(preset)
             .child(controls::vsep())
-            .child(div().flex().items_center().gap(px(6.0)).children(built));
+            .child(div().flex().items_center().gap(px(6.0)).children(built))
+            // `HorizontalScrollBarVisibility="Hidden"`: no bar, Shift+wheel 50px a notch.
+            .child(sharex_ui::scroll_bar::horizontal(&left_scroll).wheel_only());
         let toggles = view_toggles(&self.editor.settings).into_iter().enumerate().map(|(i, t)| match t {
             None => controls::vsep().into_any_element(),
             Some((key, tip, on, id)) => controls::icon_button(("px-view-toggle", i), tip.clone(), key, 16.0, (26.0, 24.0), on)

@@ -16,24 +16,7 @@ const CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "share
 
 /// Viewers left without the step, each with why: the file (relative to `crates/`), the viewer's element id (or its
 /// handle's name when it has no id), and the reason.
-const ALLOWED: &[(&str, &str, &str)] = &[
-    ("sharex-app/src/analyze_image_options.rs", "analyze-options-scroll", "#917: the app's windows come in the next pull request"),
-    ("sharex-app/src/custom_uploader_settings.rs", "syntax-test-scroll", "#917: the app's windows come in the next pull request"),
-    ("sharex-app/src/image_effects_window/options.rs", "effects-gradient-stops", "#917: the app's windows come in the next pull request"),
-    ("sharex-app/src/mouse_highlighter_settings.rs", "mouse-highlighter-window", "#917: the app's windows come in the next pull request"),
-    ("sharex-app/src/scrolling_capture_window.rs", "scroll-options-panel", "#917: the app's windows come in the next pull request"),
-    ("sharex-app/src/task_settings_actions.rs", "task-action-editor-body", "#917: the app's windows come in the next pull request"),
-    ("sharex-app/src/task_settings_watch_folders.rs", "task-watch-folder-editor-body", "#917: the app's windows come in the next pull request"),
-    ("sharex-pixel-editor-ui/src/command_palette.rs", "px-palette-list", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/layers_panel.rs", "px-layers-list", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/options_bar.rs", "px-options-left", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/palette_panel.rs", "px-palette-swatches", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/palette_panel.rs", "px-history-list", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/start_screen.rs", "px-start-screen", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/tiles_panel.rs", "px-tiles", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/toolbar.rs", "px-toolbar", "#917: the Pixel editor comes in a later pull request"),
-    ("sharex-pixel-editor-ui/src/window.rs", "px-tabs", "#917: the Pixel editor comes in a later pull request"),
-];
+const ALLOWED: &[(&str, &str, &str)] = &[];
 
 const VIEWERS: &[&str] = &[".overflow_y_scroll()", ".overflow_x_scroll()", ".overflow_scroll()", "uniform_list("];
 

@@ -18,6 +18,7 @@ use sharex_theme::photo_editor::colors as c;
 use sharex_theme::pixel_editor::colors as pc;
 use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu, Toggle};
 use sharex_ui::hsla;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 
 use crate::commands;
 use crate::window::PixelEditorWindow;
@@ -222,7 +223,8 @@ impl PixelEditorWindow {
     }
 
     /// The Palette panel's body: the swatches (margin 6, scrolling) over the 26 high bar.
-    pub(crate) fn palette_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn palette_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let swatch_scroll = sharex_ui::focus::keyed_scroll("px-palette-swatches", window, cx);
         let colors = self.palette_colors();
         let (fg, bg) = (self.editor.foreground(), self.editor.background());
         let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
@@ -308,8 +310,10 @@ impl PixelEditorWindow {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&swatch_scroll)
                     .child(canvas(move |b, _, _| *area.borrow_mut() = b, |_, _, _, _| {}).absolute().inset_0())
-                    .child(div().m(px(6.0)).flex().flex_wrap().children(swatches)),
+                    .child(div().m(px(6.0)).flex().flex_wrap().children(swatches))
+                    .vertical_scroll_bar(&swatch_scroll, cx),
             )
             .child(bar)
             .children(dragging)
@@ -319,7 +323,8 @@ impl PixelEditorWindow {
 
     /// The History panel's body (`HistoryPanel.Refresh`): a 22 high row per state, the current one selected, the ones
     /// after it grey and slanted; a press goes back or forward to that state.
-    pub(crate) fn history_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn history_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let history_scroll = sharex_ui::focus::keyed_scroll("px-history-list", window, cx);
         let Some(sprite) = self.editor.sprite() else { return div().into_any_element() };
         let current = sprite.history().index();
         let rows = sprite.history().names().enumerate().map(|(i, name)| {
@@ -350,7 +355,16 @@ impl PixelEditorWindow {
                 }))
                 .child(name.to_owned())
         });
-        div().id("px-history-list").size_full().overflow_y_scroll().flex().flex_col().children(rows.collect::<Vec<_>>()).into_any_element()
+        div()
+            .id("px-history-list")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&history_scroll)
+            .flex()
+            .flex_col()
+            .children(rows.collect::<Vec<_>>())
+            .vertical_scroll_bar(&history_scroll, cx)
+            .into_any_element()
     }
 }
 
