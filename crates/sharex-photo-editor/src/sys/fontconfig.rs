@@ -1,25 +1,48 @@
-//! Skia's default typeface through fontconfig (`SkFontMgr_fontconfig`, which `SKFontManager.Default` is on Linux):
-//! `matchFamilyStyle(nullptr, style)` builds a pattern with only the weight, width and slant, applies the
-//! configuration's substitutions and the defaults, and takes `FcFontMatch`'s font when its file is readable
-//! (`FontAccessible`).
+//! Skia's fontconfig font manager (`SkFontMgr_fontconfig`, which `SKFontManager.Default` is on Linux), as of the
+//! Skia SkiaSharp 3.119 builds:
+//! - the family list (`GetFamilyNames`): every `FC_FAMILY` value of every font in the system and application font sets;
+//! - a family in a style (`onMatchFamilyStyle`, `SKTypeface.FromFamilyName`): `FcFontMatch`'s font, kept when its file
+//!   can be read (`FontAccessible`) and it has one of the family names asked for;
+//! - the default typeface (`matchFamilyStyle(nullptr, style)`): the same match for a pattern with only the style.
 
-use std::ffi::CStr;
+use std::collections::HashSet;
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use fontconfig_sys::constants::{
-    FC_FILE, FC_INDEX, FC_SLANT, FC_SLANT_ITALIC, FC_SLANT_ROMAN, FC_WEIGHT, FC_WEIGHT_BOLD, FC_WEIGHT_REGULAR, FC_WIDTH, FC_WIDTH_NORMAL,
+    FC_FAMILY, FC_FILE, FC_INDEX, FC_SLANT, FC_SLANT_ITALIC, FC_SLANT_ROMAN, FC_WEIGHT, FC_WEIGHT_BOLD, FC_WEIGHT_REGULAR, FC_WIDTH,
+    FC_WIDTH_NORMAL,
 };
 use fontconfig_sys::{
-    FcConfigSubstitute, FcDefaultSubstitute, FcFontMatch, FcMatchPattern, FcPatternAddInteger, FcPatternCreate, FcPatternDestroy, FcPatternGetInteger,
-    FcPatternGetString, FcResultMatch,
+    FcChar8, FcConfigGetFonts, FcConfigSubstitute, FcDefaultSubstitute, FcFontMatch, FcMatchPattern, FcPattern, FcPatternAddInteger,
+    FcPatternAddString, FcPatternCreate, FcPatternDestroy, FcPatternGetInteger, FcPatternGetString, FcResult, FcResultMatch, FcResultNoId,
+    FcSetApplication, FcSetSystem, FcStrCmpIgnoreCase,
 };
 
 use super::SystemFace;
 
+/// `FcValue`: a type tag and a union of 8 bytes (strings are `FcChar8*`). The binding declares the union as `c_void`,
+/// which has the wrong size, so it is declared here.
+#[repr(C)]
+struct Value {
+    kind: c_int,
+    u: *const FcChar8,
+}
+
+/// `FcTypeString`.
+const TYPE_STRING: c_int = 3;
+/// `FcValueBindingStrong` (weak is 0; `same` is resolved to one of them when a configuration edits a pattern).
+const BINDING_STRONG: c_int = 1;
+/// `AnyMatching`'s limit on the values it compares on each side (Skia's `maxId`, 16 outside Tizen).
+const MAX_ID: c_int = 16;
+
 unsafe extern "C" {
     /// fontconfig's system root (2.11 and later), which the binding doesn't declare. The library is linked by the
     /// binding's build script.
-    fn FcConfigGetSysRoot(config: *const fontconfig_sys::FcConfig) -> *const fontconfig_sys::FcChar8;
+    fn FcConfigGetSysRoot(config: *const fontconfig_sys::FcConfig) -> *const FcChar8;
+    /// A pattern value with its binding (2.12.91 and later), which the binding doesn't declare.
+    fn FcPatternGetWithBinding(pattern: *const FcPattern, object: *const c_char, id: c_int, value: *mut Value, binding: *mut c_int) -> FcResult;
 }
 
 /// The file to read for fontconfig's `FC_FILE`, as Skia's `FontAccessible` finds it: under the configuration's system
@@ -27,7 +50,7 @@ unsafe extern "C" {
 fn accessible(file: PathBuf) -> Option<PathBuf> {
     let root = unsafe { FcConfigGetSysRoot(std::ptr::null()) };
     if !root.is_null() {
-        let root = unsafe { CStr::from_ptr(root as *const std::ffi::c_char) }.to_string_lossy().into_owned();
+        let root = unsafe { CStr::from_ptr(root as *const c_char) }.to_string_lossy().into_owned();
         if !root.is_empty() {
             let rooted = PathBuf::from(format!("{root}{}", file.to_string_lossy()));
             if std::fs::File::open(&rooted).is_ok() {
@@ -38,6 +61,155 @@ fn accessible(file: PathBuf) -> Option<PathBuf> {
     std::fs::File::open(&file).ok().map(|_| file)
 }
 
+/// Each font of the configuration's system font set, then of its application font set (a set that's missing is
+/// skipped), in fontconfig's order. Nothing when fontconfig has neither.
+fn for_each_font(mut f: impl FnMut(*mut FcPattern)) {
+    for set in [FcSetSystem, FcSetApplication] {
+        // The sets belong to the configuration: never destroyed here.
+        let fonts = unsafe { FcConfigGetFonts(std::ptr::null_mut(), set) };
+        if fonts.is_null() {
+            continue;
+        }
+        let (count, patterns) = unsafe { ((*fonts).nfont.max(0) as usize, (*fonts).fonts) };
+        for i in 0..count {
+            let font = unsafe { *patterns.add(i) };
+            if !font.is_null() {
+                f(font);
+            }
+        }
+    }
+}
+
+/// Whether fontconfig has a font set to work from; without one the font database stands in. Asked once.
+pub(crate) fn available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let mut any = false;
+        for_each_font(|_| any = true);
+        any
+    })
+}
+
+/// A pattern's string values for an object, ids 0 up to `limit` (an id holding another type is skipped, as Skia
+/// skips it).
+fn strings(pattern: *mut FcPattern, object: &CStr, limit: c_int) -> Vec<CString> {
+    let mut values = Vec::new();
+    for id in 0..limit {
+        let mut value = std::ptr::null_mut();
+        let result = unsafe { FcPatternGetString(pattern, object.as_ptr(), id, &mut value) };
+        if result == FcResultNoId {
+            break;
+        }
+        if result == FcResultMatch && !value.is_null() {
+            values.push(unsafe { CStr::from_ptr(value as *const c_char) }.to_owned());
+        }
+    }
+    values
+}
+
+/// `GetFamilyNames`: every `FC_FAMILY` value of every font in the system then the application font set, each spelling
+/// once (compared exactly, as `strcmp` does, so names that differ only in case both stay), in the order they first
+/// come. Skia checks no file or format here. `None` when fontconfig has no font set or no name in it.
+pub(crate) fn families() -> Option<Vec<String>> {
+    let mut seen: HashSet<CString> = HashSet::new();
+    let mut names = Vec::new();
+    for_each_font(|font| {
+        for name in strings(font, FC_FAMILY, c_int::MAX) {
+            if !seen.contains(&name) {
+                // SkiaSharp turns the UTF-8 into a .NET string, which replaces invalid bytes as this does.
+                names.push(name.to_string_lossy().into_owned());
+                seen.insert(name);
+            }
+        }
+    });
+    (!names.is_empty()).then_some(names)
+}
+
+/// The font files fontconfig's sets hold that can be read, each once, so the font database has every face a match can
+/// give (fontconfig's configuration can point anywhere).
+pub(crate) fn font_files() -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
+    for_each_font(|font| {
+        if let Some(file) = strings(font, FC_FILE, 1).into_iter().next() {
+            let path = PathBuf::from(file.to_string_lossy().into_owned());
+            if seen.insert(path.clone())
+                && let Some(path) = accessible(path)
+            {
+                files.push(path);
+            }
+        }
+    });
+    files
+}
+
+/// Skia's style for the text layer: normal or bold weight, normal width, upright or italic.
+fn add_style(pattern: *mut FcPattern, bold: bool, italic: bool) {
+    unsafe {
+        FcPatternAddInteger(pattern, FC_WEIGHT.as_ptr(), if bold { FC_WEIGHT_BOLD } else { FC_WEIGHT_REGULAR });
+        FcPatternAddInteger(pattern, FC_WIDTH.as_ptr(), FC_WIDTH_NORMAL);
+        FcPatternAddInteger(pattern, FC_SLANT.as_ptr(), if italic { FC_SLANT_ITALIC } else { FC_SLANT_ROMAN });
+    }
+}
+
+/// The family values a match must have one of (`remove_weak`): the pattern's family values up to its last strongly
+/// bound one, or all of them when none is strong; `AnyMatching` reads at most 16.
+fn strong_families(pattern: *mut FcPattern) -> Vec<CString> {
+    let mut values = Vec::new();
+    let mut last_strong = None;
+    for id in 0.. {
+        let mut value = Value { kind: 0, u: std::ptr::null() };
+        let mut binding = 0;
+        let result = unsafe { FcPatternGetWithBinding(pattern, FC_FAMILY.as_ptr(), id, &mut value, &mut binding) };
+        if result == FcResultNoId {
+            break;
+        }
+        if result != FcResultMatch {
+            continue;
+        }
+        if binding == BINDING_STRONG {
+            last_strong = Some(values.len());
+        }
+        values.push((value.kind == TYPE_STRING && !value.u.is_null()).then(|| unsafe { CStr::from_ptr(value.u as *const c_char) }.to_owned()));
+    }
+    if let Some(last) = last_strong {
+        values.truncate(last + 1);
+    }
+    values.into_iter().take(MAX_ID as usize).flatten().collect()
+}
+
+/// `FcFontMatch` for a pattern after the configuration's substitutions and the defaults, as a face: kept when its file
+/// can be read and, for a family, `keep` accepts the match. `None` otherwise.
+fn match_pattern(pattern: *mut FcPattern, keep: impl FnOnce(*mut FcPattern) -> bool) -> Option<SystemFace> {
+    unsafe {
+        let mut result = FcResultMatch;
+        let font = FcFontMatch(std::ptr::null_mut(), pattern, &mut result);
+        if font.is_null() {
+            return None;
+        }
+        let face = if keep(font) { system_face(font) } else { None };
+        FcPatternDestroy(font);
+        face
+    }
+}
+
+/// The file, face and named instance of a matched pattern; `None` when its file can't be read.
+fn system_face(font: *mut FcPattern) -> Option<SystemFace> {
+    let file = strings(font, FC_FILE, 1).into_iter().next()?;
+    let mut index = 0;
+    if unsafe { FcPatternGetInteger(font, FC_INDEX.as_ptr(), 0, &mut index) } != FcResultMatch {
+        index = 0;
+    }
+    // Skia skips a font fontconfig lists but cannot read.
+    let path = accessible(PathBuf::from(file.to_string_lossy().into_owned()))?;
+    // The low 16 bits are the face in a collection, the high ones a variable font's named instance (counted from 1),
+    // which Skia draws at that instance's coordinates.
+    let face = (index & 0xFFFF) as u32;
+    let instance = (index >> 16) as usize;
+    let axes = if instance > 0 { named_instance(&path, face, instance - 1).unwrap_or_default() } else { Vec::new() };
+    Some(SystemFace { path, index: face, axes, glyphs: None })
+}
+
 /// The font fontconfig gives for no family in Skia's normal or bold weight, normal width and upright or italic slant.
 pub(crate) fn default_face(bold: bool, italic: bool) -> Option<SystemFace> {
     unsafe {
@@ -45,33 +217,37 @@ pub(crate) fn default_face(bold: bool, italic: bool) -> Option<SystemFace> {
         if pattern.is_null() {
             return None;
         }
-        FcPatternAddInteger(pattern, FC_WEIGHT.as_ptr(), if bold { FC_WEIGHT_BOLD } else { FC_WEIGHT_REGULAR });
-        FcPatternAddInteger(pattern, FC_WIDTH.as_ptr(), FC_WIDTH_NORMAL);
-        FcPatternAddInteger(pattern, FC_SLANT.as_ptr(), if italic { FC_SLANT_ITALIC } else { FC_SLANT_ROMAN });
+        add_style(pattern, bold, italic);
         FcConfigSubstitute(std::ptr::null_mut(), pattern, FcMatchPattern);
         FcDefaultSubstitute(pattern);
-        let mut result = FcResultMatch;
-        let font = FcFontMatch(std::ptr::null_mut(), pattern, &mut result);
+        let face = match_pattern(pattern, |_| true);
         FcPatternDestroy(pattern);
-        if font.is_null() {
+        face
+    }
+}
+
+/// `onMatchFamilyStyle`: fontconfig's match for the family in the style, kept when its file can be read and one of
+/// its first 16 family names equals, ignoring case (`FcStrCmpIgnoreCase`), one the pattern asks for up to its last
+/// strongly bound one. `None` when there's no such face (Skia's `FromFamilyName` gives null, and C# the default).
+pub(crate) fn match_face(family: &str, bold: bool, italic: bool) -> Option<SystemFace> {
+    let name = CString::new(family).ok()?;
+    unsafe {
+        let pattern = FcPatternCreate();
+        if pattern.is_null() {
             return None;
         }
-        let mut file = std::ptr::null_mut();
-        let path = (FcPatternGetString(font, FC_FILE.as_ptr(), 0, &mut file) == FcResultMatch && !file.is_null())
-            .then(|| PathBuf::from(CStr::from_ptr(file as *const std::ffi::c_char).to_string_lossy().into_owned()));
-        let mut index = 0;
-        if FcPatternGetInteger(font, FC_INDEX.as_ptr(), 0, &mut index) != FcResultMatch {
-            index = 0;
-        }
-        FcPatternDestroy(font);
-        // Skia skips a font fontconfig lists but cannot read.
-        let path = accessible(path?)?;
-        // The low 16 bits are the face in a collection, the high ones a variable font's named instance (counted from
-        // 1), which Skia draws at that instance's coordinates.
-        let face = (index & 0xFFFF) as u32;
-        let instance = (index >> 16) as usize;
-        let axes = if instance > 0 { named_instance(&path, face, instance - 1).unwrap_or_default() } else { Vec::new() };
-        Some(SystemFace { path, index: face, axes, glyphs: None })
+        FcPatternAddString(pattern, FC_FAMILY.as_ptr(), name.as_ptr() as *const FcChar8);
+        add_style(pattern, bold, italic);
+        FcConfigSubstitute(std::ptr::null_mut(), pattern, FcMatchPattern);
+        FcDefaultSubstitute(pattern);
+        let wanted = strong_families(pattern);
+        let face = match_pattern(pattern, |font| {
+            strings(font, FC_FAMILY, MAX_ID)
+                .iter()
+                .any(|have| wanted.iter().any(|want| FcStrCmpIgnoreCase(have.as_ptr() as *const FcChar8, want.as_ptr() as *const FcChar8) == 0))
+        });
+        FcPatternDestroy(pattern);
+        face
     }
 }
 

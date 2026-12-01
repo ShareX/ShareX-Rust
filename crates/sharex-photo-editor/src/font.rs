@@ -6,7 +6,7 @@
 //! Fonts come from the system font database (`fontdb`, through `cosmic-text`), loaded once; #701 proposes sharing
 //! `sharex-render`'s instead. Which families there are and which face a family name gives follow C#'s
 //! `SKFontManager.Default` where the system's font manager decides it (`crate::sys`): DirectWrite on Windows, and
-//! fontconfig's default face on Linux.
+//! fontconfig on Linux.
 
 use std::collections::HashMap;
 use std::path::Path as FilePath;
@@ -57,7 +57,8 @@ type Resolved = (fontdb::ID, Vec<([u8; 4], f32)>, Option<GlyphFace>);
 
 /// The face a family gives in a style, as `SKTypeface.FromFamilyName` finds it before any fallback: the system font
 /// manager's match where it decides (DirectWrite on Windows: its family names, ignoring case, and
-/// `GetFirstMatchingFont`), the font database's otherwise. `None` when the family isn't there. Remembered per name
+/// `GetFirstMatchingFont`; fontconfig's `FcFontMatch` on Linux, kept when it has the family), the font database's
+/// otherwise. `None` when the family isn't there. Remembered per name
 /// and style.
 fn resolve(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
     static CACHE: OnceLock<Mutex<HashMap<(String, bool, bool), Option<Resolved>>>> = OnceLock::new();
@@ -117,8 +118,9 @@ fn style(italic: bool) -> Style {
 
 /// The installed families, ordered as .NET's `StringComparer.OrdinalIgnoreCase` orders them
 /// (`SKFontManager.Default.FontFamilies`, as the Type tools list them): the system font manager's families where it
-/// lists them (DirectWrite on Windows), else each face's first family name in the font database, each once. Loaded
-/// once.
+/// lists them (DirectWrite on Windows; on Linux every family name of every font fontconfig has, so a font's legacy,
+/// typographic and localised names each appear), else each face's first family name in the font database, each once.
+/// Loaded once.
 pub fn families() -> &'static [String] {
     static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
     FAMILIES.get_or_init(|| {
@@ -637,6 +639,32 @@ mod tests {
         println!("{} families: {}", names.len(), names.join(" | "));
         let missing: Vec<&String> = names.iter().filter(|n| !resolves_family(n)).collect();
         assert!(missing.is_empty(), "families that fall back: {missing:?}");
+    }
+
+    #[test]
+    fn every_listed_family_draws_with_the_system_font_managers_face() {
+        // On Linux every family value fontconfig has is listed (#939), and each must draw with the face Skia's
+        // `onMatchFamilyStyle` gives for it, not the fallback: the legacy and localised names fontdb doesn't know too.
+        // On Windows the same holds for DirectWrite's match. Where the system doesn't decide (macOS, or Linux without
+        // fontconfig's fonts) there's nothing to check.
+        let names = families();
+        let mut checked = 0;
+        let mut wrong = Vec::new();
+        for name in names {
+            for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                let Some(system) = sys::match_face(name, bold, italic) else { continue };
+                checked += 1;
+                let want = system.as_ref().and_then(face_of);
+                let got = face_for(name, bold, italic).map(|(id, _, _)| id);
+                if want.is_none() || got != want {
+                    wrong.push(format!("{name} (bold {bold}, italic {italic}): fontconfig {system:?}, drawn with {:?}", got.and_then(|id| database().face(id)).map(|f| (&f.source, f.index))));
+                }
+            }
+        }
+        println!("{} families, {checked} family and style matches checked", names.len());
+        assert!(wrong.is_empty(), "{} names don't draw with fontconfig's face:
+{}", wrong.len(), wrong.join("
+"));
     }
 
     #[test]
