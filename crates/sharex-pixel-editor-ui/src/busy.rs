@@ -19,6 +19,15 @@ fn busy_text_height(line_height: f32) -> f32 {
     (14.0 * line_height).ceil()
 }
 
+/// Where the centred message and bar start in a window `height` tall: Avalonia centres the stack (text line, 10,
+/// the 4px bar) and rounds a half pixel to even, where GPUI's centring rounds it down (measured: 1px higher in a
+/// window 880 high).
+fn busy_top(height: f32, line_height: f32) -> f32 {
+    let free = (height - (busy_text_height(line_height) + 10.0 + 4.0)) / 2.0;
+    let floor = free.floor();
+    if free - floor == 0.5 { if floor % 2.0 == 0.0 { floor } else { floor + 1.0 } } else { free.round() }.max(0.0)
+}
+
 const DIM: Rgba8 = Rgba8 { r: 0, g: 0, b: 0, a: 120 };
 /// Fluent's `ProgressBar` track (`SystemControlBackgroundBaseLowBrush` in the dark theme).
 const TRACK: Rgba8 = Rgba8 { r: 255, g: 255, b: 255, a: 0x33 };
@@ -101,8 +110,8 @@ impl PixelEditorWindow {
         .detach();
     }
 
-    /// The layer over the window while work runs: the text and the bar, centred, 10 apart.
-    pub(crate) fn busy_layer(&self, accent: Rgba8, line_height: f32) -> Option<AnyElement> {
+    /// The layer over the window while work runs: the text and the bar, centred, 10 apart. `height` is the window's.
+    pub(crate) fn busy_layer(&self, accent: Rgba8, line_height: f32, height: f32) -> Option<AnyElement> {
         if !self.is_busy() {
             return None;
         }
@@ -122,15 +131,13 @@ impl PixelEditorWindow {
                 .occlude()
                 .bg(hsla(DIM))
                 .flex()
-                .items_center()
                 .justify_center()
+                .pt(px(busy_top(height, line_height)))
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(10.0))
-                        // Avalonia rounds the text's line up to whole pixels (19 for 14px Segoe UI), which the centred
-                        // stack's height and so its place come from (measured: 1px lower than GPUI's 18.67).
                         .child(div().h(px(busy_text_height(line_height))).text_size(px(14.0)).text_color(gpui::white()).child(self.busy.text.clone()))
                         .child(bar),
                 )
@@ -146,5 +153,14 @@ mod tests {
         // Segoe UI: 1.33 x 14 = 18.67, which Avalonia lays out 19 high.
         assert_eq!(super::busy_text_height(1.3333), 19.0);
         assert_eq!(super::busy_text_height(1.0), 14.0);
+    }
+
+    #[test]
+    fn the_busy_message_starts_where_avalonia_centres_it() {
+        // 880 - 33 = 847: half is 423.5, rounded to even.
+        assert_eq!(super::busy_top(880.0, 1.3333), 424.0);
+        assert_eq!(super::busy_top(878.0, 1.3333), 422.0);
+        assert_eq!(super::busy_top(881.0, 1.3333), 424.0);
+        assert_eq!(super::busy_top(10.0, 1.3333), 0.0);
     }
 }

@@ -1037,7 +1037,7 @@ impl Render for PixelEditorWindow {
             .children(self.menu_layer(cx))
             .children(dock_view::dock_menu_layer(self, cx))
             .children(self.palette_layer(window, cx))
-            .children(self.busy_layer(editor_palette.accent, line_height))
+            .children(self.busy_layer(editor_palette.accent, line_height, f32::from(window.viewport_size().height)))
             // Where the system can't disable the window under a dialog, a layer takes its clicks.
             .children(sharex_photo_editor_ui::dialogs::owner_blocker(window.window_handle(), cx));
         // The brush previews no longer drawn leave the GPU.
