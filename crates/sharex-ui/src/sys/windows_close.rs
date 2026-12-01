@@ -15,8 +15,8 @@
 //!   app update) and destroys it later (from a task), and whichever of the two deactivates it, GPUI reports that from
 //!   another task after the window is gone ("handling active status change: window not found"); the window Windows
 //!   activates instead during the hide hears of it inside the update ("dispatching input: RefCell already borrowed").
-//!   So a window's deactivation while GPUI drops or destroys it stays with Windows (GPUI has nothing left to tell), and
-//!   an activation during the drop reaches GPUI right after the update. With the first point, every GPUI window
+//!   So an activation change during the drop reaches GPUI right after the update, for windows GPUI still has, and a
+//!   window's deactivation while GPUI destroys it stays with Windows (GPUI has nothing left to tell). With the first point, every GPUI window
 //!   destroyed on this thread is one GPUI removed already, or one Windows destroys with its owner.
 //!
 //! Only GPUI's own windows (class `Zed::Window`) are touched.
@@ -41,6 +41,8 @@ thread_local! {
     static APP: RefCell<Option<gpui::AsyncApp>> = const { RefCell::new(None) };
     /// The windows whose `WM_CLOSE` GPUI is handling, innermost last, and whether it let them be destroyed.
     static CLOSING: RefCell<Vec<(isize, bool)>> = const { RefCell::new(Vec::new()) };
+    /// The windows given [`window_proc`] (until their `WM_NCDESTROY`); others may subclass them after it.
+    static SUBCLASSED: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     /// GPUI's windows being destroyed (from `HCBT_DESTROYWND` to their `WM_NCDESTROY`).
     static DESTROYING: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     /// Windows the system closed that wait for GPUI to remove them (until their `WM_NCDESTROY`).
@@ -105,6 +107,7 @@ unsafe fn subclass(h: HWND) {
     };
     if gpui == current {
         unsafe { SetWindowLongPtrW(h, GWLP_WNDPROC, ours) };
+        SUBCLASSED.with_borrow_mut(|s| s.push(h as isize));
     }
 }
 
@@ -125,7 +128,7 @@ unsafe extern "system" fn cbt(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRES
             }
             let result = unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
             // Only a window going through this procedure, which sees its `WM_NCDESTROY`.
-            if result == 0 && unsafe { GetWindowLongPtrW(wparam as HWND, GWLP_WNDPROC) } == window_proc as *const () as isize {
+            if result == 0 && SUBCLASSED.with_borrow(|s| s.contains(&(wparam as isize))) {
                 DESTROYING.with_borrow_mut(|d| d.push(wparam as isize));
             }
             return result;
@@ -154,15 +157,14 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_ACTIVATE if wparam & 0xFFFF == WA_INACTIVE as usize && DESTROYING.with_borrow(|d| d.contains(&(h as isize))) => unsafe {
             DefWindowProcW(h, msg, wparam, lparam)
         },
-        // Only the window being dropped is deactivated: it is the one GPUI hides.
+        // GPUI hears of it after the update, unless the window is the one it dropped.
         WM_ACTIVATE if DROPPING.get() => {
-            if wparam & 0xFFFF != WA_INACTIVE as usize {
-                activate_after_update(h as isize, wparam);
-            }
+            activation_after_update(h as isize, wparam);
             unsafe { DefWindowProcW(h, msg, wparam, lparam) }
         }
         WM_NCDESTROY => {
             DESTROYING.with_borrow_mut(|d| d.retain(|&w| w != h as isize));
+            SUBCLASSED.with_borrow_mut(|s| s.retain(|&w| w != h as isize));
             REMOVING.with_borrow_mut(|r| r.retain(|&w| w != h as isize));
             unsafe { CallWindowProcW(gpui, h, msg, wparam, lparam) }
         }
@@ -198,13 +200,18 @@ fn remove_through_gpui(native: isize) {
     });
 }
 
-/// Tells GPUI a window was activated, once the update is done, if it is still the active window then.
-fn activate_after_update(native: isize, wparam: WPARAM) {
-    spawn(async move |_| {
+/// Tells GPUI of a window's activation or deactivation once the update is done, if it is still one of GPUI's windows
+/// and still (or no longer) the active one.
+fn activation_after_update(native: isize, wparam: WPARAM) {
+    spawn(async move |cx| {
+        let live = cx.update(|cx| {
+            cx.windows().into_iter().any(|w| w.update(cx, |_, window, _| super::native::native_handle(window) == native).unwrap_or(false))
+        });
         let h = native as HWND;
+        let activated = wparam & 0xFFFF != WA_INACTIVE as usize;
         unsafe {
-            if IsWindow(h) != 0 && GetActiveWindow() == h {
-                SendMessageW(h, WM_ACTIVATE, wparam & 0xFFFF, 0);
+            if live && IsWindow(h) != 0 && (GetActiveWindow() == h) == activated {
+                SendMessageW(h, WM_ACTIVATE, wparam, 0);
             }
         }
     });

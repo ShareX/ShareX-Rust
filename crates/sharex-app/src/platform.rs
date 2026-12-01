@@ -22,7 +22,7 @@ pub fn set_window_visible(window: &mut Window, visible: bool, cx: &App) -> bool 
         use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
         let Some(h) = hwnd(window) else { return false };
         let was_visible = unsafe { IsWindowVisible(h) } != 0;
-        crate::sys::show_later(h as isize, if visible { crate::sys::Show::Show } else { crate::sys::Show::Hide }, cx);
+        crate::sys::show_later(h as isize, if visible { crate::sys::Visibility::Shown } else { crate::sys::Visibility::Hidden }, cx);
         was_visible
     }
     #[cfg(not(target_os = "windows"))]
@@ -46,7 +46,7 @@ pub fn show_window(window: &mut Window, cx: &App) {
     #[cfg(target_os = "windows")]
     {
         let Some(h) = hwnd(window) else { return };
-        crate::sys::show_later(h as isize, crate::sys::Show::ShowRestored, cx);
+        crate::sys::show_later(h as isize, crate::sys::Visibility::Restored, cx);
     }
     #[cfg(not(target_os = "windows"))]
     {
