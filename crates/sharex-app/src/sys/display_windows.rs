@@ -295,6 +295,11 @@ fn compatibility_layers(root: HKEY) -> Option<String> {
     registry_string(root, r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers", &path.to_string_lossy())
 }
 
+/// `GetOperatingSystemProductName`: the registry's product name, as it stands there.
+pub fn os_product_name() -> String {
+    registry_string(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName").unwrap_or_else(|| "Microsoft Windows NT".into())
+}
+
 /// `AppendWindows`.
 fn windows_version() -> WindowsVersion {
     const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";

@@ -6722,14 +6722,19 @@ fn mosaic_polygon(source: &RgbaImage, v: &Values) -> RgbaImage {
     let border_opacity = v.f32("border_opacity").clamp(0.0, 100.0) / 100.0;
     let randomness = v.f32("randomness").clamp(0.0, 100.0) / 100.0;
     let s = Src::new(source);
-    let mut canvas = Pixmap::new(source.width(), source.height()).expect("non-empty size");
+    let mut canvas = new_canvas(source.width(), source.height());
     let stroke_color = [0, 0, 0, to_byte(255.0 * border_opacity)];
     let stroke = tiny_skia::Stroke { width: border_width, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
-    let id = Transform::identity();
-    let draw = |canvas: &mut Pixmap, path: &tiny_skia::Path, c: Px| {
-        canvas.fill_path(path, &paint(c), tiny_skia::FillRule::Winding, id, None);
+    let draw = |canvas: &mut sharex_render::sk_canvas::Canvas, points: &[(f32, f32)], c: Px| {
+        let mut path = sharex_render::sk_path::SkPath::new();
+        path.move_to(points[0].0, points[0].1);
+        for p in &points[1..] {
+            path.line_to(p.0, p.1);
+        }
+        path.close();
+        canvas.fill_path(&path, tiny_skia::FillRule::Winding, c, true);
         if border_width > 0.0 && stroke_color[3] > 0 {
-            canvas.stroke_path(path, &paint(stroke_color), &stroke, id, None);
+            canvas.stroke_path(&path, &stroke, stroke_color, true);
         }
     };
     if v.choice("shape") == 0 {
@@ -6752,20 +6757,13 @@ fn mosaic_polygon(source: &RgbaImage, v: &Values) -> RgbaImage {
                 let oy = (hash01(gx, gy, SEED ^ 73) * 2.0 - 1.0) * jitter;
                 let (cx, cy) = (center_x + ox, center_y + oy);
                 let c = s.bilinear(cx, cy);
-                let mut pb = tiny_skia::PathBuilder::new();
-                for i in 0..6 {
-                    let angle = std::f32::consts::PI / 3.0 * i as f32 - std::f32::consts::PI / 6.0;
-                    let (x, y) = (cx + angle.cos() * radius, cy + angle.sin() * radius);
-                    if i == 0 {
-                        pb.move_to(x, y);
-                    } else {
-                        pb.line_to(x, y);
-                    }
-                }
-                pb.close();
-                if let Some(path) = pb.finish() {
-                    draw(&mut canvas, &path, c);
-                }
+                let points: Vec<(f32, f32)> = (0..6)
+                    .map(|i| {
+                        let angle = std::f32::consts::PI / 3.0 * i as f32 - std::f32::consts::PI / 6.0;
+                        (cx + angle.cos() * radius, cy + angle.sin() * radius)
+                    })
+                    .collect();
+                draw(&mut canvas, &points, c);
                 center_y += vertical;
             }
             col += 1;
@@ -6792,18 +6790,11 @@ fn mosaic_polygon(source: &RgbaImage, v: &Values) -> RgbaImage {
                 cx += (hash01(col, row, SEED ^ 173) * 2.0 - 1.0) * jitter;
                 cy += (hash01(col, row, SEED ^ 719) * 2.0 - 1.0) * jitter;
                 let c = s.bilinear(cx, cy);
-                let mut pb = tiny_skia::PathBuilder::new();
-                pb.move_to(p1.0, p1.1);
-                pb.line_to(p2.0, p2.1);
-                pb.line_to(p3.0, p3.1);
-                pb.close();
-                if let Some(path) = pb.finish() {
-                    draw(&mut canvas, &path, c);
-                }
+                draw(&mut canvas, &[p1, p2, p3], c);
             }
         }
     }
-    from_pixmap(&canvas)
+    from_canvas(&canvas)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
