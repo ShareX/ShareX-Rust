@@ -100,6 +100,7 @@ impl Accounts {
                 config.localhost_account_list.push(account);
             }
         }
+        self.clamp_selections(config);
     }
 
     /// Duplicate: a copy of account `index` at the end of the list.
@@ -116,21 +117,94 @@ impl Accounts {
                 }
             }
         }
+        self.clamp_selections(config);
     }
 
-    /// Remove: drops account `index`.
+    /// Remove: drops account `index` and adjusts the three `Selected*` indices and preserved `LegacySecrets` pointers.
     pub fn remove(self, config: &mut UploadersConfig, index: usize) {
         if index >= self.len(config) {
             return;
         }
+        config.legacy_secrets.remove_list_item(self.property(), index);
         match self {
             Accounts::Ftp => {
                 config.ftp_account_list.remove(index);
+                let new_len = config.ftp_account_list.len();
+                for sel in [&mut config.ftp_selected_image, &mut config.ftp_selected_text, &mut config.ftp_selected_file] {
+                    adjust_selected_after_remove(sel, index, new_len);
+                }
             }
             Accounts::SharedFolder => {
                 config.localhost_account_list.remove(index);
+                let new_len = config.localhost_account_list.len();
+                for sel in [&mut config.localhost_selected_images, &mut config.localhost_selected_text, &mut config.localhost_selected_files] {
+                    adjust_selected_after_remove(sel, index, new_len);
+                }
             }
         }
+    }
+
+    /// Clamps out-of-range stored `Selected*` indices (`DestinationSettingsPageBuilder.TryCreateSelectionEditor`):
+    /// `-1` when the list is empty, `0` when negative or `>= len`.
+    pub fn clamp_selections(self, config: &mut UploadersConfig) -> bool {
+        let len = self.len(config);
+        let mut changed = false;
+        match self {
+            Accounts::Ftp => {
+                for sel in [&mut config.ftp_selected_image, &mut config.ftp_selected_text, &mut config.ftp_selected_file] {
+                    changed |= clamp_selection(sel, len);
+                }
+            }
+            Accounts::SharedFolder => {
+                for sel in [&mut config.localhost_selected_images, &mut config.localhost_selected_text, &mut config.localhost_selected_files] {
+                    changed |= clamp_selection(sel, len);
+                }
+            }
+        }
+        changed
+    }
+}
+
+fn clamp_selection(sel: &mut i32, len: usize) -> bool {
+    let next = if len == 0 {
+        -1
+    } else if *sel < 0 || *sel as usize >= len {
+        0
+    } else {
+        *sel
+    };
+    let changed = *sel != next;
+    *sel = next;
+    changed
+}
+
+fn adjust_selected_after_remove(sel: &mut i32, index: usize, new_len: usize) {
+    if new_len == 0 {
+        *sel = -1;
+    } else if i32::try_from(index).is_ok_and(|removed| *sel > removed) {
+        *sel -= 1;
+        clamp_selection(sel, new_len);
+    } else {
+        clamp_selection(sel, new_len);
+    }
+}
+
+/// Clamps all selection drop-down indices (`FTPSelected*`, `LocalhostSelected*`, `PushbulletSettings.SelectedDevice`)
+/// when Destination Settings builds its pages (`DestinationSettingsPageBuilder.cs:766-770`).
+pub fn clamp_selections(config: &mut UploadersConfig) -> bool {
+    let mut changed = Accounts::Ftp.clamp_selections(config);
+    changed |= Accounts::SharedFolder.clamp_selections(config);
+    changed |= clamp_selection(&mut config.pushbullet_settings.selected_device, config.pushbullet_settings.device_list.len());
+    changed
+}
+
+/// Clamps selection indices belonging to `page`.
+pub fn clamp_page_selections(page: &str, config: &mut UploadersConfig) -> bool {
+    match page {
+        "ftp" => Accounts::Ftp.clamp_selections(config),
+        "shared-folder" => Accounts::SharedFolder.clamp_selections(config),
+        "pushbullet" => clamp_selection(&mut config.pushbullet_settings.selected_device, config.pushbullet_settings.device_list.len()),
+        _ => false,
     }
 }
 
@@ -810,7 +884,7 @@ pub fn account_editors(accounts: Accounts, index: usize) -> Vec<Editor> {
 }
 
 /// The settings as JSON with everything `UploadersConfig.json` holds, credentials included.
-fn json_of(config: &UploadersConfig) -> serde_json::Result<Value> {
+pub(crate) fn json_of(config: &UploadersConfig) -> serde_json::Result<Value> {
     let _all = sharex_uploaders::oauth::legacy_file_guard();
     serde_json::to_value(config)
 }
@@ -822,27 +896,64 @@ fn at<'a>(value: &'a Value, path: &[Step]) -> Option<&'a Value> {
     })
 }
 
-/// The value at `path`, `Null` when the settings hold none.
-pub fn get(config: &UploadersConfig, path: &[Step]) -> Value {
-    json_of(config).ok().and_then(|json| at(&json, path).cloned()).unwrap_or(Value::Null)
+pub(crate) fn get_from(json: &Value, path: &[Step]) -> Value {
+    at(json, path).cloned().unwrap_or(Value::Null)
 }
 
+pub(crate) fn get_bool_from(json: &Value, path: &[Step]) -> bool {
+    at(json, path).and_then(Value::as_bool).unwrap_or(false)
+}
+
+pub(crate) fn get_text_from(json: &Value, path: &[Step]) -> String {
+    at(json, path).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+pub(crate) fn get_number_from(json: &Value, path: &[Step]) -> f64 {
+    at(json, path).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+pub(crate) fn selected_index_from(json: &Value, len: usize, path: &[Step]) -> Option<usize> {
+    let stored = at(json, path).and_then(Value::as_i64).unwrap_or(0);
+    (len > 0).then(|| usize::try_from(stored).ok().filter(|i| *i < len).unwrap_or(0))
+}
+
+/// The value at `path`, `Null` when the settings hold none.
+#[cfg(test)]
+pub fn get(config: &UploadersConfig, path: &[Step]) -> Value {
+    json_of(config).ok().map(|json| get_from(&json, path)).unwrap_or(Value::Null)
+}
+
+#[cfg(test)]
 pub fn get_bool(config: &UploadersConfig, path: &[Step]) -> bool {
-    get(config, path).as_bool().unwrap_or(false)
+    json_of(config).ok().is_some_and(|json| get_bool_from(&json, path))
 }
 
 /// The text at `path`, empty for `null`.
+#[cfg(test)]
 pub fn get_text(config: &UploadersConfig, path: &[Step]) -> String {
-    get(config, path).as_str().unwrap_or("").to_string()
+    json_of(config).ok().map(|json| get_text_from(&json, path)).unwrap_or_default()
 }
 
+#[cfg(test)]
 pub fn get_number(config: &UploadersConfig, path: &[Step]) -> f64 {
-    get(config, path).as_f64().unwrap_or(0.0)
+    json_of(config).ok().map(|json| get_number_from(&json, path)).unwrap_or(0.0)
+}
+
+fn json_pointer(path: &[Step]) -> String {
+    let mut out = String::new();
+    for step in path {
+        out.push('/');
+        match step {
+            Step::Key(key) => out.push_str(key),
+            Step::Index(index) => out.push_str(&index.to_string()),
+        }
+    }
+    out
 }
 
 /// Writes `value` at `path`. The settings are rebuilt from their JSON, as a save and a load would read them, so a value
-/// of the wrong type is refused and nothing changes. What the JSON does not carry (the encrypted values the file held,
-/// which a save writes back) stays.
+/// of the wrong type is refused and nothing changes. Untouched encrypted values from the loaded file stay, while the
+/// edited field's remembered pointer is dropped so clearing an unreadable `$DPAPIEncrypted$` field never resurrects it.
 pub fn set(config: &mut UploadersConfig, path: &[Step], value: Value) -> Result<(), String> {
     let mut json = json_of(config).map_err(|e| e.to_string())?;
     let (last, parents) = path.split_last().ok_or("empty path")?;
@@ -862,7 +973,9 @@ pub fn set(config: &mut UploadersConfig, path: &[Step], value: Value) -> Result<
         _ => return Err(format!("no setting at {path:?}")),
     }
     let mut next: UploadersConfig = serde_json::from_value(json).map_err(|e| e.to_string())?;
-    next.legacy_secrets = std::mem::take(&mut config.legacy_secrets);
+    let mut legacy = std::mem::take(&mut config.legacy_secrets);
+    legacy.forget_pointer(&json_pointer(path));
+    next.legacy_secrets = legacy;
     *config = next;
     Ok(())
 }
@@ -879,10 +992,10 @@ pub fn set_number(config: &mut UploadersConfig, editor_kind: Kind, path: &[Step]
 
 /// What a selection drop-down shows selected (`BetweenOrDefault`): the stored index, the first item when it is out of
 /// range, none without items. The stored value is left as it is until the user picks.
+#[cfg(test)]
 pub fn selected_index(config: &UploadersConfig, accounts: Accounts, path: &[Step]) -> Option<usize> {
     let len = accounts.len(config);
-    let stored = get(config, path).as_i64().unwrap_or(0);
-    (len > 0).then(|| usize::try_from(stored).ok().filter(|i| *i < len).unwrap_or(0))
+    json_of(config).ok().and_then(|json| selected_index_from(&json, len, path))
 }
 
 #[cfg(test)]

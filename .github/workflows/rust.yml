@@ -125,7 +125,11 @@ jobs:
             echo "No package changed."
             exit 0
           fi
-          cargo test ${args:---workspace} --lib --tests --bins --locked --profile ci
+          effective="${args:---workspace}"
+          cargo test $effective --lib --tests --bins --locked --profile ci
+          if [ "$effective" = "--workspace" ] || [[ " $effective " == *" -p sharex-app "* ]]; then
+            cargo test -p sharex-app --features routes-ui --lib --locked --profile ci
+          fi
 
       - name: Disk left
         if: always() && runner.os != 'Windows'
