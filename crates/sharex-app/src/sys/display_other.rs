@@ -47,6 +47,11 @@ fn os_description() -> String {
     command("uname", &["-srv"]).unwrap_or_else(|| std::env::consts::OS.to_string())
 }
 
+/// `GetOperatingSystemProductName`: the same name Display diagnostics reports here.
+pub fn os_product_name() -> String {
+    os_description()
+}
+
 fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
