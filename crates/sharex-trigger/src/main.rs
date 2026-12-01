@@ -36,31 +36,35 @@ fn parse_trigger_args(raw: &[String]) -> TriggerCommand {
 
 fn parse_trigger_args_in(raw: &[String], cwd: &Path) -> TriggerCommand {
     let stripped = sharex_ipc::strip_location_flags(raw);
-    let Some(first) = stripped.first() else {
+    if stripped.is_empty() {
         return TriggerCommand::MissingAction;
-    };
-    if matches!(first.as_str(), "-h" | "--help" | "-help" | "-?" | "/?" | "/h" | "/help") {
-        return TriggerCommand::Help;
-    }
-    if matches!(first.as_str(), "-V" | "--version" | "-version" | "/version") {
-        return TriggerCommand::Version;
     }
 
+    let mut saw_version = false;
     let mut name_follows = false;
-    let normalized: Vec<String> = stripped
-        .into_iter()
-        .map(|arg| {
-            let is_name = std::mem::take(&mut name_follows);
-            if is_task_or_workflow_flag(&arg) {
-                name_follows = true;
+    let mut normalized = Vec::with_capacity(stripped.len());
+    for arg in stripped {
+        let is_name = std::mem::take(&mut name_follows);
+        if is_task_or_workflow_flag(&arg) {
+            name_follows = true;
+        }
+        if !is_name {
+            if matches!(arg.as_str(), "-h" | "--help" | "-help" | "-?" | "/?" | "/h" | "/help") {
+                return TriggerCommand::Help;
             }
-            if !is_name && (arg == "region" || arg == "--region") {
-                "-RectangleRegion".to_string()
-            } else {
-                arg
+            if matches!(arg.as_str(), "-V" | "--version" | "-version" | "/version") {
+                saw_version = true;
             }
-        })
-        .collect();
+        }
+        if !is_name && (arg == "region" || arg == "--region") {
+            normalized.push("-RectangleRegion".to_string());
+        } else {
+            normalized.push(arg);
+        }
+    }
+    if saw_version {
+        return TriggerCommand::Version;
+    }
 
     TriggerCommand::Run {
         forwarded: sharex_ipc::absolutize_paths(&normalized, cwd),
@@ -88,7 +92,7 @@ fn main() {
                 Ok(loc) => match sharex_ipc::send(&loc, &forwarded) {
                     Ok(()) => 0,
                     Err(sharex_ipc::SendError::NotRunning(msg)) => {
-                        eprintln!("sharex-trigger: ShareX is not running ({msg})");
+                        eprintln!("sharex-trigger: {msg}");
                         3
                     }
                     Err(sharex_ipc::SendError::PermissionDenied(msg)) | Err(sharex_ipc::SendError::Failed(msg)) => {
@@ -120,8 +124,11 @@ mod tests {
         let cwd = Path::new("/tmp");
         assert_eq!(parse_trigger_args_in(&args(&["--help"]), cwd), TriggerCommand::Help);
         assert_eq!(parse_trigger_args_in(&args(&["-portable", "-h"]), cwd), TriggerCommand::Help);
+        assert_eq!(parse_trigger_args_in(&args(&["-RectangleRegion", "--help"]), cwd), TriggerCommand::Help);
+        assert_eq!(parse_trigger_args_in(&args(&["-RectangleRegion", "-V", "--help"]), cwd), TriggerCommand::Help);
         assert_eq!(parse_trigger_args_in(&args(&["--version"]), cwd), TriggerCommand::Version);
         assert_eq!(parse_trigger_args_in(&args(&["-sandbox", "-V"]), cwd), TriggerCommand::Version);
+        assert_eq!(parse_trigger_args_in(&args(&["-RectangleRegion", "--version"]), cwd), TriggerCommand::Version);
         assert_eq!(parse_trigger_args_in(&[], cwd), TriggerCommand::MissingAction);
         assert_eq!(parse_trigger_args_in(&args(&["-portable"]), cwd), TriggerCommand::MissingAction);
         assert_eq!(parse_trigger_args_in(&args(&["-p", "-sandbox"]), cwd), TriggerCommand::MissingAction);
@@ -154,6 +161,14 @@ mod tests {
         assert_eq!(
             parse_trigger_args_in(&args(&["-task", "region"]), &dir),
             TriggerCommand::Run { forwarded: args(&["-task", "region"]) }
+        );
+        assert_eq!(
+            parse_trigger_args_in(&args(&["-task", "--help"]), &dir),
+            TriggerCommand::Run { forwarded: args(&["-task", "--help"]) }
+        );
+        assert_eq!(
+            parse_trigger_args_in(&args(&["-workflow", "--version"]), &dir),
+            TriggerCommand::Run { forwarded: args(&["-workflow", "--version"]) }
         );
         assert_eq!(
             parse_trigger_args_in(&args(&["shot.png"]), &dir),
