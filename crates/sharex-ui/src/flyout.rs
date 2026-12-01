@@ -695,7 +695,7 @@ impl FlyoutMenu {
                     scroll: gpui::ScrollHandle::new(),
                     buttons: Default::default(),
                     press: None,
-                            passive: false,
+                    passive: false,
                     plain_separators: self.plain_separators,
                     menu_flyout: self.menu_flyout,
                     own_window: false,
