@@ -62,6 +62,12 @@ change to it that you haven't committed) and never commit it from such a build. 
 branch as its own commit with a row in `PATCHES.md`; ShareX only picks it up once its dependency points at it, which
 needs a PR of its own.
 
+`gpui-pre-linux` is the exception to the table above: ShareX builds it, patched, from the public
+[ShareX/gpui-pre-linux](https://github.com/ShareX/gpui-pre-linux) (see [DEPENDENCIES.md](DEPENDENCIES.md)). Cargo fetches
+it itself, with no clone or sign-in, and its source is under `~/.cargo/git/checkouts/`. To change it, commit on its
+`sharex` branch, add or update the row in its `PATCHES.md`, then move `rev` in the root `Cargo.toml` and update
+`Cargo.lock` in a PR of its own.
+
 When you move to a new GPUI Kit version, update `sharex` as `PATCHES.md` describes. With default features off,
 `Cargo.toml` must keep `gpui-pre` (the engine) and `x11` (Linux X11). `crates/sharex-ui/src/sys/windows.rs` wraps GPUI's
 `Platform` trait: compare the trait with the old version, because a new method that has a default builds without being

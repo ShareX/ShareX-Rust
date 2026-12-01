@@ -210,6 +210,8 @@ impl PixelEditorWindow {
         let for_view = boxes.clone();
         let for_reset = boxes.clone();
         let reset = ExtraButton {
+            // `Classes = { "secondary" }`.
+            plain: false,
             text: tr(s::Shortcuts_Reset).to_owned(),
             on_click: Rc::new(move |window, cx| {
                 for (id, input) in for_reset.borrow().iter() {
