@@ -18,8 +18,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("sharex-ui/src/sys/native.rs", "set_topmost", "z-order only (no move, size or activation)"),
     ("sharex-ui/src/sys/native.rs", "set_owner", "z-order only (no move, size or activation)"),
     ("sharex-ui/src/sys/native.rs", "set_window_rect", "runs in a task after the update"),
-    ("sharex-ui/src/sys/native.rs", "hide_from_taskbar", "SetWindowPos hide and show without activation: no WM_SHOWWINDOW, size or move"),
-    ("sharex-ui/src/sys/windows_close.rs", "remove_through_gpui", "runs in a task after the update"),
+    ("sharex-ui/src/sys/native.rs", "hide_from_taskbar", "only if the taskbar can't remove the button (ITaskbarList)"),
 ];
 
 const CALLS: &[&str] = &["ShowWindow(", "ShowWindowAsync(", "SetWindowPos(", "SetForegroundWindow(", "SetActiveWindow(", "BringWindowToTop("];

@@ -133,12 +133,13 @@ pub fn monitor_work_areas() -> Vec<(super::DesktopRect, super::DesktopRect)> {
 /// with an event. Returns whether it was handled.
 pub fn show_popup_at(native_handle: isize, rect: Option<super::DesktopRect>, activate: bool) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        IsWindow, SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     };
-    if native_handle == 0 {
+    let h = native_handle as windows_sys::Win32::Foundation::HWND;
+    // Called from a task: the window may be gone by then.
+    if native_handle == 0 || unsafe { IsWindow(h) } == 0 {
         return false;
     }
-    let h = native_handle as windows_sys::Win32::Foundation::HWND;
     let mut flags = if activate { SWP_SHOWWINDOW } else { SWP_SHOWWINDOW | SWP_NOACTIVATE };
     let (x, y, w, hgt) = rect.unwrap_or_else(|| {
         flags |= SWP_NOMOVE | SWP_NOSIZE;

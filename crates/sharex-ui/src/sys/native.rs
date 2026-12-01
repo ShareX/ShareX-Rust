@@ -165,33 +165,29 @@ pub fn set_window_enabled(native_handle: isize, enabled: bool) -> bool {
 
 /// Takes a window off the taskbar (`ShowInTaskbar="False"`), by its native handle. GPUI gives every window
 /// `WS_EX_APPWINDOW`, which puts even an owned window there; a window without an owner also needs one
-/// ([`hidden_owner`]). The taskbar only sees the change while the window is hidden, so a visible window is hidden for
-/// it and shown again (call it before the window's first frame). That is done with `SetWindowPos`, not `ShowWindow`:
-/// this runs inside GPUI's `open_window`, and `ShowWindow`'s `WM_SHOWWINDOW` makes GPUI draw the window there, which
-/// fails while the app is busy (#1039). Returns whether it was handled (Windows only; elsewhere a dialog's place there
-/// is up to the desktop).
+/// ([`hidden_owner`]). The taskbar only reads the style when a window is shown, so a visible window's button is
+/// removed through the taskbar (`ITaskbarList::DeleteTab`) rather than by hiding and showing it again: this runs inside
+/// GPUI's `open_window`, where GPUI fails to draw a window shown again and to take in its activation (#1039). Only if
+/// that fails is it hidden and shown. Returns whether it was handled (Windows only; elsewhere a dialog's place there is
+/// up to the desktop).
 pub fn hide_from_taskbar(native_handle: isize) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_HIDEWINDOW, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_EX_APPWINDOW,
+            GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, SW_HIDE, SW_SHOW, WS_EX_APPWINDOW,
         };
         if native_handle == 0 {
             return false;
         }
         let h = native_handle as HWND;
-        let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
         unsafe {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
             if ex & WS_EX_APPWINDOW != 0 {
                 let visible = IsWindowVisible(h) != 0;
-                if visible {
-                    SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, keep | SWP_HIDEWINDOW);
-                }
                 SetWindowLongPtrW(h, GWL_EXSTYLE, (ex & !WS_EX_APPWINDOW) as isize);
-                if visible {
-                    SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, keep | SWP_SHOWWINDOW);
+                if visible && !delete_taskbar_tab(native_handle) {
+                    ShowWindow(h, SW_HIDE);
+                    ShowWindow(h, SW_SHOW);
                 }
             }
         }
@@ -201,6 +197,18 @@ pub fn hide_from_taskbar(native_handle: isize) -> bool {
     {
         let _ = native_handle;
         false
+    }
+}
+
+/// Removes a window's taskbar button (`ITaskbarList::DeleteTab`); whether it worked.
+#[cfg(windows)]
+fn delete_taskbar_tab(native_handle: isize) -> bool {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
+    // GPUI has initialized COM (`OleInitialize`) on its UI thread, where this runs.
+    unsafe {
+        let Ok(list) = CoCreateInstance::<_, ITaskbarList>(&TaskbarList, None, CLSCTX_INPROC_SERVER) else { return false };
+        list.HrInit().is_ok() && list.DeleteTab(windows::Win32::Foundation::HWND(native_handle as _)).is_ok()
     }
 }
 

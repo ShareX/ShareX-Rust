@@ -407,7 +407,8 @@ fn sharex_frames(backtrace: &str) -> String {
     let mut out = Vec::new();
     let mut lines = backtrace.lines().peekable();
     while let Some(line) = lines.next() {
-        let function = line.trim_start().split_once(": ").map_or("", |(_, f)| f);
+        // A trait method's frame is `<sharex_app::Type as Trait>::method`.
+        let function = line.trim_start().split_once(": ").map_or("", |(_, f)| f).trim_start_matches('<');
         if !function.starts_with("sharex") || function.starts_with("sharex::guard_record") || function.starts_with("sharex::init_logger") {
             continue;
         }
@@ -551,10 +552,12 @@ mod tests {
             3: gpui_pre_windows::events::WindowsWindowInner::handle_msg\n             at C:\\registry\\events.rs:109\n   \
             4: sharex_app::platform::show_window\n             at .\\crates\\sharex-app\\src\\platform.rs:50\n   \
             5: sharex_app::main_window::show::closure$0\n   \
-            6: gpui::app::App::update\n";
+            6: <sharex_ui::flyout::FlyoutMenu as gpui::Render>::render\n   \
+            7: gpui::app::App::update\n";
         assert_eq!(
             super::sharex_frames(backtrace),
-            "    sharex_app::platform::show_window at .\\crates\\sharex-app\\src\\platform.rs:50\n    sharex_app::main_window::show::closure$0"
+            "    sharex_app::platform::show_window at .\\crates\\sharex-app\\src\\platform.rs:50\n    sharex_app::main_window::show::closure$0\n    \
+             sharex_ui::flyout::FlyoutMenu as gpui::Render>::render"
         );
         assert_eq!(super::sharex_frames("   0: std::rt::lang_start\n"), "    (none)");
     }
