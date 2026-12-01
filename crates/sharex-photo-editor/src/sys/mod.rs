@@ -166,6 +166,14 @@ pub(crate) fn ordinal_ignore_case_by_scalar() -> bool {
     cfg!(not(windows))
 }
 
+/// Whether the system font manager can list a family it then gives no face for: fontconfig can (a configuration rule
+/// renames the font, or the family is only in formats the font database can't read); DirectWrite matches every family
+/// it lists.
+#[cfg(test)]
+pub(crate) fn may_list_unmatched_families() -> bool {
+    cfg!(all(unix, not(target_vendor = "apple"), not(target_os = "android")))
+}
+
 /// Font files the system font manager uses that the font folders the font database reads may not hold: fonts installed
 /// by app packages on Windows, and every readable font in fontconfig's sets on Linux (its configuration can point
 /// anywhere).

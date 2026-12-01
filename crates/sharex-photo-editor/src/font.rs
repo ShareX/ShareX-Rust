@@ -156,19 +156,32 @@ fn upper_utf16(s: &str) -> Vec<u16> {
 }
 
 /// A string as .NET's ICU `OrdinalIgnoreCase` (`OrdinalCasing.CompareStringIgnoreCase`, used where .NET doesn't run on
-/// NLS) compares it: each character upper-cased, and a character outside the Basic Multilingual Plane (a surrogate pair)
-/// after every character inside it, whatever their values; pairs compare by their upper-cased scalar values.
+/// NLS) compares it: each character upper-cased as [`icu_ordinal_upper`] does, and a character outside the Basic
+/// Multilingual Plane (a surrogate pair) after every character inside it, whatever their values; pairs compare by their
+/// upper-cased scalar values.
 fn upper_scalars(s: &str) -> Vec<(bool, u32)> {
-    s.chars()
-        .map(|c| {
-            let mut u = c.to_uppercase();
-            let upper = match (u.next(), u.next()) {
+    s.chars().map(|c| (c as u32 > 0xFFFF, icu_ordinal_upper(c) as u32)).collect()
+}
+
+/// .NET's ordinal upper-casing over ICU: the simple uppercase mapping (`u_toupper`), except that U+0131 (dotless i) and
+/// U+017F (long s) stay as they are (`GlobalizationNative_InitOrdinalCasingPage`). Rust gives the full mapping; it
+/// agrees with the simple one wherever that is a single character, which leaves the Greek letters with ypogegrammeni,
+/// whose full mapping is two characters and simple mapping the letter with prosgegrammeni.
+fn icu_ordinal_upper(c: char) -> char {
+    match c {
+        '\u{0131}' | '\u{017F}' => c,
+        '\u{1F80}'..='\u{1F87}' | '\u{1F90}'..='\u{1F97}' | '\u{1FA0}'..='\u{1FA7}' => char::from_u32(c as u32 + 8).unwrap_or(c),
+        '\u{1FB3}' => '\u{1FBC}',
+        '\u{1FC3}' => '\u{1FCC}',
+        '\u{1FF3}' => '\u{1FFC}',
+        _ => {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
                 (Some(single), None) => single,
                 _ => c,
-            };
-            (c as u32 > 0xFFFF, upper as u32)
-        })
-        .collect()
+            }
+        }
+    }
 }
 
 /// `StringComparer.OrdinalIgnoreCase`, with an ordinal tie-break so equal names sit together.
@@ -654,7 +667,7 @@ mod tests {
     /// rejects its match (a configuration rule renamed the font), or every face it could take is in a format the font
     /// database can't read (Type 1 or bitmap only on Linux, DIFFERENCES.md D094). The default face draws it then.
     fn system_falls_back(family: &str, bold: bool, italic: bool) -> bool {
-        matches!(sys::match_face(family, bold, italic, &|s| face_of(s).is_some()), Some(None))
+        sys::may_list_unmatched_families() && matches!(sys::match_face(family, bold, italic, &|s| face_of(s).is_some()), Some(None))
     }
 
     #[test]
@@ -701,6 +714,11 @@ mod tests {
                         later.push(format!("{style}: {} for {}", taken.path.display(), first.path.display()));
                         face_of(taken)
                     }
+                    // DirectWrite matches every family it lists.
+                    _ if !sys::may_list_unmatched_families() => {
+                        wrong.push(format!("{style}: listed, but the system font manager gives no face"));
+                        None
+                    }
                     _ => {
                         fallback.push(style.clone());
                         face_for("No Such Family 7f3a", bold, italic).map(|(id, _, _)| id)
@@ -729,12 +747,22 @@ mod tests {
     }
 
     #[test]
-    fn icu_ordinal_ignore_case_puts_surrogate_pairs_last() {
-        // .NET's ICU comparer: U+FF21 (fullwidth A) before U+10400 (Deseret), which UTF-16 code units order the other
-        // way; case is ignored, and a shorter name that is a prefix comes first.
-        let mut names = vec!["\u{10400}x".to_string(), "\u{FF21}x".to_string(), "abc".to_string(), "AB".to_string()];
+    fn names_sort_as_dotnets_icu_ordinal_ignore_case_sorts_them() {
+        // `names.OrderBy(f => f, StringComparer.OrdinalIgnoreCase)` printed by .NET 10 in ICU mode for these names in
+        // this order: dotless i and long s aren't upper-cased (so they follow Z), the simple mapping makes U+1F80 equal
+        // U+1F88 and U+1FB3 equal U+1FBC (so the second letter decides), U+FF21 comes before every surrogate pair
+        // (UTF-16 code units order U+10400 first), and equal names keep their order.
+        let input = [
+            "\u{0131} Family", "\u{017F} Family", "Z Family", "\u{1F80} z", "\u{1F88} a", "\u{1FB3} z", "\u{1FBC} a", "\u{01C5} z", "\u{01C4} a",
+            "\u{10428} z", "\u{10400} a", "\u{10400}x", "\u{FF21}x", "abc", "AB", "\u{00DF} z", "SS z",
+        ];
+        let dotnet = [
+            "AB", "abc", "SS z", "Z Family", "\u{00DF} z", "\u{0131} Family", "\u{017F} Family", "\u{01C4} a", "\u{01C5} z", "\u{1F88} a", "\u{1F80} z",
+            "\u{1FBC} a", "\u{1FB3} z", "\u{FF21}x", "\u{10400} a", "\u{10428} z", "\u{10400}x",
+        ];
+        let mut names: Vec<String> = input.iter().map(|s| s.to_string()).collect();
         names.sort_by_cached_key(|n| upper_scalars(n));
-        assert_eq!(names, ["AB", "abc", "\u{FF21}x", "\u{10400}x"]);
+        assert_eq!(names, dotnet);
         assert!(upper_utf16("\u{10400}x") < upper_utf16("\u{FF21}x"));
     }
 
