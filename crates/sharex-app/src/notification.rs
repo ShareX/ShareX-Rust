@@ -1085,10 +1085,11 @@ fn word_class(c: char) -> WordClass {
         | '\u{3099}' | '\u{309A}' | '\u{1F3FB}'..='\u{1F3FF}' => Extend,
         // Ideographs and kana are not `ALetter`: each is a segment of its own.
         '\u{3040}'..='\u{30FF}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3134F}' => Other,
-        // Superscripts, fractions and circled numbers are numbers but not `Numeric`; Roman numerals are letters.
+        // Letters, Roman numerals included, and the letters among superscripts and circled characters (ⁿ, ₐ, Ⓐ).
+        c if c.is_alphabetic() => Letter,
+        // Superscripts, fractions and circled numbers are numbers but not `Numeric`.
         '\u{B2}' | '\u{B3}' | '\u{B9}' | '\u{BC}'..='\u{BE}' | '\u{2070}'..='\u{209F}' | '\u{2150}'..='\u{215F}' | '\u{2460}'..='\u{24FF}'
         | '\u{2776}'..='\u{2793}' => Other,
-        c if c.is_alphabetic() => Letter,
         c if c.is_numeric() => Numeric,
         _ => Other,
     }
@@ -2225,6 +2226,8 @@ mod tests {
         assert_eq!(segments("e\u{301}t\u{e9} 日本"), ["e\u{301}t\u{e9}", " ", "日", "本"]);
         // A superscript is not a digit; a Roman numeral is a letter.
         assert_eq!(segments("x² Ⅻb 2½"), ["x", "²", " ", "Ⅻb", " ", "2", "½"]);
+        // Letters in those blocks stay letters.
+        assert_eq!(segments("xⁿ Ⓐb"), ["xⁿ", " ", "Ⓐb"]);
         assert!(segments("").is_empty());
     }
 
