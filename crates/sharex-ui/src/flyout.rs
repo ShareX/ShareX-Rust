@@ -997,7 +997,7 @@ impl FlyoutMenu {
         let Some(row) = self.row_bounds.borrow().get(index).copied() else { return self.prefer_left };
         let width = child.size(cx).width;
         let viewport = window.viewport_size().width;
-        let margin = px(4.0);
+        let margin = px(self.edge_margin);
         let fits_right = row.right() - px(SUBMENU_OVERLAP) + width <= viewport - margin;
         let fits_left = row.left() + px(SUBMENU_OVERLAP) - width >= margin;
         if self.prefer_left { fits_left || !fits_right } else { !fits_right && fits_left }
@@ -1312,7 +1312,7 @@ impl Render for FlyoutMenu {
                 d.on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| this.pointer_moved(e.position, cx)))
             })
             // A menu taller than the window scrolls (the presenter's `ScrollViewer`, `FluentMenuScrollViewer`), keeping
-            // 4px from its edges ([`Self::max_height`]).
+            // its margin from the window's edges ([`Self::max_height`]).
             .max_h(self.max_height(window.viewport_size().height))
             .child({
                 let store = self.bounds.clone();

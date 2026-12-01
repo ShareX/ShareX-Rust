@@ -1,6 +1,7 @@
 //! The tray menu (`MainWindow.ShowTrayMenu`): ShareX's compact menu opened at the pointer, below it
 //! (`PlacementMode.BottomEdgeAlignedLeft`) or above it when there is no room, in one transparent popup window over
-//! the monitor, so submenus open inside the same window as smoothly as in the main window. The menu closes when an
+//! the monitor's work area (where the system keeps C#'s popups, clear of the taskbar), so submenus open inside the same
+//! window as smoothly as in the main window. The menu closes when an
 //! item is chosen, on Escape, on a click outside it (also on another monitor) or when another window becomes active.
 //!
 //! Creating that window is most of the time it takes to open the menu (about 15 ms in a release build and 165 ms in
@@ -213,8 +214,8 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
     watch_outside_clicks(bounds, cx);
 }
 
-/// Closes the menu when a mouse button goes down outside its window, on another monitor (the window covers the
-/// monitor it opened on, where its own dismiss layer takes the click).
+/// Closes the menu when a mouse button goes down outside its window: on another monitor, or on the taskbar of its own
+/// (the window covers the work area of the monitor it opened on, where its own dismiss layer takes the click).
 fn watch_outside_clicks(bounds: Bounds<Pixels>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut was_down = crate::platform::any_mouse_button_down();
