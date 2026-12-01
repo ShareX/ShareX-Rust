@@ -18,6 +18,7 @@ use sharex_photo_editor::imaging::color_math;
 use sharex_theme::photo_editor::colors as c;
 use sharex_theme::Rgba8;
 use sharex_ui::hsla;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -130,6 +131,8 @@ pub(crate) struct ColorPanels {
     /// The adjustment under the pointer, named in the Adjustments panel's hint.
     hovered_adjustment: Option<AdjustmentKind>,
     brushes_scroll: gpui::ScrollHandle,
+    swatches_scroll: gpui::ScrollHandle,
+    adjustments_scroll: gpui::ScrollHandle,
     /// When the hex box's text applies, and the box as drawn.
     hex_edit: HexEdit,
     hex_box: Rc<Cell<Bounds<Pixels>>>,
@@ -178,6 +181,8 @@ impl ColorPanels {
             dragging: None,
             hovered_adjustment: None,
             brushes_scroll: gpui::ScrollHandle::new(),
+            swatches_scroll: gpui::ScrollHandle::new(),
+            adjustments_scroll: gpui::ScrollHandle::new(),
             hex_edit: HexEdit::default(),
             hex_box: Default::default(),
         }
@@ -583,7 +588,15 @@ impl PhotoEditorWindow {
                     cx.notify();
                 })),
         );
-        let list = div().id("pe-swatches").flex_1().min_h_0().overflow_y_scroll().child(div().m(px(6.0)).flex().flex_wrap().children(swatches));
+        let scroll = self.colors.swatches_scroll.clone();
+        let list = div()
+            .id("pe-swatches")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .child(div().m(px(6.0)).flex().flex_wrap().children(swatches))
+            .vertical_scroll_bar(&scroll, cx);
         div().flex_1().min_h_0().flex().flex_col().child(list).child(footer).into_any_element()
     }
 
@@ -616,11 +629,13 @@ impl PhotoEditorWindow {
                     .into_any_element()
             })
             .collect();
+        let scroll = self.colors.adjustments_scroll.clone();
         div()
             .id("pe-adjustments")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&scroll)
             .child(
                 div()
                     .flex()
@@ -629,6 +644,7 @@ impl PhotoEditorWindow {
                     .child(div().mx(px(10.0)).mt(px(8.0)).mb(px(4.0)).text_color(hsla(c::TEXT_DIM)).child(hint))
                     .children(rows),
             )
+            .vertical_scroll_bar(&scroll, cx)
             .into_any_element()
     }
 

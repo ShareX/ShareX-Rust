@@ -6,13 +6,12 @@
 //! `uniform_list`; its scroll handle is the one it tracks (`track_scroll`), and one of those calls must take the same
 //! handle in the same file.
 //!
-//! The Photo editor and its kit shared with the Pixel editor wait for #122, and the Image editor is its own area, so
-//! those crates aren't scanned yet (#958, #959).
+//! The Image editor (`sharex-editor`) is its own area and isn't scanned yet (#959).
 
 use std::path::{Path, PathBuf};
 
 /// The crates scanned, under `crates/`.
-const CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "sharex-pixel-editor-ui"];
+const CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "sharex-pixel-editor-ui", "sharex-photo-editor-ui"];
 
 /// Viewers left without the step, each with why: the file (relative to `crates/`), the viewer's element id (or its
 /// handle's name when it has no id), and the reason.

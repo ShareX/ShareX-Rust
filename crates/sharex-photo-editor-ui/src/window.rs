@@ -1522,9 +1522,10 @@ impl Render for PhotoEditorWindow {
         }
         let dock_width = self.dock.live_width.unwrap_or(self.settings.dock_width());
         let canvas_area = div().flex_1().min_h_0().relative().map(|d| {
-            if vis.start_screen { d.child(start_screen::render(self, cx)) } else { d.flex().flex_col().child(self.canvas_area(vis.rulers, window, cx)) }
+            if vis.start_screen { d.child(start_screen::render(self, window, cx)) } else { d.flex().flex_col().child(self.canvas_area(vis.rulers, window, cx)) }
         });
         let tabs = self.tabs(cx);
+        let tabs_scroll = sharex_ui::focus::keyed_scroll("pe-tabs", window, cx);
         let center_width = self.dock.center_width();
         let center = div()
             .relative()
@@ -1535,8 +1536,20 @@ impl Render for PhotoEditorWindow {
             .flex_col()
             .when(vis.tabs, |d| {
                 // `ScrollViewer` with hidden bars and no vertical scrolling: a horizontal or Shift wheel step scrolls the tabs
-                // sideways, a plain one doesn't.
-                d.child(div().id("pe-tabs").flex_none().h(px(m::TAB_STRIP_HEIGHT)).bg(hsla(c::TAB_STRIP)).flex().overflow_x_scroll().restrict_scroll_to_axis().children(tabs))
+                // sideways, 50px a notch, a plain one doesn't.
+                d.child(
+                    div()
+                        .id("pe-tabs")
+                        .flex_none()
+                        .h(px(m::TAB_STRIP_HEIGHT))
+                        .bg(hsla(c::TAB_STRIP))
+                        .flex()
+                        .overflow_x_scroll()
+                        .track_scroll(&tabs_scroll)
+                        .restrict_scroll_to_axis()
+                        .children(tabs)
+                        .child(sharex_ui::scroll_bar::horizontal(&tabs_scroll).wheel_only()),
+                )
             })
             .child(canvas_area);
         let (zoom, info) = match self.active.map(|i| &self.docs[i]) {
@@ -1570,7 +1583,7 @@ impl Render for PhotoEditorWindow {
         }
         // The bars know whether a popup of theirs is open while they are built.
         BAR_TIPS_HIDDEN.with(|h| h.set(self.options_popup_open() || self.toolbar_flyout_open()));
-        let toolbar = vis.toolbar.then(|| self.toolbar(toolbar_width(self.settings.toolbar_two_columns), cx));
+        let toolbar = vis.toolbar.then(|| self.toolbar(toolbar_width(self.settings.toolbar_two_columns), window, cx));
         let options_bar = vis.options.then(|| self.options_bar(window, cx));
         let body = div()
             .flex_1()

@@ -15,7 +15,9 @@ use gpui::{
 };
 use serde_json::Value;
 use sharex_core::drawing::DRect;
-use sharex_core::settings::{TaskRouteOverride, TaskSettings, UploaderFilter};
+#[cfg(feature = "routes-ui")]
+use sharex_core::settings::TaskRouteOverride;
+use sharex_core::settings::{TaskSettings, UploaderFilter};
 use sharex_core::*;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, Key};
@@ -1298,6 +1300,7 @@ impl Pages {
         }
     }
 
+    #[cfg(feature = "routes-ui")]
     fn upload_routes_card(&self, cx: &App) -> Card {
         let t = self.t;
         let table = AppState::get(cx).routes.snapshot();
@@ -1308,7 +1311,7 @@ impl Pages {
                 table.routes.len(),
                 table.instances.len()
             )),
-            Row::button("Edit file extension & destination routes...", |_, cx| crate::destination_settings::open_tab(crate::destination_settings::TAB_EXTENSION_ROUTES, cx)),
+            Row::button("Edit file extension & destination routes...", |_, cx| crate::destination_routes::open_tab(crate::destination_routes::TAB_EXTENSION_ROUTES, cx)),
         ];
         if t != Target::Default && !table.routes.is_empty() {
             rows.push(Row::hint("Per-hotkey route overrides (choose 'Use default' to inherit the global route):"));
@@ -1363,11 +1366,14 @@ impl Pages {
         Card::new("File extension & destination routes", rows)
     }
 
+    #[cfg_attr(not(feature = "routes-ui"), allow(unused_variables))]
     fn upload_page(&self, cx: &App) -> Page {
+        #[cfg_attr(not(feature = "routes-ui"), allow(unused_mut))]
         let mut cards: Vec<Card> = self
             .override_card(m::TaskSettingsWindow_OverrideUploadSettings, "UseDefaultUploadSettings", None)
             .into_iter()
             .collect();
+        #[cfg(feature = "routes-ui")]
         cards.push(self.upload_routes_card(cx));
         Page { id: "upload", level: 0, icon: i::UPLOAD, title: s(m::TaskSettingsWindow_Upload), cards }
     }

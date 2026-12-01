@@ -119,6 +119,16 @@ impl AppState {
         if let Err(e) = settings::save(&hotkeys, &path, Some(&backup)) {
             log::error!("saving hotkey settings failed: {e:#}");
         }
+        self.save_uploaders();
+    }
+
+    /// Saves the uploader settings alone (`SettingManager.SaveUploadersConfigAsync`, which closing Destination settings
+    /// runs), unless in sandbox mode.
+    pub fn save_uploaders(&mut self) {
+        if self.paths.sandbox {
+            return;
+        }
+        let backup = self.paths.backup_folder();
         let path = self.paths.uploaders_config_file(self.config.custom_uploaders_config_path.as_deref().unwrap_or(""));
         if let Err(e) = self.uploaders.save(&path, Some(&backup)) {
             log::error!("saving uploader settings failed: {e:#}");

@@ -471,6 +471,15 @@ pub struct SettingsView {
     pub compact_margin: f32,
     /// The space between [`Row::Buttons`]: 8 in Application settings, 6 in Task settings (`ButtonRow`'s spacing).
     pub button_spacing: f32,
+    /// The densities of a window whose styles are fixed numbers rather than `ShareX.Density.Settings.*` resources
+    /// (Destination settings), so the settings windows spacing doesn't change it. The theme's when none.
+    pub density: Option<sharex_theme::Density>,
+    /// The page's `MaxWidth`, without its margin. With it the page is as wide as its widest row up to that width, at the
+    /// left (`HorizontalAlignment.Left`), and its cards stretch to that width; without it the cards fill the page.
+    pub max_page_width: Option<f32>,
+    /// Whether the navigation shows the pages' icons. Without it (`SettingsNavigationItem` made with no icon) only the
+    /// page title shows one.
+    pub nav_icons: bool,
     /// Runs when a page is picked in the navigation, with its id (`SelectedNavigationItem`'s setter).
     pub on_select: Option<OnSelect>,
     /// The text of the status banner above the pages (`StatusMessage`, `IsVisible="{Binding HasStatusMessage}"`), shown
@@ -594,6 +603,9 @@ impl SettingsView {
             section_title_top: 4.0,
             compact_margin: 0.0,
             button_spacing: 8.0,
+            density: None,
+            max_page_width: None,
+            nav_icons: true,
             on_select: None,
             status: None,
             redirect: None,
@@ -811,7 +823,7 @@ impl SettingsView {
 
     fn row(&mut self, key: String, row: &Row, label_width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
-        let d = Theme::get(cx).density.clone();
+        let d = self.density.clone().unwrap_or_else(|| Theme::get(cx).density.clone());
         let control_h = d.settings_control_min_height;
         let on_change = self.on_change.clone();
         let labeled = |label: &Option<SharedString>, control: AnyElement| -> AnyElement {
@@ -1296,7 +1308,7 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
-        let d = theme.density.clone();
+        let d = self.density.clone().unwrap_or_else(|| theme.density.clone());
         let search = self.search.read(cx).value().to_string();
         let query = search.trim().to_string();
         let mut pages = (self.pages)(cx);
@@ -1488,7 +1500,13 @@ impl Render for SettingsView {
                                 ),
                         )
                     })
-                    .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
+                    .map(|d| {
+                        if !self.nav_icons {
+                            d.child(div().w(px(indent)).flex_none())
+                        } else {
+                            d.child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
+                        }
+                    })
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
                     .when(ring && keyboard, |d| d.child(crate::combo::focus_ring(&p)))
                     // A left press on the row leaves the focus inside the item ([`SettingsView::nav_pressed`]), which
@@ -1683,7 +1701,15 @@ impl Render for SettingsView {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&page_scroll)
-                            .child(content)
+                            .child(match self.max_page_width {
+                                // `MaxWidth` is the page's content; the margin is outside it. `HorizontalAlignment.Left`:
+                                // the page is as wide as its widest row, up to that width, and the cards stretch to it.
+                                Some(width) => div()
+                                    .flex()
+                                    .items_start()
+                                    .child(content.min_w_0().max_w(px(width + d.settings_page_margin.left + d.settings_page_margin.right))),
+                                None => content,
+                            })
                             .map(|d| crate::scroll_bar::reserve(d, &page_scroll, cx))
                             .child(page_bar),
                     ),

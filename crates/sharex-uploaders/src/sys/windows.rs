@@ -2,7 +2,6 @@
 
 use super::OsSecretError;
 use std::ffi::c_void;
-use std::path::Path;
 use std::ptr;
 
 const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
@@ -72,7 +71,6 @@ unsafe extern "system" {
         flags: u32,
         data_out: *mut DataBlob,
     ) -> i32;
-    #[cfg(test)]
     fn CryptProtectData(
         data_in: *const DataBlob,
         description: *const u16,
@@ -117,9 +115,9 @@ pub fn dpapi_unprotect(blob: &[u8]) -> Option<Vec<u8>> {
     Some(take_blob(out))
 }
 
-/// `ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser)`, as ShareX's `DPAPI.Encrypt` calls it. Only
-/// the tests write blobs: the port never saves a value encrypted.
-#[cfg(test)]
+/// `ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser)`, as ShareX's `DPAPI.Encrypt` calls it: no
+/// entropy, the current user. The port saves the values C# marks `[JsonEncrypt]` this way, so C# ShareX can read the
+/// file. `None` when DPAPI refuses it.
 pub fn dpapi_protect(data: &[u8]) -> Option<Vec<u8>> {
     let size = u32::try_from(data.len()).ok()?;
     let input = DataBlob { size, data: data.as_ptr().cast_mut() };
@@ -144,10 +142,6 @@ pub fn os_random(buf: &mut [u8]) -> std::io::Result<()> {
     } else {
         Err(std::io::Error::other(format!("BCryptGenRandom failed with NTSTATUS 0x{status:08x}")))
     }
-}
-
-pub fn set_owner_only_permissions(_path: &Path) -> std::io::Result<()> {
-    Ok(())
 }
 
 fn wide(s: &str) -> Vec<u16> {

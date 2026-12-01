@@ -1,18 +1,12 @@
-//! macOS CSPRNG (`/dev/urandom`), `0600` file permissions, and Keychain via `/usr/bin/security`.
+//! macOS CSPRNG (`/dev/urandom`) and Keychain via `/usr/bin/security`.
 
 use super::OsSecretError;
 use std::io::{Read as _, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub fn os_random(buf: &mut [u8]) -> std::io::Result<()> {
     let mut f = std::fs::File::open("/dev/urandom")?;
     f.read_exact(buf)
-}
-
-pub fn set_owner_only_permissions(path: &Path) -> std::io::Result<()> {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
 }
 
 fn quote_security_arg(s: &str) -> String {
