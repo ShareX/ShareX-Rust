@@ -12,6 +12,7 @@ use serde_json::Value;
 use sharex_icons::app as i;
 use sharex_l10n::uploaders as s;
 use sharex_uploaders::UploadersConfig;
+use sharex_uploaders::legacy_secrets as legacy;
 
 /// What a property holds, which decides its editor (`CreateEditor`).
 #[derive(Clone, Copy, Debug)]
@@ -955,6 +956,20 @@ fn json_pointer(path: &[Step]) -> String {
 /// of the wrong type is refused and nothing changes. Untouched encrypted values from the loaded file stay, while the
 /// edited field's remembered pointer is dropped so clearing an unreadable `$DPAPIEncrypted$` field never resurrects it.
 pub fn set(config: &mut UploadersConfig, path: &[Step], value: Value) -> Result<(), String> {
+    set_with(config, path, value, sharex_uploaders::sys::HAS_DPAPI)
+}
+
+fn set_with(config: &mut UploadersConfig, path: &[Step], value: Value, has_dpapi: bool) -> Result<(), String> {
+    let pointer = json_pointer(path);
+    let entered_protected = match &value {
+        Value::String(s) if legacy::is_protected(s) => {
+            if !has_dpapi || !legacy::is_encrypted_pointer(&pointer) {
+                return Err("Values starting with $DPAPIEncrypted$ cannot be stored here.".into());
+            }
+            Some(s.clone())
+        }
+        _ => None,
+    };
     let mut json = json_of(config).map_err(|e| e.to_string())?;
     let (last, parents) = path.split_last().ok_or("empty path")?;
     let mut target = &mut json;
@@ -974,7 +989,10 @@ pub fn set(config: &mut UploadersConfig, path: &[Step], value: Value) -> Result<
     }
     let mut next: UploadersConfig = serde_json::from_value(json).map_err(|e| e.to_string())?;
     let mut legacy = std::mem::take(&mut config.legacy_secrets);
-    legacy.forget_pointer(&json_pointer(path));
+    legacy.forget_pointer(&pointer);
+    if let Some(entered) = entered_protected {
+        legacy.mark_entered(&pointer, &entered);
+    }
     next.legacy_secrets = legacy;
     *config = next;
     Ok(())

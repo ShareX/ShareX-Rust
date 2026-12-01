@@ -277,6 +277,22 @@ impl PlatformSecretStore {
     pub fn for_personal_folder(personal_folder: &Path) -> Self {
         Self::new(DEFAULT_SERVICE_NAME, personal_folder.join("Secrets.dat"))
     }
+
+    fn set_with_os(
+        &self,
+        key: &str,
+        value: &str,
+        os_set: impl FnOnce(&str, &str, &str) -> Result<(), OsSecretError>,
+    ) -> Result<(), SecretError> {
+        match os_set(&self.service, key, value) {
+            Ok(()) => {
+                let _ = self.fallback.delete(key);
+                Ok(())
+            }
+            Err(OsSecretError::Unavailable(_)) => self.fallback.set(key, value),
+            Err(e) => Err(e.into()),
+        }
+    }
 }
 
 impl SecretStore for PlatformSecretStore {
@@ -290,11 +306,7 @@ impl SecretStore for PlatformSecretStore {
     }
 
     fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
-        match sys::os_secret_set(&self.service, key, value) {
-            Ok(()) => Ok(()),
-            Err(OsSecretError::Unavailable(_)) => self.fallback.set(key, value),
-            Err(e) => Err(e.into()),
-        }
+        self.set_with_os(key, value, sys::os_secret_set)
     }
 
     fn delete(&self, key: &str) -> Result<(), SecretError> {
@@ -375,4 +387,35 @@ fn derive_local_key(path: &Path) -> [u8; 32] {
     }
     material.extend_from_slice(path.to_string_lossy().as_bytes());
     crypto::sha256(&material)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_secret_store_set_deletes_stale_fallback_when_os_store_succeeds() {
+        let dir = std::env::temp_dir().join(format!("sharex-secrets-fb-{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = PlatformSecretStore::new("ShareX-Test", dir.join("Secrets.dat"));
+
+        // Seed a stale fallback entry via Unavailable.
+        store
+            .set_with_os("k1", "stale-secret", |_, _, _| Err(OsSecretError::Unavailable("no daemon".into())))
+            .unwrap();
+        assert_eq!(store.fallback.get("k1").unwrap().as_deref(), Some("stale-secret"));
+
+        // Backend error must propagate without mutating fallback.
+        let err = store
+            .set_with_os("k1", "new-secret", |_, _, _| Err(OsSecretError::Backend("locked".into())))
+            .unwrap_err();
+        assert!(matches!(err, SecretError::Backend(_)));
+        assert_eq!(store.fallback.get("k1").unwrap().as_deref(), Some("stale-secret"));
+
+        // Once OS secret store succeeds, the stale fallback entry is deleted.
+        store.set_with_os("k1", "new-secret", |_, _, _| Ok(())).unwrap();
+        assert_eq!(store.fallback.get("k1").unwrap(), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -421,3 +421,21 @@ fn scratch(id: u32) -> std::path::PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+#[test]
+fn set_with_rejects_dpapi_prefix_off_windows_and_allows_encrypted_fields_on_windows() {
+    let mut config = UploadersConfig::default();
+    let pw_path = [Step::Key("MegaPassword")];
+    let err = set_with(&mut config, &pw_path, Value::String("$DPAPIEncrypted$literal".into()), false).unwrap_err();
+    assert!(err.contains("$DPAPIEncrypted$"), "{err}");
+    assert!(config.mega_password.is_empty());
+
+    // Non-encrypted fields reject the prefix even on Windows so `unprotect_tree` cannot wipe them on reload.
+    let url_path = [Step::Key("ImmichURL")];
+    assert!(set_with(&mut config, &url_path, Value::String("$DPAPIEncrypted$literal".into()), true).is_err());
+
+    // Encrypted fields on Windows accept the literal prefix and allow uploads before save/restart.
+    set_with(&mut config, &pw_path, Value::String("$DPAPIEncrypted$literal".into()), true).unwrap();
+    assert_eq!(config.mega_password, "$DPAPIEncrypted$literal");
+    assert_eq!(sharex_uploaders::legacy_secrets::refusal(&config, "Mega"), None);
+}

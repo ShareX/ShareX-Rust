@@ -45,12 +45,9 @@ pub fn exchange_pin_at(job: &Job, errors: &mut Vec<String>, info: &mut OAuth2Inf
     if !resp.is_success() {
         return false;
     }
-    let Ok(mut token) = serde_json::from_str::<OAuth2Token>(&resp.text) else {
+    let Some(mut token) = crate::oauth::oauth2::parse_token_response(&resp.text) else {
         return false;
     };
-    if token.access_token.is_empty() {
-        return false;
-    }
     if token.expires_in > 0 {
         token.update_expire_date();
     }
@@ -84,12 +81,9 @@ pub fn refresh_access_token_at(job: &Job, errors: &mut Vec<String>, info: &mut O
     if !resp.is_success() {
         return false;
     }
-    let Ok(mut token) = serde_json::from_str::<OAuth2Token>(&resp.text) else {
+    let Some(mut token) = crate::oauth::oauth2::parse_token_response(&resp.text) else {
         return false;
     };
-    if token.access_token.is_empty() {
-        return false;
-    }
     if token.expires_in > 0 {
         token.update_expire_date();
     }

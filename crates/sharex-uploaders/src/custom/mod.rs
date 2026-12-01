@@ -163,7 +163,7 @@ fn serialize_nullable_str<S: serde::ser::SerializeStruct>(
 
 /// A custom uploader. Field order and names match ShareX's `CustomUploaderItem` (`.sxcu` files
 /// and `UploadersConfig.json`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct CustomUploaderItem {
     pub version: String,
     pub name: String,
@@ -182,6 +182,33 @@ pub struct CustomUploaderItem {
     pub error_message: String,
     #[doc(hidden)]
     pub wire_presence: WirePresence,
+}
+
+fn redact_optional_map(map: Option<&IndexMap<String, String>>) -> Option<std::collections::BTreeMap<&str, &'static str>> {
+    map.map(|entries| entries.iter().map(|(k, v)| (k.as_str(), crate::oauth::redact_str(v))).collect())
+}
+
+impl std::fmt::Debug for CustomUploaderItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::oauth::redact_str;
+        f.debug_struct("CustomUploaderItem")
+            .field("version", &self.version)
+            .field("name", &self.name)
+            .field("destination_type", &self.destination_type)
+            .field("request_method", &self.request_method)
+            .field("request_url", &redact_str(&self.request_url))
+            .field("parameters", &redact_optional_map(self.parameters.as_ref()))
+            .field("headers", &redact_optional_map(self.headers.as_ref()))
+            .field("body", &self.body)
+            .field("arguments", &redact_optional_map(self.arguments.as_ref()))
+            .field("file_form_name", &self.file_form_name)
+            .field("data", &redact_str(&self.data))
+            .field("url", &self.url)
+            .field("thumbnail_url", &self.thumbnail_url)
+            .field("deletion_url", &self.deletion_url)
+            .field("error_message", &self.error_message)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Deserialize)]
@@ -816,5 +843,23 @@ mod tests {
         assert!(obj.get("ThumbnailURL").is_none());
         assert!(obj.get("DeletionURL").is_none());
         assert!(obj.get("ErrorMessage").is_none());
+    }
+
+    #[test]
+    fn custom_uploader_item_debug_redacts_secrets() {
+        let mut item = CustomUploaderItem::new();
+        item.name = "My Uploader".into();
+        item.request_url = "https://api.example.com/upload?api_key=SECRET_URL_KEY".into();
+        item.headers = Some(IndexMap::from([("Authorization".into(), "Bearer SECRET_HDR".into())]));
+        item.parameters = Some(IndexMap::from([("token".into(), "SECRET_PARAM".into())]));
+        item.arguments = Some(IndexMap::from([("secret".into(), "SECRET_ARG".into())]));
+        item.data = r#"{"password":"SECRET_BODY"}"#.into();
+
+        let dbg = format!("{item:?}");
+        assert!(dbg.contains("My Uploader"), "{dbg}");
+        assert!(dbg.contains("Authorization"), "{dbg}");
+        for secret in ["SECRET_URL_KEY", "SECRET_HDR", "SECRET_PARAM", "SECRET_ARG", "SECRET_BODY"] {
+            assert!(!dbg.contains(secret), "CustomUploaderItem Debug leaked {secret}: {dbg}");
+        }
     }
 }

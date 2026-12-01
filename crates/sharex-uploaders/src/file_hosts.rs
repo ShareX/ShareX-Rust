@@ -154,7 +154,7 @@ pub fn puush_login_at(job: &Job, email: &str, password: &str, api_base: &str) ->
     let values: Vec<&str> = resp.text.trim().split(',').collect();
     if values.len() > 1 && values[0].trim().parse::<i32>().is_ok_and(|st| st >= 0) {
         let key = values[1].trim();
-        if !key.is_empty() {
+        if !key.is_empty() && !crate::legacy_secrets::is_protected(key) {
             return Some(key.to_string());
         }
     }
@@ -835,6 +835,7 @@ pub fn lobfile_fetch_api_key_at(job: &Job, email: &str, password: &str, api_base
     let v: Value = serde_json::from_str(&resp.text).map_err(|e| e.to_string())?;
     if json_bool_ci(&v, &["success", "Success"]).unwrap_or(false) {
         json_str_ci(&v, &["api_key", "API_Key"])
+            .filter(|k| !crate::legacy_secrets::is_protected(k))
             .map(str::to_string)
             .ok_or_else(|| tr(s::Common_Unknown_error).to_string())
     } else {
