@@ -318,7 +318,7 @@ static BROWSER_PROTOCOL: Choices = Choices {
     values: &[("http", "http://"), ("https", "https://"), ("ftp", "ftp://"), ("ftps", "ftps://"), ("file", "file://"), ("sftp", "sftp://")],
 };
 static FTPS_ENCRYPTION: Choices = Choices { type_name: "FTPSEncryption", values: &[("Explicit", "Explicit"), ("Implicit", "Implicit")] };
-static S3_STORAGE_CLASS: Choices = Choices {
+pub static S3_STORAGE_CLASS: Choices = Choices {
     type_name: "AmazonS3StorageClass",
     values: &[
         ("STANDARD", "Amazon S3 Standard"),
@@ -798,8 +798,8 @@ pub fn is_secret(member: &Member) -> bool {
         || name.ends_with("accesskey")
 }
 
-/// The properties a page leaves to its own controls (`ShouldSkipMember`). C# also leaves `AmazonS3Settings` and
-/// `ImgFishSettings` to cards of their own; until those are ported the generic card shows their members.
+/// The properties a page leaves to its own controls (`ShouldSkipMember`). C# also leaves `ImgFishSettings` to cards
+/// of its own; until that is ported the generic card shows its members.
 fn page_skips(page: &str, name: &str) -> bool {
     match page {
         "imgur" => matches!(name, "ImgurSelectedAlbum" | "ImgurAlbumList"),
@@ -810,6 +810,7 @@ fn page_skips(page: &str, name: &str) -> bool {
         "onedrive" => name == "OneDriveV2SelectedFolder",
         "box" => name == "BoxSelectedFolder",
         "mega" => matches!(name, "MegaEmail" | "MegaPassword" | "MegaSelectedFolder"),
+        "amazon-s3" => name == "AmazonS3Settings",
         _ => false,
     }
 }
@@ -1013,6 +1014,34 @@ pub fn set_number(config: &mut UploadersConfig, editor_kind: Kind, path: &[Step]
         _ => return Err("not a number setting".into()),
     };
     set(config, path, value)
+}
+
+/// Applies the Amazon S3 endpoint preset at `index`, setting both `Endpoint` and `Region`
+/// (`DestinationSettingsPageBuilder.BuildAmazonS3Cards`).
+pub fn apply_s3_endpoint(config: &mut UploadersConfig, index: usize) -> Result<(), String> {
+    let endpoint = sharex_uploaders::s3::S3_ENDPOINTS
+        .get(index)
+        .ok_or_else(|| format!("unknown Amazon S3 endpoint index {index}"))?;
+    set(config, &[Step::Key("AmazonS3Settings"), Step::Key("Endpoint")], Value::String(endpoint.endpoint.into()))?;
+    set(config, &[Step::Key("AmazonS3Settings"), Step::Key("Region")], Value::String(endpoint.region.into()))
+}
+
+/// Whether an FTP account has enough settings to open the remote storage browser
+/// (`UploadersConfigValidator.IsValidRemoteStorageAccount`).
+pub fn is_valid_ftp_remote_storage_account(account: &sharex_uploaders::ftp::FtpAccount) -> bool {
+    account.is_valid()
+}
+
+/// Whether the Remote storage browser button on `page_id` should be enabled (`DestinationSettingsPageBuilder.cs`).
+pub fn remote_storage_browser_enabled(config: &UploadersConfig, page_id: &str, has_callback: bool) -> bool {
+    if !has_callback {
+        return false;
+    }
+    match page_id {
+        "ftp" => config.ftp_account_list.iter().any(is_valid_ftp_remote_storage_account),
+        "amazon-s3" => sharex_uploaders::s3::is_valid_s3_remote_storage(&config.amazon_s3_settings),
+        _ => false,
+    }
 }
 
 /// What a selection drop-down shows selected (`BetweenOrDefault`): the stored index, the first item when it is out of

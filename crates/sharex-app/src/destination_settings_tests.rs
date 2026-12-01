@@ -159,3 +159,22 @@ fn config_json_is_cached_across_reads_and_invalidated_on_mutation() {
     ui.forget("immich");
     assert_eq!(pages::get_text_from(&ui.config_json(&config), &[pages::Step::Key("ImmichURL")]), "https://three.example");
 }
+
+#[test]
+fn s3_dependent_row_enablement_and_close_cleanup() {
+    let mut s3 = sharex_uploaders::config::AmazonS3Settings::default();
+    assert!(!super::s3_custom_domain_enabled(&s3));
+    assert!(!super::s3_multipart_concurrency_enabled(&s3));
+
+    s3.use_custom_cname = true;
+    s3.use_multipart_upload = true;
+    assert!(super::s3_custom_domain_enabled(&s3));
+    assert!(super::s3_multipart_concurrency_enabled(&s3));
+
+    let mut ui = super::DestinationUiState::default();
+    ui.s3_synced.insert("Bucket", "shots".into());
+    ui.s3_open_combo = Some("Endpoints");
+    ui.close();
+    assert!(ui.s3_synced.is_empty());
+    assert!(ui.s3_open_combo.is_none());
+}
