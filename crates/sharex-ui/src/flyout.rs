@@ -264,6 +264,9 @@ impl OpenSubmenu {
     }
 }
 
+/// How far a menu drawn in a window keeps from the window's edges.
+const EDGE_MARGIN: f32 = 4.0;
+
 /// One level of a cascading menu. The root level's `on_close` closes the whole menu.
 pub struct FlyoutMenu {
     source: Builder,
@@ -291,6 +294,9 @@ pub struct FlyoutMenu {
     menu_flyout: bool,
     /// The menu is the whole of a popup window of its own ([`FlyoutMenu::in_own_window`]).
     own_window: bool,
+    /// How far the menu and its submenus keep from the edges of the window they are drawn in
+    /// ([`FlyoutMenu::to_window_edges`]).
+    edge_margin: f32,
     /// The menu never takes the keyboard focus ([`FlyoutMenu::unfocusable`]).
     unfocusable: bool,
     /// The deferred draw priority its submenus start from ([`FlyoutMenu::priority`]).
@@ -559,6 +565,7 @@ impl FlyoutMenu {
             plain_separators: false,
             menu_flyout: false,
             own_window: false,
+            edge_margin: EDGE_MARGIN,
             unfocusable: false,
             priority: 3,
             bounds: Default::default(),
@@ -592,6 +599,14 @@ impl FlyoutMenu {
         self
     }
 
+    /// The window the menu is drawn in stands for the screen's work area, as for the tray menu: C#'s tray menus are
+    /// popups the system keeps inside the work area, right up to its edges (#999). The menu and its submenus may then
+    /// reach the window's edges instead of keeping 4px from them.
+    pub fn to_window_edges(mut self) -> Self {
+        self.edge_margin = 0.0;
+        self
+    }
+
     /// A menu that never takes the keyboard focus, as a C# `ContextMenu` with `Focusable = false` (the name pattern
     /// boxes' variables menus): the keys go on to the control that has the focus, and only the pointer works the menu.
     pub fn unfocusable(mut self) -> Self {
@@ -618,9 +633,9 @@ impl FlyoutMenu {
     }
 
     /// How tall the menu may be in a window `viewport` tall before it scrolls: 4px short of the window's top and
-    /// bottom, or the whole window when it is the menu's own.
+    /// bottom ([`EDGE_MARGIN`]), or the whole window when it is the menu's own or stands for the work area.
     fn max_height(&self, viewport: Pixels) -> Pixels {
-        if self.own_window { viewport } else { viewport - px(8.0) }
+        if self.own_window { viewport } else { viewport - px(2.0 * self.edge_margin) }
     }
 
     /// Opens with item `index` focused and highlighted, as a menu whose item is focused from code (`item.Focus()`)
@@ -699,6 +714,7 @@ impl FlyoutMenu {
                     plain_separators: self.plain_separators,
                     menu_flyout: self.menu_flyout,
                     own_window: false,
+                    edge_margin: self.edge_margin,
                     unfocusable: false,
                     priority: self.priority,
                     bounds: Default::default(),
@@ -981,7 +997,7 @@ impl FlyoutMenu {
         let Some(row) = self.row_bounds.borrow().get(index).copied() else { return self.prefer_left };
         let width = child.size(cx).width;
         let viewport = window.viewport_size().width;
-        let margin = px(4.0);
+        let margin = px(self.edge_margin);
         let fits_right = row.right() - px(SUBMENU_OVERLAP) + width <= viewport - margin;
         let fits_left = row.left() + px(SUBMENU_OVERLAP) - width >= margin;
         if self.prefer_left { fits_left || !fits_right } else { !fits_right && fits_left }
@@ -1262,7 +1278,7 @@ impl Render for FlyoutMenu {
                             };
                             wrapper = wrapper.child(
                                 anchor.child(
-                                    gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(child.view())).with_priority(self.priority + self.id.len()),
+                                    gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(self.edge_margin)).child(child.view())).with_priority(self.priority + self.id.len()),
                                 ),
                             );
                         }
@@ -1296,7 +1312,7 @@ impl Render for FlyoutMenu {
                 d.on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| this.pointer_moved(e.position, cx)))
             })
             // A menu taller than the window scrolls (the presenter's `ScrollViewer`, `FluentMenuScrollViewer`), keeping
-            // 4px from its edges ([`Self::max_height`]).
+            // its margin from the window's edges ([`Self::max_height`]).
             .max_h(self.max_height(window.viewport_size().height))
             .child({
                 let store = self.bounds.clone();
@@ -1467,7 +1483,7 @@ impl FlyoutMenu {
             }
             let anchor = div().absolute().top_0();
             let anchor = if left { anchor.left(px(SUBMENU_OVERLAP - f32::from(child.size(cx).width))) } else { anchor.right(px(SUBMENU_OVERLAP)) };
-            wrapper = wrapper.child(anchor.child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(child.view())).with_priority(self.priority + self.id.len())));
+            wrapper = wrapper.child(anchor.child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(self.edge_margin)).child(child.view())).with_priority(self.priority + self.id.len())));
         }
         wrapper.into_any_element()
     }
@@ -1952,6 +1968,8 @@ mod tests {
         // Drawn in a window, it keeps 4px from the top and the bottom; in a window sized to it, it doesn't scroll.
         assert_eq!(menu().max_height(px(326.0)), px(318.0));
         assert_eq!(menu().in_own_window().max_height(px(326.0)), px(326.0));
+        // In the tray menu's window, which stands for the work area, it may reach both edges (#999).
+        assert_eq!(menu().to_window_edges().max_height(px(1032.0)), px(1032.0));
     }
 
     #[test]
