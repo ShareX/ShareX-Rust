@@ -44,6 +44,7 @@ workspace `Cargo.toml`.
 | `uuid` | Annotation identities. | |
 | `roxmltree` | Reading RESX catalogs at build time; XMP packets in the Metadata viewer. | Small, read-only XML. |
 | `base64` (`sharex-tools`) | Analyze image: the image inside the AI providers' JSON requests. | The same crate and version `sharex-uploaders` already uses, so it adds no new code. |
+| `unicode-linebreak` (`sharex-app`) | The toast's line breaks (TR-05, [#1033](https://github.com/ShareX/ShareX-Rust/issues/1033)): where the caption and the text card's body may wrap, as Avalonia's `LineBreakEnumerator` finds them. | UAX #14 with Unicode's own tables, which a hand-written break table would only approximate (paths, URLs, CJK, punctuation). Already in the build through cosmic-text and GPUI Kit at the same version, on every target, so it adds no new code. It follows Unicode 15.0's rules, a little older than Avalonia's (see TR-05). Apache-2.0. |
 | `notify` (`sharex-app`) | Watch folders: the files created in a watched folder (`FileSystemWatcher.Created`). | The standard cross-platform watcher (ReadDirectoryChangesW on Windows, inotify on Linux, FSEvents on macOS). Already in the build through GPUI Kit at the same version, so it adds no new code. |
 | `flate2` (`sharex-tools`, `sharex-pixel-editor`) | The Metadata viewer's zlib-compressed PNG chunks (`zTXt`, `iTXt`, `iCCP`). The Pixel editor's animated PNG export (each frame's zlib data). | Already in the build through `png`, `tiff` and `ureq`, so it adds no new code. |
 | `dirs`, `chrono` | Default folders and file names. | |
