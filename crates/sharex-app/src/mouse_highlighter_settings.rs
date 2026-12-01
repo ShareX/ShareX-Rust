@@ -4,7 +4,7 @@
 //! at once and reaches a running highlighter (`RefreshOptions`).
 
 use crate::state::AppState;
-use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::input::{InputEvent, InputState};
 use gpui::{
     div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
@@ -16,9 +16,13 @@ use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::scroll_bar::ScrollBarExt as _;
+use sharex_ui::numeric::{Decimal, NumberBox};
 use sharex_ui::{combo, fields, form, hsla, icon, Theme};
 use std::collections::HashMap;
 use std::rc::Rc;
+
+/// Steps a number box up (`true`) or down.
+type StepNumber = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 /// Reads the options being edited.
 pub type GetOptions = Rc<dyn Fn(&App) -> MouseHighlighterOptions>;
@@ -27,6 +31,10 @@ pub type SetOptions = Rc<dyn Fn(MouseHighlighterOptions, &mut App)>;
 
 /// `Grid ColumnDefinitions="*,180" ColumnSpacing="12"`.
 const EDITOR_WIDTH: f32 = 180.0;
+/// ShareX's `NumericUpDown` and `ComboBox` styles' `MinHeight`, which no settings spacing changes.
+const CONTROL_HEIGHT: f32 = 40.0;
+/// ShareX's `ComboBox` style's horizontal `Padding`.
+const COMBO_PADDING: f32 = 8.0;
 
 /// The number rows: `NumberRow`'s label, range, increment and format, and the option it edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -79,22 +87,30 @@ impl Number {
         let (min, max, _) = self.range();
         let v = v.clamp(min, max);
         match self {
-            Number::Radius => o.radius = v.round() as i32,
-            Number::FadeDelay => o.fade_delay = v.round() as i32,
-            Number::FadeDuration => o.fade_duration = v.round() as i32,
-            Number::RippleSize => o.ripple_size = v.round() as i32,
+            // `options.Radius = (int)value`: a typed 20.7 is stored as 20 (and shown as 21, `FormatString="0"`).
+            Number::Radius => o.radius = v.trunc() as i32,
+            Number::FadeDelay => o.fade_delay = v.trunc() as i32,
+            Number::FadeDuration => o.fade_duration = v.trunc() as i32,
+            Number::RippleSize => o.ripple_size = v.trunc() as i32,
             Number::RippleIntensity => o.ripple_intensity = v,
-            Number::RippleDuration => o.ripple_duration = v.round() as i32,
+            Number::RippleDuration => o.ripple_duration = v.trunc() as i32,
         }
     }
 
-    /// `FormatString`: `0`, or `0.00` for the ripple intensity.
+    /// `FormatString`: `0`, or `0.00` for the ripple intensity, rounding halves away from zero as .NET does (in doubles:
+    /// a typed third digit that a double can't hold, such as 0.285, can round the other way).
     fn format(self, v: f64) -> String {
-        if self == Number::RippleIntensity { format!("{v:.2}") } else { format!("{}", v.round() as i64) }
+        if self == Number::RippleIntensity { format!("{:.2}", (v * 100.0).round() / 100.0) } else { format!("{}", v.round() as i64) }
+    }
+
+    /// The text a box shows for its value: `NumericUpDown` shows `Value.ToString(FormatString)`, or nothing without a
+    /// value.
+    fn shown(self, number: &NumberBox) -> String {
+        number.value().map(|v| self.format(v)).unwrap_or_default()
     }
 }
 
-/// The color buttons.
+/// The color buttons, the first three in [`RowStates::color_buttons`]'s order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ColorTarget {
     Primary,
@@ -147,7 +163,8 @@ pub struct MouseHighlighterSettings {
     enabled: Rc<dyn Fn(&App) -> bool>,
     /// Whether a running highlighter uses these options (`ReferenceEquals(_service.Options, options)`).
     refresh_running: bool,
-    numbers: HashMap<Number, Entity<InputState>>,
+    /// Each number box's text input and its `NumericUpDown` value ([`NumberBox`]).
+    numbers: HashMap<Number, (Entity<InputState>, NumberBox)>,
     mode_open: bool,
     picker: Option<OpenPicker>,
     _subscriptions: Vec<Subscription>,
@@ -161,18 +178,34 @@ impl MouseHighlighterSettings {
         let mut numbers = HashMap::new();
         let mut subscriptions = Vec::new();
         for n in Number::ALL {
-            let state = cx.new(|cx| InputState::new(window, cx).default_value(n.format(n.get(&options))));
+            let (min, max, _) = n.range();
+            let number = NumberBox::new(n.get(&options), min, max);
+            let state = cx.new(|cx| InputState::new(window, cx).default_value(n.shown(&number)));
             subscriptions.push(cx.subscribe_in(&state, window, move |this: &mut Self, state, e: &InputEvent, _, cx| match e {
+                // `NumericUpDown` takes a typed number in its range as it is typed; other text stores nothing and stops
+                // the spinner until the box is left or Enter is pressed.
                 InputEvent::Change => {
-                    // `NumericUpDown` takes a typed number in its range.
-                    if let Ok(v) = state.read(cx).value().trim().parse::<f64>() {
+                    let text = state.read(cx).value().to_string();
+                    let typed = this.numbers.get_mut(&n).and_then(|(_, b)| b.typed(&text));
+                    if let Some(v) = typed {
                         this.change(|o| n.set(o, v), cx);
+                        let stored = n.get(&(this.get)(cx));
+                        if let Some((_, b)) = this.numbers.get_mut(&n) {
+                            b.stored_here(stored);
+                        }
                     }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    if let Some((_, b)) = this.numbers.get_mut(&n) {
+                        b.entered();
+                    }
+                    cx.notify();
                 }
                 InputEvent::Blur => cx.notify(),
                 _ => {}
             }));
-            numbers.insert(n, state);
+            numbers.insert(n, (state, number));
         }
         Self { get, set, enabled, refresh_running, numbers, mode_open: false, picker: None, _subscriptions: subscriptions }
     }
@@ -189,14 +222,19 @@ impl MouseHighlighterSettings {
         cx.notify();
     }
 
+    /// A spinner button (or a screen reader's Increment or Decrement): the box steps by its increment, in decimal as
+    /// `NumericUpDown` does, unless it is at that end of its range or its typed text was refused.
     fn step(&mut self, n: Number, up: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (_, _, step) = n.range();
-        let v = n.get(&(self.get)(cx)) + if up { step } else { -step };
+        let Some((state, number)) = self.numbers.get_mut(&n) else { return };
+        let Some((v, _)) = number.spin(up, Decimal::from_f64(step)) else { return };
+        let (state, text) = (state.clone(), n.shown(number));
         self.change(|o| n.set(o, v), cx);
-        let text = n.format(n.get(&(self.get)(cx)));
-        if let Some(state) = self.numbers.get(&n).cloned() {
-            state.update(cx, |s, cx| s.set_value(text, window, cx));
+        let stored = n.get(&(self.get)(cx));
+        if let Some((_, b)) = self.numbers.get_mut(&n) {
+            b.stored_here(stored);
         }
+        state.update(cx, |s, cx| s.set_value(text, window, cx));
     }
 
     fn toggle_picker(&mut self, target: ColorTarget, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -282,10 +320,11 @@ impl MouseHighlighterSettings {
     fn check(&self, id: &'static str, label: &'static str, value: bool, enabled: bool, f: fn(&mut MouseHighlighterOptions, bool), p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let view = cx.entity().downgrade();
         // `Content = new TextBlock { FontWeight = Normal, TextWrapping = Wrap }`: the global `TextBlock` style's font and
-        // secondary color, checked or not; a plain `CheckBox` has no margin.
+        // secondary color, checked or not and enabled or not: the style's setter outranks the foreground a disabled
+        // `CheckBox` hands its content (measured on the C# page of a hotkey that takes the default tools settings: 216
+        // dark, where a check box with a string label greys to 124). A plain `CheckBox` has no margin.
         let font = Theme::get(cx).font_family;
-        let text = if enabled { p.text_secondary } else { sharex_ui::controls::disabled_foreground(p) };
-        let label_el = div().font_family(font).font_weight(FontWeight::NORMAL).text_color(hsla(text)).child(label);
+        let label_el = div().font_family(font).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(label);
         sharex_ui::a11y::name(
             form::check_box_with(id, label_el, value, enabled, p, move |on, _, cx| {
                 let _ = view.update(cx, |this, cx| this.change(|o| f(o, on), cx));
@@ -295,34 +334,35 @@ impl MouseHighlighterSettings {
         .my(px(0.0))
     }
 
-    /// `NumberRow`: a `NumericUpDown` with its spinner buttons.
+    /// `NumberRow`: a `NumericUpDown` (ShareX's style: 40 high, the value centred between the border and the spinner)
+    /// filling the editor column, drawn as every settings number box is ([`form::number_box_spin`]). Disabled, it keeps
+    /// its value in the text colour and shows the spinner's disabled look.
     fn number(&self, n: Number, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
-        let state = self.numbers[&n].clone();
+        let (state, number) = &self.numbers[&n];
+        let state = state.clone();
         sharex_ui::focus::skip_input(&state, !enabled, cx);
-        let fg = if enabled { p.text } else { sharex_ui::controls::disabled_foreground(p) };
         let key = format!("mh-number-{n:?}");
-        let spin = |up: bool, cx: &mut Context<Self>| {
-            div()
-                .id(SharedString::from(format!("{key}-{}", if up { "up" } else { "down" })))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(!up, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(if up { i::CHEVRON_UP } else { i::CHEVRON_DOWN }, 16.0, fg))
-                .when(enabled, |d| d.hover(|s| s.bg(hsla(p.control_background_hover))).on_click(cx.listener(move |this, _, window, cx| this.step(n, up, window, cx))))
+        let (min, max, step) = n.range();
+        let view = cx.entity().downgrade();
+        let on_step: StepNumber = Rc::new(move |up, window, cx| {
+            if enabled {
+                let _ = view.update(cx, |this, cx| this.step(n, up, window, cx));
+            }
+        });
+        let button = |up: bool| {
+            let on_step = on_step.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| on_step(up, window, cx)
         };
+        let spin = sharex_ui::a11y::RangeA11y::new(n.label(), number.value().unwrap_or_else(|| n.get(&(self.get)(cx))), min, max, step);
+        let spin_dirs = (number.can_spin(true), number.can_spin(false));
+        let input = sharex_ui::text_menu::input(sharex_ui::a11y::text_input(form::frame_input(&state), n.label()).text_center().readonly(!enabled), &state);
+        // A plain `NumericUpDown` takes ShareX's `MinHeight` 40 at every settings spacing, not `NumberBoxHeight`.
+        let mut density = Theme::get(cx).density.clone();
+        density.settings_number_box_height = CONTROL_HEIGHT;
         Self::row(
             n.label(),
-            fields::text_box_with(enabled, p)
-                .w_full()
-                .h(px(40.0))
-                .pr(px(0.0))
-                .child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().text_center(), n.label()).disabled(!enabled), &state)))
-                .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin(true, cx)).child(spin(false, cx))),
+            spin.apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step.clone())
+                .child(form::number_box_spin(&key, enabled, spin_dirs, EDITOR_WIDTH, input, button(true), button(false), p, &density)),
         )
     }
 
@@ -343,9 +383,13 @@ impl MouseHighlighterSettings {
             move |i, w, cx| select(i, w, cx)
         })
         .enabled(enabled);
-        let trigger = sharex_ui::a11y::name(fields::combo("mh-mode", names.get(selected).cloned(), "", enabled, p), tr(t::MouseHighlighter_Mode))
+        // ShareX's `ComboBox` style (`Padding="8,6"`, `MinHeight="40"`) in Fluent's template, stretched over the column.
+        let text = names.get(selected).cloned().unwrap_or_default();
+        let trigger = sharex_ui::a11y::name(form::fluent_combo_box_with("mh-mode", None, text, 0.0, enabled, self.mode_open, p), tr(t::MouseHighlighter_Mode))
             .w_full()
-            .font_weight(FontWeight::SEMIBOLD)
+            .h(px(CONTROL_HEIGHT))
+            .pl(px(COMBO_PADDING - form::COMBO_BORDER))
+            .pr(px(COMBO_PADDING - form::COMBO_BORDER))
             .when(enabled, |d| {
                 d.on_click(cx.listener(|this, e, _, cx| {
                     if sharex_ui::dismiss::just_closed("mh-mode", e) {
@@ -364,6 +408,26 @@ impl MouseHighlighterSettings {
     }
 }
 
+/// Which of the control's rows take input and which show, for `options` in a card that is `card_enabled`
+/// (`EnabledCard`: Task settings' default task settings, a hotkey's own tools settings, or the window).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RowStates {
+    /// The primary, secondary and middle color buttons: each only while its button is highlighted.
+    color_buttons: [bool; 3],
+    /// The three release crosshairs check boxes, shown in Ripple mode only, each enabled while its button is
+    /// highlighted.
+    crosshairs: Option<[bool; 3]>,
+    /// The Always highlight color, its help and the radius and fade boxes (Circle), or the ripple boxes and Follow
+    /// cursor (Ripple).
+    circle: bool,
+}
+
+fn row_states(o: &MouseHighlighterOptions, card_enabled: bool) -> RowStates {
+    let on = [o.highlight_primary_clicks, o.highlight_secondary_clicks, o.highlight_middle_clicks].map(|v| card_enabled && v);
+    let ripple = o.mode == MouseHighlightMode::Ripple;
+    RowStates { color_buttons: on, crosshairs: ripple.then_some(on), circle: !ripple }
+}
+
 /// `MouseHighlighterOptions.Validate` on the settings model.
 fn clamp(o: &mut MouseHighlighterOptions) {
     let mut tools = crate::mouse_highlighter::to_options(o);
@@ -379,41 +443,48 @@ fn clamp(o: &mut MouseHighlighterOptions) {
 impl Render for MouseHighlighterSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Theme::get(cx).palette.clone();
-        let o = (self.get)(cx);
+        // The boxes show the options as `Validate` leaves them, as when the control was made.
+        let mut o = (self.get)(cx);
+        clamp(&mut o);
         let enabled = (self.enabled)(cx);
-        // The boxes show the stored values unless one is being typed in.
+        // A box shows a value changed elsewhere unless it is being typed in, and its own value once it is left.
+        let active = window.is_window_active();
         for n in Number::ALL {
-            let state = self.numbers[&n].clone();
-            let focused = gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
-            let text = n.format(n.get(&o));
-            if !focused && state.read(cx).value() != text.as_str() {
-                state.update(cx, |s, cx| s.set_value(text, window, cx));
+            let Some((state, number)) = self.numbers.get_mut(&n) else { continue };
+            let state = state.clone();
+            let editing = active && gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
+            if number.render(n.get(&o), editing).is_some() {
+                let text = n.shown(number);
+                if state.read(cx).value() != text.as_str() {
+                    state.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
             }
         }
-        let ripple = o.mode == MouseHighlightMode::Ripple;
+        let rows = row_states(&o, enabled);
         let viewport = window.viewport_size();
         let enabled_color_row = |this: &Self, id: &'static str, label: &'static str, on: bool, f: fn(&mut MouseHighlighterOptions, bool), target: ColorTarget, cx: &mut Context<Self>| {
+            let button = rows.color_buttons[target as usize];
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.0))
                 .child(div().flex_1().min_w_0().flex().child(this.check(id, label, on, enabled, f, &p, cx)))
-                .child(div().w(px(EDITOR_WIDTH)).flex_none().child(this.color_button(target, enabled && on, &p, viewport, cx)))
+                .child(div().w(px(EDITOR_WIDTH)).flex_none().child(this.color_button(target, button, &p, viewport, cx)))
         };
         let mut panel = div().flex().flex_col().gap(px(12.0)).child(Self::row(tr(t::MouseHighlighter_Mode), self.mode_combo(enabled, &p, window, cx)));
         panel = panel.child(enabled_color_row(self, "mh-primary", tr(t::MouseHighlighter_PrimaryColor), o.highlight_primary_clicks, |o, v| o.highlight_primary_clicks = v, ColorTarget::Primary, cx));
-        if ripple {
-            panel = panel.child(self.check("mh-primary-crosshairs", tr(t::MouseHighlighter_PrimaryReleaseCrosshairs), o.show_primary_release_crosshairs, enabled && o.highlight_primary_clicks, |o, v| o.show_primary_release_crosshairs = v, &p, cx));
+        if let Some(crosshairs) = rows.crosshairs {
+            panel = panel.child(self.check("mh-primary-crosshairs", tr(t::MouseHighlighter_PrimaryReleaseCrosshairs), o.show_primary_release_crosshairs, crosshairs[0], |o, v| o.show_primary_release_crosshairs = v, &p, cx));
         }
         panel = panel.child(enabled_color_row(self, "mh-secondary", tr(t::MouseHighlighter_SecondaryColor), o.highlight_secondary_clicks, |o, v| o.highlight_secondary_clicks = v, ColorTarget::Secondary, cx));
-        if ripple {
-            panel = panel.child(self.check("mh-secondary-crosshairs", tr(t::MouseHighlighter_ReleaseCrosshairs), o.show_secondary_release_crosshairs, enabled && o.highlight_secondary_clicks, |o, v| o.show_secondary_release_crosshairs = v, &p, cx));
+        if let Some(crosshairs) = rows.crosshairs {
+            panel = panel.child(self.check("mh-secondary-crosshairs", tr(t::MouseHighlighter_ReleaseCrosshairs), o.show_secondary_release_crosshairs, crosshairs[1], |o, v| o.show_secondary_release_crosshairs = v, &p, cx));
         }
         panel = panel.child(enabled_color_row(self, "mh-middle", tr(t::MouseHighlighter_MiddleColor), o.highlight_middle_clicks, |o, v| o.highlight_middle_clicks = v, ColorTarget::Middle, cx));
-        if ripple {
-            panel = panel.child(self.check("mh-middle-crosshairs", tr(t::MouseHighlighter_MiddleReleaseCrosshairs), o.show_middle_release_crosshairs, enabled && o.highlight_middle_clicks, |o, v| o.show_middle_release_crosshairs = v, &p, cx));
+        if let Some(crosshairs) = rows.crosshairs {
+            panel = panel.child(self.check("mh-middle-crosshairs", tr(t::MouseHighlighter_MiddleReleaseCrosshairs), o.show_middle_release_crosshairs, crosshairs[2], |o, v| o.show_middle_release_crosshairs = v, &p, cx));
         }
-        let mode_panel = if ripple {
+        let mode_panel = if !rows.circle {
             div()
                 .flex()
                 .flex_col()
@@ -428,13 +499,50 @@ impl Render for MouseHighlighterSettings {
                 .flex_col()
                 .gap(px(10.0))
                 .child(Self::row(tr(t::MouseHighlighter_AlwaysColor), self.color_button(ColorTarget::Always, enabled, &p, viewport, cx)))
-                .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(Rgba8::rgb(0x808080))).child(tr(t::MouseHighlighter_AlwaysColorHelp)))
+                // `Foreground = Brushes.Gray`, wrapping, in a 13px `TextBlock` whose lines Avalonia rounds up to whole
+                // pixels (18, not 17.3: the rows after it would sit a pixel high).
+                .child(
+                    sharex_ui::size_to_content::text_block(13.0, Theme::get(cx).line_height)
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(hsla(Rgba8::rgb(0x808080)))
+                        .child(tr(t::MouseHighlighter_AlwaysColorHelp)),
+                )
                 .child(self.number(Number::Radius, enabled, &p, cx))
                 .child(self.number(Number::FadeDelay, enabled, &p, cx))
                 .child(self.number(Number::FadeDuration, enabled, &p, cx))
         };
         panel.child(mode_panel).child(self.check("mh-auto-activate", tr(t::MouseHighlighter_AutoActivate), o.auto_activate, enabled, |o, v| o.auto_activate = v, &p, cx))
     }
+}
+
+/// The control's text that a settings search reads (`SettingsSearch` takes every `TextBlock` in the card, the circle
+/// and the ripple settings both, hidden or not, and the mode box's items), in the control's order. The number boxes'
+/// values aren't among them.
+pub fn search_terms() -> Vec<SharedString> {
+    [
+        t::MouseHighlighter_Mode,
+        t::MouseHighlighter_Circle,
+        t::MouseHighlighter_Ripple,
+        t::MouseHighlighter_PrimaryColor,
+        t::MouseHighlighter_PrimaryReleaseCrosshairs,
+        t::MouseHighlighter_SecondaryColor,
+        t::MouseHighlighter_ReleaseCrosshairs,
+        t::MouseHighlighter_MiddleColor,
+        t::MouseHighlighter_MiddleReleaseCrosshairs,
+        t::MouseHighlighter_AlwaysColor,
+        t::MouseHighlighter_AlwaysColorHelp,
+        t::MouseHighlighter_Radius,
+        t::MouseHighlighter_FadeDelay,
+        t::MouseHighlighter_FadeDuration,
+        t::MouseHighlighter_RippleSize,
+        t::MouseHighlighter_RippleIntensity,
+        t::MouseHighlighter_RippleDuration,
+        t::MouseHighlighter_FollowCursor,
+        t::MouseHighlighter_AutoActivate,
+    ]
+    .into_iter()
+    .map(|key| SharedString::from(tr(key)))
+    .collect()
 }
 
 /// The settings of the default task settings, which the window and Tools edit (`ToolsSettingsReference` of the
@@ -540,10 +648,52 @@ mod tests {
         let mut o = MouseHighlighterOptions::default();
         Number::Radius.set(&mut o, 2.0);
         Number::RippleIntensity.set(&mut o, 9.0);
-        Number::FadeDelay.set(&mut o, 123.4);
+        Number::FadeDelay.set(&mut o, 123.6);
         assert_eq!((o.radius, o.ripple_intensity, o.fade_delay), (5, 1.35, 123));
         assert_eq!(Number::RippleIntensity.format(0.7), "0.70");
         assert_eq!(Number::RippleDuration.format(500.0), "500");
+    }
+
+    #[test]
+    fn color_buttons_and_crosshairs_follow_their_button_and_the_card() {
+        let mut o = MouseHighlighterOptions { mode: MouseHighlightMode::Ripple, ..Default::default() };
+        o.highlight_secondary_clicks = false;
+        let rows = row_states(&o, true);
+        assert_eq!(rows.color_buttons, [o.highlight_primary_clicks, false, o.highlight_middle_clicks]);
+        assert_eq!(rows.crosshairs, Some(rows.color_buttons));
+        assert!(!rows.circle);
+        // A hotkey that takes the default tools settings: everything is greyed, nothing hidden.
+        let off = row_states(&o, false);
+        assert_eq!((off.color_buttons, off.crosshairs, off.circle), ([false; 3], Some([false; 3]), false));
+        // Circle mode hides the crosshairs and shows the circle settings; the color buttons keep their rule.
+        o.mode = MouseHighlightMode::Circle;
+        let circle = row_states(&o, true);
+        assert_eq!((circle.crosshairs, circle.circle, circle.color_buttons), (None, true, rows.color_buttons));
+    }
+
+    #[test]
+    fn number_boxes_show_their_format_string_and_step_in_decimal() {
+        let mut b = NumberBox::new(0.7, 0.15, 1.35);
+        assert_eq!(Number::RippleIntensity.shown(&b), "0.70");
+        let (v, _) = b.spin(true, Decimal::from_f64(0.05)).expect("0.70 steps up");
+        assert_eq!((v, Number::RippleIntensity.shown(&b)), (0.75, "0.75".to_string()));
+        // At the end of its range the button does nothing (`SetValidSpinDirection`).
+        let mut top = NumberBox::new(500.0, 5.0, 500.0);
+        assert!(!top.can_spin(true) && top.spin(true, Decimal::from_f64(1.0)).is_none());
+        // A typed number outside the range is refused and stops the spinner, as `NumericUpDown` does.
+        let mut radius = NumberBox::new(20.0, 5.0, 500.0);
+        assert_eq!(radius.typed("4"), None);
+        assert!(!radius.can_spin(true));
+        assert_eq!(Number::Radius.shown(&radius), "20");
+        assert_eq!(Number::RippleIntensity.format(0.125), "0.13");
+    }
+
+    #[test]
+    fn the_search_reads_every_label_of_both_modes() {
+        let terms = search_terms();
+        for key in [t::MouseHighlighter_Radius, t::MouseHighlighter_RippleSize, t::MouseHighlighter_Circle, t::MouseHighlighter_AlwaysColorHelp] {
+            assert!(terms.iter().any(|term| term.as_ref() == tr(key)), "{}", tr(key));
+        }
     }
 
     #[test]
