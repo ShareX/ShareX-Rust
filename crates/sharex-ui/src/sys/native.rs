@@ -40,6 +40,27 @@ pub fn close_windows_through_gpui(cx: &mut App) {
     let _ = cx;
 }
 
+/// Hides a window at once, also from inside an app update, so a capture or a look at the window under a point that
+/// comes right after does not see it (#1039, #1067). It only hides: no move, size or `WM_SHOWWINDOW` that GPUI would
+/// handle inside the update, and when the window was the active one, the window Windows activates instead hears of it
+/// right after the update (with [`close_windows_through_gpui`] installed). Elsewhere this does nothing: closing or
+/// minimizing the window is the caller's way there.
+pub fn hide_now(window: &mut Window) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+        if let Some(h) = hwnd(window) {
+            super::windows_close::activation_after_update_during(|| unsafe {
+                SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
 /// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it.
 pub fn set_topmost(window: &mut Window, topmost: bool) {
     #[cfg(windows)]

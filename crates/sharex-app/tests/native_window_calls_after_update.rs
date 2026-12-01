@@ -4,7 +4,8 @@
 //! onto another monitor aborts ShareX (#416, #1039). So the app and its UI crate make those calls only in the helpers
 //! below, which wait for the update to finish (or provably send nothing GPUI acts on), and everything else goes
 //! through them (`platform::set_window_visible`, `platform::show_window`, `sys::show_later`, `sys::place_popup`,
-//! `native::set_window_rect`).
+//! `native::set_window_rect`). The one hide made at once, `native::hide_now`, hands the activation it causes to GPUI
+//! after the update (#1067).
 
 use std::path::{Path, PathBuf};
 
@@ -14,10 +15,10 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("sharex-app/src/sys/windows.rs", "place_popup", "runs in a task after the update"),
     ("sharex-app/src/sys/windows.rs", "show_popup_at", "called from tasks, outside updates"),
     ("sharex-app/src/sys/windows.rs", "set_foreground", "called from tasks, outside updates"),
-    ("sharex-app/src/platform.rs", "hide_window_now", "SetWindowPos hide of a window that is going: no size or move"),
     ("sharex-ui/src/sys/native.rs", "set_topmost", "z-order only (no move, size or activation)"),
     ("sharex-ui/src/sys/native.rs", "set_owner", "z-order only (no move, size or activation)"),
     ("sharex-ui/src/sys/native.rs", "set_window_rect", "runs in a task after the update"),
+    ("sharex-ui/src/sys/native.rs", "hide_now", "SetWindowPos hide (no size, move or WM_SHOWWINDOW); activation after the update"),
     ("sharex-ui/src/sys/native.rs", "hide_from_taskbar", "only if the taskbar can't remove the button (ITaskbarList)"),
 ];
 
@@ -82,4 +83,21 @@ fn native_show_move_and_activate_calls_wait_for_the_app_update() {
     );
     let stale: Vec<_> = ALLOWED.iter().zip(&used).filter(|(_, u)| !**u).map(|((f, n, _), _)| format!("{f} {n}")).collect();
     assert!(stale.is_empty(), "allowed places that no longer make such a call: {stale:?}");
+}
+
+/// `native::hide_now` hides inside app updates (the Quick task menu, the Inspect window's pickers, a notification): its
+/// `SetWindowPos` must stay inside `activation_after_update_during`, or hiding the active window makes GPUI drop the
+/// activated window's key state again (#1067).
+#[test]
+fn the_hide_made_at_once_hands_its_activation_to_gpui_after_the_update() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let source = std::fs::read_to_string(crates.join("sharex-ui/src/sys/native.rs")).unwrap();
+    let start = source.find("pub fn hide_now(").expect("native::hide_now");
+    let body = &source[start..];
+    let body = &body[..body[1..].find("
+pub fn ").map_or(body.len(), |i| i + 1)];
+    let deferral = body.find("activation_after_update_during(").expect("hide_now defers the activation");
+    let hide = body.find("SetWindowPos(").expect("hide_now hides with SetWindowPos");
+    assert!(deferral < hide, "the SetWindowPos in hide_now must run inside activation_after_update_during");
+    assert_eq!(body.matches("SetWindowPos(").count(), 1, "one hide in hide_now");
 }
