@@ -6,6 +6,9 @@
 //! changes (Windows' `UISettings`, the XDG desktop portal on Linux X11 and Wayland), and the upload progress on the
 //! main window's taskbar button.
 
+#[cfg(test)]
+pub(crate) mod test_platform;
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
