@@ -16,6 +16,23 @@ const CHECKER_CELL: f32 = 12.0;
 const CHECKER_LIGHT: Rgba8 = Rgba8::rgb(0xEBEBEB);
 const CHECKER_DARK: Rgba8 = Rgba8::rgb(0xCDCDCD);
 
+/// The dark cells of the checkerboard that cover `rect` (x, y, width, height), as their top-left corners. The
+/// `ImageBrush` tiles from the control's own origin, not the image's (measured on the reference: with the image
+/// letterboxed 17px down, the cells still start at the control's top), and its first cell is light.
+fn dark_cells(origin: (f32, f32), rect: (f32, f32, f32, f32)) -> Vec<(f32, f32)> {
+    let (x, y, w, h) = rect;
+    let span = |from: f32, to: f32, o: f32| ((from - o) / CHECKER_CELL).floor() as i32..((to - o) / CHECKER_CELL).ceil() as i32;
+    let mut cells = Vec::new();
+    for row in span(y, y + h, origin.1) {
+        for col in span(x, x + w, origin.0) {
+            if (row + col).rem_euclid(2) == 1 {
+                cells.push((origin.0 + col as f32 * CHECKER_CELL, origin.1 + row as f32 * CHECKER_CELL));
+            }
+        }
+    }
+    cells
+}
+
 /// An image to show and its size in pixels.
 pub type SliderImage = (Arc<RenderImage>, (u32, u32));
 
@@ -95,15 +112,10 @@ impl Render for ComparisonSlider {
                 let checker = |clip: Bounds<Pixels>, window: &mut Window| {
                     window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
                         window.paint_quad(gpui::fill(image_rect, hsla(CHECKER_LIGHT)));
-                        let cols = (b.width as f32 / CHECKER_CELL).ceil() as i32;
-                        let rows = (b.height as f32 / CHECKER_CELL).ceil() as i32;
-                        for y in 0..rows {
-                            for x in 0..cols {
-                                if (x + y) % 2 == 1 {
-                                    let cell = Bounds::new(point(px(b.x as f32 + x as f32 * CHECKER_CELL), px(b.y as f32 + y as f32 * CHECKER_CELL)), size(px(CHECKER_CELL), px(CHECKER_CELL)));
-                                    window.paint_quad(gpui::fill(cell, hsla(CHECKER_DARK)));
-                                }
-                            }
+                        let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                        for (x, y) in dark_cells(origin, (b.x as f32, b.y as f32, b.width as f32, b.height as f32)) {
+                            let cell = Bounds::new(point(px(x), px(y)), size(px(CHECKER_CELL), px(CHECKER_CELL)));
+                            window.paint_quad(gpui::fill(cell, hsla(CHECKER_DARK)));
                         }
                     });
                 };
@@ -172,5 +184,21 @@ impl Render for ComparisonSlider {
             },
         )
         .size_full()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_checkerboard_tiles_from_the_controls_origin() {
+        // An image letterboxed 17px down in a control at (292, 82): its left column starts in the control's second row,
+        // a dark cell from y = 94, then light from 106 and dark from 118, as measured on the reference.
+        let cells = dark_cells((292.0, 82.0), (292.0, 99.0, 24.0, 24.0));
+        assert_eq!(cells, [(292.0, 94.0), (304.0, 106.0), (292.0, 118.0)]);
+        // An image at the control's origin starts with a light cell.
+        assert_eq!(dark_cells((0.0, 0.0), (0.0, 0.0, 24.0, 12.0)), [(12.0, 0.0)]);
+        assert!(dark_cells((0.0, 0.0), (0.0, 0.0, 0.0, 0.0)).is_empty());
     }
 }
