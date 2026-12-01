@@ -22,6 +22,7 @@ futures-channel = "0.3"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 raw-window-handle = "0.6"
 smallvec = "1"
+serde_json.workspace = true
 # Shell thumbnails of files (`IShellItemImageFactory`), for the main window's thumbnail view and the image history, and
 # dragging files out to other apps: OLE's `DoDragDrop` (`Win32_System_Ole`) with ShareX's own drop source
 # (`Win32_System_SystemServices`) and data object (`Win32_System_Com_StructuredStorage`, `Win32_System_Memory`).
@@ -30,3 +31,7 @@ smallvec = "1"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 # The `#[implement]` macro of the file drag's drop source names `windows_core`, which `windows` re-exports.
 windows-core = "0.62"
+
+[dev-dependencies]
+# GPUI's headless test windows (`tests/text_box_colour.rs`).
+gpui = { workspace = true, features = ["test-support"] }

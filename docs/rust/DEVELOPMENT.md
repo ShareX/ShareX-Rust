@@ -33,6 +33,45 @@ workspace crates stay fast to compile.
 
 Linux needs the packages listed in `.github/workflows/rust.yml`.
 
+## GPUI Kit source
+
+Read the source when you debug a window, input, layout or control problem. ShareX has two layers under it:
+
+| Layer | Crates | Source |
+|---|---|---|
+| GPUI Kit: controls, theme, assets | `gpui-kit`, `gpui-component`, `gpui-component-macros`, `gpui-base`, `gpui-kit-assets` | [ShareX/gpui-kit](https://github.com/ShareX/gpui-kit) (private), branch `sharex`: the upstream tag that `Cargo.toml` pins, plus the patches in its `PATCHES.md`. Clone it next to this checkout, as `../gpui-kit` |
+| GPUI itself: windows, input, text, rendering and the platform code | `gpui-pre` and `gpui-pre-*` | Not in that repo. They are snapshots of Zed's GPUI published to crates.io; each crate's `description` names the Zed commit. Cargo unpacks the source that gets built under `~/.cargo/registry/src/*/`. `cargo metadata --format-version 1` gives each crate's folder as `manifest_path` |
+
+```sh
+git clone -b sharex https://github.com/ShareX/gpui-kit.git ../gpui-kit
+```
+
+If you can't open the private repo, upstream [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit) at the same
+tag is the same code while `PATCHES.md` lists no patches.
+
+ShareX builds the published crates, so a normal build needs no clone. To add logging or try a fix in GPUI Kit, build
+against the clone:
+
+```sh
+cargo build -p sharex --config scripts/gpui-kit-local.toml
+```
+
+The clone must be at the version `Cargo.toml` pins: Cargo ignores a patch of any other version and warns that it was not
+used. This build rewrites `Cargo.lock`, so restore it afterwards (`git restore Cargo.lock`, which also drops any other
+change to it that you haven't committed) and never commit it from such a build. A fix worth keeping goes on the `sharex`
+branch as its own commit with a row in `PATCHES.md`; ShareX only picks it up once its dependency points at it, which
+needs a PR of its own.
+
+When you move to a new GPUI Kit version, update `sharex` as `PATCHES.md` describes. With default features off,
+`Cargo.toml` must keep `gpui-pre` (the engine) and `x11` (Linux X11). `crates/sharex-ui/src/sys/windows.rs` wraps GPUI's
+`Platform` trait: compare the trait with the old version, because a new method that has a default builds without being
+passed through.
+
+A build and its tests don't show what the app looks like, so compare screenshots of the old and the new version after
+an upgrade. With 0.12.0 everything built and passed while the text in every text box was near black on the dark theme:
+GPUI Kit now paints it in its own theme's colour. `sharex_ui::text_menu::inherit_text_color` gives it back the colour of
+the box around it, and `crates/sharex-ui/tests/text_box_colour.rs` checks that in a headless window.
+
 ## A string that exists only in the Rust app
 
 UI strings come from the original RESX catalogs under `legacy/`, which we do not edit. For a string the C# app does not

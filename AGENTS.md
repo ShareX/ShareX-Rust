@@ -35,6 +35,7 @@ is built are our calls to make, not things to wait for permission on.
 | Why we build it, and what it must do | `ShareX/sharex-planning` (private): specs R001 to R008, research, the decision log |
 | The Rust code | this repo, branch **`rust`** (the integration branch) |
 | The C# Avalonia app, kept as the visual and behavioural reference | `legacy/`. Not built by CI. Do not add features there |
+| The UI framework's source, for debugging | `ShareX/gpui-kit` (private), branch `sharex`, cloned as `../gpui-kit`; GPUI itself is in Cargo's registry. How to read it and build against it: `docs/rust/DEVELOPMENT.md`, "GPUI Kit source" |
 | How the Rust code is organised | `docs/rust/` (architecture, platforms, features, dependencies, development, status) |
 
 The first public release is **like for like**: the Rust app matches the C# Avalonia app in features and look. The UI/UX
