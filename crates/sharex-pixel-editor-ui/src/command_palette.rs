@@ -422,13 +422,18 @@ impl PixelEditorWindow {
             .flex_col()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .capture_key_down(cx.listener(Self::palette_key))
-            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, _, cx| {
-                v.move_palette(1, cx);
-                cx.stop_propagation();
+            // Tab and Shift+Tab move the selection too, while the query has the keyboard ([`Self::palette_key`]).
+            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
+                if v.palette_has_keyboard(window, cx) {
+                    v.move_palette(1, cx);
+                    cx.stop_propagation();
+                }
             }))
-            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusPreviousControl, _, cx| {
-                v.move_palette(-1, cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusPreviousControl, window, cx| {
+                if v.palette_has_keyboard(window, cx) {
+                    v.move_palette(-1, cx);
+                    cx.stop_propagation();
+                }
             }))
             .child(
                 // The editor theme's `TextBox` (FontSize 14, Padding 8,6, MinHeight 32), its outline the accent while
