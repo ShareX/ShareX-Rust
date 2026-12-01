@@ -415,6 +415,11 @@ impl MainWindow {
             // `RefreshFromOwnedImage`: the image in memory until then.
             (_, Some(image)) => Source::Image(Arc::as_ptr(image) as usize),
             _ => {
+                // The file is gone and the task let go of its image (`tasks::release_image`): the thumbnail it has
+                // stays, as `Refresh` leaves it when the file is missing.
+                if let Some(Entry { thumb: Thumb::Ready(image, w, h), .. }) = self.thumbnails.images.entries.get(&task.id) {
+                    return Some((image.clone(), *w, *h));
+                }
                 if let Some(entry) = self.thumbnails.images.entries.remove(&task.id) {
                     self.thumbnails.images.release(entry);
                 }
