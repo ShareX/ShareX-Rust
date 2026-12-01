@@ -697,7 +697,7 @@ impl ImageEffectsWindow {
     /// `ImageEffectOptionsPanel_Select_property` with the property's name.
     fn browse(&mut self, row: usize, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.editors.get(row).map(|e| fx::prop_label(e.prop)).unwrap_or_default();
-        let title = tr(s::ImageEffectOptionsPanel_Select_property).replace("{0}", &name);
+        let title = tr(s::ImageEffectOptionsPanel_Select_property).replace("{0}", name);
         let options = if folder { sharex_ui::open_dialog::OpenOptions::folder() } else { sharex_ui::open_dialog::OpenOptions::file() };
         let receiver = sharex_ui::open_dialog::prompt_for_paths(options.title(title), cx);
         cx.spawn_in(window, async move |this, cx| {

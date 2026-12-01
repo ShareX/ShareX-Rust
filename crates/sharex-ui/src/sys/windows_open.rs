@@ -59,16 +59,15 @@ thread_local! {
     static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
 }
 
-/// Whether the receiver has been dropped or the owner window is closing, so nobody waits for the picker any more. GPUI
-/// hides a window it closes and destroys it later (after its own dialogs have gone), so a hidden owner counts as
-/// gone: without that the window lingers, hidden, until the picker is closed by hand.
+/// Whether the receiver has been dropped or the owner window is gone, so nobody waits for the picker any more. A hidden
+/// owner still counts: the tray menu, which owns the pickers its items open, hides as soon as it is clicked.
 fn abandoned() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
     WATCH.with(|watch| {
-        watch.borrow().as_ref().is_none_or(|watch| {
-            let owner = watch.owner as _;
-            watch.sender.is_canceled() || (watch.owner != 0 && unsafe { IsWindow(owner) == 0 || IsWindowVisible(owner) == 0 })
-        })
+        watch
+            .borrow()
+            .as_ref()
+            .is_none_or(|watch| watch.sender.is_canceled() || (watch.owner != 0 && unsafe { IsWindow(watch.owner as _) } == 0))
     })
 }
 
@@ -145,12 +144,13 @@ fn show(options: &OpenOptions, owner: isize) -> anyhow::Result<Option<Vec<PathBu
             dialog.SetFileTypeIndex(1)?;
         }
     }
-    if let Some(folder) = options.existing_start_folder() {
-        let folder = folder.to_string_lossy();
-        if let Ok(item) = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder.as_ref()), None) } {
+    // As the save dialog does: a full path the shell can parse, and a folder it can't open is left to the system.
+    if let Some(folder) = options.existing_start_folder().and_then(|f| f.canonicalize().ok()) {
+        let folder = folder.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        if let Ok(item) = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder), None) } {
             unsafe {
-                dialog.SetFolder(&item)?;
-                dialog.SetDefaultFolder(&item)?;
+                let _ = dialog.SetFolder(&item);
+                let _ = dialog.SetDefaultFolder(&item);
             }
         }
     }

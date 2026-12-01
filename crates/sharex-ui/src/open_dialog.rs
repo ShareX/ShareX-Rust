@@ -89,11 +89,6 @@ pub fn all_files() -> FileType {
     FileType::all("All")
 }
 
-/// Every image (`FilePickerFileTypes.ImageAll`: "All Images", the formats Avalonia lists).
-pub fn all_images() -> FileType {
-    FileType::new("All Images", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])
-}
-
 /// Asks for files or a folder. The picker is owned by the active window, which it blocks until it closes, and the
 /// UI thread keeps running meanwhile.
 pub fn prompt_for_paths(options: OpenOptions, cx: &App) -> OpenReceiver {
@@ -109,16 +104,15 @@ mod tests {
         let picker = OpenOptions::file().title("Select image");
         assert_eq!(picker.dialog_types(), vec![FileType::all("All")]);
         assert_eq!(picker.dialog_types()[0].pattern(), "*.*");
-        let images = OpenOptions::file().file_types(vec![all_images(), all_files()]);
+        let images = OpenOptions::file().file_types(vec![FileType::new("Images", &["png", "jpg"]), all_files()]);
         assert_eq!(images.dialog_types().len(), 2);
-        assert_eq!(images.dialog_types()[0].pattern(), "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp");
-        assert_eq!(images.dialog_types()[0].name, "All Images");
+        assert_eq!(images.dialog_types()[0].pattern(), "*.png;*.jpg");
     }
 
     #[test]
     fn a_folder_picker_lists_no_types() {
         assert!(OpenOptions::folder().dialog_types().is_empty());
-        assert!(OpenOptions::folder().file_types(vec![all_images()]).dialog_types().is_empty());
+        assert!(OpenOptions::folder().file_types(vec![all_files()]).dialog_types().is_empty());
     }
 
     #[test]
