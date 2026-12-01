@@ -11,6 +11,9 @@ use sharex_photo_editor::items::ChannelView;
 
 /// The commands this part runs. A command not listed shows disabled until its part is ported.
 pub const PORTED: &[&str] = &[
+    "edit.preferences",
+    "edit.shortcuts",
+    "edit.toolbar",
     "file.open",
     "file.newFromClipboard",
     "file.newFromRegion",
@@ -182,6 +185,7 @@ impl PhotoEditorWindow {
             return self.active_doc().is_some();
         }
         match id {
+            "image.adjust.shadowsHighlights" => return self.active_doc().is_some(),
             "filter.last" => return self.last_filter.is_some() && self.active_doc().is_some(),
             "filter.convertSmart" => return crate::doc_commands::can_execute("layer.smart.convert", self.active_doc()),
             _ => {}
@@ -267,10 +271,14 @@ impl PhotoEditorWindow {
 
     fn execute_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_execute(id) {
-            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) && !id.starts_with("window.panel.") && crate::adjustment_editor::dialog_kind(id).is_none() && !id.starts_with("filter.") {
+            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) && !id.starts_with("window.panel.") && crate::adjustment_editor::dialog_kind(id).is_none() && !id.starts_with("filter.") && id != "image.adjust.shadowsHighlights" {
                 log::warn!("Photo editor: the {id} command is not ported yet");
             }
             return;
+        }
+        // Menu commands act on committed content; undo and redo discard the pending edit themselves.
+        if !matches!(id, "edit.undo" | "edit.redo" | "edit.stepBackward" | "edit.stepForward") {
+            self.end_text_editing_now(true, window, cx);
         }
         if let Some((get, set)) = toggle(id) {
             let on = get(&self.settings);
@@ -300,6 +308,7 @@ impl PhotoEditorWindow {
             return self.run_filter(filter, None, window, cx);
         }
         match id {
+            "image.adjust.shadowsHighlights" => return self.shadows_highlights(window, cx),
             "filter.last" => return self.repeat_last_filter(window, cx),
             // `ConvertToSmartObject`, as Layer > Smart Objects > Convert to Smart Object.
             "filter.convertSmart" => return self.execute_document_command("layer.smart.convert", window, cx),
@@ -307,6 +316,9 @@ impl PhotoEditorWindow {
         }
         match id {
             "file.open" => self.open_dialog(window, cx),
+            "edit.preferences" => self.preferences(window, cx),
+            "edit.shortcuts" => self.keyboard_shortcuts(window, cx),
+            "edit.toolbar" => self.customize_toolbar(window, cx),
             "file.new" => self.new_document(window, cx),
             "file.exportAs" => self.export_as(window, cx),
             "file.exportLayers" => self.export_layers(window, cx),
@@ -486,6 +498,8 @@ impl PhotoEditorWindow {
         }
         let bounds = entry.doc.bounds();
         entry.display.mark_dirty(None, bounds);
+        // `AfterHistoryChange`: an editing in progress is dropped.
+        self.finish_text_editing(false, cx);
         cx.notify();
     }
 

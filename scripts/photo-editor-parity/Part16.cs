@@ -95,6 +95,16 @@ static class Part16
         yield return C("transform/faux_rotate", t => { t.Transform = SKMatrix.CreateRotationDegrees(-20); t.FauxBold = true; t.FauxItalic = true; t.Text = "Faux turn"; });
         yield return C("transform/aliased_rotate", t => { t.Transform = SKMatrix.CreateRotationDegrees(12); t.AntiAlias = TextAntiAlias.None; t.Text = "Aliased turn"; });
         yield return C("transform/perspective", t => { t.Transform = new SKMatrix(1, 0.1f, 0, 0, 1, 0, 0.002f, 0, 1); t.Text = "Perspective"; });
+        // DirectWrite's simulations and a symbol font (#937): Impact has no bold face and Lucida Console no italic, so
+        // DirectWrite gives the regular face emboldened or slanted; Wingdings' characters map onto its symbol range.
+        yield return C("simulated/impact_bold", t => { t.FontFamily = "Impact"; t.Bold = true; t.FontSize = 22; });
+        yield return C("simulated/impact_bold_faux", t => { t.FontFamily = "Impact"; t.Bold = true; t.FauxBold = true; t.FontSize = 22; });
+        yield return C("simulated/lucida_italic", t => { t.FontFamily = "Lucida Console"; t.Italic = true; t.FontSize = 18; });
+        yield return C("simulated/lucida_bold_italic_faux_italic", t => { t.FontFamily = "Lucida Console"; t.Bold = true; t.Italic = true; t.FauxItalic = true; t.FontSize = 18; });
+        yield return C("simulated/lucida_italic_aliased", t => { t.FontFamily = "Lucida Console"; t.Italic = true; t.FontSize = 18; t.AntiAlias = TextAntiAlias.None; });
+        yield return C("simulated/impact_bold_path", t => { t.FontFamily = "Impact"; t.Bold = true; t.FontSize = 260; t.Text = "R"; });
+        yield return C("symbol/wingdings", t => { t.FontFamily = "Wingdings"; t.FontSize = 24; t.Text = "Jabc 123"; });
+        yield return C("symbol/wingdings_tracked", t => { t.FontFamily = "Wingdings"; t.FontSize = 24; t.Text = "Jabc"; t.Tracking = 60; });
         // Other families on every Windows install.
         foreach (string family in new[] { "Times New Roman", "Courier New", "Consolas", "Georgia", "Tahoma", "Verdana", "Calibri" })
         {

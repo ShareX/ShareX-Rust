@@ -50,6 +50,18 @@ pub(crate) enum GlyphImage {
     Empty,
 }
 
+/// A character's glyph as the system font manager maps it (`GetGlyphIndices` on Windows, which maps a symbol font's
+/// characters onto its symbol range); `None` where the core reads the font's own `cmap`.
+pub(crate) fn glyph_index(face: GlyphFace, c: char) -> Option<u16> {
+    #[cfg(windows)]
+    return directwrite::glyph_index(face, c);
+    #[cfg(not(windows))]
+    {
+        let _ = (face, c);
+        None
+    }
+}
+
 /// The system scaler context for a strike, where Skia draws glyph masks through the system (`SkScalerContext_DW` on
 /// Windows); `None` elsewhere, where the core fills the outlines.
 pub(crate) fn strike(face: GlyphFace, spec: &StrikeSpec) -> Option<SystemStrike> {
