@@ -1362,10 +1362,10 @@ impl Render for SettingsView {
             self.nav_focus = None;
             self.nav_pressed = false;
         }
-        // Taking the focus (Tab, or the window coming back) brings the selected page into view, as the C# `TreeView`
-        // brings its focused item into view (#982).
-        if reveals_on_focus(self.nav_had_focus, nav_focused, self.reveal.is_some()) {
-            self.reveal = Some(self.selected);
+        // Taking the focus (Tab, or a press that focuses the list) brings the item the keyboard is on into view, as the
+        // C# `TreeView` brings its focused item into view (#982): the selected page after Tab, a pressed chevron's page.
+        if let Some(id) = reveal_on_focus(self.nav_had_focus, nav_focused, self.reveal.is_some(), self.nav_focus.unwrap_or(self.selected)) {
+            self.reveal = Some(id);
         }
         self.nav_had_focus = nav_focused;
         if let Some(n) = self.reveal.take().and_then(|id| visible.iter().position(|pg| pg.id == id)) {
@@ -1827,10 +1827,10 @@ fn layout_round(v: f32, scale: f32) -> f32 {
     (v * scale).round_ties_even() / scale
 }
 
-/// Whether the navigation list brings the selected page into view at this render: it has just taken the focus, and no
-/// other page is already to be brought into view.
-fn reveals_on_focus(had_focus: bool, has_focus: bool, pending: bool) -> bool {
-    has_focus && !had_focus && !pending
+/// The page the navigation list brings into view at this render, `keyboard` being the page the keyboard is on: when it
+/// has just taken the focus and no other page is already to be brought into view.
+fn reveal_on_focus(had_focus: bool, has_focus: bool, pending: bool, keyboard: &'static str) -> Option<&'static str> {
+    (has_focus && !had_focus && !pending).then_some(keyboard)
 }
 
 /// The top and bottom margins of an item at `level` followed by one at `next` (`None` at the end), at `scale` device
@@ -1895,10 +1895,12 @@ mod tests {
 
     #[test]
     fn the_list_brings_the_selected_page_into_view_when_it_takes_the_focus() {
-        assert!(reveals_on_focus(false, true, false), "Tab into the list");
-        assert!(!reveals_on_focus(true, true, false), "while it keeps the focus the user scrolls freely");
-        assert!(!reveals_on_focus(false, false, false));
-        assert!(!reveals_on_focus(false, true, true), "a page already being revealed wins");
+        assert_eq!(reveal_on_focus(false, true, false, "imgur"), Some("imgur"), "Tab into the list: the selected page");
+        // A press on a parent's chevron focuses that page, which is under the pointer: the list doesn't jump away.
+        assert_eq!(reveal_on_focus(false, true, false, "text"), Some("text"));
+        assert_eq!(reveal_on_focus(true, true, false, "imgur"), None, "while it keeps the focus the user scrolls freely");
+        assert_eq!(reveal_on_focus(false, false, false, "imgur"), None);
+        assert_eq!(reveal_on_focus(false, true, true, "imgur"), None, "a page already being revealed wins");
     }
 
     #[test]
