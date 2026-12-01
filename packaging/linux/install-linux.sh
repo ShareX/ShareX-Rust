@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+# Builds/stages ShareX and installs it for the current user (no root needed), or creates a tar.gz tarball.
+#
+#   packaging/linux/install-linux.sh                        build and install to ~/.local
+#   packaging/linux/install-linux.sh --package DIR          build/stage ShareX-<version>-linux-<arch>.tar.gz into DIR
+#   packaging/linux/install-linux.sh --prebuilt-dir D --package DIR
+#   ./install.sh                                            inside an extracted package: install it
+#   packaging/linux/install-linux.sh --uninstall            remove it again (settings and screenshots are kept)
+#
+# Set PREFIX to install somewhere else than ~/.local.
+# Set DESTDIR to stage files under another root (used by packaging/linux/package-linux.sh for .deb/.rpm/AppImage).
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: install-linux.sh [options]
+
+Options:
+  --package <dir>        Create ShareX-<version>-linux-<arch>.tar.gz in <dir>
+  --prebuilt-dir <dir>   Use prebuilt sharex, sharex-native-messaging-host, and Models/ from <dir>
+  --version <X.Y.Z>      Override version (default: [workspace.package] version in Cargo.toml)
+  --arch <x64|arm64>     Override target architecture label (default: from uname -m)
+  --uninstall            Uninstall ShareX from PREFIX
+  -h, --help             Show this help
+USAGE
+}
+
+prefix="${PREFIX:-$HOME/.local}"
+destdir="${DESTDIR:-}"
+app_dir="$prefix/lib/sharex/app"
+bin_link="$prefix/bin/sharex"
+desktop_file="$prefix/share/applications/sharex.desktop"
+icon_file="$prefix/share/icons/hicolor/256x256/apps/sharex.png"
+license_file="$prefix/share/licenses/sharex/LICENSE.txt"
+browser_host="$app_dir/sharex-native-messaging-host"
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+packaged=false
+if [ -x "$here/app/sharex" ]; then
+  packaged=true
+  repo="$here"
+else
+  repo="$(cd "$here/../.." && pwd)"
+fi
+
+out=""
+prebuilt_dir=""
+version_override=""
+arch_override=""
+do_uninstall=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --uninstall)
+      do_uninstall=1
+      shift
+      ;;
+    --package)
+      [ $# -ge 2 ] || { echo "--package needs an output directory" >&2; exit 2; }
+      out="$2"
+      shift 2
+      ;;
+    --prebuilt-dir)
+      [ $# -ge 2 ] || { echo "--prebuilt-dir needs a directory path" >&2; exit 2; }
+      prebuilt_dir="$2"
+      shift 2
+      ;;
+    --version)
+      [ $# -ge 2 ] || { echo "--version needs a value" >&2; exit 2; }
+      version_override="$2"
+      shift 2
+      ;;
+    --arch)
+      [ $# -ge 2 ] || { echo "--arch needs x64 or arm64" >&2; exit 2; }
+      arch_override="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option '$1'" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+read_workspace_version() {
+  python3 - "$1" <<'PY'
+import re, sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+in_section = False
+for line in text.splitlines():
+    s = line.strip()
+    if s.startswith("["):
+        in_section = (s == "[workspace.package]")
+        continue
+    if in_section:
+        m = re.match(r'^version\s*=\s*"([^"]+)"', s)
+        if m:
+            print(m.group(1))
+            sys.exit(0)
+sys.exit(1)
+PY
+}
+
+running_pids() {
+  for pid in $(pgrep -i -x sharex 2>/dev/null || true); do
+    [ "$(readlink "/proc/$pid/exe" 2>/dev/null || true)" = "$app_dir/sharex" ] && echo "$pid"
+  done
+  return 0
+}
+
+user_manifest_folders() {
+  local found=false folder
+  for folder in google-chrome google-chrome-beta google-chrome-unstable chromium BraveSoftware/Brave-Browser microsoft-edge vivaldi; do
+    [ -d "$config_home/$folder" ] && { echo "chrome $config_home/$folder/NativeMessagingHosts"; found=true; }
+  done
+  $found || echo "chrome $config_home/google-chrome/NativeMessagingHosts"
+  found=false
+  for folder in .mozilla .librewolf .waterfox; do
+    [ -d "$HOME/$folder" ] && { echo "firefox $HOME/$folder/native-messaging-hosts"; found=true; }
+  done
+  $found || echo "firefox $HOME/.mozilla/native-messaging-hosts"
+}
+
+manifest_name() { [ "$1" = chrome ] && echo com.getsharex.sharex.json || echo ShareX.json; }
+
+write_manifest() {
+  mkdir -p "$2"
+  sed -e '1s/^\xEF\xBB\xBF//' -e "s|\"path\": \".*\"|\"path\": \"$browser_host\"|" \
+    "$source_app/host-manifest-$1.json" >"$2/$(manifest_name "$1")"
+}
+
+stop_running() {
+  local pids
+  pids="$(running_pids)"
+  [ -n "$pids" ] || return 0
+  kill -TERM $pids 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    [ -n "$(running_pids)" ] || return 0
+    sleep 0.1
+  done
+  kill -KILL $(running_pids) 2>/dev/null || true
+}
+
+if [ $do_uninstall -eq 1 ]; then
+  stop_running
+  rm -rf "$app_dir"
+  rm -f "$bin_link" "$desktop_file" "$icon_file" "$license_file"
+  user_manifest_folders | while read -r family folder; do
+    manifest="$folder/$(manifest_name "$family")"
+    [ -f "$manifest" ] && grep -qsF "\"$browser_host\"" "$manifest" && rm -f "$manifest"
+  done
+  rmdir "$prefix/lib/sharex" "$prefix/share/licenses/sharex" 2>/dev/null || true
+  command -v update-desktop-database >/dev/null && update-desktop-database "$prefix/share/applications" 2>/dev/null || true
+  echo "ShareX removed. Settings and screenshots were kept."
+  exit 0
+fi
+
+if [ -n "$arch_override" ]; then
+  case "$arch_override" in
+    x64|arm64) rid="linux-$arch_override" ;;
+    *) echo "Unsupported --arch '$arch_override' (expected x64 or arm64)" >&2; exit 2 ;;
+  esac
+else
+  case "$(uname -m)" in
+    x86_64) rid=linux-x64 ;;
+    aarch64|arm64) rid=linux-arm64 ;;
+    *) echo "Unsupported CPU: $(uname -m)" >&2; exit 1 ;;
+  esac
+fi
+
+staging="$(mktemp -d)"
+trap 'rm -rf "$staging"' EXIT
+
+if $packaged; then
+  source_app="$here/app"
+  icon_source="$here/sharex.png"
+  license_source="$here/LICENSE.txt"
+else
+  if [ -n "$prebuilt_dir" ]; then
+    [ -x "$prebuilt_dir/sharex" ] || { echo "Missing prebuilt binary: $prebuilt_dir/sharex" >&2; exit 1; }
+    [ -x "$prebuilt_dir/sharex-native-messaging-host" ] || { echo "Missing prebuilt binary: $prebuilt_dir/sharex-native-messaging-host" >&2; exit 1; }
+    build_out="$prebuilt_dir"
+  else
+    command -v cargo >/dev/null || { echo "cargo is required to build from source." >&2; exit 1; }
+    echo "Building ShareX ($rid, profile=dist)..."
+    cargo build --manifest-path "$repo/Cargo.toml" --profile dist -p sharex -p sharex-native-messaging-host --locked
+    build_out="$repo/target/dist"
+  fi
+
+  mkdir -p "$staging/app"
+  cp -a "$build_out/sharex" "$staging/app/sharex"
+  cp -a "$build_out/sharex-native-messaging-host" "$staging/app/sharex-native-messaging-host"
+  chmod +x "$staging/app/sharex" "$staging/app/sharex-native-messaging-host"
+  cp -a "$repo/crates/sharex-native-messaging-host/assets/host-manifest-chrome.json" "$staging/app/host-manifest-chrome.json"
+  cp -a "$repo/crates/sharex-native-messaging-host/assets/host-manifest-firefox.json" "$staging/app/host-manifest-firefox.json"
+
+  if [ -d "$build_out/Models" ]; then
+    cp -a "$build_out/Models" "$staging/app/Models"
+  else
+    mkdir -p "$staging/app/Models"
+    for model in PP-OCRv6_small_det PP-OCRv6_small_rec; do
+      mkdir -p "$staging/app/Models/$model"
+      cp -a "$repo/legacy/ShareX.OCR/Models/$model/inference.onnx" "$staging/app/Models/$model/"
+      cp -a "$repo/legacy/ShareX.OCR/Models/$model/inference.yml" "$staging/app/Models/$model/"
+    done
+  fi
+
+  source_app="$staging/app"
+  icon_source="$repo/assets/icon.png"
+  license_source="$repo/LICENSE.txt"
+fi
+
+if [ -n "$out" ]; then
+  if [ -n "$version_override" ]; then
+    version="$version_override"
+  else
+    version="$(read_workspace_version "$repo/Cargo.toml")"
+  fi
+  name="ShareX-$version-$rid"
+  mkdir -p "$out" "$staging/$name"
+  cp -a "$source_app" "$staging/$name/app"
+  cp -a "$icon_source" "$staging/$name/sharex.png"
+  [ -f "$license_source" ] && cp -a "$license_source" "$staging/$name/LICENSE.txt"
+  cp -a "${BASH_SOURCE[0]}" "$staging/$name/install.sh"
+  chmod +x "$staging/$name/install.sh"
+  tar -C "$staging" -czf "$out/$name.tar.gz" "$name"
+  echo "Package: $out/$name.tar.gz"
+  exit 0
+fi
+
+[ -n "$destdir" ] || stop_running
+mkdir -p "$destdir$prefix/lib/sharex" "$destdir$prefix/bin" "$destdir$(dirname "$desktop_file")" "$destdir$(dirname "$icon_file")" "$destdir$(dirname "$license_file")"
+rm -rf "$destdir$app_dir"
+cp -a "$source_app" "$destdir$app_dir"
+chmod +x "$destdir$app_dir/sharex" "$destdir$app_dir/sharex-native-messaging-host"
+ln -sf "$app_dir/sharex" "$destdir$bin_link"
+cp -a "$icon_source" "$destdir$icon_file"
+[ -f "$license_source" ] && cp -a "$license_source" "$destdir$license_file"
+
+cat >"$destdir$desktop_file" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=ShareX
+GenericName=Screenshot and upload tool
+Comment=Capture, annotate and share screenshots
+Exec=$bin_link %F
+Icon=sharex
+Terminal=false
+StartupWMClass=ShareX
+Categories=Graphics;Utility;
+Actions=Region;FullScreen;Window;
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+
+[Desktop Action Region]
+Name=Capture region
+Exec=$bin_link -RectangleRegion
+
+[Desktop Action FullScreen]
+Name=Capture full screen
+Exec=$bin_link -PrintScreen
+
+[Desktop Action Window]
+Name=Capture active window
+Exec=$bin_link -ActiveWindow
+DESKTOP
+
+if [ -n "$destdir" ]; then
+  for folder in /etc/opt/chrome/native-messaging-hosts /etc/chromium/native-messaging-hosts /etc/opt/edge/native-messaging-hosts; do
+    write_manifest chrome "$destdir$folder"
+  done
+  write_manifest firefox "$destdir$prefix/lib/mozilla/native-messaging-hosts"
+  echo "Staged in $destdir$prefix"
+  exit 0
+fi
+
+user_manifest_folders | while read -r family folder; do write_manifest "$family" "$folder"; done
+command -v update-desktop-database >/dev/null && update-desktop-database "$prefix/share/applications" 2>/dev/null || true
+
+echo "Installed to $app_dir"
+echo "Start it from your application menu or run: sharex"
