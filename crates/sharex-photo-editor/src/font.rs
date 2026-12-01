@@ -67,7 +67,7 @@ fn resolve(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
     if let Some(found) = cache.lock().unwrap().get(&key) {
         return found.clone();
     }
-    let found = match sys::match_face(family, bold, italic) {
+    let found = match sys::match_face(family, bold, italic, &|s| face_of(s).is_some()) {
         Some(system) => system.and_then(|s| face_of(&s).map(|id| (id, s.axes, s.glyphs))),
         None => query(family, bold, italic).map(|id| (id, Vec::new(), None)),
     };
@@ -650,10 +650,18 @@ mod tests {
         let names = families();
         let mut checked = 0;
         let mut wrong = Vec::new();
+        let mut later = Vec::new();
         for name in names {
             for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
-                let Some(system) = sys::match_face(name, bold, italic) else { continue };
+                let Some(system) = sys::match_face(name, bold, italic, &|s| face_of(s).is_some()) else { continue };
                 checked += 1;
+                // Where the system's first choice is a file the font database can't read (Type 1 on Linux), the face
+                // is the next one it ranks; listed so a run shows which.
+                if let Some(Some(first)) = sys::match_face(name, bold, italic, &|_| true)
+                    && Some(&first) != system.as_ref()
+                {
+                    later.push(format!("{name} (bold {bold}, italic {italic}): {} for {}", system.as_ref().map_or("none".into(), |s| s.path.display().to_string()), first.path.display()));
+                }
                 let want = system.as_ref().and_then(face_of);
                 let got = face_for(name, bold, italic).map(|(id, _, _)| id);
                 if want.is_none() || got != want {
@@ -661,7 +669,9 @@ mod tests {
                 }
             }
         }
-        println!("{} families, {checked} family and style matches checked", names.len());
+        println!("{} families, {checked} family and style matches checked; {} drawn with a later candidate:
+{}", names.len(), later.len(), later.join("
+"));
         assert!(wrong.is_empty(), "{} names don't draw with fontconfig's face:
 {}", wrong.len(), wrong.join("
 "));

@@ -15,7 +15,7 @@ use fontconfig_sys::constants::{
     FC_WIDTH_NORMAL,
 };
 use fontconfig_sys::{
-    FcChar8, FcConfigGetFonts, FcConfigSubstitute, FcDefaultSubstitute, FcFontMatch, FcMatchPattern, FcPattern, FcPatternAddInteger,
+    FcChar8, FcConfigGetFonts, FcConfigSubstitute, FcDefaultSubstitute, FcFontMatch, FcFontSetDestroy, FcFontSort, FcMatchPattern, FcPattern, FcPatternAddInteger,
     FcPatternAddString, FcPatternCreate, FcPatternDestroy, FcPatternGetInteger, FcPatternGetString, FcResult, FcResultMatch, FcResultNoId,
     FcSetApplication, FcSetSystem, FcStrCmpIgnoreCase,
 };
@@ -229,7 +229,12 @@ pub(crate) fn default_face(bold: bool, italic: bool) -> Option<SystemFace> {
 /// `onMatchFamilyStyle`: fontconfig's match for the family in the style, kept when its file can be read and one of
 /// its first 16 family names equals, ignoring case (`FcStrCmpIgnoreCase`), one the pattern asks for up to its last
 /// strongly bound one. `None` when there's no such face (Skia's `FromFamilyName` gives null, and C# the default).
-pub(crate) fn match_face(family: &str, bold: bool, italic: bool) -> Option<SystemFace> {
+///
+/// Skia reads every format FreeType does; the font database reads TrueType and OpenType only. When the match is a
+/// face `usable` turns down (a Type 1 or bitmap font), this takes the next font fontconfig ranks for the same pattern
+/// (`FcFontSort`) that passes the same checks and is usable: on Ubuntu, Nimbus Sans Narrow's OpenType file instead of
+/// its Type 1 one. `None` when there is none.
+pub(crate) fn match_face(family: &str, bold: bool, italic: bool, usable: &dyn Fn(&SystemFace) -> bool) -> Option<SystemFace> {
     let name = CString::new(family).ok()?;
     unsafe {
         let pattern = FcPatternCreate();
@@ -241,11 +246,21 @@ pub(crate) fn match_face(family: &str, bold: bool, italic: bool) -> Option<Syste
         FcConfigSubstitute(std::ptr::null_mut(), pattern, FcMatchPattern);
         FcDefaultSubstitute(pattern);
         let wanted = strong_families(pattern);
-        let face = match_pattern(pattern, |font| {
+        let has_family = |font: *mut FcPattern| {
             strings(font, FC_FAMILY, MAX_ID)
                 .iter()
                 .any(|have| wanted.iter().any(|want| FcStrCmpIgnoreCase(have.as_ptr() as *const FcChar8, want.as_ptr() as *const FcChar8) == 0))
-        });
+        };
+        let mut face = match_pattern(pattern, has_family).filter(|f| usable(f));
+        if face.is_none() {
+            let mut result = FcResultMatch;
+            let sorted = FcFontSort(std::ptr::null_mut(), pattern, 0, std::ptr::null_mut(), &mut result);
+            if !sorted.is_null() {
+                let (count, fonts) = ((*sorted).nfont.max(0) as usize, (*sorted).fonts);
+                face = (0..count).map(|i| *fonts.add(i)).filter(|&font| !font.is_null() && has_family(font)).find_map(|font| system_face(font).filter(|f| usable(f)));
+                FcFontSetDestroy(sorted);
+            }
+        }
         FcPatternDestroy(pattern);
         face
     }

@@ -180,15 +180,18 @@ pub(crate) fn path_key(path: &std::path::Path) -> String {
 
 /// The face the system font manager takes for a family in a style (`SKTypeface.FromFamilyName`): `Some(None)` when it
 /// has no such family, `None` where the font database matches families instead (macOS, or Linux without fontconfig's
-/// fonts).
-pub(crate) fn match_face(family: &str, bold: bool, italic: bool) -> Option<Option<SystemFace>> {
+/// fonts). `usable` says whether the core can draw a face (fontconfig can give formats the font database can't read).
+pub(crate) fn match_face(family: &str, bold: bool, italic: bool, usable: &dyn Fn(&SystemFace) -> bool) -> Option<Option<SystemFace>> {
     #[cfg(windows)]
-    return Some(directwrite::match_face(family, bold, italic));
+    {
+        let _ = usable;
+        return Some(directwrite::match_face(family, bold, italic));
+    }
     #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
-    return fontconfig::available().then(|| fontconfig::match_face(family, bold, italic));
+    return fontconfig::available().then(|| fontconfig::match_face(family, bold, italic, usable));
     #[cfg(not(any(windows, all(unix, not(target_vendor = "apple"), not(target_os = "android")))))]
     {
-        let _ = (family, bold, italic);
+        let _ = (family, bold, italic, usable);
         None
     }
 }
