@@ -281,13 +281,13 @@ impl InspectWindow {
         self.list_open = false;
         let this = cx.entity().downgrade();
         let own = window.window_handle();
-        platform::set_window_visible(window, false);
+        platform::set_window_visible(window, false, cx);
         let instruction = tr(if top_level { t::InspectWindowPickerOverlay_Click_window } else { t::InspectWindowPickerOverlay_Click_control });
         // `CompletePicking` and `CancelPicking`: the pickers are hidden by then, so the point finds the window below.
         let done = move |point: Option<(i32, i32)>, cx: &mut App| {
             let handle = point.map_or(0, |(x, y)| iw::window_at_point(x, y, top_level));
             let _ = own.update(cx, |_, window, cx| {
-                platform::set_window_visible(window, true);
+                platform::set_window_visible(window, true, cx);
                 window.activate_window();
                 if let Some(this) = this.upgrade() {
                     this.update(cx, |this, cx| {
@@ -757,7 +757,8 @@ impl Picker {
         cx.defer(move |cx| {
             for h in handles {
                 let _ = h.update(cx, |_, window, _| {
-                    platform::set_window_visible(window, false);
+                    // At once: `done` reads the window under the point right after.
+                    platform::hide_window_now(window);
                     window.remove_window();
                 });
             }

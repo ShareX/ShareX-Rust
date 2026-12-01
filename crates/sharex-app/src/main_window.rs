@@ -240,7 +240,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
 /// whether the window goes.
 fn closing(window: &mut Window, cx: &mut App) -> bool {
     if crate::tray::is_active(cx) {
-        crate::platform::set_window_visible(window, false);
+        crate::platform::set_window_visible(window, false, cx);
         let state = AppState::get_mut(cx);
         if state.config.first_time_minimize_to_tray {
             state.config.first_time_minimize_to_tray = false;
@@ -347,8 +347,8 @@ pub fn show_message(text: &str, cx: &mut App) {
 /// none (`MainWindowIntegration.Activate`). A second launch of ShareX does this in the running instance.
 pub fn show(cx: &mut App) -> anyhow::Result<()> {
     if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
-        let shown = handle.update(cx, |_, window, _| {
-            crate::platform::show_window(window);
+        let shown = handle.update(cx, |_, window, cx| {
+            crate::platform::show_window(window, cx);
             window.activate_window();
         });
         if shown.is_ok() {
@@ -361,7 +361,7 @@ pub fn show(cx: &mut App) -> anyhow::Result<()> {
 /// Hides the main window while capturing (`CaptureBase` with `autoHideForm`); returns whether it was visible.
 pub fn hide_for_capture(cx: &mut App) -> bool {
     let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else { return false };
-    let hidden = handle.update(cx, |_, window, _| crate::platform::set_window_visible(window, false)).unwrap_or(false);
+    let hidden = handle.update(cx, |_, window, cx| crate::platform::set_window_visible(window, false, cx)).unwrap_or(false);
     if hidden {
         cx.global_mut::<MainWindowGlobal>().hidden_for_capture = true;
     }
@@ -376,8 +376,8 @@ pub fn restore_after_capture(cx: &mut App) {
     let handle = g.handle;
     cx.global_mut::<MainWindowGlobal>().hidden_for_capture = false;
     if let Some(handle) = handle {
-        let _ = handle.update(cx, |_, window, _| {
-            crate::platform::set_window_visible(window, true);
+        let _ = handle.update(cx, |_, window, cx| {
+            crate::platform::set_window_visible(window, true, cx);
         });
     }
 }

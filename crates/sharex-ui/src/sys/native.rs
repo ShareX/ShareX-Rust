@@ -29,6 +29,17 @@ pub fn native_handle(window: &Window) -> isize {
     }
 }
 
+/// Makes a window the system closes (its caption's close button, Alt+F4, the taskbar) go the way GPUI closes one
+/// itself, for every window of the app from now on (#1039). On Windows GPUI lets the system destroy the native window
+/// first and keeps using its handle until it removes the window, which logs "Invalid window handle". Elsewhere this
+/// does nothing.
+pub fn close_windows_through_gpui(cx: &mut App) {
+    #[cfg(windows)]
+    super::windows_close::install(cx);
+    #[cfg(not(windows))]
+    let _ = cx;
+}
+
 /// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it.
 pub fn set_topmost(window: &mut Window, topmost: bool) {
     #[cfg(windows)]
@@ -154,9 +165,11 @@ pub fn set_window_enabled(native_handle: isize, enabled: bool) -> bool {
 
 /// Takes a window off the taskbar (`ShowInTaskbar="False"`), by its native handle. GPUI gives every window
 /// `WS_EX_APPWINDOW`, which puts even an owned window there; a window without an owner also needs one
-/// ([`hidden_owner`]). The taskbar only sees the change while the window is hidden, so a visible window is hidden for
-/// it and shown again (call it before the window's first frame). Returns whether it was handled (Windows only;
-/// elsewhere a dialog's place there is up to the desktop).
+/// ([`hidden_owner`]). The taskbar only reads the style when a window is shown, so a visible window's button is
+/// removed through the taskbar (`ITaskbarList::DeleteTab`) rather than by hiding and showing it again: this runs inside
+/// GPUI's `open_window`, where GPUI fails to draw a window shown again and to take in its activation (#1039). Only if
+/// that fails is it hidden and shown. Returns whether it was handled (Windows only; elsewhere a dialog's place there is
+/// up to the desktop).
 pub fn hide_from_taskbar(native_handle: isize) -> bool {
     #[cfg(windows)]
     {
@@ -171,11 +184,9 @@ pub fn hide_from_taskbar(native_handle: isize) -> bool {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
             if ex & WS_EX_APPWINDOW != 0 {
                 let visible = IsWindowVisible(h) != 0;
-                if visible {
-                    ShowWindow(h, SW_HIDE);
-                }
                 SetWindowLongPtrW(h, GWL_EXSTYLE, (ex & !WS_EX_APPWINDOW) as isize);
-                if visible {
+                if visible && !delete_taskbar_tab(native_handle) {
+                    ShowWindow(h, SW_HIDE);
                     ShowWindow(h, SW_SHOW);
                 }
             }
@@ -186,6 +197,18 @@ pub fn hide_from_taskbar(native_handle: isize) -> bool {
     {
         let _ = native_handle;
         false
+    }
+}
+
+/// Removes a window's taskbar button (`ITaskbarList::DeleteTab`); whether it worked.
+#[cfg(windows)]
+fn delete_taskbar_tab(native_handle: isize) -> bool {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
+    // GPUI has initialized COM (`OleInitialize`) on its UI thread, where this runs.
+    unsafe {
+        let Ok(list) = CoCreateInstance::<_, ITaskbarList>(&TaskbarList, None, CLSCTX_INPROC_SERVER) else { return false };
+        list.HrInit().is_ok() && list.DeleteTab(windows::Win32::Foundation::HWND(native_handle as _)).is_ok()
     }
 }
 

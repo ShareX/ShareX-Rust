@@ -64,7 +64,7 @@ pub fn close(cx: &mut App) {
         let _ = handle.update(cx, |view, window, cx| {
             view.menu = None;
             cx.notify();
-            crate::platform::set_window_visible(window, false);
+            crate::platform::set_window_visible(window, false, cx);
         });
     });
 }
@@ -99,7 +99,7 @@ fn create_window(bounds: Bounds<Pixels>, cx: &mut App) -> Option<WindowHandle<Tr
     let result = cx.open_window(options, |window, cx| {
         // A plain popup: no Windows frame or border around the transparent window.
         crate::platform::make_menu_popup(window, false, None, cx);
-        crate::platform::set_window_visible(window, false);
+        crate::platform::set_window_visible(window, false, cx);
         cx.new(|cx| {
             let activation = cx.observe_window_activation(window, |_, window, cx| {
                 if !window.is_window_active() {
@@ -184,9 +184,9 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
         let native = crate::platform::native_handle(window);
         if native == 0 {
             match physical_rect {
-                Some(rect) => crate::platform::show_popup(window, rect),
+                Some(rect) => crate::platform::show_popup(window, rect, cx),
                 None => {
-                    crate::platform::set_window_visible(window, true);
+                    crate::platform::set_window_visible(window, true, cx);
                     window.activate_window();
                 }
             }

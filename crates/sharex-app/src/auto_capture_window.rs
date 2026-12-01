@@ -237,8 +237,8 @@ impl AutoCaptureWindow {
         let handle = window.window_handle();
         cx.spawn(async move |_, cx| {
             crate::sys::set_foreground(native);
-            let _ = handle.update(cx, |_, window, _| {
-                crate::platform::show_window(window);
+            let _ = handle.update(cx, |_, window, cx| {
+                crate::platform::show_window(window, cx);
                 window.activate_window();
             });
         })
@@ -249,7 +249,7 @@ impl AutoCaptureWindow {
     fn hide_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tray.is_some() {
             self.hidden_in_tray = true;
-            crate::platform::set_window_visible(window, false);
+            crate::platform::set_window_visible(window, false, cx);
             return;
         }
         let view = cx.entity().downgrade();
@@ -275,7 +275,7 @@ impl AutoCaptureWindow {
         // Without a tray icon there would be no way back, so the window stays.
         if self.tray.is_some() {
             self.hidden_in_tray = true;
-            crate::platform::set_window_visible(window, false);
+            crate::platform::set_window_visible(window, false, cx);
         }
     }
 

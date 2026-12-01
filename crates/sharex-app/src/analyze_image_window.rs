@@ -284,7 +284,7 @@ impl AnalyzeImageWindow {
             cx.update(|cx| {
                 let done = move |image: Option<RgbaImage>, cx: &mut App| {
                     let _ = handle.update(cx, |_, window, cx| {
-                        crate::platform::show_window(window);
+                        crate::platform::show_window(window, cx);
                         window.activate_window();
                         let _ = this.update(cx, |this, cx| {
                             if let Some(image) = image {
