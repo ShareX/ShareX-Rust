@@ -1313,8 +1313,9 @@ impl UploadersConfig {
         Self::from_legacy_value(serde_json::from_str(text.trim_start_matches('\u{feff}'))?)
     }
 
-    /// The settings of an `UploadersConfig.json` value: every `$DPAPIEncrypted$` value is decrypted (Windows, the
-    /// user that saved it) or emptied, and remembered so that [`Self::save`] writes it back unchanged.
+    /// The settings of an `UploadersConfig.json` value: every `$DPAPIEncrypted$` value at an
+    /// [`crate::legacy_secrets::ENCRYPTED_MEMBERS`] (`[JsonEncrypt]`) path is decrypted (Windows, the user that
+    /// saved it) or emptied, and remembered so that [`Self::save`] writes it back unchanged.
     pub fn from_legacy_value(mut raw: Value) -> serde_json::Result<Self> {
         let found = crate::legacy_secrets::unprotect_tree(&mut raw, &crate::legacy_secrets::unprotect);
         let mut config: Self = serde_json::from_value(raw)?;

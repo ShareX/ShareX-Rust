@@ -50,7 +50,7 @@ pub fn validate_open_url(raw: &str) -> Option<&str> {
     Some(trimmed)
 }
 
-/// Strips userinfo, query, and fragment from `raw` before logging, returning `<redacted>` if unparseable.
+/// Strips userinfo, path, query, and fragment from `raw` before logging, returning `<redacted>` if unparseable.
 pub fn redact_url_for_log(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -62,16 +62,12 @@ pub fn redact_url_for_log(raw: &str) -> String {
     if scheme.is_empty() || !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
         return "<redacted>".into();
     }
-    let before_query = rest.split(['?', '#']).next().unwrap_or("");
-    let (authority, path) = match before_query.find('/') {
-        Some(i) => (&before_query[..i], &before_query[i..]),
-        None => (before_query, ""),
-    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
     if host_port.is_empty() || host_port.contains('\\') {
         return "<redacted>".into();
     }
-    format!("{scheme}://{host_port}{path}")
+    format!("{scheme}://{host_port}")
 }
 
 pub fn open_url(url: &str) {
@@ -166,16 +162,21 @@ mod tests {
     }
 
     #[test]
-    fn redact_url_for_log_strips_userinfo_query_and_fragment() {
+    fn redact_url_for_log_strips_userinfo_path_query_and_fragment() {
         assert_eq!(
             redact_url_for_log("https://user:secret@api.example.com:8443/oauth/callback?code=abc&state=xyz#frag"),
-            "https://api.example.com:8443/oauth/callback"
+            "https://api.example.com:8443"
         );
         assert_eq!(redact_url_for_log("http://example.com?token=secret"), "http://example.com");
-        assert_eq!(redact_url_for_log("https://example.com/a/b"), "https://example.com/a/b");
+        assert_eq!(redact_url_for_log("https://example.com/a/b"), "https://example.com");
+        assert_eq!(
+            redact_url_for_log("https://imgur.com/delete/SECRET_DELETE_HASH"),
+            "https://imgur.com"
+        );
         assert_eq!(redact_url_for_log("file:///etc/passwd"), "<redacted>");
         assert_eq!(redact_url_for_log("-aCalculator"), "<redacted>");
         assert_eq!(redact_url_for_log("not a url"), "<redacted>");
         assert_eq!(redact_url_for_log("https://user@"), "<redacted>");
+        assert_eq!(redact_url_for_log("https://attacker\\share/path"), "<redacted>");
     }
 }

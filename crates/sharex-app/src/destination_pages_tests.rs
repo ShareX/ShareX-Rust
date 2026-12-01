@@ -490,3 +490,39 @@ fn duplicating_and_removing_accounts_preserves_legacy_secret_and_entered_provena
     assert_eq!(saved.pointer("/FTPAccountList/0/Password").and_then(Value::as_str), Some("$DPAPIEncrypted$ZnRwMF9wd19ibG9i"));
     assert_eq!(saved.pointer("/FTPAccountList/1/Password").and_then(Value::as_str), Some("$DPAPIEncrypted$ZnRwMF9wd19ibG9i"));
 }
+
+#[test]
+fn duplicating_shared_folder_with_unreadable_blob_preserves_blob_and_refuses_upload() {
+    let dir = scratch(line!());
+    let path = dir.join("UploadersConfig.json");
+    let raw = serde_json::json!({
+        "LocalhostAccountList": [
+            {
+                "Name": "Share",
+                "LocalhostRoot": "/tmp/share",
+                "Port": 80,
+                "UserName": "u1",
+                "Password": "$DPAPIEncrypted$c2hhcmVkX3B3X2Jsb2I="
+            }
+        ],
+        "LocalhostSelectedFiles": 0
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+    let mut config = UploadersConfig::load(&path, None);
+
+    Accounts::SharedFolder.duplicate(&mut config, 0);
+    assert_eq!(config.localhost_account_list.len(), 2);
+    config.localhost_selected_files = 1;
+    assert!(sharex_uploaders::legacy_secrets::refusal(&config, "SharedFolder").is_some());
+
+    config.save(&path, None).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved.pointer("/LocalhostAccountList/0/Password").and_then(Value::as_str),
+        Some("$DPAPIEncrypted$c2hhcmVkX3B3X2Jsb2I=")
+    );
+    assert_eq!(
+        saved.pointer("/LocalhostAccountList/1/Password").and_then(Value::as_str),
+        Some("$DPAPIEncrypted$c2hhcmVkX3B3X2Jsb2I=")
+    );
+}
