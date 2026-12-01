@@ -167,7 +167,7 @@ impl QrCodeWindow {
             return;
         }
         self.scanning = true;
-        crate::platform::set_window_visible(window, false);
+        crate::platform::set_window_visible(window, false, cx);
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
@@ -175,7 +175,7 @@ impl QrCodeWindow {
                 let finish = move |image: Option<RgbaImage>, cx: &mut App| {
                     let results = image.map(|i| qr::scan(&i)).unwrap_or_default();
                     let _ = handle.update(cx, |_, window, cx| {
-                        crate::platform::set_window_visible(window, true);
+                        crate::platform::set_window_visible(window, true, cx);
                         window.activate_window();
                         let _ = this.update(cx, |this, cx| this.apply_scan(results, window, cx));
                     });

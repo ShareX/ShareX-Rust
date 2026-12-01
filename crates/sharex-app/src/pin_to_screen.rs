@@ -675,7 +675,7 @@ impl StartupWindow {
     fn capture_region(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = true;
         self.error = None;
-        crate::platform::set_window_visible(window, false);
+        crate::platform::set_window_visible(window, false, cx);
         let task = self.task.clone();
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
@@ -689,7 +689,7 @@ impl StartupWindow {
                                 Some((image, location)) => this.pin(image, Some(location), window, cx),
                                 None => {
                                     this.error = Some(tr(t::PinToScreenStartupViewModel_No_region_selected).to_string());
-                                    crate::platform::set_window_visible(window, true);
+                                    crate::platform::set_window_visible(window, true, cx);
                                     cx.notify();
                                 }
                             }
