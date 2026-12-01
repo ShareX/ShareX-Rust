@@ -71,7 +71,7 @@ pub struct ImageComparerWindow {
 impl ImageComparerWindow {
     /// `SelectImageAsync`: the file picker, then the image, then the comparison.
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(t::ImageComparerViewModel_Select_image_dialog).replace("{0}", &(index + 1).to_string())), cx);
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).title(tr(t::ImageComparerViewModel_Select_image_dialog).replace("{0}", &(index + 1).to_string())), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
