@@ -12,7 +12,7 @@ use crate::image_resizer_window::{
 };
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths,
+    div, prelude::FluentBuilder, px, relative, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, ParentElement, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
@@ -31,7 +31,7 @@ use std::path::PathBuf;
 /// `ToolsIntegration.ShowImageThumbnailerWindow`: opens a new, empty window.
 pub fn show(cx: &mut App) {
     // Width 900, Height 590, MinWidth 760, MinHeight 520, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(590.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(590.0)), cx);
     let title = SharedString::from(tr(s::ImageThumbnailerWindow_ShareX_Image_Thumbnailer));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

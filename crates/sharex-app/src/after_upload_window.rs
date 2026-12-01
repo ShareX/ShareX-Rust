@@ -255,7 +255,7 @@ pub fn show(task: TaskItem, upload_ms: Option<u128>, auto_close: bool, cx: &mut 
     let mut parser = crate::upload_info::new_parser();
     let formats = create_formats(&UploadInfo { task: &task, upload_ms }, &custom, &mut parser, &exists);
     let title = SharedString::from(title(&task, &exists));
-    let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),

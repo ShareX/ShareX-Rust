@@ -31,7 +31,7 @@ const POLL: Duration = Duration::from_millis(8);
 /// `TaskHelpers.OpenVideoPlayer(filePath)`: a new window, playing `file` when given.
 pub fn show(file: Option<PathBuf>, cx: &mut App) {
     // Width 960, Height 600, MinWidth 540, MinHeight 320, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(960.0), px(600.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(960.0), px(600.0)), cx);
     let title = SharedString::from(tr(t::VideoPlayer_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

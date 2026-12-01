@@ -242,10 +242,10 @@ fn open_window(
     };
     let common = settings.common();
     let ws = &common.window_state;
-    let mut bounds = gpui::Bounds::centered(None, default_size, cx);
+    let mut bounds = sharex_ui::window_place::centered(None, default_size, cx);
     if common.remember_window_state {
         if ws.size.width > 0 && ws.size.height > 0 {
-            bounds = gpui::Bounds::centered(None, gpui::size(px(ws.size.width as f32), px(ws.size.height as f32)), cx);
+            bounds = sharex_ui::window_place::centered(None, gpui::size(px(ws.size.width as f32), px(ws.size.height as f32)), cx);
         }
         if ws.location.x != 0 || ws.location.y != 0 {
             let origin = gpui::point(px(ws.location.x as f32), px(ws.location.y as f32));

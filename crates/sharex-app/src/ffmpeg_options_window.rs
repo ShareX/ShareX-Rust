@@ -7,7 +7,7 @@ use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, ClickEvent,
+    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, ClickEvent,
     Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -626,16 +626,18 @@ type OnSave = Rc<dyn Fn(FFmpegOptions, &mut App)>;
 
 /// Opens the FFmpeg screen recording options window (`940 × 720`, min `760 × 620`).
 ///
-/// Invokes `on_save` whenever options change so edits stay in sync with the caller's settings.
+/// Invokes `on_save` whenever options change so edits stay in sync with the caller's settings. Centred on `owner`
+/// (`CenterOwner`; its rectangle and display, [`sharex_ui::window_place::owner_place`]).
 pub fn open(
     on_save: impl Fn(FFmpegOptions, &mut App) + 'static,
     initial: FFmpegOptions,
     fps: i32,
     duration: f32,
     draw_cursor: bool,
+    owner: sharex_ui::window_place::OwnerPlace,
     cx: &mut App,
 ) {
-    let bounds = Bounds::centered(None, size(px(940.0), px(720.0)), cx);
+    let bounds = sharex_ui::window_place::centered_on_owner(owner.0, owner.1, size(px(940.0), px(720.0)), cx);
     let title = SharedString::from(tr(sc::FFmpegOptionsWindow_Title));
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -646,6 +648,7 @@ pub fn open(
         }),
         window_min_size: Some(size(px(760.0), px(620.0))),
         is_resizable: true,
+        display_id: owner.1,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
@@ -660,8 +663,8 @@ pub fn open(
 }
 
 /// Convenience helper for opening `FFmpegOptionsWindow` directly against default task settings
-/// (`hotkey_index = None`) or a specific hotkey's task settings (`Some(index)`).
-pub fn open_for_task_settings(hotkey_index: Option<usize>, cx: &mut App) {
+/// (`hotkey_index = None`) or a specific hotkey's task settings (`Some(index)`), over `owner` (Task settings).
+pub fn open_for_task_settings(hotkey_index: Option<usize>, owner: sharex_ui::window_place::OwnerPlace, cx: &mut App) {
     let capture = {
         let state = AppState::get(cx);
         match hotkey_index {
@@ -709,6 +712,7 @@ pub fn open_for_task_settings(hotkey_index: Option<usize>, cx: &mut App) {
         capture.screen_record_fps,
         duration,
         capture.screen_record_show_cursor,
+        owner,
         cx,
     );
 }

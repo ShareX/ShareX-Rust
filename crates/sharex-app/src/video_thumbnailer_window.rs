@@ -7,7 +7,7 @@
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths, FocusHandle,
+    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths, FocusHandle,
     FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
@@ -78,7 +78,7 @@ pub fn show(task: TaskSettings, cx: &mut App) {
     }
     save_options(&task, &options, cx);
     // Width 900, Height 650, MinWidth 760, MinHeight 580, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(650.0)), cx);
     let title = SharedString::from(tr(t::VideoThumbnailerWindow_ShareX_Video_Thumbnailer));
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

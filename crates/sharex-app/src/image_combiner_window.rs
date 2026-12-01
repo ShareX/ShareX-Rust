@@ -32,7 +32,7 @@ use std::sync::Arc;
 /// options come from `task`'s tools settings, and Combine images runs `task`'s after capture tasks.
 pub fn show(files: Vec<PathBuf>, task: TaskSettings, cx: &mut App) {
     // Width 980, Height 650, MinWidth 820, MinHeight 560, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(980.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(980.0), px(650.0)), cx);
     let title = SharedString::from(tr(s::ImageCombinerWindow_ShareX_Image_Combiner));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

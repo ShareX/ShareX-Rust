@@ -38,7 +38,7 @@ use std::time::Duration;
 /// `ToolsIntegration.ShowImageConverterWindow`: opens a new window, with `files` already added (`AddFiles`).
 pub fn show(files: Vec<PathBuf>, cx: &mut App) {
     // Width 1180, Height 650, MinWidth 960, MinHeight 560, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1180.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1180.0), px(650.0)), cx);
     let title = SharedString::from(tr(s::ImageConverterWindow_Image_converter));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

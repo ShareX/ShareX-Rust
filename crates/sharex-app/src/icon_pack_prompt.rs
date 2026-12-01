@@ -10,7 +10,7 @@
 use crate::start_screen::{fit_window, icon_pack, measure, primary_button, set_icon_pack, text_block, Fit, Placement};
 use crate::state::AppState;
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, FocusHandle, FontWeight, Global,
+    div, prelude::FluentBuilder, px, size, App, AppContext, Context, FocusHandle, FontWeight, Global,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
     Styled, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
@@ -71,12 +71,14 @@ fn show(cx: &mut App) {
     }
     let owner = crate::main_window::owner(cx);
     // `Width="620"`; the height follows the content once it is laid out, centred over the main window.
-    let bounds = Bounds::centered(None, size(px(620.0), px(400.0)), cx);
+    let display = crate::main_window::visible_display(cx);
+    let bounds = sharex_ui::window_place::centered_on_owner(owner.and_then(|(_, rect)| rect), display, size(px(620.0), px(400.0)), cx);
     let title = SharedString::from(tr(m::IconPackPrompt_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         is_resizable: false,
+        display_id: display,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };

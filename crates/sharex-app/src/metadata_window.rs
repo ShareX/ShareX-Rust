@@ -5,7 +5,7 @@
 use gpui::component::input::{InputEvent, InputState};
 use gpui::component::progress::Progress;
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Entity,
+    div, prelude::FluentBuilder, px, relative, size, App, AppContext, ClickEvent, ClipboardItem, Context, Entity,
     ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 /// `ToolsIntegration.ShowMetadataWindow(filePath)`: opens a new window on `file`, or asks for one.
 pub fn show(file: Option<PathBuf>, cx: &mut App) {
     // Width 900, Height 650, MinWidth 700, MinHeight 500, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(650.0)), cx);
     let state = MetadataState::new(file);
     let title = SharedString::from(state.window_title());
     let options = WindowOptions {

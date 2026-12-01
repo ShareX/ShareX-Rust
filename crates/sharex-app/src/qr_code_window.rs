@@ -40,7 +40,7 @@ pub fn open(cx: &mut App) {
 
 pub fn show(start: Start, cx: &mut App) {
     // Width 940, Height 610, MinWidth 760, MinHeight 520, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(940.0), px(610.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(940.0), px(610.0)), cx);
     let title = SharedString::from(tr(t::QRCodeWindow_ShareX_QR_Code));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

@@ -16,7 +16,7 @@ mod sample;
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::{
-    px, size, App, AppContext, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable, KeyDownEvent, RenderImage, ScrollHandle,
+    px, size, App, AppContext, Context, Entity, ExternalPaths, FocusHandle, Focusable, KeyDownEvent, RenderImage, ScrollHandle,
     SharedString, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use image::RgbaImage;
@@ -232,7 +232,7 @@ fn open_with(
     cx: &mut App,
 ) {
     // Width 1180, Height 760, MinWidth 1040, MinHeight 620, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1180.0), px(760.0)), cx);
     let title = SharedString::from(tr(s::ImageEffectsWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -731,7 +731,7 @@ impl ImageEffectsWindow {
     }
 
     /// `PackagePresetCommand`: the preset needs a name first.
-    fn package(&mut self, cx: &mut Context<Self>) {
+    fn package(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.preset().name.trim().is_empty() {
             self.error = tr(s::ImageEffectsWindow_Enter_preset_name).to_string();
             cx.notify();
@@ -739,7 +739,7 @@ impl ImageEffectsWindow {
         }
         self.error.clear();
         let folder = AppState::get(cx).paths.image_effects_folder();
-        packager::show(&self.model.preset().clone(), folder, cx);
+        packager::show(&self.model.preset().clone(), folder, sharex_ui::window_place::owner_place(window, cx), cx);
         cx.notify();
     }
 

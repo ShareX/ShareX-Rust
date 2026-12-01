@@ -32,7 +32,7 @@ use std::time::Duration;
 /// `TaskHelpers.OpenAnimatedGifTrimmer(inputFilePath, taskSettings)`: a new window, loading `file` when given.
 pub fn show(file: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
     // Width 900, Height 720, MinWidth 760, MinHeight 620, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(720.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(720.0)), cx);
     let title = SharedString::from(tr(t::AnimatedGifTrimmer_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

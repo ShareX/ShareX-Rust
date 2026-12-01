@@ -247,7 +247,7 @@ pub struct Info {
 /// the pick when Upload is clicked, or `None` when the window closed otherwise (or could not open).
 pub fn ask(info: Info, task: TaskSettings, cx: &mut App) -> async_channel::Receiver<Option<Picked>> {
     let (reply, answer) = async_channel::bounded(1);
-    let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
     let title = SharedString::from(tr(m::BeforeUploadWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

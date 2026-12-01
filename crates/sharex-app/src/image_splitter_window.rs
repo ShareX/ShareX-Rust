@@ -5,7 +5,7 @@
 
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths,
+    div, prelude::FluentBuilder, px, relative, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths,
     Focusable, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollEvent, SharedString, StatefulInteractiveElement,
     Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 pub fn show(cx: &mut App) {
     // Width 680, MinWidth 580, `SizeToContent="Height"`, CenterScreen. The height is a first guess that
     // `dialog::size_to_content` corrects after the first layout.
-    let bounds = Bounds::centered(None, size(px(680.0), px(390.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(680.0), px(390.0)), cx);
     let title = SharedString::from(tr(s::ImageSplitterWindow_ShareX_Image_Splitter));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

@@ -85,7 +85,7 @@ pub fn show_migration_report(report: &MigrationReport, cx: &mut App) {
     // The window grows with its headings and rows up to a cap, like the picker's option list; past that it scrolls.
     let lines = view.sections.iter().map(|s| 1 + s.rows.len()).sum::<usize>() + usize::from(view.empty_message.is_some());
     let height = (210.0 + lines.min(14) as f32 * 30.0).clamp(320.0, 620.0);
-    let bounds = Bounds::centered(None, size(px(640.0), px(height)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(640.0), px(height)), cx);
     let title = SharedString::from(format!("ShareX - {}", view.title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

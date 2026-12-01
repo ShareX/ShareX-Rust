@@ -36,7 +36,7 @@ const DELAY_STEP: u32 = 100;
 /// `ToolsIntegration.ShowAnimatedGifMakerWindow`: a new, empty window.
 pub fn show(cx: &mut App) {
     // Width 1120, Height 650, MinWidth 900, MinHeight 560, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1120.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1120.0), px(650.0)), cx);
     let title = SharedString::from(tr(s::AnimatedGifMakerWindow_Animated_GIF_maker));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),

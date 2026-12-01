@@ -21,7 +21,7 @@ const SAME_COLOR: Rgba8 = Rgba8::rgb(0x10B981);
 /// `TaskHelpers.OpenImageComparer`: a new Image comparer window.
 pub fn show(cx: &mut App) {
     // Width 1180, Height 760, MinWidth 900, MinHeight 600, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1180.0), px(760.0)), cx);
     let title = SharedString::from(tr(t::ImageComparerWindow_ShareX_Image_Comparer));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

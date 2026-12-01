@@ -37,7 +37,7 @@ pub fn show(task: &TaskSettings, cx: &mut App) {
     let recent_selected = tools.color_picker_options.recent_colors_selected;
     let screen_options = tools.screen_color_picker_options;
     // Width 790, SizeToContent height, not resizable, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(790.0), px(620.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(790.0), px(620.0)), cx);
     let title = SharedString::from(tr(h::ColorPickerWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
