@@ -29,6 +29,7 @@ pub mod commands;
 pub mod compositor;
 pub mod document;
 pub mod font;
+mod glyph_paths;
 mod glyphs;
 pub mod geometry;
 pub mod history;

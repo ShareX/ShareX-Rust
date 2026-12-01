@@ -28,6 +28,11 @@ use crate::sys::{self, GlyphFace, GlyphImage, OutlineVerb, StrikeSpec, SystemMet
 /// draws it; with `tracking`, a character at a time as C#'s `DrawRun` draws it, each `tracking` after the last.
 pub(crate) fn draw_run(target: &mut Pixmap, font: &Font, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) {
     if ctm.has_perspective() || should_draw_as_path(font, ctm) {
+        if let Some(paths) = path_strike(font)
+            && draw_run_from_paths(target, font, &paths, text, origin, tracking, color, ctm)
+        {
+            return;
+        }
         let fill = fill_paint(font, color);
         font.for_each_glyph_path(text, origin, font.path_embolden_width(), tracking, |path| crate::text::fill_through(target, &path, &fill, ctm));
         return;
@@ -50,6 +55,41 @@ pub(crate) fn draw_run(target: &mut Pixmap, font: &Font, text: &str, origin: Poi
             }
         }
     });
+}
+
+/// The path drawing of `drawForBitmapDevice` (#1025): each glyph's 64 px path, the canvas concatenating
+/// `scaleTranslate(size / 64, drawOrigin + pos)`, then `drawPath` with the text colour, anti-aliased unless the font
+/// is aliased (`hasSomeAntiAliasing`). `false`, with nothing drawn, where Skia would clip a glyph at the perspective's
+/// horizon or the target is too large for the canvas: the caller fills the outlines as before.
+#[allow(clippy::too_many_arguments)]
+fn draw_run_from_paths(target: &mut Pixmap, font: &Font, paths: &PathStrike, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) -> bool {
+    use crate::glyph_paths::{DevicePath, PathCanvas, m44_concat, transform};
+    let frame = font.embolden.then_some(font.path_embolden_width() / paths.scale);
+    let mut glyphs = Vec::new();
+    let mut whole = true;
+    font.with_face(|face| {
+        for (glyph, draw_origin, pos) in font.glyph_run(face, text, origin, tracking) {
+            let (x, y) = (draw_origin.x + pos.x, draw_origin.y + pos.y);
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            let Some((path, rule)) = paths.glyph_path_and_rule(glyph.0, frame) else { continue };
+            let m = m44_concat(ctm, &Matrix::new([paths.scale, 0.0, x, 0.0, paths.scale, y, 0.0, 0.0, 1.0]));
+            match transform(&path, &m) {
+                DevicePath::Path(p) => glyphs.push((p, rule)),
+                DevicePath::Hidden => {}
+                DevicePath::Clipped => whole = false,
+            }
+        }
+    });
+    if !whole {
+        return false;
+    }
+    let Some(mut canvas) = PathCanvas::new(target) else { return false };
+    for (path, rule) in &glyphs {
+        canvas.fill(path, *rule, color, !font.aliased);
+    }
+    true
 }
 
 fn fill_paint(font: &Font, color: Color) -> tiny_skia::Paint<'static> {
@@ -209,6 +249,17 @@ pub(crate) fn path_strike(font: &Font) -> Option<PathStrike> {
 }
 
 impl PathStrike {
+    /// [`Self::glyph_path`] with the rule Skia fills it with: the outline's own (DirectWrite's fill mode), winding once
+    /// fake bold has stroked it.
+    pub(crate) fn glyph_path_and_rule(&self, glyph: u16, frame: Option<f32>) -> Option<(tiny_skia::Path, FillRule)> {
+        let outline = self.cached.outline(glyph)?;
+        let path = outline_path(&outline, self.xform, (0.0, 0.0))?;
+        Some(match frame {
+            Some(width) => (embolden(&path, width), FillRule::Winding),
+            None => (path, if outline.1 { FillRule::EvenOdd } else { FillRule::Winding }),
+        })
+    }
+
     /// A glyph's path at 64 px, its origin at (0, 0): the system's outline through `fSkXform`, and with `frame` (the
     /// fake bold width at 64 px) stroked and filled as `internalGetPath` does. `None` for an empty glyph or one the
     /// system gives no outline for.
