@@ -22,6 +22,7 @@
 mod nav;
 mod scroll;
 
+use crate::scroll_bar::ScrollBarExt as _;
 use crate::tool_grid::{ToolGrid, ToolGridSource};
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
 use gpui::{
@@ -323,7 +324,25 @@ struct Shared {
     root: Builder,
     /// Each open level's view, by level.
     levels: Vec<WeakEntity<FlyoutMenu>>,
+    /// The menu is a menu bar's ([`FlyoutMenu::menu_bar`]): the keys its header answers go there.
+    menu_bar: Option<MenuBarHook>,
 }
+
+/// A key an open menu of a menu bar passes on to its header ([`FlyoutMenu::menu_bar`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarKey {
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Escape,
+}
+
+/// What a menu bar does with a key its open menu passed on: the key, and whether an item of the menu had the
+/// keyboard (otherwise its header has it).
+pub type MenuBarHook = Rc<dyn Fn(BarKey, bool, &mut Window, &mut App)>;
 
 /// A focus held until the pointer moves ([`Shared::hold_focus`]): the place of the window's first mouse move, once
 /// there was one.
@@ -347,7 +366,7 @@ impl FocusHold {
 
 impl Shared {
     fn new(root: Builder) -> Rc<RefCell<Self>> {
-        Rc::new(RefCell::new(Shared { nav: Nav::default(), hold_focus: None, root, levels: Vec::new() }))
+        Rc::new(RefCell::new(Shared { nav: Nav::default(), hold_focus: None, root, levels: Vec::new(), menu_bar: None }))
     }
 }
 
@@ -592,6 +611,16 @@ impl FlyoutMenu {
         self
     }
 
+    /// The menu opens under a header of a menu bar (`Menu > MenuItem`), whose `DefaultMenuInteractionHandler` gets the
+    /// keys the menu leaves (Avalonia 12.2, measured on the C# editors, #871). With an item having the keyboard,
+    /// Escape on the menu itself goes back to the header and Left and Right that the menu doesn't answer move to the
+    /// next header's menu. With the header having it (the menu opened by a press, nothing pointed at yet), Down, Up
+    /// and Enter highlight the first item, and Left, Right, Home, End, Page Up, Page Down and Escape are the header's.
+    pub fn menu_bar(self, hook: impl Fn(BarKey, bool, &mut Window, &mut App) + 'static) -> Self {
+        self.shared.borrow_mut().menu_bar = Some(Rc::new(hook));
+        self
+    }
+
     /// How tall the menu may be in a window `viewport` tall before it scrolls: 4px short of the window's top and
     /// bottom, or the whole window when it is the menu's own.
     fn max_height(&self, viewport: Pixels) -> Pixels {
@@ -749,8 +778,19 @@ impl FlyoutMenu {
         }
     }
 
-    fn press(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+    fn press(&mut self, mut key: Key, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.shared.borrow().root.clone();
+        let (hook, row_focused) = {
+            let shared = self.shared.borrow();
+            (shared.menu_bar.clone(), shared.nav.focus().is_some())
+        };
+        if let Some(hook) = hook.as_ref() {
+            match bar_key(key, row_focused) {
+                BarPress::Header(bar) => return hook(bar, false, window, cx),
+                BarPress::First => key = Key::Down,
+                BarPress::Menu => {}
+            }
+        }
         let outcome = {
             let rows = |path: &[usize]| rows_at(&root, path, cx);
             self.shared.borrow_mut().nav.key(key, &rows)
@@ -771,7 +811,12 @@ impl FlyoutMenu {
                     self.activate(&item, window, cx);
                 }
             }
+            Outcome::Close if hook.is_some() && key == Key::Escape => hook.as_ref().map_or((), |hook| hook(BarKey::Escape, true, window, cx)),
             Outcome::Close => (self.on_close)(window, cx),
+        }
+        // A Left or Right the menu itself leaves goes on to its header.
+        if let (Some(hook), Outcome::Ignored, Key::Left | Key::Right) = (hook.as_ref(), outcome, key) {
+            hook(if key == Key::Left { BarKey::Left } else { BarKey::Right }, true, window, cx);
         }
     }
 
@@ -945,6 +990,11 @@ impl FlyoutMenu {
         let fits_right = row.right() - px(SUBMENU_OVERLAP) + width <= viewport - margin;
         let fits_left = row.left() + px(SUBMENU_OVERLAP) - width >= margin;
         if self.prefer_left { fits_left || !fits_right } else { !fits_right && fits_left }
+    }
+
+    /// Whether one of the menu's rows (at any level) has the keyboard focus, rather than the menu itself.
+    pub fn row_focused(&self) -> bool {
+        self.shared.borrow().nav.focus().is_some()
     }
 
     /// Whether `point` is on this menu or one of its open submenus (for menus that close on a press outside them).
@@ -1274,7 +1324,17 @@ impl Render for FlyoutMenu {
                     .flex()
                     .flex_col()
                     .when(buttons.up, |d| d.child(self.scroll_button(scroll::Dir::Up, &p, cx)))
-                    .child(div().id("flyout-scroll").flex_1().min_h_0().when(!self.passive, |d| d.overflow_y_scroll()).track_scroll(&self.scroll).child(list))
+                    // A wheel notch scrolls 50px (`ScrollContentPresenter`), with no bar, as the template has none.
+                    .child(
+                        div()
+                            .id("flyout-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .when(!self.passive, |d| d.overflow_y_scroll())
+                            .track_scroll(&self.scroll)
+                            .child(list)
+                            .when(!self.passive, |d| d.wheel_step(&self.scroll)),
+                    )
                     .when(buttons.down, |d| d.child(self.scroll_button(scroll::Dir::Down, &p, cx))),
             )
     }
@@ -1480,6 +1540,34 @@ impl FlyoutMenu {
         .w_full()
         .h(px(scroll::BUTTON_HEIGHT))
         .flex_none()
+    }
+}
+
+/// What a menu bar's open menu does with a key ([`FlyoutMenu::menu_bar`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BarPress {
+    /// The menu answers it.
+    Menu,
+    /// The header has the keyboard and answers it.
+    Header(BarKey),
+    /// The header has the keyboard: the menu's first item is highlighted (`MoveSelection(First)`).
+    First,
+}
+
+fn bar_key(key: Key, row_focused: bool) -> BarPress {
+    if row_focused {
+        return BarPress::Menu;
+    }
+    match key {
+        Key::Down | Key::Up | Key::Enter => BarPress::First,
+        Key::Left => BarPress::Header(BarKey::Left),
+        Key::Right => BarPress::Header(BarKey::Right),
+        Key::Home => BarPress::Header(BarKey::Home),
+        Key::End => BarPress::Header(BarKey::End),
+        Key::PageUp => BarPress::Header(BarKey::PageUp),
+        Key::PageDown => BarPress::Header(BarKey::PageDown),
+        Key::Escape => BarPress::Header(BarKey::Escape),
+        Key::Tab | Key::BackTab => BarPress::Menu,
     }
 }
 
@@ -1739,6 +1827,26 @@ fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_menu_bar_menu_leaves_its_header_keys_while_the_header_has_the_keyboard() {
+        // An item has the keyboard: the menu answers everything first.
+        for key in [Key::Left, Key::Right, Key::Escape, Key::Down, Key::Home] {
+            assert_eq!(bar_key(key, true), BarPress::Menu);
+        }
+        // The header has it (opened by a press): the arrows along the bar and Escape are the header's.
+        assert_eq!(bar_key(Key::Left, false), BarPress::Header(BarKey::Left));
+        assert_eq!(bar_key(Key::Right, false), BarPress::Header(BarKey::Right));
+        assert_eq!(bar_key(Key::Home, false), BarPress::Header(BarKey::Home));
+        assert_eq!(bar_key(Key::End, false), BarPress::Header(BarKey::End));
+        assert_eq!(bar_key(Key::PageDown, false), BarPress::Header(BarKey::PageDown));
+        assert_eq!(bar_key(Key::Escape, false), BarPress::Header(BarKey::Escape));
+        // Down, Up and Enter on the header highlight the menu's first item.
+        for key in [Key::Down, Key::Up, Key::Enter] {
+            assert_eq!(bar_key(key, false), BarPress::First);
+        }
+        assert_eq!(bar_key(Key::Tab, false), BarPress::Menu);
+    }
 
     #[test]
     fn menus_without_a_look_keep_their_sizes() {

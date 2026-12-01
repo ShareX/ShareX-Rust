@@ -16,7 +16,10 @@
 //! is released ([`MENU`]).
 //!
 //! A wheel notch over the viewer scrolls it 50px (`WHEEL_STEP`), as `ScrollContentPresenter` does, where GPUI scrolls
-//! three of its lines (about 78px); touchpad scrolling stays GPUI's (`wheel_offset`).
+//! three of its lines (about 78px); touchpad scrolling stays GPUI's (`wheel_offset`). The innermost viewer the notch
+//! moves takes it, and one that can't passes it on to the viewers around it (`chain`). A viewer whose C# bar is hidden
+//! (a menu flyout, a tool bar) gets the same step without the bar ([`ScrollBar::wheel_only`], [`ScrollBarExt::wheel_step`]);
+//! every scroll viewer has one or the other, or [`ScrollBar::own_wheel`] (`tests/wheel_step_everywhere.rs`).
 
 use crate::flyout::{FlyoutEntry, FlyoutMenu};
 use crate::Theme;
@@ -84,6 +87,43 @@ fn moved_by_gpui(before: Point<Pixels>, after: Point<Pixels>, delta: Point<f32>)
         moved == 0.0 || (toward != 0.0 && moved.signum() == toward.signum())
     };
     before != after && follows(before.x, after.x, delta.x, delta.y) && follows(before.y, after.y, delta.y, delta.x)
+}
+
+/// A viewer a wheel step may move, as [`settle_wheel`] finds it once GPUI has handed the step out.
+#[derive(Clone, Copy, Debug)]
+struct Offer {
+    /// GPUI moved it by its own step ([`moved_by_gpui`]).
+    moved: bool,
+    /// The pointer is over it, and no layer drawn after it (a dialog, a popup's dismiss layer) covers it.
+    under_pointer: bool,
+    /// Its offset before GPUI's step.
+    before: (f32, f32),
+    /// How far it scrolls each way (0 on an axis it doesn't scroll).
+    max: (f32, f32),
+}
+
+/// Where each of `offers` (innermost first) goes for a wheel step of `notches`: the offset to set, or `None` to leave it.
+/// The innermost viewer Avalonia's step moves takes it ([`wheel_offset`]) and the ones GPUI moved around it go back
+/// (scroll chaining). A viewer GPUI moved that Avalonia's step doesn't move leaves the event unhandled in Avalonia, so
+/// it passes the step on: from there, the viewers under the pointer are offered it too, also where a control inside
+/// kept GPUI's step from them (a text area that scrolled sideways for Ctrl+Shift, which Avalonia keeps vertical).
+/// `passed_on` starts the event passed on, when a text box under the pointer may have kept GPUI's step without moving
+/// ([`pass_on_wheel`]).
+fn chain(offers: &[Offer], notches: (f64, f64), shift_only: bool, passed_on: bool) -> Vec<Option<(f32, f32)>> {
+    let (mut taken, mut passed_on) = (false, passed_on);
+    offers
+        .iter()
+        .map(|o| {
+            if !o.moved && !(passed_on && o.under_pointer) {
+                // Not under the pointer, kept by a control inside, or moved by a wheel handler of the viewer's own.
+                return None;
+            }
+            let next = if taken { None } else { wheel_offset(o.before, notches, shift_only, o.max) };
+            passed_on |= o.moved && !taken && next.is_none();
+            taken |= next.is_some();
+            next.or(o.moved.then_some(o.before))
+        })
+        .collect()
 }
 
 /// The parts of the bar along its length, as the template arranges them.
@@ -575,9 +615,10 @@ pub fn both<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
     ScrollBar::new(handle, true, true)
 }
 
-/// The horizontal bar alone, for a viewer that never scrolls up and down (a centred text box, which grows instead).
+/// The horizontal bar alone, for a viewer that never scrolls up and down (a centred text box, which grows instead, or
+/// a tab strip).
 #[track_caller]
-pub(crate) fn horizontal<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
+pub fn horizontal<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
     ScrollBar::new(handle, false, true)
 }
 
@@ -597,18 +638,28 @@ pub struct ScrollBar {
     steps: Option<(f32, f32)>,
     /// The viewer handles the wheel itself ([`ScrollBar::own_wheel`]).
     own_wheel: bool,
+    /// Only the wheel step, no bar ([`ScrollBar::wheel_only`]).
+    wheel_only: bool,
 }
 
 impl ScrollBar {
     #[track_caller]
     fn new<H: ScrollbarHandle + Clone>(handle: &H, vertical: bool, horizontal: bool) -> Self {
-        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0, padding_top: None, reserved_in_layout: None, steps: None, own_wheel: false }
+        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0, padding_top: None, reserved_in_layout: None, steps: None, own_wheel: false, wheel_only: false }
     }
 
     /// Leaves the wheel to a viewer that handles it itself (the C# control overrides `OnPointerWheelChanged`), instead of
     /// stepping 50px a notch.
     pub fn own_wheel(mut self) -> Self {
         self.own_wheel = true;
+        self
+    }
+
+    /// Draws no bar and keeps no space for one, and only makes a wheel notch over the viewer [`WHEEL_STEP`], with the
+    /// same scroll chaining: for a C# `ScrollViewer` that shows no bar but scrolls with the wheel
+    /// (`ScrollBarVisibility.Hidden`, or a menu flyout's `FluentMenuScrollViewer`, which has arrow buttons instead).
+    pub fn wheel_only(mut self) -> Self {
+        self.wheel_only = true;
         self
     }
 
@@ -701,6 +752,13 @@ pub trait ScrollBarExt: ParentElement + Styled + Sized {
         reserve(self, handle, cx).child(bar)
     }
 
+    /// Adds [`vertical`] with [`ScrollBar::wheel_only`] as the last child: a notch scrolls the viewer 50px, and no bar
+    /// shows. For a C# `ScrollViewer` whose vertical bar is hidden.
+    #[track_caller]
+    fn wheel_step<H: ScrollbarHandle + Clone>(self, handle: &H) -> Self {
+        self.child(vertical(handle).wheel_only())
+    }
+
     /// [`Self::vertical_scroll_bar`] for a viewer with a border `width` wide ([`ScrollBar::inside_border`]).
     #[track_caller]
     fn vertical_scroll_bar_inside_border<H: ScrollbarHandle + Clone>(self, handle: &H, width: f32, cx: &App) -> Self {
@@ -787,14 +845,6 @@ impl ScrollbarHandle for TextAreaBars {
     }
 }
 
-impl IntoElement for ScrollBar {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 /// One bar as prepainted.
 struct BarFrame {
     orientation: Orientation,
@@ -809,6 +859,8 @@ pub struct Prepaint {
     bars: Vec<BarFrame>,
     corner: Option<(Bounds<Pixels>, f32)>,
     menu: Option<AnyElement>,
+    /// Over the viewer's viewport, for the wheel ([`listen_wheel`]); none when the viewer handles the wheel itself.
+    viewer: Option<Hitbox>,
 }
 
 impl Element for ScrollBar {
@@ -835,8 +887,14 @@ impl Element for ScrollBar {
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Prepaint {
         let state = window.use_state(cx, |_, _| BarState::new());
-        let steps = self.steps;
-        state.update(cx, |s, _| s.steps = steps);
+        let (steps, wheel_only) = (self.steps, self.wheel_only);
+        state.update(cx, |s, _| {
+            s.steps = steps;
+            if wheel_only {
+                // No bar to keep a menu open for.
+                s.menu = None;
+            }
+        });
         // The viewer's own prepaint, which runs before its children's and before a later sibling's, has just set
         // these for this frame.
         let b = px(self.border);
@@ -844,7 +902,9 @@ impl Element for ScrollBar {
         let viewport = Bounds::new(viewport.origin + point(b, b), size((viewport.size.width - b * 2.0).max(px(0.0)), (viewport.size.height - b * 2.0).max(px(0.0))));
         let content = self.handle.content_size();
         let content = size(content.width - b * 2.0, content.height - b * 2.0);
-        let [v_bounds, h_bounds, corner] = layout(viewport, content, self.vertical, self.horizontal);
+        let [v_bounds, h_bounds, corner] = if self.wheel_only { [None; 3] } else { layout(viewport, content, self.vertical, self.horizontal) };
+        // Blocks nothing; clipped to what shows of the viewer, under whatever is drawn above it.
+        let viewer = (!self.own_wheel).then(|| window.insert_hitbox(viewport, HitboxBehavior::Normal));
         let always = Theme::get(cx).always_expand_scroll_bars;
         let now = Instant::now();
         let view = window.current_view();
@@ -914,7 +974,7 @@ impl Element for ScrollBar {
             layer.prepaint_as_root(point(px(0.0), px(0.0)), size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
             layer
         });
-        Prepaint { state, bars, corner, menu }
+        Prepaint { state, bars, corner, menu, viewer }
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), p: &mut Prepaint, window: &mut Window, cx: &mut App) {
@@ -933,8 +993,8 @@ impl Element for ScrollBar {
             paint_bar(bar, &p.state, &colors, always, window, cx);
             listen(bar, &p.state, self.handle.clone(), always, view, window);
         }
-        if !self.own_wheel {
-            listen_wheel(self.handle.clone(), (self.horizontal, self.vertical), view, window);
+        if let Some(viewer) = &p.viewer {
+            listen_wheel(self.handle.clone(), (self.horizontal, self.vertical), viewer.id, view, window);
         }
         if let Some(menu) = &mut p.menu {
             menu.paint(window, cx);
@@ -1063,6 +1123,8 @@ struct WheelStep {
     axes: (bool, bool),
     view: gpui::EntityId,
     before: Point<Pixels>,
+    /// The pointer is over the viewer ([`Offer::under_pointer`]).
+    under_pointer: bool,
 }
 
 /// The wheel event being dispatched and the viewers it may move, outermost first.
@@ -1070,6 +1132,8 @@ struct WheelStep {
 struct WheelSteps {
     event: Option<WheelEvent>,
     steps: Vec<WheelStep>,
+    /// Offered to the viewers under the pointer from the start ([`pass_on_wheel`]).
+    passed_on: bool,
 }
 
 /// GPUI's wheel step and its modifiers.
@@ -1085,49 +1149,69 @@ impl Global for WheelSteps {}
 /// content registers, so a control inside that takes the wheel (a closed combo box) keeps it; the bar, its last child,
 /// paints after both, so its listener runs first. It notes the offset then, and once the event has gone round, a viewer
 /// GPUI scrolled gets Avalonia's step in place of GPUI's: the innermost viewer that can move takes the notch and the ones
-/// around it go back to where they were (scroll chaining).
-fn listen_wheel(handle: Rc<dyn ScrollbarHandle>, axes: (bool, bool), view: gpui::EntityId, window: &mut Window) {
-    window.on_mouse_event(move |e: &ScrollEvent, phase, _, cx| {
+/// around it go back to where they were (scroll chaining, [`chain`]). `viewer` is a hitbox over the viewer's viewport
+/// that blocks nothing, to tell whether the pointer is over it.
+fn listen_wheel(handle: Rc<dyn ScrollbarHandle>, axes: (bool, bool), viewer: gpui::HitboxId, view: gpui::EntityId, window: &mut Window) {
+    window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
         if !phase.bubble() {
             return;
         }
         if !matches!(e.delta, ScrollDelta::Lines(_)) {
             return;
         }
-        let pending = cx.default_global::<WheelSteps>();
-        pending.steps.push(WheelStep { handle: handle.clone(), axes, view, before: handle.offset() });
-        if pending.event.is_none() {
-            pending.event = Some(WheelEvent { delta: e.delta, shift: e.modifiers.shift, shift_only: e.modifiers == Modifiers::shift() });
-            cx.defer(|cx| {
-                let pending = std::mem::take(cx.default_global::<WheelSteps>());
-                if let Some(event) = pending.event {
-                    settle_wheel(&event, pending.steps, cx);
-                }
-            });
+        let under_pointer = viewer.should_handle_scroll(window);
+        note_wheel(e, cx);
+        cx.default_global::<WheelSteps>().steps.push(WheelStep { handle: handle.clone(), axes, view, before: handle.offset(), under_pointer });
+    });
+}
+
+/// Notes the wheel event being dispatched, once, and settles it once it has gone round ([`settle_wheel`]).
+fn note_wheel(e: &ScrollEvent, cx: &mut App) {
+    let pending = cx.default_global::<WheelSteps>();
+    if pending.event.is_some() {
+        return;
+    }
+    pending.event = Some(WheelEvent { delta: e.delta, shift: e.modifiers.shift, shift_only: e.modifiers == Modifiers::shift() });
+    cx.defer(|cx| {
+        let pending = std::mem::take(cx.default_global::<WheelSteps>());
+        if let Some(event) = pending.event {
+            settle_wheel(&event, pending.steps, pending.passed_on, cx);
         }
     });
 }
 
+/// Offers the wheel event being dispatched (a line step, in its capture phase) to the viewers under the pointer, even
+/// those GPUI doesn't move: a text box under the pointer takes a Ctrl+Shift notch sideways, as GPUI moved it onto x,
+/// and keeps it from the viewers around it, also where its text can't move that way (scrolled to that end). Avalonia
+/// keeps that notch vertical, and the box or else the viewers around it take it ([`chain`]).
+pub(crate) fn pass_on_wheel(e: &ScrollEvent, cx: &mut App) {
+    note_wheel(e, cx);
+    cx.default_global::<WheelSteps>().passed_on = true;
+}
+
 /// Replaces GPUI's wheel step with Avalonia's on the viewers GPUI scrolled, innermost first ([`listen_wheel`]).
-fn settle_wheel(event: &WheelEvent, steps: Vec<WheelStep>, cx: &mut App) {
+fn settle_wheel(event: &WheelEvent, steps: Vec<WheelStep>, passed_on: bool, cx: &mut App) {
     let ScrollDelta::Lines(delta) = event.delta else { return };
     // The system's settings, read once for the event rather than once for each viewer.
     let Some(notches) = wheel_notches(event.delta, event.shift, crate::sys::wheel_amounts()) else { return };
-    let mut taken = false;
-    for s in steps.iter().rev() {
-        let after = s.handle.offset();
-        if !moved_by_gpui(s.before, after, delta) {
-            // Not under the pointer, kept by a control inside, or moved by a wheel handler of the viewer's own.
-            continue;
+    let steps: Vec<&WheelStep> = steps.iter().rev().collect();
+    let offers: Vec<Offer> = steps
+        .iter()
+        .map(|s| {
+            let range = s.handle.content_size() - s.handle.viewport_bounds().size;
+            Offer {
+                moved: moved_by_gpui(s.before, s.handle.offset(), delta),
+                under_pointer: s.under_pointer,
+                before: (f32::from(s.before.x), f32::from(s.before.y)),
+                max: (if s.axes.0 { f32::from(range.width).max(0.0) } else { 0.0 }, if s.axes.1 { f32::from(range.height).max(0.0) } else { 0.0 }),
+            }
+        })
+        .collect();
+    for (s, next) in steps.iter().zip(chain(&offers, notches, event.shift_only, passed_on)) {
+        if let Some((x, y)) = next {
+            s.handle.set_offset(point(px(x), px(y)));
+            cx.notify(s.view);
         }
-        let range = s.handle.content_size() - s.handle.viewport_bounds().size;
-        let max = (if s.axes.0 { f32::from(range.width).max(0.0) } else { 0.0 }, if s.axes.1 { f32::from(range.height).max(0.0) } else { 0.0 });
-        let before = (f32::from(s.before.x), f32::from(s.before.y));
-        let next = if taken { None } else { wheel_offset(before, notches, event.shift_only, max) };
-        taken |= next.is_some();
-        let (x, y) = next.unwrap_or(before);
-        s.handle.set_offset(point(px(x), px(y)));
-        cx.notify(s.view);
     }
 }
 
@@ -1864,6 +1948,67 @@ mod tests {
             // No characters a notch (sideways off) still leaves the vertical step.
             let notches = wheel_notches(lines(0.0, -3.0), false, (3.0, 0.0)).unwrap();
             assert_eq!(wheel_offset((0.0, 0.0), notches, false, (0.0, 1000.0)), Some((0.0, -50.0)));
+        }
+
+        /// A viewer for [`chain`], scrolling 1000px down from `y`.
+        fn offer(moved: bool, under_pointer: bool, y: f32) -> Offer {
+            Offer { moved, under_pointer, before: (0.0, y), max: (0.0, 1000.0) }
+        }
+
+        /// A notch down, as Windows hands it out.
+        const DOWN: (f64, f64) = (0.0, -1.0);
+
+        #[test]
+        fn the_innermost_viewer_that_moves_takes_the_notch() {
+            // Nested viewers GPUI both moved: the inner one takes the notch, the outer one goes back.
+            let offers = [offer(true, true, -100.0), offer(true, true, -300.0)];
+            assert_eq!(chain(&offers, DOWN, false, false), [Some((0.0, -150.0)), Some((0.0, -300.0))]);
+            // The inner one at its end: GPUI didn't move it, so the outer one takes the notch.
+            let offers = [offer(false, true, -1000.0), offer(true, true, -300.0)];
+            assert_eq!(chain(&offers, DOWN, false, false), [None, Some((0.0, -350.0))]);
+            // A viewer elsewhere in the window is left alone.
+            let offers = [offer(true, true, -100.0), offer(false, false, -300.0)];
+            assert_eq!(chain(&offers, DOWN, false, false), [Some((0.0, -150.0)), None]);
+        }
+
+        #[test]
+        fn a_control_that_takes_the_wheel_keeps_it() {
+            // A closed combo box took the notch: GPUI moved no viewer, so none moves, under the pointer or not.
+            let offers = [offer(false, true, -100.0), offer(false, true, -300.0)];
+            assert_eq!(chain(&offers, DOWN, false, false), [None, None]);
+        }
+
+        #[test]
+        fn a_viewer_avalonia_doesnt_move_passes_the_notch_on() {
+            // Ctrl+Shift over a text box that scrolls only sideways: GPUI Kit's text area took GPUI's step sideways and
+            // kept it from the page, but Avalonia's notch is vertical. The box goes back and the page under the pointer
+            // takes the notch (#918).
+            let notches = wheel_notches(lines(-4.0, 0.0), true, (3.0, 4.0)).unwrap();
+            let text = Offer { moved: true, under_pointer: true, before: (-100.0, 0.0), max: (819.0, 0.0) };
+            let offers = [text, offer(false, true, -300.0), offer(false, false, -20.0)];
+            assert_eq!(chain(&offers, notches, false, false), [Some((-100.0, 0.0)), Some((0.0, -350.0)), None]);
+            // With Shift alone the box takes it sideways, 50px.
+            assert_eq!(chain(&offers, notches, true, false), [Some((-150.0, 0.0)), None, None]);
+            // A page at its end passes it on again, to the one around it under the pointer.
+            let offers = [text, offer(false, true, -1000.0), offer(false, true, -20.0)];
+            assert_eq!(chain(&offers, notches, false, false), [Some((-100.0, 0.0)), None, Some((0.0, -70.0))]);
+        }
+
+        #[test]
+        fn a_text_box_that_kept_a_ctrl_shift_notch_passes_it_on() {
+            // Ctrl+Shift, a notch up, over a text box at the left end of its long lines: GPUI Kit's text area couldn't
+            // move it sideways and kept GPUI's step from the page all the same. The box marked the event passed on.
+            let notches = wheel_notches(lines(4.0, 0.0), true, (3.0, 4.0)).unwrap();
+            let centred = Offer { moved: false, under_pointer: true, before: (0.0, 0.0), max: (819.0, 0.0) };
+            let offers = [centred, offer(false, true, -300.0), offer(false, false, -20.0)];
+            // The box can't move up and down, so the page under the pointer takes it.
+            assert_eq!(chain(&offers, notches, false, true), [None, Some((0.0, -250.0)), None]);
+            // A top-aligned box that scrolls up and down takes it itself, as Avalonia's notch stays vertical in it.
+            let top = Offer { moved: false, under_pointer: true, before: (0.0, -100.0), max: (819.0, 400.0) };
+            let offers = [top, offer(false, true, -300.0)];
+            assert_eq!(chain(&offers, notches, false, true), [Some((0.0, -50.0)), None]);
+            // Without the mark nothing moves, as a control that took the wheel keeps it.
+            assert_eq!(chain(&offers, notches, false, false), [None, None]);
         }
 
         #[test]

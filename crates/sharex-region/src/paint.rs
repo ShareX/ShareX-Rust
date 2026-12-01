@@ -165,7 +165,7 @@ impl Frame {
     }
 
     /// A 1px accent outline with 5/5 dashes of the halo color over it.
-    fn stroke_ant(&self, build: impl Fn(PathBuilder) -> Option<gpui::Path<Pixels>>, window: &mut Window) {
+    fn stroke_ant(&self, build: impl Fn(PathBuilder) -> Option<gpui::Path>, window: &mut Window) {
         let one = self.one();
         if let Some(path) = build(PathBuilder::stroke(one)) {
             window.paint_path(path, hsla(self.accent));

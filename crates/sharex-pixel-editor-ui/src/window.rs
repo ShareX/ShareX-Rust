@@ -260,7 +260,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             spring_return: None,
             options_bar: Default::default(),
             toolbar: Default::default(),
-            menu_bar: Default::default(),
+            menu_bar: crate::menus::MenuBarState::new(cx),
             clipboard: None,
             palette: None,
             busy: Default::default(),
@@ -552,7 +552,7 @@ impl PixelEditorWindow {
                         None => div().size(px(m::TITLE_ICON_SIZE)).into_any_element(),
                     }),
             )
-            .child(self.menu_bar(cx))
+            .child(self.menu_bar(window, cx))
             .child(drag().flex_1());
         let title = div()
             .flex_shrink(1.0)
@@ -705,14 +705,20 @@ impl PixelEditorWindow {
     /// popup's keys through the window (measured in the C# app: Down changes the layer and Ctrl+S saves with the File
     /// menu open). What it leaves goes on to the menu.
     fn key_down_capture(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // `AccessKeyHandler.OnPreviewKeyDown` hears every key the window's handler doesn't take; keys from the open
+        // menu's items aren't the window's.
+        self.sync_menu_focus(cx);
+        self.menu_bar.keyboard.keys.key_down();
         // While work runs the window swallows every key (`IsBusy`: `e.Handled = true`).
         if self.is_busy() {
+            self.menu_bar.keyboard.keys.window_took_key();
             cx.stop_propagation();
             return;
         }
         // A dock splitter with the keyboard hears only what the window leaves (`OnKeyDownTunnel` comes first: Up and
         // Down are the layer commands, the arrows the Move tool's nudges).
-        if !(self.menu_open() || self.splitter_has_keyboard(window)) || sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
+        // So does the menu bar while a header has it (the header is in the window, under its tunnel handler).
+        if !(self.menu_open() || self.splitter_has_keyboard(window) || self.menu_bar_has_keyboard()) || sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
         if self.route_key(e, window, cx) {
@@ -727,8 +733,8 @@ impl PixelEditorWindow {
         if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
-        // An open menu, or a dock splitter, had its turn in the capture phase; what's left is theirs.
-        if self.menu_open() || self.splitter_has_keyboard(window) {
+        // An open menu, a dock splitter or the menu bar had its turn in the capture phase; what's left is theirs.
+        if self.menu_open() || self.splitter_has_keyboard(window) || self.menu_bar_has_keyboard() {
             return;
         }
         if self.route_key(e, window, cx) {
@@ -758,26 +764,47 @@ impl PixelEditorWindow {
         if self.typing_in_text_box(window, cx) {
             let up = e.keystroke.key == "up";
             if matches!(e.keystroke.key.as_str(), "up" | "down") && (self.spin_number_box(up, None, window, cx) || self.spin_duration(up, window, cx)) {
+                self.menu_bar.keyboard.keys.window_took_key();
                 return true;
             }
-            return title_bar && self.menu_access_key(&e.keystroke, window, cx);
+            return title_bar && e.keystroke.modifiers.alt && self.menu_access_key(&e.keystroke, window, cx);
         }
         if e.keystroke.key == "space" {
             self.set_space_held(true, cx);
+            self.menu_bar.keyboard.keys.window_took_key();
             return true;
         }
-        self.tool_key(&e.keystroke, window, cx) || (title_bar && self.menu_access_key(&e.keystroke, window, cx))
+        if self.tool_key(&e.keystroke, window, cx) {
+            self.menu_bar.keyboard.keys.window_took_key();
+            return true;
+        }
+        // What the window leaves: the header that has the keyboard, then the access keys (`AccessKeyHandler`).
+        title_bar && self.menu_bar_key(&e.keystroke, window, cx)
     }
 
     /// `OnKeyDownTunnel` and `OnKeyUpTunnel` for Alt, which GPUI reports as a change of modifiers: only Alt going
     /// down (outside a text box) or up switches tools, not Shift or Ctrl changing while it is held.
+    /// What the window leaves goes to the main menu's access keys: `OnKeyDownTunnel` takes every Alt press outside a
+    /// text box and `OnKeyUpTunnel` every Alt release, so a bare Alt never gives the menu the keyboard here (measured on
+    /// the C# editor, #871); in a text box Alt still shows the access keys.
     fn modifiers_changed(&mut self, e: &gpui::ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let change = self.menu_bar.keyboard.modifiers(e.modifiers);
+        self.sync_menu_focus(cx);
+        if change.others_down {
+            self.menu_bar.keyboard.keys.key_down();
+        }
+        if change.others_up {
+            self.menu_bar.keyboard.keys.modifier_up();
+        }
         let alt = e.modifiers.alt;
         if alt == self.alt_held {
             return;
         }
         self.alt_held = alt;
-        if alt && self.typing_in_text_box(window, cx) {
+        let typing = alt && self.typing_in_text_box(window, cx);
+        let requests = if alt { self.menu_bar.keyboard.keys.alt_down(!typing) } else { self.menu_bar.keyboard.keys.alt_up(true, change.others_held) };
+        sharex_photo_editor_ui::menu_keys::apply(self, requests, window, cx);
+        if typing {
             return;
         }
         self.alt_changed(alt, cx);
@@ -841,14 +868,15 @@ impl Render for PixelEditorWindow {
         self.layers_panel.owner_blocked = blocked;
         self.update_native_title(window);
         self.open_requested_dialogs(window, cx);
-        let theme = Theme::get(cx);
-        let (font, line_height) = (theme.font_family, theme.line_height);
         let full_screen = window.is_fullscreen();
         let vis = layout::visibility(&self.editor.settings, self.panels_hidden, full_screen, self.editor.sprite().is_some());
         // A menu can't stay open without its header: it closes when full screen hides the title bar.
         if !vis.title_bar {
-            self.drop_menu();
+            self.drop_menu(window, cx);
         }
+        sharex_photo_editor_ui::menu_keys::sync(self, window, cx);
+        let theme = Theme::get(cx);
+        let (font, line_height) = (theme.font_family, theme.line_height);
         let scale = window.scale_factor();
         let editor_palette = sharex_theme::photo_editor::palette(&theme.palette);
         let accent = editor_palette.accent_border;
@@ -969,6 +997,24 @@ impl Render for PixelEditorWindow {
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_drop(cx.listener(Self::drop_files))
+            // `OnPreviewPointerPressed` and `RootPointerPressed`: a press hides the access keys, and one outside the menu
+            // bar and its menu ends its use.
+            .child({
+                let view = cx.entity().downgrade();
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        let view = view.clone();
+                        window.on_mouse_event(move |e: &gpui::MouseDownEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Capture {
+                                let _ = view.update(cx, |v, cx| v.menu_press(e.position, window, cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            })
             // A tab's right press opens its menu on the release, wherever in the window that is; a release outside
             // it forgets the press.
             .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| dock_view::right_release(v, e.position, window, cx)))

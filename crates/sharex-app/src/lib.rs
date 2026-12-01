@@ -87,6 +87,7 @@ pub mod scrolling_capture_window;
 pub mod start_screen;
 pub mod settings_transfer;
 pub(crate) mod startup;
+mod startup_log;
 pub mod print;
 pub mod print_window;
 pub mod sound;
@@ -689,10 +690,7 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
             log::warn!("cannot write the log file {}: {e}", file.display());
         }
     }
-    log::info!("personal folder: {}{}", paths.personal_folder.display(), if paths.sandbox { " (sandbox)" } else { "" });
-    if let Some(method) = &startup.detection_method {
-        log::info!("Personal path detection method: {method}");
-    }
+    startup_log::write(&paths, startup.detection_method.as_ref().map(ToString::to_string));
     let state = AppState::load(paths);
     state.paths.create_folders(&state.screenshots_folder());
     integration::register_missing_file_types(state.paths.portable, state.paths.sandbox);

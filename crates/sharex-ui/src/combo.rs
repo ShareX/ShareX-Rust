@@ -558,14 +558,6 @@ struct DropDown {
     anchor: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
 }
 
-impl IntoElement for DropDown {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl gpui::Element for DropDown {
     type RequestLayoutState = gpui::LayoutId;
     type PrepaintState = ();
