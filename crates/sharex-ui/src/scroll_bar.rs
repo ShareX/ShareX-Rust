@@ -895,8 +895,14 @@ impl Element for ScrollBar {
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Prepaint {
         let state = window.use_state(cx, |_, _| BarState::new());
-        let steps = self.steps;
-        state.update(cx, |s, _| s.steps = steps);
+        let (steps, wheel_only) = (self.steps, self.wheel_only);
+        state.update(cx, |s, _| {
+            s.steps = steps;
+            if wheel_only {
+                // No bar to keep a menu open for.
+                s.menu = None;
+            }
+        });
         // The viewer's own prepaint, which runs before its children's and before a later sibling's, has just set
         // these for this frame.
         let b = px(self.border);

@@ -20,7 +20,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("sharex-app/src/analyze_image_options.rs", "analyze-options-scroll", "#917: the app's windows come in the next pull request"),
     ("sharex-app/src/custom_uploader_settings.rs", "syntax-test-scroll", "#917: the app's windows come in the next pull request"),
     ("sharex-app/src/image_effects_window/options.rs", "effects-gradient-stops", "#917: the app's windows come in the next pull request"),
-    ("sharex-app/src/mouse_highlighter_settings.rs", "scroll", "#917: the app's windows come in the next pull request"),
+    ("sharex-app/src/mouse_highlighter_settings.rs", "mouse-highlighter-window", "#917: the app's windows come in the next pull request"),
     ("sharex-app/src/scrolling_capture_window.rs", "scroll-options-panel", "#917: the app's windows come in the next pull request"),
     ("sharex-app/src/task_settings_actions.rs", "task-action-editor-body", "#917: the app's windows come in the next pull request"),
     ("sharex-app/src/task_settings_watch_folders.rs", "task-watch-folder-editor-body", "#917: the app's windows come in the next pull request"),
@@ -153,6 +153,56 @@ fn without_tests(source: &str) -> &str {
     source
 }
 
+/// What is wrong in one file (`rel`, relative to `crates/`, its `code` without tests): viewers without the step, and
+/// entries of `allowed` that match no viewer, more than one, or one that has the step now. Each handle name needs as
+/// many step calls as viewers that track a handle of that name and aren't allowed, so another viewer's bar on a handle
+/// of the same name doesn't count for a viewer that has none. Also returns how many viewers it checked.
+fn problems(rel: &str, code: &str, allowed: &[(&str, &str, &str)]) -> (usize, Vec<String>) {
+    use std::collections::HashMap;
+    let code = code.replace("\r\n", "\n");
+    let viewers = viewers(&code);
+    let mut steps: HashMap<&str, usize> = HashMap::new();
+    for name in stepped_handles(&code) {
+        *steps.entry(name).or_default() += 1;
+    }
+    let entries: Vec<_> = allowed.iter().filter(|(f, _, _)| *f == rel).collect();
+    let allowed_by = |v: &Viewer| entries.iter().position(|(_, k, _)| v.id.as_deref() == Some(*k) || v.handle.as_deref() == Some(*k));
+    let (mut all, mut needed): (HashMap<&str, usize>, HashMap<&str, usize>) = (HashMap::new(), HashMap::new());
+    for v in &viewers {
+        if let Some(h) = v.handle.as_deref() {
+            *all.entry(h).or_default() += 1;
+            if allowed_by(v).is_none() {
+                *needed.entry(h).or_default() += 1;
+            }
+        }
+    }
+    let count = |m: &HashMap<&str, usize>, h: &str| m.get(h).copied().unwrap_or(0);
+    let (mut checked, mut out, mut used) = (0, Vec::new(), vec![0; entries.len()]);
+    for v in &viewers {
+        let has_step = |n: usize| v.handle.as_deref().is_some_and(|h| count(&steps, h) >= n.max(1));
+        match allowed_by(v) {
+            Some(i) => {
+                used[i] += 1;
+                if has_step(v.handle.as_deref().map_or(0, |h| count(&all, h))) {
+                    out.push(format!("{rel}:{} {:?} is allowed but has the step now; take it off the list", v.line, entries[i].1));
+                }
+            }
+            None => {
+                checked += 1;
+                if !has_step(v.handle.as_deref().map_or(0, |h| count(&needed, h))) {
+                    out.push(format!("{rel}:{} (id {:?}, handle {:?}) has no wheel step", v.line, v.id, v.handle));
+                }
+            }
+        }
+    }
+    for (entry, n) in entries.iter().zip(used) {
+        if n != 1 {
+            out.push(format!("{rel}: allowed {:?} matches {n} viewers, not one", entry.1));
+        }
+    }
+    (checked, out)
+}
+
 #[test]
 fn finds_a_viewers_handle_and_id() {
     let code = r#"
@@ -169,45 +219,54 @@ fn finds_a_viewers_handle_and_id() {
     assert_eq!(stepped_handles(code), ["list_scroll", "scroll", "pages"]);
     assert_eq!(last_name("&keys.scroll"), "scroll");
     assert_eq!(last_name("self.rows.clone()"), "rows");
-    assert_eq!(without_tests("a
-#[cfg(test)]
-fn f() {}
-b
-#[cfg(test)]
-mod tests {}"), "a
-#[cfg(test)]
-fn f() {}
-b
-");
+    assert_eq!(without_tests("a\n#[cfg(test)]\nfn f() {}\nb\n#[cfg(test)]\nmod tests {}"), "a\n#[cfg(test)]\nfn f() {}\nb\n");
+}
+
+#[test]
+fn a_bar_on_another_handle_of_the_same_name_doesnt_count() {
+    let one = |id: &str, bar: bool| {
+        let bar = if bar { ".vertical_scroll_bar(&scroll, cx)" } else { "" };
+        format!("let scroll = keyed_scroll(\"{id}\", window, cx);\ndiv().id(\"{id}\").overflow_y_scroll().track_scroll(&scroll).child(x){bar};\n")
+    };
+    let both = one("a", true) + &one("b", true);
+    assert_eq!(problems("f.rs", &both, &[]), (2, vec![]));
+    // Viewer b lost its bar: a's bar on its own `scroll` doesn't cover it.
+    // Two viewers share the name and one step is left, so both are named: the guard can't tell which lost it.
+    let (_, p) = problems("f.rs", &(one("a", true) + &one("b", false)), &[]);
+    assert_eq!(p.len(), 2);
+    // The same in CRLF.
+    let (_, p) = problems("f.rs", &(one("a", true) + &one("b", false)).replace('\n', "\r\n"), &[]);
+    assert_eq!(p.len(), 2);
+}
+
+#[test]
+fn an_allowed_viewer_must_still_lack_the_step() {
+    let code = "div().id(\"a\").overflow_y_scroll().track_scroll(&self.a).child(x);\n";
+    assert_eq!(problems("f.rs", code, &[("f.rs", "a", "why")]), (0, vec![]));
+    // It got its bar: the entry has to go.
+    let fixed = "div().id(\"a\").overflow_y_scroll().track_scroll(&self.a).child(x).vertical_scroll_bar(&self.a, cx);\n";
+    assert_eq!(problems("f.rs", fixed, &[("f.rs", "a", "why")]).1.len(), 1);
+    // An entry that matches nothing.
+    assert_eq!(problems("f.rs", code, &[("f.rs", "a", "why"), ("f.rs", "gone", "why")]).1.len(), 1);
 }
 
 #[test]
 fn every_scroll_viewer_moves_50px_a_notch() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let (mut checked, mut missing, mut allowed_used) = (0, Vec::new(), Vec::new());
+    let (mut checked, mut found, mut seen) = (0, Vec::new(), Vec::new());
     for name in CRATES {
         let mut files = Vec::new();
         rust_files(&crates.join(name).join("src"), &mut files);
         for file in files {
             let rel = file.strip_prefix(crates).unwrap().to_string_lossy().replace('\\', "/");
             let source = std::fs::read_to_string(&file).unwrap();
-            let code = without_tests(&source);
-            let stepped = stepped_handles(code);
-            for v in viewers(code) {
-                let key = v.id.clone().or(v.handle.clone()).unwrap_or_default();
-                if let Some(entry) = ALLOWED.iter().find(|(f, k, _)| *f == rel && *k == key) {
-                    allowed_used.push(*entry);
-                    continue;
-                }
-                checked += 1;
-                if !v.handle.as_deref().is_some_and(|h| stepped.contains(&h)) {
-                    missing.push(format!("{rel}:{} (id {:?}, handle {:?})", v.line, v.id, v.handle));
-                }
-            }
+            let (n, p) = problems(&rel, without_tests(&source), ALLOWED);
+            checked += n;
+            found.extend(p);
+            seen.push(rel);
         }
     }
+    found.extend(ALLOWED.iter().filter(|(f, _, _)| !seen.iter().any(|s| s == f)).map(|(f, k, _)| format!("{f}: allowed {k:?}, but the file is gone")));
     assert!(checked > 50, "found only {checked} viewers; the scan is broken");
-    assert!(missing.is_empty(), "scroll viewers without the wheel step (give them the shared bar, `wheel_step` or `own_wheel`, or allow them with a reason):\n{}", missing.join("\n"));
-    let stale: Vec<_> = ALLOWED.iter().filter(|a| !allowed_used.contains(a)).collect();
-    assert!(stale.is_empty(), "allowed viewers no longer found: {stale:?}");
+    assert!(found.is_empty(), "scroll viewers without the wheel step (give them the shared bar, `wheel_step` or `own_wheel`, or allow them with a reason):\n{}", found.join("\n"));
 }
