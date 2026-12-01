@@ -503,6 +503,8 @@ pub struct SettingsView {
     /// the item rather than on it: the first Left or keypad - on an expanded parent then only focuses it
     /// ([`settings_nav::still_pressed`]). A key that moves to an item, or the list losing the focus, ends it.
     nav_pressed: bool,
+    /// Whether the navigation list had the keyboard focus at the last render.
+    nav_had_focus: bool,
     /// The page list's focus handle ([`crate::focus::list_focus`]), from the last render.
     nav_handle: Option<FocusHandle>,
     /// The page the list scrolls to on its next render, once the rows it shows are known.
@@ -617,6 +619,7 @@ impl SettingsView {
             collapsed: HashSet::new(),
             nav_focus: None,
             nav_pressed: false,
+            nav_had_focus: false,
             nav_handle: None,
             reveal: None,
             closing: None,
@@ -1354,10 +1357,17 @@ impl Render for SettingsView {
         self.nav_handle = Some(focus.clone());
         // Tab back into the list goes to the selected page (`TreeView` re-enters on `SelectedItem`), not to the page a
         // chevron press focused before the list lost the focus.
-        if !focus.is_focused(window) {
+        let nav_focused = focus.is_focused(window);
+        if !nav_focused {
             self.nav_focus = None;
             self.nav_pressed = false;
         }
+        // Taking the focus (Tab, or the window coming back) brings the selected page into view, as the C# `TreeView`
+        // brings its focused item into view (#982).
+        if reveals_on_focus(self.nav_had_focus, nav_focused, self.reveal.is_some()) {
+            self.reveal = Some(self.selected);
+        }
+        self.nav_had_focus = nav_focused;
         if let Some(n) = self.reveal.take().and_then(|id| visible.iter().position(|pg| pg.id == id)) {
             crate::focus::keyed_scroll("settings-nav", window, cx).scroll_to_item(n);
         }
@@ -1543,6 +1553,9 @@ impl Render for SettingsView {
                     }),
             );
         }
+        // The last item's bottom margins count towards how far the list scrolls, as in the C# `TreeView` (#982); a
+        // scroll container leaves out its last child's margin, so a child of no height after it takes it in.
+        let nav = nav.child(div().flex_none().h(px(0.0)));
         let sidebar = div()
             .w(px(220.0))
             .flex_none()
@@ -1814,6 +1827,12 @@ fn layout_round(v: f32, scale: f32) -> f32 {
     (v * scale).round_ties_even() / scale
 }
 
+/// Whether the navigation list brings the selected page into view at this render: it has just taken the focus, and no
+/// other page is already to be brought into view.
+fn reveals_on_focus(had_focus: bool, has_focus: bool, pending: bool) -> bool {
+    has_focus && !had_focus && !pending
+}
+
 /// The top and bottom margins of an item at `level` followed by one at `next` (`None` at the end), at `scale` device
 /// pixels a pixel. Each `TreeViewItem` has `Margin` 0,1 around its header and its children, so a parent's bottom margin
 /// comes after its last child: 1px from a parent to its first child, 2 between siblings, 3 from a last child to the next
@@ -1873,6 +1892,14 @@ fn tree_chevron(color: Rgba8, expanded: bool) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_brings_the_selected_page_into_view_when_it_takes_the_focus() {
+        assert!(reveals_on_focus(false, true, false), "Tab into the list");
+        assert!(!reveals_on_focus(true, true, false), "while it keeps the focus the user scrolls freely");
+        assert!(!reveals_on_focus(false, false, false));
+        assert!(!reveals_on_focus(false, true, true), "a page already being revealed wins");
+    }
 
     #[test]
     fn a_stored_value_that_changed_while_its_box_was_edited_is_shown_once_the_box_is_left() {
