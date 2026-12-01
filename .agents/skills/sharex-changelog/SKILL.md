@@ -44,8 +44,14 @@ Describe the state at HEAD, not at each commit. A later commit can rename, resty
 
 The commit prefix does not classify a commit:
 
-- `fixed #1234:` only means the commit closes that issue. `fixed #8674: Add clone tool to image editor` is a feature, and `fixed #8901: Await notification window closure before capture` is a bug fix.
-- A `Fix` subject can hide a behavior change users should hear about. `Fix region capture keyboard and crosshair behavior` became an entry about the rectangle tool now matching legacy region capture.
+- Under **Conventional Commits 1.0.0** (`<type>[scope][!]: <description>`):
+  - `feat`, `feat!`, and commits with an uppercase `BREAKING CHANGE:` / `BREAKING-CHANGE:` footer are primary changelog candidates.
+  - `perf` and `fix` commits qualify only when they deliver a noticeable speed gain or user-visible behavior change.
+  - `chore`, `ci`, `build`, `refactor`, `style`, `test`, and routine `docs` commits are excluded unless they change user-visible behavior.
+  - Strip type/scope prefixes when writing changelog entries — always state the shipped change in plain user-facing ShareX prose.
+- Legacy C# prefixes:
+  - `fixed #1234:` only means the commit closes that issue. `fixed #8674: Add clone tool to image editor` is a feature, and `fixed #8901: Await notification window closure before capture` is a bug fix.
+  - A `Fix` subject can hide a behavior change users should hear about. `Fix region capture keyboard and crosshair behavior` became an entry about the rectangle tool now matching legacy region capture.
 
 Ask of each group: would a user read this as something ShareX can newly do, or does now do differently? If it only restores what should already have worked, drop it.
 

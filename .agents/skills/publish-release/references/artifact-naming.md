@@ -90,7 +90,7 @@ if ($LASTEXITCODE -eq 0) { throw "Tag vX.Y.Z already exists on origin." }
 cargo test --workspace --lib --tests --bins --locked --profile ci
 cargo check --release -p sharex -p sharex-native-messaging-host --locked
 git add Cargo.toml Cargo.lock
-git commit -m "Release vX.Y.Z"
+git commit -m "chore(release): vX.Y.Z"
 git push origin HEAD
 git tag -a "vX.Y.Z" -m "Release vX.Y.Z"
 git push origin "vX.Y.Z"

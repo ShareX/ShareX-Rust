@@ -9,10 +9,11 @@ Bump `[workspace.package] version` in root Cargo.toml, sync Cargo.lock, commit
 release metadata, push the branch, and create/push annotated tag `vX.Y.Z`.
 
 Options:
-  --bump <x|y|z|major|minor|patch>  Bump type (interactive if neither --bump, --version, nor --no-bump is given)
+  --bump <auto|x|y|z|major|minor|patch>
+                                     Bump type; `auto` infers from Conventional Commits since last `v*` tag
   --version <X.Y.Z>                  Set explicit release version instead of bumping
   --no-bump                          Keep current version (no bump); commit/push/tag as-is
-  --summary <text>                   Commit summary (default: "Release v<version>")
+  --summary <text>                   Conventional Commit header (default: "chore(release): v<version>")
   --branch <name>                    Require current branch name (default: rust)
   --yes                              Skip confirmation prompt
   --dry-run                          Print actions without changing git state or files
@@ -23,6 +24,10 @@ Options:
   -h, --help                         Show this help
 USAGE
 }
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+# shellcheck source=conventional-commits.sh
+source "$SCRIPT_DIR/conventional-commits.sh"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -35,11 +40,12 @@ normalize_bump() {
   local bump
   bump="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   case "$bump" in
+    auto) echo "auto" ;;
     x|major) echo "x" ;;
     y|minor) echo "y" ;;
     z|patch) echo "z" ;;
     *)
-      echo "Error: invalid bump type '$1'. Use x/y/z (or major/minor/patch)." >&2
+      echo "Error: invalid bump type '$1'. Use auto/x/y/z (or major/minor/patch)." >&2
       exit 1
       ;;
   esac
@@ -247,15 +253,19 @@ elif [[ $NO_BUMP -eq 1 ]]; then
   new_version="$current_version"
 else
   if [[ -z "$BUMP_ARG" ]]; then
-    read -r -p "Select bump type [x=major, y=minor, z=patch] (default z): " BUMP_ARG </dev/tty
-    BUMP_ARG="${BUMP_ARG:-z}"
+    read -r -p "Select bump type [auto, x=major, y=minor, z=patch] (default auto): " BUMP_ARG </dev/tty
+    BUMP_ARG="${BUMP_ARG:-auto}"
   fi
   bump="$(normalize_bump "$BUMP_ARG")"
+  if [[ "$bump" == "auto" ]]; then
+    bump="$(infer_semver_bump_from_commits "$(latest_version_commit_range)")"
+  fi
   new_version="$(next_version "$current_version" "$bump")"
 fi
 
 tag_name="v${new_version}"
-commit_msg="${SUMMARY:-Release ${tag_name}}"
+commit_msg="${SUMMARY:-chore(release): ${tag_name}}"
+validate_conventional_commit_header "$commit_msg"
 
 if [[ $NO_TAG -eq 0 ]]; then
   if git show-ref --verify --quiet "refs/tags/$tag_name"; then

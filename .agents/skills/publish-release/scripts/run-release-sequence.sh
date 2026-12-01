@@ -36,7 +36,7 @@ Sequence options:
   -h, --help                     Show this help
 
 Pass-through options for bump-version-commit-tag.sh:
-  --bump <x|y|z|major|minor|patch>, --version <X.Y.Z>, --no-bump,
+  --bump <auto|x|y|z|major|minor|patch>, --version <X.Y.Z>, --no-bump,
   --summary <text>, --yes, --dry-run, --no-tag, --no-push, --allow-empty
 USAGE
 }
@@ -44,6 +44,8 @@ USAGE
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 # shellcheck source=resolve-github-repo.sh
 source "$SCRIPT_DIR/resolve-github-repo.sh"
+# shellcheck source=conventional-commits.sh
+source "$SCRIPT_DIR/conventional-commits.sh"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -121,10 +123,16 @@ resolve_release_target_version() {
 
   bump="$(passthrough_flag_value "--bump" || true)"
   if [[ -z "$bump" ]]; then
-    read -r -p "Select bump type [x=major, y=minor, z=patch] (default z): " bump </dev/tty
-    bump="${bump:-z}"
+    read -r -p "Select bump type [auto, x=major, y=minor, z=patch] (default auto): " bump </dev/tty
+    bump="${bump:-auto}"
     PASSTHROUGH_ARGS+=("--bump" "$bump")
   fi
+
+  case "$(printf '%s' "$bump" | tr '[:upper:]' '[:lower:]')" in
+    auto)
+      bump="$(infer_semver_bump_from_commits "$(latest_version_commit_range)")"
+      ;;
+  esac
 
   IFS='.' read -r major minor patch <<< "$current"
   case "$(printf '%s' "$bump" | tr '[:upper:]' '[:lower:]')" in
@@ -132,7 +140,7 @@ resolve_release_target_version() {
     y|minor) RELEASE_TARGET_VERSION="${major}.$((minor + 1)).0" ;;
     z|patch) RELEASE_TARGET_VERSION="${major}.${minor}.$((patch + 1))" ;;
     *)
-      echo "Error: invalid bump type '$bump'. Use x/y/z (or major/minor/patch)." >&2
+      echo "Error: invalid bump type '$bump'. Use auto/x/y/z (or major/minor/patch)." >&2
       exit 1
       ;;
   esac
@@ -144,7 +152,7 @@ run_maintenance_step() {
     if [[ $AUTO_COMMIT -eq 1 ]]; then
       echo "Auto-committing pending changes before maintenance pull..."
       git add -A
-      git commit -m "Commit pending changes before release maintenance"
+      git commit -m "chore(release): commit pending changes before release maintenance"
     else
       echo "Error: working tree is dirty. Commit/stash changes or pass --auto-commit." >&2
       git status --short >&2
@@ -506,7 +514,7 @@ publish_changelog_repo() {
   fi
 
   git -C "$changelog_dir" add -- "$changelog_file"
-  git -C "$changelog_dir" commit -m "Add ShareX ${version} changelog"
+  git -C "$changelog_dir" commit -m "docs(changelog): add ShareX ${version}"
   git -C "$changelog_dir" push origin HEAD
   echo "Published changelog commit to $changelog_dir."
 }

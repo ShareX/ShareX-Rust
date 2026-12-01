@@ -18,7 +18,7 @@ Run the release sequence in strict order. Write the changelog section (Step 2, u
 
 1. **Step 1 — Maintenance & git safety:** Verify HEAD is not detached, checkout is on the release branch (`rust` by default), working tree is clean (refuses dirty trees unless `--auto-commit` is passed), fetch tags from `origin`, and fast-forward pull (`git pull --ff-only`).
 2. **Step 2 — Changelog via `sharex-changelog` (`.agents/skills/sharex-changelog/SKILL.md`):**
-   - Resolve the target release version (`Cargo.toml` `[workspace.package] version` + `--bump x|y|z`, `--version X.Y.Z`, or `--no-bump`).
+   - Resolve the target release version (`Cargo.toml` `[workspace.package] version` + `--bump auto|x|y|z`, `--version X.Y.Z`, or `--no-bump`). Under [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/#specification), `--bump auto` infers `x` (major) on `!` or uppercase `BREAKING CHANGE:` / `BREAKING-CHANGE:`, `y` (minor) on `feat`, and `z` (patch) otherwise.
    - Follow `.agents/skills/sharex-changelog/SKILL.md` to draft and insert `## [ShareX X.Y.Z](https://github.com/<owner>/<repo>/releases/tag/vX.Y.Z) - YYYY-MM-DD {#vX.Y.Z}` into `../sharex.github.io/changelog.md` (override with `--changelog-path`).
    - Do **not** commit or push `../sharex.github.io` yet. Step 2 leaves it edited locally; Step 7b commits and pushes `changelog.md` only after the GitHub release succeeds and all assets are verified.
    - `run-release-sequence.sh` checks `changelog.md` for `ShareX X.Y.Z` / `{#vX.Y.Z}` and aborts if missing (pass `--skip-changelog` only for an explicit bypass).
@@ -26,7 +26,7 @@ Run the release sequence in strict order. Write the changelog section (Step 2, u
    - Run pre-checks (`cargo test --workspace --lib --tests --bins --locked --profile ci` and `cargo check --release -p sharex -p sharex-native-messaging-host --locked`, skip with `--skip-precheck`).
    - Update `[workspace.package] version = "X.Y.Z"` in root `Cargo.toml` and sync `Cargo.lock`.
    - Verify `vX.Y.Z` does not already exist locally or on the push remote.
-   - Commit `Cargo.toml` and `Cargo.lock` with `Release vX.Y.Z`, push the branch, and create + push annotated tag `vX.Y.Z`.
+   - Commit `Cargo.toml` and `Cargo.lock` with `chore(release): vX.Y.Z` (validated against Conventional Commits 1.0.0), push the branch, and create + push annotated tag `vX.Y.Z`.
 4. **Step 4 — Monitor tag workflow (`--monitor`):**
    - Locate the tag-triggered run for `vX.Y.Z` and poll every 120 seconds (`--monitor-interval`) until completion.
 5. **Step 5 — Failure recovery:**
@@ -41,7 +41,7 @@ Run the release sequence in strict order. Write the changelog section (Step 2, u
      - `ShareX/ShareX-Rust` → **Pre-release** (`--prerelease --latest=false`)
      - `ShareX/ShareX` → **Release / latest** (`--prerelease=false --latest`)
      - Override with `--set-prerelease` or `--no-prerelease`. Publishes draft releases (`--draft=false`) unless `--keep-draft` is passed, and verifies latest via `gh api repos/<owner>/<repo>/releases/latest`.
-   - **Publish changelog:** In `../sharex.github.io`, commits `changelog.md` as `Add ShareX X.Y.Z changelog` and pushes to `origin HEAD` (skip with `--no-changelog-push`).
+   - **Publish changelog:** In `../sharex.github.io`, commits `changelog.md` as `docs(changelog): add ShareX X.Y.Z` and pushes to `origin HEAD` (skip with `--no-changelog-push`).
 
 ## Primary Command
 
@@ -51,7 +51,7 @@ From the `ShareX-Rust` repository root, after writing the `sharex-changelog` ent
 ./.agents/skills/publish-release/scripts/run-release-sequence.sh \
   --assume-changelog-done \
   --monitor \
-  --bump y \
+  --bump auto \
   --yes
 ```
 
@@ -87,7 +87,7 @@ Target a specific workflow and asset subset (e.g. Windows x64 first release):
 
 ## Useful Flags
 
-- `--bump <x|y|z|major|minor|patch>` / `--version <X.Y.Z>` / `--no-bump`: choose how the release version is determined from root `Cargo.toml`.
+- `--bump <auto|x|y|z|major|minor|patch>` / `--version <X.Y.Z>` / `--no-bump`: choose how the release version is determined from root `Cargo.toml` (`auto` infers SemVer bump from Conventional Commits since the last `v*` tag).
 - `--branch <name>`: required branch name (default: `rust`).
 - `--repo <owner/name>` / `--push-remote <name>`: override GitHub target repo (resolved from `origin` URL by default, supporting `git@github-<alias>:Owner/Repo.git`) and git push remote (`origin`).
 - `--assume-changelog-done` / `--skip-changelog` / `--changelog-path <path>` / `--no-changelog-push`: control `sharex-changelog` integration and `../sharex.github.io` publishing.

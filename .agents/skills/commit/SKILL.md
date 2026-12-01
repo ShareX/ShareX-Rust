@@ -1,42 +1,64 @@
 ---
 name: commit
-description: Commit the current changes to the active branch with a short, plain commit message, prefixed with `fixed #<id>:` when the work is for a ShareX GitHub issue. Use when asked to commit or to save work to git.
+description: Commit the current changes to the active branch using Conventional Commits 1.0.0 (`<type>[scope][!]: <description>`). Use when asked to commit or save work to git.
 ---
 
-# Commit
+# Commit (Conventional Commits 1.0.0)
 
-Commit the current changes to the branch that is already checked out. If text was passed to this command, use it as the basis for the message: $ARGUMENTS
+Commit the current changes to the branch that is already checked out, following [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/#specification). If text was passed to this command, use it as the basis for the message: $ARGUMENTS
 
 ## Steps
 
 1. Run `git status`, `git diff HEAD`, and `git log -5 --oneline`.
 2. If there is nothing to commit, say so and stop. If HEAD is detached or a merge or rebase is in progress, say so and stop.
 3. If files are already staged, commit only those. Otherwise stage all changes by file name. Leave out secrets such as `.env` files and credentials, and tell the user about anything left out.
-4. Run `git commit -m "<message>"`.
-5. Report the short hash, the branch, and the message.
+4. Format the commit message per Conventional Commits 1.0.0 below and run `git commit -m "<header>"` (plus `-m "<body>"` / `-m "<footer>"` when needed).
+5. Report the short hash, the branch, and the commit header.
 
-## Message
+## Format
 
-- One line. Keep the part after any issue prefix under 72 characters.
-- Say what changed in plain words, as if telling a teammate.
-- Start with a capitalized verb in the imperative: Add, Fix, Update, Remove.
-- No trailing period, no type prefix such as `feat:`, no scope, no emoji.
-- Name the thing that changed, not the file or the process: `Fix crash when saving empty image`, not `Update Form1.cs`.
-- Add a body only when the reason is not obvious from the subject line. Keep it to one or two short sentences.
+```text
+<type>[optional scope][!]: <description>
 
-## Issue prefix
+[optional body]
 
-If the changes are for a ShareX issue, start the message with `fixed #<id>: ` followed by the normal message:
-
-```
-fixed #8947: Keep the capture toolbar on the active monitor
+[optional footer(s)]
 ```
 
-- Look for the issue in the text passed to this command and in the conversation that led to these changes: a URL such as `https://github.com/ShareX/ShareX/issues/8947`, or a reference such as `#8947` or `issue 8947`.
-- Only issues in `ShareX/ShareX` count. Ignore pull request URLs (`/pull/`) and issues from other repositories.
-- `fixed` stays lowercase. The message after the colon still starts with a capitalized verb.
-- For several issues, list them in order: `fixed #8939, #8940: ...`.
-- With no issue, write the message without a prefix.
+### Header rules
+- Keep the header on one line, <= 72 characters, imperative, with no trailing period and no emoji.
+- `<type>` is a lowercase noun followed immediately by optional `(<scope>)`, optional `!`, a colon, and a single space.
+- `<scope>` is an optional noun in parentheses describing the crate or area (e.g., `region`, `editor`, `uploaders`, `core`, `app`, `ui`, `l10n`, `ci`, `release`, `process`).
+- `<description>` concisely describes what changed in plain words (`fix(uploaders): respect Retry-After header`, not `fix: update http.rs`).
+
+### Allowed types
+
+| Type | SemVer effect | When to use |
+| --- | --- | --- |
+| `feat` | `MINOR` | New user-facing feature or capability |
+| `fix` | `PATCH` | Bug fix |
+| `perf` | `PATCH` | Performance improvement |
+| `refactor` | — | Code restructuring without behavior change |
+| `docs` | — | Documentation only |
+| `test` | — | Adding or updating tests |
+| `build` | — | Build system, Cargo profiles, or dependencies |
+| `ci` | — | CI/CD workflows and scripts |
+| `chore` | — | Maintenance, tooling, or release bumps (`chore(release): vX.Y.Z`) |
+| `style` | — | Formatting or lint-only cleanup |
+| `revert` | — | Reverting a previous commit |
+
+### Breaking changes (`MAJOR`)
+- Indicate a breaking change with `!` right before `:` (`feat(api)!: remove legacy v1 config loader`) and/or an uppercase `BREAKING CHANGE: <description>` (or `BREAKING-CHANGE: <description>`) footer after a blank line.
+- `BREAKING CHANGE` / `BREAKING-CHANGE` must always be uppercase.
+
+### Body & footers
+- Begin an optional body one blank line after the header; explain *why* when not obvious.
+- Begin optional footers one blank line after the body (or header if no body).
+- Use git-trailer format (`Token: value` or `Token #value`, using `-` instead of spaces in tokens except `BREAKING CHANGE`):
+  - `Fixes: #123`
+  - `Closes: #123`
+  - `Refs: #123`
+- Never add `Co-Authored-By` trailers or mention AI/models (`AGENTS.md` §6).
 
 ## Rules
 
