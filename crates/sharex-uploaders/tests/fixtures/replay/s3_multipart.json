@@ -106,7 +106,7 @@
           "headers": [
             ["Host", "127.0.0.1:<port>"],
             ["Content-Type", "application/xml"],
-            ["Content-Length", "98"],
+            ["Content-Length", "111"],
             ["x-amz-content-sha256", "<dynamic-xml-sha256>"],
             ["x-amz-date", "<sigv4-timestamp>"],
             ["Authorization", "<sigv4-auth>"],
