@@ -798,8 +798,8 @@ pub fn is_secret(member: &Member) -> bool {
         || name.ends_with("accesskey")
 }
 
-/// The properties a page leaves to its own controls (`ShouldSkipMember`). C# also leaves `ImgFishSettings` to cards
-/// of its own; until that is ported the generic card shows its members.
+/// The properties a page leaves to its own controls (`ShouldSkipMember`). `ImgFishSettings` renders its `APIKey`
+/// password box and `FileIDLength` integer editor (range `8..=32`) directly, matching C# `BuildImgFishCard`.
 fn page_skips(page: &str, name: &str) -> bool {
     match page {
         "imgur" => matches!(name, "ImgurSelectedAlbum" | "ImgurAlbumList"),

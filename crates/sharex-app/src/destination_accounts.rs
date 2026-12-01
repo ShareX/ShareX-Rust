@@ -287,7 +287,7 @@ fn strip_urls_for_status(line: &str) -> String {
     out
 }
 
-fn job(cx: &App, ui: &Entity<DestinationUiState>, page: &'static str) -> Job {
+pub(crate) fn job(cx: &App, ui: &Entity<DestinationUiState>, page: &'static str) -> Job {
     Job { proxy: crate::upload::job_proxy(&AppState::get(cx).config), cancel: ui.read(cx).cancel_flag(page), ..Default::default() }
 }
 
@@ -465,6 +465,7 @@ fn complete_code(ui: &Entity<DestinationUiState>, page: &'static str, provider: 
     let Some(pending) = pending.filter(|_| !code.is_empty()) else {
         return report(ui, page, tr(s::DestinationSettings_Authorization_failed), Some(false), cx);
     };
+    let reset_ui = ui.clone();
     run(
         ui,
         page,
@@ -486,6 +487,7 @@ fn complete_code(ui: &Entity<DestinationUiState>, page: &'static str, provider: 
                 let config = &mut AppState::get_mut(cx).uploaders;
                 *provider.account(config) = Some(info);
                 config.legacy_secrets.forget_prefix(provider.oauth_prefix());
+                reset_ui.update(cx, |ui, _| ui.reset_provider_state(page));
                 success(true, s::DestinationSettings_Authorization_failed)
             }
             Err(e) => (sanitize_status_error(&e, s::DestinationSettings_Authorization_failed), Some(false)),
@@ -775,6 +777,7 @@ fn log_in_mega(ui: &Entity<DestinationUiState>, page: &'static str, cx: &mut App
     let config = &AppState::get(cx).uploaders;
     let (email, password) = (config.mega_email.clone(), config.mega_password.clone());
     let prompt = crate::upload_dialogs::AppInteraction::new(cx);
+    let reset_ui = ui.clone();
     run(
         ui,
         page,
@@ -790,9 +793,10 @@ fn log_in_mega(ui: &Entity<DestinationUiState>, page: &'static str, cx: &mut App
             }
             result => result,
         },
-        |result, cx| match result {
+        move |result, cx| match result {
             Ok(session) => {
                 apply_mega_session(&mut AppState::get_mut(cx).uploaders, session);
+                reset_ui.update(cx, |ui, _| ui.reset_provider_state(page));
                 success(true, s::DestinationSettings_Login_failed)
             }
             Err(e) => (sanitize_status_error(&e, s::DestinationSettings_Login_failed), Some(false)),

@@ -625,3 +625,52 @@ fn remote_storage_browser_validation_for_ftp_and_s3() {
     assert!(!remote_storage_browser_enabled(&config, "amazon-s3", false));
     assert!(remote_storage_browser_enabled(&config, "amazon-s3", true));
 }
+
+#[test]
+fn img_fish_and_shared_folder_pages_match_csharp_cards() {
+    let (_, img_fish) = page("img-fish").unwrap();
+    let img_fish_sections = sections(img_fish);
+    assert_eq!(img_fish_sections.len(), 1);
+    let Section::Card { title, editors } = &img_fish_sections[0] else {
+        panic!("expected ImgFish Settings card");
+    };
+    assert_eq!(title, sharex_l10n::tr(s::DestinationSettings_Settings));
+    assert_eq!(editors.len(), 2);
+    assert!(is_secret(editors[0].member));
+    assert_eq!(editors[0].member.name, "APIKey");
+    assert_eq!(editors[1].member.name, "FileIDLength");
+    assert!(matches!(editors[1].member.kind, Kind::Int { min: 8, max: 32 }));
+
+    let (_, shared) = page("shared-folder").unwrap();
+    let shared_sections = sections(shared);
+    assert_eq!(shared_sections.len(), 2);
+    let Section::List { accounts, .. } = &shared_sections[0] else {
+        panic!("expected Shared folder account list");
+    };
+    assert_eq!(*accounts, Accounts::SharedFolder);
+    let account_fields: Vec<&str> = account_editors(Accounts::SharedFolder, 0).iter().map(|e| e.member.name).collect();
+    assert_eq!(
+        account_fields,
+        [
+            "Name",
+            "LocalhostRoot",
+            "Port",
+            "UserName",
+            "Password",
+            "SubFolderPath",
+            "HttpHomePath",
+            "HttpHomePathAutoAddSubFolderPath",
+            "HttpHomePathNoExtension",
+            "RemoteProtocol",
+        ]
+    );
+    let Section::Card { title, editors } = &shared_sections[1] else {
+        panic!("expected Shared folder selection card");
+    };
+    assert_eq!(title, sharex_l10n::tr(s::DestinationSettings_Settings));
+    let selection_fields: Vec<&str> = editors.iter().map(|e| e.member.name).collect();
+    assert_eq!(
+        selection_fields,
+        ["LocalhostSelectedImages", "LocalhostSelectedText", "LocalhostSelectedFiles"]
+    );
+}
