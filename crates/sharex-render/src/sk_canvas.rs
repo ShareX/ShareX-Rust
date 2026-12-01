@@ -15,14 +15,14 @@
 //! premultiplied, the colour over it, the coverage as a linear blend, and back (`SkBlitter::UseLegacyBlitter`).
 //! There every call rounds alike.
 //!
-//! Not covered yet: exact strokes (see [`Canvas::stroke_path`]), shaders, blend modes other than Source Over, non-antialiased clips that aren't
+//! Not covered yet: exact strokes wider than a hairline (see [`Canvas::stroke_path`]), shaders, blend modes other than Source Over, non-antialiased clips that aren't
 //! whole-pixel rectangles, and bitmaps wider or taller than 8191 pixels (Skia draws those in tiles).
 
 use crate::scan::{
     self,
     target::{Op, Write},
 };
-use crate::sk_path::SkPath;
+use crate::sk_path::{SkPath, Verb};
 use tiny_skia::{FillRule, IntRect};
 
 /// A premultiplied pixel, red, green, blue, alpha.
@@ -240,18 +240,18 @@ impl Canvas {
         self.pixels
     }
 
-    /// `SKCanvas.DrawPath(path, paint)` with a stroke paint. Close to Skia's, not exact yet:
+    /// `SKCanvas.DrawPath(path, paint)` with a stroke paint.
     ///
-    /// - An antialiased stroke no wider than a pixel is a hairline (`SkDrawTreatAsHairline`) with the paint's alpha
-    ///   scaled by the width as `SkDraw::drawPath` scales it. Its coverage comes from tiny-skia's port of Skia's
-    ///   hairline rasterizer (`SkScan_Antihair`), blended as the pairs it mostly blits.
-    /// - A wider stroke is the outline from tiny-skia's port of Skia's stroker (`SkStroke`), filled as Skia fills it
-    ///   (non-zero winding); its round joins and caps are quads where Skia's are conics.
+    /// - A stroke of width 0, or an antialiased one no wider than a pixel, is a hairline (`SkDrawTreatAsHairline`),
+    ///   the latter with the paint's alpha scaled by the width as `SkDraw::drawPath` scales it. It is drawn as Skia
+    ///   draws it, by the port of its hairline rasterizers ([`crate::scan`]), with the stroke's cap.
+    /// - A wider stroke is close to Skia's, not exact yet: the outline from tiny-skia's port of Skia's stroker
+    ///   (`SkStroke`), filled as Skia fills it (non-zero winding); its round joins and caps are quads where Skia's
+    ///   are conics.
     pub fn stroke_path(&mut self, path: &SkPath, stroke: &tiny_skia::Stroke, color: [u8; 4], anti_alias: bool) {
         if stroke.width.is_nan() || stroke.width < 0.0 || self.clipped_out() {
             return;
         }
-        let Some(flat) = path.to_path() else { return };
         if stroke.width == 0.0 || (anti_alias && stroke.width <= 1.0) {
             let alpha = if stroke.width == 0.0 || stroke.width == 1.0 {
                 color[3]
@@ -261,44 +261,48 @@ impl Canvas {
             if alpha == 0 {
                 return;
             }
-            let writes = self.hairline_writes(&flat, stroke, anti_alias);
-            self.apply(&writes, [color[0], color[1], color[2], alpha]);
+            let (writes, through_aa_clip) = self.hairline_writes(path, stroke.line_cap, anti_alias);
+            self.apply(&writes, [color[0], color[1], color[2], alpha], through_aa_clip);
             return;
         }
+        let Some(flat) = path.to_path() else { return };
         let Some(outline) = flat.stroke(stroke, 1.0) else { return };
         self.fill_path(&SkPath::from_path(&outline), FillRule::Winding, color, anti_alias);
     }
 
-    /// A hairline's coverage, from tiny-skia drawing it in opaque white onto a transparent pixmap over its bounds.
-    fn hairline_writes(&self, path: &tiny_skia::Path, stroke: &tiny_skia::Stroke, anti_alias: bool) -> Vec<Write> {
-        let b = path.bounds();
-        // Skia cuts a hairline at the clip outset by a pixel (`SkScan::AntiHairLineRgn`) and tiny-skia at its
-        // pixmap's edge, so the pixmap reaches a pixel past the canvas; what lands there is dropped.
-        let (l, t) = ((b.left().floor() as i64 - 2).max(-1), (b.top().floor() as i64 - 2).max(-1));
-        let (r, bt) = ((b.right().ceil() as i64 + 3).min(self.width as i64 + 1), (b.bottom().ceil() as i64 + 3).min(self.height as i64 + 1));
-        if l >= r || t >= bt {
-            return Vec::new();
+    /// A hairline's writes, and whether they go through the antialiased clip's blitter.
+    fn hairline_writes(&self, path: &SkPath, cap: tiny_skia::LineCap, anti_alias: bool) -> (Vec<Write>, bool) {
+        // `SkCanvas::onDrawPath` draws nothing for a path with a coordinate that isn't finite (`SkPath::isFinite`,
+        // each coordinate on its own: tiny-skia's `Point::is_finite` tests their product, which can overflow).
+        let ok = |q: &tiny_skia::Point| q.x.is_finite() && q.y.is_finite();
+        let finite = path.verbs.iter().all(|v| match v {
+            Verb::Move(p) | Verb::Line(p) => ok(p),
+            Verb::Quad(c, p) | Verb::Conic(c, p, _) => ok(c) && ok(p),
+            Verb::Cubic(c1, c2, p) => ok(c1) && ok(c2) && ok(p),
+            Verb::Close => true,
+        });
+        if !finite {
+            return (Vec::new(), false);
         }
-        let Some(mut pm) = tiny_skia::Pixmap::new((r - l) as u32, (bt - t) as u32) else { return Vec::new() };
-        let mut paint = tiny_skia::Paint::default();
-        paint.set_color_rgba8(255, 255, 255, 255);
-        paint.anti_alias = anti_alias;
-        let hair = tiny_skia::Stroke { width: 0.0, ..stroke.clone() };
-        pm.stroke_path(path, &paint, &hair, tiny_skia::Transform::from_translate(-l as f32, -t as f32), None);
-        let pw = pm.width() as i64;
-        pm.pixels()
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.alpha() != 0)
-            // The antialiased hairline mostly blits pairs (`blitAntiH2`, `blitAntiV2`); the aliased one blits runs.
-            .map(|(i, p)| Write {
-                x: (l + i as i64 % pw) as i32,
-                y: (t + i as i64 / pw) as i32,
-                alpha: p.alpha(),
-                op: if anti_alias { Op::Pair } else { Op::Run },
-            })
-            .filter(|w| w.x >= 0 && w.y >= 0 && (w.x as u32) < self.width && (w.y as u32) < self.height)
-            .collect()
+        let w = self.width;
+        match &self.clip {
+            Clip::Rect(r) => scan::hairline_writes(path, cap, anti_alias, self.width, self.height, *r, None),
+            Clip::Aa { bounds, alpha } => {
+                let bounds = *bounds;
+                let at = |x: i32, y: i32| alpha[(y as u32 * w + x as u32) as usize];
+                // `SkAAClip::quickContains`: the rectangle lies within the bounds, its top row is opaque across it,
+                // and the clip stores that row for every row down to the one below the rectangle (identical rows are
+                // stored once).
+                let contains = |r: IntRect| {
+                    if r.left() < bounds.left() || r.top() < bounds.top() || r.right() > bounds.right() || r.bottom() >= bounds.bottom() {
+                        return false;
+                    }
+                    let same = (r.top() + 1..=r.bottom()).all(|y| (bounds.left()..bounds.right()).all(|x| at(x, y) == at(x, r.top())));
+                    same && (r.left()..r.right()).all(|x| at(x, r.top()) == 255)
+                };
+                scan::hairline_writes(path, cap, anti_alias, self.width, self.height, bounds, Some(&contains))
+            }
+        }
     }
 
     /// `SKCanvas.Save`.
@@ -383,16 +387,17 @@ impl Canvas {
             Clip::Aa { bounds, .. } => (*bounds, true),
         };
         let writes = scan::fill_sk_path_writes(path, rule, false, anti_alias, self.width, self.height, clip_rect, through_aa_clip);
-        self.apply(&writes, color);
+        self.apply(&writes, color, through_aa_clip);
     }
 
-    /// Blends `writes` of `color` onto the pixels, through the clip.
-    fn apply(&mut self, writes: &[Write], color: [u8; 4]) {
+    /// Blends `writes` of `color` onto the pixels, through the clip: through an antialiased clip's blitter
+    /// (`SkAAClipBlitter`) when `through_aa_clip`, else straight (the writes lie where the clip is opaque).
+    fn apply(&mut self, writes: &[Write], color: [u8; 4], through_aa_clip: bool) {
         let solid = Solid::new(color);
         let w = self.width;
         let (clip_rect, aa_clip) = match &self.clip {
             Clip::Rect(r) => (*r, None),
-            Clip::Aa { bounds, alpha } => (*bounds, Some(alpha)),
+            Clip::Aa { bounds, alpha } => (*bounds, through_aa_clip.then_some(alpha)),
         };
         for &wr in writes {
             if wr.x < clip_rect.left() || wr.y < clip_rect.top() || wr.x >= clip_rect.right() || wr.y >= clip_rect.bottom() {
@@ -422,6 +427,25 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hairlines_with_huge_points_draw_as_skia_does() {
+        let hair = tiny_skia::Stroke { width: 0.0, ..Default::default() };
+        // Finite points whose product overflows are still drawn.
+        let mut c = Canvas::new(40, 40);
+        let mut p = SkPath::new();
+        p.move_to(1e20, 1e20);
+        p.line_to(10.0, 10.0);
+        c.stroke_path(&p, &hair, [0, 0, 0, 255], true);
+        assert!(c.pixels().iter().any(|px| px[3] != 0));
+        // A curve that subdivides into NaN points draws nothing, as on x64.
+        let mut c = Canvas::new(40, 40);
+        let mut p = SkPath::new();
+        p.move_to(-3e38, 0.0);
+        p.quad_to(3e38, 0.0, -3e38, 40.0);
+        c.stroke_path(&p, &hair, [0, 0, 0, 255], true);
+        assert!(c.pixels().iter().all(|px| px[3] == 0));
+    }
 
     #[test]
     fn an_empty_canvas_draws_nothing() {

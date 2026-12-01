@@ -5,6 +5,8 @@
 //! Ported from Skia (BSD-3-Clause, Copyright Google Inc. and The Android Open Source Project): `SkScan_AAAPath.cpp`,
 //! `SkAnalyticEdge.cpp`, `SkScan_SAAPath.cpp`, `SkScan_Path.cpp`, `SkEdge.cpp`, `SkEdgeBuilder.cpp`, `SkEdgeClipper.cpp`, `SkLineClipper.cpp`, `SkGeometry.cpp`,
 //! `SkPath.cpp` (convexity, `isRect`), `SkBlitter.cpp` and `SkTSort.h`, as of the m119 branch SkiaSharp 3.119 builds.
+//!
+//! Hairlines (strokes of width 0) are drawn by the port of Skia's hairline rasterizers in `hair`.
 
 mod aaa;
 mod builder;
@@ -12,6 +14,7 @@ mod cubics;
 mod edge;
 mod fixed;
 mod geometry;
+mod hair;
 mod path_info;
 mod saa;
 pub(crate) mod target;
@@ -360,4 +363,34 @@ fn coverage(path: &Path, facts: Facts, rule: FillRule, anti_alias: bool, width: 
         alpha: target.data,
         masked,
     })
+}
+
+/// Every write a hairline of `path` makes on a `width` x `height` device (`SkScan::AntiHairPath`,
+/// `SkScan::HairPath` and their square and round cap forms, as `SkDraw::drawPath` picks them for a stroke of width 0),
+/// in the order Skia's blitter gets them, with the call each came through. `clip` is the device clip's bounds;
+/// `aa_clip` is set when the clip is antialiased, and says whether it covers a rectangle fully
+/// (`SkAAClip::quickContains`). Also returns whether the blitter went through the antialiased clip's
+/// `SkAAClipBlitter`: Skia leaves it out when the clip holds everything the hairline can reach.
+pub(crate) fn hairline_writes(
+    path: &SkPath,
+    cap: tiny_skia::LineCap,
+    anti_alias: bool,
+    width: u32,
+    height: u32,
+    clip: IntRect,
+    aa_clip: Option<&dyn Fn(IntRect) -> bool>,
+) -> (Vec<target::Write>, bool) {
+    let (w, h) = (width.max(1).min(i32::MAX as u32) as i32, height.max(1).min(i32::MAX as u32) as i32);
+    let mut t = target::Target::log_only(w, h);
+    let bounds = hair::IRect { l: clip.left(), t: clip.top(), r: clip.right(), b: clip.bottom() };
+    let contains = |r: hair::IRect| match (aa_clip, IntRect::from_ltrb(r.l, r.t, r.r, r.b)) {
+        (Some(f), Some(r)) => f(r),
+        _ => false,
+    };
+    let rclip = match aa_clip {
+        None => hair::HairClip::Rect(bounds),
+        Some(_) => hair::HairClip::Aa { bounds, quick_contains: &contains },
+    };
+    let wrapped = hair::hair_path(path, cap, anti_alias, &rclip, &mut t);
+    (t.log.take().unwrap_or_default(), wrapped)
 }
