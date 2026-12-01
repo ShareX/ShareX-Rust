@@ -613,7 +613,7 @@ impl MonitorTestWindow {
             .flex()
             .items_center()
             .child(sharex_ui::controls::button_icon(i::CLOSE, 13.0, false, true, p))
-            .tip(tr(s::MonitorTestWindow_Close))
+            .button_tip(tr(s::MonitorTestWindow_Close))
             .on_click(cx.listener(|_, _, window, _| window.remove_window()));
         div()
             .id("monitor-panel")

@@ -743,7 +743,7 @@ impl ColorPickerWindow {
             .items_center()
             .justify_center()
             .child(button_icon(key, 16.0, false, true, p))
-            .tip(tip)
+            .button_tip(tip)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)))
     }
 

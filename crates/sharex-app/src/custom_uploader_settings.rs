@@ -1422,7 +1422,7 @@ impl CustomUploaderSettings {
             .px(px(7.0))
             .gap(px(4.0))
             .cursor_pointer()
-            .tip("Insert syntax token")
+            .button_tip("Insert syntax token")
             .child(icon(i::BRACES, 14.0, icon_fg))
             .child(icon(i::CHEVRON_DOWN, 10.0, chevron_fg))
             .on_click(cx.listener(move |this, _, window, cx| {

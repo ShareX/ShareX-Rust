@@ -137,9 +137,10 @@ impl RenderOnce for IconButton {
             .child(button_icon(self.icon, self.icon_size, self.active, !self.disabled, &p))
             // As in `DropdownButton`: toolbars of icon buttons open popups that note the press that closed them.
             .child(crate::dismiss::release_watcher());
-        // A disabled control shows no tooltip (`ToolTip.ShowOnDisabled` is off) but keeps its help text.
+        // A disabled control shows no tooltip (`ToolTip.ShowOnDisabled` is off) but keeps its help text. Its text is
+        // Regular, as on the C# app's `Button`.
         if let Some(text) = tooltip {
-            el = if self.disabled { crate::a11y::help_text(el, text) } else { el.tip(text) };
+            el = if self.disabled { crate::a11y::help_text(el, text) } else { el.button_tip(text) };
         }
         if !self.disabled {
             if let Some(f) = self.on_click {

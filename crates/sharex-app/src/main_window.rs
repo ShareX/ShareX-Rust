@@ -452,7 +452,7 @@ impl MainWindow {
             .child(
                 // `ToolTip.Tip="{Binding ThemeToggleText}"`: the only caption button with a tooltip.
                 caption("theme-toggle", tr(if is_dark { m::ApplicationSettingsWindow_Dark } else { m::ApplicationSettingsWindow_Light }), None)
-                    .tip(tr(if is_dark { m::ApplicationSettingsWindow_Dark } else { m::ApplicationSettingsWindow_Light }))
+                    .button_tip(tr(if is_dark { m::ApplicationSettingsWindow_Dark } else { m::ApplicationSettingsWindow_Light }))
                     .hover(move |s| s.bg(hover))
                     .child(sharex_ui::controls::button_icon(if is_dark { i::CAPTION_MOON } else { i::CAPTION_SUN }, 16.0, false, true, &p))
                     .on_click(cx.listener(|_, _, _, cx| crate::theme::toggle(cx))),
