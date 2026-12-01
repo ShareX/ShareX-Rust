@@ -244,12 +244,25 @@ impl Renderer {
         }
     }
 
+    /// The spotlights cover the whole image, so their fills run in bands of rows on the render thread pool, each band
+    /// moved up by its first row as tiny-skia moves paths and shaders onto the tiles of a large pixmap. The mask is
+    /// filled once over the whole target, as a curve cut at a band's edge would be divided differently and lit a
+    /// little differently. At 100% (exports, and Region Capture without display scaling) every pixel is the one the
+    /// whole target would draw. Zoomed, each band's pattern transform rounds its own way, so the blurred image is
+    /// sampled up to a level apart in some pixels of the view; that costs nothing visible and drawing it in one piece
+    /// took four times as long (a 3840 x 2160 image at 75%: 39 ms a frame against 9.4 ms, measured).
     fn draw_spotlights(&mut self, target: &mut Pixmap, document: &Document, source: &Arc<Pixmap>, spots: &[&&Annotation], view: View) {
         let image = document.image_rect();
-        let Some(outside) = tiny_skia::Rect::from_ltrb(image.left, image.top, image.right, image.bottom).map(tiny_skia::PathBuilder::from_rect) else { return };
+        let Some(outside) = tiny_skia::Rect::from_ltrb(image.left, image.top, image.right, image.bottom)
+            .map(tiny_skia::PathBuilder::from_rect)
+            .and_then(|p| p.transform(view.transform))
+        else {
+            return;
+        };
         // The lit areas are the union of all spotlights, so overlapping ones stay lit together: they are filled into a
         // mask that is then inverted to cover everything outside them.
-        let Some(mut mask) = tiny_skia::Mask::new(target.width(), target.height()) else { return };
+        let (w, h) = (target.width(), target.height());
+        let Some(mut mask) = Mask::new(w, h) else { return };
         let mut darken = 0u8;
         let mut blur = 0.0f32;
         for a in spots {
@@ -262,16 +275,26 @@ impl Renderer {
             }
         }
         mask.invert();
-        if blur > 0.0 {
-            let blurred = self.blurred(source, blur);
-            let paint = Paint {
-                shader: Pattern::new(blurred.as_ref().as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, Transform::identity()),
-                anti_alias: true,
-                ..Default::default()
-            };
-            target.fill_path(&outside, &paint, FillRule::Winding, view.transform, Some(&mask));
+        let blurred = (blur > 0.0).then(|| self.blurred(source, blur));
+        fn pattern(blurred: &Pixmap, transform: Transform) -> Paint<'_> {
+            Paint { shader: Pattern::new(blurred.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, transform), anti_alias: true, ..Default::default() }
         }
-        target.fill_path(&outside, &solid(Rgba8::BLACK.with_alpha(darken)), FillRule::Winding, view.transform, Some(&mask));
+        let darken = solid(Rgba8::BLACK.with_alpha(darken));
+        effects::par_bands(target.data_mut(), w as usize * 4, h as usize, (w * h) as usize, |first, rows| {
+            let rows_in_band = (rows.len() / (w as usize * 4)) as u32;
+            let lit = &mask.data()[first * w as usize..][..(rows_in_band * w) as usize];
+            let (Some(mut band), Some(mask)) = (
+                tiny_skia::PixmapMut::from_bytes(rows, w, rows_in_band),
+                tiny_skia::IntSize::from_wh(w, rows_in_band).and_then(|size| Mask::from_vec(lit.to_vec(), size)),
+            ) else {
+                return;
+            };
+            let shift = Transform::from_translate(0.0, -(first as f32));
+            if let Some(blurred) = &blurred {
+                band.fill_path(&outside, &pattern(blurred, view.transform), FillRule::Winding, shift, Some(&mask));
+            }
+            band.fill_path(&outside, &darken, FillRule::Winding, shift, Some(&mask));
+        });
     }
 
     fn draw_annotation(&mut self, target: &mut Pixmap, source: &Arc<Pixmap>, a: &Annotation, view: View, step_radius: &dyn Fn(&Annotation) -> f32) {
@@ -832,6 +855,67 @@ mod tests {
                 r.draw(&mut actual, &e.document, [&a], view, &|a| e.step_radius(a));
                 let differ = expected.pixels().iter().zip(actual.pixels()).filter(|(x, y)| x != y).count();
                 assert_eq!(differ, 0, "{:?} at scale {}: {differ} pixels differ", a.tool, view.scale);
+            }
+        }
+    }
+
+    /// The spotlights drawn as they were before they were drawn in bands: the mask and both fills over the whole
+    /// target at once.
+    fn whole_target_spotlights(r: &mut Renderer, target: &mut Pixmap, document: &Document, spots: &[&Annotation], view: View) {
+        let source = r.source(&document.image);
+        let image = document.image_rect();
+        let outside = tiny_skia::PathBuilder::from_rect(tiny_skia::Rect::from_ltrb(image.left, image.top, image.right, image.bottom).unwrap());
+        let mut mask = Mask::new(target.width(), target.height()).unwrap();
+        let (mut darken, mut blur) = (0u8, 0.0f32);
+        for a in spots {
+            if let Kind::Spotlight { darken_opacity, blur: b, ellipse } = a.kind {
+                darken = darken.max(darken_opacity);
+                blur = blur.max(b);
+                if let Some(p) = region_path(a.rect(), ellipse) {
+                    mask.fill_path(&p, FillRule::Winding, true, view.transform);
+                }
+            }
+        }
+        mask.invert();
+        if blur > 0.0 {
+            let blurred = r.blurred(&source, blur);
+            let paint = Paint { shader: Pattern::new(blurred.as_ref().as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, 1.0, Transform::identity()), anti_alias: true, ..Default::default() };
+            target.fill_path(&outside, &paint, FillRule::Winding, view.transform, Some(&mask));
+        }
+        target.fill_path(&outside, &solid(Rgba8::BLACK.with_alpha(darken)), FillRule::Winding, view.transform, Some(&mask));
+    }
+
+    #[test]
+    fn banded_spotlights_match_the_whole_target() {
+        // Large enough to draw in bands on the thread pool: two overlapping spotlights, one an ellipse, at 100% with and
+        // without a whole-pixel offset, zoomed in and out with fractional offsets, with and without blur.
+        let image = RgbaImage::from_fn(900, 700, |x, y| image::Rgba([(x * 7 % 256) as u8, (y * 5 % 256) as u8, ((x ^ y) % 256) as u8, 255]));
+        let document = Document::new(image);
+        let views = [
+            View::identity(),
+            View { transform: Transform::from_translate(-7.0, 12.0), scale: 1.0 },
+            View { transform: Transform::from_row(1.5, 0.0, 0.0, 1.5, -7.3, -4.6), scale: 1.5 },
+            View { transform: Transform::from_row(0.75, 0.0, 0.0, 0.75, 12.25, 30.5), scale: 0.75 },
+        ];
+        for blur in [0.0, 6.0] {
+            let mut spots = Vec::new();
+            for (start, end, ellipse) in [(Point::new(120.5, 80.0), Point::new(520.0, 390.25), false), (Point::new(400.0, 300.0), Point::new(780.0, 640.0), true)] {
+                let mut a = Annotation::new(EditorTool::Spotlight, Kind::Spotlight { darken_opacity: 180, blur, ellipse }, start);
+                a.end = end;
+                spots.push(a);
+            }
+            for view in views {
+                let mut r = Renderer::new();
+                let mut expected = Pixmap::new(1000, 800).unwrap();
+                expected.fill(Color::from_rgba8(30, 160, 90, 255));
+                let mut actual = expected.clone();
+                whole_target_spotlights(&mut r, &mut expected, &document, &spots.iter().collect::<Vec<_>>(), view);
+                r.draw(&mut actual, &document, &spots, view, &|_| 0.0);
+                let channels = |p: &tiny_skia::PremultipliedColorU8| [p.red(), p.green(), p.blue(), p.alpha()];
+                let apart = expected.pixels().iter().zip(actual.pixels()).map(|(x, y)| channels(x).iter().zip(channels(y)).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0)).max().unwrap_or(0);
+                // At 100% every pixel; zoomed, the blurred image may be sampled a level apart.
+                let allowed = if view.scale == 1.0 || blur == 0.0 { 0 } else { 1 };
+                assert!(apart <= allowed, "blur {blur} at scale {}: pixels {apart} levels apart", view.scale);
             }
         }
     }
