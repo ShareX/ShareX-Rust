@@ -9,8 +9,10 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-# UI. GPUI Kit pins the exact GPUI snapshot it was built against; pin GPUI Kit exactly as well.
-gpui = { package = "gpui-kit", version = "=0.10.0", default-features = false, features = ["component"] }
+# UI. GPUI Kit pins the exact GPUI snapshot it was built against; pin GPUI Kit exactly as well. With its default
+# features off, the engine (`gpui-pre`) and Linux X11 (`x11`) must be asked for. Its source, for debugging:
+# docs/rust/DEVELOPMENT.md, "GPUI Kit source".
+gpui = { package = "gpui-kit", version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "x11"] }
 
 # Internal crates.
 sharex-theme = { path = "crates/sharex-theme" }
@@ -69,6 +71,11 @@ dirs = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+
+# GPUI's Linux crate, kept on the first Wayland seat: with a second one, ShareX ignored the keyboard and mouse
+# (docs/rust/DEPENDENCIES.md). Drop this when a gpui-pre release fixes Zed's issue 66735.
+[patch.crates-io]
+gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux", rev = "4a9e3cc6a11aab14259025462553d487041f4298" }
 
 [profile.dev]
 # GPUI is slow in unoptimized builds; optimize dependencies but keep our own crates fast to compile.

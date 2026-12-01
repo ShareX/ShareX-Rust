@@ -476,6 +476,16 @@ impl Platform for CursorPlatform {
     fn update_jump_list(&self, menus: Vec<MenuItem>, entries: Vec<SmallVec<[PathBuf; 2]>>) -> Task<Vec<SmallVec<[PathBuf; 2]>>> {
         self.inner.update_jump_list(menus, entries)
     }
+    // The three below have defaults in the trait, so leaving one out would still build and hide GPUI's own answer.
+    fn debug_state(&self) -> serde_json::Value {
+        self.inner.debug_state()
+    }
+    fn text_scale_factor(&self) -> f32 {
+        self.inner.text_scale_factor()
+    }
+    fn on_text_scale_factor_change(&self, callback: Box<dyn FnMut()>) {
+        self.inner.on_text_scale_factor_change(callback)
+    }
     fn on_app_menu_action(&self, callback: Box<dyn FnMut(&dyn Action)>) {
         self.inner.on_app_menu_action(callback)
     }
@@ -506,7 +516,7 @@ impl Platform for CursorPlatform {
     fn show_system_notification(&self, notification: SystemNotification) {
         self.inner.show_system_notification(notification)
     }
-    fn dismiss_system_notification(&self, tag: &str) {
+    fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
         self.inner.dismiss_system_notification(tag)
     }
     fn on_system_notification_response(&self, callback: Box<dyn FnMut(SystemNotificationResponse)>) {

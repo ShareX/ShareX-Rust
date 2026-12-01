@@ -57,7 +57,7 @@ use gpui::{
     point, px, size, AnyElement, App, AppContext as _, AvailableSpace, Bounds, DispatchPhase, Element, ElementId, Entity,
     FocusHandle, Focusable as _, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement,
     IntoElement, KeyUpEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, PlatformInput, Point, SharedString, Size, Style, Window,
+    Pixels, PlatformInput, Point, RenderOnce, SharedString, Size, Style, Styled, Window,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -440,14 +440,6 @@ pub struct FrameTarget {
     drop_down: f32,
 }
 
-impl IntoElement for FrameTarget {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for FrameTarget {
     type RequestLayoutState = ();
     type PrepaintState = (Hitbox, Rc<RefCell<Option<Link>>>);
@@ -590,6 +582,28 @@ fn frame_press(slot: gpui::WeakEntity<Slot>, target: Target, input: Bounds<Pixel
     })
 }
 
+/// An `Input` or a `Textarea` that paints its text in the colour of the box around it: [`inherit_text_color`].
+#[derive(IntoElement)]
+pub struct InheritedText<E: Styled + IntoElement + 'static>(E);
+
+impl<E: Styled + IntoElement + 'static> RenderOnce for InheritedText<E> {
+    fn render(mut self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        if self.0.style().text.color.is_none() {
+            let inherited = window.text_style().color;
+            self.0 = self.0.text_color(inherited);
+        }
+        self.0
+    }
+}
+
+/// Since 0.11, GPUI Kit paints an `Input`'s and a `Textarea`'s text in its own theme's foreground
+/// (longbridge/gpui-kit#4051). ShareX colours the box around each text box and leaves the kit's theme light, so that
+/// text is near black on the dark theme. This gives the element the inherited colour, unless it sets one itself.
+/// [`input`] and [`textarea`] do it; a text box built without them needs it.
+pub fn inherit_text_color<E: Styled + IntoElement + 'static>(element: E) -> InheritedText<E> {
+    InheritedText(element)
+}
+
 /// A text box with ShareX's context flyout: [`input`] or [`textarea`].
 pub struct TextBoxMenu {
     child: Option<Box<dyn FnOnce(Rc<dyn Fn(&mut Window, &mut App)>) -> AnyElement>>,
@@ -601,25 +615,23 @@ pub struct TextBoxMenu {
 /// An `Input` with the text box flyout.
 pub fn input(input: Input, state: &Entity<InputState>) -> TextBoxMenu {
     TextBoxMenu::new(Target::new(state), move |open| {
-        input
-            .context_menu(move |menu, window, cx| {
-                open(window, cx);
-                // The empty native menu isn't shown.
-                menu
-            })
-            .into_any_element()
+        inherit_text_color(input.context_menu(move |menu, window, cx| {
+            open(window, cx);
+            // The empty native menu isn't shown.
+            menu
+        }))
+        .into_any_element()
     })
 }
 
 /// A `Textarea` with the text box flyout.
 pub fn textarea(textarea: Textarea, state: &Entity<TextareaState>) -> TextBoxMenu {
     TextBoxMenu::new(Target::new(state), move |open| {
-        textarea
-            .context_menu(move |menu, window, cx| {
-                open(window, cx);
-                menu
-            })
-            .into_any_element()
+        inherit_text_color(textarea.context_menu(move |menu, window, cx| {
+            open(window, cx);
+            menu
+        }))
+        .into_any_element()
     })
 }
 
@@ -643,14 +655,6 @@ impl TextBoxMenu {
     /// closes it. An entry inserts its pattern where the selection starts and gives the box the focus (`InsertText`).
     pub fn code_menu(mut self, entries: Vec<CodeEntry>) -> Self {
         self.kind = Kind::Code(Rc::new(entries));
-        self
-    }
-}
-
-impl IntoElement for TextBoxMenu {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
         self
     }
 }

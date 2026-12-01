@@ -8,6 +8,7 @@ pub mod background;
 pub mod effects;
 pub mod scan;
 pub mod shapes;
+pub mod sk_path;
 mod sys;
 pub mod text;
 

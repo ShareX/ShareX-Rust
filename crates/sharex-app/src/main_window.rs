@@ -96,8 +96,13 @@ pub struct MainWindow {
 /// `ApplicationInfo.Title` with "Rust" after the name, so the port is easy to tell from the C# ShareX:
 /// `ShareX Rust 22.4 Dev Portable`.
 pub fn title(cx: &App) -> String {
+    title_for(AppState::get(cx).paths.portable)
+}
+
+/// [`title`] before the app state exists.
+pub(crate) fn title_for(portable: bool) -> String {
     let mut t = String::from("ShareX Rust 22.4 Dev");
-    if AppState::get(cx).paths.portable {
+    if portable {
         t.push_str(" Portable");
     }
     t
