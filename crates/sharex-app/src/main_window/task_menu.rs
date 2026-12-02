@@ -585,7 +585,7 @@ pub(super) enum MenuPlace {
     /// Its top-left at this point (`PlacementMode.Pointer`).
     At(Point<Pixels>),
     /// Its top-left at the lower-left corner of these bounds, or its bottom-left at their top-left when it fits better
-    /// above them, so it never covers them.
+    /// above them; a menu that fits on neither side is then moved into the window, over them.
     Below(Bounds<Pixels>),
 }
 
