@@ -221,6 +221,28 @@ impl SkPath {
         SkPath { verbs, last_move: self.last_move.map(m), needs_move: self.needs_move }
     }
 
+    /// The path through an affine matrix (`SkPath::transform`, as `SkCanvas` maps a path to the device): each point
+    /// mapped as `SkMatrix::Affine_vpts` does, `(x * sx + y * kx) + tx`, conic weights kept.
+    pub fn transformed(&self, ts: tiny_skia::Transform) -> SkPath {
+        if ts.is_identity() {
+            return self.clone();
+        }
+        let m = |p: Point| pt(p.x * ts.sx + p.y * ts.kx + ts.tx, p.y * ts.sy + p.x * ts.ky + ts.ty);
+        let verbs = self
+            .verbs
+            .iter()
+            .map(|v| match *v {
+                Verb::Move(p) => Verb::Move(m(p)),
+                Verb::Line(p) => Verb::Line(m(p)),
+                Verb::Quad(c, p) => Verb::Quad(m(c), m(p)),
+                Verb::Conic(c, p, w) => Verb::Conic(m(c), m(p), w),
+                Verb::Cubic(a, b, p) => Verb::Cubic(m(a), m(b), m(p)),
+                Verb::Close => Verb::Close,
+            })
+            .collect();
+        SkPath { verbs, last_move: self.last_move.map(m), needs_move: self.needs_move }
+    }
+
     /// `SkPath::countPoints`: a move's point, a line's end, a quad's and a conic's two and a cubic's three.
     pub fn count_points(&self) -> usize {
         self.verbs
