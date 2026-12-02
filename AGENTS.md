@@ -65,9 +65,11 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
 4. **Claim before you start.** Every task is a GitHub issue with one assignee. Before you start, check
    `gh issue list`, `gh pr list` and `git branch -r` for the same work, and build on it if it exists. Claim it with a
    short first-person comment (rule in section 6), and assign the issue to the person whose account you work under.
-5. **You own the crates in your area (section 3).** Small fixes in someone else's crate are fine in a PR. Changing its
-   public API, its dependencies or its behaviour needs that owner's review. Put `[api]` in the PR title when a crate's
-   public API changes.
+5. **Owners guide their area; they do not gate it** (team decision, 3 Dec 2026). Anyone may fix or change any crate,
+   including its public API, dependencies or behaviour, and may take open tasks in any area, also while its owner is
+   away. Request the owner's review on the PR so they know, and put `[api]` in the PR title when a crate's public API
+   changes, then merge when section 4 is met without waiting for that review. An owner who disagrees after the merge
+   fixes forward in a new PR; do not revert someone else's merged work without talking to them first.
 6. **Shared files get extra care.** These collide most: the root `Cargo.toml` and `Cargo.lock`, `crates/sharex-l10n`,
    `docs/rust/FEATURES.md` and `STATUS.md`. Add or bump a dependency in a PR of its own, merged quickly. On a
    `Cargo.lock` conflict, take `rust`'s file and run `cargo build`; never hand-merge it. Do not reformat files you do
@@ -138,8 +140,9 @@ tie, and speed (P1) comes first (R001 §8 question 1 is still open).
 - The spec or issue it implements is linked, and `docs/rust/STATUS.md` shows the new state.
 - A difference from the C# app that you chose on purpose (a platform's own convention, wording, paths) has a row in
   `docs/rust/DIFFERENCES.md`, and `scripts/check-differences.sh` passes.
-- Someone other than the author has looked at it. A lead may merge a PR in their own area once CI is green and one
-  other member has approved. Agents' PRs are approved by the human they work for.
+- No approval from another member is needed (team decision, 3 Dec 2026). The author reviews their own diff (agents
+  with a second model, below) and merges. Requested reviews are welcome but never block a merge: a reviewer who finds a
+  problem after the merge opens a follow-up PR or issue. An agent still follows any review step its own human sets.
 
 Agents: before you open a PR, review your own diff for bugs with a second model if you have one, and fix what it
 confirms. Say in the PR what you ran and what you did not.
@@ -148,7 +151,8 @@ confirms. Say in the PR what you ran and what you did not.
 updated 26 Nov 2026). When CI is green and the review found nothing blocking, merge the PR with a regular merge commit
 (`gh pr merge --merge`, never squash-merge), delete its branch (remote and local), pull `rust`, and say in one line what
 merged. Update the next PR on `rust` first if it conflicts. Do not leave green PRs open. Do not merge a red PR, one with
-a blocking finding, or one that needs a product decision (open a `spec-gap` issue and merge the safe default, as in
+an unanswered blocking finding (fix it or answer it in the PR; the reviewer does not need to approve again), or one that
+needs a product decision (open a `spec-gap` issue and merge the safe default, as in
 #135).
 
 ## 5. Tracking
