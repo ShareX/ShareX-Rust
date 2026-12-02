@@ -19,7 +19,7 @@ pub enum Verb {
 }
 
 /// `SK_ScalarRoot2Over2`, the weight of a quarter circle's conic.
-const ROOT2_OVER2: f32 = std::f32::consts::FRAC_1_SQRT_2;
+pub(crate) const ROOT2_OVER2: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 /// A path as Skia builds it (`SkPath`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -35,17 +35,17 @@ fn pt(x: f32, y: f32) -> Point {
 }
 
 /// `SK_ScalarNearlyZero`.
-const NEARLY_ZERO: f32 = 1.0 / 4096.0;
+pub(crate) const NEARLY_ZERO: f32 = 1.0 / 4096.0;
 
 /// An affine `SkMatrix`: `x' = x * sx + y * kx + tx`, `y' = x * ky + y * sy + ty`.
 #[derive(Clone, Copy, Debug)]
-struct Affine {
-    sx: f32,
-    kx: f32,
-    tx: f32,
-    ky: f32,
-    sy: f32,
-    ty: f32,
+pub(crate) struct Affine {
+    pub(crate) sx: f32,
+    pub(crate) kx: f32,
+    pub(crate) tx: f32,
+    pub(crate) ky: f32,
+    pub(crate) sy: f32,
+    pub(crate) ty: f32,
 }
 
 impl Affine {
@@ -107,7 +107,7 @@ mod arc_tests {
 
 /// `SkConic::BuildUnitArc`: the arc from the unit vector `start` to `stop` (counter-clockwise when `ccw`) as up to
 /// five conics, mapped through `user`; none when the vectors coincide.
-fn build_unit_arc(start: Point, stop: Point, ccw: bool, user: &Affine) -> Vec<([Point; 3], f32)> {
+pub(crate) fn build_unit_arc(start: Point, stop: Point, ccw: bool, user: &Affine) -> Vec<([Point; 3], f32)> {
     let x = start.x * stop.x + start.y * stop.y;
     let mut y = start.x * stop.y - start.y * stop.x;
     let abs_y = y.abs();
@@ -238,11 +238,17 @@ impl SkPath {
 
     /// `addRect(rect, kCW, start)` (`SKPath.AddRect` starts at 0).
     pub fn add_rect(&mut self, l: f32, t: f32, r: f32, b: f32, start: usize) {
+        self.add_rect_dir(l, t, r, b, false, start);
+    }
+
+    /// `addRect(rect, dir, start)`: counter-clockwise when `ccw` (`SkPath_RectPointIterator`).
+    pub fn add_rect_dir(&mut self, l: f32, t: f32, r: f32, b: f32, ccw: bool, start: usize) {
         let pts = Self::rect_points(l, t, r, b);
+        let step = if ccw { 3 } else { 1 };
         let p = pts[start % 4];
         self.move_to(p.x, p.y);
         for i in 1..4 {
-            let p = pts[(start + i) % 4];
+            let p = pts[(start + i * step) % 4];
             self.line_to(p.x, p.y);
         }
         self.close();
@@ -250,13 +256,21 @@ impl SkPath {
 
     /// `addOval(oval, kCW, start)` (`SKPath.AddOval` starts at 1): four conics of weight √2/2.
     pub fn add_oval(&mut self, l: f32, t: f32, r: f32, b: f32, start: usize) {
+        self.add_oval_dir(l, t, r, b, false, start);
+    }
+
+    /// `addOval(oval, dir, start)`: the corners' iterator runs one behind the oval's, so it starts one later
+    /// counter-clockwise.
+    pub fn add_oval_dir(&mut self, l: f32, t: f32, r: f32, b: f32, ccw: bool, start: usize) {
         let (cx, cy) = (midpoint(l, r), midpoint(t, b));
         let oval = [pt(cx, t), pt(r, cy), pt(cx, b), pt(l, cy)];
         let rect = Self::rect_points(l, t, r, b);
+        let step = if ccw { 3 } else { 1 };
+        let rect_start = start + usize::from(ccw);
         let p = oval[start % 4];
         self.move_to(p.x, p.y);
         for i in 1..=4 {
-            let (c, p) = (rect[(start + i) % 4], oval[(start + i) % 4]);
+            let (c, p) = (rect[(rect_start + i * step) % 4], oval[(start + i * step) % 4]);
             self.conic_to(c.x, c.y, p.x, p.y, ROOT2_OVER2);
         }
         self.close();
@@ -342,12 +356,227 @@ impl SkPath {
         }
     }
 
-    /// The last point the path stores.
-    fn last_point(&self) -> Option<Point> {
+    /// The last point the path stores (`getLastPt`).
+    pub(crate) fn last_point(&self) -> Option<Point> {
         self.verbs.iter().rev().find_map(|v| match *v {
             Verb::Move(p) | Verb::Line(p) | Verb::Quad(_, p) | Verb::Conic(_, p, _) | Verb::Cubic(_, _, p) => Some(p),
             Verb::Close => None,
         })
+    }
+
+    /// `setLastPt`: the last point the path stores moved to (`x`, `y`), or a move there on a path without points.
+    pub(crate) fn set_last_pt(&mut self, x: f32, y: f32) {
+        let p = pt(x, y);
+        let Some(v) = self.verbs.iter_mut().rev().find(|v| !matches!(v, Verb::Close)) else {
+            self.move_to(x, y);
+            return;
+        };
+        match v {
+            Verb::Move(q) => {
+                // The move a later verb starts from is this point (`fLastMoveToIndex`).
+                *q = p;
+                self.last_move = Some(p);
+            }
+            Verb::Line(q) | Verb::Quad(_, q) | Verb::Conic(_, q, _) | Verb::Cubic(_, _, q) => *q = p,
+            Verb::Close => unreachable!(),
+        }
+    }
+
+    /// Whether every coordinate is finite (`SkPath::isFinite`).
+    pub fn is_finite(&self) -> bool {
+        let ok = |q: &Point| q.x.is_finite() && q.y.is_finite();
+        self.verbs.iter().all(|v| match v {
+            Verb::Move(p) | Verb::Line(p) => ok(p),
+            Verb::Quad(c, p) | Verb::Conic(c, p, _) => ok(c) && ok(p),
+            Verb::Cubic(c1, c2, p) => ok(c1) && ok(c2) && ok(p),
+            Verb::Close => true,
+        })
+    }
+
+    /// The points the path stores, in order (`SkPathRef::points`).
+    pub(crate) fn points(&self) -> Vec<Point> {
+        let mut out = Vec::with_capacity(self.count_points());
+        for v in &self.verbs {
+            match *v {
+                Verb::Move(p) | Verb::Line(p) => out.push(p),
+                Verb::Quad(c, p) | Verb::Conic(c, p, _) => out.extend([c, p]),
+                Verb::Cubic(c1, c2, p) => out.extend([c1, c2, p]),
+                Verb::Close => {}
+            }
+        }
+        out
+    }
+
+    /// `isZeroLengthSincePoint`: whether the points from index `start` on are all the first of them.
+    pub(crate) fn is_zero_length_since_point(&self, start: usize) -> bool {
+        let pts = self.points();
+        let Some(rest) = pts.get(start..) else { return true };
+        match rest.split_first() {
+            Some((first, others)) if !others.is_empty() => others.iter().all(|p| p == first),
+            _ => true,
+        }
+    }
+
+    /// `reversePathTo`: the last contour of `other` walked backwards from its end, each segment to its start, the
+    /// contour's last point itself left out (the caller is already there).
+    pub(crate) fn reverse_path_to(&mut self, other: &SkPath) {
+        let verbs = &other.verbs;
+        for i in (0..verbs.len()).rev() {
+            // The point the verb starts from: the last point stored before it.
+            let start = || {
+                verbs[..i].iter().rev().find_map(|v| match *v {
+                    Verb::Move(p) | Verb::Line(p) | Verb::Quad(_, p) | Verb::Conic(_, p, _) | Verb::Cubic(_, _, p) => Some(p),
+                    Verb::Close => None,
+                })
+            };
+            match verbs[i] {
+                Verb::Move(_) => return,
+                Verb::Line(_) => {
+                    let s = start().unwrap_or_default();
+                    self.line_to(s.x, s.y);
+                }
+                Verb::Quad(c, _) => {
+                    let s = start().unwrap_or_default();
+                    self.quad_to(c.x, c.y, s.x, s.y);
+                }
+                Verb::Conic(c, _, w) => {
+                    let s = start().unwrap_or_default();
+                    self.conic_to(c.x, c.y, s.x, s.y, w);
+                }
+                Verb::Cubic(c1, c2, _) => {
+                    let s = start().unwrap_or_default();
+                    self.cubic_to(c2.x, c2.y, c1.x, c1.y, s.x, s.y);
+                }
+                Verb::Close => {}
+            }
+        }
+    }
+
+    /// `addPath(other)` in `kAppend_AddPathMode` without a matrix: its verbs appended as they are, its last move the
+    /// one a later verb starts from.
+    pub(crate) fn add_path(&mut self, other: &SkPath) {
+        if other.verbs.is_empty() {
+            return;
+        }
+        self.verbs.extend_from_slice(&other.verbs);
+        self.last_move = other.last_move;
+        self.needs_move = other.needs_move;
+    }
+
+    /// `addPoly(pts, close)`: a move to the first point, lines to the rest, and a close when asked.
+    pub(crate) fn add_poly(&mut self, pts: &[Point], close: bool) {
+        let Some((first, rest)) = pts.split_first() else { return };
+        self.move_to(first.x, first.y);
+        for p in rest {
+            self.line_to(p.x, p.y);
+        }
+        if close {
+            self.close();
+        }
+    }
+
+    /// `isRect(&rect, &isClosed, &direction)` (`SkPathPriv::IsRectContour` without `allowPartial`): the rectangle
+    /// as (left, top, right, bottom), whether it is closed, and whether it runs counter-clockwise.
+    pub(crate) fn is_rect(&self) -> Option<([f32; 4], bool, bool)> {
+        // Directions: 0x1 set for a horizontal side, 0x2 for one moving right or down.
+        let make_dir = |dx: f32, dy: f32| (i32::from(dx != 0.0)) | (i32::from(dx > 0.0 || dy > 0.0) << 1);
+        let mut corners = 0usize;
+        let mut line_start = pt(0.0, 0.0);
+        let mut first_pt: Option<Point> = None;
+        let mut last_pt: Option<Point> = None;
+        let mut first_corner = pt(0.0, 0.0);
+        let mut third_corner = pt(0.0, 0.0);
+        let mut directions = [-1i32; 5];
+        let mut closed_or_moved = false;
+        let mut auto_close = false;
+        for v in &self.verbs {
+            let (line_end, is_close) = match *v {
+                Verb::Close => {
+                    auto_close = true;
+                    (first_pt?, true)
+                }
+                Verb::Line(p) => {
+                    last_pt = Some(p);
+                    (p, false)
+                }
+                Verb::Quad(..) | Verb::Conic(..) | Verb::Cubic(..) => return None,
+                Verb::Move(p) => {
+                    if corners == 0 {
+                        first_pt = Some(p);
+                    } else {
+                        let (f, l) = (first_pt?, last_pt?);
+                        if (f.x - l.x) != 0.0 && (f.y - l.y) != 0.0 {
+                            return None;
+                        }
+                    }
+                    line_start = p;
+                    closed_or_moved = true;
+                    continue;
+                }
+            };
+            let (dx, dy) = (line_end.x - line_start.x, line_end.y - line_start.y);
+            if dx != 0.0 && dy != 0.0 {
+                return None;
+            }
+            if !(dx.is_finite() && dy.is_finite()) {
+                return None;
+            }
+            if line_start == line_end {
+                continue;
+            }
+            let next = make_dir(dx, dy);
+            if corners == 0 {
+                directions[0] = next;
+                corners = 1;
+                closed_or_moved = false;
+                line_start = line_end;
+                continue;
+            }
+            if closed_or_moved {
+                return None;
+            }
+            if auto_close && next == directions[0] {
+                continue;
+            }
+            closed_or_moved = auto_close;
+            if directions[corners - 1] == next {
+                if corners == 3 && !is_close {
+                    third_corner = line_end;
+                }
+                line_start = line_end;
+                continue;
+            }
+            directions[corners] = next;
+            corners += 1;
+            match corners {
+                2 => first_corner = line_start,
+                3 => {
+                    if (directions[0] ^ directions[2]) != 2 {
+                        return None;
+                    }
+                    third_corner = line_end;
+                }
+                4 => {
+                    if (directions[1] ^ directions[3]) != 2 {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+            line_start = line_end;
+        }
+        if !(3..=4).contains(&corners) {
+            return None;
+        }
+        let (f, l) = (first_pt?, last_pt?);
+        if (f.x - l.x) != 0.0 && (f.y - l.y) != 0.0 {
+            return None;
+        }
+        // `SkRect::set(p0, p1)`: sorted.
+        let (a, b) = (first_corner, third_corner);
+        let rect = [a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)];
+        let ccw = directions[0] != ((directions[1] + 1) & 3);
+        Some((rect, auto_close, ccw))
     }
 
     /// `addCircle(x, y, r, kCW)` (`SKPath.AddCircle`, `SKCanvas.DrawCircle`): the oval from 1, nothing for a radius
@@ -362,13 +591,20 @@ impl SkPath {
     /// else `SkRRect::setRectXY` then `addRRect(rrect, kCW, 6)`: radii too large for a side are scaled down together,
     /// a zero radius is the rectangle from 3 and radii that fill it the oval from 3.
     pub fn add_round_rect(&mut self, l: f32, t: f32, r: f32, b: f32, rx: f32, ry: f32) {
+        self.add_round_rect_dir(l, t, r, b, rx, ry, false);
+    }
+
+    /// `addRoundRect(rect, rx, ry, dir)`: as [`SkPath::add_round_rect`], counter-clockwise when `ccw`, from
+    /// `addRRect`'s start index for the direction (6 clockwise, 7 counter-clockwise).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_round_rect_dir(&mut self, l: f32, t: f32, r: f32, b: f32, rx: f32, ry: f32, ccw: bool) {
         if rx < 0.0 || ry < 0.0 {
             return;
         }
         let (l, t, r, b) = (l.min(r), t.min(b), l.max(r), t.max(b));
         let (w, h) = (r - l, b - t);
         if !(w > 0.0 && h > 0.0) {
-            self.add_rect(l, t, r, b, 3);
+            self.add_rect_dir(l, t, r, b, ccw, if ccw { 0 } else { 3 });
             return;
         }
         let (mut xr, mut yr) = if rx.is_finite() && ry.is_finite() { (rx, ry) } else { (0.0, 0.0) };
@@ -378,15 +614,15 @@ impl SkPath {
             yr *= scale;
         }
         if xr <= 0.0 || yr <= 0.0 {
-            self.add_rect(l, t, r, b, 3);
+            self.add_rect_dir(l, t, r, b, ccw, if ccw { 0 } else { 3 });
             return;
         }
         if xr >= w * 0.5 && yr >= h * 0.5 {
-            self.add_oval(l, t, r, b, 3);
+            self.add_oval_dir(l, t, r, b, ccw, 3);
             return;
         }
-        // `SkPath_RRectPointIterator` from 6 and `SkPath_RectPointIterator` from 3: clockwise from an even index it
-        // starts with a line, then a line and a conic, four times.
+        // `SkPath_RRectPointIterator` from 6 (7 counter-clockwise) and `SkPath_RectPointIterator` from 3 (0): from
+        // either start it begins with a line, then a line and a conic, four times.
         let pts = [
             pt(l + xr, t),
             pt(r - xr, t),
@@ -398,13 +634,13 @@ impl SkPath {
             pt(l, t + yr),
         ];
         let corners = Self::rect_points(l, t, r, b);
-        let (mut ri, mut ci) = (6usize, 3usize);
+        let (mut ri, mut ci, rstep, cstep) = if ccw { (7usize, 0usize, 7, 3) } else { (6usize, 3usize, 1, 1) };
         self.move_to(pts[ri].x, pts[ri].y);
         for _ in 0..4 {
-            ri = (ri + 1) % 8;
+            ri = (ri + rstep) % 8;
             self.line_to(pts[ri].x, pts[ri].y);
-            ci = (ci + 1) % 4;
-            ri = (ri + 1) % 8;
+            ci = (ci + cstep) % 4;
+            ri = (ri + rstep) % 8;
             let (c, p) = (corners[ci], pts[ri]);
             self.conic_to(c.x, c.y, p.x, p.y, ROOT2_OVER2);
         }

@@ -18,9 +18,8 @@
 //! It also draws what those effects draw besides paths: stroked rectangles (`SkScan::AntiFrameRect`), blurred
 //! rectangles (Skia's analytic nine-patch blur), and bitmaps at whole-pixel offsets through the clip.
 //!
-//! Not covered yet: exact strokes wider than a hairline (see [`Canvas::stroke_path`]), shaders, blend modes other than
-//! Source Over, non-antialiased clips that aren't whole-pixel rectangles, and bitmaps wider or taller than 8191 pixels
-//! (Skia draws those in tiles).
+//! Not covered yet: shaders, blend modes other than Source Over, non-antialiased clips that aren't whole-pixel
+//! rectangles, and bitmaps wider or taller than 8191 pixels (Skia draws those in tiles).
 
 use crate::scan::{
     self,
@@ -567,9 +566,11 @@ impl Canvas {
     /// - A stroke of width 0, or an antialiased one no wider than a pixel, is a hairline (`SkDrawTreatAsHairline`),
     ///   the latter with the paint's alpha scaled by the width as `SkDraw::drawPath` scales it. It is drawn as Skia
     ///   draws it, by the port of its hairline rasterizers ([`crate::scan`]), with the stroke's cap.
-    /// - A wider stroke is close to Skia's, not exact yet: the outline from tiny-skia's port of Skia's stroker
-    ///   (`SkStroke`), filled as Skia fills it (non-zero winding); its round joins and caps are quads where Skia's
-    ///   are conics.
+    /// - A wider stroke is the outline Skia's stroker builds (`SkStroke::strokePath`, ported in
+    ///   [`crate::sk_stroke`], conics and all), filled as Skia fills it (non-zero winding). Nothing is drawn when the
+    ///   path or the outline has a coordinate that isn't finite (`SkCanvas::onDrawPath`,
+    ///   `skpathutils::FillPathWithPaint`). tiny-skia's `MiterClip` join, which Skia doesn't have, still goes
+    ///   through tiny-skia's stroker.
     pub fn stroke_path(&mut self, path: &SkPath, stroke: &tiny_skia::Stroke, color: [u8; 4], anti_alias: bool) {
         if stroke.width.is_nan() || stroke.width < 0.0 || self.clipped_out() {
             return;
@@ -587,9 +588,19 @@ impl Canvas {
             self.apply(&writes, [color[0], color[1], color[2], alpha], through_aa_clip);
             return;
         }
-        let Some(flat) = path.to_path() else { return };
-        let Some(outline) = flat.stroke(stroke, 1.0) else { return };
-        self.fill_path(&SkPath::from_path(&outline), FillRule::Winding, color, anti_alias);
+        if !path.is_finite() {
+            return;
+        }
+        if !crate::sk_stroke::supports(stroke) {
+            let Some(flat) = path.to_path() else { return };
+            let Some(outline) = flat.stroke(stroke, 1.0) else { return };
+            self.fill_path(&SkPath::from_path(&outline), FillRule::Winding, color, anti_alias);
+            return;
+        }
+        let outline = crate::sk_stroke::stroke_path(path, stroke, 1.0);
+        if outline.is_finite() {
+            self.fill_path(&outline, FillRule::Winding, color, anti_alias);
+        }
     }
 
     /// A hairline's writes, and whether they go through the antialiased clip's blitter.
