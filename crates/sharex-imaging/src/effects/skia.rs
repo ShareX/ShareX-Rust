@@ -83,14 +83,18 @@ pub fn blurred_clamp(src: &RgbaImage, radius: f32) -> RgbaImage {
     blur_clamped_padded(src, (radius / 3.0).max(0.001), padding)
 }
 
-/// The source with `padding` pixels added on every side, filled with the nearest edge pixel.
+/// The source with `padding` pixels added on every side, filled with the nearest edge pixel: a rectangle filled with
+/// the source as a clamped bitmap shader. On an unpremultiplied bitmap ([`straight_store`]) Skia draws it through
+/// the raster pipeline, which premultiplies and unpremultiplies each pixel, so a transparent pixel loses its colour.
 pub fn pad_clamp(src: &RgbaImage, padding: u32) -> RgbaImage {
     let (w, h) = (src.width() as i64, src.height() as i64);
     let p = padding as i64;
+    let straight = straight_store();
     RgbaImage::from_fn(src.width() + padding * 2, src.height() + padding * 2, |x, y| {
         let sx = (x as i64 - p).clamp(0, w - 1) as u32;
         let sy = (y as i64 - p).clamp(0, h - 1) as u32;
-        *src.get_pixel(sx, sy)
+        let c = *src.get_pixel(sx, sy);
+        if straight && c.0[3] == 0 { image::Rgba(TRANSPARENT) } else { c }
     })
 }
 

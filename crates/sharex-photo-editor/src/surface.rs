@@ -242,21 +242,7 @@ impl Mask {
 
     /// `MaskOps.GetBounds`: bounds of the non-zero values, or empty.
     pub fn bounds(&self) -> RectI {
-        let (w, h) = (self.0.width, self.0.height);
-        let (mut left, mut top, mut right, mut bottom) = (w, h, -1, -1);
-        for y in 0..h {
-            let row = &self.0.data[(y * w) as usize..((y + 1) * w) as usize];
-            for (x, &v) in row.iter().enumerate() {
-                if v > 0 {
-                    let x = x as i32;
-                    left = left.min(x);
-                    right = right.max(x);
-                    top = top.min(y);
-                    bottom = y;
-                }
-            }
-        }
-        if right < 0 { RectI::EMPTY } else { RectI::new(left, top, right + 1, bottom + 1) }
+        slice_bounds(self.0.width, self.0.height, &self.0.data)
     }
 
     /// The mask as an alpha-only pixmap (`(0, 0, 0, value)`), which is how Skia draws an `Alpha8` bitmap with a
@@ -297,6 +283,39 @@ pub(crate) fn fill_pixmap(pixmap: &mut Pixmap, p: u32) {
     for px in pixmap.data_mut().chunks_exact_mut(4) {
         color::store(px, p);
     }
+}
+
+/// Bounds of the non-zero values in a row-major `width` x `height` byte buffer, or empty.
+pub(crate) fn slice_bounds(width: i32, height: i32, data: &[u8]) -> RectI {
+    if width <= 0 || height <= 0 {
+        return RectI::EMPTY;
+    }
+    let uw = width as usize;
+    let uh = height as usize;
+    let Some(top) = (0..uh).find(|&y| data[y * uw..(y + 1) * uw].iter().any(|&v| v != 0)) else {
+        return RectI::EMPTY;
+    };
+    let bottom = (top..uh).rfind(|&y| data[y * uw..(y + 1) * uw].iter().any(|&v| v != 0)).unwrap_or(top);
+    let first_row = &data[top * uw..(top + 1) * uw];
+    let mut left = first_row.iter().position(|&v| v != 0).unwrap();
+    let mut right = first_row.iter().rposition(|&v| v != 0).unwrap();
+    for y in (top + 1)..=bottom {
+        let row = &data[y * uw..(y + 1) * uw];
+        if left > 0
+            && let Some(x) = row[..left].iter().position(|&v| v != 0)
+        {
+            left = x;
+        }
+        if right + 1 < uw
+            && let Some(dx) = row[right + 1..].iter().rposition(|&v| v != 0)
+        {
+            right = right + 1 + dx;
+        }
+        if left == 0 && right + 1 == uw {
+            break;
+        }
+    }
+    RectI::new(left as i32, top as i32, right as i32 + 1, bottom as i32 + 1)
 }
 
 /// Bounds of the pixels with non-zero alpha, or empty (`ImageOps.GetOpaqueBounds`).

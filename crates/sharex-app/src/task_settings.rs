@@ -1506,13 +1506,8 @@ impl Pages {
                 t.set(path, value, cx);
             });
             let control = number_control(&ui, key, tr(label), spec.enabled(is_enabled), get, set, window, cx);
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().w(px(210.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(tr(label)))
-                .child(control)
-                .into_any_element()
+            // A tooltip the row has shows over the label's text and the box only.
+            sharex_ui::settings::labeled_row(tr(label), 210.0, hsla(fg), control.into_any_element(), false)
         }))
         .search_text([tr(label)])
     }

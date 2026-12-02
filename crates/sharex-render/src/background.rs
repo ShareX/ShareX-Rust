@@ -28,8 +28,52 @@ pub enum Fill {
     Color(Rgba8),
     /// From the top-left corner to the bottom-right corner.
     Gradient(Rgba8, Rgba8),
-    /// Scaled to cover the frame, centered (`Stretch.UniformToFill`).
-    Image(Arc<RgbaImage>),
+    /// A picture laid out over the frame: an image covers it, the desktop wallpaper follows the desktop's layout.
+    Image(Arc<RgbaImage>, PictureLayout),
+}
+
+/// How a background picture is laid out over the frame: the `ImageBrush` that `CreateImageBrush` makes for each
+/// `DesktopWallpaperLayout`. The brush fills the whole output, and where the picture does not reach stays clear.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PictureLayout {
+    /// Scaled to cover, centered (`Stretch.UniformToFill`); a chosen image and `Fill`.
+    #[default]
+    Fill,
+    /// Scaled to fit inside, centered (`Stretch.Uniform`).
+    Fit,
+    /// Scaled to the output's width and height (`Stretch.Fill`); `Stretch` and `Span`.
+    Stretch,
+    /// At its own size, centered (`Stretch.None`, centered).
+    Center,
+    /// At its own size, repeated from the output's top-left corner (`TileMode.Tile` with a destination of the
+    /// picture's size at 0, 0).
+    Tile,
+}
+
+/// Where a background picture goes in the output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PicturePlacement {
+    /// Where the picture's top-left corner lands, in output pixels.
+    pub x: f32,
+    pub y: f32,
+    /// Output pixels per picture pixel, across and down.
+    pub scale_x: f32,
+    pub scale_y: f32,
+    /// Repeated across the whole output.
+    pub tiled: bool,
+}
+
+impl PicturePlacement {
+    /// The part of the output the picture covers, as left, top, right, bottom: all of it when it is tiled or scaled
+    /// to cover, else the placed picture clipped to the output. `None` when it covers nothing.
+    pub fn covered(&self, layout: &Layout, picture_width: u32, picture_height: u32) -> Option<(f32, f32, f32, f32)> {
+        let (w, h) = (layout.width as f32, layout.height as f32);
+        let r = (self.x.max(0.0), self.y.max(0.0), (self.x + picture_width as f32 * self.scale_x).min(w), (self.y + picture_height as f32 * self.scale_y).min(h));
+        if self.tiled || (r.0 <= 0.0 && r.1 <= 0.0 && r.2 >= w && r.3 >= h) {
+            return Some((0.0, 0.0, w, h));
+        }
+        (r.2 > r.0 && r.3 > r.1).then_some(r)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -129,13 +173,25 @@ pub fn box_radius(layout: &Layout, s: &Settings) -> f32 {
     s.corner_radius.min(layout.frame_box.width() / 2.0).min(layout.frame_box.height() / 2.0).max(0.0)
 }
 
-/// Where a background picture goes: scaled to cover the frame, centered (`Stretch.UniformToFill`), as its top-left
-/// corner and its scale.
-pub fn picture_cover(layout: &Layout, picture_width: u32, picture_height: u32) -> (f32, f32, f32) {
+/// Where a background picture goes in the whole output, laid out as `mode` says (`CreateImageBrush`). Centered
+/// layouts center it on the output without rounding, as the brush's alignment does.
+pub fn picture_placement(layout: &Layout, picture_width: u32, picture_height: u32, mode: PictureLayout) -> PicturePlacement {
     let (w, h) = (layout.width as f32, layout.height as f32);
     let (pw, ph) = (picture_width.max(1) as f32, picture_height.max(1) as f32);
-    let scale = (w / pw).max(h / ph);
-    ((w - pw * scale) / 2.0, (h - ph * scale) / 2.0, scale)
+    let centered = |sx: f32, sy: f32| PicturePlacement { x: (w - pw * sx) / 2.0, y: (h - ph * sy) / 2.0, scale_x: sx, scale_y: sy, tiled: false };
+    match mode {
+        PictureLayout::Fill => {
+            let s = (w / pw).max(h / ph);
+            centered(s, s)
+        }
+        PictureLayout::Fit => {
+            let s = (w / pw).min(h / ph);
+            centered(s, s)
+        }
+        PictureLayout::Stretch => PicturePlacement { x: 0.0, y: 0.0, scale_x: w / pw, scale_y: h / ph, tiled: false },
+        PictureLayout::Center => centered(1.0, 1.0),
+        PictureLayout::Tile => PicturePlacement { x: 0.0, y: 0.0, scale_x: 1.0, scale_y: 1.0, tiled: true },
+    }
 }
 
 /// The rounded box's drop shadow (`CreateCanvasShadow`): the box moved down, in the shadow color with its alpha
@@ -253,12 +309,16 @@ fn paint_fill(pixmap: &mut Pixmap, layout: &Layout, s: &Settings, backdrop: Opti
                 pixmap.fill_rect(full, &Paint { shader, anti_alias: true, ..Default::default() }, t, None);
             }
         }
-        Fill::Image(img) => {
+        Fill::Image(img, mode) => {
             if let Some(src) = crate::effects::pixmap_from_rgba(img.width().max(1), img.height().max(1), img.as_raw()) {
-                let (x, y, scale) = picture_cover(layout, src.width(), src.height());
-                let pt = Transform::from_row(scale, 0.0, 0.0, scale, x, y);
-                let paint = Paint { shader: Pattern::new(src.as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, pt), anti_alias: true, ..Default::default() };
-                pixmap.fill_rect(full, &paint, t, None);
+                let p = picture_placement(layout, src.width(), src.height(), *mode);
+                let pt = Transform::from_row(p.scale_x, 0.0, 0.0, p.scale_y, p.x, p.y);
+                let spread = if p.tiled { SpreadMode::Repeat } else { SpreadMode::Pad };
+                let paint = Paint { shader: Pattern::new(src.as_ref(), spread, FilterQuality::Bicubic, 1.0, pt), anti_alias: true, ..Default::default() };
+                // Only where the picture reaches: around a fitted or centered picture the frame stays clear.
+                if let Some(area) = p.covered(layout, src.width(), src.height()).and_then(|(l, t, r, b)| tiny_skia::Rect::from_ltrb(l, t, r, b)) {
+                    pixmap.fill_rect(area, &paint, t, None);
+                }
             }
         }
     }
@@ -603,6 +663,53 @@ mod tests {
         assert_eq!(out.get_pixel(30, 30).0, [255, 0, 0, 255]);
     }
 
+    #[test]
+    fn each_picture_layout_places_the_picture_as_its_image_brush_does() {
+        let s = Settings { margin: 40.0, padding: 0.0, smart_padding: false, corner_radius: 0.0, shadow_radius: 0.0, ..settings() };
+        // A 20 x 20 image in a 40px margin: a 100 x 100 output.
+        let l = layout(20, 20, (0, 0, 0, 0), &s);
+        assert_eq!((l.width, l.height), (100, 100));
+        let place = |w, h, m| picture_placement(&l, w, h, m);
+        let p = |x: f32, y: f32, sx: f32, sy: f32, tiled: bool| PicturePlacement { x, y, scale_x: sx, scale_y: sy, tiled };
+        assert_eq!(place(50, 25, PictureLayout::Fill), p(-50.0, 0.0, 4.0, 4.0, false));
+        assert_eq!(place(50, 25, PictureLayout::Fit), p(0.0, 25.0, 2.0, 2.0, false));
+        assert_eq!(place(50, 25, PictureLayout::Stretch), p(0.0, 0.0, 2.0, 4.0, false));
+        assert_eq!(place(50, 25, PictureLayout::Center), p(25.0, 37.5, 1.0, 1.0, false));
+        assert_eq!(place(50, 25, PictureLayout::Tile), p(0.0, 0.0, 1.0, 1.0, true));
+        assert_eq!(place(50, 25, PictureLayout::Fit).covered(&l, 50, 25), Some((0.0, 25.0, 100.0, 75.0)));
+        assert_eq!(place(500, 250, PictureLayout::Center).covered(&l, 500, 250), Some((0.0, 0.0, 100.0, 100.0)));
+
+        // Left half blue, right half green, so where each picture pixel lands shows.
+        let halves = |w: u32, h: u32| Arc::new(RgbaImage::from_fn(w, h, |x, _| if x < w / 2 { image::Rgba([0, 0, 255, 255]) } else { image::Rgba([0, 255, 0, 255]) }));
+        let (blue, green, clear) = ([0, 0, 255, 255], [0, 255, 0, 255], [0, 0, 0, 0]);
+        let img = RgbaImage::from_pixel(20, 20, image::Rgba([255, 0, 0, 255]));
+        let draw = |picture: Arc<RgbaImage>, mode| compose(&img, &img, &Settings { fill: Fill::Image(picture, mode), ..s.clone() });
+
+        // Fit: 2:1 at twice its size, 25px clear above and below.
+        let out = draw(halves(50, 25), PictureLayout::Fit);
+        assert_eq!(out.get_pixel(5, 10).0, clear);
+        assert_eq!(out.get_pixel(5, 30).0, blue);
+        assert_eq!(out.get_pixel(95, 70).0, green);
+        assert_eq!(out.get_pixel(95, 90).0, clear);
+        // Center: at its own size in the middle, clear around it.
+        let out = draw(halves(80, 80), PictureLayout::Center);
+        assert_eq!(out.get_pixel(5, 5).0, clear);
+        assert_eq!(out.get_pixel(15, 15).0, blue);
+        assert_eq!(out.get_pixel(85, 85).0, green);
+        assert_eq!(out.get_pixel(95, 50).0, clear);
+        // Tile: repeated from the top-left corner at its own size.
+        let out = draw(halves(30, 30), PictureLayout::Tile);
+        for (x, c) in [(1, blue), (16, green), (31, blue), (46, green), (61, blue), (91, blue), (99, blue)] {
+            assert_eq!(out.get_pixel(x, 95).0, c, "x {x}");
+        }
+        // Stretch: across the whole output whatever its shape.
+        let out = draw(halves(10, 40), PictureLayout::Stretch);
+        assert_eq!(out.get_pixel(5, 5).0, blue);
+        assert_eq!(out.get_pixel(95, 95).0, green);
+        // The image stays on top in every layout.
+        assert_eq!(out.get_pixel(50, 50).0, [255, 0, 0, 255]);
+    }
+
     /// `compose` as it was before it drew on several threads: the fill, then the shadow, then the image, each drawn in
     /// one piece, and the colors converted one pixel after another.
     fn compose_in_one_piece(image: &RgbaImage, source: &RgbaImage, s: &Settings) -> RgbaImage {
@@ -663,7 +770,9 @@ mod tests {
             Fill::Color(Rgba8::rgb(0x222222)),
             Fill::Color(Rgba8::argb(0x80336699)),
             Fill::Gradient(Rgba8::rgb(0xFF7E5F), Rgba8::argb(0xC0FEB47B)),
-            Fill::Image(picture),
+            Fill::Image(picture.clone(), PictureLayout::Fill),
+            Fill::Image(picture.clone(), PictureLayout::Fit),
+            Fill::Image(picture, PictureLayout::Tile),
         ];
         let shadows = [Rgba8::argb(0x80000000), Rgba8::argb(0xC0336699), Rgba8::argb(0xFF777777)];
         let base = Settings { margin: 0.0, padding: 0.0, smart_padding: false, corner_radius: 0.0, shadow_radius: 0.0, shadow_color: shadows[0], ratio: None, fill: Fill::Transparent };

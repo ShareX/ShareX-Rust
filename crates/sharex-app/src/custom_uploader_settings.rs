@@ -764,7 +764,7 @@ impl CustomUploaderSettings {
         let menu = cx.new(|_| {
             FlyoutMenu::new(
                 menu_id,
-                move |_| syntax_entries(&entity, &menu_target, window_handle),
+                move |_| syntax_entries(&entity, &menu_target, Descriptions::Beside, window_handle),
                 move |_, cx| {
                     let _ = close_entity.update(cx, |this, cx| {
                         this.open_syntax_menu = None;
@@ -777,11 +777,11 @@ impl CustomUploaderSettings {
         cx.notify();
     }
 
-    /// The variables menu C# sets as a syntax box's `ContextMenu` (`AttachSyntaxMenu`): the tokens the box's button
-    /// lists, on a right-click.
+    /// The variables menu C# sets as a syntax box's `ContextMenu` (`AttachSyntaxMenu`), on a right-click: the tokens
+    /// the box's button lists, each with its description as its tooltip.
     fn syntax_menu(&self, target: SyntaxTarget, cx: &Context<Self>) -> impl Fn(gpui::AnyWindowHandle, &App) -> Vec<FlyoutEntry> + 'static {
         let entity = cx.entity().downgrade();
-        move |window_handle, _| syntax_entries(&entity, &target, window_handle)
+        move |window_handle, _| syntax_entries(&entity, &target, Descriptions::Tooltip, window_handle)
     }
 
     fn insert_syntax_token(&mut self, target: &SyntaxTarget, token: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -854,9 +854,9 @@ fn field_label(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
 }
 
 /// The items of `target`'s syntax tokens menu: each inserts its token into the box.
-fn syntax_entries(entity: &gpui::WeakEntity<CustomUploaderSettings>, target: &SyntaxTarget, window_handle: gpui::AnyWindowHandle) -> Vec<FlyoutEntry> {
+fn syntax_entries(entity: &gpui::WeakEntity<CustomUploaderSettings>, target: &SyntaxTarget, descriptions: Descriptions, window_handle: gpui::AnyWindowHandle) -> Vec<FlyoutEntry> {
     let (entity, target) = (entity.clone(), target.clone());
-    token_entries(target.token_set(), move |token, cx| {
+    token_entries(target.token_set(), descriptions, move |token, cx| {
         let (entity, target) = (entity.clone(), target.clone());
         // Menu click runs while the window handles the event; defer updating the input until it finishes.
         cx.defer(move |cx| {
@@ -869,13 +869,30 @@ fn syntax_entries(entity: &gpui::WeakEntity<CustomUploaderSettings>, target: &Sy
     })
 }
 
-/// A syntax tokens menu: each token with its description beside it, inserted with `insert`.
-fn token_entries(set: SyntaxTokenSet, insert: impl Fn(&'static str, &mut App) + Clone + 'static) -> Vec<FlyoutEntry> {
+/// Where a syntax tokens menu shows each token's description.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Descriptions {
+    /// Beside the token, as the item's gesture text: the menu of the box's "Insert syntax token" button, which the C#
+    /// app doesn't have (#844).
+    Beside,
+    /// As the item's tooltip, the item showing only its token: the box's right-click menu, as C#'s `AttachSyntaxMenu`
+    /// builds it (`MenuItem { Header = token }` with `ToolTip.SetTip(item, description)`). SemiBold, as the tip of a
+    /// `MenuItem` in a `TextBox`'s `ContextMenu` is, with no `Button` around it: measured on the reference (#1104),
+    /// "Input text (only usable with text uploaders)" is a 273x32 tip whose text is 254 wide.
+    Tooltip,
+}
+
+/// A syntax tokens menu: each token, with its description as `descriptions` says, inserted with `insert`.
+fn token_entries(set: SyntaxTokenSet, descriptions: Descriptions, insert: impl Fn(&'static str, &mut App) + Clone + 'static) -> Vec<FlyoutEntry> {
     syntax_tokens(set)
         .iter()
         .map(|entry| {
             let (insert, token) = (insert.clone(), entry.token);
-            FlyoutEntry::item(token, "", move |cx| insert(token, cx)).gesture(tr(entry.description))
+            let item = FlyoutEntry::item(token, "", move |cx| insert(token, cx));
+            match descriptions {
+                Descriptions::Beside => item.gesture(tr(entry.description)),
+                Descriptions::Tooltip => item.tooltip(tr(entry.description)),
+            }
         })
         .collect()
 }
@@ -1770,21 +1787,33 @@ mod tests {
         assert_eq!(syntax_test_result(&syntax_test_response(None), ""), "");
     }
 
-    // A syntax box's right-click menu (C#'s `AttachSyntaxMenu`) is the menu its button lists: each token with its
-    // description beside it (D057).
+    /// Each item's label, gesture text and tooltip.
+    fn token_items(set: SyntaxTokenSet, descriptions: Descriptions) -> Vec<(String, Option<String>, Option<String>)> {
+        token_entries(set, descriptions, |_, _| {})
+            .iter()
+            .map(|e| match e {
+                FlyoutEntry::Item(i) => (i.label.to_string(), i.gesture.as_ref().map(|g| g.to_string()), i.tooltip.as_deref().map(|t| t.to_string())),
+                _ => panic!("only items"),
+            })
+            .collect()
+    }
+
+    // A syntax box's right-click menu is C#'s `AttachSyntaxMenu`: each item shows only its token, with its description
+    // as the item's tooltip (#1104).
     #[test]
-    fn a_right_click_lists_each_token_with_its_description() {
+    fn a_right_click_lists_each_token_with_its_description_as_its_tooltip() {
         for set in [SyntaxTokenSet::Input, SyntaxTokenSet::Output] {
-            let entries = token_entries(set, |_, _| {});
-            let items: Vec<(String, Option<String>)> = entries
-                .iter()
-                .map(|e| match e {
-                    FlyoutEntry::Item(i) => (i.label.to_string(), i.gesture.as_ref().map(|g| g.to_string())),
-                    _ => panic!("only items"),
-                })
-                .collect();
-            let expected: Vec<(String, Option<String>)> = syntax_tokens(set).iter().map(|t| (t.token.to_string(), Some(tr(t.description).to_string()))).collect();
-            assert_eq!(items, expected);
+            let expected: Vec<_> = syntax_tokens(set).iter().map(|t| (t.token.to_string(), None, Some(tr(t.description).to_string()))).collect();
+            assert_eq!(token_items(set, Descriptions::Tooltip), expected);
+        }
+    }
+
+    // The box's button (not in C#, #844) lists the same tokens with each description beside its token.
+    #[test]
+    fn the_syntax_button_lists_each_token_with_its_description_beside_it() {
+        for set in [SyntaxTokenSet::Input, SyntaxTokenSet::Output] {
+            let expected: Vec<_> = syntax_tokens(set).iter().map(|t| (t.token.to_string(), Some(tr(t.description).to_string()), None)).collect();
+            assert_eq!(token_items(set, Descriptions::Beside), expected);
         }
     }
 

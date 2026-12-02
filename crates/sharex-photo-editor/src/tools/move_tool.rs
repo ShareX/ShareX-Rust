@@ -132,7 +132,7 @@ impl MoveTool {
         if !duplicate {
             if lock_transparency {
                 let fill = color::from_color(background);
-                layer_ops::composite_masked(doc, raster, |_, _| fill, None, 1.0, LayerBlendMode::Normal, None);
+                layer_ops::composite_solid_masked(doc, raster, fill, None, 1.0, LayerBlendMode::Normal, None);
             } else {
                 layer_ops::erase_masked(doc, raster, Some(&selection), 1.0);
             }
