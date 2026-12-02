@@ -48,6 +48,132 @@ use crate::layout_round::round_up as round_layout_up;
 
 use crate::fonts::kerned;
 
+/// How far the shaped `text`'s ink goes above and below its baseline (positive up, as the font's own bounds are).
+/// `None` if the text system knows no glyph's bounds.
+fn ink_extent(text: &str, line: &ShapedLine, window: &Window) -> Option<(f32, f32)> {
+    // GPUI's public bounds take a character, not a glyph: each glyph counts every character of its cluster (a Thai or
+    // Devanagari mark shaped with its base shares the base's index), at the glyph's vertical offset.
+    let mut starts: Vec<usize> = line.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| g.index)).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let mut extent: Option<(f32, f32)> = None;
+    for run in &line.runs {
+        for glyph in &run.glyphs {
+            let end = starts.iter().copied().find(|&s| s > glyph.index).unwrap_or(text.len());
+            let Some(cluster) = text.get(glyph.index..end) else { continue };
+            // GPUI paints the glyph `position.y` below the baseline.
+            let dy = f32::from(glyph.position.y);
+            for ch in cluster.chars().filter(|c| !c.is_whitespace()) {
+                // The character's box in font units turned to pixels, y up: `origin.y` is the ink's bottom.
+                let Ok(b) = window.text_system().typographic_bounds(run.font_id, line.font_size, ch) else { continue };
+                let (bottom, top) = (f32::from(b.origin.y), f32::from(b.origin.y + b.size.height));
+                let (above, below) = extent.unwrap_or((f32::MIN, f32::MIN));
+                extent = Some((above.max(top - dy), below.max(dy - bottom)));
+            }
+        }
+    }
+    extent
+}
+
+/// `text` shaped in the current text style with kerning, that style's line height as GPUI's text paints it (whole
+/// logical pixels), and the line height as it is (for the layout, which rounds it up to device pixels as Avalonia
+/// does).
+fn shape_kerned(text: &SharedString, window: &Window) -> (ShapedLine, Pixels, Pixels) {
+    let mut style = window.text_style();
+    style.font_features = kerned(&style.font_features);
+    let rem = window.rem_size();
+    let run = style.to_run(text.len());
+    let line = window.text_system().shape_line(text.clone(), style.font_size.to_pixels(rem), &[run], None);
+    (line, style.line_height_in_pixels(rem), style.line_height.to_pixels(style.font_size, rem))
+}
+
+/// `child`, one line of `text` drawn as GPUI draws text (a label), with the element `area` builds laid over the part
+/// of it that takes the pointer in Avalonia, where a `TextBlock` with no background is hit only inside its glyph run's
+/// bounds: the rows of its ink ([`text_hit_rows`]) across its width as Avalonia lays it out (kerned, rounded up to
+/// device pixels), cut to the child. `area` gets that part's size, so an element with a tooltip there shows it only
+/// where the C# label's `ToolTip.Tip` opens (#1104: Task settings > Image > "PNG compression level:" takes the
+/// pointer in its first 135 columns and its ink's 13 rows, not in the rest of its 210 by 18 box).
+pub fn over_ink(text: impl Into<SharedString>, child: impl gpui::IntoElement, area: impl FnOnce(gpui::Size<Pixels>) -> gpui::AnyElement + 'static) -> OverInk {
+    OverInk { text: text.into(), child: child.into_any_element(), area: Some(Box::new(area)) }
+}
+
+/// See [`over_ink`].
+pub struct OverInk {
+    text: SharedString,
+    child: gpui::AnyElement,
+    area: Option<Box<dyn FnOnce(gpui::Size<Pixels>) -> gpui::AnyElement>>,
+}
+
+/// Where `text`'s ink takes the pointer in a child laid out at `bounds` ([`over_ink`]), shaped in the current text
+/// style; the whole line box when the text system knows no glyph's bounds.
+fn ink_hit_bounds(text: &SharedString, bounds: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
+    let (line, line_height, _) = shape_kerned(text, window);
+    let scale = window.scale_factor();
+    let line_box = f32::from(line_height).min(f32::from(bounds.size.height));
+    let baseline = painted_baseline(f32::from(line_height), f32::from(line.ascent), f32::from(line.descent));
+    let (top, bottom) = match ink_extent(text, &line, window) {
+        Some((above, below)) => text_hit_rows(line_box, baseline, above, below, scale),
+        None => (0.0, line_box),
+    };
+    let width = round_layout_up(f32::from(line.width), scale).min(f32::from(bounds.size.width));
+    Bounds::new(bounds.origin + gpui::point(px(0.0), px(top)), gpui::size(px(width), px(bottom - top)))
+}
+
+impl Element for OverInk {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<gpui::AnyElement>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        // The child's own layout: this element is exactly as big as the text.
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<gpui::AnyElement> {
+        self.child.prepaint(window, cx);
+        let build = self.area.take()?;
+        let hit = ink_hit_bounds(&self.text, bounds, window);
+        if hit.size.width <= px(0.0) || hit.size.height <= px(0.0) {
+            return None;
+        }
+        // After the text, so the area's hitbox is above the text's.
+        let mut area = build(hit.size);
+        area.prepaint_as_root(hit.origin, hit.size.map(gpui::AvailableSpace::Definite), window, cx);
+        Some(area)
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        area: &mut Option<gpui::AnyElement>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+        if let Some(area) = area {
+            area.paint(window, cx);
+        }
+    }
+}
+
 /// See [`rounded_text`].
 pub struct RoundedText {
     text: SharedString,
@@ -67,42 +193,10 @@ impl RoundedText {
         self
     }
 
-    /// How far the shaped text's ink goes above and below its baseline (positive up, as the font's own bounds are).
-    /// `None` if the text system knows no glyph's bounds.
-    fn ink_extent(&self, line: &ShapedLine, window: &Window) -> Option<(f32, f32)> {
-        // GPUI's public bounds take a character, not a glyph: each glyph counts every character of its cluster (a
-        // Thai or Devanagari mark shaped with its base shares the base's index), at the glyph's vertical offset.
-        let mut starts: Vec<usize> = line.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| g.index)).collect();
-        starts.sort_unstable();
-        starts.dedup();
-        let mut extent: Option<(f32, f32)> = None;
-        for run in &line.runs {
-            for glyph in &run.glyphs {
-                let end = starts.iter().copied().find(|&s| s > glyph.index).unwrap_or(self.text.len());
-                let Some(cluster) = self.text.get(glyph.index..end) else { continue };
-                // GPUI paints the glyph `position.y` below the baseline.
-                let dy = f32::from(glyph.position.y);
-                for ch in cluster.chars().filter(|c| !c.is_whitespace()) {
-                    // The character's box in font units turned to pixels, y up: `origin.y` is the ink's bottom.
-                    let Ok(b) = window.text_system().typographic_bounds(run.font_id, line.font_size, ch) else { continue };
-                    let (bottom, top) = (f32::from(b.origin.y), f32::from(b.origin.y + b.size.height));
-                    let (above, below) = extent.unwrap_or((f32::MIN, f32::MIN));
-                    extent = Some((above.max(top - dy), below.max(dy - bottom)));
-                }
-            }
-        }
-        extent
-    }
-
     /// The text shaped in the current text style, that style's line height as GPUI's text paints it (whole logical
     /// pixels), and the line height as it is (for the layout, which rounds it up to device pixels as Avalonia does).
     fn shape(&self, window: &Window) -> (ShapedLine, Pixels, Pixels) {
-        let mut style = window.text_style();
-        style.font_features = kerned(&style.font_features);
-        let rem = window.rem_size();
-        let run = style.to_run(self.text.len());
-        let line = window.text_system().shape_line(self.text.clone(), style.font_size.to_pixels(rem), &[run], None);
-        (line, style.line_height_in_pixels(rem), style.line_height.to_pixels(style.font_size, rem))
+        shape_kerned(&self.text, window)
     }
 }
 
@@ -135,7 +229,7 @@ impl Element for RoundedText {
         let line_box = f32::from(bounds.size.height);
         let baseline = painted_baseline(f32::from(line_height), f32::from(line.ascent), f32::from(line.descent));
         // With no glyph bounds (no font, or a text system that can't tell), the whole line box takes the pointer.
-        let (top, bottom) = match self.ink_extent(&line, window) {
+        let (top, bottom) = match ink_extent(&self.text, &line, window) {
             Some((above, below)) => text_hit_rows(line_box, baseline, above, below, window.scale_factor()),
             None => (0.0, line_box),
         };
