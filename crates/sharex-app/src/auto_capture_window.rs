@@ -446,21 +446,9 @@ impl AutoCaptureWindow {
     fn numeric(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let state = self.repeat_input.clone();
         let step = |up: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_repeat(up, window, cx));
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
-            div()
-                .id(SharedString::from(format!("auto-repeat-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .scaled_border_l(1.0)
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |s| s.bg(hover))
-                .child(icon(key, 24.0, p.text))
-        };
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let value = AppState::get(cx).config.auto_capture_repeat_time;
+        let (can_up, can_down) = (value < MAX_REPEAT, value > MIN_REPEAT);
         fields::text_box(p)
             .w(px(120.0))
             .flex_none()
@@ -472,7 +460,11 @@ impl AutoCaptureWindow {
                     &state,
                 )),
             )
-            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, false).on_click(step(true))).child(spin("down", i::CHEVRON_DOWN, true).on_click(step(false))))
+            .child(
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
+                    .child(sharex_ui::form::spin_button("auto-repeat-up", true, can_up, p, step(true)))
+                    .child(sharex_ui::form::spin_button("auto-repeat-down", false, can_down, p, step(false))),
+            )
             .into_any_element()
     }
 }

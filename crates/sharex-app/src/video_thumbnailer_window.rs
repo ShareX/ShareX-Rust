@@ -23,7 +23,7 @@ use sharex_tools::video_thumbnailer::{self as thumbs, Location, Options};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::{button_icon, button_text, ButtonContent};
 use sharex_ui::form::{combo_list_weighted, switch_row};
-use sharex_ui::{dialog, fields, hsla, icon, Theme};
+use sharex_ui::{dialog, fields, hsla, Theme};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -460,21 +460,9 @@ impl VideoThumbnailerWindow {
         let index = Number::ALL.iter().position(|n| *n == number).unwrap_or(0);
         let state = self.numbers[index].clone();
         let step = |up: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step(number, up, window, cx));
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
-            div()
-                .id(SharedString::from(format!("{id}-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .scaled_border_l(1.0)
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(enabled, |d| d.hover(move |s| s.bg(hover)))
-                .child(icon(key, 24.0, p.text))
-        };
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let ((min, max), value) = (number.range(), number.get(&self.options));
+        let (can_up, can_down) = (enabled && value < max, enabled && value > min);
         fields::text_box(p)
             .flex_1()
             .min_w_0()
@@ -484,8 +472,8 @@ impl VideoThumbnailerWindow {
             .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().disabled(!enabled), number.label()).text_center(), &state)))
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", i::CHEVRON_UP, false).when(enabled, |d| d.on_click(step(true))))
-                    .child(spin("down", i::CHEVRON_DOWN, true).when(enabled, |d| d.on_click(step(false)))),
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-up")), true, can_up, p, step(true)))
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-down")), false, can_down, p, step(false))),
             )
             .into_any_element()
     }
