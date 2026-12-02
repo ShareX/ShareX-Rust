@@ -34,33 +34,49 @@ pub(crate) fn draw_run(target: &mut Pixmap, font: &Font, text: &str, origin: Poi
             return;
         }
         let fill = fill_paint(font, color);
-        font.for_each_glyph_path(text, origin, font.path_embolden_width(), tracking, |path| crate::text::fill_through(target, &path, &fill, ctm));
+        font.for_each_glyph_path_at(text, origin, font.path_embolden_width(), tracking, |path, at| {
+            crate::text::fill_through_at(target, path, at, &fill, ctm);
+        });
         return;
     }
-    let Some(strike) = font.glyphs.and_then(|face| Strike::find(face, font, ctm)) else {
-        let fill = fill_paint(font, color);
-        font.for_each_glyph_path(text, origin, font.embolden_width(), tracking, |path| crate::text::fill_through(target, &path, &fill, ctm));
-        return;
-    };
-    let table = preblend(color);
-    font.with_face(|face| {
-        for (glyph, draw_origin, pos) in font.glyph_run(face, text, origin, tracking) {
-            let (glyph_origin, sub) = strike.place(ctm, draw_origin, pos);
-            // A colour glyph is an ARGB image (`neverRequestPath`, so fake bold doesn't change it), drawn as a sprite.
-            if let Some(layers) = strike.cached.color_layers(glyph.0) {
-                if let Some(image) = strike.color_image(glyph.0, &layers, sub, color) {
-                    blit_sprite(target, glyph_origin.0 + image.left, glyph_origin.1 + image.top, &image, color.a);
+    if let Some(strike) = font.glyphs.and_then(|face| Strike::find(face, font, ctm)) {
+        let table = preblend(color);
+        font.with_face(|face| {
+            let run = font.glyph_run(face, text, origin, tracking);
+            let placed: Vec<_> = run
+                .into_iter()
+                .map(|(glyph, draw_origin, pos)| {
+                    let (glyph_origin, sub) = strike.place(ctm, draw_origin, pos);
+                    (glyph, glyph_origin, sub)
+                })
+                .collect();
+            let colors_map = strike.cached.resolve_color_layers(placed.iter().map(|(g, _, _)| g.0));
+            let images_map = strike.resolve_images(
+                face,
+                placed.iter().filter(|(g, _, _)| colors_map.get(&g.0).and_then(|v| v.as_ref()).is_none()).map(|(g, _, sub)| (*g, *sub)),
+            );
+            for (glyph, glyph_origin, sub) in placed {
+                // A colour glyph is an ARGB image (`neverRequestPath`, so fake bold doesn't change it), drawn as a sprite.
+                if let Some(Some(layers)) = colors_map.get(&glyph.0) {
+                    if let Some(image) = strike.color_image(glyph.0, layers, sub, color) {
+                        blit_sprite(target, glyph_origin.0 + image.left, glyph_origin.1 + image.top, &image, color.a);
+                    }
+                    continue;
                 }
-                continue;
+                let Some(Some(image)) = images_map.get(&(glyph.0, sub.0, sub.1)) else { continue };
+                let (x, y) = (glyph_origin.0 + image.left, glyph_origin.1 + image.top);
+                if image.bw {
+                    blit_bw(target, x, y, image, color);
+                } else {
+                    blit_a8(target, x, y, image, color, table);
+                }
             }
-            let Some(image) = strike.image(face, glyph, sub) else { continue };
-            let (x, y) = (glyph_origin.0 + image.left, glyph_origin.1 + image.top);
-            if image.bw {
-                blit_bw(target, x, y, &image, color);
-            } else {
-                blit_a8(target, x, y, &image, color, table);
-            }
-        }
+        });
+        return;
+    }
+    let fill = fill_paint(font, color);
+    font.for_each_glyph_path_at(text, origin, font.embolden_width(), tracking, |path, at| {
+        crate::text::fill_through_at(target, path, at, &fill, ctm);
     });
 }
 
@@ -70,21 +86,27 @@ pub(crate) fn draw_run(target: &mut Pixmap, font: &Font, text: &str, origin: Poi
 /// horizon or the target is too large for the canvas: the caller fills the outlines as before.
 #[allow(clippy::too_many_arguments)]
 fn draw_run_from_paths(target: &mut Pixmap, font: &Font, paths: &PathStrike, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) -> bool {
-    use crate::glyph_paths::{DevicePath, PathCanvas, m44_concat, transform};
+    use crate::glyph_paths::{DevicePath, MAX_DIM, PathCanvas, glyphs_dirty_bounds, m44_concat, transform};
+    let (tw, th) = (target.width(), target.height());
+    if tw > MAX_DIM || th > MAX_DIM {
+        return false;
+    }
     let frame = font.embolden.then_some(font.path_embolden_width() / paths.scale);
-    let target_size = (target.width(), target.height());
+    let target_size = (tw, th);
     let mut glyphs = Vec::new();
     let mut whole = true;
     font.with_face(|face| {
-        for (glyph, draw_origin, pos) in font.glyph_run(face, text, origin, tracking) {
+        let run = font.glyph_run(face, text, origin, tracking);
+        let colors_map = paths.cached.resolve_color_layers(run.iter().map(|(g, _, _)| g.0));
+        for (glyph, draw_origin, pos) in run {
             let (x, y) = (draw_origin.x + pos.x, draw_origin.y + pos.y);
             if !x.is_finite() || !y.is_finite() {
                 continue;
             }
             let m = Matrix::new([paths.scale, 0.0, x, 0.0, paths.scale, y, 0.0, 0.0, 1.0]);
             // A colour glyph has no path (`neverRequestPath`): Skia draws it as a drawable into a layer.
-            if let Some(layers) = paths.cached.color_layers(glyph.0) {
-                match color_drawable(&layers, paths.xform, &m, ctm, target_size, color, font.aliased) {
+            if let Some(Some(layers)) = colors_map.get(&glyph.0) {
+                match color_drawable(layers, paths.xform, &m, ctm, target_size, color, font.aliased) {
                     Some(Some(image)) => glyphs.push(PathGlyph::Sprite(image)),
                     Some(None) => {}
                     None => whole = false,
@@ -99,30 +121,42 @@ fn draw_run_from_paths(target: &mut Pixmap, font: &Font, paths: &PathStrike, tex
             }
         }
     });
-    if !whole {
-        return false;
+    if !whole || glyphs.is_empty() {
+        return whole;
     }
-    let Some(mut canvas) = PathCanvas::new(target) else { return false };
+    let dirty = glyphs_dirty_bounds(tw, th, &glyphs);
+    if dirty.is_empty() {
+        return true;
+    }
+    let mut canvas = PathCanvas::new_dirty(target, dirty);
     // Skia fills every path glyph of the run first, then draws the drawables (colour glyphs) the path strike rejected.
+    let mut sprite_bounds = crate::geometry::RectI::EMPTY;
     for glyph in &glyphs {
-        if let PathGlyph::Fill(path, rule) = glyph {
-            canvas.fill(path, *rule, color, !font.aliased);
+        match glyph {
+            PathGlyph::Fill(path, rule) => canvas.fill(path, *rule, color, !font.aliased),
+            PathGlyph::Sprite(image) => {
+                let r = crate::geometry::RectI::from_xywh(image.left, image.top, image.width as i32, image.height as i32);
+                sprite_bounds = if sprite_bounds.is_empty() { r } else { crate::geometry::RectI::union(sprite_bounds, r) };
+            }
         }
     }
-    if glyphs.iter().any(|g| matches!(g, PathGlyph::Sprite(_))) {
-        canvas.with_pixmap(|target| {
-            for glyph in &glyphs {
-                if let PathGlyph::Sprite(image) = glyph {
-                    blit_sprite(target, image.left, image.top, image, color.a);
+    if !sprite_bounds.is_empty() {
+        sprite_bounds.intersect(dirty);
+        if !sprite_bounds.is_empty() {
+            canvas.with_pixmap_in(sprite_bounds, |target| {
+                for glyph in &glyphs {
+                    if let PathGlyph::Sprite(image) = glyph {
+                        blit_sprite(target, image.left - sprite_bounds.left, image.top - sprite_bounds.top, image, color.a);
+                    }
                 }
-            }
-        });
+            });
+        }
     }
     true
 }
 
 /// A glyph of a run drawn from paths: a path filled with the text colour, or a colour glyph's layer.
-enum PathGlyph {
+pub(crate) enum PathGlyph {
     Fill(sharex_render::sk_path::SkPath, FillRule),
     Sprite(ColorImage),
 }
@@ -164,11 +198,11 @@ fn color_drawable(layers: &[ColorLayer], xform: [f32; 4], m: &Matrix, ctm: &Matr
 
 /// A colour glyph's image: premultiplied red, green, blue, alpha, at its bounds.
 pub(crate) struct ColorImage {
-    left: i32,
-    top: i32,
-    width: u32,
-    height: u32,
-    pixels: Vec<[u8; 4]>,
+    pub(crate) left: i32,
+    pub(crate) top: i32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) pixels: Vec<[u8; 4]>,
 }
 
 /// `fSkXform` as a matrix (`DWRITE_MATRIX` order: scale x, skew y, skew x, scale y).
@@ -318,18 +352,35 @@ struct CachedStrike {
 type Outline = (Vec<OutlineVerb>, bool);
 
 impl CachedStrike {
-    /// A glyph's colour layers (`TranslateColorGlyphRun`), cached.
-    fn color_layers(&self, glyph: u16) -> Option<Arc<Vec<ColorLayer>>> {
-        if let Some(found) = self.colors.lock().unwrap().get(&glyph) {
-            return found.clone();
+    fn resolve_color_layers(&self, glyphs: impl Iterator<Item = u16>) -> HashMap<u16, Option<Arc<Vec<ColorLayer>>>> {
+        let mut out = HashMap::new();
+        let mut misses = Vec::new();
+        {
+            let colors = self.colors.lock().unwrap();
+            for g in glyphs {
+                if out.contains_key(&g) {
+                    continue;
+                }
+                if let Some(found) = colors.get(&g) {
+                    out.insert(g, found.clone());
+                } else {
+                    out.insert(g, None);
+                    misses.push(g);
+                }
+            }
         }
-        let made = self.system.color_layers(glyph).map(Arc::new);
-        let mut colors = self.colors.lock().unwrap();
-        if colors.len() >= MAX_GLYPHS_PER_STRIKE {
-            colors.clear();
+        if !misses.is_empty() {
+            let resolved: Vec<(u16, Option<Arc<Vec<ColorLayer>>>)> = misses.into_iter().map(|g| (g, self.system.color_layers(g).map(Arc::new))).collect();
+            let mut colors = self.colors.lock().unwrap();
+            if colors.len() + resolved.len() >= MAX_GLYPHS_PER_STRIKE {
+                colors.clear();
+            }
+            for (g, v) in resolved {
+                colors.insert(g, v.clone());
+                out.insert(g, v);
+            }
         }
-        colors.insert(glyph, made.clone());
-        made
+        out
     }
 
     /// A glyph's outline at the render size (`generatePath` before `fSkXform`), cached.
@@ -382,9 +433,7 @@ fn outline_path(outline: &Outline, m: [f32; 4], offset: (f32, f32)) -> Option<ti
 /// A character's glyph as the system font manager maps it (`SkTypeface::unicharsToGlyphs`), cached; `None` where the
 /// core reads the font's `cmap` itself.
 pub(crate) fn glyph_index(face: GlyphFace, c: char) -> Option<u16> {
-    type Glyphs = Mutex<HashMap<(GlyphFace, char), Option<u16>>>;
-    static GLYPHS: OnceLock<Glyphs> = OnceLock::new();
-    let cache = GLYPHS.get_or_init(Default::default);
+    let cache = glyph_cache();
     if let Some(&found) = cache.lock().unwrap().get(&(face, c)) {
         return found;
     }
@@ -395,6 +444,44 @@ pub(crate) fn glyph_index(face: GlyphFace, c: char) -> Option<u16> {
     }
     cache.insert((face, c), found);
     found
+}
+
+fn glyph_cache() -> &'static Mutex<HashMap<(GlyphFace, char), Option<u16>>> {
+    type Glyphs = Mutex<HashMap<(GlyphFace, char), Option<u16>>>;
+    static GLYPHS: OnceLock<Glyphs> = OnceLock::new();
+    GLYPHS.get_or_init(Default::default)
+}
+
+/// Resolves all unique characters in `text` against the glyph-index cache in at most two lock acquisitions.
+pub(crate) fn resolve_glyph_indices(face: GlyphFace, chars: impl Iterator<Item = char>) -> HashMap<char, Option<u16>> {
+    let mut out = HashMap::new();
+    let mut misses = Vec::new();
+    {
+        let cache = glyph_cache().lock().unwrap();
+        for c in chars {
+            if out.contains_key(&c) {
+                continue;
+            }
+            if let Some(&found) = cache.get(&(face, c)) {
+                out.insert(c, found);
+            } else {
+                out.insert(c, None);
+                misses.push(c);
+            }
+        }
+    }
+    if !misses.is_empty() {
+        let resolved: Vec<(char, Option<u16>)> = misses.into_iter().map(|c| (c, sys::glyph_index(face, c))).collect();
+        let mut cache = glyph_cache().lock().unwrap();
+        if cache.len() + resolved.len() >= MAX_GLYPHS_PER_STRIKE * 4 {
+            cache.clear();
+        }
+        for (c, g) in resolved {
+            cache.insert((face, c), g);
+            out.insert(c, g);
+        }
+    }
+    out
 }
 
 /// The strike Skia builds glyph paths with (`SkFont::getPaths`, and the path drawing in `drawForBitmapDevice`): the
@@ -498,6 +585,38 @@ impl MeasureStrike {
         }
         advances.insert(glyph, advance);
         advance
+    }
+
+    /// Resolves unscaled advances for a batch of glyph ids in at most two lock acquisitions.
+    pub(crate) fn resolve_advances(&self, glyphs: impl Iterator<Item = u16>) -> HashMap<u16, f32> {
+        let mut out = HashMap::new();
+        let mut misses = Vec::new();
+        {
+            let advances = self.cached.advances.lock().unwrap();
+            for g in glyphs {
+                if out.contains_key(&g) {
+                    continue;
+                }
+                if let Some(&found) = advances.get(&g) {
+                    out.insert(g, found);
+                } else {
+                    out.insert(g, 0.0);
+                    misses.push(g);
+                }
+            }
+        }
+        if !misses.is_empty() {
+            let resolved: Vec<(u16, f32)> = misses.into_iter().map(|g| (g, self.cached.system.advance(g).unwrap_or(0.0))).collect();
+            let mut advances = self.cached.advances.lock().unwrap();
+            if advances.len() + resolved.len() >= MAX_GLYPHS_PER_STRIKE {
+                advances.clear();
+            }
+            for (g, a) in resolved {
+                advances.insert(g, a);
+                out.insert(g, a);
+            }
+        }
+        out
     }
 }
 
@@ -620,8 +739,58 @@ impl Strike {
         made
     }
 
+    fn resolve_images(&self, face: &Face, keys: impl Iterator<Item = (GlyphId, (u8, u8))>) -> HashMap<(u16, u8, u8), Option<Arc<GlyphMask>>> {
+        let mut out = HashMap::new();
+        let mut misses = Vec::new();
+        let extra = self.frame.map(|w| (w.to_bits(), self.post.map(f32::to_bits)));
+        {
+            let glyphs = self.cached.glyphs.lock().unwrap();
+            for (glyph, sub) in keys {
+                let short = (glyph.0, sub.0, sub.1);
+                if out.contains_key(&short) {
+                    continue;
+                }
+                let full_key = (glyph.0, sub.0, sub.1, extra);
+                if let Some(found) = glyphs.get(&full_key) {
+                    out.insert(short, found.clone());
+                } else {
+                    out.insert(short, None);
+                    misses.push((glyph, sub, full_key));
+                }
+            }
+        }
+        if !misses.is_empty() {
+            let resolved: Vec<_> = misses
+                .into_iter()
+                .map(|(glyph, sub, full_key)| {
+                    let (sx, sy) = (sub.0 as f32 / 4.0, sub.1 as f32 / 4.0);
+                    let made = if self.frame.is_some() {
+                        self.outline_mask(face, glyph, (sx, sy))
+                    } else {
+                        match self.cached.system.image(glyph.0, sx, sy) {
+                            GlyphImage::Mask { left, top, width, height, bw, coverage } => Some(GlyphMask { left, top, width, height, bw, coverage }),
+                            GlyphImage::Outline | GlyphImage::Color => self.outline_mask(face, glyph, (sx, sy)),
+                            GlyphImage::Empty => None,
+                        }
+                    };
+                    ((glyph.0, sub.0, sub.1), full_key, made.map(Arc::new))
+                })
+                .collect();
+            let mut glyphs = self.cached.glyphs.lock().unwrap();
+            if glyphs.len() + resolved.len() >= MAX_GLYPHS_PER_STRIKE {
+                glyphs.clear();
+            }
+            for (short, full_key, made) in resolved {
+                glyphs.insert(full_key, made.clone());
+                out.insert(short, made);
+            }
+        }
+        out
+    }
+
     /// A glyph's mask at a subpixel step, from the strike's cache or made now: from the outline with fake bold
     /// (Skia's frame width makes the scaler context draw from paths), otherwise the system scaler context's.
+    #[allow(dead_code)]
     fn image(&self, face: &Face, glyph: GlyphId, sub: (u8, u8)) -> Option<Arc<GlyphMask>> {
         let key = (glyph.0, sub.0, sub.1, self.frame.map(|w| (w.to_bits(), self.post.map(f32::to_bits))));
         if let Some(found) = self.cached.glyphs.lock().unwrap().get(&key) {

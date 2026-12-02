@@ -8,44 +8,123 @@
 //! ARGB32 blitters.
 
 use sharex_render::sk_canvas::Canvas;
-use sharex_render::sk_path::SkPath;
+use sharex_render::sk_path::{SkPath, Verb};
 use tiny_skia::{FillRule, Path, PathSegment, Pixmap};
 
 use crate::color::Color;
-use crate::geometry::{Matrix, Point};
+use crate::geometry::{Matrix, Point, RectI};
+use crate::glyphs::PathGlyph;
 
 /// `SkDrawTiler::kMaxDim`: Skia draws onto larger bitmaps in tiles, which the canvas doesn't.
-const MAX_DIM: u32 = 8191;
+pub(crate) const MAX_DIM: u32 = 8191;
 
 /// `SkPathPriv::kW0PlaneDistance`: perspective clips paths in front of this plane.
 const W0_PLANE_DISTANCE: f32 = 1.0 / (1 << 14) as f32;
 
-/// A pixmap as a Skia canvas for a run of glyph paths: the pixels go in once and come back when it is dropped.
+/// Bounding rectangle of all fill paths and sprites clipped to `(0..w, 0..h)`.
+pub(crate) fn glyphs_dirty_bounds(w: u32, h: u32, glyphs: &[PathGlyph]) -> RectI {
+    let mut dirty = RectI::EMPTY;
+    let expand = |dirty: &mut RectI, r: RectI| {
+        if !r.is_empty() {
+            *dirty = if dirty.is_empty() { r } else { RectI::union(*dirty, r) };
+        }
+    };
+    for glyph in glyphs {
+        match glyph {
+            PathGlyph::Fill(path, _) => {
+                let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+                let mut track = |p: tiny_skia::Point| {
+                    min_x = min_x.min(p.x);
+                    min_y = min_y.min(p.y);
+                    max_x = max_x.max(p.x);
+                    max_y = max_y.max(p.y);
+                };
+                for verb in &path.verbs {
+                    match *verb {
+                        Verb::Move(p) | Verb::Line(p) => track(p),
+                        Verb::Quad(a, b) | Verb::Conic(a, b, _) => {
+                            track(a);
+                            track(b);
+                        }
+                        Verb::Cubic(a, b, c) => {
+                            track(a);
+                            track(b);
+                            track(c);
+                        }
+                        Verb::Close => {}
+                    }
+                }
+                if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+                    let l = (min_x.floor() as i64 - 1).clamp(0, w as i64) as i32;
+                    let t = (min_y.floor() as i64 - 1).clamp(0, h as i64) as i32;
+                    let r = (max_x.ceil() as i64 + 1).clamp(0, w as i64) as i32;
+                    let b = (max_y.ceil() as i64 + 1).clamp(0, h as i64) as i32;
+                    expand(&mut dirty, RectI::new(l, t, r, b));
+                }
+            }
+            PathGlyph::Sprite(img) => {
+                expand(&mut dirty, RectI::from_xywh(img.left, img.top, img.width as i32, img.height as i32));
+            }
+        }
+    }
+    dirty.intersect(RectI::new(0, 0, w as i32, h as i32));
+    dirty
+}
+
+/// A pixmap as a Skia canvas for a run of glyph paths: only the dirty region's pixels go in and come back when dropped.
 pub(crate) struct PathCanvas<'a> {
     target: &'a mut Pixmap,
     canvas: Canvas,
+    dirty: RectI,
 }
 
 impl<'a> PathCanvas<'a> {
-    /// The canvas over `target`, or `None` where it is larger than the canvas draws exactly.
-    pub(crate) fn new(target: &'a mut Pixmap) -> Option<Self> {
+    /// The canvas over `target` copying only `dirty` in and out on drop.
+    pub(crate) fn new_dirty(target: &'a mut Pixmap, dirty: RectI) -> Self {
         let (w, h) = (target.width(), target.height());
-        if w > MAX_DIM || h > MAX_DIM {
-            return None;
+        let mut pixels = vec![[0u8; 4]; w as usize * h as usize];
+        let src_chunks = target.data().as_chunks::<4>().0;
+        let stride = w as usize;
+        let x0 = dirty.left as usize;
+        let x1 = dirty.right as usize;
+        for y in dirty.top..dirty.bottom {
+            let off = y as usize * stride;
+            pixels[off + x0..off + x1].copy_from_slice(&src_chunks[off + x0..off + x1]);
         }
-        let pixels = target.data().as_chunks::<4>().0.to_vec();
-        Some(PathCanvas { canvas: Canvas::from_pixels(w, h, pixels), target })
+        PathCanvas { canvas: Canvas::from_pixels(w, h, pixels), target, dirty }
     }
 
-    /// The canvas's pixels as a pixmap, for a draw the canvas doesn't make itself (a colour glyph's sprite).
-    pub(crate) fn with_pixmap(&mut self, draw: impl FnOnce(&mut Pixmap)) {
-        let (w, h) = (self.canvas.width(), self.canvas.height());
-        let mut data = Vec::with_capacity(w as usize * h as usize * 4);
-        data.extend(self.canvas.pixels().iter().flatten());
-        let Some(mut pixmap) = tiny_skia::IntSize::from_wh(w, h).and_then(|size| Pixmap::from_vec(data, size)) else { return };
+    /// A tight temporary pixmap over `region`, copied from and written back into `canvas` without full-target copies.
+    pub(crate) fn with_pixmap_in(&mut self, region: RectI, draw: impl FnOnce(&mut Pixmap)) {
+        let mut clipped = region;
+        clipped.intersect(RectI::new(0, 0, self.canvas.width() as i32, self.canvas.height() as i32));
+        if clipped.is_empty() {
+            return;
+        }
+        let (rw, rh) = (clipped.width() as u32, clipped.height() as u32);
+        let cw = self.canvas.width() as usize;
+        let mut data = Vec::with_capacity(rw as usize * rh as usize * 4);
+        {
+            let pixels = self.canvas.pixels();
+            let x0 = clipped.left as usize;
+            let x1 = clipped.right as usize;
+            for y in clipped.top..clipped.bottom {
+                let off = y as usize * cw;
+                for px in &pixels[off + x0..off + x1] {
+                    data.extend_from_slice(px);
+                }
+            }
+        }
+        let Some(mut pixmap) = tiny_skia::IntSize::from_wh(rw, rh).and_then(|size| Pixmap::from_vec(data, size)) else { return };
         draw(&mut pixmap);
-        for (dst, src) in self.canvas.pixels_mut().iter_mut().zip(pixmap.data().as_chunks::<4>().0) {
-            *dst = *src;
+        let out_chunks = pixmap.data().as_chunks::<4>().0;
+        let pixels_mut = self.canvas.pixels_mut();
+        let x0 = clipped.left as usize;
+        let len = rw as usize;
+        for (row_idx, y) in (clipped.top..clipped.bottom).enumerate() {
+            let dst_off = y as usize * cw + x0;
+            let src_off = row_idx * len;
+            pixels_mut[dst_off..dst_off + len].copy_from_slice(&out_chunks[src_off..src_off + len]);
         }
     }
 
@@ -57,8 +136,14 @@ impl<'a> PathCanvas<'a> {
 
 impl Drop for PathCanvas<'_> {
     fn drop(&mut self) {
-        for (dst, src) in self.target.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(self.canvas.pixels()) {
-            *dst = *src;
+        let stride = self.canvas.width() as usize;
+        let dst_chunks = self.target.data_mut().as_chunks_mut::<4>().0;
+        let src_chunks = self.canvas.pixels();
+        let x0 = self.dirty.left as usize;
+        let x1 = self.dirty.right as usize;
+        for y in self.dirty.top..self.dirty.bottom {
+            let off = y as usize * stride;
+            dst_chunks[off + x0..off + x1].copy_from_slice(&src_chunks[off + x0..off + x1]);
         }
     }
 }
