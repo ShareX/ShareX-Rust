@@ -1,7 +1,7 @@
 //! Window operations GPUI does not offer, for dialogs: who owns a window, keeping it on top or off the taskbar,
-//! disabling its owner, and its place in desktop pixels. Windows has them all; X11 has owners, keeping on top and the
-//! place of the windows ShareX places itself (`super::x11`); elsewhere they do nothing (and say so in their return
-//! value) and the caller falls back on what GPUI does.
+//! disabling its owner, and its place in desktop pixels. Windows has them all; on X11 the windows ShareX places itself
+//! (a pinned image and its options window) have them through the `placed_` functions (`super::x11`); elsewhere they do
+//! nothing (and say so in their return value) and the caller falls back on what GPUI does.
 
 use gpui::{App, Window};
 
@@ -41,8 +41,7 @@ pub fn close_windows_through_gpui(cx: &mut App) {
     let _ = cx;
 }
 
-/// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it. On X11 the window manager
-/// keeps it in its layer above the others (`_NET_WM_STATE_ABOVE`).
+/// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it.
 pub fn set_topmost(window: &mut Window, topmost: bool) {
     #[cfg(windows)]
     {
@@ -57,23 +56,13 @@ pub fn set_topmost(window: &mut Window, topmost: bool) {
     }
     #[cfg(not(windows))]
     {
-        if !x11_set_topmost(window, topmost) {
-            log::warn!("always on top is not supported on this platform yet");
-        }
+        let _ = (window, topmost);
+        log::warn!("always on top is not supported on this platform yet");
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn x11_set_topmost(window: &Window, topmost: bool) -> bool {
-    super::x11::set_topmost(window, topmost)
-}
-
-#[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
-fn x11_set_topmost(_: &Window, _: bool) -> bool {
-    false
-}
-
-/// A window that another window can belong to (`ShowDialog(owner)`): its `HWND` on Windows, its X window on X11.
+/// A window that another window can belong to (`ShowDialog(owner)`): its `HWND` on Windows, its X window on X11
+/// ([`placed_owner`]).
 #[derive(Clone, Copy)]
 pub struct Owner(#[cfg(windows)] HWND, #[cfg(any(target_os = "linux", target_os = "freebsd"))] u32);
 
@@ -82,11 +71,7 @@ pub fn owner(window: &Window) -> Option<Owner> {
     {
         hwnd(window).map(Owner)
     }
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    {
-        super::x11::owner(window).map(Owner)
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    #[cfg(not(windows))]
     {
         let _ = window;
         None
@@ -94,8 +79,8 @@ pub fn owner(window: &Window) -> Option<Owner> {
 }
 
 /// Makes `window` belong to `owner`, so Windows keeps it above its owner. An owner that is always on top is in the
-/// layer above all other windows, so the window joins that layer too. On X11 that is `WM_TRANSIENT_FOR`, left out when
-/// the owner isn't on screen (`super::x11::set_owner`).
+/// layer above all other windows, so the window joins that layer too. On X11, for an owner from [`placed_owner`], that
+/// is `WM_TRANSIENT_FOR`, left out when the owner isn't on screen (`super::x11::set_owner`).
 pub fn set_owner(window: &mut Window, owner: Owner) {
     #[cfg(windows)]
     {
@@ -333,13 +318,44 @@ pub fn placed_window_rect(window: &Window) -> Option<Rect> {
 }
 
 /// Moves and sizes a window that [`placed_window_rect`] gives the rectangle of: [`set_window_rect`], and on X11 the
-/// window's frame goes to `rect` (and a window the window manager hasn't placed yet opens there).
+/// window's frame goes to `rect` (and a window the window manager hasn't placed yet opens there; a frameless one keeps
+/// that size, as Avalonia's `CanResize="False"` asks).
 pub fn set_placed_window_rect(window: &mut Window, rect: Rect, cx: &mut App) {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if super::x11::set_window_rect(window, rect) {
         return;
     }
     set_window_rect(window, rect, cx);
+}
+
+/// [`set_topmost`] for a window ShareX places itself ([`placed_window_rect`]), on X11 too (`_NET_WM_STATE_ABOVE`).
+/// [`set_topmost`] itself does nothing on X11, so the dialogs that ask for it keep the place in the stack D048 gives them.
+pub fn set_placed_topmost(window: &mut Window, topmost: bool) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::x11::set_topmost(window, topmost) {
+        return;
+    }
+    set_topmost(window, topmost);
+}
+
+/// [`owner`] for a window ShareX places itself, so a window it owns stays above it: on X11 too, where [`owner`] is
+/// `None` for every other window.
+pub fn placed_owner(window: &Window) -> Option<Owner> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if let Some(id) = super::x11::owner(window) {
+        return Some(Owner(id));
+    }
+    owner(window)
+}
+
+/// Takes back a move started with GPUI's `start_window_move` when ShareX sees the button go up after it
+/// (`_NET_WM_MOVERESIZE_CANCEL` on X11): the window manager got the request after the release, and would otherwise move
+/// the window with the pointer until the next click. Elsewhere it does nothing.
+pub fn cancel_window_move(window: &mut Window) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    super::x11::cancel_move(window);
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let _ = window;
 }
 
 /// The pointer's position in desktop pixels where the app reads it here: X11. `None` elsewhere (Windows asks

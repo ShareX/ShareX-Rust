@@ -6,7 +6,7 @@ use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::{
-    div, img, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, CursorStyle, FocusHandle,
+    canvas, div, img, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, CursorStyle, DispatchPhase, FocusHandle,
     FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
     Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations, WindowHandle,
@@ -235,8 +235,12 @@ pub struct PinnedImage {
     /// The scale factor the window was last sized for.
     scaling: f32,
     hovered: bool,
-    /// Where the left button went down on the image (window pixels), while the window hasn't started moving yet.
+    /// X11: where the left button went down on the image (window pixels), while the window hasn't started moving yet.
     move_from: Option<gpui::Point<gpui::Pixels>>,
+    /// X11: the window manager was asked to move the window and the button hasn't been seen going up since.
+    wm_move: bool,
+    /// X11: the size last asked for, which isn't asked for again while the window manager keeps another one.
+    asked: Option<(i32, i32)>,
     /// Set when the window is created.
     focus: Option<FocusHandle>,
 }
@@ -257,6 +261,8 @@ impl PinnedImage {
             scaling,
             hovered: false,
             move_from: None,
+            wm_move: false,
+            asked: None,
             focus: None,
         };
         view.update_shown(scaling);
@@ -303,6 +309,7 @@ impl PinnedImage {
         self.update_shown(scaling);
         let (w, h) = self.window_size(scaling);
         let (x, y) = crate::platform::placed_window_rect(window).map_or((0, 0), |old| resized_origin(old, (w, h), keep_center));
+        self.asked = Some((w, h));
         crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
         cx.notify();
     }
@@ -348,7 +355,7 @@ impl PinnedImage {
         let this = cx.entity().downgrade();
         let handle = window.window_handle();
         let options = self.options.clone();
-        let owner = crate::platform::owner(window);
+        let owner = sharex_ui::native::placed_owner(window);
         let owner_rect = crate::platform::placed_window_rect(window);
         let display = window.display(cx).map(|d| d.id());
         cx.defer(move |cx| {
@@ -372,7 +379,7 @@ impl PinnedImage {
     fn apply_options(&mut self, options: PinToScreenOptions, window: &mut Window, cx: &mut Context<Self>) {
         self.options = options;
         (self.save_options)(&self.options, cx);
-        crate::platform::set_topmost(window, self.options.top_most);
+        sharex_ui::native::set_placed_topmost(window, self.options.top_most);
         // Scaled again: the quality may have changed.
         self.shown_size = (0, 0);
         self.resize(self.options.keep_center_location, window, cx);
@@ -389,39 +396,49 @@ impl PinnedImage {
         if e.click_count > 1 {
             self.toggle_minimized(window, cx);
             cx.stop_propagation();
-        } else {
-            // Left unhandled, so the window's drag area moves it on Windows. Elsewhere the move starts once the pointer
-            // moves with the button held ([`Self::on_mouse_move`]).
+        } else if sharex_ui::native::wm_places_windows(window) {
+            // X11: the move starts once the pointer moves with the button held ([`Self::on_any_mouse_move`]).
             self.move_from = Some(e.position);
+            self.wm_move = false;
+        } else {
+            // Left unhandled, so the window's drag area moves it on Windows; the window manager does on macOS and Wayland.
+            crate::platform::begin_move_drag(window);
         }
     }
 
-    /// `BeginMoveDrag` where the window manager moves the window (Linux, macOS): asked on the first move with the left
-    /// button held rather than on the press. Asked on the press, a quick click's release can reach ShareX before the
-    /// window manager takes the pointer, which leaves openbox moving the window with the pointer and taking the keys
-    /// until the next click (#1166). The window manager keeps the pointer where it is on the window when the move starts,
-    /// so on X11 the window first follows the pointer's way from the press, and the image stays held where it was pressed.
-    fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// `BeginMoveDrag` on X11: asked on the first move with the left button held rather than on the press, anywhere in
+    /// the window (the pointer may leave the image at once). Asked on the press, a quick click's release can reach ShareX
+    /// before the window manager takes the pointer, which leaves openbox moving the window with the pointer and taking the
+    /// keys until the next click (#1166). The window manager keeps the pointer where it is on the window when the move
+    /// starts, so the window first follows the pointer's way from the press, and the image stays held where it was pressed.
+    fn on_any_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if e.pressed_button.is_none() {
+            self.wm_move = false;
+        }
         let Some(from) = self.move_from.take() else { return };
         if e.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        if sharex_ui::native::wm_places_windows(window)
-            && let Some((x, y, w, h)) = crate::platform::placed_window_rect(window)
-        {
+        if let Some((x, y, w, h)) = crate::platform::placed_window_rect(window) {
             let scale = window.scale_factor();
             let (dx, dy) = (f32::from(e.position.x - from.x) * scale, f32::from(e.position.y - from.y) * scale);
             crate::platform::set_placed_window_rect(window, (x + dx.round() as i32, y + dy.round() as i32, w, h), cx);
         }
+        self.wm_move = true;
         crate::platform::begin_move_drag(window);
+    }
+
+    /// X11: the left button went up anywhere in the window. After a move was asked for, ShareX only sees it when the window
+    /// manager hasn't taken the pointer yet, so the move is taken back (#1166).
+    fn on_any_left_up(&mut self, window: &mut Window) {
+        self.move_from = None;
+        if std::mem::take(&mut self.wm_move) {
+            sharex_ui::native::cancel_window_move(window);
+        }
     }
 
     fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         match e.button {
-            MouseButton::Left => {
-                self.move_from = None;
-                return;
-            }
             MouseButton::Right => window.remove_window(),
             MouseButton::Middle if !self.minimized => self.reset(window, cx),
             _ => return,
@@ -540,7 +557,11 @@ impl Render for PinnedImage {
         let viewport = window.viewport_size();
         let actual = ((f32::from(viewport.width) * scale).round() as i32, (f32::from(viewport.height) * scale).round() as i32);
         let wanted = self.window_size(scale);
-        if (scale - self.scaling).abs() > f32::EPSILON || (actual.0 - wanted.0).abs() > 1 || (actual.1 - wanted.1).abs() > 1 {
+        let wrong_size = (actual.0 - wanted.0).abs() > 1 || (actual.1 - wanted.1).abs() > 1;
+        // On X11 the window manager moves and sizes the window after it was asked, and may keep a size of its own: the
+        // size is asked for once, not on every frame until it changes.
+        let ask = wrong_size && !(sharex_ui::native::wm_places_windows(window) && self.asked == Some(wanted));
+        if (scale - self.scaling).abs() > f32::EPSILON || ask {
             self.scaling = scale;
             cx.defer_in(window, |this, window, cx| this.resize(false, window, cx));
         }
@@ -577,8 +598,6 @@ impl Render for PinnedImage {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .child(
@@ -603,7 +622,32 @@ impl Render for PinnedImage {
                     .children(self.shown.clone().map(|shown| img(shown).w(dip(iw)).h(dip(ih)))),
             )
             .when(show_toolbar, |d| d.child(self.toolbar(&p, cx)))
+            .child(any_mouse_listener(cx.entity()))
     }
+}
+
+/// The moves and the left button's release anywhere in the window, not only over the image as `on_mouse_move` and
+/// `on_mouse_up` hear them, for a move that is pending or asked for (X11).
+fn any_mouse_listener(view: gpui::Entity<PinnedImage>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let v = view.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    v.update(cx, |this, cx| this.on_any_mouse_move(e, window, cx));
+                }
+            });
+            let v = view.clone();
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
+                    v.update(cx, |this, _| this.on_any_left_up(window));
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 /// The pin options of a task (`ToolsSettingsReference.PinToScreenOptions`).

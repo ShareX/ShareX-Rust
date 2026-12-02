@@ -24,6 +24,7 @@ x11rb::atom_manager! {
         _NET_SUPPORTED,
         _NET_FRAME_EXTENTS,
         _NET_REQUEST_FRAME_EXTENTS,
+        _NET_WM_MOVERESIZE,
         _NET_WM_STATE,
         _NET_WM_STATE_ABOVE,
         _NET_WM_STATE_SKIP_TASKBAR,
@@ -31,6 +32,7 @@ x11rb::atom_manager! {
         _NET_WORKAREA,
         _NET_CURRENT_DESKTOP,
         _MOTIF_WM_HINTS,
+        WM_STATE,
     }
 }
 
@@ -66,8 +68,13 @@ fn x() -> Option<&'static X> {
 
 /// Whether GPUI runs on X11 here: it takes Wayland when the session names a Wayland display.
 fn x11_session() -> bool {
-    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    set("DISPLAY") && !set("WAYLAND_DISPLAY")
+    is_x11_session(std::env::var_os("DISPLAY").as_deref(), std::env::var_os("WAYLAND_DISPLAY").as_deref())
+}
+
+/// [`x11_session`] for these values of `DISPLAY` and `WAYLAND_DISPLAY`.
+fn is_x11_session(display: Option<&std::ffi::OsStr>, wayland_display: Option<&std::ffi::OsStr>) -> bool {
+    let set = |v: Option<&std::ffi::OsStr>| v.is_some_and(|v| !v.is_empty());
+    set(display) && !set(wayland_display)
 }
 
 /// The X window of a GPUI window, when it is one.
@@ -157,6 +164,12 @@ pub fn set_window_rect(window: &Window, rect: Rect) -> bool {
     hints.position = Some((WmSizeHintsSpecification::UserSpecified, cx, cy));
     hints.size = Some((WmSizeHintsSpecification::UserSpecified, cw, ch));
     hints.win_gravity = Some(Gravity::NORTH_WEST);
+    if x.frameless.lock().is_ok_and(|f| f.contains(&id)) {
+        // A fixed size, as Avalonia gives a window that can't be resized (`CanResize="False"`): window managers offer no
+        // resizing for it, and tiling ones (i3) float it rather than tile it.
+        hints.min_size = Some((cw, ch));
+        hints.max_size = Some((cw, ch));
+    }
     let sent = hints.set_normal_hints(&x.conn, id).is_ok()
         && x.conn.configure_window(id, &ConfigureWindowAux::new().x(cx).y(cy).width(cw as u32).height(ch as u32)).is_ok();
     if !sent || x.conn.flush().is_err() {
@@ -217,19 +230,36 @@ pub fn set_topmost(window: &Window, topmost: bool) -> bool {
 }
 
 /// Takes the window manager's frame away (`_MOTIF_WM_HINTS` with no decorations, which GPUI only asks for when a
-/// compositor draws shadows) and keeps the window off the taskbar and the pager. Returns whether the window is an X
-/// window.
+/// compositor draws shadows) and keeps the window off the taskbar and the pager; [`set_window_rect`] then gives it a
+/// fixed size. Returns whether the window is an X window.
 pub fn make_frameless(window: &Window) -> bool {
     let Some((x, id)) = target(window) else { return false };
     if let Ok(mut frameless) = x.frameless.lock() {
         frameless.insert(id);
     }
+    // GPUI maps a window before the app sees it, so a window manager may already have taken it in with GPUI's hints; one
+    // that reads them only then (a tiling one) keeps what it decided.
+    let managed = x.conn.get_property(false, id, x.atoms.WM_STATE, x.atoms.WM_STATE, 0, 2).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.value_len > 0);
+    log::debug!("making X window {id:#x} frameless, already managed: {managed}");
     // flags: MWM_HINTS_DECORATIONS; functions, decorations (none), input mode, status.
     let hints = [2u32, 0, 0, 0, 0];
     let framed = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._MOTIF_WM_HINTS, x.atoms._MOTIF_WM_HINTS, &hints).is_ok();
     let listed = change_state(x, id, true, [x.atoms._NET_WM_STATE_SKIP_TASKBAR, x.atoms._NET_WM_STATE_SKIP_PAGER]);
     if !framed || !listed {
         log::warn!("making X window {id:#x} frameless failed");
+    }
+    true
+}
+
+/// Cancels a move asked for with `_NET_WM_MOVERESIZE` (`_NET_WM_MOVERESIZE_CANCEL`, 11). Returns whether the window is
+/// an X window.
+pub fn cancel_move(window: &Window) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    // x, y, direction, button (1: left), source (1: an application).
+    let message = ClientMessageEvent::new(32, id, x.atoms._NET_WM_MOVERESIZE, [0, 0, 11, 1, 1]);
+    let sent = x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, message).is_ok();
+    if !sent || x.conn.flush().is_err() {
+        log::warn!("cancelling the move of X window {id:#x} failed");
     }
     true
 }
@@ -294,6 +324,17 @@ pub fn is_x11(window: &Window) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wayland_sessions_are_not_x11() {
+        use std::ffi::OsStr;
+        assert!(is_x11_session(Some(OsStr::new(":0")), None));
+        assert!(is_x11_session(Some(OsStr::new(":0")), Some(OsStr::new(""))));
+        // XWayland's DISPLAY in a Wayland session: GPUI draws on Wayland, which places no windows for clients.
+        assert!(!is_x11_session(Some(OsStr::new(":0")), Some(OsStr::new("wayland-0"))));
+        assert!(!is_x11_session(None, None));
+        assert!(!is_x11_session(Some(OsStr::new("")), None));
+    }
 
     #[test]
     fn the_frame_goes_around_the_client_area() {
