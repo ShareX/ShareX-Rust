@@ -401,7 +401,7 @@ fn cut_off_bmps_and_gifs_open_as_in_csharp() {
 
 /// A JPEG cut inside its SOS header fails on every platform, with C#'s message (#930, DIFFERENCES D112). Skia's codec
 /// refuses such a file; C# on Windows then opens some of these lengths through its GDI+ fallback (three lengths of each
-/// JPEG measured), which this port does not copy. Here every length from the marker's first byte to the byte before
+/// JPEG measured), which this port does not copy. Here every length from just before the SOS marker to the byte before
 /// the scan data starts must fail, so the lengths GDI+ opens are among them.
 #[test]
 fn a_jpeg_cut_inside_its_sos_header_does_not_open() {
