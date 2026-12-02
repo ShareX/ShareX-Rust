@@ -780,9 +780,9 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
 /// are processed.
 fn start_forwarded_args_loop(receiver: async_channel::Receiver<Vec<String>>, cx: &mut App) {
     cx.spawn(async move |cx| {
-        let _ = cx.update(|_| {});
+        cx.update(|_| {});
         while let Ok(args) = receiver.recv().await {
-            let _ = cx.update(|cx| handle_forwarded_args(args, cx));
+            cx.update(|cx| handle_forwarded_args(args, cx));
         }
     })
     .detach();
