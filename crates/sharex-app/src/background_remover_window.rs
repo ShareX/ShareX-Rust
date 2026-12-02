@@ -489,7 +489,7 @@ impl BackgroundRemoverWindow {
         let text = self.selected_model.and_then(|i| names.get(i).cloned());
         let trigger = sharex_ui::a11y::name(fields::combo("bg-model", text, "", enabled, p), tr(t::BackgroundRemoverWindow_Background_removal_model))
             .font_weight(FontWeight::SEMIBOLD)
-            .tip(tr(t::BackgroundRemoverWindow_Background_removal_model))
+            .tip_if_enabled(enabled, tr(t::BackgroundRemoverWindow_Background_removal_model))
             .when(enabled, |d| {
                 d.on_click(cx.listener(|this, e, _, cx| {
                     if sharex_ui::dismiss::just_closed("bg-model", e) {
@@ -534,7 +534,7 @@ impl BackgroundRemoverWindow {
         let trigger = sharex_ui::a11y::name(fields::combo("bg-device", selected.and_then(|i| names.get(i).cloned()), "", enabled, p), tr(t::BackgroundRemoverWindow_Processing_device))
             .font_weight(FontWeight::SEMIBOLD)
             .min_w(px(88.0))
-            .tip(tr(t::BackgroundRemoverWindow_Processing_device))
+            .tip_if_enabled(enabled, tr(t::BackgroundRemoverWindow_Processing_device))
             .when(enabled, |d| {
                 d.on_click(cx.listener(|this, e, _, cx| {
                     if sharex_ui::dismiss::just_closed("bg-device", e) {
@@ -568,7 +568,7 @@ fn square_button(id: &'static str, key: &'static str, tip: &'static str, enabled
         .items_center()
         .justify_center()
         .child(button_icon(key, 17.0, highlight.is_some(), enabled, p))
-        .button_tip(tip)
+        .button_tip_if_enabled(enabled, tip)
 }
 
 /// A button with a string, as `Button Content="..."`.

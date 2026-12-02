@@ -369,7 +369,7 @@ impl VideoPlayerWindow {
                     .child(icon(key, 13.0, Rgba8::rgb(0xFFFFFF))),
                 tip.clone(),
             )
-            .button_tip(tip.clone())
+            .button_tip_if_enabled(enabled, tip.clone())
         };
         let play_tip: SharedString = if self.playing { tr(t::AnimatedGifTrimmer_Pause) } else { tr(t::AnimatedGifTrimmer_Play) }.into();
         let mute_tip: SharedString = if self.sound_off() { tr(t::VideoPlayer_Unmute) } else { tr(t::VideoPlayer_Mute) }.into();
@@ -391,7 +391,8 @@ impl VideoPlayerWindow {
                 cx.notify();
             })))
             .child(
-                div().w(px(60.0)).flex_none().child(
+                // `ToolTip.Tip` on the `Slider`: Regular, as the bar's `TextBlock` style sets `Normal` on its text too.
+                div().id("vp-volume-tip").w(px(60.0)).flex_none().button_tip(tr(t::VideoPlayer_Volume)).child(
                     Slider::new("vp-volume", self.volume as f32, 0.0, 1.0)
                         .name(tr(t::VideoPlayer_Volume))
                         .width(60.0)

@@ -98,6 +98,8 @@ pub struct Tooltip {
     style: Option<TooltipStyle>,
     /// Pads the box for GPUI's pointer placement ([`gpui_placement`]); off for a box its caller places.
     at_pointer: bool,
+    /// Each line centred in the text's width ([`TooltipExt::centered_tip`]).
+    centered: bool,
 }
 
 /// A window's own `ToolTip` style, for windows that restyle it (the Photo editor's light tooltips).
@@ -185,22 +187,22 @@ fn tooltip_border(p: &Palette) -> Rgba8 {
 impl Tooltip {
     /// The tooltip GPUI shows by the pointer (`.tooltip(|w, cx| Tooltip::view(..))`), placed as Avalonia places it.
     pub fn view(text: SharedString, _window: &mut Window, cx: &mut App) -> AnyView {
-        cx.new(|_| Tooltip { text, style: None, at_pointer: true }).into()
+        cx.new(|_| Tooltip { text, style: None, at_pointer: true, centered: false }).into()
     }
 
     /// [`Tooltip::view`] drawn in `style` instead of the theme's.
     pub fn view_styled(text: SharedString, style: TooltipStyle, _window: &mut Window, cx: &mut App) -> AnyView {
-        cx.new(|_| Tooltip { text, style: Some(style), at_pointer: true }).into()
+        cx.new(|_| Tooltip { text, style: Some(style), at_pointer: true, centered: false }).into()
     }
 
     /// The tooltip's box alone, for a caller that places it itself (a tooltip window of its own, a chart's hover).
     pub fn content(text: SharedString, _window: &mut Window, cx: &mut App) -> AnyView {
-        cx.new(|_| Tooltip { text, style: None, at_pointer: false }).into()
+        cx.new(|_| Tooltip { text, style: None, at_pointer: false, centered: false }).into()
     }
 
     /// [`Tooltip::content`] drawn in `style` instead of the theme's.
     pub fn content_styled(text: SharedString, style: TooltipStyle, _window: &mut Window, cx: &mut App) -> AnyView {
-        cx.new(|_| Tooltip { text, style: Some(style), at_pointer: false }).into()
+        cx.new(|_| Tooltip { text, style: Some(style), at_pointer: false, centered: false }).into()
     }
 }
 
@@ -356,7 +358,7 @@ impl Render for Tooltip {
             .pr(px(style.padding[2]))
             .pb(px(style.padding[3]))
             .max_w(px(style.max_width))
-            .child(div().pb(px(below)).when_some(wrapped, |d, w| d.w(px(w))).child(self.text.clone()));
+            .child(div().pb(px(below)).when_some(wrapped, |d, w| d.w(px(w))).when(self.centered, |d| d.text_center()).child(self.text.clone()));
         let pad = POINTER_OFFSET - GPUI_POINTER_GAP;
         div().when(self.at_pointer, |d| d.py(px(pad))).child(boxed.when(self.at_pointer, |b| b.relative().left(px(-GPUI_POINTER_GAP))))
     }
@@ -380,17 +382,34 @@ pub trait TooltipExt: StatefulInteractiveElement + Sized {
     /// the tooltip in the theme's style, its text SemiBold, after [`SHOW_DELAY`], and `text` as the element's
     /// description for screen readers ([`crate::a11y::help_text`]).
     fn tip(self, text: impl Into<SharedString>) -> Self {
-        attach(self, text.into(), Look::On(TipOn::Other))
+        attach(self, text.into(), Look::On(TipOn::Other), false)
     }
 
     /// [`TooltipExt::tip`] on a `Button` or on something inside one: its text Regular.
     fn button_tip(self, text: impl Into<SharedString>) -> Self {
-        attach(self, text.into(), Look::On(TipOn::Button))
+        attach(self, text.into(), Look::On(TipOn::Button), false)
+    }
+
+    /// [`TooltipExt::tip`] while `enabled`. A disabled control shows no tooltip (`ToolTip.ShowOnDisabled` is off) but
+    /// keeps `text` as its help text.
+    fn tip_if_enabled(self, enabled: bool, text: impl Into<SharedString>) -> Self {
+        if enabled { self.tip(text) } else { crate::a11y::help_text(self, text) }
+    }
+
+    /// [`TooltipExt::button_tip`] while `enabled`, as [`TooltipExt::tip_if_enabled`].
+    fn button_tip_if_enabled(self, enabled: bool, text: impl Into<SharedString>) -> Self {
+        if enabled { self.button_tip(text) } else { crate::a11y::help_text(self, text) }
+    }
+
+    /// [`TooltipExt::tip`] whose `ToolTip.Tip` is a `TextBlock` with `TextAlignment="Center"`: each line of `text`
+    /// centred on the widest (the screen recorder bar's two-line tooltips).
+    fn centered_tip(self, text: impl Into<SharedString>) -> Self {
+        attach(self, text.into(), Look::On(TipOn::Other), true)
     }
 
     /// [`TooltipExt::tip`] in a window's own tooltip style.
     fn tip_styled(self, text: impl Into<SharedString>, style: TooltipStyle) -> Self {
-        attach(self, text.into(), Look::Styled(style))
+        attach(self, text.into(), Look::Styled(style), false)
     }
 }
 
@@ -402,15 +421,16 @@ enum Look {
     Styled(TooltipStyle),
 }
 
-fn attach<E: StatefulInteractiveElement>(element: E, text: SharedString, look: Look) -> E {
+fn attach<E: StatefulInteractiveElement>(element: E, text: SharedString, look: Look, centered: bool) -> E {
     let tip = text.clone();
     let element = element
-        .tooltip(move |window, cx| {
+        .tooltip(move |_, cx| {
             let style = match &look {
                 Look::On(on) => TooltipStyle::on(Theme::get(cx), *on),
                 Look::Styled(style) => style.clone(),
             };
-            Tooltip::view_styled(tip.clone(), style, window, cx)
+            let text = tip.clone();
+            cx.new(|_| Tooltip { text, style: Some(style), at_pointer: true, centered }).into()
         })
         .tooltip_show_delay(SHOW_DELAY);
     crate::a11y::help_text(element, text)

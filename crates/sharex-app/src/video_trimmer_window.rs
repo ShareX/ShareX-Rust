@@ -594,7 +594,7 @@ impl VideoTrimmerWindow {
             .w(px(40.0))
             .flex_none()
             .child(button_icon(key, 13.0, false, enabled, p))
-            .button_tip(tip)
+            .button_tip_if_enabled(enabled, tip)
     }
 
     fn time_field(&self, state: &Entity<InputState>, name: &'static str, enabled: bool, p: &Palette) -> AnyElement {
@@ -623,7 +623,7 @@ impl VideoTrimmerWindow {
             .when(!enabled, |d| d.opacity(0.5))
             .child(sharex_ui::form::radio_glyph(checked, "vtr-mode", p))
             .child(label)
-            .tip(hint)
+            .tip_if_enabled(enabled, hint)
             .when(enabled, |d| {
                 d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     this.precise = precise;
@@ -683,7 +683,10 @@ impl Render for VideoTrimmerWindow {
             .items_center()
             .gap(px(12.0))
             .child(heading(tr(t::VideoThumbnailerWindow_Video), &p).flex_none())
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(path_text))
+            .child(
+                // `ToolTip.Tip="{Binding InputFilePath}"`: the whole path, once a file is open.
+                div().id("vtr-path").flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).when_some(self.input.as_ref(), |d, path| d.tip(path.display().to_string())).child(path_text),
+            )
             .child(open);
 
         // The preview.

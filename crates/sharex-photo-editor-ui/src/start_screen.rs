@@ -165,7 +165,8 @@ fn header_button(id: &'static str, icon_key: &'static str, tip: &'static str, en
         .flex()
         .items_center()
         .justify_center()
-        .tip_styled(tip, crate::window::tooltip_style())
+        // A disabled button shows no tooltip, but keeps it as its help text.
+        .map(|d| if enabled { d.tip_styled(tip, crate::window::tooltip_style()) } else { sharex_ui::a11y::help_text(d, tip) })
         .when(enabled, |d| d.hover(|s| s.bg(hsla(c::HOVER))).active(|s| s.bg(hsla(c::PRESSED))))
         .when(!enabled, |d| d.opacity(0.4))
         .child(icon(icon_key, 16.0, c::TEXT))

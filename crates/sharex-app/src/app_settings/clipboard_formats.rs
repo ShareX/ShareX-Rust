@@ -25,12 +25,19 @@ use std::rc::Rc;
 /// "Upload result" submenu: the same list as the Advanced upload format boxes' (`UploadInfoTokens`).
 pub const RESULT_TOKENS: [&str; 13] = sharex_ui::code_menu::UPLOAD_RESULT_TOKENS;
 
+/// A variable and its description.
+pub type Variable = (&'static str, Option<sharex_l10n::Key>);
+
+/// What a variable menu item does: inserts its variable.
+type Insert = Rc<dyn Fn(&'static str, &mut App)>;
+
 /// `CodeMenuEntryFilename`, grouped by category in declaration order (`GroupBy` keeps the first appearance);
-/// `%n` has no category and sits at the root of the menu. The same list as the name pattern boxes' menus.
-pub fn filename_token_groups() -> Vec<(Option<sharex_l10n::Key>, Vec<&'static str>)> {
+/// `%n` has no category and sits at the root of the menu. The same list as the name pattern boxes' menus. Each
+/// variable comes with its description, the menu item's tooltip (`CreateClipboardTokenItem(token, description)`).
+pub fn filename_token_groups() -> Vec<(Option<sharex_l10n::Key>, Vec<Variable>)> {
     sharex_ui::code_menu::groups(&sharex_ui::code_menu::FILENAME)
         .into_iter()
-        .map(|(category, entries)| (category, entries.iter().map(|e| e.pattern).collect()))
+        .map(|(category, entries)| (category, entries.iter().map(|e| (e.pattern, e.description)).collect()))
         .collect()
 }
 
@@ -209,21 +216,26 @@ impl ClipboardFormatsPage {
                 });
             });
         });
-        let item = |token: &'static str, insert: &Rc<dyn Fn(&'static str, &mut App)>| {
+        // An upload variable has no description, so no tooltip.
+        let item = |(token, description): Variable, insert: &Insert| {
             let insert = insert.clone();
-            FlyoutEntry::item(token, "", move |cx| insert(token, cx))
+            let entry = FlyoutEntry::item(token, "", move |cx| insert(token, cx));
+            match description.map(tr).filter(|d| !d.is_empty()) {
+                Some(d) => entry.tooltip(d),
+                None => entry,
+            }
         };
-        let insert: Rc<dyn Fn(&'static str, &mut App)> = insert;
+        let insert: Insert = insert;
         let mut entries = Vec::new();
         let ins = insert.clone();
-        entries.push(FlyoutEntry::parent(tr(m::ApplicationSettingsWindow_UploadResult), "", move |_| RESULT_TOKENS.iter().map(|t| item(t, &ins)).collect()));
+        entries.push(FlyoutEntry::parent(tr(m::ApplicationSettingsWindow_UploadResult), "", move |_| RESULT_TOKENS.iter().map(|t| item((t, None), &ins)).collect()));
         for (category, tokens) in filename_token_groups() {
             match category {
                 Some(key) => {
                     let ins = insert.clone();
-                    entries.push(FlyoutEntry::parent(tr(key), "", move |_| tokens.iter().map(|t| item(t, &ins)).collect()));
+                    entries.push(FlyoutEntry::parent(tr(key), "", move |_| tokens.iter().map(|&t| item(t, &ins)).collect()));
                 }
-                None => entries.extend(tokens.iter().map(|t| item(t, &insert))),
+                None => entries.extend(tokens.iter().map(|&t| item(t, &insert))),
             }
         }
         let view = cx.entity().downgrade();
@@ -559,7 +571,9 @@ mod tests {
     fn the_variable_menu_has_every_filename_variable() {
         let groups = filename_token_groups();
         assert_eq!(groups.iter().map(|(_, t)| t.len()).sum::<usize>(), 37);
-        assert_eq!(groups.last().map(|(c, t)| (c.is_none(), t.as_slice())), Some((true, ["%n"].as_slice())));
+        assert_eq!(groups.last().map(|(c, t)| (c.is_none(), t.iter().map(|(p, _)| *p).collect::<Vec<_>>())), Some((true, vec!["%n"])));
+        // Every one has a description, its menu item's tooltip.
+        assert!(groups.iter().flat_map(|(_, t)| t).all(|(_, d)| d.is_some_and(|d| !tr(d).is_empty())), "a variable without a description");
     }
 
     #[test]
