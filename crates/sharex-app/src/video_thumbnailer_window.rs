@@ -473,8 +473,10 @@ impl VideoThumbnailerWindow {
                     .mr(px(8.0))
                     .relative()
                     .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().disabled(!enabled), number.label()).text_center(), &state))
-                    // The maximum width's placeholder, centred over the text as the centred `TextBox` draws it.
-                    .children(if number == Number::MaxWidth { fields::watermark(&state, tr(t::VideoThumbnailerWindow_0_keeps_original_size), 0.0, cx).map(|w| w.justify_center()) } else { None }),
+                    // The maximum width's placeholder, centred over the text as the centred `TextBox` draws it. Avalonia
+                    // centres a line only while it fits, so in a box narrower than the text (the 760px minimum window)
+                    // it starts at the left and is cut at the right (#1136): auto margins, which never go below zero.
+                    .children(if number == Number::MaxWidth { fields::watermark_centred(&state, tr(t::VideoThumbnailerWindow_0_keeps_original_size), cx) } else { None }),
             )
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())

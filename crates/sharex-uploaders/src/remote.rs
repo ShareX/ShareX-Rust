@@ -137,19 +137,24 @@ pub fn selected_account(config: &crate::UploadersConfig) -> Option<&FtpAccount> 
     usize::try_from(config.ftp_selected_file).ok().and_then(|i| config.ftp_account_list.get(i))
 }
 
-/// `UploadersConfig` with `FTPSelectedFile` set to the account for `kind` (`FTPSelectedImage`, `FTPSelectedText`,
-/// `FTPSelectedFile`), as `CreateUploader` chooses by the data type. Borrowed when nothing changes.
+/// `UploadersConfig` with `FTPSelectedFile` and `LocalhostSelectedFiles` set to the accounts for `kind`
+/// (`FTPSelectedImage`, `FTPSelectedText` or `FTPSelectedFile`, and the shared folder's `LocalhostSelectedImages`,
+/// `LocalhostSelectedText` or `LocalhostSelectedFiles`), as `CreateUploader` chooses by the data type. Borrowed when
+/// nothing changes.
 pub fn config_for_kind(config: &crate::UploadersConfig, kind: crate::DataKind) -> std::borrow::Cow<'_, crate::UploadersConfig> {
-    let index = match kind {
-        crate::DataKind::Image => config.ftp_selected_image,
-        crate::DataKind::Text => config.ftp_selected_text,
-        crate::DataKind::File => config.ftp_selected_file,
+    let (ftp, localhost) = match kind {
+        crate::DataKind::Image => (config.ftp_selected_image, config.localhost_selected_images),
+        crate::DataKind::Text => (config.ftp_selected_text, config.localhost_selected_text),
+        crate::DataKind::File => (config.ftp_selected_file, config.localhost_selected_files),
     };
-    if index == config.ftp_selected_file {
+    if ftp == config.ftp_selected_file && localhost == config.localhost_selected_files {
         return std::borrow::Cow::Borrowed(config);
     }
     let mut c = config.clone();
-    c.ftp_selected_file = index;
+    c.ftp_selected_file = ftp;
+    // The shared folder picks its account by the data type too (`SharedFolderFileUploaderService.CreateUploader`:
+    // `LocalhostSelectedImages`, `LocalhostSelectedText`, `LocalhostSelectedFiles`).
+    c.localhost_selected_files = localhost;
     std::borrow::Cow::Owned(c)
 }
 

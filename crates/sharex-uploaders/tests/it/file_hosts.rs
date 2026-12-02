@@ -767,3 +767,28 @@ fn upload_file_to_dispatches_all_up26_hosts() {
         );
     }
 }
+
+#[test]
+fn the_shared_folder_takes_the_account_chosen_for_the_data_type() {
+    use sharex_uploaders::config::LocalhostAccount;
+    use sharex_uploaders::{DataKind, Interaction, NoInteraction};
+    use std::sync::Arc;
+    let root = std::env::temp_dir().join(format!("sharex-shared-folder-kind-{}", std::process::id()));
+    let account = |name: &str| LocalhostAccount { name: Some(name.into()), localhost_root: Some(root.join(name).to_string_lossy().into_owned()), ..Default::default() };
+    let config = sharex_uploaders::config::UploadersConfig {
+        localhost_account_list: vec![account("images"), account("text"), account("files")],
+        localhost_selected_images: 0,
+        localhost_selected_text: 1,
+        localhost_selected_files: 2,
+        ..Default::default()
+    };
+    let interaction: Arc<dyn Interaction> = Arc::new(NoInteraction);
+    let job = sharex_uploaders::http::Job::default();
+    for (kind, folder) in [(DataKind::Image, "images"), (DataKind::Text, "text"), (DataKind::File, "files")] {
+        let name = format!("{folder}.bin");
+        let result = sharex_uploaders::upload_file_to_kind(&job, &config, "SharedFolder", kind, Arc::from(b"x".to_vec()), &name, &interaction);
+        assert!(result.is_success, "{kind:?}: {:?}", result.errors);
+        assert!(root.join(folder).join(&name).is_file(), "{kind:?} went to {}", result.response);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

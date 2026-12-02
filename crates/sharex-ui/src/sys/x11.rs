@@ -1,0 +1,486 @@
+//! Window operations on X11 that GPUI has no call for (`native`), over ShareX's own connection to the X server GPUI
+//! draws on: a window's place in desktop pixels with its frame, moving it, keeping it on top and off the taskbar,
+//! taking its frame away, its owner, and the pointer and the desktop's work area. They follow the EWMH and ICCCM, which
+//! every X11 window manager reads. Each one takes a GPUI window on X11 only: a Wayland window has no X window, so they
+//! answer `None` or do nothing there.
+
+use gpui::Window;
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use x11rb::connection::Connection as _;
+use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
+use x11rb::protocol::xproto::{
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, Gravity, MapState, PropMode,
+    UnmapNotifyEvent, UNMAP_NOTIFY_EVENT,
+};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+/// x, y, width, height in desktop pixels.
+pub type Rect = (i32, i32, i32, i32);
+
+x11rb::atom_manager! {
+    Atoms: AtomsCookie {
+        _NET_SUPPORTED,
+        _NET_FRAME_EXTENTS,
+        _NET_REQUEST_FRAME_EXTENTS,
+        _NET_ACTIVE_WINDOW,
+        _NET_WM_STATE,
+        _NET_WM_STATE_ABOVE,
+        _NET_WM_STATE_SKIP_TASKBAR,
+        _NET_WM_STATE_SKIP_PAGER,
+        _NET_WORKAREA,
+        _NET_CURRENT_DESKTOP,
+        _MOTIF_WM_HINTS,
+        WM_STATE,
+    }
+}
+
+struct X {
+    conn: RustConnection,
+    root: u32,
+    atoms: Atoms,
+    /// Whether the window manager answers `_NET_REQUEST_FRAME_EXTENTS` (read once, when connecting).
+    estimates_frames: bool,
+    /// The windows whose frame was asked for already, so a window manager that doesn't answer is waited for once.
+    frames_asked: Mutex<HashSet<u32>>,
+    /// The windows made frameless ([`make_frameless`]): they have no frame even before the window manager has read
+    /// that, which it may do after it framed them as it mapped them.
+    frameless: Mutex<HashSet<u32>>,
+    /// The windows [`set_topmost`] last kept above the others.
+    above: Mutex<HashSet<u32>>,
+}
+
+/// The connection, made on first use; `None` when the X server can't be reached.
+fn x() -> Option<&'static X> {
+    static X: OnceLock<Option<X>> = OnceLock::new();
+    X.get_or_init(|| {
+        let connect = || -> anyhow::Result<X> {
+            let (conn, screen) = RustConnection::connect(None)?;
+            let root = conn.setup().roots.get(screen).ok_or_else(|| anyhow::anyhow!("no X screen {screen}"))?.root;
+            let atoms = Atoms::new(&conn)?.reply()?;
+            let supported = conn.get_property(false, root, atoms._NET_SUPPORTED, AtomEnum::ATOM, 0, 1024)?.reply()?;
+            let estimates_frames = supported.value32().is_some_and(|mut v| v.any(|a| a == atoms._NET_REQUEST_FRAME_EXTENTS));
+            Ok(X { conn, root, atoms, estimates_frames, frames_asked: Mutex::new(HashSet::new()), frameless: Mutex::new(HashSet::new()), above: Mutex::new(HashSet::new()) })
+        };
+        connect().map_err(|e| log::warn!("X11 window operations are off: {e:#}")).ok()
+    })
+    .as_ref()
+}
+
+/// Whether GPUI runs on X11 here: it takes Wayland when the session names a Wayland display.
+fn x11_session() -> bool {
+    is_x11_session(std::env::var_os("DISPLAY").as_deref(), std::env::var_os("WAYLAND_DISPLAY").as_deref())
+}
+
+/// [`x11_session`] for these values of `DISPLAY` and `WAYLAND_DISPLAY`.
+fn is_x11_session(display: Option<&std::ffi::OsStr>, wayland_display: Option<&std::ffi::OsStr>) -> bool {
+    let set = |v: Option<&std::ffi::OsStr>| v.is_some_and(|v| !v.is_empty());
+    set(display) && !set(wayland_display)
+}
+
+/// The X window of a GPUI window, when it is one.
+fn window_id(window: &Window) -> Option<u32> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Xlib(h) => u32::try_from(h.window).ok(),
+        RawWindowHandle::Xcb(h) => Some(h.window.get()),
+        _ => None,
+    }
+}
+
+/// The connection and the X window, for a GPUI window on X11.
+fn target(window: &Window) -> Option<(&'static X, u32)> {
+    let id = window_id(window)?;
+    Some((x()?, id))
+}
+
+/// `_NET_FRAME_EXTENTS` (left, right, top, bottom): the frame the window manager put around a window. A window it
+/// hasn't framed yet (one that just opened) is asked for with `_NET_REQUEST_FRAME_EXTENTS`, which the window manager
+/// answers with the frame it will give it, waited for up to 100 ms, once per window. An override-redirect window and a
+/// frameless one have no frame.
+fn frame_extents(x: &X, id: u32) -> (i32, i32, i32, i32) {
+    if x.frameless.lock().is_ok_and(|f| f.contains(&id)) {
+        return (0, 0, 0, 0);
+    }
+    let read = || -> Option<(i32, i32, i32, i32)> {
+        let reply = x.conn.get_property(false, id, x.atoms._NET_FRAME_EXTENTS, AtomEnum::CARDINAL, 0, 4).ok()?.reply().ok()?;
+        let v: Vec<u32> = reply.value32()?.collect();
+        (v.len() == 4).then(|| (v[0] as i32, v[1] as i32, v[2] as i32, v[3] as i32))
+    };
+    if let Some(extents) = read() {
+        return extents;
+    }
+    let override_redirect = x.conn.get_window_attributes(id).ok().and_then(|c| c.reply().ok()).is_none_or(|a| a.override_redirect);
+    let first = x.frames_asked.lock().map(|mut asked| asked.insert(id)).unwrap_or(false);
+    if override_redirect || !x.estimates_frames || !first {
+        return (0, 0, 0, 0);
+    }
+    let ask = ClientMessageEvent::new(32, id, x.atoms._NET_REQUEST_FRAME_EXTENTS, [0u32; 5]);
+    if x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ask).is_err() || x.conn.flush().is_err() {
+        return (0, 0, 0, 0);
+    }
+    let until = Instant::now() + Duration::from_millis(100);
+    while Instant::now() < until {
+        if let Some(extents) = read() {
+            return extents;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    (0, 0, 0, 0)
+}
+
+/// The window's outer rectangle (its frame included) from its client area and the frame around it.
+pub(crate) fn outer_rect(client: Rect, (left, right, top, bottom): (i32, i32, i32, i32)) -> Rect {
+    (client.0 - left, client.1 - top, client.2 + left + right, client.3 + top + bottom)
+}
+
+/// The client area to ask for so the outer rectangle is `outer`: with the default `NorthWest` gravity the window
+/// manager puts the frame's top left where the client asks to be (ICCCM 4.1.2.3), and the client area is the rest.
+pub(crate) fn client_request(outer: Rect, (left, right, top, bottom): (i32, i32, i32, i32)) -> Rect {
+    (outer.0, outer.1, (outer.2 - left - right).max(1), (outer.3 - top - bottom).max(1))
+}
+
+/// The window's rectangle in desktop pixels, its frame included (as `GetWindowRect` gives it on Windows).
+pub fn window_rect(window: &Window) -> Option<Rect> {
+    let (x, id) = target(window)?;
+    rect_of(x, id)
+}
+
+fn rect_of(x: &X, id: u32) -> Option<Rect> {
+    let geometry = x.conn.get_geometry(id).ok()?.reply().ok()?;
+    let at = x.conn.translate_coordinates(id, x.root, 0, 0).ok()?.reply().ok()?;
+    let client = (at.dst_x as i32, at.dst_y as i32, geometry.width as i32, geometry.height as i32);
+    Some(outer_rect(client, frame_extents(x, id)))
+}
+
+/// Moves and sizes the window so its outer rectangle is `rect` (desktop pixels). Its size hints say the place and size
+/// were asked for, so a window manager that hasn't placed the window yet puts it there rather than where it would
+/// choose (ICCCM `USPosition`); one that has, moves it as asked. The window manager does that after this returns, so
+/// it waits for the window to get there, up to 50 ms: the next [`window_rect`] (the next arrow key, or a size the app
+/// corrects right after) would read the old place otherwise and undo the move. Returns whether the window is an X window.
+pub fn set_window_rect(window: &Window, rect: Rect) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    let (cx, cy, cw, ch) = client_request(rect, frame_extents(x, id));
+    let mut hints = WmSizeHints::get_normal_hints(&x.conn, id).ok().and_then(|c| c.reply().ok()).flatten().unwrap_or_default();
+    let was_fixed = is_fixed_size(hints.min_size, hints.max_size);
+    hints.position = Some((WmSizeHintsSpecification::UserSpecified, cx, cy));
+    hints.size = Some((WmSizeHintsSpecification::UserSpecified, cw, ch));
+    hints.win_gravity = Some(Gravity::NORTH_WEST);
+    let frameless = x.frameless.lock().is_ok_and(|f| f.contains(&id));
+    if frameless {
+        // A fixed size, as Avalonia gives a window that can't be resized (`CanResize="False"`): window managers offer no
+        // resizing for it, and tiling ones (i3) float it rather than tile it.
+        hints.min_size = Some((cw, ch));
+        hints.max_size = Some((cw, ch));
+    }
+    let configure = ConfigureWindowAux::new().x(cx).y(cy).width(cw as u32).height(ch as u32);
+    let sent = hints.set_normal_hints(&x.conn, id).is_ok() && x.conn.configure_window(id, &configure).is_ok();
+    if !sent || x.conn.flush().is_err() {
+        log::warn!("moving X window {id:#x} failed");
+        return true;
+    }
+    // Asked again once the window manager has it back: i3 floats it 2 x 18 px off its hinted place (the room for a
+    // border and title it then leaves out, as the window has none). The window manager handles the request after the map.
+    if frameless && !was_fixed && retake(x, id) && (x.conn.configure_window(id, &configure).is_err() || x.conn.flush().is_err()) {
+        log::warn!("moving X window {id:#x} failed");
+    }
+    let until = Instant::now() + Duration::from_millis(50);
+    while rect_of(x, id).is_some_and(|now| now != rect) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
+/// Whether size hints with this minimum and maximum make a window's size fixed (min = max), which is what makes a
+/// tiling window manager float it.
+pub(crate) fn is_fixed_size(min: Option<(i32, i32)>, max: Option<(i32, i32)>) -> bool {
+    min.is_some() && min == max
+}
+
+/// Whether a `WM_STATE` property (its first value, `None` when the window has none) says a window manager has the
+/// window: Normal (1) or Iconic (3), not Withdrawn (0).
+pub(crate) fn wm_has_window(state: Option<u32>) -> bool {
+    state.is_some_and(|s| s != 0)
+}
+
+fn wm_state(x: &X, id: u32) -> Option<u32> {
+    let reply = x.conn.get_property(false, id, x.atoms.WM_STATE, x.atoms.WM_STATE, 0, 2).ok()?.reply().ok()?;
+    reply.value32()?.next()
+}
+
+/// Whether a window manager has put the window in a frame of its own (its parent isn't the root any more).
+fn reparented(x: &X, id: u32) -> bool {
+    x.conn.query_tree(id).ok().and_then(|c| c.reply().ok()).is_some_and(|tree| tree.parent != x.root)
+}
+
+/// Whether the window has the keyboard: the input focus, or the window manager's active window.
+fn focused(x: &X, id: u32) -> bool {
+    let input = x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_some_and(|f| f.focus == id);
+    input
+        || x.conn
+            .get_property(false, x.root, x.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW, 0, 1)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|r| r.value32().and_then(|mut v| v.next()) == Some(id))
+}
+
+/// Waits up to `limit` for `done`.
+fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let until = Instant::now() + limit;
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Has the window manager take the window in again, now that it has a fixed size. GPUI maps a window before the app
+/// can set anything on it, and a window manager that decides once, as it takes a window in, whether to tile or float
+/// it (i3 floats one whose size is fixed) has decided by then: i3 tiled the pinned image every time (#1179). ICCCM
+/// 4.1.4: the window is withdrawn (unmapped, with the synthetic `UnmapNotify` for a reparenting window manager), which
+/// the window manager confirms by taking `WM_STATE` away or setting it to Withdrawn, and mapped again, so the window
+/// manager reads its hints as for a new window. That is done whatever the window manager is: one can't tell whether it
+/// read the hints before they were set (i3 reads them before it sets `WM_STATE`), and one that floats every window
+/// (openbox) just shows it again. A window no window manager takes in within 100 ms is left as GPUI mapped it. Returns
+/// whether the window was mapped again.
+fn retake(x: &X, id: u32) -> bool {
+    // The window manager may still be on GPUI's map: waited for, briefly. A reparenting one that has the window may not
+    // have set `WM_STATE` (i3 sets it only when it shows the window, not behind a fullscreen one), so a window it has
+    // put in its frame counts too.
+    let managed = || wm_has_window(wm_state(x, id)) || reparented(x, id);
+    if !wait_for(Duration::from_millis(100), managed) {
+        log::debug!("X window {id:#x} isn't managed yet; its size hints are read when it is");
+        return false;
+    }
+    // The window manager takes `_NET_WM_STATE` away from a withdrawn window (the EWMH asks it to; openbox does), so the
+    // states ShareX asked for are put back before it is mapped again: a frameless window is off the taskbar and the
+    // pager, and above the others while `set_topmost` says so. They aren't read back from the window, which may not
+    // show a state the window manager hasn't handled yet.
+    // Whether the window manager gave it the keyboard as a new window (it may do that just after `WM_STATE`), which it
+    // gets back after the new map. One that didn't (i3 behind a fullscreen window) isn't asked to: that would end the
+    // fullscreen.
+    let had_focus = wait_for(Duration::from_millis(50), || focused(x, id));
+    let mut states = vec![x.atoms._NET_WM_STATE_SKIP_TASKBAR, x.atoms._NET_WM_STATE_SKIP_PAGER];
+    if x.above.lock().is_ok_and(|above| above.contains(&id)) {
+        states.push(x.atoms._NET_WM_STATE_ABOVE);
+    }
+    let unmapped = UnmapNotifyEvent { response_type: UNMAP_NOTIFY_EVENT, sequence: 0, event: x.root, window: id, from_configure: false };
+    let sent = x.conn.unmap_window(id).is_ok()
+        && x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, unmapped).is_ok()
+        && x.conn.flush().is_ok();
+    if !sent {
+        log::warn!("withdrawing X window {id:#x} failed");
+        return false;
+    }
+    let withdrawn = wait_for(Duration::from_millis(200), || !managed());
+    let restored = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, &states).is_ok();
+    // A window mapped the second time isn't given the keyboard as a new one is (openbox keeps it where it was), so a
+    // window that had it asks for it again, as GPUI's `activate` does (an application's request, at the current time).
+    let activate = ClientMessageEvent::new(32, id, x.atoms._NET_ACTIVE_WINDOW, [1, 0, 0, 0, 0]);
+    let mapped = restored && x.conn.map_window(id).is_ok();
+    let activated =
+        !had_focus || x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, activate).is_ok();
+    if !mapped || !activated || x.conn.flush().is_err() {
+        log::warn!("mapping X window {id:#x} again failed");
+        return false;
+    }
+    log::debug!("X window {id:#x} taken in again for its fixed size (withdrawn: {withdrawn}, had the keyboard: {had_focus})");
+    true
+}
+
+/// Adds `states` to the window's `_NET_WM_STATE`, or takes them off. A window the window manager hasn't mapped yet
+/// gets them in its property, which the window manager reads when it maps it; a mapped one is asked with a client
+/// message, as the EWMH says. Both are done for a window still being mapped, so neither order misses.
+fn change_state(x: &X, id: u32, add: bool, states: [u32; 2]) -> bool {
+    let mapped = x.conn.get_window_attributes(id).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE);
+    if !mapped {
+        let current: Vec<u32> = x
+            .conn
+            .get_property(false, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 64)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32().map(|v| v.collect()))
+            .unwrap_or_default();
+        let wanted = states.into_iter().filter(|&s| s != 0);
+        let next: Vec<u32> = if add {
+            current.iter().copied().chain(wanted.filter(|s| !current.contains(s))).collect()
+        } else {
+            let gone: Vec<u32> = wanted.collect();
+            current.into_iter().filter(|s| !gone.contains(s)).collect()
+        };
+        let _ = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, &next);
+    }
+    // `_NET_WM_STATE_ADD` (1) or `_REMOVE` (0), the two states, and 1: the request comes from an application.
+    let message = ClientMessageEvent::new(32, id, x.atoms._NET_WM_STATE, [u32::from(add), states[0], states[1], 1, 0]);
+    let sent = x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, message).is_ok();
+    sent && x.conn.flush().is_ok()
+}
+
+/// Whether the window has `state` in its `_NET_WM_STATE`.
+fn has_state(x: &X, id: u32, state: u32) -> bool {
+    x.conn
+        .get_property(false, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 64)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|r| r.value32().is_some_and(|mut v| v.any(|s| s == state)))
+}
+
+/// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. Returns whether the window is an X window.
+pub fn set_topmost(window: &Window, topmost: bool) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    if let Ok(mut above) = x.above.lock() {
+        if topmost { above.insert(id) } else { above.remove(&id) };
+    }
+    if !change_state(x, id, topmost, [x.atoms._NET_WM_STATE_ABOVE, 0]) {
+        log::warn!("keeping X window {id:#x} on top failed");
+    }
+    true
+}
+
+/// Takes the window manager's frame away (`_MOTIF_WM_HINTS` with no decorations, which GPUI only asks for when a
+/// compositor draws shadows) and keeps the window off the taskbar and the pager; [`set_window_rect`] then gives it a
+/// fixed size. Returns whether the window is an X window.
+pub fn make_frameless(window: &Window) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    if let Ok(mut frameless) = x.frameless.lock() {
+        frameless.insert(id);
+    }
+    // GPUI maps a window before the app sees it, so a window manager may already have taken it in with GPUI's hints; one
+    // that reads them only then (a tiling one) takes it in again once `set_window_rect` has fixed its size (`retake`).
+    let managed = x.conn.get_property(false, id, x.atoms.WM_STATE, x.atoms.WM_STATE, 0, 2).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.value_len > 0);
+    log::debug!("making X window {id:#x} frameless, already managed: {managed}");
+    // flags: MWM_HINTS_DECORATIONS; functions, decorations (none), input mode, status.
+    let hints = [2u32, 0, 0, 0, 0];
+    let framed = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._MOTIF_WM_HINTS, x.atoms._MOTIF_WM_HINTS, &hints).is_ok();
+    let listed = change_state(x, id, true, [x.atoms._NET_WM_STATE_SKIP_TASKBAR, x.atoms._NET_WM_STATE_SKIP_PAGER]);
+    if !framed || !listed {
+        log::warn!("making X window {id:#x} frameless failed");
+    }
+    true
+}
+
+/// The window as an owner: its X window.
+pub fn owner(window: &Window) -> Option<u32> {
+    target(window).map(|(_, id)| id)
+}
+
+/// Makes `window` belong to `owner` (`WM_TRANSIENT_FOR`), so the window manager keeps it above its owner; an owner
+/// kept above the others puts it in that layer too, as on Windows. An owner that isn't on screen (minimized, which is
+/// how ShareX hides a window on Linux) is left out: window managers minimize a window with its owner, and would hide it.
+pub fn set_owner(window: &Window, owner: u32) {
+    let Some((x, id)) = target(window) else { return };
+    let shown = x.conn.get_window_attributes(owner).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE);
+    if !shown {
+        return;
+    }
+    let _ = x.conn.change_property32(PropMode::REPLACE, id, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[owner]);
+    if has_state(x, owner, x.atoms._NET_WM_STATE_ABOVE) {
+        change_state(x, id, true, [x.atoms._NET_WM_STATE_ABOVE, 0]);
+    }
+    let _ = x.conn.flush();
+}
+
+/// The pointer's position in desktop pixels, on X11.
+pub fn pointer_position() -> Option<(i32, i32)> {
+    pointer().map(|(at, _)| at)
+}
+
+/// The pointer's position in desktop pixels and whether the left button is down, as the X server has them now.
+pub fn pointer() -> Option<((i32, i32), bool)> {
+    if !x11_session() {
+        return None;
+    }
+    let x = x()?;
+    let reply = x.conn.query_pointer(x.root).ok()?.reply().ok()?;
+    Some(((reply.root_x as i32, reply.root_y as i32), reply.mask.contains(x11rb::protocol::xproto::KeyButMask::BUTTON1)))
+}
+
+/// Moves the window's frame to `(x, y)` (desktop pixels) without changing its hints or size and without waiting for the
+/// window manager, for the steps of a drag, which may come faster than it follows. Returns whether the window is an X
+/// window.
+pub fn move_window(window: &Window, (left, top): (i32, i32)) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    // With `NorthWest` gravity the frame's top left goes where the client asks to be (ICCCM 4.1.2.3).
+    if x.conn.configure_window(id, &ConfigureWindowAux::new().x(left).y(top)).is_err() || x.conn.flush().is_err() {
+        log::warn!("moving X window {id:#x} failed");
+    }
+    true
+}
+
+/// The desktop's work area (`_NET_WORKAREA` of the current desktop): the screen without the panels the window manager
+/// keeps windows off. One rectangle over every monitor.
+pub fn work_area() -> Option<Rect> {
+    if !x11_session() {
+        return None;
+    }
+    let x = x()?;
+    let desktop = x
+        .conn
+        .get_property(false, x.root, x.atoms._NET_CURRENT_DESKTOP, AtomEnum::CARDINAL, 0, 1)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .and_then(|r| r.value32().and_then(|mut v| v.next()))
+        .unwrap_or(0) as usize;
+    let reply = x.conn.get_property(false, x.root, x.atoms._NET_WORKAREA, AtomEnum::CARDINAL, 0, 4096).ok()?.reply().ok()?;
+    let areas: Vec<u32> = reply.value32()?.collect();
+    let (areas, _) = areas.as_chunks::<4>();
+    let area = areas.get(desktop).or_else(|| areas.first())?;
+    Some((area[0] as i32, area[1] as i32, area[2] as i32, area[3] as i32))
+}
+
+/// Whether the window is an X window: the window manager decides where a new one goes.
+pub fn is_x11(window: &Window) -> bool {
+    window_id(window).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fixed_size_is_min_equal_to_max() {
+        // GPUI's own hints: no minimum, the GPU's texture size as the maximum.
+        assert!(!is_fixed_size(None, Some((16384, 16384))));
+        assert!(!is_fixed_size(Some((424, 324)), Some((16384, 16384))));
+        assert!(is_fixed_size(Some((424, 324)), Some((424, 324))));
+        assert!(!is_fixed_size(None, None));
+    }
+
+    #[test]
+    fn wm_state_withdrawn_means_no_window_manager_has_it() {
+        assert!(!wm_has_window(None));
+        assert!(!wm_has_window(Some(0)));
+        assert!(wm_has_window(Some(1)));
+        assert!(wm_has_window(Some(3)));
+    }
+
+    #[test]
+    fn wayland_sessions_are_not_x11() {
+        use std::ffi::OsStr;
+        assert!(is_x11_session(Some(OsStr::new(":0")), None));
+        assert!(is_x11_session(Some(OsStr::new(":0")), Some(OsStr::new(""))));
+        // XWayland's DISPLAY in a Wayland session: GPUI draws on Wayland, which places no windows for clients.
+        assert!(!is_x11_session(Some(OsStr::new(":0")), Some(OsStr::new("wayland-0"))));
+        assert!(!is_x11_session(None, None));
+        assert!(!is_x11_session(Some(OsStr::new("")), None));
+    }
+
+    #[test]
+    fn the_frame_goes_around_the_client_area() {
+        // openbox's default frame: 1 px sides and bottom, a 22 px title.
+        let frame = (1, 1, 22, 1);
+        assert_eq!(outer_rect((100, 200, 760, 560), frame), (99, 178, 762, 583));
+        assert_eq!(client_request((99, 178, 762, 583), frame), (99, 178, 760, 560));
+        // No frame (a frameless or override-redirect window): the same rectangle.
+        assert_eq!(outer_rect((5, 6, 7, 8), (0, 0, 0, 0)), (5, 6, 7, 8));
+        assert_eq!(client_request((5, 6, 7, 8), (0, 0, 0, 0)), (5, 6, 7, 8));
+        // Never smaller than a pixel.
+        assert_eq!(client_request((0, 0, 1, 1), frame), (0, 0, 1, 1));
+    }
+}

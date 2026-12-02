@@ -81,10 +81,22 @@ pub fn upload_file_over(path: PathBuf, task: TaskSettings, owner: Option<AnyWind
     if !path.is_file() {
         return;
     }
+    // `CreateFileUploaderTask`: with `ProcessImagesDuringFileUpload`, an image file runs as a capture would
+    // (`TaskJob.Job`), its after capture tasks and image settings and all, named as the file unless the name pattern is on.
+    if task.advanced().process_images_during_file_upload
+        && find_data_type(&path, &task) == DataKind::Image
+        && let Some(image) = sharex_tools::image_converter::load_image(&path)
+    {
+        let name = (!task.upload().file_upload_use_name_pattern).then(|| path.file_stem().map(|s| s.to_string_lossy().into_owned())).flatten();
+        crate::tasks::run_file_image_task(image, task, name, owner, cx);
+        return;
+    }
     // `UseAfterCaptureTasksDuringFileUpload`: the file jobs (actions, copy, open folder, analyze, QR) first.
     if task.advanced().use_after_capture_tasks_during_file_upload {
         let original = path.clone();
         let is_image = find_data_type(&path, &task) == DataKind::Image;
+        // `DoThreadJob` clears the clipboard before the file jobs, so a path they copy stays.
+        crate::tasks::auto_clear_clipboard(&task);
         crate::tasks::file_upload_jobs(path, task.clone(), is_image, cx, move |path, cx| {
             if let Some(path) = path {
                 upload_existing_file(path, Some(original), task, owner, cx);
@@ -557,7 +569,7 @@ fn download_url(url: String, upload: bool, task: TaskSettings, cx: &mut App) {
         let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == id) else { return };
         begin_download_row(t)
     };
-    let head_job = sharex_uploaders::Job { progress: None, cancel, proxy: crate::upload::job_proxy(&AppState::get(cx).config), known_hosts: None };
+    let head_job = sharex_uploaders::Job { progress: None, cancel, proxy: crate::upload::job_proxy(&AppState::get(cx).config), known_hosts: None, early_url: None };
     crate::main_window::refresh(cx);
     cx.spawn(async move |cx| {
         let server_name = if use_pattern {

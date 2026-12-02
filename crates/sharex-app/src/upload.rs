@@ -316,7 +316,7 @@ fn before_upload_data(payload: &Payload) -> Option<crate::before_upload_window::
 fn download_then_upload(item_id: u64, url: String, path: PathBuf, kind: DataKind, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
     let state = AppState::get(cx);
     let cancel = state.tasks.iter().find(|t| t.id == item_id).and_then(|t| t.upload_cancel.clone()).unwrap_or_default();
-    let download_job = Job { progress: None, cancel, proxy: job_proxy(&state.config), known_hosts: None };
+    let download_job = Job { progress: None, cancel, proxy: job_proxy(&state.config), known_hosts: None, early_url: None };
     let work = cx.background_executor().spawn(async move {
         let data = sharex_uploaders::http::download_file(&download_job, &url, &path).and_then(|_| Ok(std::fs::read(&path)?));
         let image = data.as_ref().ok().filter(|_| kind == DataKind::Image).and_then(|d| image::load_from_memory(d).ok()).map(|i| Arc::new(i.to_rgba8()));
@@ -358,6 +358,13 @@ fn stop_before_upload(item_id: u64, cx: &mut App) {
     crate::tasks::release_image(item_id, cx);
     crate::main_window::refresh(cx);
     crate::tasks::task_completed(cx);
+}
+
+/// Whether a task of `job` already had `AutoClearClipboard` applied before its jobs ran
+/// ([`crate::tasks::auto_clear_clipboard`]): a capture (`TaskJob::Job`, its after capture tasks) and a file upload with
+/// "Use after capture tasks during file upload" (its file jobs).
+fn cleared_before_jobs(job: TaskJob, task: &TaskSettings) -> bool {
+    job == TaskJob::Job || (job == TaskJob::FileUpload && task.advanced().use_after_capture_tasks_during_file_upload)
 }
 
 /// `MaxUploadFailRetry` as a number of extra tries: none when it is 0 or less.
@@ -491,6 +498,10 @@ fn begin(
     let progress: Arc<Mutex<Option<Progress>>> = Arc::new(Mutex::new(None));
     // A download task has its stop flag from the moment it is listed (`upload_jobs::begin_download_row`).
     let cancel = state.tasks.iter().find(|t| t.id == item_id).and_then(|t| t.upload_cancel.clone()).unwrap_or_default();
+    // `EarlyURLCopyRequested`: with Copy URL to clipboard and "Early copy URL", the URL an uploader knows before it
+    // sends the file goes to the clipboard at once.
+    let early_copied: Arc<Mutex<Option<String>>> = Arc::default();
+    let early_copy = task.after_upload_job.contains(AfterUploadTasks::CopyURLToClipboard) && task.advanced().early_copy_url;
     let job = Job {
         progress: Some({
             let p = progress.clone();
@@ -499,6 +510,15 @@ fn begin(
         cancel: cancel.clone(),
         proxy,
         known_hosts: state.paths.sftp_known_hosts_file(),
+        early_url: early_copy.then(|| {
+            let copied = early_copied.clone();
+            let f: sharex_uploaders::http::EarlyUrlFn = Arc::new(move |url: &str| {
+                if crate::tasks::copy_text(url).is_ok() {
+                    *copied.lock().unwrap() = Some(url.to_string());
+                }
+            });
+            f
+        }),
     };
     // `DownloadFromURL` runs while the task is `Preparing`, without progress; an upload is working (`DoUploadJob`).
     let downloads = matches!(payload, Payload::Download { .. } | Payload::DownloadFailed(_));
@@ -512,12 +532,10 @@ fn begin(
     let after = task.after_upload_job;
     let advanced = task.advanced();
     let general = task.general();
-    // `DoThreadJob`: `AutoClearClipboard` empties the clipboard as an upload task starts (`IsUploadJob`).
-    if advanced.auto_clear_clipboard
-        && !download_only
-        && let Err(e) = sharex_core::clipboard::clear()
-    {
-        log::warn!("clearing the clipboard failed: {e:#}");
+    // `DoThreadJob`: `AutoClearClipboard` empties the clipboard as an upload task starts (`IsUploadJob`). A task that
+    // ran its after capture or file jobs first cleared it before them, so what they copied stays.
+    if !download_only && !cleared_before_jobs(task_job, &task) {
+        crate::tasks::auto_clear_clipboard(&task);
     }
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
     let secrets = AppState::get(cx).secrets.clone();
@@ -637,6 +655,14 @@ fn begin(
         let (result, elapsed, cancelled, downloaded_image, routed) = work.await;
         let (host, route_tags) = final_route(routed.as_ref(), host, route_tags);
         let last_progress = *progress.lock().unwrap();
+        // `ThreadDoWork`: a URL copied early that the upload never got (stopped, or no URL) is taken off the clipboard,
+        // when the clipboard still holds it.
+        let early = early_copied.lock().unwrap().take();
+        if let Some(url) = early.filter(|_| cancelled || result.url.is_empty())
+            && arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).is_some_and(|text| text == url)
+        {
+            let _ = sharex_core::clipboard::clear();
+        }
         let _ = cx.update(|cx| {
             if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
                 if let Some(image) = downloaded_image {
@@ -843,16 +869,37 @@ fn finish(
         crate::notification::show_task_error(&general, &error, cx);
     } else if job != TaskJob::ShareURL {
         // `hasResult`: a URL, or the file the task holds.
-        if !url.is_empty() || item.file_path.is_some() {
+        let has_result = !url.is_empty() || item.file_path.is_some();
+        if has_result {
             crate::sound::play_general(NotificationSound::TaskCompleted, &general);
         }
-        // `TaskManager.Task_TaskCompleted` opens the After upload window right after the toast, when it shows one.
-        if notify_upload_done(&item, &result, elapsed, &advanced, &general, cx) && after.contains(AfterUploadTasks::ShowAfterUploadWindow) && uploads(job) {
-            crate::after_upload_window::show(item.clone(), Some(elapsed), advanced.auto_close_after_upload_form, cx);
-        }
+        // `hasResult || task.Image != null`, the condition around both the toast and the window in C#.
+        let has_image = item.data_kind == DataKind::Image && item.image.is_some();
+        show_completed(
+            cx,
+            shows_after_upload_window(after, job, has_result || has_image),
+            |cx| notify_upload_done(&item, &result, elapsed, &advanced, &general, cx),
+            |cx| crate::after_upload_window::show(item.clone(), Some(elapsed), advanced.auto_close_after_upload_form, cx),
+        );
     }
     crate::tasks::release_image(item_id, cx);
     crate::main_window::refresh(cx);
+}
+
+/// Whether a finished task opens the After upload window: it has a result or an image, the task's "Show After upload
+/// window" is on and the task uploads. The toast settings (`ShowToastNotificationAfterTaskCompleted`,
+/// `DisableNotificationsOnFullscreen`) play no part (D119).
+fn shows_after_upload_window(after: AfterUploadTasks, job: TaskJob, has_result_or_image: bool) -> bool {
+    has_result_or_image && after.contains(AfterUploadTasks::ShowAfterUploadWindow) && uploads(job)
+}
+
+/// What a completed upload shows, in order: the toast (which decides for itself whether to show), then, when `window`
+/// is set, the After upload window.
+fn show_completed<C>(cx: &mut C, window: bool, toast: impl FnOnce(&mut C) -> bool, after_upload_window: impl FnOnce(&mut C)) {
+    toast(cx);
+    if window {
+        after_upload_window(cx);
+    }
 }
 
 /// The notification of a finished upload (`TaskManager.Task_TaskCompleted`): the URL, or the file path when there is
@@ -912,6 +959,69 @@ pub fn stop(ids: &[u64], cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The After upload window depends only on its own setting: not on the toast being on, nor on a full screen
+    /// application suppressing it (C# nests the window inside the toast's condition; DIFFERENCES.md D119). Runs the
+    /// dispatch `finish` uses, so nesting the window in the toast again fails it, and checks the order.
+    #[test]
+    fn the_after_upload_window_ignores_the_toast_settings() {
+        for toast_on in [false, true] {
+            for suppress_on_fullscreen in [false, true] {
+                for fullscreen_in_front in [false, true] {
+                    for window_on in [false, true] {
+                        let general = sharex_core::settings::task::TaskSettingsGeneral {
+                            show_toast_notification_after_task_completed: toast_on,
+                            disable_notifications_on_fullscreen: suppress_on_fullscreen,
+                            ..Default::default()
+                        };
+                        let after = if window_on { AfterUploadTasks::ShowAfterUploadWindow } else { AfterUploadTasks::None };
+                        let mut shown: Vec<&str> = Vec::new();
+                        show_completed(
+                            &mut shown,
+                            shows_after_upload_window(after, TaskJob::FileUpload, true),
+                            |shown| {
+                                let toast = crate::notification::completed_toast_allowed(&general, || fullscreen_in_front);
+                                if toast {
+                                    shown.push("toast");
+                                }
+                                toast
+                            },
+                            |shown| shown.push("window"),
+                        );
+                        let toast = toast_on && !(suppress_on_fullscreen && fullscreen_in_front);
+                        let expected: Vec<&str> = [toast.then_some("toast"), window_on.then_some("window")].into_iter().flatten().collect();
+                        let label = format!("toast {toast_on}, suppress {suppress_on_fullscreen}, fullscreen {fullscreen_in_front}, window {window_on}");
+                        assert_eq!(shown, expected, "{label}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_after_upload_window_needs_an_upload_and_a_result_or_an_image() {
+        let on = AfterUploadTasks::ShowAfterUploadWindow;
+        assert!(shows_after_upload_window(on, TaskJob::FileUpload, true));
+        // A task with nothing to show (a text upload that was not saved, or one skipped in the Before upload window).
+        assert!(!shows_after_upload_window(on, TaskJob::FileUpload, false));
+        // A task that does not upload.
+        assert!(!shows_after_upload_window(on, TaskJob::Download, true));
+        assert!(!shows_after_upload_window(AfterUploadTasks::None, TaskJob::FileUpload, true));
+    }
+
+    #[test]
+    fn the_clipboard_is_cleared_before_the_jobs_that_copy_to_it() {
+        // A capture and a file upload with its file jobs clear it before those jobs; the rest as the upload starts.
+        let mut task = TaskSettings::default();
+        task.advanced_settings.get_or_insert_default().use_after_capture_tasks_during_file_upload = false;
+        assert!(cleared_before_jobs(TaskJob::Job, &task));
+        for job in [TaskJob::FileUpload, TaskJob::TextUpload, TaskJob::DownloadUpload, TaskJob::ShortenURL, TaskJob::ShareURL] {
+            assert!(!cleared_before_jobs(job, &task), "{job:?}");
+        }
+        task.advanced_settings.get_or_insert_default().use_after_capture_tasks_during_file_upload = true;
+        assert!(cleared_before_jobs(TaskJob::FileUpload, &task));
+        assert!(!cleared_before_jobs(TaskJob::TextUpload, &task));
+    }
 
     #[test]
     fn the_upload_limit_leaves_room_for_what_it_allows() {

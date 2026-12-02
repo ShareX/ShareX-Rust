@@ -1,6 +1,7 @@
 //! Window operations GPUI does not offer, for dialogs: who owns a window, keeping it on top or off the taskbar,
-//! disabling its owner, and its place in desktop pixels. Windows has them all; elsewhere they do nothing (and say so in
-//! their return value) and the caller falls back on what GPUI does.
+//! disabling its owner, and its place in desktop pixels. Windows has them all; on X11 the windows ShareX places itself
+//! (a pinned image and its options window) have them through the `placed_` functions (`super::x11`); elsewhere they do
+//! nothing (and say so in their return value) and the caller falls back on what GPUI does.
 
 use gpui::{App, Window};
 
@@ -60,9 +61,10 @@ pub fn set_topmost(window: &mut Window, topmost: bool) {
     }
 }
 
-/// A window that another window can belong to (`ShowDialog(owner)`).
+/// A window that another window can belong to (`ShowDialog(owner)`): its `HWND` on Windows, its X window on X11
+/// ([`placed_owner`]).
 #[derive(Clone, Copy)]
-pub struct Owner(#[cfg(windows)] HWND);
+pub struct Owner(#[cfg(windows)] HWND, #[cfg(any(target_os = "linux", target_os = "freebsd"))] u32);
 
 pub fn owner(window: &Window) -> Option<Owner> {
     #[cfg(windows)]
@@ -77,7 +79,8 @@ pub fn owner(window: &Window) -> Option<Owner> {
 }
 
 /// Makes `window` belong to `owner`, so Windows keeps it above its owner. An owner that is always on top is in the
-/// layer above all other windows, so the window joins that layer too.
+/// layer above all other windows, so the window joins that layer too. On X11, for an owner from [`placed_owner`], that
+/// is `WM_TRANSIENT_FOR`, left out when the owner isn't on screen (`super::x11::set_owner`).
 pub fn set_owner(window: &mut Window, owner: Owner) {
     #[cfg(windows)]
     {
@@ -94,7 +97,9 @@ pub fn set_owner(window: &mut Window, owner: Owner) {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    super::x11::set_owner(window, owner.0);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
     let _ = (window, owner);
 }
 
@@ -251,5 +256,147 @@ pub fn set_window_rect(window: &mut Window, rect: (i32, i32, i32, i32), cx: &mut
         let _ = cx;
         let scale = window.scale_factor();
         window.resize(gpui::size(gpui::px(rect.2 as f32 / scale), gpui::px(rect.3 as f32 / scale)));
+    }
+}
+
+/// A rectangle in desktop pixels: x, y, width, height.
+pub type Rect = (i32, i32, i32, i32);
+
+/// The kind of window for a frameless window the user moves and types into (a pinned image): GPUI's popup, except on
+/// Linux. There a popup is an override-redirect window on X11, which the window manager never moves or focuses, so
+/// dragging it and its keys did nothing (#1166, #1167); a normal window made frameless with [`make_frameless`] is moved
+/// and focused like any other. On Wayland both kinds are the same toplevel.
+pub fn frameless_kind() -> gpui::WindowKind {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        gpui::WindowKind::Normal
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        gpui::WindowKind::PopUp
+    }
+}
+
+/// Makes a window of [`frameless_kind`] frameless and keeps it off the taskbar, and above the others with `topmost`, on
+/// X11, where it is a normal window the window manager would frame and list. Elsewhere it already is all that (on
+/// Windows `make_menu_popup` in the app takes its frame), and this does nothing.
+pub fn make_frameless(window: &mut Window, topmost: bool) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::x11::make_frameless(window) && topmost {
+        super::x11::set_topmost(window, true);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let _ = (window, topmost);
+}
+
+/// Whether the window manager decides where a new window goes (X11: GPUI doesn't say its place was asked for), so a
+/// window ShareX places itself is moved there with [`set_placed_window_rect`] once it is open. Windows and macOS open
+/// it where GPUI asks; Wayland lets no client place a window.
+pub fn wm_places_windows(window: &Window) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::is_x11(window)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
+        false
+    }
+}
+
+/// The rectangle in desktop pixels of a window ShareX places itself because where it is belongs to what it does (a
+/// pinned image, and its options window over it): [`window_rect`], and on X11 too, from the X server, frame included.
+/// [`window_rect`] stays `None` on X11, so the dialogs that centre themselves with it on Windows are left where the
+/// window manager puts them: GPUI's X11 display spans every monitor, so centring on it would put a dialog across two.
+/// `None` on Wayland, which tells no client where its windows are.
+pub fn placed_window_rect(window: &Window) -> Option<Rect> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if let Some(rect) = super::x11::window_rect(window) {
+        return Some(rect);
+    }
+    window_rect(window)
+}
+
+/// Moves and sizes a window that [`placed_window_rect`] gives the rectangle of: [`set_window_rect`], and on X11 the
+/// window's frame goes to `rect` (and a window the window manager hasn't placed yet opens there; a frameless one keeps
+/// that size, as Avalonia's `CanResize="False"` asks).
+pub fn set_placed_window_rect(window: &mut Window, rect: Rect, cx: &mut App) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::x11::set_window_rect(window, rect) {
+        return;
+    }
+    set_window_rect(window, rect, cx);
+}
+
+/// [`set_topmost`] for a window ShareX places itself ([`placed_window_rect`]), on X11 too (`_NET_WM_STATE_ABOVE`).
+/// [`set_topmost`] itself does nothing on X11, so the dialogs that ask for it keep the place in the stack D048 gives them.
+pub fn set_placed_topmost(window: &mut Window, topmost: bool) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::x11::set_topmost(window, topmost) {
+        return;
+    }
+    set_topmost(window, topmost);
+}
+
+/// [`owner`] for a window ShareX places itself, so a window it owns stays above it: on X11 too, where [`owner`] is
+/// `None` for every other window.
+pub fn placed_owner(window: &Window) -> Option<Owner> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if let Some(id) = super::x11::owner(window) {
+        return Some(Owner(id));
+    }
+    owner(window)
+}
+
+/// The pointer's position in desktop pixels where the app reads it here: X11. `None` elsewhere (Windows asks
+/// `GetCursorPos` in the app).
+pub fn pointer_position() -> Option<(i32, i32)> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::pointer_position()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        None
+    }
+}
+
+/// The pointer's position in desktop pixels and whether the left button is down, as the system has them now rather than
+/// as the event being handled had them: X11. `None` elsewhere.
+pub fn pointer_and_left_button() -> Option<((i32, i32), bool)> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::pointer()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        None
+    }
+}
+
+/// Moves a window ShareX places itself to `origin` (desktop pixels, its frame's top left) for one step of a drag: on
+/// X11 a bare move request, not waited for, which leaves the size and the hints alone; elsewhere
+/// [`set_placed_window_rect`] at its present size. End a drag with [`set_placed_window_rect`], which waits for the
+/// window to get there.
+pub fn move_placed_window(window: &mut Window, origin: (i32, i32), cx: &mut App) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::x11::move_window(window, origin) {
+        return;
+    }
+    if let Some((_, _, w, h)) = placed_window_rect(window) {
+        set_placed_window_rect(window, (origin.0, origin.1, w, h), cx);
+    }
+}
+
+/// The desktop's work area in desktop pixels where it is read here: X11's `_NET_WORKAREA`, the screen without the
+/// panels, one rectangle over every monitor (so the caller cuts it to a monitor). `None` elsewhere.
+pub fn work_area() -> Option<Rect> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::work_area()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        None
     }
 }

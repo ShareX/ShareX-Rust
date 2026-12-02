@@ -17,7 +17,7 @@ use crate::menus::{self, NavAction};
 use crate::state::AppState;
 use gpui::{
     canvas, div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Context, DispatchPhase, DragMoveEvent, Entity, ExternalPaths, FontWeight, Global,
-    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
     Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle,
     WindowOptions,
 };
@@ -73,7 +73,7 @@ pub struct MainWindow {
     /// The image preview beside the list view.
     preview: preview::PreviewPane,
     /// The open context menu (of the tasks or of the area beside them), where it was opened.
-    task_area_menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
+    task_area_menu: Option<(task_menu::MenuPlace, Entity<FlyoutMenu>)>,
     /// What the task menu keeps between uses.
     task_menu: task_menu::TaskMenuState,
     /// The right button went down beside the tasks, so its release opens the area's menu.
@@ -761,15 +761,23 @@ fn switch_task_view_mode(cx: &mut App) {
 fn clear_tasks(cx: &mut App) {
     crate::upload::stop_all(cx);
     AppState::get_mut(cx).tasks.clear();
+    crate::recent_tasks::clear(cx);
     cx.defer(refresh);
 }
 
 impl MainWindow {
-    /// Arrow keys, Home and End with the keyboard focus in the task area (`OnThumbnailPanelKeyDown`).
-    fn task_area_key_down(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+    /// Arrow keys, Home and End with the keyboard focus in the task area (`OnThumbnailPanelKeyDown`), and the context
+    /// menu key and Shift+F10, which open the task menu (not in the C# app, #444).
+    fn task_area_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         // Cmd on macOS, as Ctrl elsewhere. An open menu takes the keys, and a dialog over the window all of them.
         if k.modifiers.control || k.modifiers.alt || k.modifiers.platform || self.task_area_menu.is_some() || crate::message_box::blocks(window.window_handle(), cx) {
+            return;
+        }
+        if task_menu::is_menu_key(&k.key, k.modifiers.shift) {
+            // Handled, so Windows doesn't also start its menu mode for F10.
+            self.open_menu_from_key(window, cx);
+            cx.stop_propagation();
             return;
         }
         let Some(key) = selection::NavKey::from_key(&k.key) else { return };
@@ -814,9 +822,11 @@ impl MainWindow {
             Some(self.thumbnail_view(window, cx).into_any_element())
         };
         let hotkeys = empty.then(|| div().absolute().inset_0().child(self.hotkey_panel(window, cx)));
+        self.task_menu.start_frame();
         sharex_ui::a11y::focus_container(div().id("task-panel"))
             .size_full()
             .relative()
+            .child(self.task_menu.panel_recorder())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.task_area_key_down(e, window, cx)))
             // `OnMainContentPointerPressed`: a press beside the tasks clears the selection.
@@ -843,7 +853,7 @@ impl MainWindow {
                 cx.listener(|this, e: &MouseUpEvent, window, cx| {
                     this.task_right_press = false;
                     if std::mem::take(&mut this.task_area_right_press) {
-                        this.open_task_area_menu(e.position, window, cx);
+                        this.open_task_area_menu(task_menu::MenuPlace::At(e.position), window, cx);
                     }
                 }),
             )
@@ -1035,16 +1045,16 @@ impl Render for MainWindow {
                     })
                 }))
             })
-            // `PlacementMode.Pointer`: the menu's top-left at the pointer. A `ContextMenu`: a right press on another task
+            // `PlacementMode.Pointer`: the menu's top-left at the pointer; from the keyboard, below the task. A `ContextMenu`: a right press on another task
             // closes it and selects that task, and its release opens that task's menu.
-            .when_some(task_area_menu, |d, (position, menu)| {
+            .when_some(task_area_menu, |d, (place, menu)| {
                 d.child(dismiss_layer(DismissKind::ContextMenu, move |_, cx| {
                     entity.update(cx, |v, cx| {
                         v.task_area_menu = None;
                         cx.notify();
                     })
                 }))
-                .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
+                .child(gpui::deferred(place.apply(gpui::anchored()).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
             })
             .children(self.message.clone().map(|text| {
                 div().absolute().bottom(px(20.0)).left_0().right_0().flex().justify_center().child(
@@ -1064,7 +1074,7 @@ impl Render for MainWindow {
 }
 
 /// `ShareX.FontFamily.Monospace`.
-fn monospace_font() -> &'static str {
+pub(crate) fn monospace_font() -> &'static str {
     if cfg!(target_os = "windows") {
         "Cascadia Mono"
     } else if cfg!(target_os = "macos") {
