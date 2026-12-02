@@ -93,10 +93,16 @@ pub fn resized_origin(old: (i32, i32, i32, i32), size: (i32, i32), keep_center: 
     if keep_center { (x + (w - size.0) / 2, y + (h - size.1) / 2) } else { (x, y) }
 }
 
-/// Where a window dragged from `origin` goes when the pointer has gone from `pressed` to `now` (desktop pixels): it
-/// moves with the pointer, so the image stays held where it was pressed.
-pub fn dragged_origin(origin: (i32, i32), pressed: (i32, i32), now: (i32, i32)) -> (i32, i32) {
-    (origin.0 + now.0 - pressed.0, origin.1 + now.1 - pressed.1)
+/// Where a dragged window goes with the pointer at `pointer` (desktop pixels) so that the point `grip` of the window
+/// (window pixels, where the image was pressed) stays under it.
+pub fn dragged_origin(pointer: (i32, i32), grip: (i32, i32)) -> (i32, i32) {
+    (pointer.0 - grip.0, pointer.1 - grip.1)
+}
+
+/// Where a dragged window ends when the button goes up at `released` on the window (window pixels) while it is at
+/// `origin`: moved by what is left between the grip and the release, so the image ends held where it was pressed.
+pub fn released_origin(origin: (i32, i32), grip: (i32, i32), released: (i32, i32)) -> (i32, i32) {
+    (origin.0 + released.0 - grip.0, origin.1 + released.1 - grip.1)
 }
 
 /// `OnKeyDown`'s arrow keys: how far the window moves, 1 pixel, 10 with Shift.
@@ -241,9 +247,9 @@ pub struct PinnedImage {
     /// The scale factor the window was last sized for.
     scaling: f32,
     hovered: bool,
-    /// X11, while the image is dragged: the window's top left and the pointer when the left button went down (desktop
-    /// pixels).
-    drag: Option<((i32, i32), (i32, i32))>,
+    /// X11, while the image is dragged: where it was pressed (window pixels) and the window's top left last asked for
+    /// (desktop pixels).
+    drag: Option<Drag>,
     /// X11: the size last asked for, which isn't asked for again while the window manager keeps another one.
     asked: Option<(i32, i32)>,
     /// Set when the window is created.
@@ -401,11 +407,10 @@ impl PinnedImage {
             self.toggle_minimized(window, cx);
             cx.stop_propagation();
         } else if sharex_ui::native::wm_places_windows(window) {
-            // X11: ShareX moves the window itself as the pointer moves ([`Self::on_any_mouse_move`]). The press is where
+            // X11: ShareX moves the window itself as the pointer moves ([`Self::on_any_mouse_move`]). The grip is where
             // the event says, not where the pointer is by the time ShareX handles it.
-            let scale = window.scale_factor();
-            let at = |v: gpui::Pixels| (f32::from(v) * scale).round() as i32;
-            self.drag = crate::platform::placed_window_rect(window).map(|(x, y, _, _)| ((x, y), (x + at(e.position.x), y + at(e.position.y))));
+            let grip = window_pixels(e.position, window.scale_factor());
+            self.drag = crate::platform::placed_window_rect(window).map(|(x, y, _, _)| Drag { grip, origin: (x, y), moved: false });
         } else {
             // Left unhandled, so the window's drag area moves it on Windows; the window manager does on macOS and Wayland.
             crate::platform::begin_move_drag(window);
@@ -416,34 +421,37 @@ impl PinnedImage {
     /// left button is held (the window keeps the pointer). Handing the move to the window manager
     /// (`_NET_WM_MOVERESIZE`) raced the release: one that reached ShareX first left openbox moving the window with the
     /// pointer and taking its keys until the next click (#1166), and not every window manager takes such a move back.
+    ///
+    /// Each step follows the pointer as the X server has it now, while it still has the button down: an event can be
+    /// handled after the window moved, so its own position, relative to the window, would be off by that move. Once the
+    /// button is up the release ends it ([`Self::on_any_left_up`]). The steps are bare moves, waited for briefly.
     fn on_any_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.is_none() {
-            return;
-        }
+        let Some(drag) = self.drag.as_mut() else { return };
         if e.pressed_button != Some(MouseButton::Left) {
             self.drag = None;
             return;
         }
-        self.follow_pointer(window, cx);
-    }
-
-    /// X11: the left button went up anywhere in the window, which ends a drag where the pointer is (a quick one's last
-    /// move may come after the release).
-    fn on_any_left_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.follow_pointer(window, cx);
-        self.drag = None;
-    }
-
-    /// Moves a dragged window so it keeps the pointer where the image was pressed.
-    fn follow_pointer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((origin, pressed)) = self.drag else { return };
-        let Some(now) = sharex_ui::native::pointer_position() else { return };
-        if now == pressed && crate::platform::placed_window_rect(window).is_some_and(|(x, y, _, _)| (x, y) == origin) {
+        let Some((pointer, held)) = sharex_ui::native::pointer_and_left_button() else { return };
+        let origin = dragged_origin(pointer, drag.grip);
+        if !held || origin == drag.origin {
             return;
         }
-        let (x, y) = dragged_origin(origin, pressed, now);
-        let (w, h) = self.window_size(window.scale_factor());
-        crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
+        drag.origin = origin;
+        drag.moved = true;
+        sharex_ui::native::move_placed_window(window, origin, cx);
+    }
+
+    /// X11: the left button went up anywhere in the window, which ends a drag where the release was: the window is where
+    /// the last step put it, so the release's own position on the window says what is left (a quick drag's only move may
+    /// come after it). A click that didn't move leaves the window where it is. The last move is waited for, so the arrow
+    /// keys and scaling read the window's place.
+    fn on_any_left_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else { return };
+        let (x, y) = released_origin(drag.origin, drag.grip, window_pixels(e.position, window.scale_factor()));
+        if drag.moved || (x, y) != drag.origin {
+            let (w, h) = self.window_size(window.scale_factor());
+            crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
+        }
     }
 
     fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -635,6 +643,22 @@ impl Render for PinnedImage {
     }
 }
 
+/// A drag of the image on X11 ([`PinnedImage::on_any_mouse_move`]).
+#[derive(Clone, Copy)]
+struct Drag {
+    /// Where the image was pressed, in window pixels.
+    grip: (i32, i32),
+    /// The window's top left last asked for, in desktop pixels.
+    origin: (i32, i32),
+    /// Whether a step moved the window.
+    moved: bool,
+}
+
+/// A position on the window in window (device) pixels.
+fn window_pixels(at: gpui::Point<gpui::Pixels>, scale: f32) -> (i32, i32) {
+    ((f32::from(at.x) * scale).round() as i32, (f32::from(at.y) * scale).round() as i32)
+}
+
 /// The moves and the left button's release anywhere in the window, not only over the image as `on_mouse_move` and
 /// `on_mouse_up` hear them, for a drag on X11.
 fn any_mouse_listener(view: gpui::Entity<PinnedImage>) -> impl IntoElement {
@@ -650,7 +674,7 @@ fn any_mouse_listener(view: gpui::Entity<PinnedImage>) -> impl IntoElement {
             let v = view.clone();
             window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
-                    v.update(cx, |this, cx| this.on_any_left_up(window, cx));
+                    v.update(cx, |this, cx| this.on_any_left_up(e, window, cx));
                 }
             });
         },
@@ -974,9 +998,13 @@ mod tests {
 
     #[test]
     fn a_dragged_window_keeps_the_pointer_where_it_was_pressed() {
-        assert_eq!(dragged_origin((1486, 721), (1698, 883), (1598, 833)), (1386, 671));
-        assert_eq!(dragged_origin((10, 20), (50, 50), (50, 50)), (10, 20));
-        assert_eq!(dragged_origin((0, 0), (5, 5), (-20, 300)), (-25, 295));
+        // Pressed 212, 162 into the window; the pointer is at 1598, 833.
+        assert_eq!(dragged_origin((1598, 833), (212, 162)), (1386, 671));
+        assert_eq!(dragged_origin((-20, 300), (5, 5)), (-25, 295));
+        // Released 3 px right of the grip with the window not moved yet (a quick drag): 3 px right.
+        assert_eq!(released_origin((1389, 681), (212, 162), (215, 162)), (1392, 681));
+        // Released on the grip (a click, or a drag whose last step got there): where it is.
+        assert_eq!(released_origin((1389, 681), (212, 162), (212, 162)), (1389, 681));
     }
 
     #[test]

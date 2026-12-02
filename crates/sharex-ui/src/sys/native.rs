@@ -361,6 +361,33 @@ pub fn pointer_position() -> Option<(i32, i32)> {
     }
 }
 
+/// The pointer's position in desktop pixels and whether the left button is down, as the system has them now rather than
+/// as the event being handled had them: X11. `None` elsewhere.
+pub fn pointer_and_left_button() -> Option<((i32, i32), bool)> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::pointer()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        None
+    }
+}
+
+/// Moves a window ShareX places itself to `origin` (desktop pixels, its frame's top left) for one step of a drag: on
+/// X11 a bare move request, waited for briefly, which leaves the size and the hints alone; elsewhere
+/// [`set_placed_window_rect`] at its present size. End a drag with [`set_placed_window_rect`], which waits for the
+/// window to get there.
+pub fn move_placed_window(window: &mut Window, origin: (i32, i32), cx: &mut App) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::x11::move_window(window, origin) {
+        return;
+    }
+    if let Some((_, _, w, h)) = placed_window_rect(window) {
+        set_placed_window_rect(window, (origin.0, origin.1, w, h), cx);
+    }
+}
+
 /// The desktop's work area in desktop pixels where it is read here: X11's `_NET_WORKAREA`, the screen without the
 /// panels, one rectangle over every monitor (so the caller cuts it to a monitor). `None` elsewhere.
 pub fn work_area() -> Option<Rect> {
