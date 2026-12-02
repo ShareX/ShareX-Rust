@@ -612,16 +612,54 @@ pub struct TextBoxMenu {
     kind: Kind,
 }
 
-/// An `Input` with the text box flyout.
+/// An `Input` with the text box flyout. Its [`crate::fields::watermark`], if it has one, reaches assistive technology
+/// as its placeholder ([`WatermarkedInput`]).
 pub fn input(input: Input, state: &Entity<InputState>) -> TextBoxMenu {
-    TextBoxMenu::new(Target::new(state), move |open| {
-        inherit_text_color(input.context_menu(move |menu, window, cx| {
+    let state = state.clone();
+    TextBoxMenu::new(Target::new(&state), move |open| {
+        let input = input.context_menu(move |menu, window, cx| {
             open(window, cx);
             // The empty native menu isn't shown.
             menu
-        }))
-        .into_any_element()
+        });
+        WatermarkedInput { input, state }.into_any_element()
     })
+}
+
+/// An `Input` that paints its text in the colour of the box around it ([`inherit_text_color`]) and gives its
+/// watermark to assistive technology.
+///
+/// GPUI Kit's `Input` hands its state's placeholder to its accessibility node in its own render, and the state draws
+/// that placeholder when it renders after it, in the kit's `muted_foreground`. ShareX draws the watermark itself
+/// ([`crate::fields::watermark`]), so the state has no placeholder; this sets the watermark as the placeholder for the
+/// `Input`'s render only, and takes it away before the state draws. AccessKit then gives it to UI Automation as the
+/// box's `HelpText` while the box is empty, NSAccessibility as its placeholder value and AT-SPI as its
+/// `placeholder-text` attribute. Setting a placeholder notifies the state; while the window draws that only marks it
+/// dirty for this frame (GPUI's `WindowInvalidator::invalidate_view`), so no other frame follows.
+#[derive(IntoElement)]
+struct WatermarkedInput {
+    input: Input,
+    state: Entity<InputState>,
+}
+
+impl RenderOnce for WatermarkedInput {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut input = self.input;
+        if input.style().text.color.is_none() {
+            input = input.text_color(window.text_style().color);
+        }
+        let watermark = crate::a11y::take_watermark(self.state.entity_id()).filter(|w| !w.is_empty() && self.state.read(cx).value().is_empty());
+        // The `Input` is rendered here whether or not there is a watermark: as a component of its own it would add its
+        // own id scope, and the editor's node would change identity when the box empties or fills.
+        if let Some(watermark) = &watermark {
+            self.state.update(cx, |s, cx| s.set_placeholder(watermark.clone(), window, cx));
+        }
+        let element = RenderOnce::render(input, window, cx).into_any_element();
+        if watermark.is_some() {
+            self.state.update(cx, |s, cx| s.set_placeholder(SharedString::default(), window, cx));
+        }
+        element
+    }
 }
 
 /// A `Textarea` with the text box flyout.

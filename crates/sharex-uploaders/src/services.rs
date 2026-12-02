@@ -66,7 +66,7 @@ pub fn uguu(job: &Job, data: Arc<[u8]>, file_name: &str) -> UploadResult {
 }
 
 fn without_progress(job: &Job) -> Job {
-    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None }
+    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None }
 }
 
 fn basic_auth_header(username: &str, password: &str) -> (String, String) {

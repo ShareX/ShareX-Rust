@@ -36,12 +36,13 @@ pub mod services;
 pub mod sftp;
 pub mod shorteners;
 pub mod sys;
+pub mod system_proxy;
 pub mod text_hosts;
 pub mod url;
 pub mod youtube;
 
 pub use config::UploadersConfig;
-pub use custom::{CustomUploaderDestinationType, CustomUploaderItem, EmailPromptResult, InstancePickerOption, InstancePickerPrompt, Interaction, NoInteraction};
+pub use custom::{CustomUploaderDestinationType, CustomUploaderItem, EmailPromptResult, InstancePickerOption, InstancePickerPrompt, Interaction, NoInteraction, YouTubeVideoOptions};
 pub use http::{Job, Progress, ProxySettings};
 pub use instances::{CustomFileType, DestinationInstance, DestinationRoute, FileTypeRef, MigrationReport, MigrationResult, PremadeFileType, migrate_from_legacy};
 pub use instance_oauth::{oauth2_client_config_for, sign_in_instance};
@@ -197,7 +198,7 @@ pub fn upload_file_to_kind(job: &Job, config: &UploadersConfig, destination: &st
         "OneDrive" => onedrive::upload(job, config, data, file_name),
         "GoogleDrive" => google_drive::upload(job, config, data, file_name),
         "Box" => box_storage::upload(job, config, data, file_name),
-        "YouTube" => youtube::upload(job, config, data, file_name),
+        "YouTube" => youtube::upload(job, config, data, file_name, interaction.as_ref()),
         "GoogleCloudStorage" => gcs::upload(job, config, data, file_name),
         "FTP" => remote::upload_selected(job, config, &data, file_name),
         "OwnCloud" => services::owncloud(job, config, data, file_name),

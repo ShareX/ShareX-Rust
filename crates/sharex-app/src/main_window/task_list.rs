@@ -485,6 +485,7 @@ impl MainWindow {
             .when(!selected && pointer_over, |d| d.bg(hover_bg))
             .children(self.task_list.pointer.as_ref().map(|pointer| sharex_ui::list_item::pointer_area(id.to_string().into(), pointer)))
             .child(line)
+            .child(self.task_menu.task_recorder(id, 0.0))
             .when(keyboard_focused, |d| d.child(row_focus_adorner(&p)))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                 this.press_task(id, &e.modifiers, e.position, window, cx);

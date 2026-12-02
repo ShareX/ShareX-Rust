@@ -696,6 +696,11 @@ fn glyph_origin(button: (f32, f32), size: (f32, f32)) -> (f32, f32) {
     (((button.0 - size.0) / 2.0).round(), ((button.1 - size.1) / 2.0).ceil())
 }
 
+/// The name of the accept (check mark) or dismiss (cross) button for screen readers.
+fn flyout_button_name(accept: bool) -> SharedString {
+    sharex_l10n::tr(if accept { sharex_l10n::main::AccessibleName_Accept } else { sharex_l10n::main::AccessibleName_Dismiss }).into()
+}
+
 /// The accept (check mark) or dismiss (cross) button: half the row each, ShareX's button background, with the
 /// glyph's 0.75px stroke in the text color.
 fn flyout_button(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, target: Target, ring: bool, p: &Palette) -> impl IntoElement {
@@ -708,8 +713,8 @@ fn flyout_button(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, targe
     );
     let (left, top) = glyph_origin(((WIDTH - 2.0) / 2.0, BUTTONS_HEIGHT), (w, h));
     let on_click = (state.clone(), picker.clone());
-    // Unnamed, as Avalonia's `PART_AcceptButton` and `PART_DismissButton` are (their content is the glyph alone).
-    crate::a11y::button(div().id(if accept { "date-accept" } else { "date-dismiss" }), "")
+    // Avalonia's `PART_AcceptButton` and `PART_DismissButton` show only a glyph and have no name; these have one (#511, DIFFERENCES.md).
+    crate::a11y::button(div().id(if accept { "date-accept" } else { "date-dismiss" }), flyout_button_name(accept))
         .relative()
         .flex_1()
         .h_full()
@@ -728,6 +733,13 @@ mod tests {
     use super::*;
 
     const DMY: [Field; 3] = [Field::Day, Field::Month, Field::Year];
+
+    #[test]
+    fn the_flyout_buttons_have_names() {
+        let (accept, dismiss) = (flyout_button_name(true), flyout_button_name(false));
+        assert!(!accept.is_empty() && !dismiss.is_empty());
+        assert_ne!(accept, dismiss);
+    }
 
     #[test]
     fn the_closed_picker_is_named_after_the_whole_date() {
