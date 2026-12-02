@@ -136,27 +136,46 @@ pub fn content_rect(pixmap: &tiny_skia::Pixmap) -> Option<PixelRect> {
     Some(PixelRect { x: left as u32, y: top as u32, width: (right - left + 1) as u32, height: (bottom - top + 1) as u32 })
 }
 
-/// Part of a premultiplied pixmap to a GPUI image (straight BGRA). Transparent and opaque pixels skip the division.
+/// Part of a premultiplied pixmap to a GPUI image (straight BGRA), in bands of rows on the render thread pool.
+/// Transparent and opaque pixels are copied; the others are divided by their alpha through a table, as a spotlight's
+/// layer is all half-transparent (a 1920 x 1080 one took 4.4 ms dividing).
 pub fn pixmap_region_image(pixmap: &tiny_skia::Pixmap, r: PixelRect) -> Arc<RenderImage> {
-    let (w, h) = (r.width.max(1), r.height.max(1));
-    let mut data = vec![0u8; w as usize * h as usize * 4];
+    let (w, h) = (r.width.max(1) as usize, r.height.max(1) as usize);
+    let mut data = vec![0u8; w * h * 4];
     let stride = pixmap.width() as usize * 4;
     let src = pixmap.data();
-    for (y, out) in (r.y..r.y + h).zip(data.chunks_exact_mut(w as usize * 4)) {
-        let start = y as usize * stride + r.x as usize * 4;
-        for (p, d) in src[start..start + w as usize * 4].chunks_exact(4).zip(out.chunks_exact_mut(4)) {
-            match p[3] {
-                0 => {}
-                255 => d.copy_from_slice(&[p[2], p[1], p[0], 255]),
-                a => {
-                    let un = |c: u8| ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
-                    d.copy_from_slice(&[un(p[2]), un(p[1]), un(p[0]), a]);
+    let table = unpremultiply_table();
+    sharex_render::effects::par_bands(&mut data, w * 4, h, w * h, |first, rows| {
+        for (y, out) in (r.y as usize + first..).zip(rows.chunks_exact_mut(w * 4)) {
+            let start = y * stride + r.x as usize * 4;
+            for (p, d) in src[start..start + w * 4].chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+                match p[3] {
+                    0 => {}
+                    255 => d.copy_from_slice(&[p[2], p[1], p[0], 255]),
+                    a => {
+                        let un = &table[a as usize];
+                        d.copy_from_slice(&[un[p[2] as usize], un[p[1] as usize], un[p[0] as usize], a]);
+                    }
                 }
             }
         }
-    }
-    let buffer = RgbaImage::from_raw(w, h, data).unwrap();
+    });
+    let buffer = RgbaImage::from_raw(w as u32, h as u32, data).unwrap();
     Arc::new(RenderImage::new([image::Frame::new(buffer)]))
+}
+
+/// `table[a][c]`: premultiplied channel `c` of alpha `a` made straight, rounded (`(c * 255 + a / 2) / a`, at most 255).
+fn unpremultiply_table() -> &'static [[u8; 256]; 256] {
+    static TABLE: std::sync::OnceLock<Box<[[u8; 256]; 256]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut t = Box::new([[0u8; 256]; 256]);
+        for (a, row) in t.iter_mut().enumerate().skip(1) {
+            for (c, v) in row.iter_mut().enumerate() {
+                *v = ((c * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+        t
+    })
 }
 
 /// Frees GPU memory of images that are no longer painted.
@@ -216,6 +235,15 @@ mod tests {
         assert!(render_image(&image, 0, 0, 0, 4).as_bytes(0).unwrap().is_empty());
         assert!(render_image(&image, 0, 0, 4, 0).as_bytes(0).unwrap().is_empty());
         assert!(render_image(&RgbaImage::new(0, 0), 0, 0, 0, 0).as_bytes(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unpremultiply_table_matches_dividing() {
+        for (a, row) in unpremultiply_table().iter().enumerate().skip(1) {
+            for (c, &v) in row.iter().enumerate().take(a + 1) {
+                assert_eq!(v as usize, ((c * 255 + a / 2) / a).min(255), "{c} of {a}");
+            }
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Times drawing a 2x Magnify annotation of a few sizes, rectangle and ellipse, on a 1920 x 1080 screenshot: while it
-//! is dragged (bilinear, on the render thread pool) and at rest (bicubic, as saved):
+//! is dragged (bilinear) and at rest (bicubic), both on the render thread pool as on screen:
 //! `cargo run --release -p sharex-render --example bench_magnify`.
 
 use image::RgbaImage;

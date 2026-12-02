@@ -14,6 +14,9 @@
 //!   again each frame. Effects show the image under them, so they are drawn again.
 //!
 //! On release the effect is drawn exactly again, as ShareX does.
+//!
+//! At rest, a scroll that moves the view by whole device pixels moves the layer instead of drawing every annotation
+//! again, when the layer holds all of them (none cut by the target's edge).
 
 use crate::annotation_canvas::{layer_device_area, render_annotations, render_annotations_in};
 use crate::surface::{self, Layer, PixelRect, TILE};
@@ -144,6 +147,30 @@ fn static_key(editor: &Editor, id: Uuid, target: &LayerTarget) -> StaticKey {
     }
 }
 
+/// The layer of all annotations at rest as it was drawn, so a scroll can move it instead of drawing it again.
+struct RestSource {
+    annotations: Vec<Annotation>,
+    image: usize,
+    editing: Option<Uuid>,
+    /// The view's scale and rotation, and the target's display scale.
+    linear: [u32; 5],
+    /// Where image pixel (0, 0) lands in window device pixels.
+    origin: (f32, f32),
+    bounds: Bounds<Pixels>,
+}
+
+/// The view's `[sx, kx, ky, sy]` and the target's display scale.
+fn linear_key(target: &LayerTarget) -> [u32; 5] {
+    let t = target.view.transform;
+    [t.sx, t.kx, t.ky, t.sy, target.scale].map(f32::to_bits)
+}
+
+/// Where image pixel (0, 0) lands in window device pixels.
+fn device_origin(target: &LayerTarget) -> (f32, f32) {
+    let t = target.view.transform;
+    (f32::from(target.origin.x) * target.scale + t.tx, f32::from(target.origin.y) * target.scale + t.ty)
+}
+
 /// The dragged annotation as its layer was drawn, so the layer can be moved instead of drawn again.
 struct ActiveSource {
     annotation: Annotation,
@@ -160,6 +187,8 @@ pub struct AnnotationLayers {
     gpu: Option<GpuPaint>,
     static_key: Option<StaticKey>,
     active_source: Option<ActiveSource>,
+    /// Set while `below` holds all annotations at rest and none is cut by the target's edge.
+    rest_source: Option<RestSource>,
     patches: Vec<(PatchKey, SpotlightPatch)>,
 }
 
@@ -175,6 +204,11 @@ fn moved_by(before: &Annotation, now: &Annotation) -> Option<ImagePoint> {
     let snapped = |a: &Annotation| {
         let mut a = a.clone();
         a.transform_points(|p| ImagePoint::new((p.x * 64.0).round(), (p.y * 64.0).round()));
+        // A line's or arrow's curve anchor is the midpoint until it is dragged, and moving the shape leaves it where it
+        // was, so it is not compared.
+        if let Some(c) = a.curve_mut().filter(|c| !c.activated) {
+            c.point = ImagePoint::default();
+        }
         a
     };
     let mut moved = before.clone();
@@ -299,10 +333,31 @@ impl AnnotationLayers {
         let Some(id) = editor.interacting_id().filter(|id| editor.document.find(*id).is_some() && editor.interaction_changed()) else {
             self.static_key = None;
             drop(&mut self.above, stale);
+            if let (Some(bounds), Some(layer)) = (self.scrolled_rest(editor, target), self.below.as_mut()) {
+                layer.bounds = bounds;
+                if let Some(rest) = self.rest_source.as_mut() {
+                    (rest.origin, rest.bounds) = (device_origin(target), bounds);
+                }
+                return;
+            }
             drop(&mut self.below, stale);
             self.below = render(renderer, Part::All);
+            self.rest_source = self.below.as_ref().and_then(|layer| {
+                let all: Vec<&Annotation> = editor.document.annotations.iter().collect();
+                let [x0, y0, x1, y1] = layer_device_area(editor, &all, target.view)?;
+                let inside = x0 >= 0.0 && y0 >= 0.0 && x1 <= target.width as f32 && y1 <= target.height as f32;
+                inside.then(|| RestSource {
+                    annotations: editor.document.annotations.clone(),
+                    image: Arc::as_ptr(&editor.document.image) as usize,
+                    editing: editor.editing_text(),
+                    linear: linear_key(target),
+                    origin: device_origin(target),
+                    bounds: layer.bounds,
+                })
+            });
             return;
         };
+        self.rest_source = None;
 
         let key = static_key(editor, id, target);
         if self.static_key != Some(key) {
@@ -385,6 +440,26 @@ impl AnnotationLayers {
         Some(Bounds::new(point(source.bounds.origin.x + px(dx), source.bounds.origin.y + px(dy)), source.bounds.size))
     }
 
+    /// Where the layer of all annotations at rest goes when only the view moved since it was drawn, by whole device
+    /// pixels (a scroll): every annotation, the image and the zoom are as they were.
+    fn scrolled_rest(&self, editor: &Editor, target: &LayerTarget) -> Option<Bounds<Pixels>> {
+        let rest = self.rest_source.as_ref()?;
+        let same = rest.image == Arc::as_ptr(&editor.document.image) as usize
+            && rest.editing == editor.editing_text()
+            && rest.linear == linear_key(target)
+            && rest.annotations == editor.document.annotations;
+        if !same {
+            return None;
+        }
+        let (x, y) = device_origin(target);
+        let (dx, dy) = (x - rest.origin.0, y - rest.origin.1);
+        let whole = |d: f32| (d - d.round()).abs() < 1e-3;
+        (whole(dx) && whole(dy)).then(|| {
+            let (dx, dy) = (dx.round() / target.scale, dy.round() / target.scale);
+            Bounds::new(point(rest.bounds.origin.x + px(dx), rest.bounds.origin.y + px(dy)), rest.bounds.size)
+        })
+    }
+
     /// Drops all layers into `stale`.
     pub fn clear(&mut self, stale: &mut Vec<Arc<RenderImage>>) {
         for l in [&mut self.below, &mut self.active, &mut self.above] {
@@ -394,6 +469,7 @@ impl AnnotationLayers {
         self.gpu = None;
         self.static_key = None;
         self.active_source = None;
+        self.rest_source = None;
     }
 
     /// What to paint this frame.
@@ -591,6 +667,48 @@ mod tests {
         e.press_handle(Handle::BottomRight, P::new(150.0, 120.0));
         update(&mut layers, &mut r, &e);
         assert!(at_rest(&layers), "handle pressed without moving");
+    }
+
+    #[test]
+    fn a_scrolled_view_moves_the_layer_at_rest() {
+        let mut e = shadowed_editor();
+        draw(&mut e, EditorTool::Rectangle, P::new(50.0, 50.0), P::new(150.0, 120.0));
+        draw(&mut e, EditorTool::Blur, P::new(200.0, 100.0), P::new(300.0, 200.0));
+        let mut r = Renderer::new();
+        let mut layers = AnnotationLayers::default();
+        // 400 x 300 at 150% fills a 600 x 450 target; scrolled targets are offset by `dx` device pixels.
+        let at = |dx: f32| LayerTarget { width: 600, height: 450, view: View::new(1.5, dx / 1.5, 0.0), origin: point(px(0.0), px(0.0)), scale: 1.5 };
+        let update = |layers: &mut AnnotationLayers, r: &mut Renderer, e: &Editor, t: &LayerTarget| {
+            let mut stale = Vec::new();
+            layers.update(r, e, &mut EffectTextures::default(), t, &mut stale);
+            (layers.below.clone().unwrap(), stale)
+        };
+        let (first, _) = update(&mut layers, &mut r, &e, &at(0.0));
+        let (scrolled, stale) = update(&mut layers, &mut r, &e, &at(9.0));
+        assert!(Arc::ptr_eq(&scrolled.image, &first.image) && stale.is_empty());
+        assert!((f32::from(first.bounds.origin.x - scrolled.bounds.origin.x) - 6.0).abs() < 1e-4, "{:?}", scrolled.bounds);
+        // Half a device pixel, a changed annotation, or one cut by the target's edge: drawn again.
+        let (half, stale) = update(&mut layers, &mut r, &e, &at(9.5));
+        assert!(!Arc::ptr_eq(&half.image, &scrolled.image) && stale.iter().any(|i| Arc::ptr_eq(i, &scrolled.image)));
+        e.document.annotations[0].stroke_width += 1.0;
+        let (changed, _) = update(&mut layers, &mut r, &e, &at(9.5));
+        assert!(!Arc::ptr_eq(&changed.image, &half.image));
+        let (cut, _) = update(&mut layers, &mut r, &e, &at(150.0));
+        let (again, _) = update(&mut layers, &mut r, &e, &at(152.0));
+        assert!(!Arc::ptr_eq(&again.image, &cut.image), "the rectangle is cut at the left edge");
+    }
+
+    #[test]
+    fn a_moved_line_keeps_its_layer() {
+        let mut e = shadowed_editor();
+        draw(&mut e, EditorTool::Line, P::new(50.0, 50.0), P::new(150.0, 120.0));
+        let (mut layers, mut r, t) = (AnnotationLayers::default(), Renderer::new(), target(600, 450));
+        e.press(P::new(75.0, 67.5), Modifiers::default());
+        e.drag(P::new(76.0, 67.5), Modifiers::default());
+        let (first, _) = active(&mut layers, &mut r, &e, &t, None);
+        e.drag(P::new(86.0, 74.5), Modifiers::default());
+        let (moved, dropped) = active(&mut layers, &mut r, &e, &t, Some(&first));
+        assert!(Arc::ptr_eq(&moved.image, &first.image) && !dropped);
     }
 
     #[test]

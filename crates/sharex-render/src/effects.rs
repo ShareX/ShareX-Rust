@@ -57,16 +57,16 @@ fn wide_gaussian_blur(src: &Pixmap, sigma: f32) -> Pixmap {
 /// Runs `f(first_row, rows)` over bands of whole rows of a `w` x `h` buffer on the render thread pool, or on this
 /// thread for buffers under 256K pixels, where waking the pool costs more than it saves. The bands are disjoint, so
 /// each call writes only its own rows.
-pub(crate) fn par_rows<T: Send>(data: &mut [T], w: usize, h: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+pub fn par_rows<T: Send>(data: &mut [T], w: usize, h: usize, f: impl Fn(usize, &mut [T]) + Sync) {
     par_bands(data, w, h, w * h, f);
 }
 
 /// The fewest pixels of work [`par_bands`] hands to the thread pool; less runs on the calling thread.
-pub(crate) const POOLED_PIXELS: usize = 256 * 1024;
+pub const POOLED_PIXELS: usize = 256 * 1024;
 
 /// [`par_rows`] over rows of `w` items each that hold `pixels` pixels of work in all. Bands of at least 32K pixels,
 /// two per thread, so a thread that finishes early takes another.
-pub(crate) fn par_bands<T: Send>(data: &mut [T], w: usize, h: usize, pixels: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+pub fn par_bands<T: Send>(data: &mut [T], w: usize, h: usize, pixels: usize, f: impl Fn(usize, &mut [T]) + Sync) {
     use rayon::prelude::*;
     let pool = if pixels < POOLED_PIXELS { None } else { pool() };
     let bands = pool.map_or(1, |pool| (pixels / (32 * 1024)).min(pool.current_num_threads() * 2).min(h));
