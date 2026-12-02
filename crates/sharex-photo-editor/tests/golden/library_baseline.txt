@@ -22,15 +22,11 @@ effect/circuit_board_border/defaults 1 1
 effect/color_halftone/defaults 1 18
 effect/color_halftone/alternate 1 15
 effect/disposable_camera/alternate 1 1
-effect/dot_matrix/defaults 2 107
-effect/dot_matrix/alternate 1 65
 effect/dream_glow/defaults 1 297
 effect/dream_glow/alternate 1 400
 effect/edge_feather/defaults 1 4
 effect/embroidery/defaults 15 288
 effect/embroidery/alternate 16 143
-effect/engraving/defaults 15 179
-effect/engraving/alternate 4 293
 effect/film_strip_frame/defaults 3 33
 effect/film_strip_frame/alternate 4 72
 effect/frost_ice_border/defaults 1 101
