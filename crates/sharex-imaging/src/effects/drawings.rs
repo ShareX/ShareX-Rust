@@ -701,41 +701,15 @@ fn gradient_overlay(source: &RgbaImage, v: &Values) -> RgbaImage {
     let (cx, cy) = (w / 2.0, h / 2.0);
     let rad = v.int("angle") as f32 * std::f32::consts::PI / 180.0;
     let diagonal = (w * w + h * h).sqrt() / 2.0;
-    let start = tiny_skia::Point::from_xy(cx - rad.cos() * diagonal, cy - rad.sin() * diagonal);
-    let end = tiny_skia::Point::from_xy(cx + rad.cos() * diagonal, cy + rad.sin() * diagonal);
+    let start = (cx - rad.cos() * diagonal, cy - rad.sin() * diagonal);
+    let end = (cx + rad.cos() * diagonal, cy + rad.sin() * diagonal);
     let fade = |c: Px| with_alpha(c, (c[3] as f32 * alpha) as u8);
-    let stops = vec![tiny_skia::GradientStop::new(0.0, color(fade(v.color("color1")))), tiny_skia::GradientStop::new(1.0, color(fade(v.color("color2"))))];
-    let Some(shader) = tiny_skia::LinearGradient::new(start, end, stops, tiny_skia::SpreadMode::Pad, Transform::identity()) else {
-        return source.clone();
-    };
-    // tiny-skia's Overlay overflows its 16-bit pipeline (a panic in debug builds), so the gradient is drawn into a layer
-    // and blended here.
-    let p = tiny_skia::Paint { shader, anti_alias: false, ..Default::default() };
-    let mut layer = Pixmap::new(source.width(), source.height()).expect("non-empty size");
-    if let Some(rect) = Rect::from_xywh(0.0, 0.0, w, h) {
-        layer.fill_rect(rect, &p, Transform::identity(), None);
+    let colors = [fade(v.color("color1")), fade(v.color("color2"))];
+    let mut canvas = canvas_from_image(source);
+    if let Some(shader) = sharex_render::sk_shader::Shader::linear(start, end, &colors, Some(&[0.0, 1.0]), sharex_render::sk_shader::TileMode::Clamp) {
+        canvas.fill_rect_shader(0.0, 0.0, w, h, &shader, sharex_render::sk_canvas::BlendMode::Overlay, false);
     }
-    let mut out = canvas(source);
-    for (d, s) in out.pixels_mut().iter_mut().zip(layer.pixels()) {
-        *d = overlay_premul(*s, *d);
-    }
-    from_pixmap(&out)
-}
-
-/// Skia's `Overlay` blend of a premultiplied source pixel onto a premultiplied destination pixel.
-fn overlay_premul(s: tiny_skia::PremultipliedColorU8, d: tiny_skia::PremultipliedColorU8) -> tiny_skia::PremultipliedColorU8 {
-    let f = |c: u8| c as f32 / 255.0;
-    let (sa, da) = (f(s.alpha()), f(d.alpha()));
-    let channel = |sc: u8, dc: u8| {
-        let (sc, dc) = (f(sc), f(dc));
-        let base = sc * (1.0 - da) + dc * (1.0 - sa);
-        if 2.0 * dc <= da { base + 2.0 * sc * dc } else { base + sa * da - 2.0 * (da - dc) * (sa - sc) }
-    };
-    let a = sa + da - sa * da;
-    let to = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let a8 = to(a);
-    let (r, g, b) = (to(channel(s.red(), d.red())).min(a8), to(channel(s.green(), d.green())).min(a8), to(channel(s.blue(), d.blue())).min(a8));
-    tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, a8).unwrap_or(d)
+    from_canvas(&canvas)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
