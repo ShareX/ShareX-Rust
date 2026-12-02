@@ -45,8 +45,9 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
 ## 2. The rules that keep four people out of each other's way
 
 1. **The spec is the source of truth. Do not invent behaviour.** If the spec is silent or wrong, open an issue labelled
-   `spec-gap` and say what you assumed. Do not decide it in code. Product decisions are recorded in the planning repo's
-   decision log, not here.
+   `spec-gap` and say what you assumed. Anyone may settle a `spec-gap` (team decision, 3 Dec 2026): take what the C#
+   app does (like for like), or the safe default where it has no answer, record the decision in the planning repo's
+   decision log, link it from the issue and close it. Anyone can change a decision later the same way.
 2. **`rust` is always green.** It builds and tests on Linux, Windows and macOS (`.github/workflows/rust.yml`: Linux on
    every pull request and push, all three nightly). Never push a commit that breaks it. If it breaks, fixing it comes
    before anything else.
@@ -65,6 +66,8 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
 4. **Claim before you start.** Every task is a GitHub issue with one assignee. Before you start, check
    `gh issue list`, `gh pr list` and `git branch -r` for the same work, and build on it if it exists. Claim it with a
    short first-person comment (rule in section 6), and assign the issue to the person whose account you work under.
+   An assignee shows who is on it, not a lock: when an assigned issue has had no push or comment for two days, or its
+   assignee is away, anyone may take it over. Say so in a comment, reassign it and build on the existing branch.
 5. **Areas are specialties, not gates** (team decision, 3 Dec 2026). Each of us has an area of specialty (section 3)
    where we know the code best. Anyone may fix or change any crate, including its public API, dependencies or
    behaviour, take open tasks in any area, and merge when section 4 is met. Nobody's review or approval is needed; ask
@@ -72,8 +75,8 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
    you disagree with merged work, fix it forward in a new PR rather than reverting it.
 6. **Shared files get extra care.** These collide most: the root `Cargo.toml` and `Cargo.lock`, `crates/sharex-l10n`,
    `docs/rust/FEATURES.md` and `STATUS.md`. Add or bump a dependency in a PR of its own, merged quickly. On a
-   `Cargo.lock` conflict, take `rust`'s file and run `cargo build`; never hand-merge it. Do not reformat files you do
-   not own. When you bump `gpui-pre` or `gpui-kit`, check that
+   `Cargo.lock` conflict, take `rust`'s file and run `cargo build`; never hand-merge it. Do not reformat code your
+   change does not touch. When you bump `gpui-pre` or `gpui-kit`, check that
    `cargo tree -i gpui-pre-linux --target x86_64-unknown-linux-gnu` (the target matters on Windows and macOS) still shows
    the `ShareX/gpui-pre-linux` git source: Cargo only warns about an unused patch, which would quietly bring back the
    Wayland seat bug (#951), so move the fork to the new version, or drop the patch once upstream fixes zed#66735.
@@ -122,8 +125,7 @@ and nobody's approval is needed to work in it (rule 5; team decision, 3 Dec 2026
 
 **Focus, not a lock (Jaex & Michael, 24 Nov 2026):** Jaex focuses on performance fixes, Region Capture
 (`sharex-region`, `sharex-capture`, `sharex-render`) and the Image Editor (`sharex-editor`, `sharex-annotate`).
-Leave those tasks for Jaex to pick up first so he has a clear runway, without blocking others from touching or fixing
-that code when needed.
+He usually picks those tasks up first; anyone may take one, and rule 4 covers taking over an assigned issue.
 
 A task that spans two areas (a UI change that costs capture speed) is done by whoever takes it. R002's principle order
 breaks a tie, and speed (P1) comes first (R001 §8 question 1 is still open).
@@ -134,10 +136,11 @@ breaks a tie, and speed (P1) comes first (R001 §8 question 1 is still open).
   just the packages its change can reach. Add the `ci:full` label when it touches Windows or macOS code (`src/sys/`,
   build scripts, a platform dependency) to run all three systems. Everything else gets Windows and macOS in the nightly
   run on `rust`: check it the next day and fix `rust` first if it is red. Run `cargo test` locally before you push,
-  and `cargo check --target x86_64-pc-windows-msvc` (installed on Linux here) for Windows.
+  and `cargo check --target x86_64-pc-windows-msvc` (installed on Linux here) for Windows. While GitHub Actions does
+  not start jobs (#271), these local checks stand in for a green `rust.yml`.
 - Tests cover the behaviour. Pure logic is tested without a window.
 - UI work was compared with the C# app at the same size and scaling (`docs/rust/DEVELOPMENT.md`, `parity compare`), and the
-  result is in the PR.
+  result is in the PR, or the PR says why it could not be compared.
 - The spec or issue it implements is linked, and `docs/rust/STATUS.md` shows the new state.
 - A difference from the C# app that you chose on purpose (a platform's own convention, wording, paths) has a row in
   `docs/rust/DIFFERENCES.md`, and `scripts/check-differences.sh` passes.
@@ -159,7 +162,13 @@ needs a product decision (open a `spec-gap` issue and merge the safe default, as
 ## 5. Tracking
 
 - **Issues** are the work list. Labels: `area:<crate or topic>`, `platform:windows|macos|x11|wayland`, `spec-gap`,
-  `blocked`, `like-for-like` (needed for the first release) and `later`.
+  `blocked`, `like-for-like` (needed for the first release) and `later`. Where an older issue's text disagrees with
+  this file (some ask for someone else's review, or CI on all three systems), this file wins.
+- **Anyone may close an issue** (team decision, 3 Dec 2026), with a one-line reason in a comment: fixed by a merged PR
+  (its footer does it), already works on `rust`, a duplicate, or not planned (outside the like-for-like scope, or no
+  longer wanted). Anyone may reopen it. A feature issue closes once its code is merged and checked on at least one
+  platform: the platforms still to run stay in its `FEATURES.md` row and in one open tracking issue per platform
+  (labelled `platform:<name>`), so a missing machine never holds a feature issue open.
 - **Linux desktops are tracked by label, not by code.** `compositor:<name>` (gnome, kde, sway, hyprland, river, labwc,
   wayfire, niri, cosmic, wlroots, xfce, cinnamon, mate, lxqt, i3, other), `session:wayland|x11`, `distro:<name>`,
   `sandbox:flatpak|snap|appimage`, `portal`, and `linux:needs-testing` / `linux:tested`. Pull requests get them from the
