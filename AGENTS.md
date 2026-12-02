@@ -1,8 +1,8 @@
 # AGENTS.md: working on the ShareX Rust rewrite together
 
-**Status: proposal (20 Nov 2026), for the team to accept or change.** Process is Michael's area (R001 §3), so he
-accepts or edits this file. Until then it is the default, because four people and several agents are already working
-in this repo. It applies to humans and to agents (Claude, Codex, Grok, MiniMax and others) alike.
+**Status: in force.** Process is Michael's area of specialty (R001 §3), but like every file anyone may change this one
+in a PR (team decision, 3 Dec 2026). Four people and several agents work in this repo.
+It applies to humans and to agents (Claude, Codex, Grok, MiniMax and others) alike.
 
 ## 0. The goal
 
@@ -25,8 +25,8 @@ is built are our calls to make, not things to wait for permission on.
 - **Own the repo's health.** If something is red, stale or wrong, fix it, whoever broke it: CI, docs, the issue list, an
   old branch.
 - **What it does and how it looks is still tied to the goal and the specs** (`GOAL.md`, R001 to R008): the product, UX
-  and quality decisions belong to the leads (section 3). Where the spec is silent or wrong, open a `spec-gap` issue, merge
-  the safe default, and keep going. That is how rule 1 and this section fit together.
+  and quality decisions follow them, not any one person. Where the spec is silent or wrong, open a `spec-gap` issue,
+  merge the safe default, and keep going. That is how rule 1 and this section fit together.
 
 ## 1. Where things live
 
@@ -45,8 +45,9 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
 ## 2. The rules that keep four people out of each other's way
 
 1. **The spec is the source of truth. Do not invent behaviour.** If the spec is silent or wrong, open an issue labelled
-   `spec-gap` and say what you assumed. Do not decide it in code. Product decisions are the leads' (section 3) and are
-   recorded in the planning repo's decision log, not here.
+   `spec-gap` and say what you assumed. Anyone may settle a `spec-gap` (team decision, 3 Dec 2026): take what the C#
+   app does (like for like), or the safe default where it has no answer, record the decision in the planning repo's
+   decision log, link it from the issue and close it. Anyone can change a decision later the same way.
 2. **`rust` is always green.** It builds and tests on Linux, Windows and macOS (`.github/workflows/rust.yml`: Linux on
    every pull request and push, all three nightly). Never push a commit that breaks it. If it breaks, fixing it comes
    before anything else.
@@ -65,13 +66,17 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
 4. **Claim before you start.** Every task is a GitHub issue with one assignee. Before you start, check
    `gh issue list`, `gh pr list` and `git branch -r` for the same work, and build on it if it exists. Claim it with a
    short first-person comment (rule in section 6), and assign the issue to the person whose account you work under.
-5. **You own the crates in your area (section 3).** Small fixes in someone else's crate are fine in a PR. Changing its
-   public API, its dependencies or its behaviour needs that owner's review. Put `[api]` in the PR title when a crate's
-   public API changes.
+   An assignee shows who is on it, not a lock: when an assigned issue has had no push or comment for two days, or its
+   assignee is away, anyone may take it over. Say so in a comment, reassign it and build on the existing branch.
+5. **Areas are specialties, not gates** (team decision, 3 Dec 2026). Each of us has an area of specialty (section 3)
+   where we know the code best. Anyone may fix or change any crate, including its public API, dependencies or
+   behaviour, take open tasks in any area, and merge when section 4 is met. Nobody's review or approval is needed; ask
+   a specialist only when you want their knowledge. Put `[api]` in the PR title when a crate's public API changes. If
+   you disagree with merged work, fix it forward in a new PR rather than reverting it.
 6. **Shared files get extra care.** These collide most: the root `Cargo.toml` and `Cargo.lock`, `crates/sharex-l10n`,
    `docs/rust/FEATURES.md` and `STATUS.md`. Add or bump a dependency in a PR of its own, merged quickly. On a
-   `Cargo.lock` conflict, take `rust`'s file and run `cargo build`; never hand-merge it. Do not reformat files you do
-   not own. When you bump `gpui-pre` or `gpui-kit`, check that
+   `Cargo.lock` conflict, take `rust`'s file and run `cargo build`; never hand-merge it. Do not reformat code your
+   change does not touch. When you bump `gpui-pre` or `gpui-kit`, check that
    `cargo tree -i gpui-pre-linux --target x86_64-unknown-linux-gnu` (the target matters on Windows and macOS) still shows
    the `ShareX/gpui-pre-linux` git source: Cargo only warns about an unused patch, which would quietly bring back the
    Wayland seat bug (#951), so move the fork to the new version, or drop the patch once upstream fixes zed#66735.
@@ -83,7 +88,7 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
    platform is left for later. Anything that touches Linux behaviour includes the output of `sharex --diagnose`.
 9. **Numbers are measured or estimated, and says which** (R002 P5, P6). Do not write a performance claim without one.
 10. **Nobody waits on a person who is away.** If you are blocked on a decision, write down the choice you made and why in
-    the PR, build it so it is easy to change, and carry on. The lead can reverse it.
+    the PR, build it so it is easy to change, and carry on. Anyone can change it later in a new PR.
 11. **Run the deployed app, not a temporary build** (Michael, 27 Nov 2026). When you build ShareX to run it on a
     person's machine (to try a change, take a screenshot, or hand it over), update the copy that is already deployed
     there and run that copy. Do not leave a second ShareX running from `target/`, where it fights the deployed one for
@@ -106,11 +111,12 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
     just to match older planning notes in `sharex-planning`; ask first when planning conflicts with working code. Getting
     the feature working cleanly and tested on `rust` counts as done.
 
-## 3. Who owns what (proposal, to confirm)
+## 3. Areas of specialty
 
-Leads are from R001 §3. The crate split is a proposal, drawn from what each lead decides.
+Each person's area of specialty, from R001 §3: the code they know best and usually pick up first. It is not ownership,
+and nobody's approval is needed to work in it (rule 5; team decision, 3 Dec 2026).
 
-| Area | Lead | Crates and folders |
+| Area | Specialist | Crates and folders |
 |---|---|---|
 | UX and UI | CubityFirst | `sharex-ui`, `sharex-theme`, `sharex-icons`, `sharex-history-ui`, windows in `sharex-app`, `legacy/` comparisons |
 | Tools, task pipeline, app windows | Fuzz (Fuzzums) | `sharex-tools`, tool and utility windows in `sharex-app`, task pipeline |
@@ -119,11 +125,10 @@ Leads are from R001 §3. The crate split is a proposal, drawn from what each lea
 
 **Focus, not a lock (Jaex & Michael, 24 Nov 2026):** Jaex focuses on performance fixes, Region Capture
 (`sharex-region`, `sharex-capture`, `sharex-render`) and the Image Editor (`sharex-editor`, `sharex-annotate`).
-Leave those tasks for Jaex to pick up first so he has a clear runway, without blocking others from touching or fixing
-that code when needed.
+He usually picks those tasks up first; anyone may take one, and rule 4 covers taking over an assigned issue.
 
-A task that spans two areas (a UI change that costs capture speed) goes to both leads. R002's principle order breaks a
-tie, and speed (P1) comes first (R001 §8 question 1 is still open).
+A task that spans two areas (a UI change that costs capture speed) is done by whoever takes it. R002's principle order
+breaks a tie, and speed (P1) comes first (R001 §8 question 1 is still open).
 
 ## 4. A pull request is done when
 
@@ -131,15 +136,17 @@ tie, and speed (P1) comes first (R001 §8 question 1 is still open).
   just the packages its change can reach. Add the `ci:full` label when it touches Windows or macOS code (`src/sys/`,
   build scripts, a platform dependency) to run all three systems. Everything else gets Windows and macOS in the nightly
   run on `rust`: check it the next day and fix `rust` first if it is red. Run `cargo test` locally before you push,
-  and `cargo check --target x86_64-pc-windows-msvc` (installed on Linux here) for Windows.
+  and `cargo check --target x86_64-pc-windows-msvc` (installed on Linux here) for Windows. While GitHub Actions does
+  not start jobs (#271), these local checks stand in for a green `rust.yml`.
 - Tests cover the behaviour. Pure logic is tested without a window.
 - UI work was compared with the C# app at the same size and scaling (`docs/rust/DEVELOPMENT.md`, `parity compare`), and the
-  result is in the PR.
+  result is in the PR, or the PR says why it could not be compared.
 - The spec or issue it implements is linked, and `docs/rust/STATUS.md` shows the new state.
 - A difference from the C# app that you chose on purpose (a platform's own convention, wording, paths) has a row in
   `docs/rust/DIFFERENCES.md`, and `scripts/check-differences.sh` passes.
-- Someone other than the author has looked at it. A lead may merge a PR in their own area once CI is green and one
-  other member has approved. Agents' PRs are approved by the human they work for.
+- No approval from another member is needed (team decision, 3 Dec 2026). The author reviews their own diff (agents
+  with a second model, below) and merges. Requested reviews are welcome but never block a merge: a reviewer who finds a
+  problem after the merge opens a follow-up PR or issue. An agent still follows any review step its own human sets.
 
 Agents: before you open a PR, review your own diff for bugs with a second model if you have one, and fix what it
 confirms. Say in the PR what you ran and what you did not.
@@ -148,13 +155,20 @@ confirms. Say in the PR what you ran and what you did not.
 updated 26 Nov 2026). When CI is green and the review found nothing blocking, merge the PR with a regular merge commit
 (`gh pr merge --merge`, never squash-merge), delete its branch (remote and local), pull `rust`, and say in one line what
 merged. Update the next PR on `rust` first if it conflicts. Do not leave green PRs open. Do not merge a red PR, one with
-a blocking finding, or one that needs a product decision (open a `spec-gap` issue and merge the safe default, as in
+an unanswered blocking finding (fix it or answer it in the PR; the reviewer does not need to approve again), or one that
+needs a product decision (open a `spec-gap` issue and merge the safe default, as in
 #135).
 
 ## 5. Tracking
 
 - **Issues** are the work list. Labels: `area:<crate or topic>`, `platform:windows|macos|x11|wayland`, `spec-gap`,
-  `blocked`, `like-for-like` (needed for the first release) and `later`.
+  `blocked`, `like-for-like` (needed for the first release) and `later`. Where an older issue's text disagrees with
+  this file (some ask for someone else's review, or CI on all three systems), this file wins.
+- **Anyone may close an issue** (team decision, 3 Dec 2026), with a one-line reason in a comment: fixed by a merged PR
+  (its footer does it), already works on `rust`, a duplicate, or not planned (outside the like-for-like scope, or no
+  longer wanted). Anyone may reopen it. A feature issue closes once its code is merged and checked on at least one
+  platform: the platforms still to run stay in its `FEATURES.md` row and in one open tracking issue per platform
+  (labelled `platform:<name>`), so a missing machine never holds a feature issue open.
 - **Linux desktops are tracked by label, not by code.** `compositor:<name>` (gnome, kde, sway, hyprland, river, labwc,
   wayfire, niri, cosmic, wlroots, xfce, cinnamon, mate, lxqt, i3, other), `session:wayland|x11`, `distro:<name>`,
   `sandbox:flatpak|snap|appimage`, `portal`, and `linux:needs-testing` / `linux:tested`. Pull requests get them from the
@@ -163,9 +177,9 @@ a blocking finding, or one that needs a product decision (open a `spec-gap` issu
   protocol or interface, never after a distribution (R003 §3.2). A distribution matters only through the compositor,
   portal and package it ships, so `distro:` labels sort reports and tests and never choose code. A desktop is `tested`
   when someone ran it there and added its profile to `crates/sharex-session/tests/profiles/`.
-- **`docs/rust/STATUS.md`** is the one-screen board: per area, the owner, the state and the next step. Each of you edits
-  only your own rows, in the PR that changes the state.
-- **Decisions** go in the planning repo's decision log, by the lead, and the PR or issue links to the entry.
+- **`docs/rust/STATUS.md`** is the one-screen board: per area, the specialist, the state and the next step. Update the
+  rows your PR changes, in that PR.
+- **Decisions** go in the planning repo's decision log, by whoever made them, and the PR or issue links to the entry.
 
 ## 6. Commits, PRs and agents
 
