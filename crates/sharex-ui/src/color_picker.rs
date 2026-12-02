@@ -5,6 +5,7 @@
 //! of `ColorPickerPanel` that matters: changes apply live, and the color the popup closes with is added to the recent
 //! colors that the other color pickers share (`HelpersOptions.RecentColors`, at most 32).
 
+use crate::border::ScaledBorder;
 use crate::tooltip::TooltipExt as _;
 use crate::{hsla, Theme};
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -505,7 +506,8 @@ fn paint_checker(window: &mut Window, bounds: Bounds<Pixels>, p: &sharex_theme::
 }
 
 impl Render for ColorPicker {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
         let p = Theme::get(cx).palette.clone();
         let color = self.color();
         let original = self.original;
@@ -520,7 +522,7 @@ impl Render for ColorPicker {
                 .flex_none()
                 .rounded(px(4.0))
                 .overflow_hidden()
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(if selected { p.text } else { p.border }))
                 .hover(|d| d.border_color(hsla(p.text_secondary)))
                 .cursor_pointer()
@@ -534,7 +536,7 @@ impl Render for ColorPicker {
             }
         };
 
-        let empty = || div().size(px(SWATCH)).flex_none().rounded(px(4.0)).border_1().border_color(hsla(p.border)).opacity(0.6);
+        let empty = || div().size(px(SWATCH)).flex_none().rounded(px(4.0)).scaled_border(1.0).border_color(hsla(p.border)).opacity(0.6);
         let mut grid = div().flex().flex_wrap().w(px(WIDTH)).gap(px(4.0));
         for (i, c) in palette().into_iter().enumerate() {
             grid = if self.rgb_only && c.a < 255 {
@@ -564,7 +566,7 @@ impl Render for ColorPicker {
             .flex_none()
             .rounded(px(4.0))
             .overflow_hidden()
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .relative()
             .child(crate::controls::checker(44.0, 7.0, p.checker_base, p.checker_alt))

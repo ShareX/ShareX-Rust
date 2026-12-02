@@ -3,6 +3,7 @@
 //! set up in the options (`analyze_image_options.rs`). The requests and answers are `sharex_tools::analyze_image`,
 //! sent off the UI thread through `sharex-uploaders`' HTTP client.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::{
@@ -538,7 +539,7 @@ impl AnalyzeImageWindow {
             .mx(px(12.0))
             .mb(px(12.0))
             .bg(hsla(p.control_background))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .overflow_hidden()
@@ -568,7 +569,7 @@ pub(crate) fn auto_combo(id: &'static str, text: Option<SharedString>, placehold
         .flex()
         .items_center()
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(p.control_background))
         .hover(move |s| s.bg(hover))
@@ -589,7 +590,7 @@ fn text_width(text: &str, weight: FontWeight, window: &Window, cx: &App) -> f32 
 
 /// `Border.tool-panel`.
 pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 /// `TextBlock.section-heading`.
@@ -610,6 +611,7 @@ fn busy_bar(p: &Palette) -> impl IntoElement {
 
 impl Render for AnalyzeImageWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         // Options saved in another window count here too.

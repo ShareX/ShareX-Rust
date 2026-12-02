@@ -16,6 +16,7 @@
 //!
 //! Recordings open the window in file-only mode (`show_file`), with the already-saved file path and no in-memory image.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::component::input::InputState;
 use gpui::{
@@ -945,11 +946,12 @@ impl AfterCaptureWindow {
 
 /// `Border.panel-card`: the panel background, a 1px border and radius 6.
 fn panel_card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 impl Render for AfterCaptureWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let menu = self.menu.clone();

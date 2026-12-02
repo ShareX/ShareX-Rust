@@ -2,6 +2,7 @@
 //! (search, new, import, duplicate, export, remove, export all, clear all) and the editor of the selected uploader
 //! with its Overview, Request, Body, Response and Test sections. Changes apply immediately.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::Sizable as _;
@@ -840,7 +841,7 @@ impl CustomUploaderSettings {
 // --- Rendering ---
 
 fn card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0)).flex().flex_col()
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0)).flex().flex_col()
 }
 
 fn card_title(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
@@ -976,7 +977,7 @@ impl CustomUploaderSettings {
             .flex_none()
             .h_full()
             .bg(hsla(p.background_toolbar))
-            .border_r_1()
+            .scaled_border_r(1.0)
             .border_color(hsla(p.border))
             .p(px(10.0))
             .flex()
@@ -1072,7 +1073,7 @@ impl CustomUploaderSettings {
         div()
             .h(px(height))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .p(px(12.0))
@@ -1165,7 +1166,7 @@ impl CustomUploaderSettings {
                         .flex_1()
                         .flex()
                         .bg(hsla(p.background_main))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(p.border))
                         .rounded(px(4.0))
                         .px(px(9.0))
@@ -1541,6 +1542,7 @@ impl CustomUploaderSettings {
 
 impl Render for CustomUploaderSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let item = self.selected.and_then(|i| uploaders(cx).get(i).cloned());
@@ -1626,7 +1628,7 @@ impl Render for CustomUploaderSettings {
         }
         editor = editor.child(
             div()
-                .border_t_1()
+                .scaled_border_t(1.0)
                 .border_color(hsla(p.border))
                 .pt(px(8.0))
                 .px(px(2.0))

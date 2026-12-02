@@ -4,6 +4,7 @@
 //! (`ImagePreviewVisibility`). A 6px handle on its inner edge resizes it, and the size is stored in
 //! `ImagePreviewWidth` or `ImagePreviewHeight`. The thumbnail view has no preview.
 
+use sharex_ui::border::ScaledBorder;
 use super::thumbnails::{can_be_animated, play_animation, to_render_image, ClickCommand};
 use super::MainWindow;
 use crate::state::AppState;
@@ -494,7 +495,7 @@ impl MainWindow {
             .size_full()
             .bg(hsla(p.background_panel))
             .border_color(hsla(p.separator))
-            .map(|d| if bottom { d.border_t_1() } else { d.border_l_1() })
+            .map(|d| if bottom { d.scaled_border_t(1.0) } else { d.scaled_border_l(1.0) })
             .p(px(IMAGE_MARGIN))
             // `OnImagePreviewPointerPressed`: a press on the preview keeps the selection and the focus where they are,
             // and a left press opens the image. A right press's release still opens the menu of the task area.
@@ -524,7 +525,7 @@ impl MainWindow {
                         .relative()
                         .overflow_hidden()
                         .rounded(px(4.0))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(p.border))
                         .cursor_pointer()
                         .child(checkered(p.checker_base, p.checker_alt))

@@ -2,6 +2,7 @@
 //! loaded in batches as the list scrolls, with thumbnails loaded in the background. On Windows every file shows the
 //! shell's thumbnail of it, as `ImageHistoryThumbnailLoader` asks for one first; a video file has a play icon over it.
 
+use sharex_ui::border::ScaledBorder;
 use crate::history_window::{HistoryView, WindowSettings};
 use crate::widgets::empty_state;
 use crate::{file_exists, is_image, is_text, is_video};
@@ -448,7 +449,7 @@ impl HistoryView {
                     .m(px(4.0))
                     .p(px(4.0))
                     .rounded(px(6.0))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(if selected { p.accent_border } else { p.border }))
                     .bg(hsla(if selected { p.control_background_hover } else { p.control_background }))
                     // `Border.thumbnail-card:pointerover`, which a key press doesn't drop and a press held on another card

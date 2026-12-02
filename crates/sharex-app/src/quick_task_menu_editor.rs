@@ -6,6 +6,7 @@
 //! open one to the front. Escape closes the topmost of the reset question, the item editor and the window; Delete
 //! removes the selected preset; a double click edits it.
 
+use sharex_ui::border::ScaledBorder;
 use crate::actions_toolbar_editor::{move_item, remove_at, toolbar_button};
 use crate::state::AppState;
 use gpui::component::input::InputState;
@@ -284,7 +285,7 @@ impl QuickTaskMenuEditor {
             .min_h_0()
             .overflow_y_scroll()
             .bg(hsla(p.background_main))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .flex()
             .flex_col()
@@ -369,7 +370,7 @@ impl QuickTaskMenuEditor {
                 .min_w_0()
                 .p(px(10.0))
                 .bg(hsla(p.control_background))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .rounded(px(5.0))
                 .flex()
@@ -428,7 +429,7 @@ impl QuickTaskMenuEditor {
             .max_h(window.viewport_size().height.min(px(600.0)))
             .p(px(16.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(8.0))
             .flex()
@@ -477,7 +478,7 @@ impl QuickTaskMenuEditor {
             .w(px(420.0))
             .p(px(18.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(8.0))
             .flex()
@@ -536,6 +537,7 @@ impl Focusable for QuickTaskMenuEditor {
 
 impl Render for QuickTaskMenuEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let count = presets(cx).len();
@@ -557,9 +559,9 @@ impl Render for QuickTaskMenuEditor {
         let toolbar = div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))

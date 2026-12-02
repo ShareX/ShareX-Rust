@@ -1,6 +1,7 @@
 //! `OptionsBuilder.BrushPicker`: the brush tools' preset button (the tip over its size, a chevron) and its flyout with
 //! the Size and Hardness rows and the presets.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -333,7 +334,7 @@ impl PhotoEditorWindow {
                         }))
                         .p(px(crate::options_bar::FLYOUT_PADDING))
                         .rounded(px(3.0))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(c::GUTTER))
                         .bg(hsla(c::MENU))
                         .text_size(px(12.0))

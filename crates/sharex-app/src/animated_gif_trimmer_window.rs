@@ -7,6 +7,7 @@
 //! Timeline keys: Left and Right step a frame (Shift ten), Home and End go to the selection's ends, I and O set them,
 //! Space plays or pauses, comma and period step a frame.
 
+use sharex_ui::border::ScaledBorder;
 use crate::trimmer_timeline::{self, Cell, Drag, TimelineHost, TimelineModel};
 use crate::video_thumbnailer_window::{heading, row_label, tool_panel};
 use crate::video_trimmer_window::VideoTrimmerWindow;
@@ -823,7 +824,7 @@ impl GifTrimmerWindow {
                 .id(SharedString::from(format!("{id}-{suffix}")))
                 .w(px(34.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                 .flex()
@@ -910,6 +911,7 @@ impl TimelineHost for GifTrimmerWindow {
 
 impl Render for GifTrimmerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         for old in self.stale_previews.drain(..) {
             let _ = window.drop_image(old);
         }

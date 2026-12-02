@@ -1,6 +1,7 @@
 //! Pin to screen options (`ShareX.Tools/Tools/PinToScreen/PinToScreenOptionsWindow.axaml`): size and opacity,
 //! placement, appearance and the minimized preview of a pinned image, saved with Save and dropped with Cancel.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -295,7 +296,7 @@ impl OptionsWindow {
                 .id(SharedString::from(format!("pin-{field:?}-{suffix}")))
                 .w(px(34.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                 .flex()
@@ -334,7 +335,7 @@ impl OptionsWindow {
             .flex()
             .items_center()
             .justify_center()
-            .child(div().size(px(20.0)).rounded(px(3.0)).border_1().border_color(hsla(p.border)).bg(hsla(color)))
+            .child(div().size(px(20.0)).rounded(px(3.0)).scaled_border(1.0).border_color(hsla(p.border)).bg(hsla(color)))
             .button_tip(tip)
             .when(enabled, |d| d.on_click(cx.listener(move |this, e, window, cx| this.toggle_picker(target, e, window, cx))));
         let mut el = div().relative().flex_none().child(button);
@@ -348,7 +349,7 @@ impl OptionsWindow {
                             .id(SharedString::from(format!("{id}-popup")))
                             .occlude()
                             .bg(hsla(p.control_background))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(4.0))
                             .p(px(8.0))
@@ -404,7 +405,7 @@ impl OptionsWindow {
 fn tool_panel(heading: &'static str, p: &Palette) -> gpui::Div {
     div()
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(4.0))
         .p(px(12.0))
@@ -441,6 +442,7 @@ fn switch_row(id: &'static str, label: &'static str, on: bool, p: &Palette, on_t
 
 impl Render for OptionsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let o = self.options.clone();

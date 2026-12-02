@@ -2,6 +2,7 @@
 //! Angle, Roundness, Size Jitter and Scatter as `SliderNumber`s), Square Tip and the pressure checks, New Brush
 //! Preset and the presets, which a click puts on the tool.
 
+use sharex_ui::border::ScaledBorder;
 use gpui::{div, prelude::FluentBuilder, px, AnyElement, Context, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window};
 use sharex_l10n::{photo_editor as s, tr};
 use sharex_photo_editor::resources::BrushTipShape;
@@ -288,7 +289,7 @@ impl PhotoEditorWindow {
             .children(rows)
             // The `ListBox`'s own `ScrollViewer` bar.
             .vertical_scroll_bar(&self.brushes.list_scroll, cx);
-        let list = div().id("pe-brush-presets").relative().border_1().border_color(hsla(c::FIELD_BORDER)).bg(hsla(c::DEEP)).child(scroller);
+        let list = div().id("pe-brush-presets").relative().scaled_border(1.0).border_color(hsla(c::FIELD_BORDER)).bg(hsla(c::DEEP)).child(scroller);
         match focus {
             Some(focus) => {
                 let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);

@@ -3,6 +3,7 @@
 //! a progress bar and the number taken. It can hide in the tray with its own clock icon while it runs, and wait while
 //! other tasks are still working. The settings are `ApplicationConfig.AutoCapture*`, saved as they change.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use crate::tray::ToolTrayIcon;
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -450,7 +451,7 @@ impl AutoCaptureWindow {
                 .id(SharedString::from(format!("auto-repeat-{suffix}")))
                 .w(px(34.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                 .flex()
@@ -476,11 +477,12 @@ impl AutoCaptureWindow {
 }
 
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(14.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(14.0))
 }
 
 impl Render for AutoCaptureWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let config = &AppState::get(cx).config;
@@ -533,7 +535,7 @@ impl Render for AutoCaptureWindow {
                             .flex_1()
                             .min_w_0()
                             .bg(hsla(p.control_background))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(4.0))
                             .px(px(9.0))
@@ -592,7 +594,7 @@ impl Render for AutoCaptureWindow {
         let footer = div()
             .flex_none()
             .bg(hsla(p.background_panel))
-            .border_t_1()
+            .scaled_border_t(1.0)
             .border_color(hsla(p.border))
             .px(px(12.0))
             .py(px(8.0))

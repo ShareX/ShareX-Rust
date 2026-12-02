@@ -426,6 +426,7 @@ impl Frame {
 
 impl Render for RulerOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let entity: Entity<Self> = cx.entity();
         let frame = self.slots.get(&window.window_handle().window_id()).map(|(monitor, _)| Frame {
             measurements: self.ruler.measurements().to_vec(),

@@ -23,6 +23,7 @@
 //! background), and the highlighted item with Fluent's focus rectangle once the keyboard has moved it. Neither shows
 //! after a click, as in Avalonia, where they belong to `:focus-visible`.
 
+use crate::border::ScaledBorder;
 use crate::hsla;
 use gpui::{
     div, prelude::FluentBuilder, px, App, Bounds, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
@@ -496,7 +497,7 @@ pub fn focus_ring(p: &Palette) -> impl IntoElement {
         .inset_0()
         .border(px(2.0))
         .border_color(hsla(primary))
-        .child(div().size_full().border_1().border_color(hsla(secondary)))
+        .child(div().size_full().scaled_border(1.0).border_color(hsla(secondary)))
 }
 
 /// [`focus_ring`] over its item, drawn after the rest of the window yet clipped where the item is: Avalonia draws its

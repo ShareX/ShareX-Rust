@@ -1,5 +1,6 @@
 //! Standard buttons and in-window dialogs.
 
+use crate::border::ScaledBorder;
 use crate::controls::{button_frame, text_button_frame, ButtonContent};
 use crate::{content_text, hsla, icon, Theme};
 use gpui::{
@@ -111,7 +112,7 @@ pub fn dialog_frame(
     div()
         .w(px(width))
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(4.0))
         .overflow_hidden()
@@ -129,7 +130,7 @@ pub fn dialog_frame(
         .child(
             div()
                 .bg(hsla(p.background_toolbar))
-                .border_b_1()
+                .scaled_border_b(1.0)
                 .border_color(hsla(p.border))
                 .px(px(14.0))
                 .py(px(8.0))

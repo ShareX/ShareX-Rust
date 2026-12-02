@@ -9,6 +9,7 @@
 //! The bottom half only draws it. Every control is one of the form's own controls, so Apply, the dirty check, the
 //! validation and the sealed-credential handling are the generic form's, unchanged.
 
+use sharex_ui::border::ScaledBorder;
 use crate::destination_form::{FieldKind, FormField, RawInput, format_label, raw_input_of};
 use crate::destination_settings_form_view::{RowControl, SettingsForm};
 use gpui::component::input::{Input, InputState};
@@ -454,7 +455,7 @@ pub(crate) fn render<V: 'static>(
             .gap(px(4.0))
             .p(px(12.0))
             .rounded(px(6.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.background_main))
             .child(
@@ -712,7 +713,7 @@ fn number_editor(
             .id(SharedString::from(format!("s3-{key}-{suffix}")))
             .w(px(34.0))
             .h_full()
-            .border_l_1()
+            .scaled_border_l(1.0)
             .border_color(hsla(p.border))
             .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
             .flex()

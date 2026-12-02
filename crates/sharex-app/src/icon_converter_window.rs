@@ -10,6 +10,7 @@
 //! overwrite check). GPUI has no wait cursor either, so while converting the window shows "Creating icon..." with
 //! Browse and Convert disabled, without `StandardCursorType.Wait`.
 
+use sharex_ui::border::ScaledBorder;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Corners,
     ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderImage,
@@ -459,7 +460,7 @@ fn rounded_line(font_size: f32, theme: &Theme) -> gpui::Div {
 
 /// `Border.converter-panel`: the panel background, a 1px border and radius 4.
 fn panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0))
 }
 
 /// `TextBlock.section-heading`: 15px in the text color (its 8px bottom margin is set where it differs).
@@ -485,6 +486,7 @@ fn radio_button(
 
 impl Render for IconConverterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_convert = self.can_convert();

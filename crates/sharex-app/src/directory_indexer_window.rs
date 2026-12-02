@@ -14,6 +14,7 @@
 //! - Changing the format while indexing runs indexes again when it finishes. Legacy skips the re-index then (it is
 //!   busy), so the output shown no longer matches the format selected.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -650,7 +651,7 @@ impl DirectoryIndexerWindow {
                 .id(SharedString::from(format!("indexer-depth-{suffix}")))
                 .w(px(34.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                 .flex()
@@ -807,7 +808,7 @@ impl DirectoryIndexerWindow {
                     .px(px(5.0))
                     .py(px(6.0))
                     .rounded(px(4.0))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .bg(hsla(p.control_background))
                     .font_family("Consolas")
@@ -917,7 +918,7 @@ fn notice(icon_key: &'static str, text: &'static str, p: &Palette) -> gpui::Div 
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 /// `TextBlock.section-heading`: 15px in the text color.
@@ -932,6 +933,7 @@ fn path_text(text: String, p: &Palette) -> gpui::Div {
 
 impl Render for DirectoryIndexerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_index = self.can_index();

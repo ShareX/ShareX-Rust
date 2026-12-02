@@ -4,6 +4,7 @@
 //!
 //! Not ported: clicking the preview opens it in the image viewer (`OnPreviewPointerPressed`), which is TL-28.
 
+use sharex_ui::border::ScaledBorder;
 use crate::image_thumbnailer_window::stepped_dimension;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -601,7 +602,7 @@ impl ImageResizerWindow {
                 .id(SharedString::from(format!("{id}-{suffix}")))
                 .w(px(34.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                 .flex()
@@ -865,7 +866,7 @@ impl ImageResizerWindow {
                 .child(
                     div()
                         .bg(hsla(p.background_toolbar))
-                        .border_b_1()
+                        .scaled_border_b(1.0)
                         .border_color(hsla(p.border))
                         .px(px(12.0))
                         // Padding 12,10 around a TextBlock line that Avalonia's layout rounding takes up to 18px.
@@ -945,7 +946,7 @@ impl ImageResizerWindow {
                 color = color.child(
                     gpui::deferred(
                         div().absolute().top(px(36.0)).left_0().child(
-                            div().id("resize-background-popup").occlude().bg(hsla(p.control_background)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
+                            div().id("resize-background-popup").occlude().bg(hsla(p.control_background)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
                         ),
                     )
                     .with_priority(3),
@@ -1000,7 +1001,7 @@ pub(crate) fn text_block(text: &'static str, cx: &App) -> gpui::Div {
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
 pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 /// `TextBlock.section-heading`: 15px in the text color.
@@ -1041,6 +1042,7 @@ pub(crate) fn paint_checkerboard(bounds: Bounds<Pixels>, origin: gpui::Point<Pix
 
 impl Render for ImageResizerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_resize = self.can_resize(cx);

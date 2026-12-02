@@ -6,6 +6,7 @@
 //! The system clipboard is read through arboard, which gives text, HTML, an image and a file list, so those are the
 //! formats listed (D049).
 
+use sharex_ui::border::ScaledBorder;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::component::Sizable as _;
 use gpui::{
@@ -442,7 +443,7 @@ impl ClipboardViewerWindow {
 
     /// `Border.tool-panel`.
     fn tool_panel(p: &Palette) -> gpui::Div {
-        div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+        div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
     }
 
     /// The empty state of a panel: an icon over a line of text.
@@ -507,7 +508,7 @@ impl ClipboardViewerWindow {
                     .map(|d| {
                         if is_selected {
                             sharex_ui::list_item::track(d.bg(sharex_ui::accent_gradient(p)), key, &pointer)
-                                .child(div().absolute().inset_0().border_1().border_color(hsla(p.accent_border)))
+                                .child(div().absolute().inset_0().scaled_border(1.0).border_color(hsla(p.accent_border)))
                         } else {
                             sharex_ui::list_item::item(d, &brushes, false, key, &pointer, window, cx)
                         }
@@ -637,7 +638,7 @@ impl ClipboardViewerWindow {
         div().flex_1().min_w_0().child(
             Self::tool_panel(p).p_0().size_full().overflow_hidden().flex().flex_col().child(header).child(
                 // `Margin="12,0,12,12"`, a 1px border, radius 4.
-                div().flex_1().min_h_0().mx(px(12.0)).mb(px(12.0)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().flex().flex_col().child(body),
+                div().flex_1().min_h_0().mx(px(12.0)).mb(px(12.0)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().flex().flex_col().child(body),
             ),
         )
     }
@@ -645,6 +646,7 @@ impl ClipboardViewerWindow {
 
 impl Render for ClipboardViewerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         div()

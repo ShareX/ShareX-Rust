@@ -97,6 +97,7 @@ impl Default for ComparisonSlider {
 impl Render for ComparisonSlider {
     /// The right image, the left one up to the slider over the checkerboard, and the handle.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         for image in self.stale.drain(..) {
             let _ = window.drop_image(image);
         }

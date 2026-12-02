@@ -2,6 +2,7 @@
 //! OneDrive and Box remote folder browsers (`BuildOneDriveFolderCard`, `BuildBoxFolderCard`,
 //! `BuildRemoteFolderCard`), and MEGA lazy folder tree (`BuildMegaFolderTreeCard`).
 
+use sharex_ui::border::ScaledBorder;
 use crate::destination_accounts::{self as accounts, sanitize_status_error};
 use crate::destination_settings::{DestinationUiState, ListIndexCallback, custom_combo_row, hint_line, settings_list_box};
 use crate::state::AppState;
@@ -953,7 +954,7 @@ pub(crate) fn mega_folder_card(ui: &Entity<DestinationUiState>) -> Card {
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.background_main))
             .flex()
@@ -1037,7 +1038,7 @@ pub(crate) fn mega_folder_card(ui: &Entity<DestinationUiState>) -> Card {
                             )
                         })
                         .when(is_selected, |el| {
-                            el.child(div().absolute().inset_0().rounded(px(4.0)).border_1().border_color(hsla(p.accent_border)))
+                            el.child(div().absolute().inset_0().rounded(px(4.0)).scaled_border(1.0).border_color(hsla(p.accent_border)))
                         })
                         .when(has_chevron, |el| {
                             let ui_btn = tree_ui.clone();

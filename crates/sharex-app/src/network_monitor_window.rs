@@ -3,6 +3,7 @@
 //! `Logs/NetworkMonitor.log`. One window at a time (`ToolsIntegration.ShowNetworkMonitorWindow`); monitoring starts
 //! when it opens and stops when it closes. The logic is `sharex_tools::network_monitor`.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use chrono::{DateTime, Local};
 use gpui::{
@@ -269,7 +270,7 @@ impl NetworkMonitorWindow {
             .flex()
             .items_center()
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .when(!open, |d| d.hover(move |s| s.bg(hover)))
@@ -441,7 +442,7 @@ impl NetworkMonitorWindow {
                         .w_full()
                         .px(px(10.0))
                         .py(px(8.0))
-                        .border_b_1()
+                        .scaled_border_b(1.0)
                         .border_color(hsla(p.border))
                         .flex()
                         .gap(px(12.0))
@@ -498,8 +499,8 @@ impl NetworkMonitorWindow {
             .child(
                 div()
                     .bg(hsla(p.background_toolbar))
-                    .border_t_1()
-                    .border_b_1()
+                    .scaled_border_t(1.0)
+                    .scaled_border_b(1.0)
                     .border_color(hsla(p.border))
                     .px(px(10.0))
                     .py(px(7.0))
@@ -556,7 +557,7 @@ fn milliseconds(value: f64) -> String {
 
 /// `Border.tool-panel`: the panel background, a 1px border and radius 4 (padding is set by each panel).
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0))
 }
 
 /// `TextBlock.metric-label`: normal weight, secondary text.
@@ -574,7 +575,7 @@ fn metric_card(label: &'static str, value: String, value_line: Pixels, p: &Palet
     div()
         .flex_1()
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(6.0))
         .px(px(14.0))
@@ -713,6 +714,7 @@ fn grow(mut panel: gpui::Div, factor: f32) -> gpui::Div {
 
 impl Render for NetworkMonitorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         div()

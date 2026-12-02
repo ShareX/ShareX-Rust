@@ -868,6 +868,7 @@ pub(crate) fn toolbar_width(two_columns: bool) -> f32 {
 
 impl Render for PixelEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         // `LostFocus` of the opacity slider: a dialog opened over the window (drawn with its blocker before the dialog
         // exists) takes the pointer, so an opacity change waiting for its release is recorded at the frame it opens, a
         // step of its own before anything the dialog does. Only then: a message box doesn't stop the window's input

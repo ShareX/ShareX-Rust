@@ -1,6 +1,7 @@
 //! The Debug log window (`ShareX/Presentation/DebugLog/DebugLogWindow.axaml`): the log of this run, updated as
 //! lines are written, with Loaded assemblies, Copy all, Open log file and Upload log, and the startup path below.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::component::input::{RopeExt, Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -174,9 +175,9 @@ impl DebugLogWindow {
         div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
@@ -211,7 +212,7 @@ impl DebugLogWindow {
             .w(px(440.0))
             .p(px(18.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .flex()
@@ -294,7 +295,8 @@ pub fn url_at(text: &str, offset: usize) -> Option<&str> {
 }
 
 impl Render for DebugLogWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let startup_path = self.startup_path.clone();
@@ -329,7 +331,7 @@ impl Render for DebugLogWindow {
                             .min_h_0()
                             .p(px(1.0))
                             .bg(hsla(p.background_panel))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(4.0))
                             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_log_mouse_up))

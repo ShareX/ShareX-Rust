@@ -22,6 +22,7 @@
 mod nav;
 mod scroll;
 
+use crate::border::ScaledBorder;
 use crate::scroll_bar::ScrollBarExt as _;
 use crate::tool_grid::{ToolGrid, ToolGridSource};
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
@@ -1019,6 +1020,7 @@ use gpui::AppContext as _;
 
 impl Render for FlyoutMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let d = theme.density.clone();
@@ -1309,7 +1311,7 @@ impl Render for FlyoutMenu {
             .line_height(gpui::relative(look.as_ref().map_or(theme.line_height, |l| l.line_height)))
             .bg(hsla(look.as_ref().map_or(p.background_menu, |l| l.background)))
             .when_some(look.as_ref().map(|l| l.min_width).filter(|&w| w > 0.0), |d, w| d.min_w(px(w)))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(chrome.border))
             .rounded(px(chrome.radius))
             .map(|m| thickness_padding(m, presenter))
@@ -1671,7 +1673,7 @@ fn entry_height_with(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Densit
 }
 
 /// A menu's height in device pixels as GPUI lays it out at `scale`: GPUI rounds every authored length to whole device
-/// pixels on its own (half toward zero; a border to at least one), so this is the sum of the rounded lengths, which
+/// pixels on its own (half toward zero; the border is `scaled_border`'s), so this is the sum of the rounded lengths, which
 /// at a fractional scale can differ from the rounded sum by a pixel or two.
 fn device_height(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
     device_frame_height(style, d, scale) + device_list_height(entries, style, d, scale)
@@ -1686,7 +1688,7 @@ fn device_len(v: f32, scale: f32) -> f32 {
 /// The border and the presenter's padding, top and bottom, in device pixels ([`device_height`]).
 fn device_frame_height(style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
     let padding = style.padding(d);
-    2.0 * device_len(1.0, scale).max(1.0) + device_len(padding.top, scale) + device_len(padding.bottom, scale)
+    2.0 * (crate::border::width_at(1.0, scale) * scale).round() + device_len(padding.top, scale) + device_len(padding.bottom, scale)
 }
 
 /// For a menu that is its own window, `viewport` tall at `scale`: the list's height and the room the window leaves

@@ -3,6 +3,7 @@
 //! their colors and release crosshairs, the circle or the ripple settings, and Auto activate. Every change is stored
 //! at once and reaches a running highlighter (`RefreshOptions`).
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::{
@@ -267,7 +268,7 @@ impl MouseHighlighterSettings {
             .h(px(40.0))
             .flex()
             .items_center()
-            .child(div().w(px(28.0)).h(px(20.0)).border_1().border_color(hsla(Rgba8::rgb(0x808080))).bg(hsla(color)))
+            .child(div().w(px(28.0)).h(px(20.0)).scaled_border(1.0).border_color(hsla(Rgba8::rgb(0x808080))).bg(hsla(color)))
             .when(enabled, |d| d.on_click(cx.listener(move |this, e, window, cx| this.toggle_picker(target, e, window, cx))));
         let mut el = div().relative().flex().child(button);
         if let Some(open) = self.picker.as_ref().filter(|o| o.target == target) {
@@ -294,7 +295,7 @@ impl MouseHighlighterSettings {
                                 .id(SharedString::from(format!("{}-popup", target.key())))
                                 .occlude()
                                 .bg(hsla(p.control_background))
-                                .border_1()
+                                .scaled_border(1.0)
                                 .border_color(hsla(p.border))
                                 .rounded(px(4.0))
                                 .p(px(8.0))
@@ -445,6 +446,7 @@ fn clamp(o: &mut MouseHighlighterOptions) {
 
 impl Render for MouseHighlighterSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let p = Theme::get(cx).palette.clone();
         // The boxes show the options as `Validate` leaves them, as when the control was made.
         let mut o = (self.get)(cx);
@@ -566,7 +568,8 @@ pub struct MouseHighlighterWindow {
 }
 
 impl Render for MouseHighlighterWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let active = crate::mouse_highlighter::is_active(cx);
@@ -579,7 +582,7 @@ impl Render for MouseHighlighterWindow {
         }));
         let tip = div()
             .p(px(12.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(6.0))
             .bg(hsla(p.background_panel))

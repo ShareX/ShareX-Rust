@@ -2,6 +2,7 @@
 //! `AdjustmentsPanel.cs`, `BrushesPanel.cs`). The Brushes panel's form edits the active painting tool's tip, which
 //! comes with the toolbar (#122 part 6); until then it shows what the reference shows with no painting tool active.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::controls;
 use crate::window::PhotoEditorWindow;
@@ -318,7 +319,7 @@ impl PhotoEditorWindow {
                 .id(id)
                 .absolute()
                 .size(px(26.0))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(if active { SWATCH_ACTIVE } else { SWATCH_INACTIVE }))
                 .bg(opaque(color))
                 .cursor_pointer()

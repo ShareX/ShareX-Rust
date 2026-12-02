@@ -3,6 +3,7 @@
 //! Like-for-like GPUI port with four tabs (Sources, Video, Audio, Advanced), per-codec settings panels,
 //! FFmpeg binary browse/test, device enumeration, reset confirmation, and live command preview.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -1137,7 +1138,7 @@ impl FfmpegOptionsWindow {
                 .id(SharedString::from(format!("ffmpeg-{field:?}-{suffix}")))
                 .w(px(30.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                 .flex()
@@ -1231,7 +1232,7 @@ impl FfmpegOptionsWindow {
             .px(px(20.0))
             .py(px(18.0))
             .bg(hsla(p.background_toolbar))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .flex()
             .items_center()
@@ -2227,7 +2228,7 @@ impl FfmpegOptionsWindow {
                     .h(px(260.0))
                     .p(px(8.0))
                     .rounded(px(4.0))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .bg(hsla(if use_custom {
                         p.control_background
@@ -2261,7 +2262,7 @@ impl FfmpegOptionsWindow {
 fn section_card(p: &Palette) -> gpui::Div {
     div()
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(8.0))
         .p(px(16.0))
@@ -2273,7 +2274,7 @@ fn section_card(p: &Palette) -> gpui::Div {
 fn info_card(p: &Palette, border_override: Option<Rgba8>) -> gpui::Div {
     div()
         .bg(hsla(p.background_toolbar))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(border_override.unwrap_or(p.border)))
         .rounded(px(6.0))
         .p(px(12.0))
@@ -2306,6 +2307,7 @@ fn hint_text(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
 
 impl Render for FfmpegOptionsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
 

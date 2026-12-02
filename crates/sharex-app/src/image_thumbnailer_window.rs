@@ -6,6 +6,7 @@
 //! which legacy's two windows also share. Its image list is its own: unlike the resizer, which selects the first image for its preview,
 //! the thumbnailer has no preview and leaves the selection alone when images are added, and clears it on Remove.
 
+use sharex_ui::border::ScaledBorder;
 use crate::image_resizer_window::{
     image_count_text, is_nav_modifiers, is_select_all_key, parse_dimension, path_text, row_label, section_heading,
     text_block, tool_panel,
@@ -409,7 +410,7 @@ impl ImageThumbnailerWindow {
                 .id(SharedString::from(format!("{id}-{suffix}")))
                 .w(px(34.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                 .flex()
@@ -648,6 +649,7 @@ impl ImageThumbnailerWindow {
 
 impl Render for ImageThumbnailerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_generate = self.can_generate(cx);

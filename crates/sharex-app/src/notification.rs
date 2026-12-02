@@ -11,6 +11,7 @@
 //! click. The hover buttons' tooltips are drawn inside the toast window, where ShareX opens a popup for them.
 //! The desktop's notifications on Linux keep their own timeout and show no preview.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::{
     canvas, div, img, point, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, DispatchPhase,
@@ -1682,7 +1683,7 @@ impl NotificationWindow {
                             .size(px(size - 2.0 * inset))
                             .rounded(px(radius * scale))
                             .bg(hsla(Rgba8::argb(0xCC383838)))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(Rgba8::argb(0x33FFFFFF)))
                             .group_hover(group, move |s| s.bg(accent).border_color(accent_border)),
                     )
@@ -1764,7 +1765,7 @@ impl NotificationWindow {
                 .line_height(px(line))
                 .text_color(color)
                 .bg(hsla(Rgba8::rgb(0x2B2B2B)))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(Rgba8::argb(0x66000000)))
                 .rounded(px(4.0))
                 .pl(px(8.0))
@@ -1896,6 +1897,7 @@ impl NotificationWindow {
 
 impl Render for NotificationWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         if let Some(previous) = self.replaces.take() {
             cx.defer(move |cx| {
                 close_window(previous, cx);
@@ -1913,7 +1915,7 @@ impl Render for NotificationWindow {
             .w(px(layout.width))
             .h(px(layout.height))
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.accent_border))
             .overflow_hidden()
             .when(!has_image, |d| d.bg(hsla(self.config.background_color)))

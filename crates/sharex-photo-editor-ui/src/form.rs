@@ -7,6 +7,7 @@
 //! a check box, a combo box, a text box, a note, or any element. Changes run the row's listeners and the form's
 //! (`ValueChanged`, `Form.Changed`), which may set other rows ([`FormView::set_number`]).
 
+use sharex_ui::border::ScaledBorder;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -712,7 +713,7 @@ impl FormView {
                     .text_color(hsla(c::TEXT))
                     .flex()
                     .items_center()
-                    .map(|d| if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)) })
+                    .map(|d| if focused { d.scaled_border(2.0).border_color(hsla(accent)).px(px(4.0)) } else { d.scaled_border(1.0).border_color(hsla(c::FIELD_BORDER)).px(px(5.0)) })
                     .child(sharex_ui::text_menu::input(
                         gpui::component::Sizable::with_size(sharex_ui::fields::input(input), gpui::component::Size::XSmall).h(px(16.0)),
                         input,
@@ -731,7 +732,7 @@ impl FormView {
                     .text_color(hsla(c::TEXT))
                     .flex()
                     .items_center()
-                    .map(|d| if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)).py(px(1.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)).py(px(2.0)) })
+                    .map(|d| if focused { d.scaled_border(2.0).border_color(hsla(accent)).px(px(4.0)).py(px(1.0)) } else { d.scaled_border(1.0).border_color(hsla(c::FIELD_BORDER)).px(px(5.0)).py(px(2.0)) })
                     .child(div().w_full().child(sharex_ui::text_menu::textarea(
                         gpui::component::Sizable::with_size(Textarea::new(state).appearance(false), gpui::component::Size::XSmall).w_full(),
                         state,
@@ -765,7 +766,7 @@ impl FormView {
                     .flex_none()
                     .w(px(48.0))
                     .h(px(22.0))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(c::DIVIDER))
                     .cursor_pointer()
                     .child(div().relative().size_full().child(checker).child(div().absolute().inset_0().bg(hsla(fill))))
@@ -868,7 +869,7 @@ fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Conte
                 .flex_none()
                 .w(px(SPIN_BUTTON + 1.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(c::FIELD_BORDER))
                 .flex()
                 .items_center()
@@ -893,6 +894,7 @@ fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Conte
 
 impl Render for FormView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         if let Some(state) = self.focus_first_area.take() {
             state.update(cx, |s, cx| {
                 s.focus(window, cx);

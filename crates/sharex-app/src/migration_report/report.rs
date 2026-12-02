@@ -200,6 +200,7 @@ impl MigrationReportWindow {
 
 impl Render for MigrationReportWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let scroll = sharex_ui::focus::keyed_scroll("migration-report-list", window, cx);
         let theme = Theme::get(cx);
         let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);

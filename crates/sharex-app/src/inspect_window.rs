@@ -6,6 +6,7 @@
 //! Reading other applications' windows is Windows only (see `sharex_tools::inspect_window`); elsewhere the window
 //! opens with an empty list and picking finds nothing.
 
+use sharex_ui::border::ScaledBorder;
 use crate::platform;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -426,7 +427,7 @@ impl InspectWindow {
             .flex_none()
             .min_w_full()
             .bg(hsla(p.background_menu))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .shadow(vec![gpui::BoxShadow {
@@ -452,7 +453,7 @@ impl InspectWindow {
         let badge = self.target.as_ref().map(|t| {
             div()
                 .bg(hsla(p.control_background))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .rounded(px(4.0))
                 .px(px(7.0))
@@ -600,7 +601,7 @@ impl InspectWindow {
 
 /// `Border.tool-panel` without its padding: `Background.Panel`, a 1px border and radius 4.
 fn panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0))
 }
 
 /// `TextBlock.section-heading`: 15px.
@@ -627,7 +628,7 @@ fn shown_combo(item: &ListItem, p: &Palette) -> gpui::Stateful<gpui::Div> {
         .items_center()
         .gap(px(8.0))
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(p.control_background))
         .hover(move |s| s.bg(hover))
@@ -661,7 +662,7 @@ fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
                 .flex()
                 .when(!view.property.multiline, |d| d.items_center())
                 .bg(hsla(p.control_background))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .rounded(px(4.0))
                 .font_family("Consolas")
@@ -688,6 +689,7 @@ fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
 
 impl Render for InspectWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let settings = self.settings(&p, cx);
@@ -785,7 +787,8 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let entity = cx.entity();

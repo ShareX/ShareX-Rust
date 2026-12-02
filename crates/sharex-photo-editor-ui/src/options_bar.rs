@@ -1,6 +1,7 @@
 //! The options bar (`PhotoEditorWindow.RefreshOptions` with `OptionsBuilder`): the active tool's preset button with the
 //! other tools of its group, a divider, and the tool's options ([`ToolOption`]) left to right.
 
+use sharex_ui::border::ScaledBorder;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -507,7 +508,7 @@ impl PhotoEditorWindow {
                 let swatch = div()
                     .size(px(20.0))
                     .rounded(px(2.0))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(Rgba8::rgb(0x9A9A9A)))
                     .when(!none, |d| d.bg(hsla(Rgba8 { r: value.r, g: value.g, b: value.b, a: value.a })))
                     .when(none, |d| d.bg(hsla(Rgba8::rgb(0xFFFFFF))).child(no_color_stripe()));
@@ -842,7 +843,7 @@ impl PhotoEditorWindow {
                             .occlude()
                             .p(px(FLYOUT_PADDING))
                             .rounded(px(3.0))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(c::GUTTER))
                             .bg(hsla(c::MENU))
                             // The presenter's content row is 22 high, the 18 high slider centred in it.

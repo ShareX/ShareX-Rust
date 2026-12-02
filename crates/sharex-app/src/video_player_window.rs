@@ -470,6 +470,7 @@ fn busy_bar(p: &sharex_theme::Palette) -> impl IntoElement {
 
 impl Render for VideoPlayerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         self.poll(window, cx);
         self.drawn = (self.player.as_ref().map_or(0, Player::version), self.controls_visible(window));
         let theme = Theme::get(cx).clone();

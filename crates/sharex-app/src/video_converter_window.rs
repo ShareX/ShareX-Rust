@@ -4,6 +4,7 @@
 //! conversion runs `sharex_tools::video_converter` on a background thread; the options are the task's tools settings
 //! (`VideoConverterOptions`), saved as they change. Closing the window stops a conversion (`Dispose`).
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -425,7 +426,7 @@ impl VideoConverterWindow {
                 .id(SharedString::from(format!("vc-bitrate-{suffix}")))
                 .w(px(34.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                 .flex()
@@ -461,7 +462,7 @@ impl VideoConverterWindow {
 }
 
 fn panel(p: &Palette, padding: f32) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(padding))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(padding))
 }
 
 /// `TextBlock.section-heading` of this window: 15px, the text colour, 10 below.
@@ -480,6 +481,7 @@ fn text_button(id: &'static str, label: &'static str, enabled: bool, p: &Palette
 
 impl Render for VideoConverterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.encoding;

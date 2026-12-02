@@ -1,6 +1,7 @@
 //! The Display diagnostics window (`ShareX/Presentation/DisplayDiagnostics/DisplayDiagnosticsWindow.axaml`): the
 //! monitors drawn where the system places them, and the plain text report to copy, save or refresh.
 
+use sharex_ui::border::ScaledBorder;
 use crate::display_diagnostics::{self as dd, GpuiDisplay, LayoutMonitor, LogicalRect, OtherMonitor, Rect, Report};
 use crate::state::AppState;
 use gpui::component::input::{Position, Textarea, TextareaState};
@@ -169,9 +170,9 @@ impl DisplayDiagnosticsWindow {
         div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
@@ -199,7 +200,7 @@ impl DisplayDiagnosticsWindow {
             .px(px(16.0))
             .py(px(14.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .flex()
@@ -515,7 +516,7 @@ fn layout_view(monitors: &[LayoutMonitor], cursor: Option<(i32, i32)>, width: f3
                 let s = ViewRect { x: s.x - area.x, y: s.y - area.y, ..*s };
                 shape = shape.child(strip(*edge, &s, place.radius, reserved));
             }
-            shape.child(absolute(&local).rounded(px(place.radius)).border_1().border_color(border))
+            shape.child(absolute(&local).rounded(px(place.radius)).scaled_border(1.0).border_color(border))
         };
         view = view.child(shape.children(labels(monitor, &area, theme, window)));
     }
@@ -605,7 +606,7 @@ fn legend(p: &Palette) -> impl IntoElement + use<> {
         .rounded(px(2.0))
         .bg(background)
         .child(div().absolute().left_0().bottom_0().w_full().h(px(3.0)).rounded_bl(px(2.0)).rounded_br(px(2.0)).bg(with_alpha(hsla(p.text), 0.3)))
-        .child(div().absolute().inset_0().rounded(px(2.0)).border_1().border_color(with_alpha(hsla(p.text), 0.28)))
+        .child(div().absolute().inset_0().rounded(px(2.0)).scaled_border(1.0).border_color(with_alpha(hsla(p.text), 0.28)))
         .into_any_element();
     let cursor = div().size(px(8.0)).rounded_full().bg(accent_gradient(p)).into_any_element();
     div()
@@ -621,6 +622,7 @@ fn legend(p: &Palette) -> impl IntoElement + use<> {
 
 impl Render for DisplayDiagnosticsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         // The layout view spans the window less its margins (12 each side), the panel's border and padding (1 and 16).
@@ -657,7 +659,7 @@ impl Render for DisplayDiagnosticsWindow {
                             .min_h_0()
                             .p(px(1.0))
                             .bg(hsla(p.background_panel))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(4.0))
                             .child(

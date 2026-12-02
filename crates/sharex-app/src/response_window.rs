@@ -2,6 +2,7 @@
 //! singleton 820x600 window displaying Result URLs/errors, HTTP Response info (status, URL, headers, body),
 //! and editable Response text with JSON and XML pretty-formatting.
 
+use sharex_ui::border::ScaledBorder;
 use gpui::component::Sizable as _;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::{
@@ -451,7 +452,7 @@ impl ResponseWindow {
         };
         div()
             .bg(hsla(p.background_toolbar))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .px(px(20.0))
             .py(px(18.0))
@@ -671,7 +672,7 @@ impl ResponseWindow {
 fn content_card(p: &Palette) -> gpui::Div {
     div()
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(6.0))
 }
@@ -732,6 +733,7 @@ fn action_button(id: &'static str, icon_key: &'static str, label: &'static str, 
 
 impl Render for ResponseWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let header = self.header(&p, theme.line_height);

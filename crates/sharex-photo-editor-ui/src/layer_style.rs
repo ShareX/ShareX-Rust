@@ -2,6 +2,7 @@
 //! Options with its check, and the chosen one's settings on the right, every change shown on the canvas at once;
 //! OK records "Layer Style", Cancel puts the layer back. Also Layer > New Fill Layer > Solid Color and Pattern.
 
+use sharex_ui::border::ScaledBorder;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -230,7 +231,8 @@ const ROW_SELECTED: Rgba8 = Rgba8::rgb(0x4B4B4B);
 const HEADER: Rgba8 = Rgba8::rgb(0xEDEDED);
 
 impl Render for LayerStyleView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let rows = self.sections.iter().enumerate().map(|(i, section)| {
             let selected = i == self.selected;
             let label: AnyElement = match &section.enabled {
@@ -262,7 +264,7 @@ impl Render for LayerStyleView {
                 }))
                 .child(label)
         });
-        let sidebar = div().flex_none().w(px(180.0)).py(px(4.0)).bg(hsla(SIDEBAR)).border_1().border_color(hsla(SIDEBAR_BORDER)).flex().flex_col().children(rows);
+        let sidebar = div().flex_none().w(px(180.0)).py(px(4.0)).bg(hsla(SIDEBAR)).scaled_border(1.0).border_color(hsla(SIDEBAR_BORDER)).flex().flex_col().children(rows);
         let section = &self.sections[self.selected];
         let detail = div()
             .flex_1()

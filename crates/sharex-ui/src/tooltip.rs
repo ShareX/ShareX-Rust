@@ -19,6 +19,7 @@
 //! from one control to the next waits the full delay again, where Avalonia shows the next tooltip at once
 //! (`BetweenShowDelay`): GPUI fixes an element's delay when it is drawn and tells it nothing about other tooltips.
 
+use crate::border::ScaledBorder;
 use crate::{hsla, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, AnyView, App, AppContext, Bounds, Context, FontWeight, IntoElement, ParentElement, Pixels,
@@ -257,6 +258,7 @@ struct RightTip {
 
 impl Render for RightTip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
         let body = (self.body)(window, cx);
         let Some(at) = self.at else { return div().child(body) };
         let anchor = (f32::from(at.origin.x), f32::from(at.origin.y), f32::from(at.size.width), f32::from(at.size.height));
@@ -278,7 +280,7 @@ pub fn titled_body(title: SharedString, hint: SharedString, style: &TooltipStyle
         .line_height(px(line))
         .font_weight(style.weight)
         .bg(hsla(style.background))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(style.border))
         .rounded(px(style.radius))
         .pl(px(style.padding[0]))
@@ -331,6 +333,7 @@ fn wrapped_text_width(text: &SharedString, style: &TooltipStyle, window: &mut Wi
 
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
         let theme = Theme::get(cx);
         let style = self.style.clone().unwrap_or_else(|| TooltipStyle::theme(theme));
         let (line, below) = text_lines(style.text_size * theme.line_height);
@@ -342,7 +345,7 @@ impl Render for Tooltip {
             .font_weight(style.weight)
             .text_color(hsla(style.foreground))
             .bg(hsla(style.background))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(style.border))
             .rounded(px(style.radius))
             .pl(px(style.padding[0]))
