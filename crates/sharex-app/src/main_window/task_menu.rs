@@ -755,6 +755,10 @@ impl MainWindow {
     /// focused task ([`key_menu_task`], [`key_menu_place`]), or the area's menu at its corner with no task selected. The
     /// menu takes the keyboard focus when it is drawn, as after a right-click.
     pub(super) fn open_menu_from_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Not over the Tools grid, which leaves the keyboard focus where it was, nor under a prompt.
+        if self.flyout.is_some() || window.has_active_prompt() {
+            return;
+        }
         let Some(id) = key_menu_task(self.selection.selection.selected(), self.selection.keyboard_focus) else {
             self.open_task_area_menu(key_menu_place(None, self.task_menu.panel.get()), window, cx);
             return;
@@ -788,7 +792,8 @@ impl MainWindow {
     /// the area's corner if the task is still not on screen.
     fn open_revealed_menu(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let still = key_menu_task(self.selection.selection.selected(), self.selection.keyboard_focus) == Some(id);
-        if !still || self.task_area_menu.is_some() || self.flyout.is_some() || !self.focus.is_focused(window) {
+        let blocked = window.has_active_prompt() || crate::message_box::blocks(window.window_handle(), cx);
+        if !still || blocked || self.task_area_menu.is_some() || self.flyout.is_some() || !self.focus.is_focused(window) {
             return;
         }
         let drawn = self.task_menu.visible.borrow().get(&id).copied();
