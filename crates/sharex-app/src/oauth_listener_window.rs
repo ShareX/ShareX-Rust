@@ -106,10 +106,10 @@ impl OAuthListenerWindow {
 
 impl Render for OAuthListenerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         if self.cancelled.load(Ordering::Relaxed) && !self.done.replace(true) {
             crate::migration_report::close(window, cx);
         }
-        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx);
         let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
         // The card's content width: the window less its 16 margin, the card's 1px border and its 16 padding.
