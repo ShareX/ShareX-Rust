@@ -1097,6 +1097,8 @@ impl FfmpegOptionsWindow {
             label,
         )
         .w_full()
+        // The one combo box with a `ToolTip.Tip`.
+        .when(combo_id == OpenCombo::X264Preset, |d| d.tip(tr(sc::FFmpegOptionsWindow_Faster_presets_hint)))
         .when(enabled, |d| {
             d.on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 if sharex_ui::dismiss::just_closed(dom_id, e) {

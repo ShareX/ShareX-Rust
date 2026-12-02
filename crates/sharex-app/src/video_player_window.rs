@@ -390,7 +390,8 @@ impl VideoPlayerWindow {
                 cx.notify();
             })))
             .child(
-                div().w(px(60.0)).flex_none().child(
+                // `ToolTip.Tip` on the `Slider`: Regular, as the bar's `TextBlock` style sets `Normal` on its text too.
+                div().id("vp-volume-tip").w(px(60.0)).flex_none().button_tip(tr(t::VideoPlayer_Volume)).child(
                     Slider::new("vp-volume", self.volume as f32, 0.0, 1.0)
                         .name(tr(t::VideoPlayer_Volume))
                         .width(60.0)

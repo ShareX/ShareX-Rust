@@ -682,7 +682,10 @@ impl Render for VideoTrimmerWindow {
             .items_center()
             .gap(px(12.0))
             .child(heading(tr(t::VideoThumbnailerWindow_Video), &p).flex_none())
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(path_text))
+            .child(
+                // `ToolTip.Tip="{Binding InputFilePath}"`: the whole path, once a file is open.
+                div().id("vtr-path").flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).when_some(self.input.as_ref(), |d, path| d.tip(path.display().to_string())).child(path_text),
+            )
             .child(open);
 
         // The preview.
