@@ -161,7 +161,7 @@ pub fn card() -> Card {
 fn preview(window: &mut Window, cx: &mut App) -> AnyElement {
     let p = Theme::get(cx).palette.clone();
     let part: AnyElement = match preview_area(cx) {
-        SpacingArea::Sidebar => sidebar_preview(cx),
+        SpacingArea::Sidebar => sidebar_preview(window.scale_factor(), cx),
         SpacingArea::Menus => window.use_keyed_state("spacing-preview-menu", cx, |_, _| FlyoutMenu::new("spacing-preview-menu", menu_preview_entries, |_, _| {}).passive()).into_any_element(),
         SpacingArea::ToolMenus | SpacingArea::SettingsWindows => {
             window.use_keyed_state("spacing-preview-tools", cx, |_, _| ToolGrid::new(tool_preview_source(), 8.0, Rc::new(|_, _| {})).preview()).into_any_element()
@@ -187,22 +187,24 @@ fn preview(window: &mut Window, cx: &mut App) -> AnyElement {
 
 /// `SpacingPreview.CreateSidebar`: the first sections of the main window sidebar, with the separator where it is
 /// there, in a `Background.Toolbar` panel with its right border.
-fn sidebar_preview(cx: &App) -> AnyElement {
+fn sidebar_preview(scale: f32, cx: &App) -> AnyElement {
     let theme = Theme::get(cx);
     let (p, d) = (theme.palette.clone(), theme.density.clone());
+    // Rounded as the main window rounds them (`MainWindow::navigation`).
+    let round = |v: f32| px(sharex_ui::layout_round::round(v, scale));
     let mut panel = div()
         .flex()
         .flex_col()
-        .pl(px(d.nav_panel_margin.left))
-        .pt(px(d.nav_panel_margin.top))
-        .pr(px(d.nav_panel_margin.right))
-        .pb(px(d.nav_panel_margin.bottom));
+        .pl(round(d.nav_panel_margin.left))
+        .pt(round(d.nav_panel_margin.top))
+        .pr(round(d.nav_panel_margin.right))
+        .pb(round(d.nav_panel_margin.bottom));
     for (index, section) in menus::navigation(cx).into_iter().take(SIDEBAR_SECTION_COUNT).enumerate() {
         if index == 4 {
-            panel = panel.child(crate::main_window::nav_separator(cx));
+            panel = panel.child(crate::main_window::nav_separator(scale, cx));
         }
         let is_menu = matches!(section.action, NavAction::Menu(_) | NavAction::Grid(_));
-        panel = panel.child(crate::main_window::nav_button(("spacing-preview-nav", index), section.label, section.icon, is_menu, cx));
+        panel = panel.child(crate::main_window::nav_button(("spacing-preview-nav", index), section.label, section.icon, is_menu, scale, cx));
     }
     div()
         .flex_none()

@@ -273,8 +273,11 @@ impl AboutWindow {
             )
     }
 
-    /// `SectionsViewer`: the sections centred in the rest of the window, scrolling when they do not fit.
-    fn sections_view(&self, theme: &Theme, scroll: gpui::ScrollHandle) -> impl IntoElement + use<> {
+    /// `SectionsViewer`: the sections centred in the rest of the window, scrolling when they do not fit. The rows'
+    /// margins, link border and line are rounded to device pixels at `scale` as Avalonia rounds each of them, so the
+    /// rows are as far apart as the reference's at 125% and 150% (28 and 36 device pixels, #1080).
+    fn sections_view(&self, theme: &Theme, scroll: gpui::ScrollHandle, scale: f32) -> impl IntoElement + use<> {
+        use sharex_ui::layout_round::{round, round_up};
         let p = &theme.palette;
         // `HyperlinkButton` foreground: `ShareX.Brush.Link`.
         let link_color = hsla(p.link);
@@ -284,14 +287,21 @@ impl AboutWindow {
                 .flex()
                 .flex_col()
                 .mr(px(8.0))
-                .mb(px(14.0))
-                .child(div().mt(px(8.0)).mb(px(4.0)).text_size(px(17.0)).child(section.title))
+                .mb(px(round(14.0, scale)))
+                .child(
+                    div()
+                        .mt(px(8.0))
+                        .mb(px(4.0))
+                        .text_size(px(17.0))
+                        .line_height(px(round_up(17.0 * theme.line_height, scale)))
+                        .child(section.title),
+                )
                 .children(section.items.into_iter().enumerate().map(|(ii, item)| {
                     let url = item.url;
                     div()
                         .flex()
                         .items_center()
-                        .my(px(2.0))
+                        .my(px(round(2.0, scale)))
                         .child(div().w(px(180.0)).flex_none().font_weight(FontWeight::NORMAL).child(item.label))
                         .child(
                             div()
@@ -301,12 +311,12 @@ impl AboutWindow {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .font_family(theme.content_font_family)
-                                .line_height(gpui::relative(theme.content_line_height))
+                                .line_height(px(round_up(LINK_FONT_SIZE * theme.content_line_height, scale)))
                                 .text_size(px(LINK_FONT_SIZE))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(link_color)
                                 // The Fluent `HyperlinkButton` keeps its 1px transparent border and underlines its text.
-                                .border_1()
+                                .border(px(round(1.0, scale)))
                                 .border_color(gpui::transparent_black())
                                 .underline()
                                 .cursor_pointer()
@@ -367,7 +377,7 @@ impl Render for AboutWindow {
                 }
             }))
             .child(self.side_panel(&theme, logo, window, cx))
-            .child(self.sections_view(&theme, sharex_ui::focus::keyed_scroll("about-sections", window, cx)))
+            .child(self.sections_view(&theme, sharex_ui::focus::keyed_scroll("about-sections", window, cx), window.scale_factor()))
     }
 }
 
