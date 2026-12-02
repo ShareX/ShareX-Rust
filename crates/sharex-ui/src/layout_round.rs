@@ -16,15 +16,51 @@ pub fn round(value: f32, scale: f32) -> f32 {
 /// `LayoutHelper.RoundLayoutValueUp`: a desired size of `value` logical pixels at `scale`, up to whole device pixels.
 /// At 100% that is a plain ceiling. At other scales a size that is a whole number of device pixels stays: Avalonia
 /// cuts its doubles to 8 decimal places for that (`RoundTo8Digits`), which is finer than an `f32` holds, so this lets
-/// the `f32` noise of the multiplication (1e-4 of a device pixel) through.
+/// the `f32` noise of the multiplication and of summed lengths (up to 1e-3 of a device pixel) through.
 pub fn round_up(value: f32, scale: f32) -> f32 {
     if scale == 1.0 {
         return value.ceil();
     }
     let device = value * scale;
     let whole = device.round();
-    let device = if (device - whole).abs() < 1e-4 { whole } else { device.ceil() };
+    let device = if (device - whole).abs() < 1e-3 { whole } else { device.ceil() };
     device / scale
+}
+
+/// `Layoutable.ArrangeCore` with layout rounding: Avalonia rounds a child's origin, its layout slot's start plus its
+/// margin, to the nearest device pixel (halves to even) relative to the parent, not the margin on its own. So the margin
+/// a child gets depends on where its slot starts: at 125% a 6px margin (7.5 device pixels) is 8 from a slot at 0 and 7
+/// from a slot at 71 (#1087). `start` is the slot's start in logical pixels, a whole number of device pixels (the sizes
+/// before it are rounded up); the result is the margin to author, a whole number of device pixels.
+pub fn margin_at(start: f32, margin: f32, scale: f32) -> f32 {
+    let start = (start * scale).round();
+    ((start + margin * scale).round_ties_even() - start) / scale
+}
+
+/// The gaps Avalonia leaves between the children of a `StackPanel` (or the rows of a `Grid`) with `Spacing`: each
+/// child's slot starts at the sum of the sizes before it and the spacings, unrounded, and the child's origin is then
+/// rounded (halves to even), so at 125% a 10px spacing (12.5 device pixels) after a 25 pixel row is 13, not 12 (#1087).
+/// `sizes` are the children's heights (or widths) in logical pixels, each a whole number of device pixels (Avalonia
+/// rounds desired sizes up). Returns the gap to author before each child after the first, and the panel's extent: its
+/// desired size, rounded up, which can be a device pixel more than the children and the gaps.
+pub fn stack(sizes: &[f32], spacing: f32, scale: f32) -> (Vec<f32>, f32) {
+    let device: Vec<f32> = sizes.iter().map(|s| (s * scale).round()).collect();
+    let spacing = spacing * scale;
+    let mut gaps = Vec::new();
+    let (mut sum, mut end) = (0.0_f32, 0.0_f32);
+    for (i, size) in device.iter().enumerate() {
+        if i > 0 {
+            let origin = (sum + i as f32 * spacing).round_ties_even();
+            gaps.push((origin - end) / scale);
+            end = origin;
+        }
+        sum += size;
+        end += size;
+    }
+    let raw = sum + device.len().saturating_sub(1) as f32 * spacing;
+    let whole = raw.round();
+    let extent = if (raw - whole).abs() < 1e-3 { whole } else { raw.ceil() };
+    (gaps, extent.max(end) / scale)
 }
 
 /// Where a child `child` long goes when centred in `space` (`VerticalAlignment.Center` and the like), both whole device
@@ -42,7 +78,32 @@ pub fn center(space: f32, child: f32, scale: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{center, round, round_up};
+    use super::{center, margin_at, round, round_up, stack};
+
+    #[test]
+    fn a_margin_rounds_with_its_slot_start() {
+        // Image history at 125% (#1087): the list's 6px margin, 7.5 device pixels, is 8 on the left (slot at 0) and 7
+        // at the top (slot at 71, after the 71px toolbar). At 150% 9 from 86.
+        assert_eq!(margin_at(0.0, 6.0, 1.25) * 1.25, 8.0);
+        assert!((margin_at(71.0 / 1.25, 6.0, 1.25) * 1.25 - 7.0).abs() < 1e-4);
+        assert!((margin_at(86.0 / 1.5, 6.0, 1.5) * 1.5 - 9.0).abs() < 1e-4);
+        assert_eq!(margin_at(57.0, 6.0, 1.0), 6.0);
+    }
+
+    #[test]
+    fn stack_spacing_rounds_the_offsets_not_the_gaps() {
+        let device = |(gaps, extent): (Vec<f32>, f32), scale: f32| (gaps.iter().map(|g| (g * scale * 1000.0).round() / 1000.0).collect::<Vec<_>>(), (extent * scale * 1000.0).round() / 1000.0);
+        // The Image converter's Output panel at 125%: a 25 device pixel heading, then a 50 pixel row, with Spacing 10:
+        // the row at 37.5 -> 38, the next at 100.5 -> 100 (measured on the reference).
+        assert_eq!(device(stack(&[20.0, 40.0, 40.0], 10.0, 1.25), 1.25), (vec![13.0, 12.0], 150.0));
+        // An Image history card at 150%: a 26 pixel name, Spacing 3 (4.5), a 225 pixel thumbnail: the thumbnail at 30.5
+        // -> 30, and the panel 255.5 -> 256 high.
+        assert_eq!(device(stack(&[26.0 / 1.5, 150.0], 3.0, 1.5), 1.5), (vec![4.0], 256.0));
+        // The order counts: with the name under the thumbnail the name is at 225 + 4.5 -> 230, a gap of 5.
+        assert_eq!(device(stack(&[150.0, 26.0 / 1.5], 3.0, 1.5), 1.5), (vec![5.0], 256.0));
+        // At 100% nothing changes.
+        assert_eq!(stack(&[18.0, 150.0], 3.0, 1.0), (vec![3.0], 171.0));
+    }
 
     #[test]
     fn centring_follows_avalonias_double_arithmetic() {

@@ -641,7 +641,7 @@ impl PixelEditorWindow {
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(status))
             }
         };
-        div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(m::STATUS_HEIGHT)).bg(hsla(c::CHROME)).child(bar)
+        div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(sharex_ui::layout_round::round_up(m::STATUS_HEIGHT, window.scale_factor()))).bg(hsla(c::CHROME)).child(bar)
     }
 
     /// The document tabs (`RefreshTabs`): each sprite's name and zoom, the active one lighter with an accent line on

@@ -139,7 +139,8 @@ impl PixelEditorWindow {
                 .id(("px-menu", i))
                 .relative()
                 .h(px(m::MENU_HEADER_HEIGHT))
-                .px(px(m::MENU_HEADER_PADDING_X))
+                // `Padding="9,3"`, rounded to device pixels as Avalonia rounds a thickness (13.5 is 14 at 150%, #1087).
+                .px(px(sharex_ui::layout_round::round(m::MENU_HEADER_PADDING_X, window.scale_factor())))
                 .rounded(px(m::MENU_HEADER_RADIUS))
                 .flex()
                 .items_center()
@@ -187,7 +188,8 @@ impl PixelEditorWindow {
         // the window's handlers to it.
         sharex_ui::a11y::menu(div().id("px-menu-bar").track_focus(&self.menu_bar.keyboard.focus))
             .flex_none()
-            .h(px(m::MENU_HEIGHT))
+            // A height rounds up to device pixels in Avalonia (32.5 is 33 at 125%, #1087).
+            .h(px(sharex_ui::layout_round::round_up(m::MENU_HEIGHT, window.scale_factor())))
             .px(px(m::MENU_PADDING_X))
             .flex()
             .items_center()

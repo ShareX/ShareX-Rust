@@ -722,7 +722,8 @@ impl PhotoEditorWindow {
                 .id(("pe-menu", i))
                 .relative()
                 .h(px(m::MENU_HEADER_HEIGHT))
-                .px(px(m::MENU_HEADER_PADDING_X))
+                // `Padding="9,3"`, rounded to device pixels as Avalonia rounds a thickness (13.5 is 14 at 150%, #1087).
+                .px(px(sharex_ui::layout_round::round(m::MENU_HEADER_PADDING_X, window.scale_factor())))
                 .rounded(px(m::MENU_HEADER_RADIUS))
                 .flex()
                 .items_center()
@@ -770,7 +771,8 @@ impl PhotoEditorWindow {
         // the window's handlers to it.
         sharex_ui::a11y::menu(div().id("pe-menu-bar").track_focus(&self.menu_keys.focus))
             .flex_none()
-            .h(px(m::MENU_HEIGHT))
+            // A height rounds up to device pixels in Avalonia (32.5 is 33 at 125%, #1087); GPUI would round it down.
+            .h(px(sharex_ui::layout_round::round_up(m::MENU_HEIGHT, window.scale_factor())))
             .px(px(m::MENU_PADDING_X))
             .flex()
             .items_center()
@@ -907,7 +909,11 @@ impl PhotoEditorWindow {
 }
 
 fn status_bar(zoom: String, doc_info: String, cursor_info: String, status: String, line_height: f32) -> impl IntoElement {
-    div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(m::STATUS_HEIGHT)).bg(hsla(c::CHROME)).child(
+    // Sizes round up to device pixels as Avalonia rounds them (27.5 is 28 at 125%, #1087), and the line is centred in
+    // device pixels.
+    let scale = sharex_ui::border::scale();
+    let (height, line) = (sharex_ui::layout_round::round_up(m::STATUS_HEIGHT, scale), sharex_ui::layout_round::round_up(m::SMALL_FONT_SIZE * line_height, scale));
+    div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(height)).bg(hsla(c::CHROME)).child(
         div()
             .mx(px(m::STATUS_MARGIN_X))
             .h_full()
@@ -917,8 +923,8 @@ fn status_bar(zoom: String, doc_info: String, cursor_info: String, status: Strin
             .text_size(px(m::SMALL_FONT_SIZE))
             // Avalonia rounds the 11px line (14.6px) up to 15 and centres it at 3.5px, which its layout rounding takes
             // to 4 (halves to even); GPUI would put it at 3.
-            .line_height(px((m::SMALL_FONT_SIZE * line_height).ceil()))
-            .pt(px(round_half_even((m::STATUS_HEIGHT - (m::SMALL_FONT_SIZE * line_height).ceil()) / 2.0)))
+            .line_height(px(line))
+            .pt(px((((height * scale).round() - (line * scale).round()) / 2.0).round_ties_even() / scale))
             .text_color(hsla(c::TEXT_DIM))
             // `_zoomBox`: a 54px borderless text box.
             .child(div().flex_none().w(px(54.0)).px(px(4.0)).whitespace_nowrap().overflow_hidden().text_color(hsla(c::TEXT)).child(zoom))
@@ -953,7 +959,7 @@ pub fn caption_button(id: &'static str, tip: &'static str, path: &str, area: Win
     sharex_ui::a11y::button(div().id(id), tip)
         .group(group)
         .flex_none()
-        .w(px(m::CAPTION_BUTTON_WIDTH))
+        .w(px(sharex_ui::layout_round::round_up(m::CAPTION_BUTTON_WIDTH, sharex_ui::border::scale())))
         .h(px(m::TITLE_BAR_HEIGHT))
         .flex()
         .items_center()
@@ -988,12 +994,6 @@ pub fn access_text(text: &str) -> (String, Option<usize>) {
         }
     }
     (shown, key)
-}
-
-/// .NET's `Math.Round`: halves go to the even neighbour.
-fn round_half_even(v: f32) -> f32 {
-    let r = v.round();
-    if (v - v.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - v.signum() } else { r }
 }
 
 /// The toolbar's width (`ApplyColumns`): two 34px columns plus 8, or one column wide enough for the color widget.
@@ -1733,7 +1733,7 @@ impl Render for PhotoEditorWindow {
             .when(vis.title_bar, |d| d.child(self.title_bar(title_text, window, cx)))
             .when_some(options_bar, |d, bar| {
                 // `_optionsHost`: 38 high with padding 6,3, 2 above the canvas area.
-                d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).px(px(6.0)).py(px(3.0)).bg(hsla(c::CHROME)).child(bar))
+                d.child(div().flex_none().h(px(sharex_ui::layout_round::round_up(m::OPTIONS_HEIGHT, window.scale_factor()))).mb(px(m::OPTIONS_MARGIN_BOTTOM)).px(px(6.0)).py(px(3.0)).bg(hsla(c::CHROME)).child(bar))
             })
             .child(body)
             // No message of its own (`SetStatus(null)`, and at the start): the active tool's hint.
@@ -1774,14 +1774,6 @@ mod tests {
     fn toolbar_width_follows_the_columns() {
         assert_eq!(super::toolbar_width(true), 76.0);
         assert_eq!(super::toolbar_width(false), 48.0);
-    }
-
-    #[test]
-    fn halves_round_to_even() {
-        assert_eq!(super::round_half_even(3.5), 4.0);
-        assert_eq!(super::round_half_even(2.5), 2.0);
-        assert_eq!(super::round_half_even(2.4), 2.0);
-        assert_eq!(super::round_half_even(-1.5), -2.0);
     }
 
     #[test]

@@ -343,6 +343,7 @@ impl UploadDialog {
             Kind::Text => (i::FILE_TEXT, tr(u::TextUploadWindow_Text_upload), Some(tr(u::TextUploadWindow_Enter_or_paste_the_text_you_want_to_upload).into())),
             Kind::Clipboard => (i::CLIPBOARD, tr(m::ClipboardUploadWindow_ClipboardUpload), Some(self.clipboard_summary(cx).into())),
         };
+        let (subtitle_gap, text_height) = header_text_stack(subtitle.is_some(), line_height, sharex_ui::border::scale());
         div()
             .flex_none()
             .bg(hsla(p.background_toolbar))
@@ -356,11 +357,11 @@ impl UploadDialog {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .h(px(text_height))
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
                     .child(div().h(line_box(19.0, line_height)).pt(px(1.0)).text_size(px(19.0)).text_color(hsla(p.accent_text)).child(heading))
-                    .children(subtitle.map(|s| div().h(line_box(13.0, line_height)).text_color(hsla(p.text_secondary)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(s))),
+                    .children(subtitle.map(|s| div().mt(px(subtitle_gap)).h(line_box(13.0, line_height)).text_color(hsla(p.text_secondary)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(s))),
             )
     }
 
@@ -387,14 +388,28 @@ impl UploadDialog {
         };
         let hover = hsla(p.control_background_hover);
         let line_height = Theme::get(cx).line_height;
+        // `Border.input-card` (padding 12, border 1) around a `StackPanel Spacing="6"`: the label, the 32px text box and
+        // the validation line, placed and sized as Avalonia rounds them (#1087).
+        let scale = sharex_ui::border::scale();
+        let mut rows = vec![line_box_at(13.0, line_height, scale), sharex_ui::layout_round::round_up(32.0, scale)];
+        if invalid {
+            rows.push(line_box_at(12.0, line_height, scale));
+        }
+        let (gaps, extent) = sharex_ui::layout_round::stack(&rows, 6.0, scale);
+        let gap = |i: usize| px(gaps.get(i).copied().unwrap_or(0.0));
+        let (top, bottom) = card_margins(header_height(self.kind == Kind::UploadUrl, line_height, scale), scale);
+        let frame = 2.0 * (sharex_ui::layout_round::round(12.0, scale) + sharex_ui::border::width_at(1.0, scale));
         card(p)
+            .mt(px(top))
+            .mb(px(bottom))
+            .h(px(extent + frame))
             .p(px(12.0))
             .flex()
             .flex_col()
-            .gap(px(6.0))
             .child(div().h(line_box(13.0, line_height)).child(label))
             .child(
                 content_text(div())
+                    .mt(gap(0))
                     .h(px(32.0))
                     .px(px(8.0))
                     .flex()
@@ -409,7 +424,7 @@ impl UploadDialog {
                     .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
                     .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), label), state)).children(watermark(state, placeholder, 0.0, cx))),
             )
-            .when(invalid, |d| d.child(div().h(line_box(12.0, line_height)).text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(error_text(p))).child(validation)))
+            .when(invalid, |d| d.child(div().mt(gap(1)).h(line_box(12.0, line_height)).text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(error_text(p))).child(validation)))
             .into_any_element()
     }
 
@@ -502,7 +517,7 @@ impl UploadDialog {
         }
     }
 
-    fn footer(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn footer(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (cancel, action, min_width) = match self.kind {
             Kind::ShortenUrl => (tr(m::ShortenURLWindow_Cancel), tr(m::ShortenURLWindow_Shorten), 96.0),
             Kind::UploadUrl => (tr(m::URLUploadWindow_Cancel), tr(m::URLUploadWindow_Upload), 96.0),
@@ -532,22 +547,67 @@ impl UploadDialog {
             }
             _ => None,
         };
+        // The buttons are a `StackPanel Spacing="7"` aligned right: Avalonia rounds the second button's offset and the
+        // panel's width as a whole, so at 150% two 96px buttons are 144 + 10 + 144 in a 299 pixel panel (#1087).
+        let scale = window.scale_factor();
+        let widths = [button_width(cancel, min_width, scale, window), button_width(action, min_width, scale, window)];
+        let (gaps, extent) = sharex_ui::layout_round::stack(&widths, 7.0, scale);
+        let gap = gaps.first().copied().unwrap_or(7.0);
+        let trailing = (extent - widths[0] - gap - widths[1]).max(0.0);
         div()
             .flex_none()
-            .px(px(18.0))
-            .pb(px(18.0))
+            .pl(px(sharex_ui::layout_round::round(18.0, scale)))
+            .pr(px(sharex_ui::layout_round::round(18.0, scale) + trailing))
+            .pb(px(sharex_ui::layout_round::round(18.0, scale)))
             .flex()
             .items_center()
-            .gap(px(7.0))
-            .child(div().flex_1().min_w_0().flex().children(left))
+            .child(div().flex_1().min_w_0().mr(px(gap)).flex().children(left))
             .child(content_text(dialog_button("cancel", cancel, min_width, false, true, p)).on_click(|_, window, cx| close(window, cx)))
-            .child(content_text(dialog_button("action", action, min_width, true, enabled, p)).when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))))
+            .child(content_text(dialog_button("action", action, min_width, true, enabled, p)).ml(px(gap)).when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))))
     }
 }
 
-/// The height of a one-line `TextBlock`: Avalonia rounds the line height up to whole pixels.
+/// A [`dialog_button`]'s width as Avalonia measures it: its text in Inter 13 with the padding of 14 and the 1px border on
+/// each side, at least `min_width`, rounded up to device pixels.
+fn button_width(label: &str, min_width: f32, scale: f32, window: &Window) -> f32 {
+    let font = gpui::Font { weight: FontWeight::NORMAL, ..gpui::font(sharex_ui::fonts::INTER) };
+    let run = gpui::TextRun { len: label.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    let text = sharex_ui::layout_round::round_up(f32::from(window.text_system().layout_line(label, px(13.0), &[run], None).width), scale);
+    let frame = 2.0 * (sharex_ui::layout_round::round(14.0, scale) + sharex_ui::border::width_at(1.0, scale));
+    (text + frame).max(sharex_ui::layout_round::round_up(min_width, scale))
+}
+
+/// The height of a one-line `TextBlock`: Avalonia rounds the line height up to whole device pixels, at the scale of the
+/// window being drawn.
 fn line_box(font_size: f32, line_height: f32) -> gpui::Pixels {
-    px((font_size * line_height).ceil())
+    px(line_box_at(font_size, line_height, sharex_ui::border::scale()))
+}
+
+fn line_box_at(font_size: f32, line_height: f32, scale: f32) -> f32 {
+    sharex_ui::layout_round::round_up(font_size * line_height, scale)
+}
+
+/// The header's `StackPanel Spacing="2"`: the heading (19px) and, where there is one, the subtitle (13px). Returns the
+/// gap before the subtitle and the panel's height, which Avalonia rounds as a whole (#1087).
+fn header_text_stack(subtitle: bool, line_height: f32, scale: f32) -> (f32, f32) {
+    let heading = line_box_at(19.0, line_height, scale);
+    let rows = if subtitle { vec![heading, line_box_at(13.0, line_height, scale)] } else { vec![heading] };
+    let (gaps, extent) = sharex_ui::layout_round::stack(&rows, 2.0, scale);
+    (gaps.first().copied().unwrap_or(0.0), extent)
+}
+
+/// The header's height: `Padding="18,12"` around the 40px icon and the text panel, whichever is taller.
+fn header_height(subtitle: bool, line_height: f32, scale: f32) -> f32 {
+    use sharex_ui::layout_round::{round, round_up};
+    2.0 * round(12.0, scale) + round_up(40.0, scale).max(header_text_stack(subtitle, line_height, scale).1)
+}
+
+/// The card's `Margin="18,14"` under a header `header` high: Avalonia measures the row with the margins rounded on
+/// their own, then places the card at the row's start plus the margin, rounded; the bottom margin is what the row has
+/// left. Returns the top and bottom margins (#1087).
+fn card_margins(header: f32, scale: f32) -> (f32, f32) {
+    let top = sharex_ui::layout_round::margin_at(header, 14.0, scale);
+    (top, 2.0 * sharex_ui::layout_round::round(14.0, scale) - top)
 }
 
 /// Closes a dialog window after the current event.
@@ -579,7 +639,7 @@ fn dialog_button(id: &'static str, label: &'static str, min_width: f32, primary:
     sharex_ui::a11y::name(text_button_frame(id, content, enabled, p), label)
         .min_w(px(min_width))
         .h(px(40.0))
-        .px(px(14.0))
+        .px(px(sharex_ui::layout_round::round(14.0, sharex_ui::border::scale())))
         .flex()
         .items_center()
         .justify_center()
@@ -605,9 +665,8 @@ impl Render for UploadDialog {
             .when(!fits_content, |d| d.size_full())
             .child(self.header(&p, cx))
             .child(body)
-            .child(self.footer(&p, cx))
+            .child(self.footer(&p, window, cx))
             .when(fits_content, |d| d.child(sharex_ui::dialog::size_to_content()));
-        let _ = window;
         div()
             .id("upload-dialog")
             .track_focus(&self.focus)
