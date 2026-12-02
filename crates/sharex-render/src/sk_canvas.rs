@@ -15,18 +15,48 @@
 //! premultiplied, the colour over it, the coverage as a linear blend, and back (`SkBlitter::UseLegacyBlitter`).
 //! There every call rounds alike.
 //!
-//! It also draws what those effects draw besides paths: stroked rectangles (`SkScan::AntiFrameRect`), blurred
-//! rectangles (Skia's analytic nine-patch blur), and bitmaps at whole-pixel offsets through the clip.
+//! It also draws what those effects draw besides paths: rectangles (`SkScan::AntiFillRect`, `SkScan::FillRect`),
+//! stroked rectangles (`SkScan::AntiFrameRect`), blurred rectangles (Skia's analytic nine-patch blur), and bitmaps at
+//! whole-pixel offsets through the clip.
 //!
-//! Not covered yet: shaders, blend modes other than Source Over, non-antialiased clips that aren't whole-pixel
-//! rectangles, and bitmaps wider or taller than 8191 pixels (Skia draws those in tiles).
+//! Paths, rectangles, strokes and masks can also be drawn with a gradient ([`crate::sk_shader::Shader`]) in a few
+//! blend modes ([`BlendMode`]). A shader always takes the raster pipeline: in 16-bit lanes (`lowp`) on a premultiplied
+//! bitmap, in floats on an unpremultiplied one ([`Canvas::apply_shader`]).
+//!
+//! Not covered yet: blend modes other than Source Over for solid colours, non-antialiased clips that aren't
+//! whole-pixel rectangles, and bitmaps wider or taller than 8191 pixels (Skia draws those in tiles).
 
 use crate::scan::{
     self,
     target::{Op, Write},
 };
 use crate::sk_path::{SkPath, Verb};
+use crate::sk_shader::Shader;
 use tiny_skia::{FillRule, IntRect};
+
+/// A blend mode a shader is drawn with (`SKBlendMode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlendMode {
+    SrcOver,
+    Screen,
+    Overlay,
+    DstIn,
+}
+
+impl BlendMode {
+    /// `SkBlendMode_SupportsCoverageAsAlpha`.
+    fn coverage_as_alpha(self) -> bool {
+        self == BlendMode::SrcOver
+    }
+}
+
+/// The blend a shader draw runs: Source Over of an opaque shader at full paint alpha becomes Source
+/// (`SkRasterPipelineBlitter::Create`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Src,
+    Mode(BlendMode),
+}
 
 /// A premultiplied pixel, red, green, blue, alpha.
 pub type Pm = [u8; 4];
@@ -204,6 +234,154 @@ fn pipeline_over(d: Pm, color: [u8; 4], aa: u8) -> Pm {
     out.map(|v| (v.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8)
 }
 
+/// The coverage, per pixel of a `width` x `height` device, of `path` stroked with an antialiased `stroke` as Skia
+/// draws it, for drawing a shader or a blend mode the canvas doesn't through it (as a mask that scales the paint).
+/// `coverage_as_alpha` is whether the paint's blend mode takes coverage as alpha
+/// (`SkBlendMode_SupportsCoverageAsAlpha`: Source Over, Dst Over, Plus and a few more; not Screen).
+/// - A stroke of width 0 or 1 (device pixels) is a hairline.
+/// - A thinner one is a hairline only with `coverage_as_alpha`, its paint alpha scaled by the width
+///   (`SkDrawBase::drawPath`); that scale is folded into the coverage here, and a pixel the hairline writes twice is
+///   covered by both. Otherwise it is stroked as it is.
+/// - A wider stroke is the outline Skia's stroker builds ([`crate::sk_stroke`]), filled.
+pub fn stroke_coverage(path: &SkPath, stroke: &tiny_skia::Stroke, coverage_as_alpha: bool, width: u32, height: u32) -> Vec<u8> {
+    if stroke.width.is_nan() || stroke.width < 0.0 || !path.is_finite() {
+        return vec![0; (width * height) as usize];
+    }
+    if stroke.width == 0.0 || stroke.width == 1.0 || (coverage_as_alpha && stroke.width < 1.0) {
+        let scale = if stroke.width == 0.0 || stroke.width == 1.0 { 256 } else { (stroke.width * 256.0) as u32 };
+        let alpha = (255 * scale) >> 8;
+        let device = IntRect::from_xywh(0, 0, width.max(1), height.max(1)).expect("size");
+        let (writes, _) = scan::hairline_writes(path, stroke.line_cap, true, width, height, device, None);
+        let mut out = vec![0u8; (width * height) as usize];
+        for wr in writes {
+            if wr.x < 0 || wr.y < 0 || wr.x >= width as i32 || wr.y >= height as i32 {
+                continue;
+            }
+            let i = (wr.y as u32 * width + wr.x as u32) as usize;
+            let a = mul_div255_round(wr.alpha as u32, alpha);
+            out[i] = (255 - mul_div255_round(255 - out[i] as u32, 255 - a)) as u8;
+        }
+        return out;
+    }
+    let outline = crate::sk_stroke::stroke_path(path, stroke, 1.0);
+    if !outline.is_finite() {
+        return vec![0; (width * height) as usize];
+    }
+    scan::fill_sk_path_mask(&outline, FillRule::Winding, false, true, width, height)
+}
+
+/// `blitV(x, y, h, alpha)`: the column's pixels on a `dw` x `dh` device.
+#[allow(clippy::too_many_arguments)]
+fn push_v(out: &mut Vec<Write>, x: i32, y: i32, h: i32, alpha: u8, dw: i32, dh: i32) {
+    if x >= 0 && x < dw {
+        for yy in y.max(0)..(y + h).min(dh) {
+            out.push(Write { x, y: yy, alpha, op: Op::V });
+        }
+    }
+}
+
+/// A run of `w` pixels at one coverage (`blitH`, `blitAntiH`, a row of `blitRect`) on a `dw` x `dh` device.
+#[allow(clippy::too_many_arguments)]
+fn push_run(out: &mut Vec<Write>, x: i32, y: i32, w: i32, alpha: u8, dw: i32, dh: i32) {
+    if y >= 0 && y < dh {
+        for xx in x.max(0)..(x + w).min(dw) {
+            out.push(Write { x: xx, y, alpha, op: Op::Run });
+        }
+    }
+}
+
+/// `antifilldot8` (`SkScan_Antihair.cpp`): the writes for the rectangle `l`, `t`, `r`, `b` in 24.8 fixed point, its
+/// inside only with `fill_inner`.
+#[allow(clippy::too_many_arguments)]
+fn antifilldot8(l: i32, t: i32, r: i32, b: i32, fill_inner: bool, dw: i32, dh: i32, out: &mut Vec<Write>) {
+    // `SkAlphaMul`.
+    let alpha_mul = |a: i32, b: i32| ((a * b) >> 8) as u8;
+    let do_scanline = |out: &mut Vec<Write>, l: i32, top: i32, r: i32, alpha: i32| {
+        if (l >> 8) == ((r - 1) >> 8) {
+            push_v(out, l >> 8, top, 1, alpha_mul(alpha, r - l), dw, dh);
+            return;
+        }
+        let mut left = l >> 8;
+        if l & 0xFF != 0 {
+            push_v(out, left, top, 1, alpha_mul(alpha, 256 - (l & 0xFF)), dw, dh);
+            left += 1;
+        }
+        let rite = r >> 8;
+        if rite > left {
+            push_run(out, left, top, rite - left, alpha as u8, dw, dh);
+        }
+        if r & 0xFF != 0 {
+            push_v(out, rite, top, 1, alpha_mul(alpha, r & 0xFF), dw, dh);
+        }
+    };
+    if l >= r || t >= b {
+        return;
+    }
+    let mut top = t >> 8;
+    if top == ((b - 1) >> 8) {
+        do_scanline(out, l, top, r, b - t - 1);
+        return;
+    }
+    if t & 0xFF != 0 {
+        do_scanline(out, l, top, r, 256 - (t & 0xFF));
+        top += 1;
+    }
+    let bot = b >> 8;
+    let height = bot - top;
+    if height > 0 {
+        let mut left = l >> 8;
+        if left == ((r - 1) >> 8) {
+            push_v(out, left, top, height, (r - l - 1) as u8, dw, dh);
+        } else {
+            if l & 0xFF != 0 {
+                push_v(out, left, top, height, (256 - (l & 0xFF)) as u8, dw, dh);
+                left += 1;
+            }
+            let rite = r >> 8;
+            if rite > left && fill_inner {
+                for y in top..top + height {
+                    push_run(out, left, y, rite - left, 255, dw, dh);
+                }
+            }
+            if r & 0xFF != 0 {
+                push_v(out, rite, top, height, (r & 0xFF) as u8, dw, dh);
+            }
+        }
+    }
+    if b & 0xFF != 0 {
+        do_scanline(out, l, bot, r, b & 0xFF);
+    }
+}
+
+/// The writes of `SkScan::AntiFillRect` (antialiased) or `SkScan::FillRect` for the rectangle `l`, `t`, `r`, `b`
+/// clipped to `clip` (the clip's rectangle, or an antialiased clip's bounds) on a `dw` x `dh` device.
+#[allow(clippy::too_many_arguments)]
+fn fill_rect_writes(l: f32, t: f32, r: f32, b: f32, anti_alias: bool, clip: IntRect, dw: i32, dh: i32) -> Vec<Write> {
+    let mut out = Vec::new();
+    if !anti_alias {
+        // `SkRect::round`, then the whole pixels within the clip.
+        let round = |v: f32| (v + 0.5).floor() as i32;
+        let (l, t) = (round(l).max(clip.left()), round(t).max(clip.top()));
+        let (r, b) = (round(r).min(clip.right()), round(b).min(clip.bottom()));
+        for y in t..b {
+            push_run(&mut out, l, y, r - l, 255, dw, dh);
+        }
+        return out;
+    }
+    // `SkRect::intersect` with the clip's bounds, then `XRect_set` (`SkScalarToFixed`, truncated) and
+    // `SkFixedToFDot8` (rounded).
+    let max = |a: f32, b: f32| if a < b { b } else { a };
+    let min = |a: f32, b: f32| if b < a { b } else { a };
+    let (l, t) = (max(l, clip.left() as f32), max(t, clip.top() as f32));
+    let (r, b) = (min(r, clip.right() as f32), min(b, clip.bottom() as f32));
+    if !(l < r && t < b) {
+        return out;
+    }
+    let fdot8 = |v: f32| (((v * 65536.0) as i32).saturating_add(0x80)) >> 8;
+    antifilldot8(fdot8(l), fdot8(t), fdot8(r), fdot8(b), true, dw, dh, &mut out);
+    out
+}
+
 /// The writes of `SkScan::AntiFrameRect` for the rectangle `l`, `t`, `r`, `b` stroked `width` wide, in the order
 /// Skia makes them (`antifilldot8` without the inside, `fillcheckrect`, `innerstrokedot8`), only those on a
 /// `dw` x `dh` device.
@@ -213,8 +391,7 @@ fn frame_rect_writes(l: f32, t: f32, r: f32, b: f32, width: f32, dw: i32, dh: i3
     let to_fdot8 = |x: f32| (x * 256.0) as FDot8;
     let floor = |x: FDot8| x >> 8;
     let ceil = |x: FDot8| (x + 0xFF) >> 8;
-    // `SkAlphaMul`, and `InvAlphaMul`: 1 - (1 - a) * (1 - b) with `SkMulDiv255Round`.
-    let alpha_mul = |a: i32, b: i32| ((a * b) >> 8) as u8;
+    // `InvAlphaMul`: 1 - (1 - a) * (1 - b) with `SkMulDiv255Round`.
     let inv_alpha_mul = |a: i32, b: i32| (a + b - mul_div255_round(a as u32, b as u32) as i32) as u8;
     let mut out = Vec::new();
     let v = |out: &mut Vec<Write>, x: i32, y: i32, h: i32, alpha: u8| {
@@ -256,55 +433,7 @@ fn frame_rect_writes(l: f32, t: f32, r: f32, b: f32, width: f32, dw: i32, dh: i3
         align(&mut inner_r, &mut outer_r);
         align(&mut inner_b, &mut outer_b);
     }
-    // `antifilldot8(outer, fillInner: false)`.
-    let (ol, ot, or, ob) = (outer_l, outer_t, outer_r, outer_b);
-    let do_scanline = |out: &mut Vec<Write>, l: FDot8, top: i32, r: FDot8, alpha: i32| {
-        if (l >> 8) == ((r - 1) >> 8) {
-            v(out, l >> 8, top, 1, alpha_mul(alpha, r - l));
-            return;
-        }
-        let mut left = l >> 8;
-        if l & 0xFF != 0 {
-            v(out, left, top, 1, alpha_mul(alpha, 256 - (l & 0xFF)));
-            left += 1;
-        }
-        let rite = r >> 8;
-        if rite > left {
-            run(out, left, top, rite - left, alpha as u8);
-        }
-        if r & 0xFF != 0 {
-            v(out, rite, top, 1, alpha_mul(alpha, r & 0xFF));
-        }
-    };
-    if ol < or && ot < ob {
-        let mut top = ot >> 8;
-        if top == ((ob - 1) >> 8) {
-            do_scanline(&mut out, ol, top, or, ob - ot - 1);
-        } else {
-            if ot & 0xFF != 0 {
-                do_scanline(&mut out, ol, top, or, 256 - (ot & 0xFF));
-                top += 1;
-            }
-            let bot = ob >> 8;
-            let height = bot - top;
-            if height > 0 {
-                let left = ol >> 8;
-                if left == ((or - 1) >> 8) {
-                    v(&mut out, left, top, height, (or - ol - 1) as u8);
-                } else {
-                    if ol & 0xFF != 0 {
-                        v(&mut out, left, top, height, (256 - (ol & 0xFF)) as u8);
-                    }
-                    if or & 0xFF != 0 {
-                        v(&mut out, or >> 8, top, height, (or & 0xFF) as u8);
-                    }
-                }
-            }
-            if ob & 0xFF != 0 {
-                do_scanline(&mut out, ol, bot, or, ob & 0xFF);
-            }
-        }
-    }
+    antifilldot8(outer_l, outer_t, outer_r, outer_b, false, dw, dh, &mut out);
     let (ol, ot, or, ob) = (ceil(outer_l), ceil(outer_t), floor(outer_r), floor(outer_b));
     if inner_l >= inner_r || inner_t >= inner_b {
         rect(&mut out, ol, ot, or, ob);
@@ -433,6 +562,106 @@ fn blur_rect(sigma: f32, l: f32, t: f32, r: f32, b: f32) -> Option<(IntRect, Vec
         out.extend(hs.iter().map(|&h| mul_div255_round(h as u32, v as u32) as u8));
     }
     Some((bounds, out))
+}
+
+/// The 16-bit pipeline's blend of a shader's premultiplied colour `s` onto pixel `d` at coverage `aa`. The coverage
+/// stages (`scale_1_float`, `scale_u8` before Source Over; `lerp_1_float`, `lerp_u8` after the other blends) divide
+/// by 255 as `div255` does, `(v + 255) >> 8`, and so does `srcover_rgba_8888`, the stage a full-coverage run of
+/// Source Over takes (`blitRect`). The blend stages themselves divide exactly (`div255_accurate`: SkiaSharp builds
+/// Skia without `SK_USE_INACCURATE_DIV255_IN_BLEND`), except Overlay's, which always uses `div255`. The arithmetic is
+/// in 16-bit lanes, so it wraps as they do. `run` is whether the write is a run rather than a mask.
+fn lowp_blend(d: Pm, s: [u16; 4], aa: u8, run: bool, stage: Stage) -> Pm {
+    let div255 = |v: u32| (((v & 0xFFFF) + 255) & 0xFFFF) >> 8;
+    let div255_accurate = |v: u32| {
+        let v = ((v & 0xFFFF) + 128) & 0xFFFF;
+        ((v + (v >> 8)) & 0xFFFF) >> 8
+    };
+    let d = d.map(|v| v as u32);
+    let s = s.map(|v| v as u32);
+    let aa = aa as u32;
+    let lerp = |from: [u32; 4], to: [u32; 4]| -> [u32; 4] { [0, 1, 2, 3].map(|i| div255(from[i] * (255 - aa) + to[i] * aa)) };
+    let out = match stage {
+        Stage::Mode(BlendMode::SrcOver) if aa == 255 && run => [0, 1, 2, 3].map(|i| s[i] + div255(d[i] * (255 - s[3]))),
+        Stage::Mode(BlendMode::SrcOver) => {
+            let s = if aa == 255 { s } else { s.map(|v| div255(v * aa)) };
+            [0, 1, 2, 3].map(|i| s[i] + div255_accurate(d[i] * (255 - s[3])))
+        }
+        Stage::Src if aa == 255 => s,
+        Stage::Src => lerp(d, s),
+        Stage::Mode(mode) => {
+            let (sa, da) = (s[3] as i64, d[3] as i64);
+            let blended = [0, 1, 2, 3].map(|i| match mode {
+                BlendMode::Screen => (s[i] + d[i] - div255_accurate(s[i] * d[i])) & 0xFFFF,
+                BlendMode::DstIn => div255_accurate(d[i] * s[3]),
+                BlendMode::Overlay if i == 3 => s[3] + div255(d[3] * (255 - s[3])),
+                _ => {
+                    let (sc, dc) = (s[i] as i64, d[i] as i64);
+                    let tail = if 2 * dc <= da { 2 * sc * dc } else { sa * da - 2 * (sa - sc) * (da - dc) };
+                    div255((sc * (255 - da) + dc * (255 - sa) + tail).rem_euclid(65536) as u32)
+                }
+            });
+            if aa == 255 {
+                blended
+            } else {
+                lerp(d, blended)
+            }
+        }
+    };
+    out.map(|v| v.min(255) as u8)
+}
+
+/// The float pipeline's blend of a shader's premultiplied colour `s` onto an unpremultiplied pixel `d` at coverage
+/// `aa`: `load_8888_dst`, `premul_dst`, the blend (after `scale_1_float` for Source Over, else followed by
+/// `lerp_1_float` or `lerp_u8`, which a run at full coverage skips: `blitRect` has no coverage stage), `unpremul`
+/// and `store_8888`, with the AVX2 build's fused `mad`s. Screen's and Overlay's sums of products are left unfused:
+/// the effects' straight runs match either way, so whether clang contracts them there is unknown. `run` is whether
+/// the write is a run (`blitH`, `blitAntiH`, `blitRect`) rather than a mask (`blitV`, `blitAntiH2`, `blitMask`).
+fn highp_blend(d: Pm, s: [f32; 4], aa: u8, run: bool, stage: Stage) -> Pm {
+    let byte = |v: u8| v as f32 * (1.0 / 255.0);
+    let da = byte(d[3]);
+    let dst = [byte(d[0]) * da, byte(d[1]) * da, byte(d[2]) * da, da];
+    let c = byte(aa);
+    let full = aa == 255 && run;
+    let lerp = |to: [f32; 4]| -> [f32; 4] {
+        if full {
+            to
+        } else {
+            [0, 1, 2, 3].map(|i| (to[i] - dst[i]).mul_add(c, dst[i]))
+        }
+    };
+    let r = match stage {
+        Stage::Mode(BlendMode::SrcOver) => {
+            let s = if aa == 255 { s } else { s.map(|v| v * c) };
+            [0, 1, 2, 3].map(|i| dst[i].mul_add(1.0 - s[3], s[i]))
+        }
+        Stage::Src => lerp(s),
+        Stage::Mode(mode) => {
+            let (sa, da) = (s[3], dst[3]);
+            let blended = [0, 1, 2, 3].map(|i| {
+                let (sc, dc) = (s[i], dst[i]);
+                match mode {
+                    BlendMode::Screen => sc + dc - sc * dc,
+                    BlendMode::DstIn => dc * sa,
+                    BlendMode::Overlay if i == 3 => da.mul_add(1.0 - sa, sa),
+                    _ => {
+                        let two = |x: f32| x + x;
+                        let tail = if two(dc) <= da { two(sc * dc) } else { sa * da - two((da - dc) * (sa - sc)) };
+                        sc * (1.0 - da) + dc * (1.0 - sa) + tail
+                    }
+                }
+            });
+            lerp(blended)
+        }
+    };
+    store_unpremul(r)
+}
+
+/// `unpremul` and `store_8888` of the float pipeline: divided by alpha (0 when that isn't finite), clamped and
+/// rounded to the nearest byte, ties to even.
+fn store_unpremul(r: [f32; 4]) -> Pm {
+    let scale = if (1.0 / r[3]).is_finite() { 1.0 / r[3] } else { 0.0 };
+    let out = [r[0] * scale, r[1] * scale, r[2] * scale, r[3]];
+    out.map(|v| (v.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8)
 }
 
 impl Canvas {
@@ -822,9 +1051,9 @@ impl Canvas {
     ///   behind the antialiased clip's, which blends a partly covered pixel with `S32A_Blend_BlitRow32`
     ///   (`SkBlendARGB32`). Its colours are premultiplied as `SkPreMultiplyARGB` rounds.
     /// - An unpremultiplied one has no legacy blitter, so it is drawn through the raster pipeline in 16-bit lanes
-    ///   (`lowp`): `premul`, which divides by 255 exactly (`div255_accurate`), then `scale_1_float` by the clip's
-    ///   coverage and `srcover`, which divide as `(v + 255) >> 8` (`div255`: SkiaSharp builds Skia with
-    ///   `SK_USE_INACCURATE_DIV255_IN_BLEND`). On an unpremultiplied canvas the pipeline works in floats
+    ///   (`lowp`): `premul`, which divides by 255 exactly (`div255_accurate`), then, at full coverage, the compound
+    ///   `srcover_rgba_8888`, which divides as `(v + 255) >> 8` (`div255`); under partial coverage `scale_1_float`
+    ///   (inexact) and the `srcover` blend (exact). On an unpremultiplied canvas the pipeline works in floats
     ///   ([`pipeline_over`]).
     pub fn draw_image(&mut self, left: i32, top: i32, width: u32, pixels: &[[u8; 4]], unpremul: bool) {
         if width == 0 || self.clipped_out() {
@@ -857,7 +1086,10 @@ impl Canvas {
                     s = s.map(|v| lowp_div255(v as u32 * aa as u32));
                 }
                 let inv = 255 - s[3] as u32;
-                [0, 1, 2, 3].map(|k| s[k].saturating_add(lowp_div255(dst[k] as u32 * inv)))
+                // A run at full coverage takes the compound `srcover_rgba_8888`, which divides inexactly; a partly
+                // covered pixel goes through `scale_1_float` and the `srcover` blend, which divides exactly.
+                let div = if aa == 255 { lowp_div255 } else { lowp_div255_accurate };
+                [0, 1, 2, 3].map(|k| s[k].saturating_add(div(dst[k] as u32 * inv)))
             } else {
                 let a = c[3] as u32;
                 let s = [mul_div255_round(c[0] as u32, a) as u8, mul_div255_round(c[1] as u32, a) as u8, mul_div255_round(c[2] as u32, a) as u8, c[3]];
@@ -870,15 +1102,17 @@ impl Canvas {
         }
     }
 
-    /// Blends `writes` of `color` onto the pixels, through the clip: through an antialiased clip's blitter
-    /// (`SkAAClipBlitter`) when `through_aa_clip`, else straight (the writes lie where the clip is opaque).
-    fn apply(&mut self, writes: &[Write], color: [u8; 4], through_aa_clip: bool) {
-        let solid = Solid::new(color);
+    /// The pixel index, coverage and call of each of `writes` that the clip lets through: through an antialiased
+    /// clip's blitter (`SkAAClipBlitter`) when `through_aa_clip`, which multiplies each coverage by the clip's
+    /// (`SkMulDiv255Round`), skips a coverage that becomes 0 and turns pairs into runs; else as they are (the writes
+    /// lie where the clip is opaque).
+    fn clipped(&self, writes: &[Write], through_aa_clip: bool) -> Vec<(usize, u8, Op)> {
         let w = self.width;
         let (clip_rect, aa_clip) = match &self.clip {
             Clip::Rect(r) => (*r, None),
             Clip::Aa { bounds, alpha } => (*bounds, through_aa_clip.then_some(alpha)),
         };
+        let mut out = Vec::with_capacity(writes.len());
         for &wr in writes {
             if wr.x < clip_rect.left() || wr.y < clip_rect.top() || wr.x >= clip_rect.right() || wr.y >= clip_rect.bottom() {
                 continue;
@@ -886,8 +1120,6 @@ impl Canvas {
             let i = (wr.y as u32 * w + wr.x as u32) as usize;
             let (alpha, op) = match aa_clip {
                 None => (wr.alpha, wr.op),
-                // `SkAAClipBlitter`: a pair goes through `blitAntiH` as runs; a coverage the clip takes to 0 is
-                // skipped.
                 Some(clip) => {
                     let merged = mul_div255_round(wr.alpha as u32, clip[i] as u32) as u8;
                     if merged == 0 {
@@ -899,8 +1131,139 @@ impl Canvas {
             if alpha == 0 && op != Op::Pair {
                 continue;
             }
+            out.push((i, alpha, op));
+        }
+        out
+    }
+
+    /// Blends `writes` of `color` onto the pixels, through the clip ([`Canvas::clipped`]).
+    fn apply(&mut self, writes: &[Write], color: [u8; 4], through_aa_clip: bool) {
+        let solid = Solid::new(color);
+        for (i, alpha, op) in self.clipped(writes, through_aa_clip) {
             self.pixels[i] = if self.unpremul { pipeline_over(self.pixels[i], color, alpha) } else { solid.blit(self.pixels[i], alpha, op) };
         }
+    }
+
+    /// Blends `writes` of `shader` with `blend` and the paint's `alpha` onto the pixels, through the clip, as Skia's
+    /// raster pipeline blitter does ([`lowp_blend`] on premultiplied pixels, [`highp_blend`] on unpremultiplied
+    /// ones). Every blitter call shades and blends alike there, so only the coverage counts (and, in floats, whether
+    /// a full-coverage write was a run). A write with no coverage leaves the pixel as it is.
+    fn apply_shader(&mut self, writes: &[Write], through_aa_clip: bool, shader: &Shader, blend: BlendMode, alpha: u8) {
+        if alpha == 0 {
+            return;
+        }
+        let stage = if blend == BlendMode::SrcOver && shader.is_opaque() && alpha == 255 { Stage::Src } else { Stage::Mode(blend) };
+        let w = self.width as usize;
+        for (i, aa, op) in self.clipped(writes, through_aa_clip) {
+            if aa == 0 {
+                continue;
+            }
+            let (x, y) = ((i % w) as i32, (i / w) as i32);
+            self.pixels[i] = if self.unpremul {
+                highp_blend(self.pixels[i], shader.highp(x, y, alpha), aa, op == Op::Run, stage)
+            } else {
+                lowp_blend(self.pixels[i], shader.lowp(x, y, alpha), aa, op == Op::Run, stage)
+            };
+        }
+    }
+
+    /// `SKCanvas.DrawPath(path, paint)` with a fill paint whose shader is `shader`, blended with `blend`.
+    pub fn fill_path_shader(&mut self, path: &SkPath, rule: FillRule, shader: &Shader, blend: BlendMode, anti_alias: bool) {
+        if self.clipped_out() {
+            return;
+        }
+        let (clip_rect, through_aa_clip) = match &self.clip {
+            Clip::Rect(r) => (*r, false),
+            Clip::Aa { bounds, .. } => (*bounds, true),
+        };
+        let writes = scan::fill_sk_path_writes(path, rule, false, anti_alias, self.width, self.height, clip_rect, through_aa_clip);
+        self.apply_shader(&writes, through_aa_clip, shader, blend, 255);
+    }
+
+    /// The writes of `SKCanvas.DrawRect(rect, paint)` with a fill paint, and whether they go through the antialiased
+    /// clip's blitter.
+    fn rect_writes(&self, l: f32, t: f32, r: f32, b: f32, anti_alias: bool) -> (Vec<Write>, bool) {
+        // `SkCanvas::onDrawRect` sorts the rectangle; `SkDraw::drawRect` draws nothing for one that isn't finite.
+        let (l, r) = if r < l { (r, l) } else { (l, r) };
+        let (t, b) = if b < t { (b, t) } else { (t, b) };
+        if ![l, t, r, b].iter().all(|v| v.is_finite()) {
+            return (Vec::new(), false);
+        }
+        let (clip_rect, through_aa_clip) = match &self.clip {
+            Clip::Rect(r) => (*r, false),
+            Clip::Aa { bounds, .. } => (*bounds, true),
+        };
+        (fill_rect_writes(l, t, r, b, anti_alias, clip_rect, self.width as i32, self.height as i32), through_aa_clip)
+    }
+
+    /// `SKCanvas.DrawRect(rect, paint)` with a fill paint of `color` (straight), Source Over, the rectangle `l`, `t`,
+    /// `r`, `b` in device space: `SkScan::AntiFillRect` (its edges in 24.8 fixed point), or `SkScan::FillRect` (its
+    /// edges rounded) when not antialiased.
+    pub fn fill_rect(&mut self, l: f32, t: f32, r: f32, b: f32, color: [u8; 4], anti_alias: bool) {
+        if color[3] == 0 || self.clipped_out() {
+            return;
+        }
+        let (writes, through_aa_clip) = self.rect_writes(l, t, r, b, anti_alias);
+        self.apply(&writes, color, through_aa_clip);
+    }
+
+    /// [`Canvas::fill_rect`] with a paint whose shader is `shader`, blended with `blend`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_rect_shader(&mut self, l: f32, t: f32, r: f32, b: f32, shader: &Shader, blend: BlendMode, anti_alias: bool) {
+        if self.clipped_out() {
+            return;
+        }
+        let (writes, through_aa_clip) = self.rect_writes(l, t, r, b, anti_alias);
+        self.apply_shader(&writes, through_aa_clip, shader, blend, 255);
+    }
+
+    /// `SKCanvas.DrawPath(path, paint)` (and `DrawLine`) with a stroke paint whose shader is `shader`, blended with
+    /// `blend`, as [`Canvas::stroke_path`] strokes. A stroke no wider than a pixel is a hairline only where the blend
+    /// takes coverage as alpha (`SkDrawTreatAsHairline` in `SkDraw::drawPath`), the paint's alpha then scaled by the
+    /// width; otherwise it is stroked as it is.
+    pub fn stroke_path_shader(&mut self, path: &SkPath, stroke: &tiny_skia::Stroke, shader: &Shader, blend: BlendMode, anti_alias: bool) {
+        if stroke.width.is_nan() || stroke.width < 0.0 || self.clipped_out() {
+            return;
+        }
+        let hairline = stroke.width == 0.0 || (anti_alias && (stroke.width == 1.0 || (stroke.width < 1.0 && blend.coverage_as_alpha())));
+        if hairline {
+            let alpha = if stroke.width == 0.0 || stroke.width == 1.0 { 255 } else { ((255 * (stroke.width * 256.0) as i32) >> 8) as u8 };
+            let (writes, through_aa_clip) = self.hairline_writes(path, stroke.line_cap, anti_alias);
+            self.apply_shader(&writes, through_aa_clip, shader, blend, alpha);
+            return;
+        }
+        if !path.is_finite() {
+            return;
+        }
+        let outline = if crate::sk_stroke::supports(stroke) {
+            crate::sk_stroke::stroke_path(path, stroke, 1.0)
+        } else {
+            let Some(flat) = path.to_path() else { return };
+            let Some(outline) = flat.stroke(stroke, 1.0) else { return };
+            SkPath::from_path(&outline)
+        };
+        if outline.is_finite() {
+            self.fill_path_shader(&outline, FillRule::Winding, shader, blend, anti_alias);
+        }
+    }
+
+    /// `shader` blended with `blend` through an A8 coverage mask of `mask_w` columns whose top-left pixel is at
+    /// (`left`, `top`), through the clip (`blitMask`), as [`Canvas::fill_mask`] draws a colour.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_mask_shader(&mut self, left: i32, top: i32, mask_w: u32, mask: &[u8], shader: &Shader, blend: BlendMode) {
+        if mask_w == 0 || self.clipped_out() {
+            return;
+        }
+        let through_aa_clip = matches!(self.clip, Clip::Aa { .. });
+        let (w, h) = (self.width as i32, self.height as i32);
+        let writes: Vec<Write> = mask
+            .iter()
+            .enumerate()
+            .filter(|&(_, &a)| a != 0)
+            .map(|(i, &alpha)| Write { x: left + (i as u32 % mask_w) as i32, y: top + (i as u32 / mask_w) as i32, alpha, op: Op::Mask })
+            .filter(|wr| wr.x >= 0 && wr.y >= 0 && wr.x < w && wr.y < h)
+            .collect();
+        self.apply_shader(&writes, through_aa_clip, shader, blend, 255);
     }
 }
 
@@ -1008,6 +1371,24 @@ mod tests {
     }
 
     #[test]
+    fn thin_strokes_are_hairlines_only_where_coverage_is_alpha() {
+        let mut line = SkPath::new();
+        line.move_to(2.0, 5.5);
+        line.line_to(18.0, 5.5);
+        let thin = tiny_skia::Stroke { width: 0.5, ..Default::default() };
+        // A hairline: its row at the width's share of full coverage (128 of 256, so 127).
+        let hair = stroke_coverage(&line, &thin, true, 20, 10);
+        assert_eq!(hair[5 * 20 + 10], 127);
+        // Stroked as it is: half a pixel of a row.
+        let stroked = stroke_coverage(&line, &thin, false, 20, 10);
+        assert!((120..=136).contains(&stroked[5 * 20 + 10]), "{}", stroked[5 * 20 + 10]);
+        assert_eq!((hair[0], stroked[0]), (0, 0));
+        // Wide: the full row.
+        let wide = tiny_skia::Stroke { width: 3.0, ..Default::default() };
+        assert_eq!(stroke_coverage(&line, &wide, true, 20, 10)[5 * 20 + 10], 255);
+    }
+
+    #[test]
     fn clear_keeps_to_the_clip() {
         let mut c = Canvas::new(4, 4);
         c.clear([255, 0, 0, 128]);
@@ -1019,6 +1400,57 @@ mod tests {
         c.clear([0, 0, 255, 255]);
         c.restore();
         assert_eq!((c.pixels()[0], c.pixels()[5]), ([128, 0, 0, 128], [0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn antialiased_rectangles_cover_their_fractions() {
+        // `SkScan::AntiFillRect`: a half pixel on the left, the rest whole. A one-row rectangle's coverage is
+        // `SkAlphaMul(255, 128)`. Not antialiased, the edges round.
+        let mut c = Canvas::new(6, 2);
+        c.fill_rect(1.5, 0.0, 4.0, 1.0, [0, 0, 0, 255], true);
+        let a = |c: &Canvas, x: usize| c.pixels()[x][3];
+        assert_eq!((a(&c, 0), a(&c, 1), a(&c, 2), a(&c, 3), a(&c, 4)), (0, 127, 255, 255, 0));
+        let mut c = Canvas::new(6, 4);
+        c.fill_rect(1.5, 0.0, 4.0, 3.0, [0, 0, 0, 255], true);
+        assert_eq!((c.pixels()[6 + 1][3], c.pixels()[6 + 2][3]), (128, 255));
+        let mut c = Canvas::new(6, 2);
+        c.fill_rect(1.5, 0.0, 3.4, 1.0, [0, 0, 0, 255], false);
+        assert_eq!((a(&c, 1), a(&c, 2), a(&c, 3)), (0, 255, 0));
+    }
+
+    #[test]
+    fn shader_blends_divide_as_the_16_bit_pipeline_does() {
+        let s = [1, 0, 0, 1];
+        // Screen divides exactly (`div255_accurate`): 1 + 6 - round(6 / 255) = 7.
+        assert_eq!(lowp_blend([6, 0, 0, 255], s, 255, true, Stage::Mode(BlendMode::Screen))[0], 7);
+        // A full-coverage run of Source Over takes `srcover_rgba_8888`, which divides as `(v + 255) >> 8`; a mask
+        // write takes the exact `srcover` stage.
+        // 27 * (255 - 236) = 513: 3 by `div255`, 2 exactly.
+        let s = [0, 0, 0, 236];
+        assert_eq!(lowp_blend([27, 0, 0, 255], s, 255, true, Stage::Mode(BlendMode::SrcOver)), [3, 0, 0, 255]);
+        assert_eq!(lowp_blend([27, 0, 0, 255], s, 255, false, Stage::Mode(BlendMode::SrcOver)), [2, 0, 0, 255]);
+        // Source of an opaque colour replaces the pixel at full coverage and mixes by the coverage otherwise.
+        assert_eq!(lowp_blend([0, 0, 0, 255], [255, 255, 255, 255], 255, false, Stage::Src), [255, 255, 255, 255]);
+        assert_eq!(lowp_blend([0, 0, 0, 255], [255, 255, 255, 255], 128, true, Stage::Src), [128, 128, 128, 255]);
+        // DstIn keeps the pixel by the shader's alpha.
+        assert_eq!(lowp_blend([200, 100, 50, 255], [255, 255, 255, 128], 255, true, Stage::Mode(BlendMode::DstIn)), [100, 50, 25, 128]);
+    }
+
+    #[test]
+    fn a_gradient_fills_a_rectangle_through_the_clip() {
+        let shader = Shader::linear((0.0, 0.0), (10.0, 0.0), &[[0, 0, 0, 255], [255, 255, 255, 255]], None, crate::sk_shader::TileMode::Clamp).unwrap();
+        let mut c = Canvas::new(10, 4);
+        let mut clip = SkPath::new();
+        clip.add_rect(0.0, 0.0, 5.0, 4.0, 0);
+        c.clip_path(&clip, FillRule::Winding);
+        c.fill_rect_shader(0.0, 0.0, 10.0, 4.0, &shader, BlendMode::SrcOver, true);
+        // Pixel 2's centre is at t = 0.25: 63.75 + 0.5 -> 64, opaque.
+        assert_eq!(c.pixels()[2], [64, 64, 64, 255]);
+        assert_eq!(c.pixels()[7], [0, 0, 0, 0]);
+        // On an unpremultiplied canvas the float pipeline rounds 63.75 to 64 too.
+        let mut c = Canvas::new_unpremul(10, 1);
+        c.fill_rect_shader(0.0, 0.0, 10.0, 1.0, &shader, BlendMode::SrcOver, true);
+        assert_eq!(c.pixels()[2], [64, 64, 64, 255]);
     }
 
     #[test]

@@ -467,6 +467,13 @@ pub fn skia_pixels(image: &RgbaImage) -> Vec<Px> {
     Src::new(image).px.iter().map(|&c| if c[3] == 0 { TRANSPARENT } else { c }).collect()
 }
 
+/// `MathF.Sqrt(w * w + h * h)` with the image's `int` width and height: the sum is exact (wrapping as C#'s does),
+/// then made a float once.
+pub fn diagonal_of(image: &RgbaImage) -> f32 {
+    let (w, h) = (image.width() as i32, image.height() as i32);
+    (w.wrapping_mul(w).wrapping_add(h.wrapping_mul(h)) as f32).sqrt()
+}
+
 /// `ProceduralEffectHelper.Hash01`.
 pub fn hash01(x: i32, y: i32, seed: i32) -> f32 {
     let mut h: u32 = 2_166_136_261;
