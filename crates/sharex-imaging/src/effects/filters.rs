@@ -4546,7 +4546,15 @@ fn embroidery(s: &RgbaImage, v: &Values) -> RgbaImage {
     let px = pixels(s);
     let levels = 2.max((colors as f32).powf(1.0 / 3.0).ceil() as i32);
     let fabric = v.color("fabric_color");
-    let mut pm = filled_pixmap(w as u32, h as u32, fabric);
+    // `new SKBitmap(w, h, source.ColorType, source.AlphaType)` cleared to the fabric.
+    let mut canvas = new_canvas(w as u32, h as u32);
+    canvas.clear(fabric);
+    let line = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        let mut p = sharex_render::sk_path::SkPath::new();
+        p.move_to(x0, y0);
+        p.line_to(x1, y1);
+        p
+    };
     let (cols, rows) = (w.div_ceil(size), h.div_ceil(size));
     let stroke_w = (size as f32 * 0.15).max(1.0);
     let stroke = Stroke { width: stroke_w, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
@@ -4567,30 +4575,29 @@ fn embroidery(s: &RgbaImage, v: &Values) -> RgbaImage {
                 continue;
             }
             let q = |sum: i64| embroidery_quantize((sum / count) as u8, levels);
-            let color = paint([q(sr), q(sg), q(sb), 255]);
+            let color = [q(sr), q(sg), q(sb), 255];
             let margin = size as f32 * 0.1;
             let (sx, sy) = (x0 as f32 + margin, y0 as f32 + margin);
             let (ex, ey) = (x1 as f32 - margin, y1 as f32 - margin);
-            draw_line(&mut pm, sx, sy, ex, ey, &stroke, &color);
-            draw_line(&mut pm, sx, ey, ex, sy, &stroke, &color);
+            canvas.stroke_path(&line(sx, sy, ex, ey), &stroke, color, true);
+            canvas.stroke_path(&line(sx, ey, ex, sy), &stroke, color, true);
         }
     }
     if v.bool("show_grid") {
         let c = |v: u8| (v as i32 - 30).clamp(0, 255) as u8;
-        let mut grid = paint([c(fabric[0]), c(fabric[1]), c(fabric[2]), 80]);
-        grid.anti_alias = false;
-        let line = Stroke { width: 1.0, ..Default::default() };
+        let grid = [c(fabric[0]), c(fabric[1]), c(fabric[2]), 80];
+        let thin = Stroke { width: 1.0, ..Default::default() };
         let (wf, hf) = (w as f32, h as f32);
         for gx in 0..=cols {
             let x = (gx * size).min(w - 1) as f32;
-            draw_line(&mut pm, x, 0.0, x, hf, &line, &grid);
+            canvas.stroke_path(&line(x, 0.0, x, hf), &thin, grid, false);
         }
         for gy in 0..=rows {
             let y = (gy * size).min(h - 1) as f32;
-            draw_line(&mut pm, 0.0, y, wf, y, &line, &grid);
+            canvas.stroke_path(&line(0.0, y, wf, y), &thin, grid, false);
         }
     }
-    from_pixmap(&pm)
+    from_canvas(&canvas)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
