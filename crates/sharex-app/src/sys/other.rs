@@ -73,3 +73,8 @@ pub fn set_foreground(_native_handle: isize) {}
 pub fn wheel_lines_per_notch() -> f32 {
     if cfg!(target_os = "macos") { 1.0 } else { 3.0 }
 }
+
+/// Whether the taskbar is light; the tray follows the system theme here, so `None`.
+pub fn light_taskbar() -> Option<bool> {
+    None
+}

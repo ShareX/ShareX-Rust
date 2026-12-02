@@ -6,6 +6,8 @@
 //! Used by the Screen color picker job (`TaskHelpers.OpenScreenColorPicker`: copy the color's text and say so) and by
 //! the color pickers' screen button (`ColorPickerPanel.OnScreenColorPickerClick`).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::ruler::{layer_bounds, pixels_per_point};
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, BorderStyle, Bounds, ClipboardItem, Context,
@@ -177,7 +179,7 @@ struct Preview {
 
 /// The size of `InfoText`: its widest line up to `MaxWidth`, and its lines (wrapped ones counted too).
 fn measure_info(text: &str, window: &Window, theme: &Theme) -> (f32, f32) {
-    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
+    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(theme.font_family) };
     let line_height = INFO_FONT_SIZE * theme.line_height;
     let mut width: f32 = 0.0;
     let mut lines = 0.0;
@@ -240,7 +242,7 @@ fn preview_element(preview: Preview, theme: &Theme) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap(px(PREVIEW_SPACING))
-        .child(div().flex_none().size(px(SWATCH)).rounded(px(4.0)).border_1().border_color(hsla(p.border)).bg(hsla(rgb(preview.color))))
+        .child(div().flex_none().size(px(SWATCH)).rounded(px(4.0)).scaled_border(1.0).border_color(hsla(p.border)).bg(hsla(rgb(preview.color))))
         .child(
             div()
                 .max_w(px(INFO_MAX_WIDTH))
@@ -260,7 +262,7 @@ fn preview_element(preview: Preview, theme: &Theme) -> impl IntoElement {
         .p(px(PREVIEW_PADDING))
         .rounded(px(8.0))
         .bg(hsla(p.background_main))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .shadow(vec![gpui::BoxShadow {
             color: hsla(Rgba8::argb(0x66000000)),
@@ -269,13 +271,14 @@ fn preview_element(preview: Preview, theme: &Theme) -> impl IntoElement {
             spread_radius: px(0.0),
             inset: false,
         }])
-        .font_family(theme.font_family)
+        .text_font(theme.font_family)
         .line_height(gpui::relative(theme.line_height))
         .child(content.child(row))
 }
 
 impl Render for ScreenColorPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let entity: Entity<Self> = cx.entity();
         let theme = Theme::get(cx).clone();
         let preview = self.slots.get(&window.window_handle().window_id()).and_then(|(monitor, _)| {

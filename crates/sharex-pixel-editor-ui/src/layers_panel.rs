@@ -2,6 +2,7 @@
 //! indent of nested layers, a thumbnail or a group's fold and folder, the name, badges, the lock), dragged to reorder
 //! and with a menu on a right press, and the buttons below.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -323,6 +324,7 @@ impl PixelEditorWindow {
                         .items_center()
                         .child(
                             controls::icon_button(("px-layer-fold", id.0 as usize), tr(s::Layers_ToggleGroup), if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }, 10.0, (22.0, 20.0), false)
+                                .tip_styled(tr(s::Layers_ToggleGroup), chrome::tooltip_style())
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     if let Some(sprite) = v.editor.sprite_mut()
@@ -343,7 +345,7 @@ impl PixelEditorWindow {
                         .relative()
                         .flex_none()
                         .size(px(THUMB))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(if is_active { Rgba8::rgb(0xFFFFFF) } else { c::GUTTER }))
                         .overflow_hidden()
                         .flex()
@@ -373,7 +375,7 @@ impl PixelEditorWindow {
                         .flex_none()
                         .h(px(ROW))
                         .px(px(2.0))
-                        .border_b_1()
+                        .scaled_border_b(1.0)
                         .border_color(hsla(c::GUTTER))
                         .flex()
                         .items_center()

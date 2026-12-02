@@ -5,6 +5,7 @@
 //! arrows move it. Save stores the list (`GeneralSettings.ToastWindowButtons`); Cancel, Escape or a click beside the
 //! editor drop the changes.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::{Pages, Target};
 use gpui::{
@@ -180,7 +181,7 @@ impl Pages {
     }
 }
 
-/// A `Button.compact` with an icon 7px before its text (Add..., Remove).
+/// A `Button.compact` with an icon 7px before its text (Add..., Remove): [`sharex_ui::fields::icon_label`].
 fn icon_text_button(id: &'static str, glyph: &'static str, label: &'static str, enabled: bool, p: &sharex_theme::Palette) -> gpui::Stateful<gpui::Div> {
     let fg = sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest;
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
@@ -188,9 +189,7 @@ fn icon_text_button(id: &'static str, glyph: &'static str, label: &'static str, 
         .px(px(10.0))
         .flex()
         .items_center()
-        .gap(px(7.0))
-        .child(button_icon(glyph, 14.0, false, enabled, p))
-        .child(div().text_color(hsla(fg)).child(label))
+        .child(sharex_ui::fields::icon_label(7.0, |size| button_icon(glyph, size, false, enabled, p), div().text_color(hsla(fg)).child(sharex_ui::rounded_text::rounded_text(label))))
 }
 
 /// A 32 x 32 arrow button with its tooltip (Move up, Move down).
@@ -201,7 +200,7 @@ fn arrow_button(id: &'static str, glyph: &'static str, tip: &'static str, enable
         .items_center()
         .justify_center()
         .child(button_icon(glyph, 16.0, false, enabled, p))
-        .tip(tip)
+        .button_tip_if_enabled(enabled, tip)
 }
 
 fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -289,7 +288,7 @@ fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &
         .overflow_y_scroll()
         .track_scroll(&scroll)
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(p.background_main))
         .flex()
@@ -356,7 +355,7 @@ fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &
         // The buttons end 22 above the bottom edge (measured).
         .pb(px(20.0))
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(8.0))
         .flex()

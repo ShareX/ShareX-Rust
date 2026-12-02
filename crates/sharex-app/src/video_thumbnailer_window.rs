@@ -4,10 +4,12 @@
 //! `sharex_tools::video_thumbnailer` on a background thread; the options are the task's tools settings
 //! (`VideoThumbnailOptions`), saved as they change. Created thumbnails are uploaded with the task when Upload is on.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths, FocusHandle,
+    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths, FocusHandle,
     FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
@@ -21,7 +23,7 @@ use sharex_tools::video_thumbnailer::{self as thumbs, Location, Options};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::{button_icon, button_text, ButtonContent};
 use sharex_ui::form::{combo_list_weighted, switch_row};
-use sharex_ui::{dialog, fields, hsla, icon, Theme};
+use sharex_ui::{dialog, fields, hsla, Theme};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -78,7 +80,7 @@ pub fn show(task: TaskSettings, cx: &mut App) {
     }
     save_options(&task, &options, cx);
     // Width 900, Height 650, MinWidth 760, MinHeight 580, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(650.0)), cx);
     let title = SharedString::from(tr(t::VideoThumbnailerWindow_ShareX_Video_Thumbnailer));
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -258,14 +260,11 @@ impl VideoThumbnailerWindow {
             .iter()
             .map(|n| {
                 let value = n.clamp(n.get(&options)).to_string();
-                cx.new(|cx| {
-                    let state = InputState::new(window, cx).default_value(value);
-                    if *n == Number::MaxWidth { state.placeholder(tr(t::VideoThumbnailerWindow_0_keeps_original_size)) } else { state }
-                })
+                cx.new(|cx| InputState::new(window, cx).default_value(value))
             })
             .collect();
         let suffix = cx.new(|cx| InputState::new(window, cx).default_value(options.filename_suffix.clone()));
-        let custom_folder = cx.new(|cx| InputState::new(window, cx).default_value(options.custom_output_directory.clone()).placeholder(tr(t::VideoThumbnailerWindow_Choose_an_output_folder)));
+        let custom_folder = cx.new(|cx| InputState::new(window, cx).default_value(options.custom_output_directory.clone()));
         let mut subscriptions: Vec<Subscription> = Number::ALL
             .iter()
             .zip(&numbers)
@@ -332,7 +331,7 @@ impl VideoThumbnailerWindow {
         if self.busy {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::VideoThumbnailerWindow_Select_video_dialog).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::video_thumbnailer_types()).title(tr(t::VideoThumbnailerWindow_Select_video_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             if let Some(path) = paths.into_iter().next() {
@@ -347,7 +346,7 @@ impl VideoThumbnailerWindow {
         if self.busy {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr(t::VideoThumbnailerWindow_Select_output_folder_dialog).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().start_folder_opt(sharex_ui::open_dialog::existing_folder(&self.options.custom_output_directory)).title(tr(t::VideoThumbnailerWindow_Select_output_folder_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             if let Some(path) = paths.into_iter().next() {
@@ -458,42 +457,41 @@ impl VideoThumbnailerWindow {
         let index = Number::ALL.iter().position(|n| *n == number).unwrap_or(0);
         let state = self.numbers[index].clone();
         let step = |up: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step(number, up, window, cx));
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
-            div()
-                .id(SharedString::from(format!("{id}-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(enabled, |d| d.hover(move |s| s.bg(hover)))
-                .child(icon(key, 24.0, p.text))
-        };
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let ((min, max), value) = (number.range(), number.get(&self.options));
+        let (can_up, can_down) = (enabled && value < max, enabled && value > min);
         fields::text_box(p)
             .flex_1()
             .min_w_0()
             .h(px(40.0))
             .pr(px(0.0))
             .when(!enabled, |d| d.opacity(0.5))
-            .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().disabled(!enabled), number.label()).text_center(), &state)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .mr(px(8.0))
+                    .relative()
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().disabled(!enabled), number.label()).text_center(), &state))
+                    // The maximum width's placeholder, centred over the text as the centred `TextBox` draws it.
+                    .children(if number == Number::MaxWidth { fields::watermark(&state, tr(t::VideoThumbnailerWindow_0_keeps_original_size), 0.0, cx).map(|w| w.justify_center()) } else { None }),
+            )
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", i::CHEVRON_UP, false).when(enabled, |d| d.on_click(step(true))))
-                    .child(spin("down", i::CHEVRON_DOWN, true).when(enabled, |d| d.on_click(step(false)))),
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-up")), true, can_up, p, step(true)))
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-down")), false, can_down, p, step(false))),
             )
             .into_any_element()
     }
 
-    fn text_input(&self, state: &Entity<InputState>, name: &'static str, p: &Palette) -> gpui::AnyElement {
+    fn text_input(&self, state: &Entity<InputState>, name: &'static str, placeholder: Option<&'static str>, p: &Palette, cx: &App) -> gpui::AnyElement {
         fields::text_box(p)
             .flex_1()
             .min_w_0()
             .h(px(40.0))
+            .relative()
             .child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name), state)))
+            .children(placeholder.and_then(|text| fields::watermark(state, text, 8.0, cx)))
             .into_any_element()
     }
 
@@ -561,7 +559,7 @@ impl VideoThumbnailerWindow {
 }
 
 pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 pub(crate) fn heading(text: &'static str, p: &Palette) -> gpui::Div {
@@ -579,6 +577,7 @@ fn text_button(id: &'static str, label: &'static str, enabled: bool, p: &Palette
 
 impl Render for VideoThumbnailerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.busy;
@@ -601,7 +600,7 @@ impl Render for VideoThumbnailerWindow {
             .child(row(Number::Count.label(), 125.0, self.numeric(Number::Count, true, &p, cx)))
             .child(row(tr(t::VideoThumbnailerWindow_Image_format), 125.0, self.combo(OpenCombo::Format, &p, window, cx)))
             .child(row(Number::MaxWidth.label(), 125.0, self.numeric(Number::MaxWidth, true, &p, cx)))
-            .child(row(tr(t::VideoThumbnailerWindow_Filename_suffix), 125.0, self.text_input(&self.suffix, tr(t::VideoThumbnailerWindow_Filename_suffix), &p)))
+            .child(row(tr(t::VideoThumbnailerWindow_Filename_suffix), 125.0, self.text_input(&self.suffix, tr(t::VideoThumbnailerWindow_Filename_suffix), None, &p, cx)))
             .child(self.switch("vt-random", tr(t::VideoThumbnailerWindow_Choose_a_random_frame_for_each_thumbnail), o.random_frame, true, |o, v| o.random_frame = v, &p, cx));
 
         let custom = o.output_location == ThumbnailLocationType::CustomFolder;
@@ -618,7 +617,7 @@ impl Render for VideoThumbnailerWindow {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(self.text_input(&self.custom_folder, tr(t::VideoThumbnailerWindow_Choose_an_output_folder), &p))
+                        .child(self.text_input(&self.custom_folder, tr(t::VideoThumbnailerWindow_Choose_an_output_folder), Some(tr(t::VideoThumbnailerWindow_Choose_an_output_folder)), &p, cx))
                         .child(text_button("vt-browse-folder", tr(t::VideoThumbnailerWindow_Browse), idle, &p).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.browse_folder(w, cx))))),
                 )
             })
@@ -676,7 +675,7 @@ impl Render for VideoThumbnailerWindow {
             .gap(px(8.0))
             .text_color(hsla(button_text(ButtonContent::TextBlock, can_start, &p).rest))
             .child(button_icon(i::IMAGES, 13.0, false, can_start, &p))
-            .child(div().font_family(theme.font_family).font_weight(FontWeight::NORMAL).child(label))
+            .child(div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(label))
             .when(can_start, |d| d.on_click(cx.listener(|this, _, _, cx| this.start(cx))));
         let track = if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) };
         let fraction = self.progress.0 as f32 / self.progress.1.max(1) as f32;
@@ -704,7 +703,7 @@ impl Render for VideoThumbnailerWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

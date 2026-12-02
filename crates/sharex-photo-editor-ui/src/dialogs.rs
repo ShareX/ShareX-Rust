@@ -5,9 +5,11 @@
 //! Each opens after the current update over its owner, centred on it and as tall as its content, and calls back once
 //! with the answer when it closes, however it closes (the window's close button and Escape cancel).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, AnyElement, AnyView, AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, FontWeight, Global, IntoElement, KeyDownEvent,
+    div, px, AnyElement, AnyView, AnyWindowHandle, App, AppContext, Context, FocusHandle, FontWeight, Global, IntoElement, KeyDownEvent,
     ParentElement, Render, SharedString, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use gpui::{InteractiveElement, StatefulInteractiveElement};
@@ -332,6 +334,7 @@ impl PromptForm {
 
 impl Render for PromptForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         // `AttachedToVisualTree`: `Focus()` and `SelectAll()`.
         if !std::mem::replace(&mut self.focused, true) {
             match &self.area {
@@ -363,12 +366,12 @@ impl Render for PromptForm {
                 .bg(hsla(c::FIELD))
                 .text_color(hsla(c::TEXT))
                 .flex()
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(if focused { accent } else { c::FIELD_BORDER }))
                 .px(px(5.0))
                 .py(px(2.0))
                 .relative()
-                .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(1.0)).border_1().border_color(hsla(accent))))
+                .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(1.0)).scaled_border(1.0).border_color(hsla(accent))))
                 .child(sharex_ui::text_menu::frame(true))
                 .child(
                     div()
@@ -397,7 +400,7 @@ impl Render for PromptForm {
             .text_color(hsla(c::TEXT))
             .flex()
             .items_center()
-            .map(|d| if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)) })
+            .map(|d| if focused { d.scaled_border(2.0).border_color(hsla(accent)).px(px(4.0)) } else { d.scaled_border(1.0).border_color(hsla(c::FIELD_BORDER)).px(px(5.0)) })
             .child(sharex_ui::text_menu::input(
                 gpui::component::Sizable::with_size(sharex_ui::fields::input(&self.input), gpui::component::Size::XSmall).h(px(16.0)),
                 &self.input,
@@ -429,7 +432,7 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
     let owner_native = native::native_handle(owner);
     let owner_rect = native::window_rect(owner);
     let display = owner.display(cx).map(|d| d.id());
-    let bounds = Bounds::centered(display, gpui::size(px(width), px(140.0)), cx);
+    let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, gpui::size(px(width), px(140.0)), cx);
     let caption = SharedString::from(title);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -638,18 +641,19 @@ pub fn pill_button(id: impl Into<gpui::ElementId>, text: String, primary: bool, 
         .whitespace_nowrap();
     if primary {
         base.bg(sharex_ui::accent_gradient(&p))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.accent_border))
             .text_color(hsla(p.accent_foreground))
             .hover(|s| s.bg(hsla(p.accent_start)))
             .child(text)
     } else {
-        base.border_2().border_color(hsla(c::SECONDARY_BORDER)).text_color(hsla(c::TEXT)).hover(|s| s.border_color(hsla(c::SECONDARY_BORDER_HOVER))).child(text)
+        base.scaled_border(2.0).border_color(hsla(c::SECONDARY_BORDER)).text_color(hsla(c::TEXT)).hover(|s| s.border_color(hsla(c::SECONDARY_BORDER_HOVER))).child(text)
     }
 }
 
 impl Render for DialogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = sharex_theme::photo_editor::palette(&theme.palette);
         let line_height = theme.line_height;
@@ -690,7 +694,7 @@ impl Render for DialogView {
             .when_some(self.root.clone(), |d, root| d.track_focus(&root))
             .size_full()
             .bg(hsla(c::CHROME))
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(12.0))
             .line_height(gpui::relative(line_height))
             .text_color(hsla(c::TEXT))

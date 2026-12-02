@@ -6,11 +6,13 @@
 //! open one to the front. Escape closes the topmost of the reset question, the item editor and the window; Delete
 //! removes the selected preset; a double click edits it.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::actions_toolbar_editor::{move_item, remove_at, toolbar_button};
 use crate::state::AppState;
 use gpui::component::input::InputState;
 use gpui::{
-    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable,
+    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable,
     FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
 };
@@ -118,7 +120,7 @@ pub fn open(cx: &mut App) {
     }
     let title = SharedString::from(tr(m::QuickTaskMenuEditorWindow_Title));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(760.0), px(640.0)), cx))),
+        window_bounds: Some(WindowBounds::Windowed(sharex_ui::window_place::centered(None, size(px(760.0), px(640.0)), cx))),
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(620.0), px(500.0))),
         app_id: Some("ShareX".into()),
@@ -199,8 +201,7 @@ impl QuickTaskMenuEditor {
     /// `ShowItemEditor`: the preset's values (or a new preset's), with the menu text focused and selected.
     fn open_editor(&mut self, editing: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let task = editing.and_then(|i| presets(cx).get(i).cloned()).unwrap_or_default();
-        let placeholder = name_placeholder(task.after_capture_tasks, task.after_upload_tasks);
-        let name = cx.new(|cx| InputState::new(window, cx).default_value(task.name.clone().unwrap_or_default()).placeholder(placeholder));
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(task.name.clone().unwrap_or_default()));
         name.update(cx, |state, cx| {
             state.focus(window, cx);
             state.select_all(window, cx);
@@ -225,12 +226,11 @@ impl QuickTaskMenuEditor {
         self.changed(cx);
     }
 
-    /// A task's check box changed: the editor's tasks and the menu text's placeholder follow.
-    fn set_tasks(&mut self, change: impl FnOnce(&mut ItemEditor), window: &mut Window, cx: &mut Context<Self>) {
+    /// A task's check box changed: the editor's tasks change, and the menu text's placeholder (drawn from them at each
+    /// render, as a `fields::watermark`) follows.
+    fn set_tasks(&mut self, change: impl FnOnce(&mut ItemEditor), cx: &mut Context<Self>) {
         let Some(editor) = &mut self.editor else { return };
         change(editor);
-        let placeholder = name_placeholder(editor.capture, editor.upload);
-        editor.name.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
         cx.notify();
     }
 
@@ -284,7 +284,7 @@ impl QuickTaskMenuEditor {
             .min_h_0()
             .overflow_y_scroll()
             .bg(hsla(p.background_main))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .flex()
             .flex_col()
@@ -369,7 +369,7 @@ impl QuickTaskMenuEditor {
                 .min_w_0()
                 .p(px(10.0))
                 .bg(hsla(p.control_background))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .rounded(px(5.0))
                 .flex()
@@ -384,8 +384,8 @@ impl QuickTaskMenuEditor {
             .map(|(n, (flag, _))| {
                 let (flag, view) = (*flag, cx.entity());
                 // `CheckBox.task-option`: margin 0,1.
-                sharex_ui::form::check_box(("quick-task-capture", n), after_capture_task_description(flag), editor.capture.contains(flag), true, &p, move |on, window, cx| {
-                    view.update(cx, |v, cx| v.set_tasks(|e| e.capture.set(flag, on), window, cx));
+                sharex_ui::form::check_box(("quick-task-capture", n), after_capture_task_description(flag), editor.capture.contains(flag), true, &p, move |on, _, cx| {
+                    view.update(cx, |v, cx| v.set_tasks(|e| e.capture.set(flag, on), cx));
                 })
             })
             .collect();
@@ -394,8 +394,8 @@ impl QuickTaskMenuEditor {
             .enumerate()
             .map(|(n, (flag, _))| {
                 let (flag, view) = (*flag, cx.entity());
-                sharex_ui::form::check_box(("quick-task-upload", n), after_upload_task_description(flag), editor.upload.contains(flag), true, &p, move |on, window, cx| {
-                    view.update(cx, |v, cx| v.set_tasks(|e| e.upload.set(flag, on), window, cx));
+                sharex_ui::form::check_box(("quick-task-upload", n), after_upload_task_description(flag), editor.upload.contains(flag), true, &p, move |on, _, cx| {
+                    view.update(cx, |v, cx| v.set_tasks(|e| e.upload.set(flag, on), cx));
                 })
             })
             .collect();
@@ -412,7 +412,12 @@ impl QuickTaskMenuEditor {
                     .gap(px(3.0))
                     .child(div().line_height(px(18.0)).font_weight(FontWeight::NORMAL).child(menu_text))
                     // `TextBox.form-control`: at least 32 high, padding 8,4.
-                    .child(sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&editor.name, cx), true, &p).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&editor.name).w_full(), menu_text), &editor.name)))
+                    .child(
+                        sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&editor.name, cx), true, &p)
+                            .relative()
+                            .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&editor.name).w_full(), menu_text), &editor.name))
+                            .children(sharex_ui::fields::watermark(&editor.name, name_placeholder(editor.capture, editor.upload), 8.0, cx)),
+                    )
                     .child(hint(tr(m::QuickTaskMenuEditorWindow_MenuTextHint), &p)),
             )
             .child(
@@ -428,7 +433,7 @@ impl QuickTaskMenuEditor {
             .max_h(window.viewport_size().height.min(px(600.0)))
             .p(px(16.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(8.0))
             .flex()
@@ -477,7 +482,7 @@ impl QuickTaskMenuEditor {
             .w(px(420.0))
             .p(px(18.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(8.0))
             .flex()
@@ -536,6 +541,7 @@ impl Focusable for QuickTaskMenuEditor {
 
 impl Render for QuickTaskMenuEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let count = presets(cx).len();
@@ -554,27 +560,35 @@ impl Render for QuickTaskMenuEditor {
             })
         };
         // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4, column spacing 6.
+        let widths = window.use_keyed_state("quick-task-menu-editor-toolbar", cx, |_, _| sharex_ui::layout_round::Measured::default()).read(cx).clone();
         let toolbar = div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
             .flex()
             .gap(px(6.0))
-            .child(toolbar_button("add", i::PLUS, tr(m::QuickTaskMenuEditorWindow_Add), true, &p).on_click(cx.listener(|v, _, w, cx| v.open_editor(None, w, cx))))
-            .child(toolbar_button("edit", i::SETTINGS, tr(m::QuickTaskMenuEditorWindow_Edit), has_selection, &p).when(has_selection, |d| {
-                d.on_click(cx.listener(|v, _, w, cx| {
-                    let selected = v.selection(cx);
-                    v.open_editor(selected, w, cx);
-                }))
-            }))
-            .child(toolbar_button("remove", i::TRASH, tr(m::QuickTaskMenuEditorWindow_Remove), has_selection, &p).when(has_selection, |d| d.on_click(cx.listener(|v, _, _, cx| v.remove(cx)))))
-            .child(square("move-up", i::CHEVRON_UP, tr(m::QuickTaskMenuEditorWindow_MoveUp), can_up, -1))
-            .child(square("move-down", i::CHEVRON_DOWN, tr(m::QuickTaskMenuEditorWindow_MoveDown), can_down, 1))
+            // `Grid ColumnSpacing="6"`: each column starts at the widths and spacings before it, rounded.
+            .child(div().flex().children(widths.row(
+                vec![
+                    toolbar_button("add", i::PLUS, tr(m::QuickTaskMenuEditorWindow_Add), true, &p).on_click(cx.listener(|v, _, w, cx| v.open_editor(None, w, cx))).into_any_element(),
+                    toolbar_button("edit", i::SETTINGS, tr(m::QuickTaskMenuEditorWindow_Edit), has_selection, &p).when(has_selection, |d| {
+                        d.on_click(cx.listener(|v, _, w, cx| {
+                            let selected = v.selection(cx);
+                            v.open_editor(selected, w, cx);
+                        }))
+                    }).into_any_element(),
+                    toolbar_button("remove", i::TRASH, tr(m::QuickTaskMenuEditorWindow_Remove), has_selection, &p).when(has_selection, |d| d.on_click(cx.listener(|v, _, _, cx| v.remove(cx)))).into_any_element(),
+                    square("move-up", i::CHEVRON_UP, tr(m::QuickTaskMenuEditorWindow_MoveUp), can_up, -1).into_any_element(),
+                    square("move-down", i::CHEVRON_DOWN, tr(m::QuickTaskMenuEditorWindow_MoveDown), can_down, 1).into_any_element(),
+                ],
+                6.0,
+                sharex_ui::border::scale(),
+            )))
             .child(div().flex_1())
             .child(toolbar_button("reset", i::RESET, tr(m::QuickTaskMenuEditorWindow_Reset), true, &p).on_click(cx.listener(|v, _, _, cx| {
                 v.confirm_reset = true;
@@ -607,7 +621,7 @@ impl Render for QuickTaskMenuEditor {
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             // The global `TextBlock` style: `Text.Secondary`.

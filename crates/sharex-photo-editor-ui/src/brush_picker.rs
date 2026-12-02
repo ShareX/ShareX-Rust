@@ -1,6 +1,7 @@
 //! `OptionsBuilder.BrushPicker`: the brush tools' preset button (the tip over its size, a chevron) and its flyout with
 //! the Size and Hardness rows and the presets.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -333,7 +334,7 @@ impl PhotoEditorWindow {
                         }))
                         .p(px(crate::options_bar::FLYOUT_PADDING))
                         .rounded(px(3.0))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(c::GUTTER))
                         .bg(hsla(c::MENU))
                         .text_size(px(12.0))
@@ -358,7 +359,7 @@ impl PhotoEditorWindow {
 
 /// The width of `text` in the editor's 12px font.
 pub(crate) fn text_width(text: &str, family: &'static str, window: &mut Window) -> f32 {
-    let font = gpui::font(family);
+    let font = sharex_ui::fonts::font(family);
     let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().shape_line(gpui::SharedString::from(text.to_owned()), px(12.0), &[run], None).width)
 }

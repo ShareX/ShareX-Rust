@@ -21,6 +21,8 @@
 //!   box presses it (`WithAccessKey`); the letters are underlined once Alt has been pressed, until the next click.
 //! - `on_closed` runs once, however the box goes, or at once when it can't open, so whatever waits on it goes on.
 
+use crate::border::ScaledBorder;
+use crate::fonts::TextFont as _;
 use crate::native;
 use crate::scroll_bar::ScrollBarExt;
 use crate::size_to_content::{fit_window, measure, Fit, Placement};
@@ -300,7 +302,7 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
     });
     let display = owner.as_ref().and_then(|o| o.display);
     // `Width="480"`; the height follows the content once it is laid out.
-    let bounds = Bounds::centered(display, gpui::size(px(480.0), px(160.0)), cx);
+    let bounds = crate::window_place::centered_on_owner(owner.as_ref().and_then(|o| o.rect), display, gpui::size(px(480.0), px(160.0)), cx);
     let caption = SharedString::from(mb.caption.clone());
     let options = window_options(bounds, display, caption.clone());
     let owner_info = owner.as_ref().map(|o| (o.handle, o.platform, o.rect));
@@ -502,12 +504,16 @@ impl MessageBoxView {
 
 impl Render for MessageBoxView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let lh = theme.line_height;
         let height = self.height.clone();
         let fit = self.fit.clone();
         let placement = if self.owner.is_some() { Placement::CenterOwner(self.owner_rect) } else { Placement::CenterScreen };
+        // Margins, paddings and spacings rounded to device pixels as Avalonia rounds them (22px at 125% is 28, not 27).
+        let scale = window.scale_factor();
+        let r = |v: f32| px(crate::layout_round::round(v, scale));
 
         // The message: `Margin="22,22,22,20"`, the 48px icon square (radius 8, `Background.Panel`, a 24px icon) in an
         // `Auto` column 16px before the text, which keeps the spacing when the icon is hidden. The 14px text is
@@ -517,21 +523,22 @@ impl Render for MessageBoxView {
         });
         let message = div().id("message-box-scroll").max_h(px(420.0)).overflow_y_scroll().child(
             div()
-                .pl(px(22.0))
-                .pr(px(22.0))
-                .pt(px(22.0))
-                .pb(px(20.0))
+                .pl(r(22.0))
+                .pr(r(22.0))
+                .pt(r(22.0))
+                .pb(r(20.0))
                 .flex()
-                .gap(px(16.0))
+                .gap(r(16.0))
                 .child(div().flex_none().children(icon_square))
                 .child(
                     // A `SelectableTextBlock` ([`crate::selectable_text`]): a tab stop (after the buttons, before the
                     // check box) with Fluent's focus adorner over its bounds, a `Text` node for screen readers as the
                     // C# `MessageText` is, and the text can be selected and copied. Enter there still presses the
-                    // default button.
-                    crate::selectable_text::selectable_text("message-box-text", self.mb.text.clone(), window, cx)
+                    // default button. Its lines are the font's own line height apart (no `LineHeight`), unrounded:
+                    // 18.62px for Segoe UI, not 19.
+                    crate::selectable_text::selectable_text_exact_lines("message-box-text", self.mb.text.clone(), window, cx)
                         .text_size(px(14.0))
-                        .line_height(px((14.0 * lh).ceil()))
+                        .line_height(px(14.0 * lh))
                         .flex_1()
                         .min_w_0()
                         .self_center()
@@ -550,7 +557,7 @@ impl Render for MessageBoxView {
             let check = crate::form::check_box_with("message-box-check", self.access_text(text), self.checked, true, &p, move |_, _, cx| {
                 let _ = entity.update(cx, |v, cx| v.toggle(cx));
             });
-            crate::a11y::name(check, text.to_string()).ml(px(8.0))
+            crate::a11y::name(check, text.to_string()).ml(r(8.0))
         });
         let default = self.mb.default_index();
         let buttons = self.mb.buttons.definitions().iter().enumerate().map(|(index, (result, label))| {
@@ -578,19 +585,19 @@ impl Render for MessageBoxView {
         });
         let footer = div()
             .bg(hsla(p.background_toolbar))
-            .border_t_1()
+            .scaled_border_t(1.0)
             .border_color(hsla(p.border))
-            .px(px(14.0))
-            .py(px(12.0))
+            .px(r(14.0))
+            .py(r(12.0))
             .flex()
             .items_center()
-            .gap(px(12.0))
+            .gap(r(12.0))
             .child(div().flex_1().min_w_0().flex().items_center().children(check))
-            .child(div().flex_none().flex().gap(px(8.0)).children(buttons));
+            .child(div().flex_none().flex().gap(r(8.0)).children(buttons));
 
         crate::focus::tab_navigation(div().id("message-box"))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(lh))
             .text_color(hsla(p.text))

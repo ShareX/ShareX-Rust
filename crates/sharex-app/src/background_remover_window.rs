@@ -4,11 +4,13 @@
 //! `sharex_background_remover`, off the UI thread; the options are the task's tools settings
 //! (`ToolsSettingsReference.BackgroundRemoverOptions`), saved as they change.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::comparison_slider::{ComparisonSlider, SliderImage};
 use crate::state::AppState;
 use gpui::{
-    div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, BoxShadow, Context, CursorStyle, Entity, ExternalPaths,
+    div, point, prelude::FluentBuilder, px, size, App, AppContext, BoxShadow, Context, CursorStyle, Entity, ExternalPaths,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
@@ -33,7 +35,7 @@ const NOTIFICATION_DURATION: Duration = Duration::from_millis(2400);
 /// `TaskHelpers.OpenBackgroundRemover`: a new window with the task's options and the models folder.
 pub fn show(task: &TaskSettings, cx: &mut App) {
     // Width 1080, Height 720, MinWidth 760, MinHeight 520, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1080.0), px(720.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1080.0), px(720.0)), cx);
     let title = SharedString::from(tr(t::BackgroundRemoverWindow_ShareX_Background_Remover));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -243,7 +245,7 @@ impl BackgroundRemoverWindow {
         if self.processing {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::BackgroundRemoverViewModel_Select_image_dialog).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).title(tr(t::BackgroundRemoverViewModel_Select_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             if let Some(path) = paths.into_iter().next() {
@@ -487,7 +489,7 @@ impl BackgroundRemoverWindow {
         let text = self.selected_model.and_then(|i| names.get(i).cloned());
         let trigger = sharex_ui::a11y::name(fields::combo("bg-model", text, "", enabled, p), tr(t::BackgroundRemoverWindow_Background_removal_model))
             .font_weight(FontWeight::SEMIBOLD)
-            .tip(tr(t::BackgroundRemoverWindow_Background_removal_model))
+            .tip_if_enabled(enabled, tr(t::BackgroundRemoverWindow_Background_removal_model))
             .when(enabled, |d| {
                 d.on_click(cx.listener(|this, e, _, cx| {
                     if sharex_ui::dismiss::just_closed("bg-model", e) {
@@ -532,7 +534,7 @@ impl BackgroundRemoverWindow {
         let trigger = sharex_ui::a11y::name(fields::combo("bg-device", selected.and_then(|i| names.get(i).cloned()), "", enabled, p), tr(t::BackgroundRemoverWindow_Processing_device))
             .font_weight(FontWeight::SEMIBOLD)
             .min_w(px(88.0))
-            .tip(tr(t::BackgroundRemoverWindow_Processing_device))
+            .tip_if_enabled(enabled, tr(t::BackgroundRemoverWindow_Processing_device))
             .when(enabled, |d| {
                 d.on_click(cx.listener(|this, e, _, cx| {
                     if sharex_ui::dismiss::just_closed("bg-device", e) {
@@ -566,7 +568,7 @@ fn square_button(id: &'static str, key: &'static str, tip: &'static str, enabled
         .items_center()
         .justify_center()
         .child(button_icon(key, 17.0, highlight.is_some(), enabled, p))
-        .tip(tip)
+        .button_tip_if_enabled(enabled, tip)
 }
 
 /// A button with a string, as `Button Content="..."`.
@@ -585,7 +587,7 @@ fn icon_text_button(id: &'static str, key: &'static str, label: &'static str, en
 }
 
 fn panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0))
 }
 
 /// The guide button's pulse: 1.2 s from 40% to full and back.
@@ -597,6 +599,7 @@ fn pulse(elapsed: f32) -> f32 {
 
 impl Render for BackgroundRemoverWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.processing;
@@ -656,7 +659,7 @@ impl Render for BackgroundRemoverWindow {
                     .max_w(px(640.0))
                     .cursor(CursorStyle::PointingHand)
                     .bg(hsla(p.background_popup))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(8.0))
                     .px(px(14.0))
@@ -684,7 +687,7 @@ impl Render for BackgroundRemoverWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

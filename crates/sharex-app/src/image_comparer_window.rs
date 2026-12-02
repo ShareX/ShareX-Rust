@@ -2,6 +2,8 @@
 //! `Controls/ImageComparisonSlider`): two images chosen from files, shown with a slider between them or as the
 //! difference preview, and their similarity. The comparison is `sharex_tools::image_comparer`, run off the UI thread.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Corners, Entity, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -21,7 +23,7 @@ const SAME_COLOR: Rgba8 = Rgba8::rgb(0x10B981);
 /// `TaskHelpers.OpenImageComparer`: a new Image comparer window.
 pub fn show(cx: &mut App) {
     // Width 1180, Height 760, MinWidth 900, MinHeight 600, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1180.0), px(760.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1180.0), px(760.0)), cx);
     let title = SharedString::from(tr(t::ImageComparerWindow_ShareX_Image_Comparer));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -71,12 +73,7 @@ pub struct ImageComparerWindow {
 impl ImageComparerWindow {
     /// `SelectImageAsync`: the file picker, then the image, then the comparison.
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(t::ImageComparerViewModel_Select_image_dialog).replace("{0}", &(index + 1).to_string()).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).title(tr(t::ImageComparerViewModel_Select_image_dialog).replace("{0}", &(index + 1).to_string())), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -132,7 +129,7 @@ impl ImageComparerWindow {
             .flex_1()
             .min_w_0()
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .p(px(12.0))
@@ -166,7 +163,8 @@ impl ImageComparerWindow {
 }
 
 impl Render for ImageComparerWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let similarity = match &self.comparison {
@@ -177,7 +175,7 @@ impl Render for ImageComparerWindow {
         let radio = |id: &'static str, key, mode: Mode, cx: &mut Context<Self>| {
             let label = tr(key);
             let view = cx.entity().downgrade();
-            form::radio_button(id, label, form::RadioContent::Text, div().font_family(sharex_ui::fonts::INTER).text_size(px(14.0)).font_weight(FontWeight::NORMAL).child(label), self.mode == mode, &p, move |_, cx| {
+            form::radio_button(id, label, form::RadioContent::Text, div().text_font(sharex_ui::fonts::INTER).text_size(px(14.0)).font_weight(FontWeight::NORMAL).child(label), self.mode == mode, &p, move |_, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.mode = mode;
                     cx.notify();
@@ -186,7 +184,7 @@ impl Render for ImageComparerWindow {
         };
         let header = div()
             .bg(hsla(p.background_toolbar))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .px(px(16.0))
             .py(px(12.0))
@@ -204,13 +202,13 @@ impl Render for ImageComparerWindow {
             (Some(_), Mode::Slider) => body.child(div().absolute().inset(px(12.0)).child(self.slider.clone())),
             (Some(r), Mode::DiffView) => body.child(div().absolute().inset(px(12.0)).child(Self::diff_view(r.diff.clone(), r.comparison.diff.dimensions()))),
         };
-        let main = div().flex_1().min_h_0().flex().flex_col().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().child(header).child(body);
+        let main = div().flex_1().min_h_0().flex().flex_col().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().child(header).child(body);
         div()
             .id("image-comparer")
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

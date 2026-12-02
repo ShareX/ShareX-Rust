@@ -8,6 +8,8 @@
 //!
 //! A left press on the preview shows its image in the image viewer (`ImageViewerWindowIntegration.ShowImage`).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::tasks::TaskItem;
 use gpui::{
@@ -255,7 +257,7 @@ pub fn show(task: TaskItem, upload_ms: Option<u128>, auto_close: bool, cx: &mut 
     let mut parser = crate::upload_info::new_parser();
     let formats = create_formats(&UploadInfo { task: &task, upload_ms }, &custom, &mut parser, &exists);
     let title = SharedString::from(title(&task, &exists));
-    let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
@@ -551,7 +553,7 @@ impl AfterUploadWindow {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .font_family("Cascadia Mono")
+                            .text_font("Cascadia Mono")
                             .text_size(px(12.0))
                             .tip(text.clone())
                             .child(item.text.clone()),
@@ -717,7 +719,7 @@ impl AfterUploadWindow {
 
 /// `Border.panel-card`: the panel background, a 1px border and radius 6.
 fn panel_card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 /// `Stretch="Uniform"`: the largest rectangle with the image's aspect ratio inside `area`, centred.
@@ -733,6 +735,7 @@ pub fn uniform(area: Bounds<Pixels>, width: f32, height: f32) -> Bounds<Pixels> 
 
 impl Render for AfterUploadWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let format_count = self.formats.len();
         let formats_pointer = sharex_ui::list_item::pointer("after-upload-formats", |k| k.parse::<usize>().is_ok_and(|i| i < format_count), window, cx);
         let theme = Theme::get(cx).clone();
@@ -758,7 +761,7 @@ impl Render for AfterUploadWindow {
             }))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             // The window's `TextBlock`s: SemiBold in the secondary text color.

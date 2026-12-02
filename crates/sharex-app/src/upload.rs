@@ -6,7 +6,7 @@
 
 use crate::state::AppState;
 use crate::tasks::TaskItem;
-use gpui::App;
+use gpui::{AnyWindowHandle, App};
 use sharex_core::settings::{ApplicationConfig, TaskSettings};
 use sharex_core::task_helpers::TaskMetadata;
 use sharex_core::{AfterCaptureTasks, AfterUploadTasks, NotificationSound, TaskJob, TaskStatus};
@@ -43,7 +43,8 @@ pub fn destinations(task: &TaskSettings) -> Destinations {
 fn config_for(task: &TaskSettings, config: &UploadersConfig) -> UploadersConfig {
     let mut config = config.clone();
     if task.override_custom_uploader && !config.custom_uploaders_list.is_empty() {
-        let index = task.custom_uploader_index.clamp(0, config.custom_uploaders_list.len() as i32 - 1);
+        // `CustomFileUploaderService.CreateUploader`: `BetweenOrDefault(0, Count - 1)` takes uploader 0 for an index out of range.
+        let index = if (0..config.custom_uploaders_list.len() as i32).contains(&task.custom_uploader_index) { task.custom_uploader_index } else { 0 };
         config.custom_image_uploader_selected = index;
         config.custom_text_uploader_selected = index;
         config.custom_file_uploader_selected = index;
@@ -152,6 +153,21 @@ pub enum Payload {
 /// (`Stop()`), and "Don't show this message again." sets the limit to 0. A download that uploads finishes first, as
 /// `DownloadFromURL` runs before `DoUploadJob`, so the downloaded file gets the same check and Before upload window.
 pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
+    start_over(item_id, payload, job, task, file_path, metadata, None, cx);
+}
+
+/// [`start`] with an optional source `owner` window for any large-file confirmation prompt.
+#[allow(clippy::too_many_arguments)]
+pub fn start_over(
+    item_id: u64,
+    payload: Payload,
+    job: TaskJob,
+    task: TaskSettings,
+    file_path: Option<PathBuf>,
+    metadata: TaskMetadata,
+    owner: Option<AnyWindowHandle>,
+    cx: &mut App,
+) {
     // The task is preparing, and can be stopped, from here on, also while a window below waits for an answer.
     prepare(item_id, cx);
     if downloads_first(&payload)
@@ -168,7 +184,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
     if let (Some(size), Some(limit)) = (size, limit)
         && size > limit
     {
-        let answer = crate::upload_confirmation_window::ask(crate::upload_confirmation_window::Kind::LargeFile, cx);
+        let answer = crate::upload_confirmation_window::ask_over(crate::upload_confirmation_window::Kind::LargeFile, owner, cx);
         cx.spawn(async move |cx| {
             let answer = answer.recv().await.unwrap_or_default();
             cx.update(|cx| {
@@ -263,6 +279,7 @@ fn stop_before_upload(item_id: u64, cx: &mut App) {
         t.status = TaskStatus::Stopped;
         t.upload_cancel = None;
     }
+    crate::tasks::release_image(item_id, cx);
     crate::main_window::refresh(cx);
 }
 
@@ -679,6 +696,7 @@ fn finish(
     let item = item.clone();
     delete_captured_file(delete_file.as_ref(), item.file_path.as_deref(), succeeded);
     if cancelled {
+        crate::tasks::release_image(item_id, cx);
         crate::main_window::refresh(cx);
         return;
     }
@@ -720,6 +738,7 @@ fn finish(
             crate::after_upload_window::show(item.clone(), Some(elapsed), advanced.auto_close_after_upload_form, cx);
         }
     }
+    crate::tasks::release_image(item_id, cx);
     crate::main_window::refresh(cx);
 }
 
@@ -803,6 +822,83 @@ mod tests {
         assert_eq!((c.ftp_selected_image, c.ftp_selected_text, c.ftp_selected_file), (0, 0, 0));
         // No accounts: nothing to select.
         assert_eq!(config_for(&task, &UploadersConfig::default()).ftp_selected_image, 0);
+    }
+
+    #[test]
+    fn config_for_applies_custom_uploader_override_with_zero_fallback() {
+        let config = UploadersConfig {
+            custom_uploaders_list: vec![Default::default(), Default::default(), Default::default()],
+            custom_image_uploader_selected: 2,
+            custom_text_uploader_selected: 1,
+            custom_file_uploader_selected: 2,
+            custom_url_shortener_selected: 1,
+            custom_url_sharing_service_selected: 2,
+            ..Default::default()
+        };
+        let custom_fields = |c: &UploadersConfig| {
+            (
+                c.custom_image_uploader_selected,
+                c.custom_text_uploader_selected,
+                c.custom_file_uploader_selected,
+                c.custom_url_shortener_selected,
+                c.custom_url_sharing_service_selected,
+            )
+        };
+
+        // Override disabled: existing selections stay unchanged.
+        let off = TaskSettings { override_custom_uploader: false, custom_uploader_index: 1, ..Default::default() };
+        assert_eq!(custom_fields(&config_for(&off, &config)), (2, 1, 2, 1, 2));
+
+        // Empty list: existing selections stay unchanged.
+        let empty = UploadersConfig {
+            custom_image_uploader_selected: 2,
+            custom_text_uploader_selected: 1,
+            custom_file_uploader_selected: 2,
+            custom_url_shortener_selected: 1,
+            custom_url_sharing_service_selected: 2,
+            ..Default::default()
+        };
+        let on = TaskSettings { override_custom_uploader: true, custom_uploader_index: 1, ..Default::default() };
+        assert_eq!(custom_fields(&config_for(&on, &empty)), (2, 1, 2, 1, 2));
+
+        // In-range index: sets all 5 custom uploader selections.
+        assert_eq!(custom_fields(&config_for(&on, &config)), (1, 1, 1, 1, 1));
+
+        // Out-of-range negative and high indices fall back to 0 (not len - 1).
+        for bad in [-1, 3, 99] {
+            let t = TaskSettings { override_custom_uploader: true, custom_uploader_index: bad, ..Default::default() };
+            assert_eq!(custom_fields(&config_for(&t, &config)), (0, 0, 0, 0, 0), "index {bad}");
+        }
+    }
+
+    #[test]
+    fn config_for_applies_ftp_override_with_zero_fallback_across_all_fields() {
+        let config = UploadersConfig {
+            ftp_account_list: vec![Default::default(), Default::default(), Default::default()],
+            ftp_selected_image: 2,
+            ftp_selected_text: 1,
+            ftp_selected_file: 2,
+            ..Default::default()
+        };
+        let ftp_fields = |c: &UploadersConfig| (c.ftp_selected_image, c.ftp_selected_text, c.ftp_selected_file);
+
+        // Override disabled: existing selections stay unchanged.
+        let off = TaskSettings { override_ftp: false, ftp_index: 1, ..Default::default() };
+        assert_eq!(ftp_fields(&config_for(&off, &config)), (2, 1, 2));
+
+        // Empty list: existing selections stay unchanged.
+        let empty = UploadersConfig { ftp_selected_image: 2, ftp_selected_text: 1, ftp_selected_file: 2, ..Default::default() };
+        let on = TaskSettings { override_ftp: true, ftp_index: 1, ..Default::default() };
+        assert_eq!(ftp_fields(&config_for(&on, &empty)), (2, 1, 2));
+
+        // Valid index: sets all 3 FTP selections.
+        assert_eq!(ftp_fields(&config_for(&on, &config)), (1, 1, 1));
+
+        // Out-of-range negative and high indices fall back to 0.
+        for bad in [-1, 3, 7] {
+            let t = TaskSettings { override_ftp: true, ftp_index: bad, ..Default::default() };
+            assert_eq!(ftp_fields(&config_for(&t, &config)), (0, 0, 0), "index {bad}");
+        }
     }
 
     #[test]

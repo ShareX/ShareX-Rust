@@ -237,6 +237,8 @@ impl EditorView {
         let mut editor = Editor::new(image, options);
         editor.set_text_measure(Box::new(EngineMeasure));
         editor.set_cursor_images(Box::new(crate::cursors::cursor_image));
+        // Where the wallpaper lookup is slow (Linux), start it now so it is ready when picked (`MainViewModel`).
+        sharex_capture::prewarm_desktop_wallpaper();
         Self {
             toolbar_layout,
             editor,
@@ -1811,6 +1813,7 @@ impl Focusable for EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         crate::text_box::sync_text_box(self, window, cx);
@@ -2274,12 +2277,13 @@ impl crate::text_box::TextBoxHost for EditorView {
 }
 
 impl EditorView {
-    /// While a new text is typed, the canvas grows right and down so the text stays on it (`OnLiveTextEditorBoundsChanged`).
+    /// While a text is typed, the canvas grows right and down so the text stays on it (`OnLiveTextEditorBoundsChanged`).
+    /// ShareX grows it for a new text; an edited text grows with its text here too, so it grows the canvas as well.
     pub(crate) fn live_text_expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.editor.options.auto_expand_canvas {
             return;
         }
-        let Some(id) = self.editor.creating_text() else { return };
+        let Some(id) = self.editor.editing_text() else { return };
         let Some(a) = self.editor.document.find(id) else { return };
         let sharex_annotate::Kind::Text { text, style } = &a.kind else { return };
         let (w, h) = sharex_render::text_natural_size(text, style, a.stroke_width);

@@ -10,6 +10,7 @@ mod report;
 #[cfg(feature = "routes-ui")]
 pub use report::{show_migration_report, MigrationReportSection, MigrationReportView};
 
+use sharex_ui::border::ScaledBorder;
 use gpui::{div, px, App, FontWeight, ParentElement, Styled, Window};
 use sharex_theme::Palette;
 use sharex_ui::controls::{text_button_frame, ButtonContent};
@@ -32,7 +33,7 @@ pub(crate) fn close(window: &mut Window, cx: &mut App) {
 /// 1px border, radius 6.
 #[cfg_attr(not(feature = "routes-ui"), allow(dead_code))]
 pub(crate) fn card(p: &Palette) -> gpui::Div {
-    div().relative().mx(px(18.0)).my(px(14.0)).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0))
+    div().relative().mx(px(18.0)).my(px(14.0)).bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 /// `Button.compact`: at least `min_width` wide, padding 14,5, 40px tall like ShareX's buttons; the primary one is

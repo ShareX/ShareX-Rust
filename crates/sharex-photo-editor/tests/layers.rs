@@ -557,22 +557,18 @@ fn directwrite_variation(name: &str) -> (u8, usize) {
         "family/Calibri/31" => (51, 27),
         "simulated/lucida_italic" => (21, 1),
         "simulated/lucida_bold_italic_faux_italic" => (11, 1),
+        // The plain "#" of Segoe UI Emoji next to colour glyphs: one C# batch matched this exactly, the next drew three
+        // edge pixels of it differently (#1025).
+        "colour/mixed" => (21, 12),
         _ => (0, 0),
     }
 }
 
-/// The largest channel difference and the most channels that may differ where Skia fills outlines, measured. Faux
-/// bold glyphs are made from DirectWrite's outlines with the port of Skia's scan converters and match exactly. Text
-/// drawn from paths is filled by tiny-skia, which supersamples: exact where Skia supersamples too (faux bold and
-/// aliased glyphs, which have many points for their size), off where Skia uses its analytic anti-aliasing (#732).
-fn glyph_outline_tolerance(name: &str) -> (u8, usize) {
-    match name {
-        "path/smooth/257" => (79, 1123),
-        "path/faux_italic/250" => (63, 1162),
-        "transform/perspective" => (48, 164),
-        "simulated/impact_bold_path" => (63, 855),
-        _ => (0, 0),
-    }
+/// The largest channel difference and the most channels that may differ where Skia fills outlines, measured: none.
+/// Faux bold glyphs are made from DirectWrite's outlines with the port of Skia's scan converters, and text drawn from
+/// paths (above 256 px or through perspective) is filled as Skia's `drawPath` fills it (#1025).
+fn glyph_outline_tolerance(_name: &str) -> (u8, usize) {
+    (0, 0)
 }
 
 fn produce_paths() -> String {

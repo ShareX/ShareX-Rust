@@ -143,12 +143,12 @@ fn personal_folder_preview(cx: &App) -> std::path::PathBuf {
 
 /// `OnBrowsePersonalFolderClick`: picks a folder and puts it in the text box.
 fn browse_personal_folder(cx: &mut App) {
-    browse_folder(set_personal_path_text, cx);
+    browse_folder(tr(m::ApplicationSettingsWindow_ChooseShareXPersonalFolderPath), set_personal_path_text, cx);
 }
 
-/// `PickFolderAsync`: asks for a folder and hands its path to `set`.
-fn browse_folder(set: fn(String, &mut App), cx: &mut App) {
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+/// `PickFolderAsync`: asks for a folder with the picker's `title` and hands its path to `set`.
+fn browse_folder(title: impl Into<gpui::SharedString>, set: fn(String, &mut App), cx: &mut App) {
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(title), cx);
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await {
             if let Some(folder) = paths.into_iter().next() {
@@ -296,6 +296,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         Row::button(tr(m::ApplicationSettingsWindow_EditQuickTaskMenu), |_, cx| crate::quick_task_menu_editor::open(cx)),
                     ],
                 )
+                // `StackPanel Spacing="6"`, where the other cards keep 4.
+                .spacing(6.0)
                 .label_width(220.0),
             ]
             .into_iter()
@@ -422,7 +424,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                             |v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v,
                             vec![(
                                 tr(m::ApplicationSettingsWindow_Browse).into(),
-                                std::rc::Rc::new(|_, cx| browse_folder(|v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v, cx)),
+                                std::rc::Rc::new(|_, cx| browse_folder(tr(m::ApplicationSettingsWindow_ChooseScreenshotsFolderPath), |v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v, cx)),
                             )],
                         ),
                         // `AttachFilenamePatternMenu`: each with the variables it can use.
@@ -546,6 +548,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
             title: tr(m::ApplicationSettingsWindow_Print).into(),
             cards: vec![Card::untitled(vec![
                 other_check(m::ApplicationSettingsWindow_DontShowImagePrintSettingsDialog, "DontShowPrintSettingsDialog", false),
+                Row::button(tr(m::ApplicationSettingsWindow_ImagePrintSettings), show_image_print_settings),
                 Row::check(
                     tr(m::ApplicationSettingsWindow_DontShowWindowsPrintDialog),
                     |cx| !AppState::get(cx).config.other_bool("PrintSettings.ShowPrintDialog", true),
@@ -690,6 +693,15 @@ pub fn pages(cx: &App) -> Vec<Page> {
         }
     }
     pages
+}
+
+/// `ApplicationSettingsViewModel.ShowImagePrintSettings`: captures the active monitor and opens the Print window in
+/// preview-only mode as a modal dialog of Application settings.
+fn show_image_print_settings(window: &mut gpui::Window, cx: &mut App) {
+    let task = AppState::get(cx).config.default_task_settings.clone();
+    let Some(image) = crate::jobs::capture_active_monitor(&task) else { return };
+    let settings = crate::print::PrintSettings::load(&AppState::get(cx).config);
+    crate::print_window::show(std::sync::Arc::new(image), settings, true, Some(window.window_handle()), cx);
 }
 
 /// The open Application settings window: opening it again brings it to the front (`ApplicationSettingsIntegration.Show`).

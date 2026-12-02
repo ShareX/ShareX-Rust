@@ -4,6 +4,8 @@
 //! and picking from the screen or the clipboard. The logic is `sharex_tools::color_picker` and
 //! `sharex_imaging::color_convert`.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -37,7 +39,7 @@ pub fn show(task: &TaskSettings, cx: &mut App) {
     let recent_selected = tools.color_picker_options.recent_colors_selected;
     let screen_options = tools.screen_color_picker_options;
     // Width 790, SizeToContent height, not resizable, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(790.0), px(620.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(790.0), px(620.0)), cx);
     let title = SharedString::from(tr(h::ColorPickerWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -242,6 +244,8 @@ pub struct ColorPickerWindow {
     area: Option<AreaImages>,
     /// A press on the box (`false`) or the slider (`true`) being dragged.
     drag: Option<bool>,
+    /// The palette panel's two rows (the radio buttons and the colors), for the Grid's `RowSpacing="10"` (#1087).
+    palette_rows: sharex_ui::layout_round::Measured,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -277,6 +281,7 @@ impl ColorPickerWindow {
             copy_menu: None,
             area: None,
             drag: None,
+            palette_rows: Default::default(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -610,7 +615,7 @@ impl ColorPickerWindow {
             .flex()
             .items_center()
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover))
@@ -635,7 +640,7 @@ impl ColorPickerWindow {
     }
 
     /// A label over its box (`StackPanel Spacing="4"`), both centred.
-    fn field(&self, field: Field, p: &Palette, cx: &App) -> gpui::Div {
+    fn field(&self, field: Field, l: &Layout, p: &Palette, cx: &App) -> gpui::Div {
         let state = self.input(field);
         let readonly = field == Field::Name;
         let frame = fields::text_box(p).w_full().relative().child(form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p));
@@ -648,17 +653,18 @@ impl ColorPickerWindow {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .child(label(field.label()))
+            .gap(px(l.field_gap))
+            .child(label(field.label(), l))
             .child(frame.child(div().flex_1().min_w_0().child(input)))
     }
 
-    fn fields_row(&self, fields: &[Field], p: &Palette, cx: &App) -> gpui::Div {
-        div().flex().gap(px(8.0)).children(fields.iter().map(|f| self.field(*f, p, cx)))
+    /// A row of the right panel `height` high, its fields at the top (`StackPanel`s stretched by the Grid).
+    fn fields_row(&self, fields: &[Field], height: f32, l: &Layout, p: &Palette, cx: &App) -> gpui::Div {
+        div().h(px(height)).flex().items_start().gap(px(8.0)).children(fields.iter().map(|f| self.field(*f, l, p, cx)))
     }
 
     /// The Current and Previous previews: 40 high on the small checkerboard, rounded 4.
-    fn preview(&self, id: &'static str, label: &'static str, color: Option<[u8; 4]>, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+    fn preview(&self, id: &'static str, label: &'static str, color: Option<[u8; 4]>, l: &Layout, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let base = p.checker_base;
         let alt = p.checker_alt;
         let frame = div()
@@ -688,11 +694,11 @@ impl ColorPickerWindow {
                 .inset_0(),
             )
             .when_some(color, |d, c| d.child(div().absolute().inset_0().rounded(px(4.0)).bg(hsla(rgba8(c)))))
-            .child(div().absolute().inset_0().rounded(px(4.0)).border_1().border_color(hsla(p.border)))
+            .child(div().absolute().inset_0().rounded(px(4.0)).scaled_border(1.0).border_color(hsla(p.border)))
             .when(id == "color-previous", |d| {
                 d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.swap_previous(window, cx)))
             });
-        div().flex_1().min_w_0().flex().flex_col().gap(px(4.0)).child(self::label(label)).child(frame)
+        div().flex_1().min_w_0().flex().flex_col().gap(px(l.field_gap)).child(self::label(label, l)).child(frame)
     }
 
     fn palette_panel(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -704,7 +710,7 @@ impl ColorPickerWindow {
         let radio = |id: &'static str, key, recent: bool, cx: &mut Context<Self>| {
             let label = tr(key);
             // A string `Content`: Avalonia's default font, Inter 14 Regular.
-            form::radio_button(id, label, form::RadioContent::Text, div().font_family(sharex_ui::fonts::INTER).text_size(px(14.0)).font_weight(FontWeight::NORMAL).child(label), self.recent_selected == recent, p, {
+            form::radio_button(id, label, form::RadioContent::Text, div().text_font(sharex_ui::fonts::INTER).text_size(px(14.0)).font_weight(FontWeight::NORMAL).child(label), self.recent_selected == recent, p, {
                 let view = cx.entity().downgrade();
                 move |_, cx| {
                     let _ = view.update(cx, |this, cx| this.set_palette(recent, cx));
@@ -719,18 +725,16 @@ impl ColorPickerWindow {
                 .child(div().size(px(19.0)).rounded(px(3.0)).bg(hsla(rgba8(c))))
                 .on_click(cx.listener(move |this, _, window, cx| this.pick(c, window, cx)))
         }));
-        tool_panel(p)
-            .w(px(370.0))
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(div().flex().gap(px(8.0)).child(radio("palette-recent", h::ColorPickerWindow_Recent_colors, true, cx)).child(radio(
-                "palette-standard",
-                h::ColorPickerWindow_Standard_colors,
-                false,
-                cx,
-            )))
-            .child(swatches)
+        let radios = div().flex().gap(px(8.0)).child(radio("palette-recent", h::ColorPickerWindow_Recent_colors, true, cx)).child(radio(
+            "palette-standard",
+            h::ColorPickerWindow_Standard_colors,
+            false,
+            cx,
+        ));
+        // `RowSpacing="10"`: at 125% the colors start at 52.5, which Avalonia rounds to 52, and the panel's desired
+        // height up to 53 (#1087).
+        let rows = self.palette_rows.column(vec![radios.into_any_element(), swatches.into_any_element()], 10.0, false, sharex_ui::border::scale());
+        tool_panel(p).w(px(370.0)).flex().flex_col().children(rows)
     }
 
     fn icon_button(&self, id: &'static str, key: &'static str, tip: &'static str, p: &Palette, on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> impl IntoElement {
@@ -743,7 +747,7 @@ impl ColorPickerWindow {
             .items_center()
             .justify_center()
             .child(button_icon(key, 16.0, false, true, p))
-            .tip(tip)
+            .button_tip(tip)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)))
     }
 
@@ -757,36 +761,80 @@ impl ColorPickerWindow {
     }
 }
 
-/// A label over a box (`TextBlock FontWeight="Normal"`, centred). Avalonia lays the rows out 72px apart (40px boxes,
-/// `RowSpacing="9"`, `Spacing="4"`), which with its rounding comes to an 18px label and 10px between the rows.
-fn label(text: &'static str) -> gpui::Div {
-    div().w_full().h(px(18.0)).text_center().font_weight(FontWeight::NORMAL).child(text)
+/// A label over a box (`TextBlock FontWeight="Normal"`, centred), one text line high.
+fn label(text: &'static str, l: &Layout) -> gpui::Div {
+    div().w_full().h(px(l.label)).text_center().font_weight(FontWeight::NORMAL).child(text)
 }
 
-/// The rows of the right panel, as measured (see [`label`]).
-const ROW_GAP: f32 = 10.0;
+/// The two panels' rows as Avalonia lays them out at a scale (#1087), in logical pixels. Each panel is a `Grid` of `Auto`
+/// rows in a `tool-panel`, and the two sit side by side in one row, so the shorter one is stretched to the taller one's
+/// height and its `Grid` hands the difference to its rows a device pixel each ([`sharex_ui::layout_round::grid_tracks`]).
+/// At 100% the right panel's rows are 62 (an 18px label, 4, a 40px box) and the left panel is 4px taller, so the first
+/// four rows are 63 and the last 62, 72px apart with `RowSpacing="9"`.
+#[derive(Debug, PartialEq)]
+struct Layout {
+    /// A label's height: one text line, rounded up to device pixels.
+    label: f32,
+    /// Between a label and its box (`Spacing="4"`, from the label's rounded end).
+    field_gap: f32,
+    /// The left panel's rows (the color area, the color mode) and the gap between them.
+    left_rows: [f32; 2],
+    left_gap: f32,
+    /// The right panel's five rows and the gaps before rows 1 to 4.
+    right_rows: [f32; 5],
+    right_gaps: Vec<f32>,
+}
+
+impl Layout {
+    fn new(label: f32, scale: f32) -> Self {
+        use sharex_ui::layout_round::{grid_tracks, stack};
+        let (field_gaps, field) = stack(&[label, 40.0], 4.0, scale);
+        // `RowDefinitions="Auto,Auto" RowSpacing="10"`: the 300px area, the 40px color mode row.
+        let left = [AREA_HEIGHT, 40.0];
+        let (_, left_height) = stack(&left, 10.0, scale);
+        // `RowSpacing="9"`: four rows of fields, then Current, Previous and Copy, each a label over 40px.
+        let right = [field; 5];
+        let (_, right_height) = stack(&right, 9.0, scale);
+        let height = left_height.max(right_height);
+        let left_rows = grid_tracks(&left, height - 10.0, scale);
+        let right_rows = grid_tracks(&right, height - 4.0 * 9.0, scale);
+        let (left_gaps, _) = stack(&left_rows, 10.0, scale);
+        let (right_gaps, _) = stack(&right_rows, 9.0, scale);
+        Self {
+            label,
+            field_gap: field_gaps[0],
+            left_rows: [left_rows[0], left_rows[1]],
+            left_gap: left_gaps[0],
+            right_rows: [right_rows[0], right_rows[1], right_rows[2], right_rows[3], right_rows[4]],
+            right_gaps,
+        }
+    }
+}
 
 /// `Border.tool-panel`.
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 impl Render for ColorPickerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
 
+        let l = Layout::new(form::text_block_line_scaled(13.0), window.scale_factor());
         let left = tool_panel(&p)
             .w(px(370.0))
             .flex_none()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(10.0))
-            .child(self.area(cx))
+            .gap(px(l.left_gap))
+            .child(div().h(px(l.left_rows[0])).flex().items_center().child(self.area(cx)))
             .child(
                 div()
                     .w_full()
+                    .h(px(l.left_rows[1]))
                     .flex()
                     .items_center()
                     .gap(px(10.0))
@@ -814,25 +862,27 @@ impl Render for ColorPickerWindow {
         );
         if let Some(menu) = &self.copy_menu {
             // `Placement="BottomEdgeAlignedRight"`.
-            copy = copy.child(div().absolute().top(px(64.0)).right_0().child(gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
+            copy = copy.child(div().absolute().top(px(l.right_rows[4] + 2.0)).right_0().child(gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
         }
 
+        let (r, g) = (&l.right_rows, &l.right_gaps);
         let right = tool_panel(&p)
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(ROW_GAP))
-            .child(self.fields_row(&[Field::Name, Field::Hex, Field::Decimal], &p, cx))
-            .child(self.fields_row(&[Field::Red, Field::Green, Field::Blue, Field::Alpha], &p, cx))
-            .child(self.fields_row(&[Field::Cyan, Field::Magenta, Field::Yellow, Field::Key], &p, cx))
-            .child(self.fields_row(&[Field::Hue, Field::Saturation, Field::Brightness], &p, cx))
+            .child(self.fields_row(&[Field::Name, Field::Hex, Field::Decimal], r[0], &l, &p, cx))
+            .child(self.fields_row(&[Field::Red, Field::Green, Field::Blue, Field::Alpha], r[1], &l, &p, cx).mt(px(g[0])))
+            .child(self.fields_row(&[Field::Cyan, Field::Magenta, Field::Yellow, Field::Key], r[2], &l, &p, cx).mt(px(g[1])))
+            .child(self.fields_row(&[Field::Hue, Field::Saturation, Field::Brightness], r[3], &l, &p, cx).mt(px(g[2])))
             .child(
                 div()
+                    .h(px(r[4]))
+                    .mt(px(g[3]))
                     .flex()
                     .gap(px(8.0))
-                    .child(self.preview("color-current", tr(h::ColorPickerWindow_Current), Some(self.color), &p, cx))
-                    .child(self.preview("color-previous", tr(h::ColorPickerWindow_Previous), self.has_previous.then_some(self.previous), &p, cx))
+                    .child(self.preview("color-current", tr(h::ColorPickerWindow_Current), Some(self.color), &l, &p, cx))
+                    .child(self.preview("color-previous", tr(h::ColorPickerWindow_Previous), self.has_previous.then_some(self.previous), &l, &p, cx))
                     .child(copy),
             );
 
@@ -849,7 +899,7 @@ impl Render for ColorPickerWindow {
             .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -930,6 +980,32 @@ mod tests {
         assert_eq!(color_from_fields(Field::Decimal, values, ""), Some([1, 2, 3, 255]));
         assert_eq!(color_from_fields(Field::Hex, values, "#0A141E"), Some([10, 20, 30, 255]));
         assert_eq!(color_from_fields(Field::Name, values, ""), None);
+    }
+
+    #[test]
+    fn rows_are_where_avalonia_puts_them() {
+        // The reference's right panel at 100%, 125% and 150% (UI Automation, #1087): the rows' tops from the first, in
+        // device pixels, and their heights. The label line is Segoe UI 13's 17.29px, rounded up.
+        let check = |scale: f32, tops: [f32; 5], rows: [f32; 5], label: f32| {
+            let l = Layout::new(sharex_ui::layout_round::round_up(13.0 * 2724.0 / 2048.0, scale), scale);
+            let dp = |v: f32| (v * scale * 1000.0).round() / 1000.0;
+            assert_eq!(dp(l.label), label);
+            assert_eq!(l.right_rows.map(dp), rows);
+            let mut top = 0.0;
+            let mut got = vec![0.0];
+            for (row, gap) in l.right_rows.iter().zip(&l.right_gaps) {
+                top += row + gap;
+                got.push(dp(top));
+            }
+            assert_eq!(got, tops.to_vec());
+        };
+        check(1.0, [0.0, 72.0, 144.0, 216.0, 288.0], [63.0, 63.0, 63.0, 63.0, 62.0], 18.0);
+        check(1.25, [0.0, 89.0, 178.0, 268.0, 357.0], [78.0; 5], 22.0);
+        check(1.5, [0.0, 106.0, 213.0, 320.0, 426.0], [93.0; 5], 26.0);
+        // The left panel keeps its 300 + 10 + 40 at every scale; at 125% the 12.5 gap rounds to 12 and the panel's
+        // height up to 438.
+        let l = Layout::new(22.0 / 1.25, 1.25);
+        assert_eq!((l.left_gap * 1.25 * 1000.0).round() / 1000.0, 12.0);
     }
 
     #[test]

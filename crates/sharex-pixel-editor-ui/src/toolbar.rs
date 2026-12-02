@@ -1,13 +1,14 @@
 //! `ToolbarControl`: the vertical toolbar with the tool groups (a flyout of the group's tools on a right press or a
 //! held press), one or two columns, and the foreground and background colours with their switch and default buttons.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, StatefulInteractiveElement,
+    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement,
     Styled, Window, anchored, canvas, deferred, div, fill, point, prelude::FluentBuilder, px, size, Bounds,
 };
 use sharex_icons::pixel_editor as icons;
@@ -43,31 +44,6 @@ pub(crate) struct ToolbarState {
     height: Rc<Cell<f32>>,
     flyout: Option<(usize, Entity<sharex_ui::flyout::FlyoutMenu>)>,
     hold: Option<gpui::Task<()>>,
-}
-
-/// A tool's tooltip (`UpdateTip`): its name and shortcut in semibold, then its hint, at most 300 wide.
-struct ToolTip {
-    title: String,
-    hint: String,
-}
-
-impl Render for ToolTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let style = chrome::tooltip_style();
-        div()
-            .max_w(px(300.0))
-            .px(px(style.padding[0]))
-            .py(px(style.padding[1]))
-            .rounded(px(style.radius))
-            .border_1()
-            .border_color(hsla(style.border))
-            .bg(hsla(style.background))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(Rgba8::rgb(0x000000))).child(self.title.clone()))
-            .when(!self.hint.is_empty(), |d| d.child(div().text_color(hsla(Rgba8::rgb(0x404040))).child(self.hint.clone())))
-    }
 }
 
 /// The single column's height (`FitColumns`): the toggle, the buttons, the gaps between sections and before the
@@ -181,8 +157,9 @@ impl PixelEditorWindow {
     fn tool_button(&mut self, index: usize, tools: &[ToolId], current: ToolId, cx: &mut Context<Self>) -> AnyElement {
         let checked = tools.contains(&self.tools.active_id());
         let several = tools.len() > 1;
-        let title = format!("{} ({})", tr(current.title()), current.shortcut());
-        let hint = tr(current.hint()).to_owned();
+        let title = gpui::SharedString::from(format!("{} ({})", tr(current.title()), current.shortcut()));
+        let hint = gpui::SharedString::from(tr(current.hint()).to_owned());
+        let anchor = sharex_ui::tooltip::TipAnchor::default();
         let open = self.toolbar.flyout.as_ref().filter(|(i, _)| *i == index).map(|(_, m)| m.clone());
         let mark = several.then(|| {
             // "M3 0 H4 V4 H0 V3 H1 V2 H2 V1 H3 Z", 3 in from the bottom right.
@@ -211,7 +188,9 @@ impl PixelEditorWindow {
             .justify_center()
             .when(checked, |d| d.bg(hsla(c::SELECTED)))
             .when(!checked, |d| d.hover(|s| s.bg(hsla(c::HOVER))))
-            .tooltip(move |_, cx| cx.new(|_| ToolTip { title: title.clone(), hint: hint.clone() }).into())
+            // `UpdateTip`: the name and shortcut over the hint, `Placement="Right"`, after Avalonia's delay.
+            .tooltip(sharex_ui::tooltip::right_of(&anchor, move |_, cx| sharex_ui::tooltip::titled_body(title.clone(), hint.clone(), &chrome::tooltip_style(), cx)))
+            .tooltip_show_delay(sharex_ui::tooltip::SHOW_DELAY)
             .on_click(cx.listener(move |v, _, _, cx| {
                 v.toolbar.hold = None;
                 if v.toolbar.flyout.is_none() {
@@ -234,7 +213,8 @@ impl PixelEditorWindow {
             // The button has the pointer from the press on (C# captures it), so a release anywhere stops the hold.
             .on_mouse_up_out(MouseButton::Left, cx.listener(|v, _, _, _| v.toolbar.hold = None))
             .child(icon(tool_icon(current), 20.0, c::TEXT))
-            .children(mark);
+            .children(mark)
+            .child(anchor.tracker());
         div()
             .relative()
             .w(px(CELL.0))
@@ -386,13 +366,13 @@ fn swatch(id: &'static str, color: u32, tip: String) -> gpui::Stateful<gpui::Div
     .inset_0();
     let rgba = Rgba8::argb(color);
     sharex_ui::a11y::button(div().id(id), tip.clone())
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(SWATCH_OUTLINE))
         .cursor_pointer()
         .tip_styled(tip, chrome::tooltip_style())
         .child(
             div()
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(Rgba8::rgb(0xFFFFFF)))
                 .child(div().relative().size(px(22.0)).child(checker).child(div().absolute().inset_0().bg(hsla(rgba)))),
         )

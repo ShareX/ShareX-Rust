@@ -1,6 +1,7 @@
 //! The Photo editor's panels in the shared dock ([`crate::dock_view`]): the History panel (`HistoryPanel.cs`), and
 //! what the dock asks of the window (titles, bodies, the menu's texts).
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::dock;
 use crate::dock_view::{DockHost, DockState, DockTexts, LastItem};
@@ -208,7 +209,7 @@ impl PhotoEditorWindow {
             .flex()
             .items_center()
             .justify_center()
-            .border_r_1()
+            .scaled_border_r(1.0)
             .border_color(hsla(SOURCE_BORDER))
             .cursor_pointer()
             .when(is_source, |d| d.child(icon(icons::HISTORY_BRUSH, 16.0, c::TEXT)))

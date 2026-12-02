@@ -3,7 +3,6 @@
 
 use super::record_window::{
     RecordControlAction, RecordControlState, ScreenRecordState, ScreenRecordWindow,
-    ScreenRecordingStatus,
 };
 use super::setup_bar::{self, ScreenRecorderBarWindow};
 use crate::state::AppState;
@@ -14,13 +13,11 @@ use sharex_core::enums::{FFmpegVideoCodec, ScreenRecordOutput, ScreenRecordStart
 use sharex_core::settings::{FFmpegOptions, TaskSettings, TaskSettingsCapture};
 use sharex_core::task_helpers::{self, TaskMetadata};
 use sharex_core::{AfterCaptureTasks, TaskJob, TaskStatus};
-use sharex_icons::app as i;
-use sharex_l10n::{main as m, screen_capture as sc, tr};
+use sharex_l10n::{main as m, tr};
 use sharex_record::{
     PixelRect, RecorderBackend, RecorderCallbacks, RecordingOptions, RecordingResult,
     RecordingTarget,
 };
-use sharex_ui::flyout::FlyoutEntry;
 use sharex_uploaders::DataKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -530,17 +527,19 @@ fn wait_forwarding_events(
     };
     std::thread::scope(|scope| {
         let waiter = scope.spawn(move || recorder.wait());
-        // The runner still holds a sender, so the channel never disconnects: stop when the waiter does.
-        while !waiter.is_finished() {
+        let poll_abort = |aborted: &mut bool| {
             while let Some(Ok(cmd)) = cmd_rx.map(mpsc::Receiver::try_recv) {
-                if cmd == RunnerCommand::Abort
-                    && !aborted
-                    && let Some(handle) = &abort_handle
-                {
-                    handle.abort();
-                    aborted = true;
+                if cmd == RunnerCommand::Abort && !*aborted {
+                    *aborted = true;
+                    if let Some(handle) = &abort_handle {
+                        handle.abort();
+                    }
                 }
             }
+        };
+        // The runner still holds a sender, so the channel never disconnects: stop when the waiter does.
+        while !waiter.is_finished() {
+            poll_abort(&mut aborted);
             match cb_rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(ev) => forward_unless_aborted(ev, aborted),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -550,6 +549,7 @@ fn wait_forwarding_events(
         let result = waiter
             .join()
             .unwrap_or_else(|_| Err(anyhow::anyhow!("the recorder panicked while finishing the recording")));
+        poll_abort(&mut aborted);
         // Events sent just before wait() returned (such as the final 100%).
         while let Ok(ev) = cb_rx.try_recv() {
             forward_unless_aborted(ev, aborted);
@@ -583,66 +583,6 @@ impl Global for ScreenRecordGlobal {}
 pub fn is_recording(cx: &App) -> bool {
     cx.try_global::<ScreenRecordGlobal>()
         .is_some_and(|g| !matches!(g.phase, ActivePhase::Idle))
-}
-
-/// Tray menu entries shown at the top of the tray menu while a recording is active.
-pub fn recording_tray_entries(cx: &App) -> Vec<FlyoutEntry> {
-    let Some(global) = cx.try_global::<ScreenRecordGlobal>() else {
-        return Vec::new();
-    };
-    match &global.phase {
-        ActivePhase::SetupBar(_) => vec![
-            FlyoutEntry::item(tr(m::ScreenRecorderBar_Record), i::CIRCLE_PLAY, |cx| {
-                if let Some(g) = cx.try_global::<ScreenRecordGlobal>()
-                    && let ActivePhase::SetupBar(bar) = g.phase
-                {
-                    let _ = bar.update(cx, |view, window, cx| view.request_record(window, cx));
-                }
-            }),
-            FlyoutEntry::item(tr(m::TaskSettingsWindow_Cancel), i::CLOSE, abort_recording),
-            FlyoutEntry::Separator,
-        ],
-        ActivePhase::Recording { window, .. } => {
-            let status = window
-                .read_with(cx, |view, _| view.state.status)
-                .unwrap_or(ScreenRecordingStatus::Recording);
-            let (start_label, start_icon) = match status {
-                ScreenRecordingStatus::Working
-                | ScreenRecordingStatus::Recording
-                | ScreenRecordingStatus::Paused => (tr(sc::ScreenRecordForm_Stop), i::STOP),
-                _ => (tr(sc::ScreenRecordForm_Start), i::CIRCLE_PLAY),
-            };
-            let (pause_label, pause_icon) = match status {
-                ScreenRecordingStatus::Waiting | ScreenRecordingStatus::Paused => {
-                    (tr(sc::Resume), i::PLAY)
-                }
-                _ => (tr(sc::Pause), i::PAUSE),
-            };
-            let can_restart = matches!(
-                status,
-                ScreenRecordingStatus::Recording | ScreenRecordingStatus::Paused
-            );
-            let mut entries = vec![
-                FlyoutEntry::item(start_label, start_icon, stop_recording),
-                FlyoutEntry::item(pause_label, pause_icon, pause_resume_recording),
-            ];
-            if can_restart {
-                entries.push(FlyoutEntry::item(
-                    tr(sc::ScreenRecordWindow_Restart),
-                    i::RESET,
-                    restart_recording,
-                ));
-            }
-            entries.push(FlyoutEntry::item(
-                tr(sc::ScreenRecordWindow_Abort),
-                i::CLOSE,
-                abort_recording,
-            ));
-            entries.push(FlyoutEntry::Separator);
-            entries
-        }
-        ActivePhase::Idle | ActivePhase::SelectingRegion => Vec::new(),
-    }
 }
 
 /// Toggle entrypoint matching `ScreenRecordManager.StartStopRecording`.
@@ -707,15 +647,6 @@ pub fn pause_resume_recording(cx: &mut App) {
     {
         let window = *window;
         let _ = window.update(cx, |view, _, cx| view.pause_resume(cx));
-    }
-}
-
-/// Restarts the active recording from the tray menu.
-pub fn restart_recording(cx: &mut App) {
-    if let ActivePhase::Recording { window, .. } = &cx.default_global::<ScreenRecordGlobal>().phase
-    {
-        let window = *window;
-        let _ = window.update(cx, |view, win, cx| view.restart(win, cx));
     }
 }
 
@@ -1149,8 +1080,10 @@ fn launch_recording_window_and_runner(
                 }
                 RunnerEvent::Finished(outcome) => {
                     stop_recording_highlighter(cx);
-                    let _ = record_window.update(cx, |_, win, _| win.remove_window());
-                    crate::tray::set_tooltip(&crate::progress_ui::shown_title(cx), cx);
+                    let _ = record_window.update(cx, |view, win, _| {
+                        view.remove_tray();
+                        win.remove_window();
+                    });
                     match outcome {
                         RecordingSessionOutcome::Completed { path, result } => {
                             log::info!(
@@ -2423,6 +2356,133 @@ mod tests {
                 "Finished",
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_abort_during_wait_without_abort_handle_discards_output() {
+        let dir = temp_dir("abort-without-handle");
+        let final_path = dir.join("clip.gif");
+        std::fs::write(&final_path, b"EXISTING").unwrap();
+
+        struct NoAbortHandleRecorder {
+            inner: FakeRecorder,
+            callbacks: RecorderCallbacks,
+            output: PathBuf,
+            abort_sent_rx: mpsc::Receiver<()>,
+        }
+        impl RecorderBackend for NoAbortHandleRecorder {
+            fn prepare(&mut self) -> anyhow::Result<()> {
+                self.inner.prepare()
+            }
+            fn start(&mut self) -> anyhow::Result<()> {
+                self.inner.start()
+            }
+            fn pause(&mut self) -> anyhow::Result<()> {
+                self.inner.pause()
+            }
+            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
+                self.inner.resume(moved)
+            }
+            fn request_stop(&self) {
+                self.inner.request_stop();
+            }
+            fn request_abort(&self) {
+                self.inner.request_abort();
+            }
+            // Deliberately keep the default `abort_handle() == None` implementation.
+            fn wait(&mut self) -> anyhow::Result<RecordingResult> {
+                self.callbacks.emit_encoding_progress(25);
+                // Synchronize deterministically on the test callback queueing `RunnerCommand::Abort`
+                // (no sleep needed: `wait_forwarding_events` polls `cmd_rx` before reading `cb_rx` again).
+                self.abort_sent_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("Abort command queued after 25% progress");
+                self.callbacks.emit_encoding_progress(100);
+                std::fs::write(&self.output, b"NEW_ABORTED_GIF")?;
+                Ok(RecordingResult {
+                    output_path: self.output.clone(),
+                    duration: Duration::from_millis(200),
+                    video_frames: 4,
+                    dropped_video_frames: 0,
+                    audio_discontinuities: 0,
+                    encoder: sharex_record::VideoEncoderInfo {
+                        name: "fake-no-abort-handle".into(),
+                        is_hardware_accelerated: false,
+                        is_gpu_surface_aware: false,
+                    },
+                })
+            }
+            fn is_recording(&self) -> bool {
+                self.inner.is_recording()
+            }
+            fn is_paused(&self) -> bool {
+                self.inner.is_paused()
+            }
+            fn elapsed(&self) -> Duration {
+                self.inner.elapsed()
+            }
+        }
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Stop).unwrap();
+        let (abort_sent_tx, abort_sent_rx) = mpsc::channel();
+        let abort_sent_rx = std::cell::RefCell::new(Some(abort_sent_rx));
+
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: true,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: true,
+            use_native: true,
+        };
+        let session = RecordingSession::new(config, |opts, cbs| {
+            let output = opts.output_path.clone();
+            let inner = FakeRecorder::new(opts, cbs.clone())?;
+            Ok(Box::new(NoAbortHandleRecorder {
+                inner,
+                callbacks: cbs,
+                output,
+                abort_sent_rx: abort_sent_rx.borrow_mut().take().expect("recorder built once"),
+            }))
+        });
+
+        let mut events = Vec::new();
+        let outcome = session.run(&cmd_rx, |ev| match &ev {
+            RunnerEvent::State(s) => events.push(format!("{s:?}")),
+            RunnerEvent::EncodingProgress(p) => {
+                if *p == 25 {
+                    cmd_tx.send(RunnerCommand::Abort).unwrap();
+                    abort_sent_tx.send(()).unwrap();
+                }
+                events.push(format!("{p}%"));
+            }
+            RunnerEvent::Finished(o) => events.push(format!("Finished({o:?})")),
+            _ => {}
+        });
+
+        assert_eq!(outcome, RecordingSessionOutcome::Aborted);
+        assert_eq!(
+            events,
+            vec![
+                "BeforeStart",
+                "AfterStart",
+                "AfterRecordingStart",
+                "RecordingEnd",
+                "Encoding",
+                "25%",
+                "Finished(Aborted)",
+            ]
+        );
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"EXISTING");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "clip.gif")
+            .collect();
+        assert!(leftovers.is_empty(), "temp output left behind: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

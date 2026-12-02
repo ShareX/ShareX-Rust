@@ -1,6 +1,8 @@
 //! The History window (`HistoryWindow.axaml`): a toolbar (search, Advanced, Favorites, Stats, Import, Settings),
 //! the item list with configurable columns, and the preview pane (with the advanced filters above it).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::columns::{ColumnLayout, HistoryColumn, MIN_COLUMN_WIDTH};
 use crate::dialogs::Modal;
 use crate::widgets::{by_value, checkered, combo, empty_state, toolbar_button, watermark};
@@ -91,6 +93,8 @@ pub struct HistoryView {
     pub(crate) kind: WindowSettings,
     /// The thumbnail grid of the Image history window.
     pub(crate) grid: Option<crate::image_grid::Grid>,
+    /// The toolbar's children's widths, for its `ColumnSpacing="6"` (#1087).
+    toolbar_widths: sharex_ui::layout_round::Measured,
     on_save: Rc<dyn Fn(WindowSettings, &mut App)>,
     pub(crate) services: HistoryServices,
     pub(crate) window_handle: AnyWindowHandle,
@@ -242,10 +246,10 @@ fn open_window(
     };
     let common = settings.common();
     let ws = &common.window_state;
-    let mut bounds = gpui::Bounds::centered(None, default_size, cx);
+    let mut bounds = sharex_ui::window_place::centered(None, default_size, cx);
     if common.remember_window_state {
         if ws.size.width > 0 && ws.size.height > 0 {
-            bounds = gpui::Bounds::centered(None, gpui::size(px(ws.size.width as f32), px(ws.size.height as f32)), cx);
+            bounds = sharex_ui::window_place::centered(None, gpui::size(px(ws.size.width as f32), px(ws.size.height as f32)), cx);
         }
         if ws.location.x != 0 || ws.location.y != 0 {
             let origin = gpui::point(px(ws.location.x as f32), px(ws.location.y as f32));
@@ -348,6 +352,7 @@ impl HistoryView {
         };
         let grid = matches!(kind, WindowSettings::Images(_)).then(crate::image_grid::Grid::default);
         let mut view = Self {
+            toolbar_widths: Default::default(),
             db_path,
             settings,
             kind,
@@ -1133,22 +1138,37 @@ impl HistoryView {
     pub(crate) fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let images = self.grid.is_some();
-        // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4; column spacing 6.
+        // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4; column spacing 6, which
+        // Avalonia rounds as each column's offset (7.5 device pixels at 125%: 320, 474.5 -> 474, ...), not each gap.
+        let widths = self.toolbar_widths.clone();
+        // The search box's column is fixed (it may still shrink when the window is too narrow): the gaps take the width
+        // GPUI gives it (a length rounds half toward zero: 312.5 is 312 at 125%), so no measured size depends on them.
+        let search_width = if images { 280.0 } else { 250.0 };
+        let scale = sharex_ui::border::scale();
+        widths.set(0, (search_width * scale - 0.5).ceil() / scale);
+        let gaps = widths.gaps(if images { 5 } else { 6 }, 6.0, sharex_ui::border::scale());
+        let advanced = usize::from(!images);
+        fn spaced<E: Styled + ParentElement>(d: E, column: usize, gaps: &[f32], widths: &sharex_ui::layout_round::Measured) -> E {
+            if column == 0 {
+                return d;
+            }
+            let gap = gaps.get(column - 1).copied().unwrap_or(6.0);
+            d.relative().ml(px(gap)).child(widths.probe(column, true))
+        }
         div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
             .flex()
-            .gap(px(6.0))
-            .child(
+            .child(spaced(
                 // `AutoCompleteBox` (padding 12,7,38,7) with the search icon 12px from the right.
                 div()
-                    .w(px(if images { 280.0 } else { 250.0 }))
+                    .w(px(search_width))
                     .relative()
                     .child(
                         sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(&self.search, cx), true, &p)
@@ -1160,23 +1180,32 @@ impl HistoryView {
                     )
                     .child(div().absolute().right(px(12.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
                     .when(self.popup == Some(Popup::Search), |d| sharex_ui::combo::with_drop_down(d, self.search_popup(cx), 2)),
-            )
-            .when(!images, |d| d.child(
+                0,
+                &gaps,
+                &widths,
+            ))
+            .when(!images, |d| d.child(spaced(
                 toolbar_button("advanced", i::FILTER, tr(s::HistoryWindows_Advanced), self.advanced_visible, true, &p).on_click(cx.listener(|this, _, _, cx| {
                     this.advanced_visible = !this.advanced_visible;
                     this.apply_filter(cx);
                 })),
-            ))
-            .child(
+                1,
+                &gaps,
+                &widths,
+            )))
+            .child(spaced(
                 toolbar_button("favorites", i::STAR, tr(s::HistoryWindows_Favorites), self.settings.favorites, true, &p).on_click(cx.listener(|this, _, _, cx| {
                     this.settings.favorites = !this.settings.favorites;
                     this.notify_settings(cx);
                     this.apply_filter(cx);
                 })),
-            )
-            .child(toolbar_button("stats", i::BAR_CHART, tr(s::HistoryWindows_Stats), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_stats(window, cx))))
-            .child(toolbar_button("import", i::FOLDER_SEARCH, tr(s::HistoryWindows_Import), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_import(window, cx))))
-            .child(toolbar_button("settings", i::SETTINGS, tr(s::HistoryWindows_Settings), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))))
+                advanced + 1,
+                &gaps,
+                &widths,
+            ))
+            .child(spaced(toolbar_button("stats", i::BAR_CHART, tr(s::HistoryWindows_Stats), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_stats(window, cx))), advanced + 2, &gaps, &widths))
+            .child(spaced(toolbar_button("import", i::FOLDER_SEARCH, tr(s::HistoryWindows_Import), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_import(window, cx))), advanced + 3, &gaps, &widths))
+            .child(spaced(toolbar_button("settings", i::SETTINGS, tr(s::HistoryWindows_Settings), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))), advanced + 4, &gaps, &widths))
     }
 
     fn search_popup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1201,9 +1230,16 @@ impl HistoryView {
     }
 
     fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = Theme::get(cx).palette.clone();
+        let theme = Theme::get(cx);
+        let p = theme.palette.clone();
         let fill = self.columns.fill_column();
-        let mut cells = div().relative().h(px(18.0)).w(px(width));
+        // A `TextBlock` line of the 13px text, and the `Padding="10,8"` around it, rounded to device pixels as Avalonia
+        // rounds them at the window's scale: the line is 18, 22 and 26 device pixels at 100%, 125% and 150%, where a
+        // fixed 18 would be 27 at 150% (#1086).
+        let scale = sharex_ui::border::scale();
+        let line = sharex_ui::layout_round::round_up(13.0 * theme.line_height, scale);
+        let pad = |v: f32| px(sharex_ui::layout_round::round(v, scale));
+        let mut cells = div().relative().h(px(line)).w(px(width));
         for (column, x, w) in self.columns.arrange(width) {
             if column == HistoryColumn::Icon {
                 continue;
@@ -1246,10 +1282,10 @@ impl HistoryView {
         }
         div()
             .id("history-header")
-            .px(px(10.0))
-            .py(px(8.0))
+            .px(pad(10.0))
+            .py(pad(8.0))
             .bg(hsla(p.control_background))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(p.text_secondary))
@@ -1364,7 +1400,7 @@ impl HistoryView {
             .flex_col()
             .overflow_hidden()
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .child(self.header(width, cx))
@@ -1495,7 +1531,7 @@ impl HistoryView {
         };
         div()
             .p(px(12.0))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .flex()
             .flex_col()
@@ -1680,7 +1716,7 @@ impl HistoryView {
                 .inset_0()
                 .overflow_hidden()
                 .rounded(px(4.0))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .cursor_pointer()
                 .child(checkered(p.checker_base, p.checker_alt))
@@ -1717,6 +1753,7 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         for img in self.stale_images.drain(..) {
             let _ = window.drop_image(img);
         }
@@ -1781,7 +1818,7 @@ impl Render for HistoryView {
             })
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

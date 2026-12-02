@@ -548,12 +548,24 @@ impl PhotoEditorWindow {
     }
 
     /// `NewFromClipboard`: the clipboard's image as a new document titled "Clipboard", or a message when it has none.
+    /// The clipboard is read on a background thread; the document opens on the UI thread, unless the window is gone.
     fn new_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let image = arboard::Clipboard::new().ok().and_then(|mut c| c.get_image().ok()).and_then(|i| image::RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()));
-        match image {
-            Some(image) => self.open_image(image, Some(tr(s::EditorCommands_Clipboard).to_string()), window, cx),
-            None => self.show_message(tr(s::EditorCommands_ClipboardHasNoImage).to_string(), window, cx),
-        }
+        // It lands only if no newer paste or New from Clipboard began meanwhile.
+        self.clipboard_request += 1;
+        let request = self.clipboard_request;
+        cx.spawn_in(window, async move |this, cx| {
+            let image = crate::clipboard_edits::read_system_image().await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !sharex_core::clipboard_read::is_current(request, this.clipboard_request, &(), &()) {
+                    return;
+                }
+                match image {
+                    Some(image) => this.open_image(image, Some(tr(s::EditorCommands_Clipboard).to_string()), window, cx),
+                    None => this.show_message(tr(s::EditorCommands_ClipboardHasNoImage).to_string(), window, cx),
+                }
+            });
+        })
+        .detach();
     }
 
     /// `NewFromCaptureAsync`: the window out of the way for 250ms, a region or full screen capture through the host,

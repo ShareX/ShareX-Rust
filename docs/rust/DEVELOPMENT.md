@@ -13,15 +13,16 @@ cargo run -p sharex -- --image-editor path/to/image.png    # the standalone Imag
 cargo test --workspace
 ```
 
-A build makes two executables, which ship together in one folder (the C# app's `ShareX.exe` and
-`ShareX_NativeMessagingHost.exe`):
+A build makes three executables, which ship together in one folder (matching C# `ShareX.exe` and
+`ShareX_NativeMessagingHost.exe`, plus the lightweight Linux/cross-platform hotkey trigger client):
 
 - `sharex`: ShareX. `cargo build` builds only this one (`default-members`).
+- `sharex-trigger`: lightweight hotkey trigger client (`cargo build -p sharex-trigger`) that forwards capture jobs, tasks, or files to a running `sharex` instance over `sharex-ipc` without starting GPUI.
 - `sharex-native-messaging-host`: the browser extension's native messaging host (`cargo build -p
   sharex-native-messaging-host`). On Windows its build also puts `host-manifest-chrome.json` and
   `host-manifest-firefox.json` next to the executables; the Integration page registers those files with Chrome and
-  Firefox, and they name the host by its file name. A release builds both (`cargo build --release -p sharex -p
-  sharex-native-messaging-host`) and ships the two executables, the two manifests, `ShareX_File_Icon.ico`, the OCR models in `Models/` (copied there by `sharex-ocr`'s build) and, on Windows, `DirectML.dll` (copied by `ort`, for the Background remover's GPU device).
+  Firefox, and they name the host by its file name. A release builds all binaries (`cargo build --release -p sharex -p
+  sharex-trigger -p sharex-native-messaging-host`) and ships the executables, the two manifests, `ShareX_File_Icon.ico`, the OCR models in `Models/` (copied there by `sharex-ocr`'s build) and, on Windows, `DirectML.dll` (copied by `ort`, for the Background remover's GPU device).
 
 Without `-portable` (or `-sandbox`, which saves nothing) ShareX uses the real personal folder (`Documents/ShareX` or the
 path in `PersonalPath.cfg`) and writes its settings there on exit, like the C# ShareX: use `-portable` while developing.
@@ -77,6 +78,14 @@ A build and its tests don't show what the app looks like, so compare screenshots
 an upgrade. With 0.12.0 everything built and passed while the text in every text box was near black on the dark theme:
 GPUI Kit now paints it in its own theme's colour. `sharex_ui::text_menu::inherit_text_color` gives it back the colour of
 the box around it, and `crates/sharex-ui/tests/text_box_colour.rs` checks that in a headless window.
+
+## Measuring Region Capture startup
+
+`SHAREX_PROFILE_STARTUP=1` logs `startup: <ms> ms <step>` lines from the hotkey or `-RectangleRegion` command to each
+overlay's first frame (`sharex-capture/src/profile.rs`); a launch that starts the capture also logs when its process
+started. On Windows, `pwsh scripts/measure-region-startup.ps1 -Runs 15` measures a running ShareX and `-Cold` a new
+launch each run, in a `-sandbox` ShareX, and prints each step's median, min and max. Build release first. `-Compare`
+measures the debug and the release build and prints their medians side by side.
 
 ## A string that exists only in the Rust app
 
@@ -141,6 +150,27 @@ screenshots by file name and writes composites, zoomed crops and `report.md`; `-
 vertical shift from marking the rest of the window as changed. `publish` posts that report to a pull request from your
 own machine (no CI minutes). A feature is checked when the remaining differences are only antialiasing of identical
 shapes.
+
+### At 125% and 150% on a 100% display (Windows)
+
+Neither app has a scale setting of its own on Windows: GPUI and Avalonia both take the scale from `GetDpiForWindow` and
+`GetDpiForMonitor` (`AVALONIA_GLOBAL_SCALE_FACTOR` is read on X11 only). `SHAREX_DEBUG_SCALE_FACTOR` makes one process
+see every display at another scale without changing the system's settings: a debug build of the Rust app reads it
+(`crates/sharex-ui/src/sys/windows_scale.rs`), and the C# app reads it through a .NET startup hook:
+
+```sh
+dotnet build scripts/scale-override -c Release -o %TEMP%\scale-override
+set SHAREX_DEBUG_SCALE_FACTOR=1.25
+target\debug\sharex.exe -portable -multi ...
+set DOTNET_STARTUP_HOOKS=%TEMP%\scale-override\ScaleOverride.dll
+ShareX.exe -portable -multi ...
+```
+
+Both write the same three answers over the start of `GetDpiForWindow`, `GetDpiForMonitor` and
+`AdjustWindowRectExForDpi`, in that process only (x86-64). The client area is then laid out, rounded and drawn as on a
+real display at that scale; compare client areas (`PrintWindow` with `PW_CLIENTONLY`). The frame Windows draws round a
+window stays at the real scale (16 x 39 at 100% where 125% would be 18 x 47 and 150% 22 x 56), and so do the system's
+own windows (file dialogs, the tray menu) and the cursor. Screen capture sees the wrong scale: don't capture with it.
 
 ## Porting rules
 

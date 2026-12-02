@@ -117,8 +117,7 @@ fn capture_menu(cx: &App, hide: bool) -> Vec<FlyoutEntry> {
 }
 
 fn format_delay(v: f64) -> String {
-    let s = format!("{v:.1}");
-    s.trim_end_matches(".0").to_string()
+    sharex_core::locale::decimal_up_to(v, 1)
 }
 
 /// `BuildWindowMenu`: the visible windows with their icons; one is restored, activated and captured
@@ -795,8 +794,7 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
     let state = AppState::get(cx);
     let uploads = !state.config.disable_upload;
     let hotkeys_disabled = state.config.disable_hotkeys;
-    let mut v = crate::screen_recording::recording_tray_entries(cx);
-    v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Capture), i::CAMERA, |cx| capture_menu(cx, false)));
+    let mut v = vec![FlyoutEntry::parent(tr(m::MainMenuBuilder_Capture), i::CAMERA, |cx| capture_menu(cx, false))];
     if uploads {
         v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
     }

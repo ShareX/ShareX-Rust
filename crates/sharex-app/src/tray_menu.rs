@@ -32,7 +32,8 @@ struct TrayMenuGlobal {
 impl Global for TrayMenuGlobal {}
 
 impl Render for TrayMenuWindow {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let Some(menu) = self.menu.clone() else { return div().id("tray-menu-window") };
         div()
             .id("tray-menu-window")
@@ -64,7 +65,7 @@ pub fn close(cx: &mut App) {
         let _ = handle.update(cx, |view, window, cx| {
             view.menu = None;
             cx.notify();
-            crate::platform::set_window_visible(window, false);
+            crate::platform::set_window_visible(window, false, cx);
         });
     });
 }
@@ -99,7 +100,7 @@ fn create_window(bounds: Bounds<Pixels>, cx: &mut App) -> Option<WindowHandle<Tr
     let result = cx.open_window(options, |window, cx| {
         // A plain popup: no Windows frame or border around the transparent window.
         crate::platform::make_menu_popup(window, false, None, cx);
-        crate::platform::set_window_visible(window, false);
+        crate::platform::set_window_visible(window, false, cx);
         cx.new(|cx| {
             let activation = cx.observe_window_activation(window, |_, window, cx| {
                 if !window.is_window_active() {
@@ -149,6 +150,27 @@ pub fn show_context_menu(
     }
 }
 
+/// Opens a tray icon's own `NativeMenu` at a desktop pixel position, as Avalonia's Windows tray shows it: a
+/// `MenuFlyoutPresenter` ([`FlyoutMenu::menu_flyout`]) in a popup at the pointer. It closes like the tray menu.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn show_tray_icon_menu(physical: (i32, i32), source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, cx: &mut App) {
+    let menu = cx.new(|_| FlyoutMenu::menu_flyout("tray-icon-menu", source, |_, cx| close(cx)).to_window_edges());
+    if let Some(place) = place_at(physical) {
+        open_menu(place, menu, cx);
+    }
+}
+
+/// Draws the open menu again, after what its entries show changed.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn refresh(cx: &mut App) {
+    if !is_open(cx) {
+        return;
+    }
+    if let Some(handle) = cx.default_global::<TrayMenuGlobal>().window {
+        let _ = handle.update(cx, |_, _, cx| cx.notify());
+    }
+}
+
 /// Where the menu window goes: its logical bounds, the menu position in them, and the monitor in desktop pixels.
 type MenuPlace = (Bounds<Pixels>, Point<Pixels>, Option<crate::sys::DesktopRect>);
 
@@ -184,9 +206,9 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
         let native = crate::platform::native_handle(window);
         if native == 0 {
             match physical_rect {
-                Some(rect) => crate::platform::show_popup(window, rect),
+                Some(rect) => crate::platform::show_popup(window, rect, cx),
                 None => {
-                    crate::platform::set_window_visible(window, true);
+                    crate::platform::set_window_visible(window, true, cx);
                     window.activate_window();
                 }
             }

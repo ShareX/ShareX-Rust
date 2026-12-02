@@ -2,6 +2,8 @@
 //! for pixel at 100%. Drag to move, wheel to scale, Ctrl+wheel for opacity, double click to shrink to a preview,
 //! middle click to reset, right click to close; arrow keys move it, Ctrl+C copies it, and a toolbar shows on hover.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::{
     div, img, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, CursorStyle, FocusHandle,
@@ -325,10 +327,14 @@ impl PinnedImage {
         let handle = window.window_handle();
         let options = self.options.clone();
         let owner = crate::platform::owner(window);
+        let owner_rect = crate::platform::window_rect(window);
+        let display = window.display(cx).map(|d| d.id());
         cx.defer(move |cx| {
             crate::pin_to_screen_options::show(
                 options,
                 owner,
+                owner_rect,
+                display,
                 move |options, cx| {
                     let _ = handle.update(cx, |_, window, cx| {
                         let _ = this.update(cx, |view, cx| view.apply_options(options, window, cx));
@@ -446,7 +452,7 @@ impl PinnedImage {
                     .id("pin-toolbar-panel")
                     .p(px(4.0))
                     .bg(hsla(p.background_panel))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(4.0))
                     .cursor(CursorStyle::Arrow)
@@ -462,7 +468,7 @@ impl PinnedImage {
                             .font_weight(FontWeight::NORMAL)
                             .text_color(hsla(p.text))
                             .child(SharedString::from(format!("{}%", self.scale)))
-                            .tip(tr(t::PinToScreenWindow_Reset_scale_and_opacity))
+                            .button_tip(tr(t::PinToScreenWindow_Reset_scale_and_opacity))
                             .on_click(cx.listener(|this, _, window, cx| this.reset(window, cx))),
                     )
                     .child(icon_button("pin-options", i::SETTINGS, tr(t::PinToScreenWindow_Options), p).on_click(cx.listener(|this, _, window, cx| this.open_options(window, cx))))
@@ -482,11 +488,12 @@ fn picker_button(id: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
 
 /// A 34x32 `picker-button` with a 13px icon (it takes the button's font size) and a tooltip.
 fn icon_button(id: &'static str, icon_key: &'static str, tip: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    sharex_ui::a11y::name(picker_button(id, p), tip).w(px(34.0)).child(sharex_ui::controls::button_icon(icon_key, 13.0, false, true, p)).tip(tip)
+    sharex_ui::a11y::name(picker_button(id, p), tip).w(px(34.0)).child(sharex_ui::controls::button_icon(icon_key, 13.0, false, true, p)).button_tip(tip)
 }
 
 impl Render for PinnedImage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         // `OnScalingChanged`: keep the image pixel for pixel on a monitor with another scale. Windows also gives the
         // window its own size for the new scale, sometimes after ours, so whenever the window is not the size the
         // image needs, it is sized again right after this frame.
@@ -519,7 +526,7 @@ impl Render for PinnedImage {
             .size_full()
             .relative()
             .opacity(opacity)
-            .font_family(Theme::get(cx).font_family)
+            .text_font(Theme::get(cx).font_family)
             .text_size(px(13.0))
             .cursor(CursorStyle::OpenHand)
             .on_hover(cx.listener(|this, hovered, _, cx| {
@@ -612,7 +619,7 @@ pub fn pin_from_clipboard(task: TaskSettings, cx: &mut App) {
 
 /// Asks for an image file (`SkiaImageHelpers.LoadImageWithFileDialog`); `None` when none was chosen.
 fn choose_image_file(cx: &mut App, done: impl FnOnce(Option<PathBuf>, &mut App) + 'static) {
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_file_types()), cx);
     cx.spawn(async move |cx| {
         let path = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|paths| paths.into_iter().next());
         let _ = cx.update(|cx| done(path, cx));
@@ -631,7 +638,7 @@ pub fn pin_from_file(task: TaskSettings, cx: &mut App) {
 
 /// `PinToScreenStartupWindow`: choose a region, the clipboard or a file to pin (`TaskHelpers.PinToScreen()`).
 pub fn show_startup(task: TaskSettings, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(560.0), px(210.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(560.0), px(210.0)), cx);
     let title = SharedString::from(tr(t::PinToScreenStartupWindow_ShareX_Pin_to_Screen));
     let options = gpui::WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -671,7 +678,7 @@ impl StartupWindow {
     fn capture_region(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = true;
         self.error = None;
-        crate::platform::set_window_visible(window, false);
+        crate::platform::set_window_visible(window, false, cx);
         let task = self.task.clone();
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
@@ -685,7 +692,7 @@ impl StartupWindow {
                                 Some((image, location)) => this.pin(image, Some(location), window, cx),
                                 None => {
                                     this.error = Some(tr(t::PinToScreenStartupViewModel_No_region_selected).to_string());
-                                    crate::platform::set_window_visible(window, true);
+                                    crate::platform::set_window_visible(window, true, cx);
                                     cx.notify();
                                 }
                             }
@@ -754,7 +761,8 @@ impl StartupWindow {
 }
 
 impl Render for StartupWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let busy = self.busy;
@@ -769,7 +777,7 @@ impl Render for StartupWindow {
                 }
             }))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -787,7 +795,7 @@ impl Render for StartupWindow {
                             .mb(px(12.0))
                             .p(px(12.0))
                             .bg(hsla(p.background_panel))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(4.0))
                             .flex()

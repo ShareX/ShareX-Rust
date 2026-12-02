@@ -6,6 +6,7 @@
 //! panels, timeline and menus that draw it come in the later parts of #125.
 
 use sharex_ui::tooltip::TooltipExt as _;
+use sharex_ui::fonts::TextFont as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -91,6 +92,8 @@ pub struct PixelEditorWindow {
     pub(crate) menu_bar: crate::menus::MenuBarState,
     /// What the editor last put on the clipboard (`EditorCommands._clipboard`).
     pub(crate) clipboard: Option<crate::clipboard::Copied>,
+    /// The number of the last clipboard paste or New from Clipboard; an older one still reading is dropped.
+    pub(crate) clipboard_request: u64,
     /// The command palette while it is open.
     pub(crate) palette: Option<crate::command_palette::Palette>,
     /// Work running behind the busy layer (`RunBusyAsync`).
@@ -213,7 +216,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
     let window_size = size(px(place.width), px(place.height));
     let bounds = match place.origin {
         Some((x, y)) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
-        None => Bounds::centered(display_id, window_size, cx),
+        None => sharex_ui::window_place::centered_with_own_title_bar(display_id, window_size, cx),
     };
     let title = SharedString::from(tr(s::Window_Title));
     let options = WindowOptions {
@@ -263,6 +266,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             toolbar: Default::default(),
             menu_bar: crate::menus::MenuBarState::new(cx),
             clipboard: None,
+            clipboard_request: 0,
             palette: None,
             busy: Default::default(),
             recovery,
@@ -641,7 +645,7 @@ impl PixelEditorWindow {
                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(status))
             }
         };
-        div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(m::STATUS_HEIGHT)).bg(hsla(c::CHROME)).child(bar)
+        div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(sharex_ui::layout_round::round_up(m::STATUS_HEIGHT, window.scale_factor()))).bg(hsla(c::CHROME)).child(bar)
     }
 
     /// The document tabs (`RefreshTabs`): each sprite's name and zoom, the active one lighter with an accent line on
@@ -868,6 +872,7 @@ pub(crate) fn toolbar_width(two_columns: bool) -> f32 {
 
 impl Render for PixelEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         // `LostFocus` of the opacity slider: a dialog opened over the window (drawn with its blocker before the dialog
         // exists) takes the pointer, so an opacity change waiting for its release is recorded at the frame it opens, a
         // step of its own before anything the dialog does. Only then: a message box doesn't stop the window's input
@@ -1035,7 +1040,7 @@ impl Render for PixelEditorWindow {
             .flex()
             .flex_col()
             .bg(hsla(c::GUTTER))
-            .font_family(font)
+            .text_font(font)
             .text_size(px(m::FONT_SIZE))
             .line_height(relative(line_height))
             .font_weight(FontWeight::NORMAL)

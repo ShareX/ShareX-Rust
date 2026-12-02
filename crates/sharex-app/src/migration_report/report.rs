@@ -2,6 +2,7 @@
 //! ([`crate::destination_routes`]) opens it. The dialog parts other windows share stay in [`super`].
 
 use super::{card, close, dialog_button, line_box};
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
     div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -85,7 +86,7 @@ pub fn show_migration_report(report: &MigrationReport, cx: &mut App) {
     // The window grows with its headings and rows up to a cap, like the picker's option list; past that it scrolls.
     let lines = view.sections.iter().map(|s| 1 + s.rows.len()).sum::<usize>() + usize::from(view.empty_message.is_some());
     let height = (210.0 + lines.min(14) as f32 * 30.0).clamp(320.0, 620.0);
-    let bounds = Bounds::centered(None, size(px(640.0), px(height)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(640.0), px(height)), cx);
     let title = SharedString::from(format!("ShareX - {}", view.title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -200,6 +201,7 @@ impl MigrationReportWindow {
 
 impl Render for MigrationReportWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let scroll = sharex_ui::focus::keyed_scroll("migration-report-list", window, cx);
         let theme = Theme::get(cx);
         let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
@@ -208,7 +210,7 @@ impl Render for MigrationReportWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(font_family)
+            .text_font(font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(line_height))
             .font_weight(FontWeight::SEMIBOLD)

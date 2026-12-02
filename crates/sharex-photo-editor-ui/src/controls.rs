@@ -2,6 +2,7 @@
 //! the text field frame, the flat `Button` and `Button.icon`, the `ComboBox` box, the compact `CheckBox` and
 //! `Border.vsep`. The Pixel editor uses them too (it applies the same theme).
 
+use sharex_ui::border::ScaledBorder;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     canvas, div, px, relative, App, Bounds, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -128,7 +129,7 @@ pub fn slider(
             .left(relative(fraction))
             .size(px(THUMB))
             .rounded_full()
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(SLIDER_THUMB_RING))
             .bg(hsla(SLIDER_THUMB)),
     );
@@ -207,7 +208,7 @@ pub fn field(focus: &FocusHandle, window: &Window, cx: &App) -> gpui::Div {
         .flex()
         .items_center()
         .rounded(px(2.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(if focused { p.accent_border } else { c::FIELD_BORDER }))
         .when(!focused, |d| d.hover(|s| s.border_color(hsla(FIELD_BORDER_HOVER))))
         .bg(hsla(c::FIELD))
@@ -235,7 +236,7 @@ pub fn button_frame(id: impl Into<ElementId>, name: impl Into<SharedString>, acc
         .px(px(10.0))
         .py(px(2.0))
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(border))
         .flex()
         .items_center()
@@ -258,7 +259,7 @@ pub fn button_disabled(id: impl Into<ElementId>, text: impl Into<SharedString>) 
         .px(px(10.0))
         .py(px(2.0))
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(gpui::transparent_black())
         .flex()
         .items_center()
@@ -299,7 +300,7 @@ fn frame_without_hover(id: impl Into<ElementId>) -> gpui::Stateful<gpui::Div> {
         .flex_none()
         .min_h(px(22.0))
         .rounded(px(2.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(c::FIELD_BORDER))
         .bg(hsla(c::FIELD))
         .text_size(px(12.0))
@@ -374,7 +375,7 @@ fn combo(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32
 /// the options bar's and the dialogs' checked labels are 255, unchecked ones the text colour).
 pub fn check_box(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
     let label: SharedString = label.into();
-    let boxed = div().flex_none().size(px(20.0)).rounded(px(2.0)).border_1().flex().items_center().justify_center();
+    let boxed = div().flex_none().size(px(20.0)).rounded(px(2.0)).scaled_border(1.0).flex().items_center().justify_center();
     let boxed = if checked {
         // The glyph draws about 12 wide (`CheckGlyph` 12 in a 16 `Viewbox`); the icon set's check has room round it.
         boxed.bg(hsla(CHECKED)).border_color(hsla(CHECKED)).child(icon(sharex_icons::app::CHECK, 16.0, CHECK_GLYPH))
@@ -400,7 +401,7 @@ pub fn check_box(id: impl Into<ElementId>, label: impl Into<SharedString>, check
 /// checked, Fluent's disabled accent fill. It takes no click.
 pub fn check_box_disabled(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool) -> gpui::Stateful<gpui::Div> {
     let label: SharedString = label.into();
-    let boxed = div().flex_none().size(px(20.0)).rounded(px(2.0)).border_1().flex().items_center().justify_center();
+    let boxed = div().flex_none().size(px(20.0)).rounded(px(2.0)).scaled_border(1.0).flex().items_center().justify_center();
     let boxed = if checked {
         boxed.bg(hsla(CHECKED_DISABLED)).border_color(hsla(CHECKED_DISABLED)).child(icon(sharex_icons::app::CHECK, 16.0, CHECK_GLYPH_DISABLED))
     } else {

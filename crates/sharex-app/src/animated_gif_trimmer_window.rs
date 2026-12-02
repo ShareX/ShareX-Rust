@@ -7,9 +7,12 @@
 //! Timeline keys: Left and Right step a frame (Shift ten), Home and End go to the selection's ends, I and O set them,
 //! Space plays or pauses, comma and period step a frame.
 
+use sharex_ui::fonts::TextFont as _;
 use crate::trimmer_timeline::{self, Cell, Drag, TimelineHost, TimelineModel};
 use crate::video_thumbnailer_window::{heading, row_label, tool_panel};
 use crate::video_trimmer_window::VideoTrimmerWindow;
+use sharex_ui::tooltip::TooltipExt as _;
+
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, Corners, DispatchPhase, Edges, Entity,
@@ -32,7 +35,7 @@ use std::time::Duration;
 /// `TaskHelpers.OpenAnimatedGifTrimmer(inputFilePath, taskSettings)`: a new window, loading `file` when given.
 pub fn show(file: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
     // Width 900, Height 720, MinWidth 760, MinHeight 620, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(720.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(720.0)), cx);
     let title = SharedString::from(tr(t::AnimatedGifTrimmer_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -523,7 +526,7 @@ impl GifTrimmerWindow {
         if !self.can_browse() {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::AnimatedGifTrimmer_Open).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::gif_trimmer_types()).title(tr(t::AnimatedGifTrimmer_Open)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             if let Some(path) = paths.into_iter().next() {
@@ -817,21 +820,9 @@ impl GifTrimmerWindow {
             })
         };
         let (step_up, step_down) = (step(true), step(false));
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
-            div()
-                .id(SharedString::from(format!("{id}-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(enabled, |d| d.hover(move |s| s.bg(hover)))
-                .child(icon(key, 24.0, p.text))
-        };
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let value = self.state.as_ref().map(|s| s.output_size()).map(|(w, h)| if height { h } else { w });
+        let (can_up, can_down) = (enabled && value.is_some_and(|v| v < gif::MAX_OUTPUT_DIMENSION), enabled && value.is_some_and(|v| v > 1));
         fields::text_box(p)
             .w(px(120.0))
             .flex_none()
@@ -841,8 +832,8 @@ impl GifTrimmerWindow {
             .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0().disabled(!enabled), name).text_center(), state)))
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", i::CHEVRON_UP, false).when(enabled, |d| d.on_click(step_up)))
-                    .child(spin("down", i::CHEVRON_DOWN, true).when(enabled, |d| d.on_click(step_down))),
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-up")), true, can_up, p, step_up))
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-down")), false, can_down, p, step_down)),
             )
             .into_any_element()
     }
@@ -910,6 +901,7 @@ impl TimelineHost for GifTrimmerWindow {
 
 impl Render for GifTrimmerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         for old in self.stale_previews.drain(..) {
             let _ = window.drop_image(old);
         }
@@ -927,14 +919,17 @@ impl Render for GifTrimmerWindow {
             .flex_none()
             .gap(px(8.0))
             .child(button_icon(i::FOLDER_OPEN, 13.0, false, can_browse, &p))
-            .child(div().font_family(theme.font_family).child(open_label))
+            .child(div().text_font(theme.font_family).child(open_label))
             .when(can_browse, |d| d.on_click(cx.listener(|this, _, w, cx| this.browse(w, cx))));
         let gif_panel = tool_panel(&p)
             .flex()
             .items_center()
             .gap(px(12.0))
             .child(heading(tr(t::AnimatedGifTrimmer_Gif), &p).flex_none())
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(path_text))
+            .child(
+                // `ToolTip.Tip="{Binding InputFilePath}"`: the whole path, once a file is open.
+                div().id("gtr-path").flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).when_some(self.input.as_ref(), |d, path| d.tip(path.display().to_string())).child(path_text),
+            )
             .child(open);
 
         // The preview, on the main background.
@@ -1080,7 +1075,7 @@ impl Render for GifTrimmerWindow {
             .flex_none()
             .gap(px(8.0))
             .child(button_icon(if self.exporting { i::CLOSE } else { i::SCISSORS }, 13.0, false, primary_enabled, &p))
-            .child(div().font_family(theme.font_family).child(primary_label))
+            .child(div().text_font(theme.font_family).child(primary_label))
             .when(primary_enabled, |d| {
                 d.on_click(cx.listener(|this, _, w, cx| {
                     if this.exporting {
@@ -1115,7 +1110,7 @@ impl Render for GifTrimmerWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

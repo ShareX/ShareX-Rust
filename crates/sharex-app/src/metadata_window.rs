@@ -2,10 +2,12 @@
 //! Open..., Copy all and Strip metadata... above the metadata, grouped into cards and filtered by the search box, and
 //! the confirmation that strips the file. Reading and stripping are `sharex_tools::metadata`, run off the UI thread.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::component::progress::Progress;
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Entity,
+    div, prelude::FluentBuilder, px, relative, size, App, AppContext, ClickEvent, ClipboardItem, Context, Entity,
     ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
@@ -21,7 +23,7 @@ use std::path::{Path, PathBuf};
 /// `ToolsIntegration.ShowMetadataWindow(filePath)`: opens a new window on `file`, or asks for one.
 pub fn show(file: Option<PathBuf>, cx: &mut App) {
     // Width 900, Height 650, MinWidth 700, MinHeight 500, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(650.0)), cx);
     let state = MetadataState::new(file);
     let title = SharedString::from(state.window_title());
     let options = WindowOptions {
@@ -329,12 +331,7 @@ impl MetadataWindow {
         if !self.state.can_open() {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(s::MetadataWindow_Open_file_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().start_folder_opt(sharex_ui::open_dialog::folder_of(&self.state.file_path)).title(tr(s::MetadataWindow_Open_file_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(file) = paths.into_iter().next()
@@ -573,15 +570,15 @@ fn group_card(index: usize, group: &MetadataGroup, p: &Palette, window: &mut Win
         .child(section_heading(group.name.clone(), p).flex_1().min_w_0())
         // `StringFormat={}{0} tags`: not localized, and "1 tags" for one.
         .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(format!("{} tags", entries.len())));
-    let mut card = div().flex().flex_col().border_1().border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().child(header);
+    let mut card = div().flex().flex_col().scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().child(header);
     for (ei, e) in entries.iter().enumerate() {
         card = card.child(entry_row(index, ei, e, p, window, cx));
     }
     card
 }
 
-/// An entry: the tag in a 190px column, then the value, a `SelectableTextBlock` that can be selected and copied. A
-/// value with a link is drawn as one and opens it on a plain click (D041: the C# window's `OnUrlPointerPressed` never
+/// An entry: the tag in a 190px column, then the value, a `SelectableTextBlock` that can be selected and copied, its
+/// wrapped lines the font's unrounded line height apart as in the reference (#1086). A value with a link is drawn as one and opens it on a plain click (D041: the C# window's `OnUrlPointerPressed` never
 /// runs, as the `SelectableTextBlock` handles the press first).
 fn entry_row(group: usize, index: usize, e: &MetadataEntry, p: &Palette, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let id = format!("meta-value-{group}-{index}");
@@ -593,7 +590,7 @@ fn entry_row(group: usize, index: usize, e: &MetadataEntry, p: &Palette, window:
                 .underline()
                 .cursor_pointer()
         }
-        None => sharex_ui::selectable_text::selectable_text(id, e.value.value.clone(), window, cx).text_color(hsla(p.text)),
+        None => sharex_ui::selectable_text::selectable_text_exact_lines(id, e.value.value.clone(), window, cx).text_color(hsla(p.text)),
     };
     let value = value.flex_1().min_w_0().font_weight(FontWeight::NORMAL);
     div()
@@ -616,21 +613,20 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .py(px(6.0))
         .flex()
         .items_center()
-        .gap(px(8.0))
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
-        .child(sharex_ui::controls::button_icon(icon_key, 14.0, false, enabled, p))
-        .child(text_block(label, cx))
+        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p), text_block(label, cx)))
 }
 
 /// A `TextBlock` inside a button's `StackPanel`: the TextBlock font, not the Inter of a button's own text.
 fn text_block(text: &'static str, cx: &App) -> gpui::Div {
     let theme = Theme::get(cx);
-    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::NORMAL).child(text)
+    // The line is `icon_label`'s, as Avalonia rounds it.
+    div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(sharex_ui::rounded_text::rounded_text(text))
 }
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 /// `TextBlock.section-heading`: 15px in the text color.
@@ -645,6 +641,7 @@ fn path_text(text: String, p: &Palette) -> gpui::Div {
 
 impl Render for MetadataWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         if !self.started {
             self.start(window, cx);
         }
@@ -659,7 +656,7 @@ impl Render for MetadataWindow {
             .map(sharex_ui::focus::tab_navigation)
             .relative()
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

@@ -3,6 +3,8 @@
 //! `ActionsToolbarList` at once, rebuilds the toolbar and saves the settings. Escape closes it, Delete removes the
 //! selected action.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::{
     div, prelude::FluentBuilder, px, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
@@ -79,9 +81,9 @@ pub fn open(owner: Option<crate::platform::Owner>, owner_rect: Option<crate::act
         (Some(owner), Some((work, scale))) => {
             let approx = ((620.0 * scale).round() as i32, (570.0 * scale).round() as i32);
             let at = crate::actions_toolbar::center_on(owner, approx, work);
-            crate::actions_toolbar::placement(at, size, cx).unwrap_or_else(|| (gpui::Bounds::centered(None, size, cx), None))
+            crate::actions_toolbar::placement(at, size, cx).unwrap_or_else(|| (sharex_ui::window_place::centered(None, size, cx), None))
         }
-        _ => (gpui::Bounds::centered(None, size, cx), None),
+        _ => (sharex_ui::window_place::centered(None, size, cx), None),
     };
     let title = SharedString::from(tr(m::ActionsToolbarEditorWindow_Title));
     let options = gpui::WindowOptions {
@@ -240,17 +242,18 @@ impl ActionsToolbarEditor {
 }
 
 /// A `Button.compact` of an editor's toolbar (the window's own style: height 34, padding 9,4) holding an icon and a
-/// `TextBlock` 7 apart; the icon takes the button's 13px font size. Add the click handler while `enabled`.
+/// `TextBlock` 7 apart ([`sharex_ui::fields::icon_label`]). Add the click handler while `enabled`.
 pub(crate) fn toolbar_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &sharex_theme::Palette) -> gpui::Stateful<gpui::Div> {
+    let text = div().text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest)).child(sharex_ui::rounded_text::rounded_text(label));
+    let scale = sharex_ui::border::scale();
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
-        .h(px(34.0))
-        .px(px(9.0))
+        .h(px(sharex_ui::layout_round::round_up(34.0, scale)))
+        // A padding rounds halves to even on its own: 9px is 14 device pixels at 150%, where GPUI makes 13.5 into 13.
+        .px(px(sharex_ui::layout_round::round(9.0, scale)))
         .py(px(4.0))
         .flex()
         .items_center()
-        .gap(px(7.0))
-        .child(button_icon(icon_key, 13.0, false, enabled, p))
-        .child(div().text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest)).child(label))
+        .child(sharex_ui::fields::icon_label(7.0, |size| button_icon(icon_key, size, false, enabled, p), text))
 }
 
 impl Focusable for ActionsToolbarEditor {
@@ -261,6 +264,7 @@ impl Focusable for ActionsToolbarEditor {
 
 impl Render for ActionsToolbarEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let list = AppState::get(cx).config.actions_toolbar_list.clone();
@@ -271,7 +275,8 @@ impl Render for ActionsToolbarEditor {
         // The Add button with its menu below it (`PlacementMode.BottomEdgeAlignedLeft`).
         let mut add = div().relative().child(self.text_button("add", i::PLUS, tr(m::ActionsToolbarEditorWindow_Add), true, cx, |v, cx| v.open_add_menu(cx)));
         if let Some(menu) = &self.add_menu {
-            add = add.child(div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
+            // Under the button's bottom edge, as tall as `toolbar_button` lays it out.
+            add = add.child(div().absolute().top(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale()))).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
         }
         let entity = cx.entity();
         let square = |id: &'static str, key: &'static str, tip: &'static str, enabled: bool, offset: isize| {
@@ -281,21 +286,28 @@ impl Render for ActionsToolbarEditor {
             })
         };
         // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4, column spacing 6.
+        let widths = window.use_keyed_state("actions-toolbar-editor-toolbar", cx, |_, _| sharex_ui::layout_round::Measured::default()).read(cx).clone();
         let toolbar = div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
             .flex()
-            .gap(px(6.0))
-            .child(add)
-            .child(self.text_button("remove", i::TRASH, tr(m::ActionsToolbarEditorWindow_Remove), selected.is_some(), cx, |v, cx| v.remove(cx)))
-            .child(square("move-up", i::CHEVRON_UP, tr(m::ActionsToolbarEditorWindow_MoveUp), can_up, -1))
-            .child(square("move-down", i::CHEVRON_DOWN, tr(m::ActionsToolbarEditorWindow_MoveDown), can_down, 1));
+            // `Grid ColumnSpacing="6"`: each column starts at the widths and spacings before it, rounded.
+            .children(widths.row(
+                vec![
+                    add.into_any_element(),
+                    self.text_button("remove", i::TRASH, tr(m::ActionsToolbarEditorWindow_Remove), selected.is_some(), cx, |v, cx| v.remove(cx)).into_any_element(),
+                    square("move-up", i::CHEVRON_UP, tr(m::ActionsToolbarEditorWindow_MoveUp), can_up, -1).into_any_element(),
+                    square("move-down", i::CHEVRON_DOWN, tr(m::ActionsToolbarEditorWindow_MoveDown), can_down, 1).into_any_element(),
+                ],
+                6.0,
+                sharex_ui::border::scale(),
+            ));
 
         let hover = hsla(p.control_background_hover);
         // `ListBox ActionList`: one tab stop, the arrow keys move the selection.
@@ -319,7 +331,7 @@ impl Render for ActionsToolbarEditor {
             .min_h_0()
             .overflow_y_scroll()
             .bg(hsla(p.background_main))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .flex()
             .flex_col();
@@ -399,7 +411,7 @@ impl Render for ActionsToolbarEditor {
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))

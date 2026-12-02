@@ -1,6 +1,7 @@
 //! The Tiles panel (`TilesPanel`): the tiles of the active tilemap layer as 34px boxes (a press picks it for the Tile
 //! Stamp tool), the shared-edits check, and the bar below; without a tilemap layer, how to make one.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::{AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px};
 use sharex_icons::pixel_editor as icons;
@@ -99,7 +100,7 @@ impl PixelEditorWindow {
                             .size(px(TILE_BOX))
                             .mr(px(2.0))
                             .mb(px(2.0))
-                            .border_2()
+                            .scaled_border(2.0)
                             .border_color(if i as i32 == selected { hsla(accent) } else { gpui::transparent_black() })
                             .cursor_pointer()
                             .when(i == 0, |d| d.bg(hsla(c::DEEP)))

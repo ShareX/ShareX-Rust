@@ -4,10 +4,12 @@
 //! conversion runs `sharex_tools::video_converter` on a background thread; the options are the task's tools settings
 //! (`VideoConverterOptions`), saved as they change. Closing the window stops a conversion (`Dispose`).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths, FocusHandle,
+    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths, FocusHandle,
     FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
@@ -21,7 +23,7 @@ use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::{button_icon, button_text, ButtonContent};
 use sharex_ui::form::{check_box_with, combo_list};
 use sharex_ui::slider::Slider;
-use sharex_ui::{dialog, fields, hsla, icon, Theme};
+use sharex_ui::{dialog, fields, hsla, Theme};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,7 +69,7 @@ pub fn show(file: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
     let Some(ffmpeg) = crate::video_thumbnailer_window::check_ffmpeg(&task, cx) else { return };
     let options = stored_options(&task, cx);
     // Width 850, Height 550, MinWidth 700, MinHeight 550, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(850.0), px(550.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(850.0), px(550.0)), cx);
     let title = SharedString::from(tr(t::VideoConverterWindow_ShareX_Video_Converter));
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -119,8 +121,8 @@ pub(crate) fn parse_bitrate(text: &str) -> Option<i32> {
 
 impl VideoConverterWindow {
     fn new(task: TaskSettings, ffmpeg: PathBuf, options: VideoConverterOptions, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let folder = cx.new(|cx| InputState::new(window, cx).default_value(options.output_folder_path.clone()).placeholder(tr(t::VideoConverterWindow_Choose_an_output_folder)));
-        let name = cx.new(|cx| InputState::new(window, cx).default_value(options.output_file_name.clone()).placeholder(tr(t::VideoConverterWindow_video_output)));
+        let folder = cx.new(|cx| InputState::new(window, cx).default_value(options.output_folder_path.clone()));
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(options.output_file_name.clone()));
         let bitrate = cx.new(|cx| InputState::new(window, cx).default_value(options.video_quality_bitrate.clamp(BITRATE_RANGE.0, BITRATE_RANGE.1).to_string()));
         let subscriptions = vec![
             cx.subscribe_in(&folder, window, |this: &mut Self, state, e: &InputEvent, _, cx| {
@@ -223,7 +225,7 @@ impl VideoConverterWindow {
         if self.encoding {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::VideoConverterViewModel_Select_input_dialog).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::video_converter_types()).start_folder_opt(sharex_ui::open_dialog::folder_of(&self.options.input_file_path)).title(tr(t::VideoConverterViewModel_Select_input_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             if let Some(path) = paths.into_iter().next() {
@@ -237,7 +239,7 @@ impl VideoConverterWindow {
         if self.encoding {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr(t::VideoConverterViewModel_Select_output_dialog).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().start_folder_opt(sharex_ui::open_dialog::existing_folder(&self.options.output_folder_path)).title(tr(t::VideoConverterViewModel_Select_output_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             if let Some(path) = paths.into_iter().next() {
@@ -419,21 +421,9 @@ impl VideoConverterWindow {
     fn bitrate_box(&self, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let state = self.bitrate.clone();
         let step = |up: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_bitrate(up, window, cx));
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
-            div()
-                .id(SharedString::from(format!("vc-bitrate-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(enabled, |d| d.hover(move |s| s.bg(hover)))
-                .child(icon(key, 24.0, p.text))
-        };
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let value = self.options.video_quality_bitrate;
+        let (can_up, can_down) = (enabled && value < BITRATE_RANGE.1, enabled && value > BITRATE_RANGE.0);
         fields::text_box(p)
             .flex_1()
             .min_w_0()
@@ -443,25 +433,28 @@ impl VideoConverterWindow {
             .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().disabled(!enabled), tr(t::VideoConverterWindow_Target_bitrate)).text_center(), &state)))
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", i::CHEVRON_UP, false).when(enabled, |d| d.on_click(step(true))))
-                    .child(spin("down", i::CHEVRON_DOWN, true).when(enabled, |d| d.on_click(step(false)))),
+                    .child(sharex_ui::form::spin_button("vc-bitrate-up", true, can_up, p, step(true)))
+                    .child(sharex_ui::form::spin_button("vc-bitrate-down", false, can_down, p, step(false))),
             )
             .into_any_element()
     }
 
-    fn text_input(&self, state: &Entity<InputState>, name: &'static str, enabled: bool, p: &Palette) -> gpui::AnyElement {
+    /// A `TextBox` named `name`, with `placeholder` drawn as a [`fields::watermark`] (inside the box, so a disabled one dims it with the text).
+    fn text_input(&self, state: &Entity<InputState>, name: &'static str, placeholder: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::AnyElement {
         fields::text_box(p)
             .flex_1()
             .min_w_0()
             .h(px(40.0))
+            .relative()
             .when(!enabled, |d| d.opacity(0.5))
             .child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0().disabled(!enabled), name), state)))
+            .children(fields::watermark(state, placeholder, 8.0, cx))
             .into_any_element()
     }
 }
 
 fn panel(p: &Palette, padding: f32) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(padding))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(padding))
 }
 
 /// `TextBlock.section-heading` of this window: 15px, the text colour, 10 below.
@@ -480,6 +473,7 @@ fn text_button(id: &'static str, label: &'static str, enabled: bool, p: &Palette
 
 impl Render for VideoConverterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.encoding;
@@ -509,7 +503,7 @@ impl Render for VideoConverterWindow {
             let on = o.video_quality_use_bitrate;
             quality_section = quality_section.child(
                 div().flex().mb(px(10.0)).child(
-                    check_box_with("vc-use-bitrate", div().font_family(theme.font_family).font_weight(FontWeight::NORMAL).child(tr(t::VideoConverterWindow_Use_a_target_bitrate)), on, idle, &p, move |v, _, cx| {
+                    check_box_with("vc-use-bitrate", div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(tr(t::VideoConverterWindow_Use_a_target_bitrate)), on, idle, &p, move |v, _, cx| {
                         let _ = view.update(cx, |this, cx| this.update(cx, |o| o.video_quality_use_bitrate = v));
                     }),
                 ),
@@ -558,7 +552,7 @@ impl Render for VideoConverterWindow {
         let auto_open = {
             let view = cx.entity().downgrade();
             // A `TextBlock` label: ShareX's font at Normal weight.
-            check_box_with("vc-auto-open", div().font_family(theme.font_family).font_weight(FontWeight::NORMAL).child(tr(t::VideoConverterWindow_Open_the_output_folder_when_finished)), o.auto_open_folder, idle, &p, move |v, _, cx| {
+            check_box_with("vc-auto-open", div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(tr(t::VideoConverterWindow_Open_the_output_folder_when_finished)), o.auto_open_folder, idle, &p, move |v, _, cx| {
                 let _ = view.update(cx, |this, cx| this.update(cx, |o| o.auto_open_folder = v));
             })
         };
@@ -573,9 +567,9 @@ impl Render for VideoConverterWindow {
             .flex_col()
             .child(heading(tr(t::VideoConverterWindow_Output), &p))
             .child(field_label(tr(t::VideoConverterWindow_Folder), &p))
-            .child(div().flex().items_center().gap(px(8.0)).mb(px(12.0)).child(self.text_input(&self.folder, tr(t::VideoConverterWindow_Folder), idle, &p)).child(browse_folder))
+            .child(div().flex().items_center().gap(px(8.0)).mb(px(12.0)).child(self.text_input(&self.folder, tr(t::VideoConverterWindow_Folder), tr(t::VideoConverterWindow_Choose_an_output_folder), idle, &p, cx)).child(browse_folder))
             .child(field_label(tr(t::VideoConverterWindow_File_name), &p))
-            .child(div().flex().mb(px(8.0)).child(self.text_input(&self.name, tr(t::VideoConverterWindow_File_name), idle, &p)))
+            .child(div().flex().mb(px(8.0)).child(self.text_input(&self.name, tr(t::VideoConverterWindow_File_name), tr(t::VideoConverterWindow_video_output), idle, &p, cx)))
             .child(div().mb(px(12.0)).min_h(px(18.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(output_text))
             .child(div().flex().child(auto_open));
 
@@ -605,7 +599,7 @@ impl Render for VideoConverterWindow {
                 .gap(px(8.0))
                 .text_color(hsla(button_text(ButtonContent::TextBlock, true, &p).rest))
                 .child(button_icon(i::PLAY, 13.0, false, true, &p))
-                .child(div().font_family(theme.font_family).font_weight(FontWeight::NORMAL).child(label))
+                .child(div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(label))
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
         } else {
             let label = tr(t::VideoConverterWindow_Stop_encoding);
@@ -614,7 +608,7 @@ impl Render for VideoConverterWindow {
                 .gap(px(8.0))
                 .text_color(hsla(button_text(ButtonContent::TextBlock, true, &p).rest))
                 .child(button_icon(i::STOP, 13.0, false, true, &p))
-                .child(div().font_family(theme.font_family).font_weight(FontWeight::NORMAL).child(label))
+                .child(div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(label))
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
         };
         let track = if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) };
@@ -631,7 +625,7 @@ impl Render for VideoConverterWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

@@ -227,7 +227,7 @@ impl TransformTool {
             let floating = image_ops::extract_masked(raster.surface.pixmap(), raster.offset, &selection, bounds);
             if lock_transparency {
                 let fill = color::from_color(background);
-                layer_ops::composite_masked(doc, id, |_, _| fill, None, 1.0, LayerBlendMode::Normal, None);
+                layer_ops::composite_solid_masked(doc, id, fill, None, 1.0, LayerBlendMode::Normal, None);
             } else {
                 layer_ops::erase_masked(doc, id, Some(&selection), 1.0);
             }

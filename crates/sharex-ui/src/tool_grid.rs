@@ -8,6 +8,8 @@
 //! margins 7,1,7,3 (first) and 7,3,7,3, separators with margins 7,9,7,7. They follow the Tool menus spacing slider
 //! (`Theme::density`). All columns are as wide as the widest button.
 
+use crate::border::ScaledBorder;
+use crate::fonts::TextFont as _;
 use crate::form::switch_pill;
 use crate::scroll_bar::ScrollBarExt;
 use crate::{hsla, icon, Theme};
@@ -135,17 +137,15 @@ fn header_height(cx: &App) -> f32 {
     (theme.density.tool_grid_header_font_size * theme.line_height).ceil()
 }
 
-/// A text's width from its characters' advances (without kerning), before the grid is laid out.
+/// A text's width before the grid is laid out: shaped as the window shapes it, rounded up.
 fn char_width(s: &str, size: f32, weight: FontWeight, cx: &App) -> f32 {
-    let text = cx.text_system();
-    let font = gpui::Font { weight, ..gpui::font(Theme::get(cx).font_family) };
-    let id = text.resolve_font(&font);
-    s.chars().map(|c| text.advance(id, px(size), c).map(|a| f32::from(a.width)).unwrap_or(0.0)).sum::<f32>().ceil()
+    let font = gpui::Font { weight, ..crate::fonts::font(Theme::get(cx).font_family) };
+    crate::fonts::Shaper::new(cx).width(s, &font, size).ceil()
 }
 
 /// A text's shaped width (with kerning), rounded to whole pixels like Avalonia's layout rounding.
 fn shaped_width(s: &str, size: f32, weight: FontWeight, window: &Window, cx: &App) -> f32 {
-    let font = gpui::Font { weight, ..gpui::font(Theme::get(cx).font_family) };
+    let font = gpui::Font { weight, ..crate::fonts::font(Theme::get(cx).font_family) };
     let run = gpui::TextRun { len: s.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().layout_line(s, px(size), &[run], None).width).round()
 }
@@ -167,6 +167,7 @@ fn column_width(categories: &[ToolCategory], editing: bool, width_of: impl Fn(&s
 
 impl Render for ToolGrid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let d = theme.density.clone();
@@ -283,13 +284,13 @@ impl Render for ToolGrid {
         div()
             .id("tool-grid")
             .when(!self.preview, |d| d.occlude())
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             // The labels inside the grid's buttons are drawn Regular (measured on the reference).
             .font_weight(FontWeight::NORMAL)
             .bg(hsla(p.background_menu))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(frame.border))
             .rounded(px(frame.radius))
             .map(|g| crate::flyout::thickness_padding(g, d.tool_grid_padding))

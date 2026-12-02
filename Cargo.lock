@@ -8612,14 +8612,15 @@ dependencies = [
  "serde_json",
  "sharex-annotate",
  "sharex-app",
+ "sharex-capture",
  "sharex-core",
  "sharex-editor",
  "sharex-imaging",
+ "sharex-ipc",
  "sharex-session",
  "sharex-theme",
  "sharex-ui",
  "sharex-uploaders",
- "windows-sys 0.61.2",
  "winresource",
 ]
 
@@ -8681,6 +8682,7 @@ dependencies = [
  "sharex-uploaders",
  "tiny-skia 0.11.4",
  "tray-icon",
+ "unicode-linebreak",
  "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
@@ -8721,11 +8723,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "async-channel",
  "chrono",
  "chrono-tz",
  "dirs 6.0.0",
  "fastrand",
  "image",
+ "libc",
  "log",
  "serde",
  "serde_json",
@@ -8733,6 +8737,7 @@ dependencies = [
  "sharex-l10n",
  "uuid",
  "windows-sys 0.61.2",
+ "wl-clipboard-rs",
  "zip",
 ]
 
@@ -8819,6 +8824,15 @@ dependencies = [
  "sharex-render",
  "sharex-theme",
  "tiny-skia 0.11.4",
+]
+
+[[package]]
+name = "sharex-ipc"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8955,6 +8969,7 @@ dependencies = [
  "ashpd 0.14.3",
  "block2 0.6.2",
  "dispatch2",
+ "flate2",
  "futures-lite",
  "gif 0.14.2",
  "image",
@@ -9054,15 +9069,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharex-trigger"
+version = "0.1.0"
+dependencies = [
+ "sharex-core",
+ "sharex-ipc",
+]
+
+[[package]]
 name = "sharex-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "ashpd 0.13.13",
+ "block2 0.6.2",
  "futures-channel",
  "gpui-kit",
  "image",
  "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers",
  "raw-window-handle",
  "resvg 0.45.1",
  "serde_json",

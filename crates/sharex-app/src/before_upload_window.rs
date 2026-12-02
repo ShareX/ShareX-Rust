@@ -13,6 +13,8 @@
 //! follows it. A destination the user picked here is also this upload's explicit destination, so it wins over the
 //! destination routes (which the reference doesn't have); the one the task already had leaves them in charge. The window is 900 by 560 (at least 720 by 460), resizable, on top and centred on the screen.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Corners, Entity, FocusHandle,
@@ -247,7 +249,7 @@ pub struct Info {
 /// the pick when Upload is clicked, or `None` when the window closed otherwise (or could not open).
 pub fn ask(info: Info, task: TaskSettings, cx: &mut App) -> async_channel::Receiver<Option<Picked>> {
     let (reply, answer) = async_channel::bounded(1);
-    let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
     let title = SharedString::from(tr(m::BeforeUploadWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -573,11 +575,12 @@ fn picked_target(selected: Option<usize>, initial: Option<usize>, options: &[Des
 
 /// `Border.panel-card`: the panel background, a 1px border and radius 6.
 fn panel_card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 impl Render for BeforeUploadWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let menu = self.menu.clone();
@@ -608,7 +611,7 @@ impl Render for BeforeUploadWindow {
             }))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             // The window's `TextBlock`s: SemiBold in the secondary text color.

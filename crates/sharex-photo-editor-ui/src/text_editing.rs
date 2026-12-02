@@ -3,6 +3,8 @@
 //! text without a transform, else a dark box below the text, and ends the editing on Escape (cancel), Ctrl+Enter
 //! (commit), a command, another document or a history change.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Subscription, Window, div, px};
@@ -162,14 +164,14 @@ impl PhotoEditorWindow {
             .min_w(px(20.0))
             .min_h(px(place.min_height))
             .rounded(px(if focused { 3.0 } else { 0.0 }))
-            .map(|d| if focused { d.border_2().bg(hsla(sharex_theme::photo_editor::colors::FIELD)) } else { d.border_1() })
+            .map(|d| if focused { d.scaled_border(2.0).bg(hsla(sharex_theme::photo_editor::colors::FIELD)) } else { d.scaled_border(1.0) })
             .border_color(hsla(accent))
             .text_size(px(place.font_size))
             .text_color(hsla(foreground))
             // The box takes its presses (caret, selection, its menu): the canvas under it sees none.
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation());
         if place.inline {
-            boxed = boxed.font_family(family).when(bold, |d| d.font_weight(gpui::FontWeight::BOLD)).when(italic, |d| d.italic());
+            boxed = boxed.text_font(family).when(bold, |d| d.font_weight(gpui::FontWeight::BOLD)).when(italic, |d| d.italic());
             if let Some(h) = place.line_height {
                 boxed = boxed.line_height(px(h));
             }
@@ -187,7 +189,7 @@ impl PhotoEditorWindow {
         // Unwrapped inline text: the box is as wide as its longest line (`TextBox` sizes to its text), with room for its
         // border and caret (measured: 7 more than the text).
         let width = place.width.unwrap_or_else(|| {
-            let font = gpui::Font { family: text.font_family.clone().into(), weight: if bold { gpui::FontWeight::BOLD } else { gpui::FontWeight::NORMAL }, style: if italic { gpui::FontStyle::Italic } else { gpui::FontStyle::Normal }, ..window.text_style().font() };
+            let font = gpui::Font { weight: if bold { gpui::FontWeight::BOLD } else { gpui::FontWeight::NORMAL }, style: if italic { gpui::FontStyle::Italic } else { gpui::FontStyle::Normal }, ..sharex_ui::fonts::font(text.font_family.clone()) };
             let widest = value
                 .split('\n')
                 .map(|line| {

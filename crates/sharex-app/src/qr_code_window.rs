@@ -2,6 +2,8 @@
 //! text encoded as a QR code that follows the window's size, scanned from the screen, a region or an image file, and
 //! copied, saved or uploaded. Generating and scanning are `sharex_tools::qr_code`, off the UI thread.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::{
@@ -14,7 +16,6 @@ use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::qr_code as qr;
-use sharex_ui::controls::{button_frame, button_icon, button_text, ButtonContent};
 use sharex_ui::{fields, hsla, icon, Theme};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -40,7 +41,7 @@ pub fn open(cx: &mut App) {
 
 pub fn show(start: Start, cx: &mut App) {
     // Width 940, Height 610, MinWidth 760, MinHeight 520, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(940.0), px(610.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(940.0), px(610.0)), cx);
     let title = SharedString::from(tr(t::QRCodeWindow_ShareX_QR_Code));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -84,6 +85,8 @@ impl QrCodeWindow {
     fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial = if let Start::Text(t) = &start { t.clone() } else { String::new() };
         let text = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(initial)));
+        // `TextBoxLinkHighlighter` over the content box: its URLs underlined in `ShareX.Brush.Link`.
+        sharex_ui::text_links::underline(&text, cx);
         let size_box = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value("0"));
         let subs = vec![
             // `OnTextChanged`.
@@ -102,7 +105,7 @@ impl QrCodeWindow {
                 }
             }),
         ];
-        let mut this = Self { text, size_box, size: 0, available: Rc::new(Cell::new(400)), preview: None, generation: 0, scanning: false, focus: cx.focus_handle(), _subs: subs };
+        let mut this = Self { text, size_box, size: 0, available: Rc::new(Cell::new(400)), preview: None, generation: 0, scanning: false, focus: sharex_ui::focus::initial_focus(window, cx), _subs: subs };
         // `InitializeAsync`.
         this.regenerate(cx);
         match start {
@@ -167,7 +170,7 @@ impl QrCodeWindow {
             return;
         }
         self.scanning = true;
-        crate::platform::set_window_visible(window, false);
+        crate::platform::set_window_visible(window, false, cx);
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
@@ -175,7 +178,7 @@ impl QrCodeWindow {
                 let finish = move |image: Option<RgbaImage>, cx: &mut App| {
                     let results = image.map(|i| qr::scan(&i)).unwrap_or_default();
                     let _ = handle.update(cx, |_, window, cx| {
-                        crate::platform::set_window_visible(window, true);
+                        crate::platform::set_window_visible(window, true, cx);
                         window.activate_window();
                         let _ = this.update(cx, |this, cx| this.apply_scan(results, window, cx));
                     });
@@ -207,7 +210,7 @@ impl QrCodeWindow {
         if self.scanning {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::QRCodeWindow_Select_image_dialog).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).title(tr(t::QRCodeWindow_Select_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(path) = paths.into_iter().next()
@@ -267,18 +270,9 @@ impl QrCodeWindow {
 
     #[allow(clippy::too_many_arguments)]
     fn action_button(&self, id: &'static str, key: &'static str, label: &'static str, enabled: bool, p: &Palette, f: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>) -> impl IntoElement {
-        // A `Button` holding an icon and a `TextBlock` (measured: 40 tall).
-        sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
-            .h(px(40.0))
-            .px(px(10.0))
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .font_weight(FontWeight::NORMAL)
-            .text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest))
-            .child(button_icon(key, 16.0, false, enabled, p))
-            .child(label)
-            .when(enabled, |d| d.on_click(cx.listener(move |this, _, window, cx| f(this, window, cx))))
+        // A `Button` holding an `IconPresenter` and a `TextBlock`: the icon is the button's 13px font size, not 16, which
+        // made each button 3px wider than the reference's (#1087).
+        fields::toolbar_button(id, key, label, false, enabled, p).when(enabled, |d| d.on_click(cx.listener(move |this, _, window, cx| f(this, window, cx))))
     }
 }
 
@@ -286,26 +280,16 @@ impl QrCodeWindow {
     /// `NumericUpDown Minimum="0" Maximum="2048" Increment="64"` in its 120px column: the box and two 34px spinners.
     fn size_spinner(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let spin = |up: bool, cx: &mut Context<Self>| {
-            div()
-                .id(if up { "qr-size-up" } else { "qr-size-down" })
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(!up, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                // At its limit the `RepeatButton` is disabled: #585858 (measured).
-                .when(if up { self.size >= 2048 } else { self.size == 0 }, |d| d.bg(hsla(Rgba8::rgb(0x585858))))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(if up { i::CHEVRON_UP } else { i::CHEVRON_DOWN }, 16.0, p.text))
-                .hover(|s| s.bg(hsla(p.control_background_hover)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let next = if up { (this.size + 64).min(2048) } else { this.size.saturating_sub(64) };
-                    this.size_box.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
-                    this.size = next;
-                    this.regenerate(cx);
-                }))
+            // At its limit the `RepeatButton` is disabled: Fluent's base colour at 0x33 over the box and a
+            // `RepeatButtonForegroundDisabled` chevron, no pointer-over look and no press.
+            let on = if up { self.size < 2048 } else { self.size > 0 };
+            let id = if up { "qr-size-up" } else { "qr-size-down" };
+            sharex_ui::form::spin_button(id, up, on, p, cx.listener(move |this, _, window, cx| {
+                let next = if up { (this.size + 64).min(2048) } else { this.size.saturating_sub(64) };
+                this.size_box.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                this.size = next;
+                this.regenerate(cx);
+            }))
         };
         fields::text_box_for(&gpui::Focusable::focus_handle(&self.size_box, cx), true, p)
             .w(px(120.0))
@@ -359,11 +343,12 @@ fn svg(image: &RgbaImage) -> String {
 
 /// `Border.tool-panel` with `Padding="16"`.
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(16.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(16.0))
 }
 
 impl Render for QrCodeWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let has_code = self.preview.is_some();
@@ -383,7 +368,15 @@ impl Render for QrCodeWindow {
             .pt(px(0.0))
             .pb(px(4.0))
             .relative()
-            .child(div().size_full().relative().top(px(-3.0)).child(sharex_ui::text_menu::textarea(Textarea::new(&self.text).appearance(false).aria_label(tr(t::QRCodeWindow_Content)).h_full(), &self.text)))
+            .child(div().size_full().relative().top(px(-3.0)).child(sharex_ui::text_links::ctrl_click(
+                "qr-content-links",
+                &self.text,
+                sharex_ui::text_menu::textarea(Textarea::new(&self.text).appearance(false).aria_label(tr(t::QRCodeWindow_Content)).h_full(), &self.text),
+                // `LinkClicked`: `URLHelpers.OpenURL`.
+                |url, _, _| sharex_core::shell::open_url(url),
+                window,
+                cx,
+            )))
             .children(fields::textarea_watermark(&self.text, tr(t::QRCodeWindow_Enter_text_or_a_URL_to_encode), 8.0, 4.0, cx));
         let size_row = div()
             .flex()
@@ -470,8 +463,10 @@ impl Render for QrCodeWindow {
             .id("qr-code-window")
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
+            // Ctrl down or up redraws, so the content box's links show the hand wherever the focus is.
+            .on_modifiers_changed(|_, window, _| window.refresh())
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

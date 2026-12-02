@@ -176,7 +176,19 @@ fn should_adopt_captured_size(os: &str, captured: (u32, u32)) -> bool {
 
 /// Lists the monitors.
 pub fn monitors() -> Result<Vec<MonitorInfo>> {
-    monitor_infos(&xcap::Monitor::all().context("listing monitors")?)
+    if let Some(monitors) = sys::fallback_monitors() {
+        return monitors;
+    }
+    monitor_infos(&xcap_monitors()?)
+}
+
+/// xcap's monitors, or an error where xcap's Wayland backend would panic instead of listing them (a compositor
+/// without xdg-output 3, such as WSLg's), so the callers report it and the app keeps running.
+fn xcap_monitors() -> Result<Vec<xcap::Monitor>> {
+    if let Some(reason) = sys::xcap_unsupported() {
+        anyhow::bail!(reason);
+    }
+    xcap::Monitor::all().context("listing monitors")
 }
 
 /// [`MonitorInfo`] for each of xcap's monitors, in the same order.
@@ -232,7 +244,7 @@ pub fn windows() -> Vec<WindowInfo> {
 #[cfg(not(target_os = "windows"))]
 fn xcap_windows() -> Vec<WindowInfo> {
     let max_scale = if cfg!(target_os = "macos") {
-        xcap::Monitor::all().ok().map(|l| l.iter().filter_map(|m| m.scale_factor().ok()).fold(1.0f32, f32::max)).unwrap_or(1.0)
+        xcap_monitors().ok().map(|l| l.iter().filter_map(|m| m.scale_factor().ok()).fold(1.0f32, f32::max)).unwrap_or(1.0)
     } else {
         1.0
     };
@@ -268,7 +280,7 @@ fn xcap_windows() -> Vec<WindowInfo> {
 pub fn capture_all() -> Result<Screenshot> {
     profile::mark("capture: start");
     let windows = windows();
-    let list = xcap::Monitor::all().context("listing monitors")?;
+    let list = xcap_monitors()?;
     let mut infos = monitor_infos(&list)?;
     profile::mark("capture: windows and monitors listed");
     let (shots, pointer) = match sys::direct_capture(&infos) {
@@ -376,7 +388,7 @@ fn paste_rows(band: &mut [u8], top: i64, width: i64, part: &RgbaImage, x: i64, y
 pub fn capture_rect(rect: PixelRect) -> Result<RgbaImage> {
     anyhow::ensure!(rect.width > 0 && rect.height > 0, "empty capture rectangle");
     if cfg!(target_os = "windows") {
-        let list = xcap::Monitor::all().context("listing monitors")?;
+        let list = xcap_monitors()?;
         let infos = monitors()?;
         let mut image = RgbaImage::new(rect.width, rect.height);
         for (m, info) in list.iter().zip(infos.iter()) {
@@ -804,22 +816,51 @@ pub fn system_cursor_image(id: u32) -> Option<RgbaImage> {
     }
 }
 
-/// The desktop wallpaper's image file (`IDesktopWallpaperService.TryGetDesktopWallpaper`), where the platform lets
-/// it be read; Windows only for now.
-pub fn desktop_wallpaper() -> Option<std::path::PathBuf> {
-    #[cfg(target_os = "windows")]
-    {
-        sys::windows::desktop_wallpaper()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        None
-    }
+/// How the desktop shows its wallpaper (`DesktopWallpaperLayout`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WallpaperLayout {
+    /// Scaled to cover the screen, centered, cut where it overflows.
+    #[default]
+    Fill,
+    /// Scaled to fit inside the screen, centered.
+    Fit,
+    /// Scaled to the screen's width and height, ignoring its aspect ratio.
+    Stretch,
+    /// At its own size, centered.
+    Center,
+    /// At its own size, repeated from the top-left corner.
+    Tile,
+    /// One picture across all screens.
+    Span,
+}
+
+/// The desktop wallpaper (`DesktopWallpaperInfo`): its image file and how the desktop lays it out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopWallpaper {
+    pub path: std::path::PathBuf,
+    pub layout: WallpaperLayout,
+}
+
+/// The desktop wallpaper (`IDesktopWallpaperService.TryGetDesktopWallpaper`), where the platform lets it be read:
+/// on Windows the system's wallpaper file, always laid out as Fill; on Linux the running desktop's setting (GNOME,
+/// Cinnamon, MATE, Xfce, KDE Plasma, LXQt, LXDE), with a JPEG XL file converted to PNG; on macOS the current
+/// desktop's picture and its placement. On Linux and macOS this runs the desktop's command-line tools, so it can take
+/// a moment.
+pub fn desktop_wallpaper() -> Option<DesktopWallpaper> {
+    sys::desktop_wallpaper()
 }
 
 /// Whether [`desktop_wallpaper`] can work on this platform (`IsSupported`), so the wallpaper background is offered.
+/// On Linux it asks once which desktops' settings can be read and remembers the answer.
 pub fn desktop_wallpaper_supported() -> bool {
-    cfg!(target_os = "windows")
+    sys::desktop_wallpaper_supported()
+}
+
+/// Starts looking the wallpaper up on a thread of its own where the lookup is slow (Linux and macOS), so a wallpaper
+/// that has to be converted is ready when it is picked (`StartDesktopWallpaperPrewarm`). There [`desktop_wallpaper`]
+/// then answers with the last lookup at once and looks up again in the background for the next call.
+pub fn prewarm_desktop_wallpaper() {
+    sys::prewarm_desktop_wallpaper()
 }
 
 /// HDR screenshot colour correction (`HDRScreenshotColorCorrection`): the parts of `image` (whose top left pixel is at

@@ -404,6 +404,7 @@ fn next_single() -> f32 {
 
 /// Composites a straight source color with alpha `sa` onto a premultiplied destination pixel
 /// (`BlendModes.CompositePixel`). With `preserve_alpha` the destination keeps its alpha (locked transparency).
+#[inline]
 pub fn composite_pixel(dst: u32, sr: f32, sg: f32, sb: f32, mut sa: f32, mut mode: LayerBlendMode, preserve_alpha: bool) -> u32 {
     if sa <= 0.0 {
         return dst;

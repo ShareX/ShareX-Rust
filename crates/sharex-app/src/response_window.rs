@@ -2,6 +2,8 @@
 //! singleton 820x600 window displaying Result URLs/errors, HTTP Response info (status, URL, headers, body),
 //! and editable Response text with JSON and XML pretty-formatting.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::component::Sizable as _;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::{
@@ -82,7 +84,7 @@ pub fn show(result: UploadResult, cx: &mut App) {
         }
     }
 
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(820.0), px(600.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(820.0), px(600.0)), cx);
     let title = SharedString::from(tr(u::ResponseWindow_ShareX_Response));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -451,7 +453,7 @@ impl ResponseWindow {
         };
         div()
             .bg(hsla(p.background_toolbar))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .px(px(20.0))
             .py(px(18.0))
@@ -671,7 +673,7 @@ impl ResponseWindow {
 fn content_card(p: &Palette) -> gpui::Div {
     div()
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(6.0))
 }
@@ -688,7 +690,7 @@ fn editor_card(state: &Entity<TextareaState>, readonly: bool, p: &Palette) -> gp
         // The extra-small textarea pads its text 4 left and right and 0 above and below, so 7 more makes the 11.
         .px(px(7.0))
         .py(px(11.0))
-        .font_family("Cascadia Mono")
+        .text_font("Cascadia Mono")
         .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
         .child(sharex_ui::text_menu::frame(true))
@@ -707,7 +709,7 @@ fn focused_response_text(state: Entity<TextareaState>, p: &Palette) -> impl Into
         |_, _, _| {},
         move |bounds, _, window, cx| {
             let Some(look) = look.filter(|_| gpui::Focusable::focus_handle(&state, cx).is_focused(window)) else { return };
-            window.paint_quad(gpui::quad(bounds, gpui::Corners::all(px(4.0)), hsla(look.background), gpui::Edges::all(px(look.border_width)), hsla(look.border), gpui::BorderStyle::Solid));
+            window.paint_quad(gpui::quad(bounds, gpui::Corners::all(px(4.0)), hsla(look.background), gpui::Edges::all(px(sharex_ui::border::width_at(look.border_width, window.scale_factor()))), hsla(look.border), gpui::BorderStyle::Solid));
         },
     )
     .absolute()
@@ -732,6 +734,7 @@ fn action_button(id: &'static str, icon_key: &'static str, label: &'static str, 
 
 impl Render for ResponseWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let header = self.header(&p, theme.line_height);
@@ -747,7 +750,7 @@ impl Render for ResponseWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

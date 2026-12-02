@@ -2,7 +2,7 @@
 //! result is listed in the main window.
 
 use crate::state::AppState;
-use gpui::App;
+use gpui::{AnyWindowHandle, App};
 use sharex_core::settings::TaskSettings;
 use sharex_core::task_helpers::{self, ExistingFile, TaskMetadata};
 use sharex_core::{AfterCaptureTasks, ImageFormat, TaskJob, TaskStatus};
@@ -20,7 +20,8 @@ pub struct TaskItem {
     pub url: Option<String>,
     pub status: TaskStatus,
     pub error: Option<String>,
-    /// The captured image, for the thumbnail and the task actions.
+    /// The captured image, for the thumbnail until the task has an image file. A finished task keeps only a copy
+    /// scaled down to the thumbnail (`release_image`).
     pub image: Option<Arc<image::RgbaImage>>,
     pub thumbnail_file: Option<PathBuf>,
     pub started: chrono::DateTime<chrono::Local>,
@@ -55,31 +56,37 @@ pub use sharex_core::shell::{open_path, show_in_explorer};
 /// may replace this capture's tasks or drop the capture, then the After capture window when its task is on, which may
 /// change this capture's tasks and file name or drop the capture.
 pub fn run_capture_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+    run_capture_task_over(image, metadata, task, None, cx);
+}
+
+/// [`run_capture_task`] attributing the large-file confirmation prompt of the task's upload to `owner`, the window the
+/// image was dropped on (`None` for the other callers).
+pub fn run_capture_task_over(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
     if task.after_capture_job.contains(AfterCaptureTasks::ShowQuickTaskMenu) {
-        crate::quick_task_menu::show(task, move |task, cx| run_after_quick_task_menu(image, metadata, task, cx), cx);
+        crate::quick_task_menu::show(task, move |task, cx| run_after_quick_task_menu(image, metadata, task, owner, cx), cx);
         return;
     }
-    run_after_quick_task_menu(image, metadata, task, cx);
+    run_after_quick_task_menu(image, metadata, task, owner, cx);
 }
 
 /// `RunImageTask(metadata, taskSettings, skipQuickTaskMenu: true, skipAfterCaptureWindow: true)`: the after capture
 /// tasks at once (Auto capture).
 pub fn run_capture_task_directly(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
-    run_image_task(image, metadata, task, None, cx);
+    run_image_task(image, metadata, task, None, None, cx);
 }
 
 /// `RunImageTask(metadata, taskSettings, skipQuickTaskMenu: true)`.
-fn run_after_quick_task_menu(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+fn run_after_quick_task_menu(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
     if task.after_capture_job.contains(AfterCaptureTasks::ShowAfterCaptureWindow) {
         let image = Arc::new(image);
         let shown = image.clone();
         crate::after_capture_window::show(shown, metadata.clone(), task, move |task, name, cx| {
             let image = Arc::try_unwrap(image).unwrap_or_else(|image| (*image).clone());
-            run_image_task(image, metadata, task, Some(name), cx);
+            run_image_task(image, metadata, task, Some(name), owner, cx);
         }, cx);
         return;
     }
-    run_image_task(image, metadata, task, None, cx);
+    run_image_task(image, metadata, task, None, owner, cx);
 }
 
 /// The editor in task mode (`AnnotateImageModern` with `taskMode`), with the Background panel open for Beautify image:
@@ -100,7 +107,7 @@ fn open_task_editor(image: image::RgbaImage, task: &TaskSettings, background: bo
 
 /// Runs the after capture tasks for a captured image (`WorkerTask.DoAfterCaptureJobs` and `DoFileJobs`).
 /// `file_name` is the name typed in the After capture window, without its extension.
-fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, file_name: Option<String>, cx: &mut App) {
+fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, file_name: Option<String>, owner: Option<AnyWindowHandle>, cx: &mut App) {
     let jobs = task.after_capture_job;
     if jobs.contains(AfterCaptureTasks::BeautifyImage) {
         // `TaskHelpers.BeautifyImage`, first in `DoAfterCaptureJobs`: the editor in task mode with the Background panel
@@ -109,7 +116,7 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         rest.after_capture_job.set(AfterCaptureTasks::BeautifyImage, false);
         open_task_editor(image, &task, true, cx, move |edited, cx| {
             if let Some(edited) = edited {
-                run_image_task(edited, metadata, rest, file_name, cx);
+                run_image_task(edited, metadata, rest, file_name, owner, cx);
             }
         });
         return;
@@ -120,7 +127,7 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         let mut rest = task.clone();
         rest.after_capture_job.set(AfterCaptureTasks::AddImageEffects, false);
         crate::image_effects_window::apply_after_capture(image, &task, cx, move |image, cx| match image {
-            Some(image) => run_image_task(image, metadata, rest, file_name, cx),
+            Some(image) => run_image_task(image, metadata, rest, file_name, owner, cx),
             None => log::error!("applying image effects resulted in an empty image"),
         });
         return;
@@ -131,7 +138,7 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         rest.after_capture_job.set(AfterCaptureTasks::AnnotateImage, false);
         open_task_editor(image, &task, false, cx, move |edited, cx| {
             if let Some(edited) = edited {
-                run_image_task(edited, metadata, rest, file_name, cx);
+                run_image_task(edited, metadata, rest, file_name, owner, cx);
             }
         });
         return;
@@ -142,7 +149,7 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         let mut rest = task.clone();
         rest.after_capture_job.set(AfterCaptureTasks::OpenInPhotoEditor, false);
         let original = image.clone();
-        crate::photo_editor::open_task(image, &task, move |edited, cx| run_image_task(edited.unwrap_or(original), metadata, rest, file_name, cx), cx);
+        crate::photo_editor::open_task(image, &task, move |edited, cx| run_image_task(edited.unwrap_or(original), metadata, rest, file_name, owner, cx), cx);
         return;
     }
 
@@ -152,6 +159,8 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         state.next_task_id += 1;
         id
     };
+    // One image shared by the task and the jobs below: a full screen capture is tens of MB, too much to copy.
+    let image = Arc::new(image);
     let mut item = TaskItem {
         id,
         file_name: String::new(),
@@ -160,7 +169,7 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         // `TaskStatus.Preparing` through the after capture tasks; it is working once it uploads.
         status: TaskStatus::Preparing,
         error: None,
-        image: Some(Arc::new(image.clone())),
+        image: Some(image.clone()),
         thumbnail_file: None,
         started: chrono::Local::now(),
         data_kind: sharex_uploaders::DataKind::Image,
@@ -182,12 +191,12 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
 
     // `TaskHelpers.PinToScreen(Image.Copy(), TaskSettings)`: the task's Pin to screen options, placed by `Placement`.
     if jobs.contains(AfterCaptureTasks::PinToScreen) {
-        crate::pin_to_screen::pin_image(image.clone(), &task, cx);
+        crate::pin_to_screen::pin_image((*image).clone(), &task, cx);
     }
 
     // `TaskHelpers.PrintImage(Image)`.
     if jobs.contains(AfterCaptureTasks::SendImageToPrinter) {
-        crate::print::print_image(Arc::new(image.clone()), cx);
+        crate::print::print_image(image.clone(), cx);
     }
 
     let image_settings = task.image();
@@ -223,7 +232,7 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
                         if let (Some(path), Some(encoded)) = (chosen, &encoded) {
                             save_image(&mut item, path, &encoded.bytes);
                         }
-                        after_image_saved(item, encoded, metadata, task, cx);
+                        after_image_saved(item, encoded, metadata, task, owner, cx);
                     }
                 });
             })
@@ -233,9 +242,9 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
             if let Some(encoded) = &encoded {
                 save_image(&mut item, path, &encoded.bytes);
             }
-            after_image_saved(item, encoded, metadata, task, cx);
+            after_image_saved(item, encoded, metadata, task, owner, cx);
         }
-        Some(ExistingFile::Cancel) | None => after_image_saved(item, encoded, metadata, task, cx),
+        Some(ExistingFile::Cancel) | None => after_image_saved(item, encoded, metadata, task, owner, cx),
     }
 }
 
@@ -287,7 +296,7 @@ fn save_image(item: &mut TaskItem, path: PathBuf, bytes: &[u8]) {
 }
 
 /// The after capture tasks after `SaveImageToFile`: the Save with dialog, then the rest ([`finish_capture_task`]).
-fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, metadata: TaskMetadata, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
     let jobs = task.after_capture_job;
     // The file the task saved on its own, before any Save with dialog: the only one an upload may delete (#135).
     let saved_path = item.file_path.clone();
@@ -324,13 +333,13 @@ fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded
                 // Cleared from the main window while the dialog was open: the task was stopped and removed
                 // (`TaskManager.Remove`), so it neither comes back nor uploads.
                 if AppState::get(cx).tasks.iter().any(|t| t.id == item.id) {
-                    finish_capture_task(item, encoded, delete_path, metadata, task, cx);
+                    finish_capture_task(item, encoded, delete_path, metadata, task, owner, cx);
                 }
             });
         })
         .detach();
     } else {
-        finish_capture_task(item, encoded, saved_path, metadata, task, cx);
+        finish_capture_task(item, encoded, saved_path, metadata, task, owner, cx);
     }
 }
 
@@ -368,11 +377,12 @@ fn dialog_settled(item: &mut TaskItem, chosen: Option<PathBuf>, saved_path: Opti
 /// The rest of the after capture tasks, once the file path is final: the thumbnail, the file jobs (`DoFileJobs`),
 /// then the upload, or the history and the notification when nothing is uploaded. `delete_path` is the file the
 /// `DeleteFile` task may remove after the upload: the one the task saved itself, never one saved in the dialog.
-fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+#[allow(clippy::too_many_arguments)]
+fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
     let jobs = task.after_capture_job;
     let image = item.image.clone().filter(|_| encoded.is_some() && jobs.contains(AfterCaptureTasks::SaveThumbnailImageToFile));
     let Some(image) = image else {
-        return after_thumbnail(item, encoded, delete_path, metadata, task, cx);
+        return after_thumbnail(item, encoded, delete_path, metadata, task, owner, cx);
     };
     let (folder, name) = match &item.file_path {
         Some(p) => (p.parent().map(Path::to_path_buf).unwrap_or_default(), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
@@ -383,7 +393,7 @@ fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encod
     };
     // `CreateThumbnail` puts its file through `HandleExistsFile` too.
     let Some(path) = thumbnail_path(&image, &folder, &name, &task) else {
-        return after_thumbnail(item, encoded, delete_path, metadata, task, cx);
+        return after_thumbnail(item, encoded, delete_path, metadata, task, owner, cx);
     };
     match task_helpers::handle_exists_file(path, task.image().file_exist_action) {
         ExistingFile::Ask(path) => {
@@ -393,7 +403,7 @@ fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encod
                 cx.update(|cx| {
                     if still_listed(item.id, cx) {
                         item.thumbnail_file = chosen.and_then(|path| write_thumbnail(&image, path, &task));
-                        after_thumbnail(item, encoded, delete_path, metadata, task, cx);
+                        after_thumbnail(item, encoded, delete_path, metadata, task, owner, cx);
                     }
                 });
             })
@@ -401,20 +411,21 @@ fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encod
         }
         ExistingFile::Use(path) => {
             item.thumbnail_file = write_thumbnail(&image, path, &task);
-            after_thumbnail(item, encoded, delete_path, metadata, task, cx);
+            after_thumbnail(item, encoded, delete_path, metadata, task, owner, cx);
         }
-        ExistingFile::Cancel => after_thumbnail(item, encoded, delete_path, metadata, task, cx),
+        ExistingFile::Cancel => after_thumbnail(item, encoded, delete_path, metadata, task, owner, cx),
     }
 }
 
 /// `DoFileJobs`' Perform actions: the task's active actions run on its file off the UI thread while it is listed as
 /// working; a changed file becomes the task's file (and what it uploads), and a result file that doesn't exist stops
 /// the task. Then the rest of the file jobs ([`after_actions`]).
-fn after_thumbnail(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+#[allow(clippy::too_many_arguments)]
+fn after_thumbnail(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
     let actions: Vec<sharex_core::external_program::ExternalProgram> = task.external_programs.clone().unwrap_or_default().into_iter().filter(|a| a.is_active).collect();
     let input = item.file_path.clone().filter(|p| p.is_file());
     let Some(input) = input.filter(|_| task.after_capture_job.contains(AfterCaptureTasks::PerformActions) && !actions.is_empty()) else {
-        return after_actions(item, encoded, delete_path, metadata, task, cx);
+        return after_actions(item, encoded, delete_path, metadata, task, owner, cx);
     };
     list_task(&item, cx);
     // A thread of its own: an action may be a program that stays open until the user closes it, which must not hold
@@ -431,7 +442,7 @@ fn after_thumbnail(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, del
             }
             let mut item = item;
             match outcome {
-                Ok(None) => after_actions(item, encoded, delete_path, metadata, task, cx),
+                Ok(None) => after_actions(item, encoded, delete_path, metadata, task, owner, cx),
                 Ok(Some(path)) => match std::fs::read(&path) {
                     // `LoadFileStream`: the task uploads the file the actions left, named with its extension.
                     Ok(bytes) => {
@@ -441,7 +452,7 @@ fn after_thumbnail(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, del
                         item.file_name = Path::new(&item.file_name).with_extension(ext).to_string_lossy().into_owned();
                         let delete_path = delete_path.map(|_| path.clone());
                         item.file_path = Some(path);
-                        after_actions(item, encoded.map(|_| sharex_imaging::Encoded { bytes, format }), delete_path, metadata, task, cx);
+                        after_actions(item, encoded.map(|_| sharex_imaging::Encoded { bytes, format }), delete_path, metadata, task, owner, cx);
                     }
                     Err(e) => stop_task(item, &format!("{e:#}"), cx),
                 },
@@ -512,11 +523,66 @@ fn stop_task(mut item: TaskItem, reason: &str, cx: &mut App) {
     log::warn!("task stopped: {reason}");
     item.status = TaskStatus::Stopped;
     list_task(&item, cx);
+    release_image(item.id, cx);
+}
+
+/// `WorkerTask.Dispose` (`KeepImage` off) and `ThumbnailItemViewModel.RefreshFromOwnedImage`: a finished task lets go
+/// of its full captured image and keeps a copy scaled down to the thumbnail instead, as the legacy scales the image
+/// to the thumbnail and disposes it. A full screen capture is tens of MB, and the task stays listed until it is
+/// removed. The copy is what the thumbnail comes from when the task has no image file (clipboard only, upload only, a
+/// deleted, cancelled or failed save), and when its file is deleted before the thumbnail was ever drawn (the window
+/// hidden in the tray, the card scrolled out of view, or the window closed and reopened). A task whose image file is
+/// on disk keeps a copy at the configured thumbnail size; one without keeps the largest the settings allow, so the
+/// thumbnail can still be rebuilt when its size changes. A toast or After upload window still showing the image holds
+/// its own reference.
+pub(crate) fn release_image(id: u64, cx: &mut App) {
+    let scale = crate::main_window::thumbnail_scale(cx);
+    let size = AppState::get(cx).config.thumbnail_size;
+    let Some((image, bound)) = release_plan(&AppState::get(cx).tasks, id, size, scale) else {
+        return;
+    };
+    let original = Arc::downgrade(&image);
+    // A full screen capture takes a while to scale: off the UI thread, and the full image is dropped when it is done.
+    let work = cx.background_executor().spawn(async move { crate::main_window::thumbnails::shrunk_for_thumbnail(&image, bound) });
+    cx.spawn(async move |cx| {
+        if let Some(small) = work.await {
+            cx.update(|cx| {
+                install_shrunk(&mut AppState::get_mut(cx).tasks, id, &original, small);
+            });
+        }
+    })
+    .detach();
+}
+
+/// The image of task `id` to scale down, and the pixel box to scale it within: the configured thumbnail size when the
+/// task's image file is on disk (the file test is the one `MainWindow::task_thumbnail` uses to read the thumbnail from
+/// the file, so the two must stay the same), or the largest thumbnail size otherwise. `None` when there is nothing to
+/// scale: the task is gone, has no image, or has one within that box already.
+fn release_plan(tasks: &[TaskItem], id: u64, size: sharex_core::drawing::DSize, scale: f32) -> Option<(Arc<image::RgbaImage>, (u32, u32))> {
+    use crate::main_window::thumbnails::{largest_thumbnail_pixels, shrunk_size, thumbnail_pixels};
+    let task = tasks.iter().find(|t| t.id == id)?;
+    let image = task.image.as_ref()?;
+    let has_file = task.file_path.as_deref().is_some_and(|p| sharex_core::files::is_image_file(p) && p.is_file());
+    let bound = if has_file { thumbnail_pixels(size, scale) } else { largest_thumbnail_pixels(size, scale) };
+    shrunk_size(image.width(), image.height(), bound).is_some().then(|| (image.clone(), bound))
+}
+
+/// Makes `small` the image of task `id`, dropping the task's reference to the full `original`. Not when the task is
+/// gone or has another image since.
+fn install_shrunk(tasks: &mut [TaskItem], id: u64, original: &std::sync::Weak<image::RgbaImage>, small: image::RgbaImage) -> bool {
+    match tasks.iter_mut().find(|t| t.id == id) {
+        Some(t) if t.image.as_ref().is_some_and(|i| std::ptr::eq(Arc::as_ptr(i), original.as_ptr())) => {
+            t.image = Some(Arc::new(small));
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The rest of the file jobs (`DoFileJobs`), then the upload, or the history and the notification when nothing is
 /// uploaded.
-fn after_actions(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+#[allow(clippy::too_many_arguments)]
+fn after_actions(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
     if let Some(path) = item.file_path.clone() {
         file_side_jobs(&path, &task, true, cx);
     }
@@ -528,17 +594,18 @@ fn after_actions(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delet
         let rest = task.clone();
         let on_closed: crate::ocr_window::OnClosed = Box::new(move |_, cx| {
             if still_listed(item.id, cx) {
-                after_ocr(item, encoded, delete_path, metadata, rest, cx);
+                after_ocr(item, encoded, delete_path, metadata, rest, owner, cx);
             }
         });
         crate::ocr_window::ocr_image((*image).clone(), None, task, Some(on_closed), cx);
         return;
     }
-    after_ocr(item, encoded, delete_path, metadata, task, cx);
+    after_ocr(item, encoded, delete_path, metadata, task, owner, cx);
 }
 
 /// The upload, or the history and the notification when nothing is uploaded.
-fn after_ocr(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+#[allow(clippy::too_many_arguments)]
+fn after_ocr(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
     let jobs = task.after_capture_job;
     let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);
     item.status = if item.error.is_some() { TaskStatus::Failed } else { TaskStatus::Completed };
@@ -549,7 +616,7 @@ fn after_ocr(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delet
         None => tasks.push(item.clone()),
     }
     match upload_data {
-        Some(data) => crate::upload::start(
+        Some(data) => crate::upload::start_over(
             item.id,
             crate::upload::Payload::Data(sharex_uploaders::DataKind::Image, data),
             // The capture job (`TaskJob.Job`).
@@ -557,6 +624,7 @@ fn after_ocr(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delet
             task.clone(),
             delete_path,
             metadata,
+            owner,
             cx,
         ),
         None => {
@@ -568,8 +636,9 @@ fn after_ocr(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delet
                 }
             }
             add_to_history(&item, "Image", "", &metadata, cx);
-            crate::main_window::refresh(cx);
             notify_capture_done(&item, &task, cx);
+            release_image(item.id, cx);
+            crate::main_window::refresh(cx);
         }
     }
 }
@@ -737,6 +806,163 @@ mod tests {
 
     fn poll<F: Future>(f: std::pin::Pin<&mut F>) -> Poll<F::Output> {
         f.poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    fn captured(id: u64, file_path: Option<PathBuf>) -> TaskItem {
+        TaskItem { id, status: TaskStatus::Completed, image: Some(Arc::new(image::RgbaImage::new(4, 4))), ..item(file_path) }
+    }
+
+    fn big(id: u64, file_path: Option<PathBuf>) -> TaskItem {
+        TaskItem { image: Some(Arc::new(image::RgbaImage::new(5120, 1440))), ..captured(id, file_path) }
+    }
+
+    /// What `release_image` does to the listed task `id`, without the background executor.
+    fn release(tasks: &mut [TaskItem], id: u64, size: sharex_core::drawing::DSize, scale: f32) {
+        if let Some((full, bound)) = release_plan(tasks, id, size, scale) {
+            let original = Arc::downgrade(&full);
+            let small = crate::main_window::thumbnails::shrunk_for_thumbnail(&full, bound).unwrap();
+            drop(full);
+            assert!(install_shrunk(tasks, id, &original, small));
+        }
+    }
+
+    fn dimensions(task: &TaskItem) -> Option<(u32, u32)> {
+        task.image.as_ref().map(|i| i.dimensions())
+    }
+
+    #[test]
+    fn no_file_finishes_scale_the_captured_image_to_the_largest_thumbnail() {
+        let dir = temp_dir("release-no-file");
+        let default_size = sharex_core::drawing::DSize { width: 200, height: 150 };
+
+        // Save + upload + Delete file: `delete_captured_file` removes the file before `release_image` runs.
+        let mut deleted_after_upload = big(2, None);
+        let deleted_path = dir.join("deleted.png");
+        save_image(&mut deleted_after_upload, deleted_path.clone(), b"png");
+        assert_eq!(deleted_after_upload.file_path.as_deref(), Some(deleted_path.as_path()));
+        std::fs::remove_file(&deleted_path).unwrap();
+
+        // Cancelled Save with dialog / cancelled File exists dialog leaves `file_path` as `None`.
+        let mut cancelled_save = big(3, None);
+        assert_eq!(dialog_settled(&mut cancelled_save, None, None), None);
+        assert!(cancelled_save.file_path.is_none());
+
+        // Failed save (`save_image` to a directory fails and sets `error`, leaving `file_path` as `None`).
+        let mut failed_save = big(4, None);
+        save_image(&mut failed_save, dir.clone(), b"png");
+        assert!(failed_save.error.is_some());
+        assert!(failed_save.file_path.is_none());
+
+        // Failed encode sets `error` and `TaskStatus::Failed`, with no file.
+        let failed_encode = TaskItem { status: TaskStatus::Failed, error: Some("encode failed".into()), ..big(5, None) };
+
+        // Non-image file on disk: the thumbnail cannot come from it.
+        let text = dir.join("capture.txt");
+        std::fs::write(&text, b"text").unwrap();
+
+        let mut tasks = vec![
+            // Clipboard-only or upload-only (including clipboard image uploads): no file.
+            big(1, None),
+            deleted_after_upload,
+            cancelled_save,
+            failed_save,
+            failed_encode,
+            big(6, Some(text)),
+        ];
+        let full_weaks: Vec<_> = tasks.iter().map(|t| Arc::downgrade(t.image.as_ref().unwrap())).collect();
+        for id in 1..=6 {
+            release(&mut tasks, id, default_size, 2.0);
+        }
+        // 5120 x 1440 scaled within 1000 x 1000 (500 x 500 max layout at 200%) keeping aspect ratio, full dropped.
+        for (task, weak) in tasks.iter().zip(full_weaks) {
+            assert_eq!(dimensions(task), Some((1000, 281)), "task {}", task.id);
+            assert!(weak.upgrade().is_none(), "task {} still holds the full image", task.id);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_capture_keeps_a_thumbnail_copy_for_a_missing_file() {
+        let dir = temp_dir("release-saved");
+        let saved = dir.join("capture.png");
+        let mut task = big(1, None);
+        save_image(&mut task, saved.clone(), b"png");
+        assert_eq!(task.file_path.as_deref(), Some(saved.as_path()));
+        let full_weak = Arc::downgrade(task.image.as_ref().unwrap());
+        let mut tasks = vec![task];
+
+        // 5120 x 1440 scaled within 400 x 300 (200 x 150 at 200%, 112.5 rounds half to even = 112).
+        release(&mut tasks, 1, sharex_core::drawing::DSize { width: 200, height: 150 }, 2.0);
+        assert_eq!(dimensions(&tasks[0]), Some((400, 112)));
+        assert!(full_weak.upgrade().is_none(), "the full 5120 x 1440 image is dropped");
+        // Even if the file is later deleted externally before any thumbnail was drawn, the scaled copy remains.
+        std::fs::remove_file(&saved).unwrap();
+        assert_eq!(dimensions(&tasks[0]), Some((400, 112)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_task_whose_image_fits_a_thumbnail_keeps_it_as_it_is() {
+        let default_size = sharex_core::drawing::DSize { width: 200, height: 150 };
+        let mut tasks = vec![captured(1, None), big(2, None)];
+        assert!(release_plan(&tasks, 1, default_size, 2.0).is_none(), "a 4 x 4 image is no larger than the thumbnail");
+        let before = tasks[0].image.clone().unwrap();
+        release(&mut tasks, 1, default_size, 2.0);
+        assert!(Arc::ptr_eq(tasks[0].image.as_ref().unwrap(), &before));
+        // Once scaled, a second release (a stopped task released again) has nothing more to do.
+        release(&mut tasks, 2, default_size, 2.0);
+        assert!(release_plan(&tasks, 2, default_size, 2.0).is_none());
+        // No image, or not listed.
+        tasks[0].image = None;
+        assert!(release_plan(&tasks, 1, default_size, 2.0).is_none());
+        assert!(release_plan(&tasks, 99, default_size, 2.0).is_none());
+    }
+
+    #[test]
+    fn the_full_image_is_dropped_but_a_toast_showing_it_keeps_its_own_reference() {
+        let mut tasks = vec![big(1, None)];
+        let shown = tasks[0].image.clone().unwrap();
+        let weak = Arc::downgrade(&shown);
+        release(&mut tasks, 1, sharex_core::drawing::DSize { width: 200, height: 150 }, 2.0);
+        // The toast is the only one left holding the full image.
+        assert_eq!((shown.dimensions(), Arc::strong_count(&shown)), ((5120, 1440), 1));
+        assert_eq!(dimensions(&tasks[0]), Some((1000, 281)));
+        drop(shown);
+        assert!(weak.upgrade().is_none(), "the task's own reference to the full image is gone");
+    }
+
+    #[test]
+    fn a_scaled_image_is_not_installed_over_another_one() {
+        let mut tasks = vec![big(1, None)];
+        let (full, bound) = release_plan(&tasks, 1, sharex_core::drawing::DSize { width: 200, height: 150 }, 2.0).unwrap();
+        let original = Arc::downgrade(&full);
+        let small = crate::main_window::thumbnails::shrunk_for_thumbnail(&full, bound).unwrap();
+        drop(full);
+        // The task got another image, or was removed, while the copy was scaled.
+        tasks[0].image = Some(Arc::new(image::RgbaImage::new(5120, 1440)));
+        assert!(!install_shrunk(&mut tasks, 1, &original, small.clone()));
+        assert_eq!(dimensions(&tasks[0]), Some((5120, 1440)));
+        assert!(!install_shrunk(&mut tasks, 99, &original, small));
+    }
+
+    #[test]
+    fn the_thumbnail_can_be_rebuilt_from_the_kept_copy_when_its_size_changes() {
+        use crate::main_window::thumbnails::{largest_thumbnail_pixels, preview_size, shrunk_for_thumbnail};
+        let default_size = sharex_core::drawing::DSize { width: 200, height: 150 };
+        let mut tasks = vec![big(1, None)];
+        release(&mut tasks, 1, default_size, 2.0);
+        let kept = tasks[0].image.clone().unwrap();
+        assert_eq!(kept.dimensions(), (1000, 281));
+        // The thumbnail size set to 500 x 400 at 200%, and to 100 x 80 at 100%: the copy still has the pixels for both
+        // (`task_thumbnail` scales it to the box, never larger than the copy).
+        for (w, h, expected) in [(1000, 800, (1000, 281)), (400, 300, (400, 112)), (100, 80, (100, 28))] {
+            let (tw, th) = preview_size(kept.width(), kept.height(), w, h);
+            let rebuilt = image::imageops::thumbnail(&*kept, tw, th);
+            assert_eq!(rebuilt.dimensions(), expected);
+        }
+        let max_bound = largest_thumbnail_pixels(default_size, 2.0);
+        assert_eq!(max_bound, (1000, 1000));
+        assert!(shrunk_for_thumbnail(&kept, max_bound).is_none());
     }
 
     #[test]

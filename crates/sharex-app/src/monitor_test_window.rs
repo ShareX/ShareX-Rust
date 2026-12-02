@@ -5,6 +5,8 @@
 //! A left click on the pattern or Space shows or hides the panel, a right click or Escape closes the window, Left and
 //! Right change the mode, and in Motion the mouse wheel changes the speed by 50 px/s.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::{
     canvas, div, fill, point, prelude::FluentBuilder, px, relative, size, AnyElement, App, AppContext, Bounds, Context, Corners, Entity,
@@ -17,7 +19,17 @@ use sharex_region::overlay::{layer_shell_unsupported, overlay_style, overlay_win
 use sharex_l10n::{tools as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::monitor_test::{self as mt, GradientDirection, ImageKey, Mode, MonitorTest, MotionDirection, Pattern};
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// The picker of a color: a `ColorView` in a `Button.Flyout` (`MonitorTestWindow.axaml:136`, `:182`, `:196`), which has
+/// no eyedropper. The gradient colors keep their alpha. `RgbColor`'s setter drops it, so the RGB picker has no alpha
+/// bar either (a difference from C#, whose bar snaps back to opaque: `DIFFERENCES.md`).
+fn picker_kind(target: ColorTarget) -> ColorPickerKind {
+    match target {
+        ColorTarget::Rgb => ColorPickerKind::FlyoutViewOpaque,
+        ColorTarget::GradientStart | ColorTarget::GradientEnd => ColorPickerKind::FlyoutView,
+    }
+}
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{fields, form::combo_list_weighted, hsla, slider::Slider, Theme};
 use std::sync::Arc;
@@ -351,13 +363,8 @@ impl MonitorTestWindow {
             cx.notify();
             return;
         }
-        // `ColorView` has no eyedropper. The gradient colors keep their alpha. `RgbColor`'s setter drops it, so the RGB
-        // picker has no alpha bar either: one would only make the picker translucent while the pattern stays opaque.
         let color = rgba8(self.color(target));
-        let picker = cx.new(|cx| {
-            let picker = ColorPicker::new(color, window, cx);
-            if target == ColorTarget::Rgb { picker.rgb_only() } else { picker.without_eyedropper() }
-        });
+        let picker = cx.new(|cx| ColorPicker::new(color, window, cx).kind(picker_kind(target)));
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, _, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 let c = [c.r, c.g, c.b, c.a];
@@ -455,7 +462,7 @@ impl MonitorTestWindow {
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .child(div().flex_none().size(px(24.0)).rounded(px(4.0)).border_1().border_color(hsla(p.border)).bg(hsla(rgba8([color[0], color[1], color[2], color[3]]))))
+                .child(div().flex_none().size(px(24.0)).rounded(px(4.0)).scaled_border(1.0).border_color(hsla(p.border)).bg(hsla(rgba8([color[0], color[1], color[2], color[3]]))))
                 .child(div().font_weight(FontWeight::NORMAL).child(mt::hex(color)))
                 .on_click(cx.listener(move |this, _, window, cx| this.toggle_picker(target, window, cx))),
         );
@@ -466,7 +473,7 @@ impl MonitorTestWindow {
                 // `Placement="Bottom"`, kept inside the window as a flyout is (as in the Image converter).
                 div().absolute().top(px(44.0)).left_0().child(
                     gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
-                        div().id(SharedString::from(format!("{}-popup", target.id()))).occlude().bg(hsla(p.control_background)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
+                        div().id(SharedString::from(format!("{}-popup", target.id()))).occlude().bg(hsla(p.control_background)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
                     ))
                     .with_priority(3),
                 ),
@@ -601,10 +608,12 @@ impl MonitorTestWindow {
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(7.0))
                 .text_color(hsla(fg))
-                .child(sharex_ui::controls::button_icon(icon_key, 13.0, active, true, p))
-                .child(div().font_weight(FontWeight::NORMAL).child(label))
+                .child(sharex_ui::fields::icon_label(
+                    7.0,
+                    |size| sharex_ui::controls::button_icon(icon_key, size, active, true, p),
+                    div().font_weight(FontWeight::NORMAL).child(sharex_ui::rounded_text::rounded_text(label)),
+                ))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
         };
         let close = sharex_ui::a11y::name(sharex_ui::controls::button_frame("monitor-close", p, false, false), tr(s::MonitorTestWindow_Close))
@@ -613,14 +622,14 @@ impl MonitorTestWindow {
             .flex()
             .items_center()
             .child(sharex_ui::controls::button_icon(i::CLOSE, 13.0, false, true, p))
-            .tip(tr(s::MonitorTestWindow_Close))
+            .button_tip(tr(s::MonitorTestWindow_Close))
             .on_click(cx.listener(|_, _, window, _| window.remove_window()));
         div()
             .id("monitor-panel")
             .occlude()
             .w(px(PANEL_WIDTH))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .p(px(16.0))
@@ -652,7 +661,7 @@ impl MonitorTestWindow {
                     .child(mode_button("monitor-mode-pattern", Mode::Pattern, i::GRID, tr(s::MonitorTestWindow_Pattern), cx))
                     .child(mode_button("monitor-mode-motion", Mode::Motion, i::MOVE_HORIZONTAL, tr(s::MonitorTestWindow_Motion), cx)),
             )
-            .child(div().border_t_1().border_color(hsla(p.border)).pt(px(12.0)).child(self.settings(p, window, cx)))
+            .child(div().scaled_border_t(1.0).border_color(hsla(p.border)).pt(px(12.0)).child(self.settings(p, window, cx)))
             // The panel keeps its clicks and the wheel from the pattern (`OnControlsPointer*`); a press here also ends a
             // press that began on the pattern, so its release does not act.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.surface_press = None))
@@ -708,6 +717,7 @@ fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
 
 impl Render for MonitorTestWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let scale = window.scale_factor();
@@ -726,7 +736,7 @@ impl Render for MonitorTestWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -784,6 +794,16 @@ impl Render for MonitorTestWindow {
 mod tests {
     use super::*;
     use sharex_capture::PixelRect;
+
+    #[test]
+    fn pickers_are_color_views_without_an_eyedropper() {
+        for target in [ColorTarget::Rgb, ColorTarget::GradientStart, ColorTarget::GradientEnd] {
+            let kind = picker_kind(target);
+            assert!(!kind.has_eyedropper() && kind.in_button_flyout(), "{target:?}");
+            // Only the RGB color drops its alpha.
+            assert_eq!(kind.has_alpha(), target != ColorTarget::Rgb, "{target:?}");
+        }
+    }
 
     fn monitor(x: i32, primary: bool) -> MonitorInfo {
         MonitorInfo { name: String::new(), primary, bounds: PixelRect { x, y: 0, width: 100, height: 100 }, scale_factor: 1.0, logical: (x as f32, 0.0, 100.0, 100.0) }

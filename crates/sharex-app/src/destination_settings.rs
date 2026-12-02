@@ -9,12 +9,16 @@
 //! The pages come from [`crate::destination_pages`] and the account cards from [`crate::destination_accounts`]; this
 //! file turns them into the rows of a settings window ([`sharex_ui::settings`]).
 
+#[path = "destination_providers.rs"]
+mod providers;
+
+use sharex_ui::border::ScaledBorder;
 use crate::destination_accounts::{self as accounts, Pending};
 use crate::destination_pages::{self as pages, Accounts, Editor, Kind, Section, Step};
 use crate::state::AppState;
 use gpui::{
-    App, AppContext, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, WindowHandle, div, prelude::FluentBuilder, px,
+    App, AppContext, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, WindowHandle, div, prelude::FluentBuilder, px,
 };
 use serde_json::Value;
 use sharex_l10n::{tr, uploaders as s};
@@ -32,13 +36,23 @@ pub(crate) const LABEL_WIDTH: f32 = 210.0;
 const PAGE_MAX_WIDTH: f32 = 780.0;
 
 /// Fixed C# metrics for Destination settings, independent of the Theme spacing slider.
-fn window_density() -> sharex_theme::Density {
+pub(crate) fn window_density() -> sharex_theme::Density {
     sharex_theme::Density::default()
 }
 
-/// Whether an open custom S3 dropdown should consume Escape before `SettingsView::key_down` closes the window.
-fn should_close_s3_combo_on_escape(key: &str, blocked: bool, s3_combo_open: bool) -> bool {
-    key == "escape" && !blocked && s3_combo_open
+/// Whether an open custom dropdown should consume Escape before `SettingsView::key_down` closes the window.
+fn should_close_combo_on_escape(key: &str, blocked: bool, combo_open: bool) -> bool {
+    key == "escape" && !blocked && combo_open
+}
+
+fn provider_request_key(page: &str) -> Option<&'static str> {
+    match page {
+        "imgur" => Some("imgur-albums"),
+        "onedrive" => Some("onedrive-folders"),
+        "box" => Some("box-folders"),
+        "mega" => Some("mega-folders"),
+        _ => None,
+    }
 }
 
 const AWS_IAM_CREDENTIALS_URL: &str = "https://console.aws.amazon.com/iam/home?#security_credential";
@@ -46,6 +60,7 @@ const AWS_S3_CONSOLE_URL: &str = "https://console.aws.amazon.com/s3/home";
 const AWS_S3_STORAGE_CLASSES_URL: &str = "https://aws.amazon.com/s3/storage-classes/";
 
 type RemoteStorageCallback = Rc<dyn Fn(&'static str, &mut gpui::Window, &mut App)>;
+pub(crate) type ListIndexCallback = Rc<dyn Fn(usize, &mut App)>;
 
 /// What the window keeps besides the settings.
 #[derive(Default)]
@@ -60,8 +75,14 @@ pub(crate) struct DestinationUiState {
     s3_synced: HashMap<&'static str, String>,
     /// Initialized-once `Endpoints:` preset index (`DestinationSettingsPageBuilder.cs:232-241`), retained across manual `Endpoint:` edits.
     s3_endpoint_choice: Option<Option<usize>>,
-    /// Which custom Amazon S3 combo (`Endpoints` or `StorageClass`) is currently dropped down.
-    s3_open_combo: Option<&'static str>,
+    /// Which custom combo (`Endpoints`, `StorageClass`, `ImgurAlbum`) is currently dropped down.
+    pub(crate) open_combo: Option<&'static str>,
+    /// Transient Imgur album refresh/guard status line.
+    pub(crate) imgur_status: Option<String>,
+    /// Transient folder browser state for `onedrive` and `box`.
+    pub(crate) remote_folders: HashMap<&'static str, providers::RemoteFolderState>,
+    /// Transient lazy tree state for `mega`.
+    pub(crate) mega_tree: providers::MegaTreeState,
     /// Optional remote storage browser opener callback (disabled when `None`).
     open_remote_storage_browser: Option<RemoteStorageCallback>,
     /// What each page's account card reports instead of whether it is connected.
@@ -69,22 +90,11 @@ pub(crate) struct DestinationUiState {
     /// The sign-ins waiting for their code.
     pending: HashMap<&'static str, Pending>,
     /// Each page's latest request, and the flag that cancels it.
-    requests: HashMap<&'static str, (u64, Arc<AtomicBool>)>,
-    /// Cached `serde_json::Value` of `AppState::uploaders` so rendering a page does not serialize all 48 uploaders per row.
-    config_json: std::cell::RefCell<Option<Rc<Value>>>,
+    pub(crate) requests: HashMap<&'static str, (u64, Arc<AtomicBool>)>,
     closed: bool,
 }
 
 impl DestinationUiState {
-    pub(crate) fn config_json(&self, config: &sharex_uploaders::UploadersConfig) -> Rc<Value> {
-        let mut cached = self.config_json.borrow_mut();
-        cached.get_or_insert_with(|| Rc::new(pages::json_of(config).unwrap_or(Value::Null))).clone()
-    }
-
-    pub(crate) fn invalidate_config(&self) {
-        *self.config_json.borrow_mut() = None;
-    }
-
     pub(crate) fn field(&self, page: &'static str, name: &'static str) -> String {
         self.fields.get(&(page, name)).cloned().unwrap_or_default()
     }
@@ -121,20 +131,42 @@ impl DestinationUiState {
         self.requests.get(page).is_some_and(|r| r.0 == generation)
     }
 
-    /// Disconnect: drops the page's request, waiting sign-in, typed code and status line.
+    /// Cancels any in-flight provider control request and clears transient provider UI state for `page`.
+    pub(crate) fn reset_provider_state(&mut self, page: &'static str) {
+        if let Some(provider_key) = provider_request_key(page) {
+            self.restart(provider_key);
+        }
+        match page {
+            "imgur" => {
+                self.imgur_status = None;
+                if self.open_combo == Some("ImgurAlbum") {
+                    self.open_combo = None;
+                }
+            }
+            "onedrive" | "box" => {
+                self.remote_folders.remove(page);
+            }
+            "mega" => {
+                self.mega_tree = providers::MegaTreeState::default();
+            }
+            _ => {}
+        }
+    }
+
+    /// Disconnect: drops the page's request, waiting sign-in, typed code, status line, and provider controls state.
     pub(crate) fn forget(&mut self, page: &'static str) {
-        self.invalidate_config();
         self.restart(page);
         self.pending.remove(page);
         self.status.remove(page);
         self.fields.remove(&(page, "code"));
+        self.reset_provider_state(page);
     }
 
     pub(crate) fn closed(&self) -> bool {
         self.closed
     }
 
-    /// The window closed: every in-flight sign-in or login request is cancelled and transient fields cleared.
+    /// The window closed: every in-flight sign-in, login, or provider request is cancelled and transient fields cleared.
     pub(crate) fn close(&mut self) {
         self.closed = true;
         for (_, cancel) in self.requests.values() {
@@ -144,9 +176,11 @@ impl DestinationUiState {
         self.s3_inputs.clear();
         self.s3_synced.clear();
         self.s3_endpoint_choice = None;
-        self.s3_open_combo = None;
+        self.open_combo = None;
+        self.imgur_status = None;
+        self.remote_folders.clear();
+        self.mega_tree = providers::MegaTreeState::default();
         self.pending.clear();
-        self.invalidate_config();
     }
 
     pub(crate) fn s3_endpoint_selected(&mut self, endpoint: &str) -> Option<usize> {
@@ -194,11 +228,9 @@ pub(crate) fn status_row(
     })
 }
 
-fn write(ui: &Entity<DestinationUiState>, path: &[Step], value: Value, cx: &mut App) {
+fn write(path: &[Step], value: Value, cx: &mut App) {
     if let Err(e) = pages::set(&mut AppState::get_mut(cx).uploaders, path, value) {
         log::warn!("destination settings: {e}");
-    } else {
-        ui.read(cx).invalidate_config();
     }
 }
 
@@ -224,68 +256,60 @@ fn editor_row(ui: &Entity<DestinationUiState>, editor: &Editor, account: Option<
     let label = format!("{}:", editor.label);
     let account_ctx = account.map(|a| (ui.clone(), a));
     let (get_path, set_path) = (path_of(&editor.path, account_ctx.clone()), path_of(&editor.path, account_ctx.clone()));
-    let text_ui = ui.clone();
-    let text = move |cx: &App| {
-        get_path(cx)
-            .map(|p| pages::get_text_from(&text_ui.read(cx).config_json(&AppState::get(cx).uploaders), &p))
-            .unwrap_or_default()
-    };
+    let text = move |cx: &App| get_path(cx).map(|p| pages::get_text(&AppState::get(cx).uploaders, &p)).unwrap_or_default();
     let (get_path, kind) = (path_of(&editor.path, account_ctx), editor.member.kind);
     let row = match kind {
         Kind::Bool => {
-            let (get, get_ui, set_ui) = (get_path.clone(), ui.clone(), ui.clone());
+            let get = get_path.clone();
             Row::check(
                 editor.label.clone(),
-                move |cx| get(cx).is_some_and(|p| pages::get_bool_from(&get_ui.read(cx).config_json(&AppState::get(cx).uploaders), &p)),
+                move |cx| get(cx).is_some_and(|p| pages::get_bool(&AppState::get(cx).uploaders, &p)),
                 move |value, cx| {
                     if let Some(path) = set_path(cx) {
-                        write(&set_ui, &path, Value::Bool(value), cx);
+                        write(&path, Value::Bool(value), cx);
                     }
                 },
             )
         }
         Kind::Text => {
-            let set_ui = ui.clone();
             let row = Row::text(label, text, move |value, cx| {
                 if let Some(path) = set_path(cx) {
-                    write(&set_ui, &path, Value::String(value), cx);
+                    write(&path, Value::String(value), cx);
                 }
             });
             if pages::is_secret(editor.member) { row.password() } else { row }
         }
-        Kind::Int { min, max } => number_row(ui, label, min as f64, max as f64, kind, get_path, set_path),
-        Kind::Float => number_row(ui, label, -1_000_000_000.0, 1_000_000_000.0, kind, get_path, set_path),
+        Kind::Int { min, max } => number_row(label, min as f64, max as f64, kind, get_path, set_path),
+        Kind::Float => number_row(label, -1_000_000_000.0, 1_000_000_000.0, kind, get_path, set_path),
         Kind::Choice(choices) => {
-            let (get, get_ui, set_ui) = (get_path.clone(), ui.clone(), ui.clone());
+            let get = get_path.clone();
             Row::combo(
                 label,
                 choices.labels().into_iter().map(SharedString::from).collect(),
                 move |cx| {
-                    let value = get(cx)
-                        .map(|p| pages::get_from(&get_ui.read(cx).config_json(&AppState::get(cx).uploaders), &p))
-                        .unwrap_or(Value::Null);
+                    let value = get(cx).map(|p| pages::get(&AppState::get(cx).uploaders, &p)).unwrap_or(Value::Null);
                     // A shared folder from before `RemoteProtocol` was kept uploads over http.
                     choices.index_of(value.as_str().unwrap_or("http"))
                 },
                 move |index, cx| {
                     if let (Some(path), Some((value, _))) = (set_path(cx), choices.values.get(index)) {
-                        write(&set_ui, &path, Value::String((*value).into()), cx);
+                        write(&path, Value::String((*value).into()), cx);
                     }
                 },
             )
         }
         Kind::Selection(list) => {
-            let (get, get_ui, set_ui) = (get_path.clone(), ui.clone(), ui.clone());
+            let get = get_path.clone();
             Row::combo(
                 label,
                 list.titles(config).into_iter().map(SharedString::from).collect(),
                 move |cx| {
                     let cfg = &AppState::get(cx).uploaders;
-                    get(cx).and_then(|p| pages::selected_index_from(&get_ui.read(cx).config_json(cfg), list.len(cfg), &p)).unwrap_or(0)
+                    get(cx).and_then(|p| pages::selected_index(cfg, list, &p)).unwrap_or(0)
                 },
                 move |index, cx| {
                     if let Some(path) = set_path(cx) {
-                        write(&set_ui, &path, Value::from(index), cx);
+                        write(&path, Value::from(index), cx);
                     }
                 },
             )
@@ -299,7 +323,6 @@ fn editor_row(ui: &Entity<DestinationUiState>, editor: &Editor, account: Option<
 }
 
 fn number_row(
-    ui: &Entity<DestinationUiState>,
     label: String,
     min: f64,
     max: f64,
@@ -307,25 +330,85 @@ fn number_row(
     get_path: impl Fn(&App) -> Option<Vec<Step>> + 'static,
     set_path: impl Fn(&App) -> Option<Vec<Step>> + 'static,
 ) -> Row {
-    let (get_ui, set_ui) = (ui.clone(), ui.clone());
     Row::number(
         label,
         min,
         max,
-        move |cx| {
-            get_path(cx)
-                .map(|p| pages::get_number_from(&get_ui.read(cx).config_json(&AppState::get(cx).uploaders), &p))
-                .unwrap_or(0.0)
-        },
+        move |cx| get_path(cx).map(|p| pages::get_number(&AppState::get(cx).uploaders, &p)).unwrap_or(0.0),
         move |value, cx| {
             let Some(path) = set_path(cx) else { return };
             if let Err(e) = pages::set_number(&mut AppState::get_mut(cx).uploaders, kind, &path, value) {
                 log::warn!("destination settings: {e}");
-            } else {
-                set_ui.read(cx).invalidate_config();
             }
         },
     )
+}
+
+/// Shared Fluent `ListBox.settings-list` used by account lists and OneDrive/Box remote folder browsers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn settings_list_box(
+    id: &'static str,
+    title: String,
+    titles: Vec<String>,
+    selected: Option<usize>,
+    min_h: f32,
+    max_h: f32,
+    pick: ListIndexCallback,
+    window: &mut gpui::Window,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    let scroll = sharex_ui::focus::keyed_scroll(id, window, cx);
+    let focus = sharex_ui::focus::list_focus(id, window, cx);
+    let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
+    let p = Theme::get(cx).palette.clone();
+    let hover = hsla(p.control_background_hover);
+    let list_focused = focus.is_focused(window);
+
+    let key_pick = {
+        let pick = pick.clone();
+        let scroll = scroll.clone();
+        move |index: usize, _: &mut gpui::Window, cx: &mut App| {
+            scroll.scroll_to_item(index);
+            pick(index, cx);
+        }
+    };
+    let list = sharex_ui::a11y::list_box(div().id(id), titles.len())
+        .aria_label(SharedString::from(title))
+        .min_h(px(min_h))
+        .max_h(px(max_h))
+        .overflow_y_scroll()
+        .track_scroll(&scroll)
+        .rounded(px(4.0))
+        .scaled_border(1.0)
+        .border_color(hsla(p.border))
+        .bg(hsla(p.background_main))
+        .flex()
+        .flex_col();
+    let mut list = sharex_ui::focus::list_keys(list, &focus, titles.len(), selected, sharex_ui::focus::ListKind::Vertical, key_pick);
+    for (index, title) in titles.into_iter().enumerate() {
+        let is_selected = selected == Some(index);
+        let a11y = sharex_ui::a11y::OptionA11y::new(title.clone(), index, is_selected, is_selected && list_focused);
+        let pick = pick.clone();
+        let item = a11y
+            .apply(div().id((id, index)))
+            .relative()
+            .flex_none()
+            // Fluent's `ListBoxItem` padding, 12,9,12,12.
+            .px(px(12.0))
+            .pt(px(9.0))
+            .pb(px(12.0))
+            // The item's default `TextBlock`: ShareX's SemiBold in `Text.Secondary`, `Accent.Foreground` when selected.
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(if is_selected { p.accent_foreground } else { p.text_secondary }))
+            .when(is_selected, |d| d.bg(sharex_ui::accent_gradient(&p)))
+            .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
+            .child(SharedString::from(title))
+            .when(is_selected && ring, |d| d.child(sharex_ui::combo::focus_ring(&p)));
+        list = list.child(sharex_ui::focus::select_on_press(sharex_ui::focus::list_item(item), &focus, index, selected, move |_, cx| {
+            pick(index, cx)
+        }));
+    }
+    list.vertical_scroll_bar_inside_border(&scroll, 1.0, cx).into_any_element()
 }
 
 /// The list of accounts (`ListBox.settings-list`, 150 to 230 high).
@@ -333,68 +416,17 @@ fn account_list(ui: &Entity<DestinationUiState>, accounts: Accounts, title: Stri
     let ui = ui.clone();
     Row::Custom(Rc::new(move |window, cx| {
         let id = accounts.property();
-        let scroll = sharex_ui::focus::keyed_scroll(id, window, cx);
-        let focus = sharex_ui::focus::list_focus(id, window, cx);
-        let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let titles = accounts.titles(&AppState::get(cx).uploaders);
         let selected = ui.read(cx).selected(accounts, titles.len());
-        let p = Theme::get(cx).palette.clone();
-        let hover = hsla(p.control_background_hover);
-        let list_focused = focus.is_focused(window);
-
-        let pick = {
-            let ui = ui.clone();
-            Rc::new(move |index: usize, cx: &mut App| {
-                ui.update(cx, |ui, cx| {
-                    ui.select(accounts, Some(index));
-                    cx.notify();
-                });
-                cx.refresh_windows();
-            })
-        };
-        let key_pick = {
-            let pick = pick.clone();
-            let scroll = scroll.clone();
-            move |index: usize, _: &mut gpui::Window, cx: &mut App| {
-                scroll.scroll_to_item(index);
-                pick(index, cx);
-            }
-        };
-        let list = sharex_ui::a11y::list_box(div().id(id), titles.len())
-            .aria_label(SharedString::from(title.clone()))
-            .min_h(px(150.0))
-            .max_h(px(230.0))
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .rounded(px(4.0))
-            .border_1()
-            .border_color(hsla(p.border))
-            .bg(hsla(p.background_main))
-            .flex()
-            .flex_col();
-        let mut list = sharex_ui::focus::list_keys(list, &focus, titles.len(), selected, sharex_ui::focus::ListKind::Vertical, key_pick);
-        for (index, title) in titles.into_iter().enumerate() {
-            let is_selected = selected == Some(index);
-            let a11y = sharex_ui::a11y::OptionA11y::new(title.clone(), index, is_selected, is_selected && list_focused);
-            let pick = pick.clone();
-            let item = a11y
-                .apply(div().id((id, index)))
-                .relative()
-                .flex_none()
-                // Fluent's `ListBoxItem` padding, 12,9,12,12.
-                .px(px(12.0))
-                .pt(px(9.0))
-                .pb(px(12.0))
-                // The item's default `TextBlock`: ShareX's SemiBold in `Text.Secondary`, `Accent.Foreground` when selected.
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(hsla(if is_selected { p.accent_foreground } else { p.text_secondary }))
-                .when(is_selected, |d| d.bg(sharex_ui::accent_gradient(&p)))
-                .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
-                .child(SharedString::from(title))
-                .when(is_selected && ring, |d| d.child(sharex_ui::combo::focus_ring(&p)));
-            list = list.child(sharex_ui::focus::select_on_press(sharex_ui::focus::list_item(item), &focus, index, selected, move |_, cx| pick(index, cx)));
-        }
-        list.vertical_scroll_bar_inside_border(&scroll, 1.0, cx).into_any_element()
+        let pick_ui = ui.clone();
+        let pick: ListIndexCallback = Rc::new(move |index: usize, cx: &mut App| {
+            pick_ui.update(cx, |ui, cx| {
+                ui.select(accounts, Some(index));
+                cx.notify();
+            });
+            cx.refresh_windows();
+        });
+        settings_list_box(id, title.clone(), titles, selected, 150.0, 230.0, pick, window, cx)
     }))
 }
 
@@ -407,10 +439,7 @@ fn account_buttons(ui: &Entity<DestinationUiState>, list: Accounts) -> Row {
             Rc::new(move |_: &mut gpui::Window, cx: &mut App| {
                 list.add(&mut AppState::get_mut(cx).uploaders);
                 let last = list.len(&AppState::get(cx).uploaders).checked_sub(1);
-                add.update(cx, |ui, _| {
-                    ui.invalidate_config();
-                    ui.select(list, last);
-                });
+                add.update(cx, |ui, _| ui.select(list, last));
                 cx.refresh_windows();
             }),
         ),
@@ -420,10 +449,7 @@ fn account_buttons(ui: &Entity<DestinationUiState>, list: Accounts) -> Row {
                 let len = list.len(&AppState::get(cx).uploaders);
                 let Some(selected) = duplicate.read(cx).selected(list, len) else { return };
                 list.duplicate(&mut AppState::get_mut(cx).uploaders, selected);
-                duplicate.update(cx, |ui, _| {
-                    ui.invalidate_config();
-                    ui.select(list, Some(len));
-                });
+                duplicate.update(cx, |ui, _| ui.select(list, Some(len)));
                 cx.refresh_windows();
             }),
         ),
@@ -434,25 +460,24 @@ fn account_buttons(ui: &Entity<DestinationUiState>, list: Accounts) -> Row {
                 let Some(selected) = remove.read(cx).selected(list, len) else { return };
                 list.remove(&mut AppState::get_mut(cx).uploaders, selected);
                 // C# leaves nothing selected after a removal.
-                remove.update(cx, |ui, _| {
-                    ui.invalidate_config();
-                    ui.select(list, None);
-                });
+                remove.update(cx, |ui, _| ui.select(list, None));
                 cx.refresh_windows();
             }),
         ),
     ])
 }
 
-fn preview_hint(text: String, cx: &App) -> gpui::AnyElement {
+pub(crate) fn hint_line(text: String, cx: &App) -> gpui::Div {
     let p = Theme::get(cx).palette.clone();
     sharex_ui::form::hint(SharedString::from(text), &p)
         .flex_1()
         .min_w_0()
         .whitespace_normal()
         .font_weight(FontWeight::NORMAL)
-        .my(px(6.0))
-        .into_any_element()
+}
+
+fn preview_hint(text: String, cx: &App) -> gpui::AnyElement {
+    hint_line(text, cx).my(px(6.0)).into_any_element()
 }
 
 /// The FTP account's "URL preview:" line (`FTPAccount.PreviewHttpPath`).
@@ -502,26 +527,24 @@ fn s3_label(key: &'static str) -> String {
     format!("{}:", crate::destination_form::format_label(key))
 }
 
-fn s3_read_text(ui: &Entity<DestinationUiState>, key: &'static str, cx: &App) -> String {
-    pages::get_text_from(&ui.read(cx).config_json(&AppState::get(cx).uploaders), &s3_path(key))
+fn s3_read_text(key: &'static str, cx: &App) -> String {
+    pages::get_text(&AppState::get(cx).uploaders, &s3_path(key))
 }
 
-fn s3_text_row(ui: &Entity<DestinationUiState>, key: &'static str, secret: bool) -> Row {
-    let (get_ui, set_ui) = (ui.clone(), ui.clone());
+fn s3_text_row(key: &'static str, secret: bool) -> Row {
     let row = Row::text(
         s3_label(key),
-        move |cx| s3_read_text(&get_ui, key, cx),
-        move |value, cx| write(&set_ui, &s3_path(key), Value::String(value), cx),
+        move |cx| s3_read_text(key, cx),
+        move |value, cx| write(&s3_path(key), Value::String(value), cx),
     );
     if secret { row.password() } else { row }
 }
 
-fn s3_check_row(ui: &Entity<DestinationUiState>, key: &'static str) -> Row {
-    let (get_ui, set_ui) = (ui.clone(), ui.clone());
+fn s3_check_row(key: &'static str) -> Row {
     Row::check(
         crate::destination_form::format_label(key),
-        move |cx| pages::get_bool_from(&get_ui.read(cx).config_json(&AppState::get(cx).uploaders), &s3_path(key)),
-        move |value, cx| write(&set_ui, &s3_path(key), Value::Bool(value), cx),
+        move |cx| pages::get_bool(&AppState::get(cx).uploaders, &s3_path(key)),
+        move |value, cx| write(&s3_path(key), Value::Bool(value), cx),
     )
 }
 
@@ -534,14 +557,14 @@ fn ensure_s3_input(
     if let Some((state, _)) = ui.read(cx).s3_inputs.get(key) {
         return state.clone();
     }
-    let initial = s3_read_text(ui, key, cx);
+    let initial = s3_read_text(key, cx);
     let state = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value(initial.clone()));
     let ui_cb = ui.clone();
     let sub = cx.subscribe(&state, move |state, event: &gpui::component::input::InputEvent, cx| {
         if matches!(event, gpui::component::input::InputEvent::Change) {
             let value = state.read(cx).value().to_string();
-            write(&ui_cb, &s3_path(key), Value::String(value), cx);
-            let stored = s3_read_text(&ui_cb, key, cx);
+            write(&s3_path(key), Value::String(value), cx);
+            let stored = s3_read_text(key, cx);
             ui_cb.update(cx, |ui, _| {
                 ui.s3_synced.insert(key, stored);
             });
@@ -564,7 +587,7 @@ fn s3_text_with_button_row(ui: &Entity<DestinationUiState>, key: &'static str, b
         let p = Theme::get(cx).palette.clone();
         let d = window_density();
         let state = ensure_s3_input(&ui, key, window, cx);
-        let current = s3_read_text(&ui, key, cx);
+        let current = s3_read_text(key, cx);
         let editing = window.is_window_active() && gpui::Focusable::focus_handle(&state, cx).is_focused(window);
         let changed = ui.update(cx, |ui, _| {
             let shown = ui.s3_synced.entry(key).or_insert_with(|| current.clone());
@@ -607,39 +630,41 @@ fn s3_text_with_button_row(ui: &Entity<DestinationUiState>, key: &'static str, b
     .search_text([button_label])
 }
 
-fn s3_combo_row(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn custom_combo_row(
     ui: &Entity<DestinationUiState>,
     combo_key: &'static str,
     label: String,
-    options: Vec<SharedString>,
+    get_options: impl Fn(&App) -> Vec<SharedString> + 'static,
     get_selected: impl Fn(&mut App) -> Option<usize> + 'static,
     on_select: impl Fn(usize, &mut App) + 'static,
     trailing_link: Option<(&'static str, &'static str)>,
+    mut search: Vec<SharedString>,
 ) -> Row {
     let ui = ui.clone();
+    let get_options = Rc::new(get_options);
     let get_selected = Rc::new(get_selected);
     let on_select = Rc::new(on_select);
-    let mut search: Vec<SharedString> = options.clone();
     if let Some((btn, _)) = trailing_link {
         search.push(SharedString::from(btn));
     }
     let a11y_label = label.clone();
-    let options = Rc::new(options);
     Row::labeled(label, move |window, cx| {
         let p = Theme::get(cx).palette.clone();
         let d = window_density();
-        let selected = get_selected(cx).filter(|&i| i < options.len());
-        let is_open = ui.read(cx).s3_open_combo == Some(combo_key);
-        let current_text = selected.and_then(|i| options.get(i)).cloned().unwrap_or_default();
-        let dismiss_key = format!("s3-{combo_key}");
+        let labels = get_options(cx);
+        let selected = get_selected(cx).filter(|&i| i < labels.len());
+        let is_open = ui.read(cx).open_combo == Some(combo_key);
+        let current_text = selected.and_then(|i| labels.get(i)).cloned().unwrap_or_default();
+        let dismiss_key = format!("dest-{combo_key}");
 
         let ui_open = ui.clone();
         let set_open = move |open: bool, _: &mut gpui::Window, cx: &mut App| {
             ui_open.update(cx, |ui, cx| {
                 if open {
-                    ui.s3_open_combo = Some(combo_key);
-                } else if ui.s3_open_combo == Some(combo_key) {
-                    ui.s3_open_combo = None;
+                    ui.open_combo = Some(combo_key);
+                } else if ui.open_combo == Some(combo_key) {
+                    ui.open_combo = None;
                 }
                 cx.notify();
             });
@@ -651,8 +676,8 @@ fn s3_combo_row(
         let select = Rc::new(move |idx: usize, _: &mut gpui::Window, cx: &mut App| {
             on_select_cb(idx, cx);
             ui_select.update(cx, |ui, cx| {
-                if ui.s3_open_combo == Some(combo_key) {
-                    ui.s3_open_combo = None;
+                if ui.open_combo == Some(combo_key) {
+                    ui.open_combo = None;
                 }
                 cx.notify();
             });
@@ -660,8 +685,7 @@ fn s3_combo_row(
             cx.refresh_windows();
         });
 
-        let labels: Vec<SharedString> = (*options).clone();
-        let nav = sharex_ui::combo::state(SharedString::from(format!("s3-{combo_key}-box")), window, cx);
+        let nav = sharex_ui::combo::state(SharedString::from(format!("dest-{combo_key}-box")), window, cx);
         let keys = sharex_ui::combo::ComboKeys::new(is_open, labels.clone(), selected, set_open, {
             let select = select.clone();
             move |idx, w, cx| select(idx, w, cx)
@@ -671,7 +695,7 @@ fn s3_combo_row(
         let ui_click = ui.clone();
         let dismiss_click = dismiss_key.clone();
         let trigger = sharex_ui::form::fluent_combo_box_with(
-            SharedString::from(format!("s3-{combo_key}-box")),
+            SharedString::from(format!("dest-{combo_key}-box")),
             None,
             current_text,
             250.0,
@@ -681,14 +705,14 @@ fn s3_combo_row(
         )
         .map(|el| sharex_ui::a11y::name(el, a11y_label.clone()))
         .h(px(d.settings_control_min_height))
-        .pl(px(d.settings_control_padding.left - sharex_ui::form::COMBO_BORDER))
-        .pr(px(d.settings_control_padding.right - sharex_ui::form::COMBO_BORDER))
+        .pl(px(d.settings_control_padding.left - sharex_ui::form::combo_border()))
+        .pr(px(d.settings_control_padding.right - sharex_ui::form::combo_border()))
         .on_click(move |e, _, cx| {
             if sharex_ui::dismiss::just_closed(&dismiss_click, e) {
                 return;
             }
             ui_click.update(cx, |ui, cx| {
-                ui.s3_open_combo = if ui.s3_open_combo == Some(combo_key) { None } else { Some(combo_key) };
+                ui.open_combo = if ui.open_combo == Some(combo_key) { None } else { Some(combo_key) };
                 cx.notify();
             });
             cx.refresh_windows();
@@ -701,7 +725,7 @@ fn s3_combo_row(
         if is_open {
             let ui_out = ui.clone();
             let list = sharex_ui::form::combo_list(
-                SharedString::from(format!("s3-{combo_key}-list")),
+                SharedString::from(format!("dest-{combo_key}-list")),
                 labels,
                 selected.unwrap_or(usize::MAX),
                 250.0,
@@ -710,19 +734,19 @@ fn s3_combo_row(
                 move |idx, w, cx| select(idx, w, cx),
             );
             let popup = sharex_ui::combo::shrinkable(div())
-                .id(SharedString::from(format!("s3-{combo_key}-popup")))
+                .id(SharedString::from(format!("dest-{combo_key}-popup")))
                 .on_mouse_down_out(move |e, _, cx| {
                     sharex_ui::dismiss::closed_by_press(dismiss_key.clone(), e.position);
                     ui_out.update(cx, |ui, cx| {
-                        if ui.s3_open_combo == Some(combo_key) {
-                            ui.s3_open_combo = None;
+                        if ui.open_combo == Some(combo_key) {
+                            ui.open_combo = None;
                             cx.notify();
                         }
                     });
                     cx.refresh_windows();
                 })
                 .child(list);
-            wrapper = sharex_ui::combo::with_drop_down(wrapper, popup, 3);
+            wrapper = sharex_ui::combo::with_drop_down(wrapper, popup, 2);
         }
 
         match trailing_link {
@@ -746,16 +770,17 @@ fn s3_combo_row(
 }
 
 fn s3_endpoints_row(ui: &Entity<DestinationUiState>) -> Row {
-    let options = sharex_uploaders::s3::S3_ENDPOINTS
+    let options: Vec<SharedString> = sharex_uploaders::s3::S3_ENDPOINTS
         .iter()
         .map(|ep| SharedString::from(ep.name))
         .collect();
+    let search = options.clone();
     let (get_ui, set_ui) = (ui.clone(), ui.clone());
-    s3_combo_row(
+    custom_combo_row(
         ui,
         "Endpoints",
         s3_label("Endpoints"),
-        options,
+        move |_| options.clone(),
         move |cx| {
             let current = AppState::get(cx).uploaders.amazon_s3_settings.endpoint.clone().unwrap_or_default();
             get_ui.update(cx, |ui, _| ui.s3_endpoint_selected(&current))
@@ -764,35 +789,34 @@ fn s3_endpoints_row(ui: &Entity<DestinationUiState>) -> Row {
             if let Err(e) = pages::apply_s3_endpoint(&mut AppState::get_mut(cx).uploaders, idx) {
                 log::warn!("destination settings: {e}");
             } else {
-                set_ui.update(cx, |ui, _| {
-                    ui.invalidate_config();
-                    ui.set_s3_endpoint_selected(Some(idx));
-                });
+                set_ui.update(cx, |ui, _| ui.set_s3_endpoint_selected(Some(idx)));
             }
         },
         None,
+        search,
     )
 }
 
 fn s3_storage_class_row(ui: &Entity<DestinationUiState>) -> Row {
-    let options = pages::S3_STORAGE_CLASS
+    let options: Vec<SharedString> = pages::S3_STORAGE_CLASS
         .labels()
         .into_iter()
         .map(SharedString::from)
         .collect();
-    let set_ui = ui.clone();
-    s3_combo_row(
+    let search = options.clone();
+    custom_combo_row(
         ui,
         "StorageClass",
         s3_label("StorageClass"),
-        options,
+        move |_| options.clone(),
         |cx| Some(pages::S3_STORAGE_CLASS.index_of(AppState::get(cx).uploaders.amazon_s3_settings.storage_class.name())),
         move |idx, cx| {
             if let Some((value, _)) = pages::S3_STORAGE_CLASS.values.get(idx) {
-                write(&set_ui, &s3_path("StorageClass"), Value::String((*value).into()), cx);
+                write(&s3_path("StorageClass"), Value::String((*value).into()), cx);
             }
         },
         Some(("?", AWS_S3_STORAGE_CLASSES_URL)),
+        search,
     )
 }
 
@@ -803,22 +827,19 @@ fn s3_preview_row() -> Row {
     })
 }
 
-fn s3_remove_extensions_row(ui: &Entity<DestinationUiState>) -> Row {
+fn s3_remove_extensions_row() -> Row {
     const EXTENSIONS: [(&str, &str); 3] = [
         ("RemoveExtensionImage", "Image"),
         ("RemoveExtensionVideo", "Video"),
         ("RemoveExtensionText", "Text"),
     ];
     let labels: Vec<String> = EXTENSIONS.iter().map(|(_, l)| crate::destination_form::format_label(l)).collect();
-    let ui = ui.clone();
     Row::labeled(s3_label("RemoveFileExtensionOn"), move |_, cx| {
         let p = Theme::get(cx).palette.clone();
         let d = window_density();
-        let json = ui.read(cx).config_json(&AppState::get(cx).uploaders);
         let mut boxes = div().flex().items_center().gap(px(12.0));
         for (i, (key, _)) in EXTENSIONS.iter().enumerate() {
-            let checked = pages::get_bool_from(&json, &s3_path(key));
-            let ui_cb = ui.clone();
+            let checked = pages::get_bool(&AppState::get(cx).uploaders, &s3_path(key));
             boxes = boxes.child(
                 sharex_ui::form::check_box(
                     SharedString::from(format!("s3-{key}")),
@@ -827,7 +848,7 @@ fn s3_remove_extensions_row(ui: &Entity<DestinationUiState>) -> Row {
                     true,
                     &p,
                     move |value, window, cx| {
-                        write(&ui_cb, &s3_path(key), Value::Bool(value), cx);
+                        write(&s3_path(key), Value::Bool(value), cx);
                         crate::main_window::refresh(cx);
                         window.refresh();
                     },
@@ -853,31 +874,29 @@ fn s3_cards(ui: &Entity<DestinationUiState>) -> Vec<Card> {
         tr(s::DestinationSettings_Settings),
         vec![
             s3_text_with_button_row(ui, "AccessKeyID", "...", AWS_IAM_CREDENTIALS_URL),
-            s3_text_row(ui, "SecretAccessKey", true),
+            s3_text_row("SecretAccessKey", true),
             s3_endpoints_row(ui),
-            s3_text_row(ui, "Endpoint", false),
-            s3_text_row(ui, "Region", false),
+            s3_text_row("Endpoint", false),
+            s3_text_row("Region", false),
             s3_text_with_button_row(ui, "Bucket", "...", AWS_S3_CONSOLE_URL),
-            s3_text_row(ui, "ObjectPrefix", false),
-            s3_check_row(ui, "UseCustomCNAME"),
-            s3_text_row(ui, "CustomDomain", false)
+            s3_text_row("ObjectPrefix", false),
+            s3_check_row("UseCustomCNAME"),
+            s3_text_row("CustomDomain", false)
                 .enabled_when(|cx| s3_custom_domain_enabled(&AppState::get(cx).uploaders.amazon_s3_settings)),
             s3_preview_row(),
         ],
     );
-    let set_concurrency = ui.clone();
-    let get_concurrency = ui.clone();
     let advanced = Card::new(
         crate::destination_form::format_label("Advanced"),
         vec![
             s3_storage_class_row(ui),
-            s3_check_row(ui, "SignedPayload"),
-            s3_check_row(ui, "UseMultipartUpload"),
+            s3_check_row("SignedPayload"),
+            s3_check_row("UseMultipartUpload"),
             Row::number(
                 s3_label("MultipartConcurrency"),
                 1.0,
                 16.0,
-                move |cx| pages::get_number_from(&get_concurrency.read(cx).config_json(&AppState::get(cx).uploaders), &s3_path("MultipartConcurrency")),
+                |cx| pages::get_number(&AppState::get(cx).uploaders, &s3_path("MultipartConcurrency")),
                 move |value, cx| {
                     if let Err(e) = pages::set_number(
                         &mut AppState::get_mut(cx).uploaders,
@@ -886,15 +905,13 @@ fn s3_cards(ui: &Entity<DestinationUiState>) -> Vec<Card> {
                         value,
                     ) {
                         log::warn!("destination settings: {e}");
-                    } else {
-                        set_concurrency.read(cx).invalidate_config();
                     }
                 },
             )
             .enabled_when(|cx| s3_multipart_concurrency_enabled(&AppState::get(cx).uploaders.amazon_s3_settings)),
-            s3_check_row(ui, "SetPublicACL"),
-            s3_check_row(ui, "UsePathStyle"),
-            s3_remove_extensions_row(ui),
+            s3_check_row("SetPublicACL"),
+            s3_check_row("UsePathStyle"),
+            s3_remove_extensions_row(),
         ],
     );
     vec![settings, advanced]
@@ -934,6 +951,9 @@ fn page_cards(def: &pages::PageDef, ui: &Entity<DestinationUiState>, cx: &App) -
     if def.id == "amazon-s3" {
         cards.extend(s3_cards(ui));
     } else {
+        if let Some(card) = providers::provider_card(def.id, ui) {
+            cards.push(card);
+        }
         for section in pages::sections(def) {
             cards.push(match section {
                 Section::List { title, accounts } => {
@@ -955,9 +975,6 @@ fn page_cards(def: &pages::PageDef, ui: &Entity<DestinationUiState>, cx: &App) -
 
 /// The window's pages: each group, then its uploaders under it.
 pub(crate) fn settings_pages(ui: &Entity<DestinationUiState>, cx: &App) -> Vec<Page> {
-    // Drop any previous frame's snapshot so external changes (Settings import/reset, EmailLastTo) never stay stale,
-    // while all row getters within this render frame share one serialized `Rc<Value>`.
-    ui.read(cx).invalidate_config();
     let mut all = Vec::new();
     for category in pages::CATEGORIES {
         all.push(Page { id: category.id, level: 0, icon: category.icon, title: tr(category.title).into(), cards: Vec::new() });
@@ -985,14 +1002,15 @@ impl gpui::Focusable for DestinationSettingsRoot {
 }
 
 impl gpui::Render for DestinationSettingsRoot {
-    fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         div()
             .size_full()
             .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
-                let open = this.ui.read(cx).s3_open_combo.is_some();
-                if should_close_s3_combo_on_escape(&e.keystroke.key, sharex_ui::escape::blocked(window, cx), open) {
+                let open = this.ui.read(cx).open_combo.is_some();
+                if should_close_combo_on_escape(&e.keystroke.key, sharex_ui::escape::blocked(window, cx), open) {
                     this.ui.update(cx, |ui, cx| {
-                        ui.s3_open_combo = None;
+                        ui.open_combo = None;
                         cx.notify();
                     });
                     cx.stop_propagation();
@@ -1025,7 +1043,7 @@ pub fn open(cx: &mut App) {
     {
         return;
     }
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(1100.0), px(760.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(1100.0), px(760.0)), cx);
     let title = SharedString::from(tr(s::DestinationSettingsWindow_ShareX_Destination_settings));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -1048,10 +1066,8 @@ pub fn open(cx: &mut App) {
             view.nav_icons = false;
             view.redirect = Some(Rc::new(first_page_of));
             view.on_select = Some(Rc::new(move |id, cx| {
-                for_select.update(cx, |ui, _| ui.s3_open_combo = None);
-                if pages::clamp_page_selections(id, &mut AppState::get_mut(cx).uploaders) {
-                    for_select.update(cx, |ui, _| ui.invalidate_config());
-                }
+                for_select.update(cx, |ui, _| ui.open_combo = None);
+                pages::clamp_page_selections(id, &mut AppState::get_mut(cx).uploaders);
             }));
             view.on_close(window, cx, move |_, cx| closing(&for_close, cx));
             view

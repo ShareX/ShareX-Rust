@@ -7,6 +7,7 @@
 //! F11 or Alt+Enter toggles fullscreen and Escape leaves it. A click on the video plays or pauses; a dropped file opens.
 
 use sharex_ui::tooltip::TooltipExt as _;
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Corners, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, RenderImage, SharedString,
@@ -31,7 +32,7 @@ const POLL: Duration = Duration::from_millis(8);
 /// `TaskHelpers.OpenVideoPlayer(filePath)`: a new window, playing `file` when given.
 pub fn show(file: Option<PathBuf>, cx: &mut App) {
     // Width 960, Height 600, MinWidth 540, MinHeight 320, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(960.0), px(600.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(960.0), px(600.0)), cx);
     let title = SharedString::from(tr(t::VideoPlayer_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -307,7 +308,7 @@ impl VideoPlayerWindow {
             return;
         }
         self.dialog_open = true;
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::VideoTrimmer_Open).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::trimmer_video_types()).title(tr(t::VideoTrimmer_Open)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let path = match receiver.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
@@ -368,7 +369,7 @@ impl VideoPlayerWindow {
                     .child(icon(key, 13.0, Rgba8::rgb(0xFFFFFF))),
                 tip.clone(),
             )
-            .tip(tip.clone())
+            .button_tip_if_enabled(enabled, tip.clone())
         };
         let play_tip: SharedString = if self.playing { tr(t::AnimatedGifTrimmer_Pause) } else { tr(t::AnimatedGifTrimmer_Play) }.into();
         let mute_tip: SharedString = if self.sound_off() { tr(t::VideoPlayer_Unmute) } else { tr(t::VideoPlayer_Mute) }.into();
@@ -390,7 +391,8 @@ impl VideoPlayerWindow {
                 cx.notify();
             })))
             .child(
-                div().w(px(60.0)).flex_none().child(
+                // `ToolTip.Tip` on the `Slider`: Regular, as the bar's `TextBlock` style sets `Normal` on its text too.
+                div().id("vp-volume-tip").w(px(60.0)).flex_none().button_tip(tr(t::VideoPlayer_Volume)).child(
                     Slider::new("vp-volume", self.volume as f32, 0.0, 1.0)
                         .name(tr(t::VideoPlayer_Volume))
                         .width(60.0)
@@ -470,6 +472,7 @@ fn busy_bar(p: &sharex_theme::Palette) -> impl IntoElement {
 
 impl Render for VideoPlayerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         self.poll(window, cx);
         self.drawn = (self.player.as_ref().map_or(0, Player::version), self.controls_visible(window));
         let theme = Theme::get(cx).clone();
@@ -521,7 +524,7 @@ impl Render for VideoPlayerWindow {
             .track_focus(&self.focus)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text_secondary))

@@ -3,6 +3,7 @@
 //! Properties panel for an adjustment layer. Levels, Curves and Color Lookup came with part 8b; Match Color, Replace
 //! Color and HDR Toning, with editors of their own, come with part 8c.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -21,6 +22,11 @@ use sharex_ui::hsla;
 
 use crate::form::FormView;
 use crate::window::PhotoEditorWindow;
+
+/// The LUT picker's types (`ColorLookupEditor`): LUT files (`*.cube`, `*.3dl`), then every file.
+fn lut_types() -> Vec<sharex_ui::save_dialog::FileType> {
+    sharex_ui::open_dialog::type_and_all(tr(s::ColorLookupEditor_LutFiles), &["cube", "3dl"])
+}
 
 /// What a change in the editor runs (`changed`).
 pub(crate) type Changed = Rc<dyn Fn(&mut App)>;
@@ -692,7 +698,7 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
                     .child(crate::controls::button("pe-adjust-load-lut", tr(s::ColorLookupEditor_LoadLutEllipsis), None).on_click(cx.listener(move |_, _, window, cx| {
                         crate::dialogs::system_dialog_opened();
-                        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+                        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(lut_types()).title(tr(s::ColorLookupEditor_LoadLut)), cx);
                         let owner = window.window_handle();
                         let (settings, changed, name) = (settings.clone(), changed.clone(), name.clone());
                         cx.spawn_in(window, async move |this, cx| {
@@ -980,7 +986,7 @@ fn replace_preview_size(width: i32, height: i32) -> (i32, i32) {
 
 /// A 40 x 18 swatch with a grey outline (`ReplaceColorEditor.Swatch`).
 fn swatch(color: Color) -> gpui::Div {
-    div().flex_none().w(px(40.0)).h(px(18.0)).border_1().border_color(hsla(sharex_theme::Rgba8::rgb(0x808080))).bg(hsla(sharex_theme::Rgba8 { r: color.r, g: color.g, b: color.b, a: color.a }))
+    div().flex_none().w(px(40.0)).h(px(18.0)).scaled_border(1.0).border_color(hsla(sharex_theme::Rgba8::rgb(0x808080))).bg(hsla(sharex_theme::Rgba8 { r: color.r, g: color.g, b: color.b, a: color.a }))
 }
 
 /// `ReplaceColorEditor`: the sampling tools and colour, Fuzziness, the preview of the selection or the image (which
@@ -1141,7 +1147,7 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
                 let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
                 let accent = palette.accent_border;
                 let glyph = div().flex_none().size(px(14.0)).rounded_full().flex().items_center().justify_center().map(|d| {
-                    if on { d.bg(hsla(accent)).child(div().size(px(6.0)).rounded_full().bg(gpui::black())) } else { d.border_1().border_color(hsla(sharex_theme::Rgba8::rgb(0x8A8A8A))) }
+                    if on { d.bg(hsla(accent)).child(div().size(px(6.0)).rounded_full().bg(gpui::black())) } else { d.scaled_border(1.0).border_color(hsla(sharex_theme::Rgba8::rgb(0x8A8A8A))) }
                 });
                 // A radio button 22 high, its 14 px circle centred in a 20 px box 2 before the text (measured).
                 let radio = div()
@@ -1213,7 +1219,7 @@ fn expander(open: Rc<Cell<bool>>, header: &'static str, content: AnyElement, cx:
         .group("pe-expander")
         .bg(hsla(sharex_theme::Rgba8::rgb(0x262626)))
         .hover(|s| s.bg(hsla(sharex_theme::Rgba8::rgb(0x0A0A0A))))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(border)
         .rounded(px(4.0))
         .when(is_open, |d| d.rounded_b(px(0.0)))
@@ -1228,7 +1234,7 @@ fn expander(open: Rc<Cell<bool>>, header: &'static str, content: AnyElement, cx:
         .flex()
         .flex_col()
         .child(head)
-        .when(is_open, |d| d.child(div().border_1().border_t_0().border_color(hsla(sharex_theme::Rgba8::rgb(0x5B5B5B))).rounded_b(px(4.0)).pl(px(8.0)).pt(px(4.0)).pb(px(8.0)).child(content)))
+        .when(is_open, |d| d.child(div().scaled_border(1.0).border_t_0().border_color(hsla(sharex_theme::Rgba8::rgb(0x5B5B5B))).rounded_b(px(4.0)).pl(px(8.0)).pt(px(4.0)).pb(px(8.0)).child(content)))
         .into_any_element()
 }
 
@@ -1499,6 +1505,15 @@ impl PhotoEditorWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lut_picker_lists_lut_files_then_all() {
+        let types = lut_types();
+        assert_eq!(types.len(), 2);
+        assert_eq!(types[0].name, tr(s::ColorLookupEditor_LutFiles));
+        assert_eq!(types[0].pattern(), "*.cube;*.3dl");
+        assert_eq!(types[1], sharex_ui::open_dialog::all_files());
+    }
 
     #[test]
     fn curves_start_as_the_identity_and_own_editors_leave_room() {

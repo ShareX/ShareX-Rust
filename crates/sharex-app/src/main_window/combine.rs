@@ -7,6 +7,7 @@
 //! The window hears of its own drag from its drop target ([`sharex_ui::drop_target::DropEvent::OwnOver`]), which only
 //! Windows has; elsewhere a task's file can't be dragged out yet (#422), so there is nothing to combine.
 
+use sharex_ui::border::ScaledBorder;
 use super::MainWindow;
 use crate::state::AppState;
 use gpui::{canvas, div, px, AnyElement, Bounds, Context, IntoElement, ParentElement, Pixels, Point, Styled};
@@ -130,7 +131,7 @@ impl MainWindow {
                 .relative()
                 .flex_1()
                 .h_full()
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.accent_border))
                 .rounded(px(4.0))
                 .bg(hsla(background))

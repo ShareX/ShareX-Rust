@@ -85,7 +85,8 @@ impl FontFamilyPicker {
 }
 
 impl Render for FontFamilyPicker {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let p = Theme::get(cx).palette.clone();
         let entity = cx.entity();
         let matches = self.matches.clone();
@@ -209,6 +210,7 @@ impl FontSizePicker {
 
 impl Render for FontSizePicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let p = Theme::get(cx).palette.clone();
         let hover = hsla(p.control_background_disabled);
         // The box centers its text (`HorizontalContentAlignment="Center"`), so the input starts where centered text would.

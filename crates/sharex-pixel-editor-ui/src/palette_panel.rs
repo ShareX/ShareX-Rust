@@ -2,6 +2,7 @@
 //! background, drag: reorder, Ctrl+right or middle press: the swatch's menu), the count and the buttons below; and the
 //! History panel (`HistoryPanel`): the undo history, a press on a state going back to it.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -248,14 +249,14 @@ impl PixelEditorWindow {
                 .id(("px-swatch", i))
                 .relative()
                 .size(px(SWATCH))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(outer))
                 .when(opaque, |d| d.bg(hsla(Rgba8::argb(color))))
                 .when(!opaque, |d| {
                     d.child(canvas(|_, _, _| (), |b, _, window, _| crate::color_panel::paint_checker(window, b, 4.0)).absolute().inset_0())
                 })
                 .child(canvas(move |b, _, _| store.borrow_mut()[i] = b, |_, _, _, _| {}).absolute().inset_0())
-                .child(div().absolute().inset_0().border_1().when_some(inner, |d, c| d.border_color(hsla(c))).when(inner.is_none(), |d| d.border_color(gpui::transparent_black())).when(!opaque, |d| d.bg(hsla(Rgba8::argb(color)))))
+                .child(div().absolute().inset_0().scaled_border(1.0).when_some(inner, |d, c| d.border_color(hsla(c))).when(inner.is_none(), |d| d.border_color(gpui::transparent_black())).when(!opaque, |d| d.bg(hsla(Rgba8::argb(color)))))
                 .tip_styled(tip, chrome::tooltip_style())
                 .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, window, cx| v.press_swatch(i, color, e, window, cx)))
         });

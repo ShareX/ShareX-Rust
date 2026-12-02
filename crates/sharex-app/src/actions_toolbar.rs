@@ -16,6 +16,7 @@
 //! editor is its modal dialog (`ShowDialog(this)`). See [`TopmostChange`].
 
 use crate::state::AppState;
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
     div, point, prelude::FluentBuilder, px, size, AnyView, App, AppContext, Bounds, Context, ExternalPaths, FocusHandle,
     FontWeight, Global, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
@@ -49,8 +50,6 @@ const TITLE_FONT: f32 = 13.0;
 const TITLE: &str = "ShareX";
 /// The action icons are 17px.
 const ICON: f32 = 17.0;
-/// The bar's height: a button and the frame around it.
-pub const HEIGHT: f32 = BUTTON + 2.0 * (FRAME_PADDING + FRAME_BORDER);
 /// `ToolTip.ShowDelay="400"`, `ToolTip.BetweenShowDelay="100"`, `ToolTip.VerticalOffset="-4"`.
 const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
 const TOOLTIP_BETWEEN_DELAY: Duration = Duration::from_millis(100);
@@ -58,26 +57,85 @@ const TOOLTIP_OFFSET: f32 = 4.0;
 /// The hover key of the title handle (action buttons use their index).
 const TITLE_KEY: usize = usize::MAX;
 
-/// The width an item takes in the bar.
-fn item_width(job: HotkeyType) -> f32 {
-    if job == HotkeyType::None {
-        SEPARATOR_WIDTH + 2.0 * SEPARATOR_MARGIN
-    } else {
-        BUTTON
+/// A margin, padding or border of `value` logical pixels in device pixels at `scale`, halves to even
+/// (`LayoutHelper.RoundLayoutValue`).
+fn device_round(value: f32, scale: f32) -> f32 {
+    (value * scale).round_ties_even()
+}
+
+/// A desired size of `value` logical pixels in device pixels at `scale`, rounded up (`RoundLayoutValueUp`); a whole
+/// number of device pixels stays, through `f32` noise.
+fn device_up(value: f32, scale: f32) -> f32 {
+    let device = value * scale;
+    let whole = device.round();
+    if (device - whole).abs() < 1e-3 { whole } else { device.ceil() }
+}
+
+/// The bar laid out at one scale, as Avalonia lays out `ToolbarFrame` with layout rounding (`SizeToContent`). Each part
+/// rounds on its own: the border and padding to the nearest device pixel (halves to even), the title handle, the
+/// buttons and the separators up to whole device pixels, a separator's margins to the nearest. The `StackPanel`'s 2px
+/// spacing stays fractional; each item's position rounds to the nearest device pixel and the panel's width rounds up.
+/// So the bar is 49 device pixels high at 125% and 61 at 150%, not 50 and 60 (#1086).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BarLayout {
+    pub scale: f32,
+    /// The border and the padding inside it, each side, in device pixels.
+    border: f32,
+    padding: f32,
+    /// The title handle's width and the height of it and the buttons, in device pixels.
+    title: f32,
+    button: f32,
+    /// A separator's line and its margins, in device pixels.
+    separator: (f32, f32, f32),
+    /// Where each item starts in the `StackPanel`, the title handle first, in device pixels.
+    positions: Vec<f32>,
+    /// The window's size in device pixels.
+    pub device: (i32, i32),
+}
+
+impl BarLayout {
+    /// The window's size in logical pixels.
+    pub fn size(&self) -> (f32, f32) {
+        (self.device.0 as f32 / self.scale, self.device.1 as f32 / self.scale)
+    }
+
+    /// Where the items start from the window's top left corner (border and padding), logical pixels.
+    fn inset(&self) -> f32 {
+        (self.border + self.padding) / self.scale
+    }
+
+    /// Where the item at `index` (the title handle is not counted) starts from the window's left edge, logical pixels.
+    pub fn offset(&self, index: usize) -> f32 {
+        self.inset() + self.positions[index + 1] / self.scale
+    }
+
+    /// The items' height (a button's), logical pixels.
+    fn button(&self) -> f32 {
+        self.button / self.scale
     }
 }
 
-/// Where each item starts from the window's left edge, and the window's width (`SizeToContent="WidthAndHeight"`),
-/// for a title text `title_width` wide.
-pub fn layout(title_width: f32, list: &[HotkeyType]) -> (Vec<f32>, f32) {
-    let mut x = FRAME_BORDER + FRAME_PADDING + title_width + 2.0 * TITLE_PADDING;
-    let mut offsets = Vec::with_capacity(list.len());
-    for job in list {
-        x += SPACING;
-        offsets.push(x);
-        x += item_width(*job);
+/// [`BarLayout`] for a title text `title_width` logical pixels wide (unrounded), the items in `list`, at `scale`.
+pub fn layout(title_width: f32, list: &[HotkeyType], scale: f32) -> BarLayout {
+    let border = device_round(FRAME_BORDER, scale);
+    let padding = device_round(FRAME_PADDING, scale);
+    let title = 2.0 * device_round(TITLE_PADDING, scale) + device_up(title_width, scale);
+    let button = device_up(BUTTON, scale);
+    let separator = (device_up(SEPARATOR_WIDTH, scale), device_round(SEPARATOR_MARGIN, scale), device_up(SEPARATOR_HEIGHT, scale));
+    let spacing = SPACING * scale;
+    let widths = std::iter::once(title).chain(list.iter().map(|job| if *job == HotkeyType::None { separator.0 + 2.0 * separator.1 } else { button }));
+    let mut positions = Vec::with_capacity(list.len() + 1);
+    let mut x = 0.0f32;
+    for (i, w) in widths.enumerate() {
+        if i > 0 {
+            x += spacing;
+        }
+        positions.push(x.round_ties_even());
+        x += w;
     }
-    (offsets, x + FRAME_PADDING + FRAME_BORDER)
+    let inner = 2.0 * (border + padding);
+    let device = ((inner + device_up(x, 1.0)) as i32, (inner + button) as i32);
+    BarLayout { scale, border, padding, title, button, separator, positions, device }
 }
 
 /// A rectangle in desktop pixels.
@@ -127,9 +185,10 @@ pub(crate) fn screen_at(screens: &[Screen], p: (i32, i32)) -> Option<&Screen> {
     screens.iter().find(|s| s.bounds.contains_exclusive(p)).or_else(|| screens.iter().find(|s| s.primary)).or(screens.first())
 }
 
-/// `PixelSize.FromSize(ClientSize, screen.Scaling)`.
+/// `PixelSize.FromSize(ClientSize, screen.Scaling)`: up to whole pixels, where a size that is already whole (a
+/// [`BarLayout`] at its own scale) stays through `f32` noise.
 fn physical_size((width, height): (f32, f32), scale: f32) -> (i32, i32) {
-    ((width * scale).ceil() as i32, (height * scale).ceil() as i32)
+    (device_up(width, scale) as i32, device_up(height, scale) as i32)
 }
 
 /// `RestorePosition`: the saved position when it is in a work area, otherwise the bottom right corner of the work area
@@ -183,6 +242,19 @@ pub fn tooltip_origin(anchor: (f32, f32, f32, f32), size: (f32, f32), area: (f32
     }
     let x = (ax + (aw - w) / 2.0).min(x1 - w).max(x0);
     (x, y.min(y1 - h).max(y0))
+}
+
+/// The toolbar's tooltip style: the theme's, SemiBold for the title handle (see `sharex_ui::tooltip`).
+fn tooltip_style(title: bool, cx: &App) -> sharex_ui::tooltip::TooltipStyle {
+    let style = sharex_ui::tooltip::TooltipStyle::theme(sharex_ui::Theme::get(cx));
+    if title { style.with_weight(gpui::FontWeight::SEMIBOLD) } else { style }
+}
+
+/// The desktop pixel a tooltip window goes to for a position `v` worked out in desktop pixels: Avalonia's popup takes
+/// the whole part (`(int)devicePoint.X`), so a tooltip centred at a half pixel goes to the pixel before it (measured:
+/// "Capture region" centred at 904.5 is at 904), allowing a thousandth for float drift.
+fn popup_pixel(v: f32) -> i32 {
+    if v >= 0.0 { (v + 1e-3).floor() as i32 } else { (v - 1e-3).ceil() as i32 }
 }
 
 /// The monitors in desktop pixels, with their work areas where the system reports them.
@@ -284,8 +356,13 @@ pub struct ActionsToolbarWindow {
     topmost: bool,
     /// Files are dragged over the bar (`DropOverlay`).
     drag_over: bool,
-    /// The bar's size in logical pixels, as last laid out.
+    /// The bar's size in logical pixels and in device pixels, as last laid out.
     size: (f32, f32),
+    device: (i32, i32),
+    /// Where the items start from the top left corner (the frame's border and padding) and their height, logical
+    /// pixels, as last laid out: the tooltips' anchors.
+    item_inset: f32,
+    item_height: f32,
     /// The bar has been placed; moves are clamped and saved from then on (`_positionReady`).
     position_ready: bool,
     /// The item under the pointer and a counter that cancels pending tooltips.
@@ -371,21 +448,19 @@ fn is_modal(cx: &App) -> bool {
     crate::actions_toolbar_editor::is_open(cx)
 }
 
-/// The width of the "ShareX" title before a window exists to measure it with: the sum of the glyph advances.
+/// The width of the "ShareX" title before a window exists to measure it with, shaped as the window shapes it.
 fn estimated_title_width(cx: &App) -> f32 {
     let theme = Theme::get(cx);
-    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
-    let text = cx.text_system();
-    let id = text.resolve_font(&font);
-    TITLE.chars().map(|c| text.advance(id, px(TITLE_FONT), c).map_or(TITLE_FONT * 0.6, |s| f32::from(s.width))).sum::<f32>().ceil()
+    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(theme.font_family) };
+    sharex_ui::fonts::Shaper::new(cx).width(TITLE, &font, TITLE_FONT)
 }
 
 fn title_width(window: &mut Window, cx: &App) -> f32 {
     let theme = Theme::get(cx);
-    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
+    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(theme.font_family) };
     let text = SharedString::from(TITLE);
     let run = gpui::TextRun { len: text.len(), font, color: hsla(theme.palette.text), background_color: None, underline: None, strikethrough: None };
-    f32::from(window.text_system().shape_line(text, px(TITLE_FONT), &[run], None).width).ceil()
+    f32::from(window.text_system().shape_line(text, px(TITLE_FONT), &[run], None).width)
 }
 
 fn open(cx: &mut App) {
@@ -393,18 +468,19 @@ fn open(cx: &mut App) {
     let list = config.actions_toolbar_list.clone();
     let saved = config.actions_toolbar_position;
     let topmost = config.actions_toolbar_stay_top_most;
-    let (_, width) = layout(estimated_title_width(cx), &list);
-    let logical = (width, HEIGHT);
+    let title_width = estimated_title_width(cx);
     let screens = screens();
     let cursor = sharex_capture::cursor_position().unwrap_or((0, 0));
-    let position = restore_position(saved, logical, &screens, cursor).and_then(|p| clamp_position(p, logical, &screens).or(Some(p)));
+    let place = |logical: (f32, f32)| restore_position(saved, logical, &screens, cursor).and_then(|p| clamp_position(p, logical, &screens).or(Some(p)));
+    // Laid out at the scale of the monitor it opens on (the size doesn't choose the monitor), then placed again with that
+    // size, as the reference places the bar it has laid out: the corner of the work area is 1392 - 49 at 125%, not 50.
+    let scale = place(layout(title_width, &list, 1.0).size()).and_then(|p| screen_at(&screens, p)).map_or(1.0, |s| s.scale);
+    let bar = layout(title_width, &list, scale);
+    let logical = bar.size();
+    let position = place(logical);
     let bar_size = size(px(logical.0), px(logical.1));
     let (bounds, display_id) = position.and_then(|p| placement(p, bar_size, cx)).unwrap_or_else(|| (Bounds::centered(None, bar_size, cx), None));
-    let physical = position.map(|p| {
-        let scale = screen_at(&screens, p).map_or(1.0, |s| s.scale);
-        let (w, h) = physical_size(logical, scale);
-        (p.0, p.1, w, h)
-    });
+    let physical = position.map(|p| (p.0, p.1, bar.device.0, bar.device.1));
     let title = SharedString::from(tr(m::ActionsToolbarWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -440,6 +516,9 @@ fn open(cx: &mut App) {
                 topmost,
                 drag_over: false,
                 size: logical,
+                device: bar.device,
+                item_inset: bar.inset(),
+                item_height: bar.button(),
                 position_ready: false,
                 hovered: None,
                 hover_epoch: 0,
@@ -465,7 +544,7 @@ fn open(cx: &mut App) {
                 }
                 // Text as well as files, where the system lets ShareX read it; elsewhere GPUI's file drops below.
                 sharex_ui::drop_target::register(window, cx, move |event, cx| {
-                    let _ = h.update(cx, |view, _, cx| view.on_drop_event(event, cx));
+                    let _ = h.update(cx, |view, window, cx| view.on_drop_event(event, window, cx));
                 });
             });
         }
@@ -497,14 +576,11 @@ impl ActionsToolbarWindow {
     }
 
     /// Resizes the window to the bar after the action list or the scale changed (`SizeToContent`).
-    fn fit(&mut self, wanted: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
-        self.size = wanted;
+    fn fit(&mut self, bar: &BarLayout, window: &mut Window, cx: &mut Context<Self>) {
+        (self.size, self.device) = (bar.size(), bar.device);
         match crate::platform::window_rect(window) {
-            Some((x, y, _, _)) => {
-                let (w, h) = physical_size(wanted, window.scale_factor());
-                crate::platform::set_window_rect(window, (x, y, w, h), cx);
-            }
-            None => window.resize(size(px(wanted.0), px(wanted.1))),
+            Some((x, y, _, _)) => crate::platform::set_window_rect(window, (x, y, bar.device.0, bar.device.1), cx),
+            None => window.resize(size(px(self.size.0), px(self.size.1))),
         }
         // `Dispatcher.UIThread.Post(ClampAndSavePosition)`, once the new size is in place.
         cx.defer_in(window, |this, window, cx| this.clamp_and_save(window, cx));
@@ -573,19 +649,21 @@ impl ActionsToolbarWindow {
 
     /// Opens the tooltip over the item at `anchor_x` (from the window's left edge, logical pixels).
     fn open_tooltip(&mut self, text: SharedString, anchor_x: f32, anchor_w: f32, window: &mut Window, cx: &mut Context<Self>) {
-        // The tooltip's box in the shared style, one line.
-        let tip = sharex_ui::tooltip::measure(&text, window, cx);
-        let anchor_y = FRAME_BORDER + FRAME_PADDING;
+        // The tooltip's box in the shared style, one line: SemiBold on the title handle, a `Border`, Regular on the
+        // buttons (measured on the C# toolbar: the title's tip 223 wide, "Capture region" 105, as ours now).
+        let style = tooltip_style(self.hovered == Some(TITLE_KEY), cx);
+        let tip = sharex_ui::tooltip::measure_styled(&text, &style, window, cx);
+        let (anchor_y, anchor_h) = (self.item_inset, self.item_height);
         let (bounds, physical, display_id) = match crate::platform::window_rect(window) {
             Some((wx, wy, _, _)) => {
                 let s = window.scale_factor();
-                let anchor = (wx as f32 + anchor_x * s, wy as f32 + anchor_y * s, anchor_w * s, BUTTON * s);
+                let anchor = (wx as f32 + anchor_x * s, wy as f32 + anchor_y * s, anchor_w * s, anchor_h * s);
                 let tip_px = (tip.0 * s, tip.1 * s);
                 let area = screen_at(&screens(), (wx, wy)).map_or((f32::MIN / 4.0, f32::MIN / 4.0, f32::MAX / 2.0, f32::MAX / 2.0), |sc| {
                     (sc.bounds.x as f32, sc.bounds.y as f32, sc.bounds.width as f32, sc.bounds.height as f32)
                 });
                 let (x, y) = tooltip_origin(anchor, tip_px, area);
-                let rect = (x.round() as i32, y.round() as i32, tip_px.0.ceil() as i32, tip_px.1.ceil() as i32);
+                let rect = (popup_pixel(x), popup_pixel(y), tip_px.0.ceil() as i32, tip_px.1.ceil() as i32);
                 // On the toolbar's monitor, which the tooltip was kept inside, so placing it exactly does not move it
                 // to another monitor.
                 let (bounds, display) = placement((wx, wy), size(px(tip.0), px(tip.1)), cx)
@@ -595,7 +673,7 @@ impl ActionsToolbarWindow {
             }
             None => {
                 let o = window.bounds().origin;
-                let anchor = (f32::from(o.x) + anchor_x, f32::from(o.y) + anchor_y, anchor_w, BUTTON);
+                let anchor = (f32::from(o.x) + anchor_x, f32::from(o.y) + anchor_y, anchor_w, anchor_h);
                 let area = window
                     .display(cx)
                     .map(|d| d.bounds())
@@ -609,7 +687,7 @@ impl ActionsToolbarWindow {
         // The kept window: new text, then moved and shown after this event (it may go to another monitor).
         if let (Some(rect), Some(t)) = (physical, cx.default_global::<OpenToolbar>().tooltip) {
             let native = t.update(cx, |view, window, cx| {
-                view.content = Some(sharex_ui::tooltip::Tooltip::content(text.clone(), window, cx));
+                view.content = Some(sharex_ui::tooltip::Tooltip::content_styled(text.clone(), style.clone(), window, cx));
                 cx.notify();
                 crate::platform::native_handle(window)
             });
@@ -637,7 +715,7 @@ impl ActionsToolbarWindow {
             // A plain popup without the Windows 11 frame, where GPUI placed it; it never takes the focus. Its exact
             // place and size follow after this event.
             crate::platform::make_menu_popup(window, false, None, cx);
-            let content = Some(sharex_ui::tooltip::Tooltip::content(text, window, cx));
+            let content = Some(sharex_ui::tooltip::Tooltip::content_styled(text, style, window, cx));
             cx.new(|_| TooltipWindow { content })
         });
         match opened {
@@ -669,7 +747,7 @@ impl ActionsToolbarWindow {
 
     /// A drag over the bar from its drop target (`OnDragEnter`, `OnDragLeave`, `OnDrop`). While the editor is open
     /// the bar takes no drops: Windows sends none to a disabled window.
-    fn on_drop_event(&mut self, event: DropEvent, cx: &mut Context<Self>) {
+    fn on_drop_event(&mut self, event: DropEvent, window: &Window, cx: &mut Context<Self>) {
         match event {
             DropEvent::Enter(_) => {
                 if !self.drag_over && !is_modal(cx) {
@@ -689,7 +767,8 @@ impl ActionsToolbarWindow {
                 if !is_modal(cx)
                     && let Some(upload) = data.into_upload()
                 {
-                    cx.defer(move |cx| upload_drop(upload, cx));
+                    let owner = window.window_handle();
+                    cx.defer(move |cx| upload_drop(upload, owner, cx));
                 }
             }
             // The toolbar starts no file drag of its own.
@@ -806,9 +885,9 @@ fn run(job: HotkeyType, cx: &mut App) {
 }
 
 /// `UploadManager.DragDropUpload` with the default task settings.
-fn upload_drop(upload: DropUpload, cx: &mut App) {
+fn upload_drop(upload: DropUpload, owner: gpui::AnyWindowHandle, cx: &mut App) {
     let task = AppState::get(cx).default_task_settings();
-    crate::upload_jobs::drag_drop_upload(upload, task, cx);
+    crate::upload_jobs::drag_drop_upload_over(upload, task, Some(owner), cx);
 }
 
 /// A tooltip in its own window.
@@ -817,13 +896,15 @@ pub struct TooltipWindow {
 }
 
 impl Render for TooltipWindow {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         div().size_full().children(self.content.clone())
     }
 }
 
 impl Render for ActionsToolbarWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let config = &AppState::get(cx).config;
@@ -832,21 +913,26 @@ impl Render for ActionsToolbarWindow {
         // While the editor is open the bar takes no input at all, so nothing reacts to the pointer either.
         let modal = is_modal(cx);
 
-        let title_width = title_width(window, cx);
-        let (offsets, width) = layout(title_width, &list);
-        let wanted = (width, HEIGHT);
-        if (wanted.0 - self.size.0).abs() > 0.5 || (wanted.1 - self.size.1).abs() > 0.5 {
-            cx.defer_in(window, move |this, window, cx| this.fit(wanted, window, cx));
+        let scale = window.scale_factor();
+        let bar = layout(title_width(window, cx), &list, scale);
+        // In device pixels: a scale change can keep the logical size (253 at 100%, 505 / 2 at 200%).
+        if bar.device != self.device {
+            let wanted = bar.clone();
+            cx.defer_in(window, move |this, window, cx| this.fit(&wanted, window, cx));
         }
+        (self.item_inset, self.item_height) = (bar.inset(), bar.button());
+        // Each item at its own rounded position ([`BarLayout`]): as flex items with a gap, GPUI would round the 2.5
+        // device pixel spacing at 125% on its own, a pixel off by the third item.
+        let place = |d: gpui::Stateful<gpui::Div>, at: usize, width: f32| d.absolute().left(px(bar.positions[at] / scale)).top_0().w(px(width / scale)).h(px(bar.button()));
 
         let hover = hsla(p.control_background_hover);
         let pressed = hsla(p.control_background);
-        let title_anchor_w = title_width + 2.0 * TITLE_PADDING;
-        let title_anchor_x = FRAME_BORDER + FRAME_PADDING;
+        let title_anchor_w = bar.title / scale;
+        let title_anchor_x = bar.inset();
         let title = div()
             .id("toolbar-title")
-            .h(px(BUTTON))
-            .px(px(TITLE_PADDING))
+            .map(|d| place(d, 0, bar.title))
+            .px(px(device_round(TITLE_PADDING, scale) / scale))
             .rounded(px(4.0))
             .flex()
             .items_center()
@@ -870,18 +956,30 @@ impl Render for ActionsToolbarWindow {
                     .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.open_menu(e.position, window, cx)))
             });
 
-        let mut row = div().flex().items_center().gap(px(SPACING)).child(title);
+        let mut row = div().relative().size_full().child(title);
         for (index, job) in list.iter().copied().enumerate() {
             if job == HotkeyType::None {
-                row = row.child(div().w(px(SEPARATOR_WIDTH)).h(px(SEPARATOR_HEIGHT)).mx(px(SEPARATOR_MARGIN)).bg(hsla(p.border)));
+                // `Width="1" Height="22" Margin="3,0"`, centred as Avalonia centres it.
+                let (line, margin, height) = bar.separator;
+                let top = sharex_ui::layout_round::center(bar.button(), height / scale, scale);
+                row = row.child(
+                    div()
+                        .absolute()
+                        .left(px((bar.positions[index + 1] + margin) / scale))
+                        .top(px(top))
+                        .w(px(line / scale))
+                        .h(px(height / scale))
+                        .bg(hsla(p.border)),
+                );
                 continue;
             }
-            let x = offsets[index];
+            let x = bar.offset(index);
+            let item_height = bar.button();
             let tip: SharedString = sharex_core::text::hotkey_type_description(job).into();
             row = row.child(
                 div()
                     .id(("toolbar-action", index))
-                    .size(px(BUTTON))
+                    .map(|d| place(d, index + 1, bar.button))
                     .rounded(px(4.0))
                     .flex()
                     .items_center()
@@ -891,7 +989,7 @@ impl Render for ActionsToolbarWindow {
                     .when(!modal, |d| {
                         d.hover(move |s| s.bg(hover))
                             .active(move |s| s.bg(pressed))
-                            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.on_hover(index, *hovered, tip.clone(), x, BUTTON, window, cx)))
+                            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.on_hover(index, *hovered, tip.clone(), x, item_height, window, cx)))
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss_tooltip(cx)))
                             .on_click(move |_, _, cx| run(job, cx))
                     })
@@ -919,14 +1017,14 @@ impl Render for ActionsToolbarWindow {
             .size_full()
             // `Window.Background` and the frame both use the toolbar brush.
             .bg(hsla(p.background_toolbar))
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .text_color(hsla(p.text))
             .child(
                 div()
                     .size_full()
-                    .p(px(FRAME_PADDING))
-                    .border(px(FRAME_BORDER))
+                    .p(px(bar.padding / scale))
+                    .border(px(bar.border / scale))
                     .border_color(hsla(p.border))
                     .rounded(px(FRAME_RADIUS))
                     .bg(hsla(p.background_toolbar))
@@ -952,12 +1050,13 @@ impl Render for ActionsToolbarWindow {
                     cx.notify();
                 }
             }))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drag_over = false;
                 let files: Vec<_> = paths.paths().to_vec();
                 if !files.is_empty() && !is_modal(cx) {
+                    let owner = window.window_handle();
                     // `UploadManager.DragDropUpload`, after the drop event (the upload may open a prompt).
-                    cx.defer(move |cx| upload_drop(DropUpload::Files(files), cx));
+                    cx.defer(move |cx| upload_drop(DropUpload::Files(files), owner, cx));
                 }
                 cx.notify();
             }))
@@ -1005,13 +1104,46 @@ mod tests {
     fn the_bar_is_as_wide_as_its_items() {
         use HotkeyType::*;
         // Border and padding, the title with its padding, then spacing and an item per entry.
-        let (offsets, width) = layout(40.0, &[RectangleRegion, None, FileUpload]);
-        assert_eq!(offsets, vec![61.0, 97.0, 106.0]);
-        assert_eq!(width, 143.0);
-        let (offsets, width) = layout(40.0, &[]);
-        assert!(offsets.is_empty());
-        assert_eq!(width, 62.0);
-        assert_eq!(HEIGHT, 40.0);
+        let bar = layout(40.0, &[RectangleRegion, None, FileUpload], 1.0);
+        assert_eq!((0..3).map(|i| bar.offset(i)).collect::<Vec<_>>(), vec![61.0, 97.0, 106.0]);
+        assert_eq!(bar.device, (143, 40));
+        assert_eq!(bar.size(), (143.0, 40.0));
+        assert_eq!(layout(40.0, &[], 1.0).device, (62, 40));
+        // The title text rounds up to whole pixels.
+        assert_eq!(layout(39.2, &[], 1.0).device, (62, 40));
+    }
+
+    #[test]
+    fn a_separator_is_a_line_between_two_margins() {
+        // `Width="1" Height="22" Margin="3,0"` between two spacings; drawn in the border colour (D104: the C# bar keeps the
+        // slot but finds no brush for the line).
+        let bar = layout(40.0, &[HotkeyType::None], 1.0);
+        assert_eq!(bar.separator, (1.0, 3.0, 22.0));
+        assert_eq!(bar.device, (62 + 2 + 7, 40));
+        // At 150% the line is 2 device pixels wide and 33 high, its margins 4 (4.5 to even).
+        assert_eq!(layout(40.0, &[HotkeyType::None], 1.5).separator, (2.0, 4.0, 33.0));
+    }
+
+    #[test]
+    fn the_bar_rounds_its_parts_as_the_reference_does() {
+        use HotkeyType::*;
+        // The C# bar with three actions, a separator and two more, measured at 100%, 125% and 150%: 253x40, 318x49
+        // and 379x61 device pixels (its "ShareX" is 41.0 to 41.33 pixels wide; a plain scaling gives 50 and 60 high).
+        let list = [RectangleRegion, PrintScreen, ActiveMonitor, None, FileUpload, ClipboardUploadWithContentViewer];
+        assert_eq!(layout(41.2, &list, 1.0).device, (253, 40));
+        assert_eq!(layout(41.2, &list, 1.25).device, (318, 49));
+        assert_eq!(layout(41.2, &list, 1.5).device, (379, 61));
+        // At 125% the border is 1, the padding 2 (2.5 to even), the title 10 + 52 + 10, the buttons 43, the separator
+        // 4 + 2 + 4; the 2.5 spacing leaves each item on its nearest pixel, halves to even (74.5 to 74, 165.5 to 166,
+        // 223.5 to 224). The C# bar's buttons are 46, 46, 58 and 45 pixels apart there, as these.
+        let bar = layout(41.2, &list, 1.25);
+        assert_eq!(bar.positions, vec![0.0, 74.0, 120.0, 166.0, 211.0, 224.0, 269.0]);
+        assert_eq!((bar.border, bar.padding, bar.title, bar.button, bar.separator), (1.0, 2.0, 72.0, 43.0, (2.0, 4.0, 28.0)));
+        // At 150% the 1px border is 2 and the padding 3; the buttons are 54, 54, 67 and 54 apart, as in C#.
+        let bar = layout(41.2, &list, 1.5);
+        assert_eq!((bar.border, bar.padding, bar.title, bar.button), (2.0, 3.0, 86.0, 51.0));
+        assert_eq!(bar.positions, vec![0.0, 89.0, 143.0, 197.0, 251.0, 264.0, 318.0]);
+        assert_eq!(bar.inset() * 1.5, 5.0);
     }
 
     #[test]
@@ -1027,6 +1159,10 @@ mod tests {
         let screens = [MAIN, RIGHT];
         // Never saved (0, 0 is `Point.Empty`), on the monitor under the pointer, at that monitor's scale.
         assert_eq!(restore_position(DPoint::default(), (200.0, 40.0), &screens, (2500, 700)), Some((4480 - 300, 1392 - 60)));
+        // A bar laid out at that scale keeps its whole device pixels: 379x61 at 150%, as the C# bar went to
+        // (2560 - 379, 1392 - 61) on a 2560x1440 monitor at 150% (measured).
+        let bar = layout(41.2, &[HotkeyType::RectangleRegion, HotkeyType::PrintScreen, HotkeyType::ActiveMonitor, HotkeyType::None, HotkeyType::FileUpload, HotkeyType::ClipboardUploadWithContentViewer], 1.5);
+        assert_eq!(restore_position(DPoint::default(), bar.size(), &screens, (2500, 700)), Some((4480 - 379, 1392 - 61)));
         // Saved on a monitor that is gone: the pointer's monitor.
         assert_eq!(restore_position(DPoint { x: -3000, y: 5 }, (200.0, 40.0), &screens, (100, 100)), Some((1720, 1000)));
         // A pointer outside every monitor falls back to the primary one.
@@ -1127,5 +1263,15 @@ mod tests {
         // Kept inside the monitor horizontally.
         assert_eq!(tooltip_origin((1900.0, 500.0, 20.0, 34.0), (80.0, 26.0), area), (1840.0, 470.0));
         assert_eq!(tooltip_origin((0.0, 500.0, 20.0, 34.0), (80.0, 26.0), area), (0.0, 470.0));
+    }
+
+    #[test]
+    fn a_tooltip_centred_at_a_half_pixel_goes_to_the_pixel_before_it() {
+        // The C# toolbar's first button (x 940..973 on screen) and its 105px "Capture region" tooltip: 904, not 905.
+        let (x, _) = tooltip_origin((940.0, 523.0, 34.0, 34.0), (105.0, 32.0), (0.0, 0.0, 1920.0, 1032.0));
+        assert_eq!((x, popup_pixel(x)), (904.5, 904));
+        // Whole pixels stay where they are, a hair under one included; left of the primary monitor it goes toward 0.
+        assert_eq!((popup_pixel(904.0), popup_pixel(903.9999)), (904, 904));
+        assert_eq!(popup_pixel(-904.5), -904);
     }
 }

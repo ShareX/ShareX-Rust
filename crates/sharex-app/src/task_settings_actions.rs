@@ -2,6 +2,7 @@
 //! (`TaskSettingsWindow`'s `ActionEditorOverlay`): the task's external programs, each turned on or off in the list,
 //! added, edited, duplicated and removed. Running them is `sharex_core::external_program` (TP-12).
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::{s, Pages, Target};
 use gpui::component::input::InputState;
@@ -168,7 +169,7 @@ fn save_editor(state: &Entity<ActionsState>, t: Target, window: &mut Window, cx:
 /// `OnBrowseActionPathClick`: a program picked from the file picker goes into the path box.
 fn browse(state: &Entity<ActionsState>, window: &mut Window, cx: &mut App) {
     let Some(path_input) = state.read(cx).editor.as_ref().map(|e| e.path.clone()) else { return };
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(m::TaskSettingsWindow_ChooseProgram).into()) });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::every_file_types()).title(tr(m::TaskSettingsWindow_ChooseProgram)), cx);
     let state = state.clone();
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
@@ -236,7 +237,7 @@ fn list(t: Target, state: &Entity<ActionsState>, window: &mut Window, cx: &mut A
         .track_scroll(&scroll)
         .py(px(3.0))
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(p.background_main))
         .when(!enabled, |d| d.opacity(0.6))
@@ -249,7 +250,7 @@ fn list(t: Target, state: &Entity<ActionsState>, window: &mut Window, cx: &mut A
         let toggle_state = state.clone();
         let on = action.is_active;
         // `CheckBox.action-list-toggle`: the 20px box alone, no label and no minimum height.
-        let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
+        let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).scaled_border(1.0).flex().items_center().justify_center();
         boxed = if on {
             boxed.bg(accent_gradient(&p)).border_color(hsla(p.accent_border)).child(icon(i::CHECK, 14.0, p.accent_foreground))
         } else {
@@ -271,7 +272,7 @@ fn list(t: Target, state: &Entity<ActionsState>, window: &mut Window, cx: &mut A
                     });
                 })
             })
-            .tip(tr(m::TaskSettingsWindow_EnableAction));
+            .tip_if_enabled(enabled, tr(m::TaskSettingsWindow_EnableAction));
         let select_state = state.clone();
         list = list.child(
             sharex_ui::a11y::OptionA11y::new(SharedString::from(action.name.clone()), index, is_selected, false)
@@ -437,6 +438,7 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
         .child(
             // `Button.icon-button` (measured 37 x 40).
             sharex_ui::a11y::name(sharex_ui::controls::button_frame("task-action-editor-close", &p, false, false), tr(m::TaskSettingsWindow_Close))
+                .button_tip(tr(m::TaskSettingsWindow_Close))
                 .w(px(37.0))
                 .h(px(40.0))
                 .flex()
@@ -459,6 +461,7 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
                 .child(settings_text_box_for(&gpui::Focusable::focus_handle(&path, cx), true, &p, &theme.density).flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&path), tr(m::TaskSettingsWindow_FilePath)), &path)))
                 .child(
                     sharex_ui::a11y::name(sharex_ui::controls::button_frame("task-action-browse", &p, false, false), tr(m::TaskSettingsWindow_BrowseWithEllipsis))
+                        .button_tip(tr(m::TaskSettingsWindow_BrowseWithEllipsis))
                         .size(px(32.0))
                         .flex_none()
                         .flex()
@@ -528,7 +531,7 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
         .p(px(16.0))
         .pb(px(20.0))
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(8.0))
         .flex()

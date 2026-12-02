@@ -11,9 +11,24 @@ mod windows_drop;
 #[cfg(windows)]
 mod windows_keypad;
 #[cfg(windows)]
+mod windows_close;
+#[cfg(windows)]
 mod windows_save;
+#[cfg(windows)]
+mod windows_open;
+#[cfg(windows)]
+mod windows_place;
+#[cfg(windows)]
+mod windows_scale;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod linux_portal;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux_save;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod linux_open;
+#[cfg(target_os = "macos")]
+mod macos_dialogs;
+mod dialog_types;
 pub mod native;
 
 /// The numeric keypad's +, -, * or / (Avalonia's `Key.Add`, `Key.Subtract`, `Key.Multiply`, `Key.Divide`) as GPUI names
@@ -36,7 +51,8 @@ pub(crate) fn keypad_operator(key: &str) -> Option<&'static str> {
 }
 
 /// A save dialog listing `types` ([`crate::save_dialog`]): the system's `IFileSaveDialog` on Windows, the XDG desktop
-/// portal's FileChooser with a filter for each type on Linux. macOS uses GPUI's prompt, without the types, for now (#852).
+/// portal's FileChooser with a filter for each type on Linux, and AppKit's `NSSavePanel` limited to the types on macOS
+/// (with a Format menu of them from macOS 15).
 pub(crate) fn prompt_for_new_path(
     directory: &std::path::Path,
     suggested_name: Option<&str>,
@@ -52,10 +68,52 @@ pub(crate) fn prompt_for_new_path(
     {
         linux_save::prompt_for_new_path(directory, suggested_name, types, cx)
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_dialogs::prompt_for_new_path(directory, suggested_name, types, cx)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos")))]
     {
         let _ = types;
         cx.prompt_for_new_path(directory, suggested_name)
+    }
+}
+
+/// The open-file or folder picker ([`crate::open_dialog`]) with the C# app's title, file types and start folder: the
+/// system's `IFileOpenDialog` on Windows, the XDG desktop portal's FileChooser on Linux and AppKit's `NSOpenPanel` on
+/// macOS (#829, #1046). Elsewhere GPUI's prompt, which shows the title as the OK button's text.
+pub(crate) fn prompt_for_paths(options: crate::open_dialog::OpenOptions, cx: &gpui::App) -> crate::open_dialog::OpenReceiver {
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        windows_open::prompt_for_paths(options)
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        linux_open::prompt_for_paths(options, cx)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_dialogs::prompt_for_paths(options, cx)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos")))]
+    {
+        cx.prompt_for_paths(options.to_gpui())
+    }
+}
+
+/// The work area, scale and window frame of the display `display`, whose work area GPUI reports as `visible`, for placing a
+/// window where the reference does ([`crate::window_place`]). Windows only: elsewhere a window's frame isn't known
+/// before it opens (and Wayland doesn't let a window place itself), so GPUI's own centring stays.
+pub(crate) fn display_metrics(display: gpui::DisplayId, visible: gpui::Bounds<gpui::Pixels>) -> Option<crate::window_place::DisplayMetrics> {
+    #[cfg(windows)]
+    {
+        windows_place::display_metrics(display, visible)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (display, visible);
+        None
     }
 }
 
@@ -101,16 +159,24 @@ pub(crate) fn pointer_left_window(window: &gpui::Window) -> bool {
     cfg!(windows) && !window.is_window_hovered()
 }
 
-/// Starts dragging `files` out of `window` (copy only). Windows has ShareX's own drag; elsewhere this does nothing.
-pub(crate) fn start_file_drag(window: &gpui::Window, cx: &mut gpui::App, files: Vec<std::path::PathBuf>) {
+/// Starts dragging `files` out of `window` with `effects`, and calls `on_end` when it is over. Windows has ShareX's own
+/// drag; elsewhere this does nothing and returns false.
+pub(crate) fn start_file_drag(
+    window: &gpui::Window,
+    cx: &mut gpui::App,
+    files: Vec<std::path::PathBuf>,
+    effects: crate::file_drag::Effects,
+    on_end: Box<dyn FnOnce(&mut gpui::App)>,
+) -> bool {
     #[cfg(windows)]
     {
-        windows_drag::start_file_drag(window, cx, files);
+        windows_drag::start_file_drag(window, cx, files, effects, on_end)
     }
     #[cfg(not(windows))]
     {
-        let _ = (window, cx);
+        let _ = (window, cx, effects, on_end);
         log::debug!("dragging {} file(s) out of a window is not supported on this system", files.len());
+        false
     }
 }
 
@@ -216,9 +282,13 @@ fn opaque_rgba(mut bgra: Vec<u8>, width: u32, height: u32) -> Option<image::Rgba
 /// ([`crate::cursor::CustomCursor`]) where views ask for `CursorStyle::Crosshair`, `OpenHand` or `ClosedHand`: GPUI
 /// draws the system cross there and the arrow for both hands. macOS, X11 and Wayland keep GPUI's themed cursors of
 /// those names; GPUI has no custom cursor images there.
+///
+/// In a debug build on Windows, `SHAREX_DEBUG_SCALE_FACTOR` first makes the process see its displays at another scale
+/// (`windows_scale`), for comparing windows with the C# app at 125% or 150%.
 pub fn application() -> gpui::Application {
     #[cfg(windows)]
     {
+        windows_scale::install_from_env();
         windows::application()
     }
     #[cfg(not(windows))]

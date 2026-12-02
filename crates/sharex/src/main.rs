@@ -12,8 +12,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod cli_routes;
-mod single_instance;
-mod sys;
+
+use sharex_ipc::{self as single_instance, sys};
 
 use sharex_annotate::EditorOptions;
 use sharex_editor::EditorConfig;
@@ -23,7 +23,7 @@ use std::path::PathBuf;
 enum Command {
     /// The standalone Image Editor (`ShareX.ImageEditor.App`).
     ImageEditor(Option<PathBuf>),
-    App(sharex_app::StartOptions),
+    App(Box<sharex_app::StartOptions>),
 }
 
 fn parse_args() -> Command {
@@ -37,7 +37,7 @@ fn parse_args() -> Command {
         }
     }
     let args = args.into_iter().map(|a| if a == "--region" { "-RectangleRegion".to_string() } else { a }).collect();
-    Command::App(sharex_app::StartOptions::parse(args))
+    Command::App(Box::new(sharex_app::StartOptions::parse(args)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,10 +65,8 @@ fn is_version_request(arg: &str) -> bool {
 }
 
 fn early_exit(args: &[String]) -> Option<EarlyExit> {
-    let rest = match args.iter().position(|a| !is_leading_start_option(a)) {
-        Some(idx) => &args[idx..],
-        None => return None,
-    };
+    let idx = args.iter().position(|a| !is_leading_start_option(a))?;
+    let rest = &args[idx..];
     let first = rest[0].as_str();
     if is_help_request(first) {
         return Some(EarlyExit::Help);
@@ -155,6 +153,7 @@ fn restart(as_admin: bool, args: &[String]) {
 }
 
 fn main() {
+    sharex_capture::profile::process_started();
     let (raw_args, restart_after) = take_restart_after(std::env::args().skip(1).collect());
     if let Some(pid) = restart_after {
         sys::wait_for_exit(pid, std::time::Duration::from_secs(10));
@@ -244,8 +243,8 @@ fn main() {
                     }));
                 }
                 match startup {
-                    Some(startup) => sharex_app::run_detected(options, startup, cx),
-                    None => sharex_app::run(options, cx),
+                    Some(startup) => sharex_app::run_detected(*options, startup, cx),
+                    None => sharex_app::run(*options, cx),
                 }
             }
         }
@@ -326,8 +325,7 @@ fn claim_single_instance(paths: &sharex_core::AppPaths, options: &sharex_app::St
 
 /// Where the single instance channel of this data folder lives.
 fn instance_location(paths: &sharex_core::AppPaths) -> std::io::Result<single_instance::Location> {
-    let dir = sys::default_dir()?;
-    Ok(single_instance::Location { dir, key: single_instance::instance_key(&sys::user_id(), &paths.personal_folder, paths.sandbox) })
+    single_instance::location_for(&paths.personal_folder, paths.sandbox)
 }
 
 /// Takes the lock of the forwarded launches' error box for this data folder ([`single_instance::try_claim_box`]).
@@ -381,6 +379,11 @@ fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String
     {
         return None;
     }
+    // A debug build names the ShareX code that sent GPUI a window message while the app was busy (#1039).
+    if cfg!(debug_assertions) && level == log::Level::Error && is_busy_app_error(message) {
+        let frames = sharex_frames(&std::backtrace::Backtrace::force_capture().to_string());
+        return Some(format!("{message}\n  ShareX code on the stack (debug build):\n{frames}"));
+    }
     let (prefix, line) = match message.find("OUT: ") {
         Some(i) if message[..i].trim_start_matches(|c: char| c.is_ascii_uppercase() || c == ' ').is_empty() => message.split_at(i + 5),
         _ => ("", message),
@@ -391,6 +394,32 @@ fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String
         }
     }
     Some(message.to_string())
+}
+
+/// GPUI's error for a window event it dropped because the app was already being updated: on Windows, a native call
+/// made inside an update (`ShowWindow`, `SetWindowPos`, `SetForegroundWindow`) whose window messages GPUI handles at
+/// once (#416, #1039). The window procedure is still on the stack when GPUI logs it.
+fn is_busy_app_error(message: &str) -> bool {
+    message.contains("RefCell already borrowed") && message.contains("mutable App borrow")
+}
+
+/// The ShareX frames of a backtrace (`Backtrace`'s text), each function with its file and line, at most twelve.
+fn sharex_frames(backtrace: &str) -> String {
+    let mut out = Vec::new();
+    let mut lines = backtrace.lines().peekable();
+    while let Some(line) = lines.next() {
+        // A trait method's frame is `<sharex_app::Type as Trait>::method`.
+        let function = line.trim_start().split_once(": ").map_or("", |(_, f)| f).trim_start_matches('<');
+        if !function.starts_with("sharex") || function.starts_with("sharex::guard_record") || function.starts_with("sharex::init_logger") {
+            continue;
+        }
+        let at = lines.peek().map(|l| l.trim_start()).filter(|l| l.starts_with("at ")).unwrap_or("");
+        out.push(format!("    {function} {at}").trim_end().to_string());
+        if out.len() == 12 {
+            break;
+        }
+    }
+    if out.is_empty() { "    (none)".to_string() } else { out.join("\n") }
 }
 
 /// Logs to the console (`RUST_LOG`, information and up by default) and to the debug log (`DebugHelper`), which the
@@ -502,6 +531,38 @@ mod tests {
     use super::guard_record;
     use log::Level;
 
+    const BUSY: &str = "dispatching input for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at \
+        gpui-pre-0.3.15\\src\\window.rs:2298:22; existing mutable borrow group began at gpui-pre-0.3.15\\src\\app\\async_context.rs:178:28";
+
+    #[test]
+    fn a_busy_app_error_names_the_sharex_code_on_the_stack_in_a_debug_build() {
+        assert!(super::is_busy_app_error(BUSY));
+        assert!(!super::is_busy_app_error("Invalid window handle. (0x80070578)"));
+        let logged = guard_record("gpui::window", Level::Error, BUSY).unwrap();
+        assert!(logged.starts_with(BUSY));
+        assert_eq!(logged.contains("ShareX code on the stack"), cfg!(debug_assertions));
+        // Below error level the message is left as it is.
+        assert_eq!(guard_record("gpui::window", Level::Warn, BUSY).as_deref(), Some(BUSY));
+    }
+
+    #[test]
+    fn sharex_frames_keeps_sharex_functions_with_their_place() {
+        let backtrace = "   0: std::backtrace::Backtrace::force_capture\n             at /rustc/library/std/src/backtrace.rs:312\n   \
+            1: sharex::guard_record\n             at .\\crates\\sharex\\src\\main.rs:383\n   \
+            2: <sharex::init_logger::Logger as log::Log>::log\n             at .\\crates\\sharex\\src\\main.rs:420\n   \
+            3: gpui_pre_windows::events::WindowsWindowInner::handle_msg\n             at C:\\registry\\events.rs:109\n   \
+            4: sharex_app::platform::show_window\n             at .\\crates\\sharex-app\\src\\platform.rs:50\n   \
+            5: sharex_app::main_window::show::closure$0\n   \
+            6: <sharex_ui::flyout::FlyoutMenu as gpui::Render>::render\n   \
+            7: gpui::app::App::update\n";
+        assert_eq!(
+            super::sharex_frames(backtrace),
+            "    sharex_app::platform::show_window at .\\crates\\sharex-app\\src\\platform.rs:50\n    sharex_app::main_window::show::closure$0\n    \
+             sharex_ui::flyout::FlyoutMenu as gpui::Render>::render"
+        );
+        assert_eq!(super::sharex_frames("   0: std::rt::lang_start\n"), "    (none)");
+    }
+
     #[test]
     fn ftp_library_records_below_info_are_dropped_and_password_lines_are_redacted() {
         assert_eq!(guard_record("suppaftp::sync_ftp::control", Level::Trace, "CC OUT: PASS hunter2"), None);
@@ -568,17 +629,36 @@ mod tests {
     #[test]
     fn a_forwarded_launch_opens_the_ui_only_for_personal_folder_errors() {
         let paths = sharex_core::AppPaths { personal_folder: std::env::temp_dir().join("sharex-fwd-test"), portable: false, sandbox: true };
-        let mut startup = sharex_core::paths::PersonalPathStartup { paths, detection_method: None, errors: Vec::new() };
-        assert!(!sharex_app::forwarded_launch_needs_window(&startup));
-        startup.errors.push(sharex_core::paths::StartupError::Migration { error: "boom".into() });
-        assert!(sharex_app::forwarded_launch_needs_window(&startup));
+        let startup = |errors| sharex_core::paths::PersonalPathStartup { paths: paths.clone(), detection_method: None, errors };
+        assert!(!sharex_app::forwarded_launch_needs_window(&startup(Vec::new())));
+        // Each box `PersonalPathManager.Initialize` can show in C#: the folder that cannot be created (from portable
+        // mode, the policy or `PersonalPath.cfg`) and the old config's migration (its folder, then the move).
+        use sharex_core::paths::StartupError;
+        let folder = StartupError::PersonalFolder {
+            folder: PathBuf::from("blocked"),
+            detection_method: Some("Registry".into()),
+            access_blocked: false,
+            error: "gone".into(),
+        };
+        for error in [folder, StartupError::CreateDirectory { error: "e".into() }, StartupError::Migration { error: "boom".into() }] {
+            assert!(sharex_app::forwarded_launch_needs_window(&startup(vec![error])));
+        }
+    }
+
+    struct TempTestDir(PathBuf);
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
     fn a_forwarded_launch_shows_the_error_box_only_when_no_other_launch_shows_it() {
-        let dir = single_instance::test_dir("fwdbox");
-        std::fs::create_dir_all(dir.path()).unwrap();
-        let path = dir.path().join("k.box.lock");
+        let path_dir = std::env::temp_dir().join(format!("sharex-fwdbox-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path_dir);
+        let dir = TempTestDir(path_dir);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("k.box.lock");
         // No errors: exit without even looking at the lock.
         assert!(forwarded_box(false, || panic!("no lock is taken without errors")).is_none());
         // The first launch with errors takes the lock and keeps it while its box is open.

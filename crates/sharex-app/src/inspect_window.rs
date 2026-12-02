@@ -6,6 +6,8 @@
 //! Reading other applications' windows is Windows only (see `sharex_tools::inspect_window`); elsewhere the window
 //! opens with an empty list and picking finds nothing.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::platform;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -75,7 +77,7 @@ pub fn selected_subtitle(d: &WindowDetails) -> String {
 /// Opens an Inspect window.
 pub fn show(cx: &mut App) {
     // 940x650, MinWidth 800, MinHeight 540, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(940.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(940.0), px(650.0)), cx);
     let title = SharedString::from(tr(t::InspectWindowWindow_ShareX_Inspect_Window));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -281,13 +283,13 @@ impl InspectWindow {
         self.list_open = false;
         let this = cx.entity().downgrade();
         let own = window.window_handle();
-        platform::set_window_visible(window, false);
+        platform::set_window_visible(window, false, cx);
         let instruction = tr(if top_level { t::InspectWindowPickerOverlay_Click_window } else { t::InspectWindowPickerOverlay_Click_control });
         // `CompletePicking` and `CancelPicking`: the pickers are hidden by then, so the point finds the window below.
         let done = move |point: Option<(i32, i32)>, cx: &mut App| {
             let handle = point.map_or(0, |(x, y)| iw::window_at_point(x, y, top_level));
             let _ = own.update(cx, |_, window, cx| {
-                platform::set_window_visible(window, true);
+                platform::set_window_visible(window, true, cx);
                 window.activate_window();
                 if let Some(this) = this.upgrade() {
                     this.update(cx, |this, cx| {
@@ -426,7 +428,7 @@ impl InspectWindow {
             .flex_none()
             .min_w_full()
             .bg(hsla(p.background_menu))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .shadow(vec![gpui::BoxShadow {
@@ -452,7 +454,7 @@ impl InspectWindow {
         let badge = self.target.as_ref().map(|t| {
             div()
                 .bg(hsla(p.control_background))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .rounded(px(4.0))
                 .px(px(7.0))
@@ -600,7 +602,7 @@ impl InspectWindow {
 
 /// `Border.tool-panel` without its padding: `Background.Panel`, a 1px border and radius 4.
 fn panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0))
 }
 
 /// `TextBlock.section-heading`: 15px.
@@ -627,7 +629,7 @@ fn shown_combo(item: &ListItem, p: &Palette) -> gpui::Stateful<gpui::Div> {
         .items_center()
         .gap(px(8.0))
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(p.control_background))
         .hover(move |s| s.bg(hover))
@@ -661,10 +663,10 @@ fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
                 .flex()
                 .when(!view.property.multiline, |d| d.items_center())
                 .bg(hsla(p.control_background))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .rounded(px(4.0))
-                .font_family("Consolas")
+                .text_font("Consolas")
                 .text_size(px(13.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(hsla(p.text))
@@ -688,6 +690,7 @@ fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
 
 impl Render for InspectWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let settings = self.settings(&p, cx);
@@ -697,7 +700,7 @@ impl Render for InspectWindow {
             .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -757,7 +760,8 @@ impl Picker {
         cx.defer(move |cx| {
             for h in handles {
                 let _ = h.update(cx, |_, window, _| {
-                    platform::set_window_visible(window, false);
+                    // At once: `done` reads the window under the point right after.
+                    platform::hide_window_now(window);
                     window.remove_window();
                 });
             }
@@ -784,7 +788,8 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let entity = cx.entity();
@@ -810,7 +815,7 @@ impl Render for Picker {
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::NORMAL)

@@ -764,12 +764,16 @@ pub(crate) fn bring_into_view(bounds: Bounds<Pixels>, window: &mut Window) {
 }
 
 /// Fluent's adorner over `bounds`: 2px of the primary brush at the edge, 1px of the secondary one inside it, with
-/// square corners (the adorner has no corner radius and covers the control's rounded ones).
+/// square corners (the adorner has no corner radius and covers the control's rounded ones). Both are `Border`s, so
+/// their widths round as a `BorderThickness` does ([`crate::border::width_at`]): 3 and 2 device pixels at 150%
+/// (measured on the reference's Hash checker Browse button, #1080).
 fn paint_adorner(bounds: Bounds<Pixels>, primary: Rgba8, secondary: Rgba8, window: &mut Window) {
     let clear = gpui::transparent_black();
-    window.paint_quad(gpui::quad(bounds, Corners::default(), clear, Edges::all(px(2.0)), hsla(primary), BorderStyle::Solid));
-    let inner = Bounds::new(bounds.origin + gpui::point(px(2.0), px(2.0)), gpui::size((bounds.size.width - px(4.0)).max(px(0.0)), (bounds.size.height - px(4.0)).max(px(0.0))));
-    window.paint_quad(gpui::quad(inner, Corners::default(), clear, Edges::all(px(1.0)), hsla(secondary), BorderStyle::Solid));
+    let scale = window.scale_factor();
+    let (outer, inner_width) = (px(crate::border::width_at(2.0, scale)), px(crate::border::width_at(1.0, scale)));
+    window.paint_quad(gpui::quad(bounds, Corners::default(), clear, Edges::all(outer), hsla(primary), BorderStyle::Solid));
+    let inner = Bounds::new(bounds.origin + gpui::point(outer, outer), gpui::size((bounds.size.width - outer * 2.0).max(px(0.0)), (bounds.size.height - outer * 2.0).max(px(0.0))));
+    window.paint_quad(gpui::quad(inner, Corners::default(), clear, Edges::all(inner_width), hsla(secondary), BorderStyle::Solid));
 }
 
 /// Whether the focused control is in a window with [`tab_navigation`].

@@ -8,8 +8,10 @@
 //! goes through the shared http layer of `sharex-uploaders` (so the proxy settings apply) on a background thread with
 //! a timeout; the startup check is silent unless a newer version exists.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    div, prelude::FluentBuilder, px, size, App, AppContext, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_core::UpdateChannel;
@@ -363,7 +365,7 @@ pub fn show(release: Release, cx: &mut App) {
     cx.global_mut::<OpenUpdateWindow>().0 = None;
     // `Width="400"`, `SizeToContent="Height"`, `CanResize="False"`, `CenterScreen`: it opens at a guess and fits
     // its height to the content on the first frame.
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(300.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(WIDTH), px(300.0)), cx);
     let title = SharedString::from(tr(h::UpdateMessageBox_UpdateMessageBox_update_is_available));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -409,6 +411,7 @@ struct UpdateWindow {
 
 impl Render for UpdateWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let notes_scroll = sharex_ui::focus::keyed_scroll("update-notes", window, cx);
         let theme = Theme::get(cx);
         let (p, font_family, lh) = (theme.palette.clone(), theme.font_family, theme.line_height);
@@ -453,7 +456,7 @@ impl Render for UpdateWindow {
         let body = div()
             .p(px(14.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(6.0))
             .flex()
@@ -482,7 +485,7 @@ impl Render for UpdateWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(font_family)
+            .text_font(font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(lh))
             .font_weight(FontWeight::SEMIBOLD)

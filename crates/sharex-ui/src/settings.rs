@@ -4,6 +4,8 @@
 //! `TaskSettingsPageBuilder`. Margins, paddings, control heights and title sizes are the
 //! `ShareX.Density.Settings.*` values of `Theme::density`, so they follow the Settings windows spacing slider.
 
+use crate::border::ScaledBorder;
+use crate::fonts::TextFont as _;
 use crate::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::combo::{self, ComboKeys};
 use crate::escape::Escape;
@@ -66,7 +68,9 @@ pub enum Row {
     /// A row with the text it shows that the settings search can't read from it ([`Row::search_text`]).
     Searched { texts: Vec<SharedString>, row: Box<Row> },
     /// A row with a tooltip on its label and control (`Row(label, editor, tooltip)`: `ToolTip.SetTip` on both).
-    Tip { text: SharedString, row: Box<Row> },
+    /// `when`: the tooltip shows only while it's true ([`Row::tooltip_when`]). `enabled`: whether a row built on render
+    /// is enabled, which the row can't say itself ([`Row::tooltip_while_enabled`]).
+    Tip { text: SharedString, when: Option<Get<bool>>, enabled: Option<Get<bool>>, row: Box<Row> },
     /// Anything else, built on render.
     Custom(Build),
     /// A label with anything built on render in the control column (`Row(label, control)` with a control the
@@ -206,7 +210,46 @@ impl Row {
 
     /// Shows `text` as the row's tooltip ([`Row::Tip`]).
     pub fn tooltip(self, text: impl Into<SharedString>) -> Self {
-        Row::Tip { text: text.into(), row: Box::new(self) }
+        Row::Tip { text: text.into(), when: None, enabled: None, row: Box::new(self) }
+    }
+
+    /// [`Row::tooltip`] for a row built on render ([`Row::Custom`]) that is enabled only while `enabled` is true: no
+    /// tooltip while it is off, but the text stays its help text.
+    pub fn tooltip_while_enabled(self, text: impl Into<SharedString>, enabled: impl Fn(&App) -> bool + 'static) -> Self {
+        Row::Tip { text: text.into(), when: None, enabled: Some(Rc::new(enabled)), row: Box::new(self) }
+    }
+
+    /// [`Row::tooltip`] only while `when` is true (a `ToolTip.Tip` bound to a setting, null otherwise), whether the row
+    /// is enabled or not: `BindDisabledTip` (`ToolTip.ShowOnDisabled`) uses it to say why a control is off.
+    pub fn tooltip_when(self, text: impl Into<SharedString>, when: impl Fn(&App) -> bool + 'static) -> Self {
+        Row::Tip { text: text.into(), when: Some(Rc::new(when)), enabled: None, row: Box::new(self) }
+    }
+
+    /// Whether the row's control is enabled now ([`Row::enabled_when`]). Rows built on render count as enabled.
+    fn is_enabled(&self, cx: &App) -> bool {
+        match self {
+            Row::Check { enabled, .. }
+            | Row::Combo { enabled, .. }
+            | Row::Text { enabled, .. }
+            | Row::TextArea { enabled, .. }
+            | Row::Number { enabled, .. }
+            | Row::Buttons { enabled, .. }
+            | Row::TextButtons { enabled, .. }
+            | Row::Menu { enabled, .. }
+            | Row::Color { enabled, .. } => enabled.as_ref().is_none_or(|e| e(cx)),
+            Row::Tip { enabled: Some(enabled), row, .. } => enabled(cx) && row.is_enabled(cx),
+            Row::Visible { row, .. } | Row::Searched { row, .. } | Row::Tip { row, .. } => row.is_enabled(cx),
+            _ => true,
+        }
+    }
+
+    /// Whether the row is a check box, which is only as wide as its content ([`crate::form::check_box_with`]).
+    fn is_check(&self) -> bool {
+        match self {
+            Row::Check { .. } => true,
+            Row::Visible { row, .. } | Row::Searched { row, .. } | Row::Tip { row, .. } => row.is_check(),
+            _ => false,
+        }
     }
 
     fn is_visible(&self, cx: &App) -> bool {
@@ -239,7 +282,7 @@ impl Row {
             Row::TextButtons { get, set, buttons, spacing, height, .. } => Row::TextButtons { get, set, buttons, spacing, height, enabled: e },
             Row::Visible { visible, row } => Row::Visible { visible, row: Box::new(row.with_enabled(enabled)) },
             Row::Searched { texts, row } => Row::Searched { texts, row: Box::new(row.with_enabled(enabled)) },
-            Row::Tip { text, row } => Row::Tip { text, row: Box::new(row.with_enabled(enabled)) },
+            Row::Tip { text, when, enabled: own, row } => Row::Tip { text, when, enabled: own, row: Box::new(row.with_enabled(enabled)) },
             r => r,
         }
     }
@@ -514,6 +557,9 @@ pub struct SettingsView {
     closing: Option<Closing>,
     /// Which of the selected page's cards the search shows ([`SettingsView::cards_shown`]).
     card_filter: Option<CardFilter>,
+    /// The rows of each card whose spacing falls between device pixels, by card key, for the gaps Avalonia's
+    /// `StackPanel` leaves ([`crate::layout_round::Measured`]).
+    card_rows: HashMap<String, crate::layout_round::Measured>,
 }
 
 type Closing = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
@@ -624,6 +670,7 @@ impl SettingsView {
             reveal: None,
             closing: None,
             card_filter: None,
+            card_rows: HashMap::new(),
         }
     }
 
@@ -833,16 +880,10 @@ impl SettingsView {
         let d = self.density.clone().unwrap_or_else(|| Theme::get(cx).density.clone());
         let control_h = d.settings_control_min_height;
         let on_change = self.on_change.clone();
-        let labeled = |label: &Option<SharedString>, control: AnyElement| -> AnyElement {
+        // `stretch`: the control fills the rest of the row (a `TextBox` in the grid's `*` column).
+        let labeled = |label: &Option<SharedString>, control: AnyElement, stretch: bool| -> AnyElement {
             match label {
-                // `Grid ColumnDefinitions="190,*"`.
-                Some(l) => div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(div().w(px(label_width)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text)).child(l.clone()))
-                    .child(control)
-                    .into_any_element(),
+                Some(l) => labeled_row(l.clone(), label_width, hsla(p.text), control, stretch),
                 None => control,
             }
         };
@@ -858,7 +899,9 @@ impl SettingsView {
                     // outside the settings (the startup entry).
                     window.refresh();
                 })
-                .min_h(px(d.settings_check_box_min_height))
+                // `MinHeight` and `Margin="0,1"`, rounded to device pixels as Avalonia rounds them (#1080).
+                .min_h(px(crate::layout_round::round_up(d.settings_check_box_min_height, window.scale_factor())))
+                .my(px(crate::layout_round::round(1.0, window.scale_factor())))
                 .into_any_element()
             }
             Row::Combo { label, options, get, set, enabled, min_width, leading } => {
@@ -898,8 +941,8 @@ impl SettingsView {
                 let trigger = crate::form::fluent_combo_box_with(SharedString::from(format!("{key}-box")), shown, text, *min_width, enabled, open, &p)
                     .map(|t| crate::a11y::name(t, row.control_name()))
                     .h(px(control_h))
-                    .pl(px(d.settings_control_padding.left - crate::form::COMBO_BORDER))
-                    .pr(px(d.settings_control_padding.right - crate::form::COMBO_BORDER))
+                    .pl(px(d.settings_control_padding.left - crate::form::combo_border()))
+                    .pr(px(d.settings_control_padding.right - crate::form::combo_border()))
                     .when(enabled, |d| {
                     d.on_click(cx.listener(move |v, _, _, cx| {
                         v.open_combo = if v.open_combo.as_deref() == Some(k.as_str()) { None } else { Some(k.clone()) };
@@ -921,7 +964,7 @@ impl SettingsView {
                     );
                     wrapper = crate::combo::with_drop_down(wrapper, list, 2);
                 }
-                labeled(label, wrapper.into_any_element())
+                labeled(label, wrapper.into_any_element(), false)
             }
             Row::Text { label, get, set, password, code_menu, enabled } => {
                 let value = get(cx);
@@ -939,7 +982,7 @@ impl SettingsView {
                     None => input,
                 };
                 let control = takes_no_pointer(settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d), enabled).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
-                labeled(label, div().flex_1().flex().child(control).into_any_element())
+                labeled(label, div().flex_1().flex().child(control).into_any_element(), true)
             }
             Row::TextArea { label, get, set, min_height, enabled } => {
                 let value = get(cx);
@@ -971,7 +1014,7 @@ impl SettingsView {
                     .py(px(d.settings_control_padding.top))
                     .child(crate::focus::reveal(&state.focus_handle(cx)))
                     .into_any_element();
-                labeled(label, div().flex_1().flex().child(control).into_any_element())
+                labeled(label, div().flex_1().flex().child(control).into_any_element(), true)
             }
             Row::Number { label, min, max, step: increment, single, get, set, suffix, enabled } => {
                 let value = get(cx);
@@ -1056,7 +1099,7 @@ impl SettingsView {
                     .child(crate::form::number_box_spin(&key, enabled, spin_dirs, 130.0, input, step(true), step(false), &p, &d))
                     .children(suffix.clone().map(|s| hint(s, &p)))
                     .into_any_element();
-                labeled(&Some(label.clone()), control)
+                labeled(&Some(label.clone()), control, false)
             }
             Row::Buttons { buttons, enabled } => {
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
@@ -1146,7 +1189,7 @@ impl SettingsView {
                         wrapper = wrapper.child(div().absolute().top(px(42.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(flyout.clone())).with_priority(2)));
                     }
                 }
-                labeled(label, wrapper.into_any_element())
+                labeled(label, wrapper.into_any_element(), false)
             }
             Row::Color { label, get, set, enabled } => {
                 let color = get(cx);
@@ -1205,7 +1248,7 @@ impl SettingsView {
                                         .id(SharedString::from(format!("{key}-color-popup")))
                                         .occlude()
                                         .bg(hsla(p.background_panel))
-                                        .border_1()
+                                        .scaled_border(1.0)
                                         .border_color(hsla(p.border))
                                         .rounded(px(8.0))
                                         .p(px(4.0))
@@ -1216,15 +1259,33 @@ impl SettingsView {
                         ),
                     );
                 }
-                labeled(label, wrapper.into_any_element())
+                labeled(label, wrapper.into_any_element(), false)
             }
             Row::Visible { row, .. } | Row::Searched { row, .. } => self.row(key, row, label_width, window, cx),
-            Row::Tip { text, row } => {
-                // The row's control also takes the text as its help text.
+            this_row @ Row::Tip { text, when, row, .. } => {
+                // A bound tip is there only while its condition holds, and then on a disabled row too
+                // (`BindDisabledTip`). Otherwise a disabled row shows none (`ToolTip.ShowOnDisabled` is off: a hotkey
+                // that inherits a section disables its card) but keeps the text as its help text.
+                let set = when.as_ref().is_none_or(|when| when(cx));
+                let shown = set && (when.is_some() || this_row.is_enabled(cx));
+                // A row with a label puts the tip on the label's text and on its control ([`labeled_row`]), as C# sets
+                // it on both, so the gap between them and the rest of the label's column show none.
                 let id = SharedString::from(format!("{key}-tip"));
-                let control = crate::a11y::with_help(text.clone(), || self.row(key, row, label_width, window, cx));
+                let tip = Rc::new(RowTip { key: id.clone(), text: text.clone(), shown, taken: std::cell::Cell::new(false) });
+                let control = with_row_tip(tip.clone(), || {
+                    if set { crate::a11y::with_help(text.clone(), || self.row(key, row, label_width, window, cx)) } else { self.row(key, row, label_width, window, cx) }
+                });
+                if tip.taken.get() {
+                    return control;
+                }
+                // Without a label (a check box, a row built on render) the tip covers the control. The wrapper stays
+                // while the tip is off, so the control keeps its element state when it comes and goes. It is a flex
+                // column, so a check box in it keeps its own width (a block would stretch it and its hit target), and
+                // takes the check box's width itself, so the tip shows only over it.
                 use crate::tooltip::TooltipExt as _;
-                div().id(id).tip(text.clone()).child(control).into_any_element()
+                // SemiBold: the tip is on the row's label and its control, not on a `Button` (measured on the C#
+                // Task settings > Image > PNG compression level: 315 wide, where Regular is narrower).
+                div().id(id).flex().flex_col().when(row.is_check(), |d| d.self_start()).when(shown, |d| d.tip(text.clone())).child(control).into_any_element()
             }
             Row::Hint(text) => hint(text.clone(), &p).my(px(self.compact_margin)).into_any_element(),
             Row::Custom(build) => build(window, cx),
@@ -1232,11 +1293,78 @@ impl SettingsView {
                 // The label is a `TextBlock`, which Avalonia makes a whole number of pixels high, rounded up (13px
                 // Segoe UI: 17.3 to 18). Beside a line of text rather than a taller control that is the row's height,
                 // so the row keeps it below its content, which stays where it is.
-                let line = label_line_height(Theme::get(cx).line_height);
-                div().flex().flex_col().min_h(px(line)).child(labeled(&Some(label.clone()), build(window, cx))).into_any_element()
+                let line = label_line_height(Theme::get(cx).line_height, window.scale_factor());
+                div().flex().flex_col().min_h(px(line)).child(labeled(&Some(label.clone()), build(window, cx), true)).into_any_element()
             }
         }
     }
+}
+
+/// The tooltip of the row being built ([`Row::Tip`]): the prefix of its elements' ids, its text, whether it shows
+/// now, and whether a labeled row took it ([`labeled_row`]).
+struct RowTip {
+    key: SharedString,
+    text: SharedString,
+    shown: bool,
+    taken: std::cell::Cell<bool>,
+}
+
+thread_local! {
+    static ROW_TIP: RefCell<Option<Rc<RowTip>>> = const { RefCell::new(None) };
+}
+
+/// Builds a row with `tip` as the tooltip its [`labeled_row`] takes, and puts the outer one back after.
+fn with_row_tip<R>(tip: Rc<RowTip>, build: impl FnOnce() -> R) -> R {
+    /// Puts the outer tip back even if `build` panics.
+    struct Restore(Option<Rc<RowTip>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            ROW_TIP.with(|t| *t.borrow_mut() = outer);
+        }
+    }
+    let _restore = Restore(ROW_TIP.with(|t| t.replace(Some(tip))));
+    build()
+}
+
+/// A settings row's label and control as `Row(label, editor)` lays them out: `Grid ColumnDefinitions="210,*"` with a
+/// `ColumnSpacing` of 8, the label a `TextBlock` in `FontWeight.Normal`, centred. `stretch`: the control fills the rest
+/// of the row (a `TextBox` in the `*` column). For rows built on render too ([`Row::Custom`]).
+///
+/// A row with a tooltip ([`Row::tooltip`]) shows it over the label's text and over the control only, as C#'s
+/// `Row(label, editor, tooltip)` sets `ToolTip.Tip` on the label and the editor (and Destination settings on the row's
+/// `Grid`, which has no background, so only its children take the pointer): measured on the reference (#1104), the
+/// label takes the pointer only in its text's ink ([`crate::rounded_text::over_ink`]), and the 8px gap, the rest of
+/// the label's column and the row right of a combo box show no tip.
+pub fn labeled_row(label: impl Into<SharedString>, label_width: f32, color: gpui::Hsla, control: AnyElement, stretch: bool) -> AnyElement {
+    use crate::tooltip::TooltipExt as _;
+    let label: SharedString = label.into();
+    // One row takes its tip, once.
+    let tip = ROW_TIP.with(|t| t.borrow_mut().take());
+    let text = match &tip {
+        Some(tip) if tip.shown => {
+            let (id, text) = (SharedString::from(format!("{}-label", tip.key)), tip.text.clone());
+            // SemiBold: the tip is on a `TextBlock` and the editor, not on a `Button` (measured on the C# Task settings
+            // > Image > PNG compression level: 315 wide, where Regular is narrower).
+            crate::rounded_text::over_ink(label.clone(), label, move |size| div().id(id).w(size.width).h(size.height).tip(text).into_any_element()).into_any_element()
+        }
+        _ => label.into_any_element(),
+    };
+    let control = match &tip {
+        Some(tip) => {
+            tip.taken.set(true);
+            // The wrapper stays while the tip is off, so the control keeps its element state when it comes and goes.
+            div().id(SharedString::from(format!("{}-control", tip.key))).flex().when(stretch, |d| d.flex_1()).when(tip.shown, |d| d.tip(tip.text.clone())).child(control).into_any_element()
+        }
+        None => control,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(div().w(px(label_width)).flex_none().font_weight(FontWeight::NORMAL).text_color(color).child(text))
+        .child(control)
+        .into_any_element()
 }
 
 /// A settings `TextBox`'s input while the box is `enabled` or not. A disabled `TextBox` shows its text in
@@ -1320,6 +1448,7 @@ impl Focusable for SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let d = self.density.clone().unwrap_or_else(|| theme.density.clone());
@@ -1486,7 +1615,7 @@ impl Render for SettingsView {
                     // Selected, the fill is outlined inside in `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`, which
                     // shows when the fill is close to the background). A child rather than a border, so the focus ring
                     // drawn after it covers it, as Avalonia's adorner covers the item: GPUI paints a border over children.
-                    .when(selected, |d| d.child(div().absolute().inset_0().rounded(px(4.0)).border_1().border_color(hsla(p.accent_border))))
+                    .when(selected, |d| d.child(div().absolute().inset_0().rounded(px(4.0)).scaled_border(1.0).border_color(hsla(p.accent_border))))
                     .when(is_parent, |d| {
                         let view = cx.entity().downgrade();
                         let toggle = cx.entity().downgrade();
@@ -1529,7 +1658,7 @@ impl Render for SettingsView {
                         }
                     })
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
-                    .when(ring && keyboard, |d| d.child(crate::combo::focus_ring(&p)))
+                    .when(ring && keyboard, |d| d.child(crate::combo::focus_ring_over_bars(&p)))
                     // A left press on the row leaves the focus inside the item ([`SettingsView::nav_pressed`]), which
                     // ends the item's adorner, even on the item the keyboard was on (`NavigationMethod.Pointer`). One on
                     // the chevron does the same itself, having prevented the default.
@@ -1569,7 +1698,7 @@ impl Render for SettingsView {
             .h_full()
             .p(px(8.0))
             .bg(hsla(p.background_toolbar))
-            .border_r_1()
+            .scaled_border_r(1.0)
             .border_color(hsla(p.border))
             .flex()
             .flex_col()
@@ -1609,8 +1738,8 @@ impl Render for SettingsView {
                     .child(
                         div()
                             .text_size(px(d.settings_page_title_font_size))
-                            // Avalonia rounds a TextBlock's line height up to whole pixels (19px: 25.3 -> 26).
-                            .line_height(px((d.settings_page_title_font_size * theme.line_height).ceil()))
+                            // Avalonia rounds a TextBlock's line height up to whole device pixels (19px: 25.3 -> 26).
+                            .line_height(px(crate::layout_round::round_up(d.settings_page_title_font_size * theme.line_height, window.scale_factor())))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(p.accent_text))
                             .child(page.title.clone()),
@@ -1634,10 +1763,10 @@ impl Render for SettingsView {
                     }
                     continue;
                 }
-                let mut body = div().flex().flex_col().gap(px(card.spacing));
+                let mut children: Vec<AnyElement> = Vec::new();
                 if let Some(t) = &card.title {
                     let size = d.settings_section_title_font_size;
-                    body = body.child(section_title(t.clone(), &p).mt(px(self.section_title_top)).text_size(px(size)).line_height(px((size * theme.line_height).ceil())));
+                    children.push(section_title(t.clone(), &p).mt(px(crate::layout_round::round(self.section_title_top, window.scale_factor()))).text_size(px(size)).line_height(px(crate::layout_round::round_up(size * theme.line_height, window.scale_factor()))).into_any_element());
                 }
                 for (ri, row) in card.rows.iter().enumerate() {
                     let key = format!("{}-{ci}-{ri}", page.id);
@@ -1649,14 +1778,28 @@ impl Render for SettingsView {
                         }
                         continue;
                     }
-                    body = body.child(self.row(key, row, card.label_width, window, cx));
+                    children.push(self.row(key, row, card.label_width, window, cx).into_any_element());
                 }
+                // A spacing between device pixels (the Tray actions card's 6 at 125%): Avalonia's `StackPanel` rounds
+                // each child's start, not each gap, so the gaps come from the rows' measured heights (#1123).
+                let scale = window.scale_factor();
+                let spacing = card.spacing * scale;
+                let body = if (spacing - spacing.round()).abs() > 1e-3 {
+                    let rows = self.card_rows.entry(format!("{}-{ci}", page.id)).or_default().clone();
+                    let gaps = rows.gaps(children.len(), card.spacing, scale);
+                    div().flex().flex_col().children(children.into_iter().enumerate().map(|(i, child)| {
+                        let gap = if i == 0 { 0.0 } else { gaps.get(i - 1).copied().unwrap_or(card.spacing) };
+                        div().relative().flex().flex_col().mt(px(gap)).child(child).child(rows.probe(i, false))
+                    }))
+                } else {
+                    div().flex().flex_col().gap(px(card.spacing)).children(children)
+                };
                 content = content.child(if card.bare {
                     div().mb(px(8.0)).child(body)
                 } else if card.override_card {
-                    div().mb(px(8.0)).px(px(12.0)).py(px(8.0)).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.accent_border)).rounded(px(6.0)).child(body)
+                    div().mb(px(8.0)).px(px(12.0)).py(px(8.0)).bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.accent_border)).rounded(px(6.0)).child(body)
                 } else {
-                    crate::flyout::thickness_padding(div().mb(px(d.settings_card_margin.bottom)), d.settings_card_padding).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).child(body)
+                    crate::flyout::thickness_padding(div().mb(px(d.settings_card_margin.bottom)), d.settings_card_padding).bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0)).child(body)
                 });
             }
         }
@@ -1685,7 +1828,7 @@ impl Render for SettingsView {
             .size_full()
             .relative()
             .flex()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))
@@ -1758,7 +1901,7 @@ fn status_banner(text: String, busy: Option<std::time::Duration>, p: &sharex_the
         .px(px(12.0))
         .py(px(8.0))
         .bg(hsla(p.control_background))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(5.0))
         .font_weight(FontWeight::NORMAL)
@@ -1781,7 +1924,7 @@ pub fn open_settings_window(
     cx: &mut App,
 ) -> anyhow::Result<gpui::WindowHandle<SettingsView>> {
     let width = Theme::get(cx).density.settings_window_width;
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(720.0)), cx);
+    let bounds = crate::window_place::centered(None, gpui::size(px(width), px(720.0)), cx);
     let title = SharedString::from(title.to_string());
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -1835,16 +1978,12 @@ fn reveal_on_focus(had_focus: bool, has_focus: bool, pending: bool, focused: Opt
     (has_focus && !had_focus && !pending).then(|| focused.unwrap_or(selected))
 }
 
-/// `v` rounded to whole device pixels at `scale` device pixels a pixel, as Avalonia's layout rounding does
-/// (`Math.Round`: halves to even).
-fn layout_round(v: f32, scale: f32) -> f32 {
-    (v * scale).round_ties_even() / scale
-}
+use crate::layout_round::round as layout_round;
 
 /// The height of a row label, a 13px `TextBlock` in a font whose lines are `line_height` times its size: Avalonia rounds
-/// a `TextBlock`'s line up to whole pixels.
-fn label_line_height(line_height: f32) -> f32 {
-    (13.0 * line_height).ceil()
+/// a `TextBlock`'s line up to whole device pixels at `scale`.
+fn label_line_height(line_height: f32, scale: f32) -> f32 {
+    crate::layout_round::round_up(13.0 * line_height, scale)
 }
 
 /// The top and bottom margins of an item at `level` followed by one at `next` (`None` at the end), at `scale` device
@@ -1907,12 +2046,65 @@ fn tree_chevron(color: Rgba8, expanded: bool) -> impl IntoElement {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn a_row_tooltip_sees_whether_the_row_inside_it_is_enabled(cx: &mut gpui::TestAppContext) {
+        let check = || Row::check("Check", |_| false, |_, _| {});
+        cx.update(|cx| {
+            // A card that a hotkey inherits disables its rows after their tooltips are attached.
+            let off = check().tooltip("Tip").enabled_when(|_| false);
+            assert!(!off.is_enabled(cx) && off.is_check());
+            assert!(check().tooltip("Tip").is_enabled(cx));
+            let combo = Row::combo("Combo", vec![], |_| 0, |_, _| {}).tooltip("Tip").enabled_when(|_| false);
+            assert!(!combo.is_enabled(cx) && !combo.is_check());
+            // A row built on render says through its tooltip when it is enabled.
+            let custom = || Row::Custom(Rc::new(|_, _| div().into_any_element()));
+            assert!(!custom().tooltip_while_enabled("Tip", |_| false).is_enabled(cx));
+            assert!(custom().tooltip_while_enabled("Tip", |_| true).is_enabled(cx));
+        });
+    }
+
+    fn row_tip(shown: bool) -> Rc<RowTip> {
+        Rc::new(RowTip { key: "k-tip".into(), text: "Tip".into(), shown, taken: std::cell::Cell::new(false) })
+    }
+
+    #[test]
+    fn a_labeled_row_takes_its_rows_tooltip_once() {
+        // C# sets the tip on the label and the editor (#1104): the labeled row takes it, so the row isn't wrapped.
+        let tip = row_tip(true);
+        with_row_tip(tip.clone(), || {
+            let _ = labeled_row("Label", 210.0, gpui::black(), div().into_any_element(), false);
+            // A second labeled row built in the same scope gets none.
+            assert!(ROW_TIP.with(|t| t.borrow().is_none()));
+        });
+        assert!(tip.taken.get());
+        // A tip that is off is taken too: the control keeps its wrapper, so its element state stays.
+        let off = row_tip(false);
+        with_row_tip(off.clone(), || labeled_row("Label", 210.0, gpui::black(), div().into_any_element(), true));
+        assert!(off.taken.get());
+    }
+
+    #[test]
+    fn a_row_without_a_label_leaves_its_tooltip_to_the_rows_wrapper() {
+        let tip = row_tip(true);
+        with_row_tip(tip.clone(), || ());
+        assert!(!tip.taken.get());
+        // Labeled rows outside a tipped row take nothing, and the outer scope comes back after an inner one.
+        assert!(ROW_TIP.with(|t| t.borrow().is_none()));
+        let outer = row_tip(true);
+        with_row_tip(outer.clone(), || {
+            with_row_tip(row_tip(true), || ());
+            assert!(ROW_TIP.with(|t| t.borrow().as_ref().is_some_and(|t| Rc::ptr_eq(t, &outer))));
+        });
+    }
+
     #[test]
     fn a_label_beside_a_line_of_text_is_as_tall_as_avalonias_rounded_text_block() {
         // Segoe UI 13px: 17.29 rounded up (the destination settings' Status rows, measured 18 in the C# app).
-        assert_eq!(label_line_height(2724.0 / 2048.0), 18.0);
+        assert_eq!(label_line_height(2724.0 / 2048.0, 1.0), 18.0);
         // Inter 13px: 15.73.
-        assert_eq!(label_line_height(1.21), 16.0);
+        assert_eq!(label_line_height(1.21, 1.0), 16.0);
+        // At 150% the Segoe UI line is 25.94 device pixels, 26 rounded up: 17.33, not 18.
+        assert_eq!(label_line_height(2724.0 / 2048.0, 1.5) * 1.5, 26.0);
     }
 
     #[test]

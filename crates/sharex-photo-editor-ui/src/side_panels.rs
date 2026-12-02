@@ -1,6 +1,7 @@
 //! The Channels, Paths, Navigator and Info panels (`UI/Panels/ChannelsPanel.cs`, `PathsPanel.cs`,
 //! `NavigatorPanel.cs`, `InfoPanel.cs`).
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::controls;
 use crate::panel_commands;
@@ -202,7 +203,7 @@ impl PhotoEditorWindow {
                         .relative()
                         .flex_none()
                         .h(px(38.0))
-                        .border_b_1()
+                        .scaled_border_b(1.0)
                         .border_color(hsla(ROW_LINE))
                         .when(selected, |d| d.bg(hsla(ROW_SELECTED)))
                         .pb(px(1.0))
@@ -215,7 +216,7 @@ impl PhotoEditorWindow {
                                 .flex_none()
                                 .ml(px(6.0))
                                 .size(px(32.0))
-                                .border_1()
+                                .scaled_border(1.0)
                                 .border_color(hsla(THUMB_FRAME))
                                 .when_some(thumb, |d, image| d.child(img(ImageSource::Render(image)).size(px(30.0)).object_fit(ObjectFit::Contain))),
                         )
@@ -658,7 +659,7 @@ impl PhotoEditorWindow {
                         .items_center()
                         .gap(px(10.0))
                         .child(div().w(px(20.0)).text_color(hsla(c::TEXT_DIM)).child(format!("#{}", n + 1)))
-                        .child(div().size(px(12.0)).border_1().border_color(hsla(DIVIDER)).bg(hsla(Rgba8::rgb(((col.r as u32) << 16) | ((col.g as u32) << 8) | col.b as u32))))
+                        .child(div().size(px(12.0)).scaled_border(1.0).border_color(hsla(DIVIDER)).bg(hsla(Rgba8::rgb(((col.r as u32) << 16) | ((col.g as u32) << 8) | col.b as u32))))
                         .child(format!("R: {}   G: {}   B: {}", col.r, col.g, col.b))
                         .into_any_element(),
                 );

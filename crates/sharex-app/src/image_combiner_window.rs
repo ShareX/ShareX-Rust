@@ -6,7 +6,8 @@
 //! The options are the task's `ToolsSettings.ImageCombinerOptions` and are saved as they change, as the view model
 //! writes them back to the shared options object.
 
-use crate::image_resizer_window::{is_nav_modifiers, is_select_all_key, row_label, section_heading, text_block, tool_panel, ImageList};
+use sharex_ui::fonts::TextFont as _;
+use crate::image_resizer_window::{is_nav_modifiers, is_select_all_key, row_label, section_heading, tool_panel, ImageList};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -32,7 +33,7 @@ use std::sync::Arc;
 /// options come from `task`'s tools settings, and Combine images runs `task`'s after capture tasks.
 pub fn show(files: Vec<PathBuf>, task: TaskSettings, cx: &mut App) {
     // Width 980, Height 650, MinWidth 820, MinHeight 560, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(980.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(980.0), px(650.0)), cx);
     let title = SharedString::from(tr(s::ImageCombinerWindow_ShareX_Image_Combiner));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -142,6 +143,8 @@ impl Number {
 }
 
 pub struct ImageCombinerWindow {
+    /// The Layout panel's rows, for the Grid's `RowSpacing="10"` (#1087).
+    layout_rows: sharex_ui::layout_round::Measured,
     list: ImageList,
     task: TaskSettings,
     options: ImageCombinerOptions,
@@ -168,6 +171,7 @@ impl ImageCombinerWindow {
             cx.subscribe_in(&wrap_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| this.number_event(Number::WrapAfter, state, e, window, cx)),
         ];
         Self {
+            layout_rows: Default::default(),
             list: ImageList::default(),
             task,
             options,
@@ -312,12 +316,7 @@ impl ImageCombinerWindow {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(tr(s::ImageCombinerWindow_Add_images_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).multiple(true).title(tr(s::ImageCombinerWindow_Add_images_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |this, window, cx| this.add_files(paths, window, cx));
@@ -404,7 +403,7 @@ impl ImageCombinerWindow {
             .px(px(10.0))
             .flex()
             .items_center()
-            .child(sharex_ui::controls::button_icon(key, 12.0, false, enabled, p))
+            .child(sharex_ui::fields::icon_only(40.0, 13.0, |size| sharex_ui::controls::button_icon(key, size, false, enabled, p)))
             .when(enabled, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx))))
     }
 
@@ -461,10 +460,7 @@ impl ImageCombinerWindow {
             .gap(px(8.0))
             .child(
                 sharex_ui::a11y::name(sharex_ui::dialog::button_for("combine-add", sharex_ui::controls::ButtonContent::TextBlock, true, p), tr(s::ImageCombinerWindow_Add))
-                    .gap(px(8.0))
-                    // The icon at the button's font size, and a `TextBlock` at Normal weight, as the C# button draws them.
-                    .child(sharex_ui::controls::button_icon(i::PLUS, 13.0, false, true, p))
-                    .child(text_block(tr(s::ImageCombinerWindow_Add), cx).font_weight(FontWeight::NORMAL))
+                    .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::PLUS, size, false, true, p), sharex_ui::fields::button_text_block(tr(s::ImageCombinerWindow_Add), cx)))
                     .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
             )
             .child(self.icon_button("combine-remove", i::TRASH, can_remove, p, |this, window, cx| this.remove(window, cx), cx))
@@ -507,28 +503,20 @@ impl ImageCombinerWindow {
         let id = number.id();
         let state = self.number_input(number);
         let step = |delta: i32| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_number(number, delta, window, cx));
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
-            div()
-                .id(SharedString::from(format!("{id}-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |s| s.bg(hover))
-                .child(icon(key, 24.0, p.text))
-        };
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let value = self.number(number);
+        let (can_up, can_down) = (value < combiner::MAX_SPACE as i32, value > 0);
         let number_box = fields::text_box(p)
             .flex_1()
             .min_w_0()
             .h(px(40.0))
             .pr(px(0.0))
             .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0(), number.label()), &state)))
-            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, false).on_click(step(1))).child(spin("down", i::CHEVRON_DOWN, true).on_click(step(-1))));
+            .child(
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-up")), true, can_up, p, step(1)))
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-down")), false, can_down, p, step(-1))),
+            );
         div().flex_1().min_w_0().flex().child(number_box)
     }
 
@@ -588,7 +576,7 @@ impl ImageCombinerWindow {
             // Its content is a `TextBlock FontWeight="Normal"`, so the global `TextBlock` style draws it in the TextBlock
             // font and `Text.Secondary`, checked or not, not in Inter (#575).
             let label = div()
-                .font_family(theme.font_family)
+                .text_font(theme.font_family)
                 .line_height(gpui::relative(theme.line_height))
                 .text_color(hsla(p.text_secondary))
                 .child(sharex_ui::rounded_text::rounded_text(text));
@@ -599,25 +587,20 @@ impl ImageCombinerWindow {
                 text,
             )
         };
-        tool_panel(p)
-            .p(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(section_heading(tr(s::ImageCombinerWindow_Layout), p))
-            .child(div().flex().items_center().gap(px(10.0)).child(label(tr(s::ImageCombinerWindow_Orientation))).child(div().flex().items_center().gap(px(16.0)).child(horizontal).child(vertical)))
-            .child(
-                div()
+        // Avalonia places the Grid's rows at the running sum of their heights and the 10px spacings, rounded.
+        let rows = vec![
+            section_heading(tr(s::ImageCombinerWindow_Layout), p).into_any_element(),
+            div().flex().items_center().gap(px(10.0)).child(label(tr(s::ImageCombinerWindow_Orientation))).child(div().flex().items_center().gap(px(16.0)).child(horizontal).child(vertical)).into_any_element(),
+            div()
                     .flex()
                     .items_center()
                     .gap(px(10.0))
                     .child(label(tr(s::ImageCombinerWindow_Alignment)))
                     .child(self.alignment_combo(p, window, cx))
                     .child(label(tr(s::ImageCombinerWindow_Spacing)))
-                    .child(self.numeric(Number::Space, p, cx)),
-            )
-            .child(
-                div()
+                    .child(self.numeric(Number::Space, p, cx))
+                .into_any_element(),
+            div()
                     .flex()
                     .items_center()
                     .gap(px(10.0))
@@ -625,8 +608,10 @@ impl ImageCombinerWindow {
                     .child(self.numeric(Number::WrapAfter, p, cx))
                     // `Grid.ColumnSpan="2"` over the 120px label column and the `*` column, so the number box keeps the
                     // width of the Alignment box above it. The check box is left aligned in it.
-                    .child(div().flex_grow(1.0).flex_shrink(1.0).flex_basis(px(130.0)).min_w_0().flex().child(auto_fill)),
-            )
+                    .child(div().flex_grow(1.0).flex_shrink(1.0).flex_basis(px(130.0)).min_w_0().flex().child(auto_fill))
+                .into_any_element(),
+        ];
+        tool_panel(p).p(px(16.0)).flex().flex_col().children(self.layout_rows.column(rows, 10.0, false, window.scale_factor()))
     }
 
     fn preview_panel(&self, p: &Palette) -> impl IntoElement {
@@ -679,6 +664,7 @@ fn save_options(task: &TaskSettings, options: &ImageCombinerOptions, cx: &mut Ap
 
 impl Render for ImageCombinerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_combine = combiner::can_combine(self.list.images.len(), self.busy);
@@ -691,7 +677,7 @@ impl Render for ImageCombinerWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -718,10 +704,8 @@ impl Render for ImageCombinerWindow {
                         .py(px(6.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
                         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_combine, &p).rest))
-                        .child(sharex_ui::controls::button_icon(i::COMBINE, 12.0, false, can_combine, &p))
-                        .child(text_block(tr(s::ImageCombinerWindow_Combine_images), cx))
+                        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::COMBINE, size, false, can_combine, &p), sharex_ui::fields::button_text_block(tr(s::ImageCombinerWindow_Combine_images), cx)))
                         .when(can_combine, |d| d.on_click(cx.listener(|this, _, window, cx| this.combine(window, cx)))),
                 ),
             )

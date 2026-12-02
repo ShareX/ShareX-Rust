@@ -3,11 +3,13 @@
 use crate::state::AppState;
 use crate::tasks::TaskItem;
 use crate::upload::Payload;
-use gpui::App;
+use gpui::{AnyWindowHandle, App, Global};
 use sharex_core::settings::TaskSettings;
 use sharex_core::task_helpers::{self, ExistingFile, TaskMetadata};
 use sharex_core::{AfterCaptureTasks, TaskJob, TaskStatus};
+use sharex_l10n::{main as m, tr};
 use sharex_uploaders::DataKind;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -65,10 +67,15 @@ fn add_task(file_name: String, file_path: Option<PathBuf>, kind: DataKind, image
 
 /// `WorkerTask.CreateFileUploaderTask`: uploads a file, named by the name pattern when `FileUploadUseNamePattern`.
 pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
+    upload_file_over(path, task, None, cx);
+}
+
+/// [`upload_file`] attributing any confirmation prompts to `owner` when initiated from a window.
+pub fn upload_file_over(path: PathBuf, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
     if path.is_dir() {
         let mut files = Vec::new();
         collect_files(&path, &mut files);
-        upload_files(files, task, cx);
+        upload_files_over(files, task, owner, cx);
         return;
     }
     if !path.is_file() {
@@ -80,17 +87,17 @@ pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
         let is_image = find_data_type(&path, &task) == DataKind::Image;
         crate::tasks::file_upload_jobs(path, task.clone(), is_image, cx, move |path, cx| {
             if let Some(path) = path {
-                upload_existing_file(path, Some(original), task, cx);
+                upload_existing_file(path, Some(original), task, owner, cx);
             }
         });
         return;
     }
-    upload_existing_file(path, None, task, cx);
+    upload_existing_file(path, None, task, owner, cx);
 }
 
 /// The upload of a file that exists. `original` is the file an action replaced: the task keeps its name with the new
 /// file's extension (`ChangeFileNameExtension`).
-fn upload_existing_file(path: PathBuf, original: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
+fn upload_existing_file(path: PathBuf, original: Option<PathBuf>, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
     let kind = find_data_type(&path, &task);
     let file_name = if task.upload().file_upload_use_name_pattern {
         let orig_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -118,7 +125,7 @@ fn upload_existing_file(path: PathBuf, original: Option<PathBuf>, task: TaskSett
     let image = (kind == DataKind::Image).then(|| image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()))).flatten();
     let id = add_task(file_name, Some(path.clone()), kind, image, cx);
     // The user's own file: it is passed as the data's source, but the delete gate keeps it (issue #135).
-    crate::upload::start(id, Payload::Data(kind, data), FILE_UPLOAD_JOB, task, Some(path), TaskMetadata::default(), cx);
+    crate::upload::start_over(id, Payload::Data(kind, data), FILE_UPLOAD_JOB, task, Some(path), TaskMetadata::default(), owner, cx);
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -134,46 +141,141 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Queued multi-file upload batch waiting for user confirmation.
+#[derive(Clone, Debug)]
+struct QueuedMultiUpload<W = AnyWindowHandle> {
+    files: Vec<PathBuf>,
+    task: TaskSettings,
+    owner: Option<W>,
+}
+
+/// Pure FIFO queue serializing multi-file upload confirmation prompts so overlapping batches ask sequentially.
+#[derive(Debug)]
+struct MultiUploadQueue<T> {
+    active: Option<T>,
+    pending: VecDeque<T>,
+}
+
+impl<T> Default for MultiUploadQueue<T> {
+    fn default() -> Self {
+        Self { active: None, pending: VecDeque::new() }
+    }
+}
+
+impl<T> MultiUploadQueue<T> {
+    fn enqueue(&mut self, batch: T) -> Option<&T> {
+        if self.active.is_none() {
+            self.active = Some(batch);
+            self.active.as_ref()
+        } else {
+            self.pending.push_back(batch);
+            None
+        }
+    }
+
+    fn complete_active(&mut self, needs_confirmation: impl Fn(&T) -> bool) -> (Option<T>, Vec<T>, Option<&T>) {
+        let finished = self.active.take();
+        let mut upload_directly = Vec::new();
+        while let Some(next) = self.pending.pop_front() {
+            if needs_confirmation(&next) {
+                self.active = Some(next);
+                break;
+            }
+            upload_directly.push(next);
+        }
+        (finished, upload_directly, self.active.as_ref())
+    }
+}
+
+#[derive(Default)]
+struct MultiUploadQueueGlobal(MultiUploadQueue<QueuedMultiUpload>);
+
+impl Global for MultiUploadQueueGlobal {}
+
+fn dispatch_files(files: Vec<PathBuf>, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
+    for f in files {
+        upload_file_over(f, task.clone(), owner, cx);
+    }
+}
+
+fn prompt_active_multi_upload(count: usize, owner: Option<AnyWindowHandle>, cx: &mut App) {
+    let answer = crate::upload_confirmation_window::ask_over(crate::upload_confirmation_window::Kind::MultiUpload(count), owner, cx);
+    cx.spawn(async move |cx| {
+        let answer = answer.recv().await.unwrap_or_default();
+        let _ = cx.update(|cx| {
+            if answer.dont_show_again {
+                let state = AppState::get_mut(cx);
+                state.config.show_multi_upload_warning = false;
+                state.save();
+            }
+            let show_warning = AppState::get(cx).config.show_multi_upload_warning;
+            let (finished, direct, next) = cx
+                .global_mut::<MultiUploadQueueGlobal>()
+                .0
+                .complete_active(|batch| crate::upload_confirmation_window::needs_multi_upload_confirmation(batch.files.len(), show_warning));
+            let next_prompt = next.map(|batch| (batch.files.len(), batch.owner));
+            if let Some(batch) = finished
+                && answer.confirmed
+            {
+                dispatch_files(batch.files, batch.task, batch.owner, cx);
+            }
+            for batch in direct {
+                dispatch_files(batch.files, batch.task, batch.owner, cx);
+            }
+            if let Some((next_count, next_owner)) = next_prompt {
+                prompt_active_multi_upload(next_count, next_owner, cx);
+            }
+        });
+    })
+    .detach();
+}
+
 /// Uploads several files (`UploadManager.UploadFile(string[])`); more than 10 open the Upload files window first while
 /// `ShowMultiUploadWarning` is on (`IsUploadConfirmed`), and its "Don't show this message again." turns that off,
 /// whichever button closed it.
 pub fn upload_files(files: Vec<PathBuf>, task: TaskSettings, cx: &mut App) {
+    upload_files_over(files, task, None, cx);
+}
+
+/// [`upload_files`] serializing concurrent multi-upload confirmations FIFO and centering prompts over `owner` when
+/// `Some` and still open.
+pub fn upload_files_over(files: Vec<PathBuf>, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
     if files.is_empty() {
         return;
     }
     if crate::upload_confirmation_window::needs_multi_upload_confirmation(files.len(), AppState::get(cx).config.show_multi_upload_warning) {
-        let answer = crate::upload_confirmation_window::ask(crate::upload_confirmation_window::Kind::MultiUpload(files.len()), cx);
-        cx.spawn(async move |cx| {
-            let answer = answer.recv().await.unwrap_or_default();
-            cx.update(|cx| {
-                if answer.dont_show_again {
-                    let state = AppState::get_mut(cx);
-                    state.config.show_multi_upload_warning = false;
-                    state.save();
-                }
-                if answer.confirmed {
-                    for f in files {
-                        upload_file(f, task.clone(), cx);
-                    }
-                }
-            });
-        })
-        .detach();
+        if !cx.has_global::<MultiUploadQueueGlobal>() {
+            cx.set_global(MultiUploadQueueGlobal::default());
+        }
+        let queued = QueuedMultiUpload { files, task, owner };
+        let start = cx.global_mut::<MultiUploadQueueGlobal>().0.enqueue(queued).map(|b| (b.files.len(), b.owner));
+        if let Some((count, batch_owner)) = start {
+            prompt_active_multi_upload(count, batch_owner, cx);
+        }
         return;
     }
-    for f in files {
-        upload_file(f, task.clone(), cx);
-    }
+    dispatch_files(files, task, owner, cx);
 }
-fn start_directory(cx: &App) -> PathBuf {
-    let dir = PathBuf::from(&AppState::get(cx).config.file_upload_default_directory);
-    if dir.is_dir() { dir } else { dirs::desktop_dir().unwrap_or_default() }
+/// The upload pickers' start folder (`UploadManager.UploadFile`, `UploadFolder`): `FileUploadDefaultDirectory` when it
+/// exists, else the desktop folder when it exists.
+fn upload_start_folder(configured: &str, desktop: Option<PathBuf>) -> Option<PathBuf> {
+    sharex_ui::open_dialog::existing_folder(configured).or_else(|| desktop.and_then(sharex_ui::open_dialog::existing_folder))
+}
+
+fn start_directory(cx: &App) -> Option<PathBuf> {
+    upload_start_folder(&AppState::get(cx).config.file_upload_default_directory, dirs::desktop_dir())
 }
 
 /// `UploadManager.UploadFile`: picks files and uploads them.
 pub fn upload_file_dialog(task: TaskSettings, cx: &mut App) {
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
-    let _ = start_directory(cx);
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(
+        sharex_ui::open_dialog::OpenOptions::file()
+            .file_types(crate::picker_types::every_file_types())
+            .multiple(true)
+            .start_folder_opt(start_directory(cx))
+            .title(format!("ShareX - {}", tr(m::UploadManager_UploadFile_File_upload))),
+        cx,
+    );
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await {
             let _ = cx.update(|cx| {
@@ -189,7 +291,12 @@ pub fn upload_file_dialog(task: TaskSettings, cx: &mut App) {
 
 /// `UploadManager.UploadFolder`: picks a folder and uploads its files.
 pub fn upload_folder_dialog(task: TaskSettings, cx: &mut App) {
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(
+        sharex_ui::open_dialog::OpenOptions::folder()
+            .start_folder_opt(start_directory(cx))
+            .title(format!("ShareX - {}", tr(m::UploadManager_UploadFolder_Folder_upload))),
+        cx,
+    );
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await {
             if let Some(dir) = paths.into_iter().next() {
@@ -236,20 +343,25 @@ pub fn process_image_upload(image: image::RgbaImage, mut task: TaskSettings, cx:
 /// task's after capture jobs (`RunImageTask`), else the text with the custom text format. The bitmap is decoded off the
 /// UI thread; when it cannot be (`TryGetBitmap` returns null), the text goes instead.
 pub fn drag_drop_upload(upload: sharex_ui::drop_target::DropUpload, task: TaskSettings, cx: &mut App) {
+    drag_drop_upload_over(upload, task, None, cx);
+}
+
+/// [`drag_drop_upload`] attributing any multi-file or large-file confirmation prompts to `owner`.
+pub fn drag_drop_upload_over(upload: sharex_ui::drop_target::DropUpload, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
     use gpui::AppContext as _;
     use sharex_ui::drop_target::DropUpload;
     match upload {
-        DropUpload::Files(files) => upload_files(files, task, cx),
-        DropUpload::Text(text) => upload_text(text, task, true, cx),
+        DropUpload::Files(files) => upload_files_over(files, task, owner, cx),
+        DropUpload::Text(text) => upload_text_over(text, task, true, owner, cx),
         DropUpload::Image { bitmap, or_text } => {
             let decoding = cx.background_spawn(async move { bitmap.decode() });
             cx.spawn(async move |cx| {
                 let image = decoding.await;
                 let _ = cx.update(|cx| match image {
-                    Some(image) => crate::tasks::run_capture_task(image, TaskMetadata::default(), task, cx),
+                    Some(image) => crate::tasks::run_capture_task_over(image, TaskMetadata::default(), task, owner, cx),
                     None => {
                         if let Some(text) = or_text {
-                            upload_text(text, task, true, cx);
+                            upload_text_over(text, task, true, owner, cx);
                         }
                     }
                 });
@@ -286,7 +398,12 @@ pub fn process_text_upload(text: String, task: TaskSettings, cx: &mut App) {
 }
 
 /// `UploadManager.UploadText` and `DoTextJobs`: the text, saved as a file first with `TextTaskSaveAsFile`.
-pub fn upload_text(mut text: String, task: TaskSettings, allow_custom_text: bool, cx: &mut App) {
+pub fn upload_text(text: String, task: TaskSettings, allow_custom_text: bool, cx: &mut App) {
+    upload_text_over(text, task, allow_custom_text, None, cx);
+}
+
+/// [`upload_text`] attributing the large-file confirmation prompt to `owner`.
+pub fn upload_text_over(mut text: String, task: TaskSettings, allow_custom_text: bool, owner: Option<AnyWindowHandle>, cx: &mut App) {
     if text.is_empty() {
         return;
     }
@@ -297,12 +414,17 @@ pub fn upload_text(mut text: String, task: TaskSettings, allow_custom_text: bool
         }
         text = advanced.text_custom.replace("%input", &text);
     }
-    upload_text_with_extension(text, task, &advanced.text_file_extension, cx);
+    upload_text_with_extension_over(text, task, &advanced.text_file_extension, owner, cx);
 }
 
 /// `WorkerTask.CreateTextUploaderTask` with its file name's extension changed to `extension`
 /// (`Path.ChangeExtension`), as the Directory indexer uploads its output; then `DoTextJobs`.
 pub fn upload_text_with_extension(text: String, task: TaskSettings, extension: &str, cx: &mut App) {
+    upload_text_with_extension_over(text, task, extension, None, cx);
+}
+
+/// [`upload_text_with_extension`] attributing the large-file confirmation prompt to `owner`.
+pub fn upload_text_with_extension_over(text: String, task: TaskSettings, extension: &str, owner: Option<AnyWindowHandle>, cx: &mut App) {
     if text.is_empty() {
         return;
     }
@@ -323,19 +445,19 @@ pub fn upload_text_with_extension(text: String, task: TaskSettings, extension: &
                 cx.update(|cx| {
                     // Removed from the main window meanwhile: the task was stopped.
                     if AppState::get(cx).tasks.iter().any(|t| t.id == id) {
-                        save_text_and_upload(id, text, chosen, task, cx);
+                        save_text_and_upload(id, text, chosen, task, owner, cx);
                     }
                 });
             })
             .detach();
         }
-        Some(ExistingFile::Use(path)) => save_text_and_upload(id, text, Some(path), task, cx),
-        Some(ExistingFile::Cancel) | None => save_text_and_upload(id, text, None, task, cx),
+        Some(ExistingFile::Use(path)) => save_text_and_upload(id, text, Some(path), task, owner, cx),
+        Some(ExistingFile::Cancel) | None => save_text_and_upload(id, text, None, task, owner, cx),
     }
 }
 
 /// `DoTextJobs`: saves the text to `path` (`TaskInfo.FilePath`, which also names the task after it), then uploads it.
-fn save_text_and_upload(id: u64, text: String, path: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
+fn save_text_and_upload(id: u64, text: String, path: Option<PathBuf>, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
     let mut file_path = None;
     if let Some(path) = path {
         let saved = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, text.as_bytes()));
@@ -351,7 +473,7 @@ fn save_text_and_upload(id: u64, text: String, path: Option<PathBuf>, task: Task
             Err(e) => log::error!("saving the text failed: {e}"),
         }
     }
-    crate::upload::start(id, Payload::Data(DataKind::Text, Arc::from(text.into_bytes())), TEXT_UPLOAD_JOB, task, file_path, TaskMetadata::default(), cx);
+    crate::upload::start_over(id, Payload::Data(DataKind::Text, Arc::from(text.into_bytes())), TEXT_UPLOAD_JOB, task, file_path, TaskMetadata::default(), owner, cx);
 }
 
 fn html_encode(text: &str) -> String {
@@ -727,11 +849,97 @@ mod tests {
     }
 
     #[test]
+    fn upload_pickers_start_in_configured_folder_else_desktop() {
+        let here = std::env::temp_dir();
+        let missing = here.join("sharex-upload-no-such-folder");
+        assert_eq!(upload_start_folder(&here.to_string_lossy(), Some(missing.clone())), Some(here.clone()));
+        assert_eq!(upload_start_folder(&missing.to_string_lossy(), Some(here.clone())), Some(here.clone()));
+        assert_eq!(upload_start_folder("", Some(here.clone())), Some(here.clone()));
+        assert_eq!(upload_start_folder(&missing.to_string_lossy(), Some(missing.clone())), None);
+        assert_eq!(upload_start_folder("", None), None);
+    }
+
+    #[test]
     fn the_entry_points_use_the_jobs_the_legacy_constructors_set() {
         // The delete rules depend on which job an upload is, so changing one of these has to be a decision:
         // `FileUpload`'s files are the user's own and are kept (issue #135).
         assert_eq!(FILE_UPLOAD_JOB, TaskJob::FileUpload);
         assert_eq!(TEXT_UPLOAD_JOB, TaskJob::TextUpload);
         assert_eq!(SHORTEN_URL_JOB, TaskJob::ShortenURL);
+    }
+
+    fn dummy_batch(tag: &str, count: usize, owner: Option<u64>, dest: &str) -> QueuedMultiUpload<u64> {
+        let files = (0..count).map(|i| PathBuf::from(format!("{tag}_{i}.png"))).collect();
+        let task = TaskSettings { file_destination: dest.to_string(), ..Default::default() };
+        QueuedMultiUpload { files, task, owner }
+    }
+
+    #[test]
+    fn multi_upload_queue_serializes_fifo_and_preserves_task_and_owner() {
+        let mut queue = MultiUploadQueue::default();
+        let b1 = dummy_batch("folder_a", 12, Some(101), "DestA");
+        let b2 = dummy_batch("folder_b", 15, Some(202), "DestB");
+        let b3 = dummy_batch("cli", 11, None, "DestC");
+
+        assert_eq!(queue.enqueue(b1).map(|b| b.files.len()), Some(12));
+        assert!(queue.enqueue(b2).is_none());
+        assert!(queue.enqueue(b3).is_none());
+
+        // Batch 1 answered without turning off the warning: batch 2 prompts next with its own state.
+        let (finished, direct, next) = queue.complete_active(|b| crate::upload_confirmation_window::needs_multi_upload_confirmation(b.files.len(), true));
+        let finished = finished.expect("batch 1 finished");
+        assert_eq!((finished.files.len(), finished.task.file_destination.as_str(), finished.owner), (12, "DestA", Some(101)));
+        assert!(direct.is_empty());
+        let next = next.expect("batch 2 prompts next");
+        assert_eq!((next.files.len(), next.task.file_destination.as_str(), next.owner), (15, "DestB", Some(202)));
+
+        // Batch 2 completes -> batch 3 (unowned fallback `None`) prompts next.
+        let (finished, direct, next) = queue.complete_active(|b| crate::upload_confirmation_window::needs_multi_upload_confirmation(b.files.len(), true));
+        assert_eq!(finished.expect("batch 2 finished").owner, Some(202));
+        assert!(direct.is_empty());
+        let next = next.expect("batch 3 prompts next");
+        assert_eq!((next.files.len(), next.task.file_destination.as_str(), next.owner), (11, "DestC", None));
+
+        // Batch 3 completes -> queue returns to idle.
+        let (finished, direct, next) = queue.complete_active(|b| crate::upload_confirmation_window::needs_multi_upload_confirmation(b.files.len(), true));
+        assert_eq!(finished.expect("batch 3 finished").owner, None);
+        assert!(direct.is_empty());
+        assert!(next.is_none());
+    }
+
+    #[test]
+    fn multi_upload_queue_cancel_or_dropped_sender_advances_to_next_batch() {
+        let mut queue = MultiUploadQueue::default();
+        assert!(queue.enqueue(dummy_batch("a", 12, Some(1), "First")).is_some());
+        assert!(queue.enqueue(dummy_batch("b", 14, Some(2), "Second")).is_none());
+
+        // Dropped sender / closed window yields Answer::default() (confirmed = false, dont_show_again = false).
+        let canceled = crate::upload_confirmation_window::Answer::default();
+        assert!(!canceled.confirmed);
+        assert!(!canceled.dont_show_again);
+
+        let (finished, direct, next) = queue.complete_active(|b| crate::upload_confirmation_window::needs_multi_upload_confirmation(b.files.len(), true));
+        let finished = finished.expect("canceled batch 1 removed");
+        assert_eq!(finished.task.file_destination, "First");
+        // Caller skips dispatching `finished` because `canceled.confirmed == false`, while batch 2 still prompts.
+        assert!(direct.is_empty());
+        let next = next.expect("batch 2 still prompts independently");
+        assert_eq!((next.files.len(), next.task.file_destination.as_str(), next.owner), (14, "Second", Some(2)));
+    }
+
+    #[test]
+    fn multi_upload_queue_dont_show_again_skips_prompts_for_queued_batches() {
+        let mut queue = MultiUploadQueue::default();
+        assert!(queue.enqueue(dummy_batch("a", 12, Some(10), "One")).is_some());
+        assert!(queue.enqueue(dummy_batch("b", 15, Some(20), "Two")).is_none());
+        assert!(queue.enqueue(dummy_batch("c", 18, None, "Three")).is_none());
+
+        // Batch 1 had "Don't show again" checked so `show_multi_upload_warning` flipped to `false`.
+        let (finished, direct, next) = queue.complete_active(|b| crate::upload_confirmation_window::needs_multi_upload_confirmation(b.files.len(), false));
+        assert_eq!(finished.expect("batch 1 finished").task.file_destination, "One");
+        assert!(next.is_none());
+        assert_eq!(direct.len(), 2);
+        assert_eq!((direct[0].files.len(), direct[0].task.file_destination.as_str(), direct[0].owner), (15, "Two", Some(20)));
+        assert_eq!((direct[1].files.len(), direct[1].task.file_destination.as_str(), direct[1].owner), (18, "Three", None));
     }
 }

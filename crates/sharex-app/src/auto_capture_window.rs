@@ -3,11 +3,13 @@
 //! a progress bar and the number taken. It can hide in the tray with its own clock icon while it runs, and wait while
 //! other tasks are still working. The settings are `ApplicationConfig.AutoCapture*`, saved as they change.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use crate::tray::ToolTrayIcon;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight, Global,
+    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, Global,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
 };
@@ -58,7 +60,7 @@ fn with_window(cx: &mut App, f: impl FnOnce(&mut AutoCaptureWindow, &mut Window,
 
 fn open(cx: &mut App, f: impl FnOnce(&mut AutoCaptureWindow, &mut Window, &mut Context<AutoCaptureWindow>) + 'static) {
     // Width 460, Height 430, CanResize False, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(460.0), px(430.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(460.0), px(430.0)), cx);
     let title = SharedString::from(tr(m::AutoCaptureWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -114,7 +116,7 @@ pub fn stop(cx: &mut App) {
 pub(crate) fn countdown(delay_ms: u64, elapsed_ms: u64) -> (String, i32) {
     let time_left = delay_ms.saturating_sub(elapsed_ms);
     let percentage = if delay_ms > 0 { (100.0 - time_left as f64 / delay_ms as f64 * 100.0) as i32 } else { 100 };
-    (format!("{:.1}", time_left as f64 / 1000.0), percentage)
+    (sharex_core::locale::decimal(time_left as f64 / 1000.0, 1), percentage)
 }
 
 /// `FormatString="0.0"` for the repeat time.
@@ -237,8 +239,8 @@ impl AutoCaptureWindow {
         let handle = window.window_handle();
         cx.spawn(async move |_, cx| {
             crate::sys::set_foreground(native);
-            let _ = handle.update(cx, |_, window, _| {
-                crate::platform::show_window(window);
+            let _ = handle.update(cx, |_, window, cx| {
+                crate::platform::show_window(window, cx);
                 window.activate_window();
             });
         })
@@ -249,7 +251,7 @@ impl AutoCaptureWindow {
     fn hide_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tray.is_some() {
             self.hidden_in_tray = true;
-            crate::platform::set_window_visible(window, false);
+            crate::platform::set_window_visible(window, false, cx);
             return;
         }
         let view = cx.entity().downgrade();
@@ -275,7 +277,7 @@ impl AutoCaptureWindow {
         // Without a tray icon there would be no way back, so the window stays.
         if self.tray.is_some() {
             self.hidden_in_tray = true;
-            crate::platform::set_window_visible(window, false);
+            crate::platform::set_window_visible(window, false, cx);
         }
     }
 
@@ -444,21 +446,9 @@ impl AutoCaptureWindow {
     fn numeric(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let state = self.repeat_input.clone();
         let step = |up: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_repeat(up, window, cx));
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
-            div()
-                .id(SharedString::from(format!("auto-repeat-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |s| s.bg(hover))
-                .child(icon(key, 24.0, p.text))
-        };
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let value = AppState::get(cx).config.auto_capture_repeat_time;
+        let (can_up, can_down) = (value < MAX_REPEAT, value > MIN_REPEAT);
         fields::text_box(p)
             .w(px(120.0))
             .flex_none()
@@ -470,17 +460,22 @@ impl AutoCaptureWindow {
                     &state,
                 )),
             )
-            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, false).on_click(step(true))).child(spin("down", i::CHEVRON_DOWN, true).on_click(step(false))))
+            .child(
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
+                    .child(sharex_ui::form::spin_button("auto-repeat-up", true, can_up, p, step(true)))
+                    .child(sharex_ui::form::spin_button("auto-repeat-down", false, can_down, p, step(false))),
+            )
             .into_any_element()
     }
 }
 
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(14.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(14.0))
 }
 
 impl Render for AutoCaptureWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let config = &AppState::get(cx).config;
@@ -493,7 +488,7 @@ impl Render for AutoCaptureWindow {
                 id,
                 text,
                 RadioContent::Text,
-                div().font_family(sharex_ui::fonts::INTER).text_size(px(14.0)).font_weight(FontWeight::NORMAL).child(text),
+                div().text_font(sharex_ui::fonts::INTER).text_size(px(14.0)).font_weight(FontWeight::NORMAL).child(text),
                 self.fullscreen == fullscreen,
                 &p,
                 move |_, cx| {
@@ -513,10 +508,12 @@ impl Render for AutoCaptureWindow {
         let select_enabled = !self.fullscreen;
         let select_label = tr(m::AutoCaptureWindow_SelectRegion);
         let select = sharex_ui::a11y::name(dialog::button_for("auto-select-region", ButtonContent::TextBlock, select_enabled, &p), select_label)
-            .gap(px(7.0))
             .text_color(hsla(button_text(ButtonContent::TextBlock, select_enabled, &p).rest))
-            .child(button_icon(i::REGION, 13.0, false, select_enabled, &p))
-            .child(div().font_family(theme.font_family).child(select_label))
+            .child(sharex_ui::fields::icon_label(
+                7.0,
+                |size| button_icon(i::REGION, size, false, select_enabled, &p),
+                div().text_font(theme.font_family).child(sharex_ui::rounded_text::rounded_text(select_label)),
+            ))
             .when(select_enabled, |d| d.on_click(cx.listener(|this, _, w, cx| this.select_region(w, cx))));
         let region_panel = tool_panel(&p)
             .flex()
@@ -533,7 +530,7 @@ impl Render for AutoCaptureWindow {
                             .flex_1()
                             .min_w_0()
                             .bg(hsla(p.control_background))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(4.0))
                             .px(px(9.0))
@@ -571,10 +568,12 @@ impl Render for AutoCaptureWindow {
             .w(px(240.0))
             .h(px(42.0))
             .min_h(px(42.0))
-            .gap(px(8.0))
             .text_color(hsla(button_text(ButtonContent::TextBlock, has_region, &p).rest))
-            .child(button_icon(execute_icon, 13.0, false, has_region, &p))
-            .child(div().font_family(theme.font_family).child(execute_text))
+            .child(sharex_ui::fields::icon_label(
+                8.0,
+                |size| button_icon(execute_icon, size, false, has_region, &p),
+                div().text_font(theme.font_family).child(sharex_ui::rounded_text::rounded_text(execute_text)),
+            ))
             .when(has_region, |d| d.on_click(cx.listener(|this, _, w, cx| this.execute(w, cx))));
 
         // `UpdateStatus` while running, `Ready` with a gray icon after Stop, the secondary text colour before.
@@ -592,7 +591,7 @@ impl Render for AutoCaptureWindow {
         let footer = div()
             .flex_none()
             .bg(hsla(p.background_panel))
-            .border_t_1()
+            .scaled_border_t(1.0)
             .border_color(hsla(p.border))
             .px(px(12.0))
             .py(px(8.0))
@@ -614,7 +613,7 @@ impl Render for AutoCaptureWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -633,9 +632,10 @@ mod tests {
 
     #[test]
     fn countdown_matches_update_status() {
-        assert_eq!(countdown(60_000, 0), ("60.0".to_owned(), 0));
-        assert_eq!(countdown(60_000, 15_000), ("45.0".to_owned(), 25));
-        assert_eq!(countdown(1_000, 5_000), ("0.0".to_owned(), 100));
+        let sep = sharex_core::locale::decimal_separator();
+        assert_eq!(countdown(60_000, 0), (format!("60{sep}0"), 0));
+        assert_eq!(countdown(60_000, 15_000), (format!("45{sep}0"), 25));
+        assert_eq!(countdown(1_000, 5_000), (format!("0{sep}0"), 100));
         assert_eq!(countdown(0, 0).1, 100);
     }
 

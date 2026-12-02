@@ -3,6 +3,8 @@
 //! draggable with left-click, dismissible with right-click, uploading dropped files and folders via
 //! `upload_jobs::upload_files`.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::{
     div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, ExternalPaths,
@@ -171,6 +173,7 @@ pub fn show(task: Option<TaskSettings>, cx: &mut App) {
 
 impl Render for DragDropUploadWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         // `PointerExited`: GPUI sends no mouse event when the pointer leaves the window, so the window's own hover flag
@@ -187,11 +190,11 @@ impl Render for DragDropUploadWindow {
             .opacity(opacity)
             .rounded(px(10.0))
             .bg(accent_gradient(&p))
-            .border(px(border_px))
+            .scaled_border(border_px)
             .border_color(hsla(p.accent_foreground))
             // `Cursor="SizeAll"`.
             .cursor(sharex_ui::cursor::size_all())
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .flex()
             .flex_col()
             .items_center()
@@ -230,16 +233,17 @@ impl Render for DragDropUploadWindow {
             .on_mouse_down(MouseButton::Right, |_, window, _| {
                 window.remove_window();
             })
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drag_over = false;
                 let files: Vec<_> = paths.paths().to_vec();
                 if !files.is_empty() {
                     let task = this.task.clone();
-                    // After the drop event: the multi-upload confirmation opens its prompt in the active window, which
+                    let owner = window.window_handle();
+                    // After the drop event: the multi-upload confirmation opens its prompt over this window, which
                     // GPUI cannot update while it is dispatching that window's event.
                     cx.defer(move |cx| {
                         let task = task.unwrap_or_else(|| AppState::get(cx).default_task_settings());
-                        crate::upload_jobs::upload_files(files, task, cx);
+                        crate::upload_jobs::upload_files_over(files, task, Some(owner), cx);
                     });
                 }
                 cx.notify();

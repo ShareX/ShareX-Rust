@@ -5,6 +5,7 @@
 //! Rows are 22px high and only the rows on screen are built, as the reference's `VirtualizingStackPanel` does. The
 //! six fixed columns can be resized from the header; the URL column fills the rest of the row.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::selection::NavKey;
 use super::thumbnails::{focus_brushes, result_url, title};
@@ -406,7 +407,7 @@ impl MainWindow {
             .h(px(HEADER_HEIGHT))
             .overflow_hidden()
             .bg(hsla(p.background_toolbar))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.separator))
             .text_size(px(CELL_FONT_SIZE))
             .font_weight(FontWeight::SEMIBOLD)
@@ -506,7 +507,7 @@ impl MainWindow {
 /// secondary border inside it.
 fn row_focus_adorner(p: &sharex_theme::Palette) -> impl IntoElement {
     let (primary, secondary) = focus_brushes(p);
-    div().absolute().inset_0().border_2().border_color(hsla(primary)).child(div().size_full().border_1().border_color(hsla(secondary)))
+    div().absolute().inset_0().scaled_border(2.0).border_color(hsla(primary)).child(div().size_full().scaled_border(1.0).border_color(hsla(secondary)))
 }
 
 #[cfg(test)]

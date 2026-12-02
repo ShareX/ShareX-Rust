@@ -3,6 +3,8 @@
 //! `Logs/NetworkMonitor.log`. One window at a time (`ToolsIntegration.ShowNetworkMonitorWindow`); monitoring starts
 //! when it opens and stops when it closes. The logic is `sharex_tools::network_monitor`.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use chrono::{DateTime, Local};
 use gpui::{
@@ -39,7 +41,7 @@ pub fn show(cx: &mut App) {
     let paths = &AppState::get(cx).paths;
     let log_file = paths.log_file().map(|_| paths.logs_folder().join("NetworkMonitor.log"));
     // 1080x760, MinWidth 840, MinHeight 620, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1080.0), px(760.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1080.0), px(760.0)), cx);
     let title = SharedString::from(tr(t::NetworkMonitorWindow_ShareX_Network_Monitor));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -269,7 +271,7 @@ impl NetworkMonitorWindow {
             .flex()
             .items_center()
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .when(!open, |d| d.hover(move |s| s.bg(hover)))
@@ -337,7 +339,7 @@ impl NetworkMonitorWindow {
                     .items_center()
                     .gap(px(14.0))
                     .child(div().ml(px(8.0)).mr(px(6.0)).size(px(11.0)).rounded(px(6.0)).bg(hsla(dot_color)).opacity(opacity))
-                    .child(div().text_size(px(18.0)).line_height(line(18.0, cx)).font_weight(FontWeight::SEMIBOLD).child(status)),
+                    .child(div().text_size(px(18.0)).line_height(line(18.0)).font_weight(FontWeight::SEMIBOLD).child(status)),
             )
             .child(labelled(tr(t::NetworkMonitorWindow_Target), self.combo(Combo::Target, 235.0, targets, self.target, p, window, cx), p))
             .child(labelled(tr(t::NetworkMonitorWindow_Check_every), self.combo(Combo::Interval, 78.0, intervals, self.interval, p, window, cx), p))
@@ -351,10 +353,10 @@ impl NetworkMonitorWindow {
     }
 
     /// The four `metric-card`s.
-    fn cards(&self, p: &Palette, cx: &App) -> impl IntoElement + use<> {
+    fn cards(&self, p: &Palette) -> impl IntoElement + use<> {
         let summary = self.monitor.summary(self.range, self.summary_time);
         let ms = |v: Option<f64>| v.map_or_else(|| "—".to_string(), milliseconds);
-        let value_line = line(21.0, cx);
+        let value_line = line(21.0);
         div()
             .flex()
             .gap(px(10.0))
@@ -398,7 +400,7 @@ impl NetworkMonitorWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(section_heading(i::LINE_CHART, tr(t::NetworkMonitorWindow_Latency_history), line(15.0, cx), p))
+                    .child(section_heading(i::LINE_CHART, tr(t::NetworkMonitorWindow_Latency_history), line(15.0), p))
                     .child(metric_label(tr(t::NetworkMonitorWindow_Range), p))
                     .child(self.combo(Combo::Range, 150.0, ranges, selected, p, window, cx)),
             )
@@ -441,7 +443,7 @@ impl NetworkMonitorWindow {
                         .w_full()
                         .px(px(10.0))
                         .py(px(8.0))
-                        .border_b_1()
+                        .scaled_border_b(1.0)
                         .border_color(hsla(p.border))
                         .flex()
                         .gap(px(12.0))
@@ -484,7 +486,7 @@ impl NetworkMonitorWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(section_heading(i::LIST_RESTART, tr(t::NetworkMonitorWindow_Connection_events), line(15.0, cx), p))
+                    .child(section_heading(i::LIST_RESTART, tr(t::NetworkMonitorWindow_Connection_events), line(15.0), p))
                     .child(icon_button("nm-copy-all", i::COPY, tr(t::NetworkMonitorWindow_Copy_all), has_events, p).when(has_events, |d| {
                         d.on_click(cx.listener(|this, _, _, _| this.copy_all()))
                     }))
@@ -498,8 +500,8 @@ impl NetworkMonitorWindow {
             .child(
                 div()
                     .bg(hsla(p.background_toolbar))
-                    .border_t_1()
-                    .border_b_1()
+                    .scaled_border_t(1.0)
+                    .scaled_border_b(1.0)
                     .border_color(hsla(p.border))
                     .px(px(10.0))
                     .py(px(7.0))
@@ -543,10 +545,11 @@ fn ping_opacity(progress: f32) -> f32 {
     }
 }
 
-/// A `TextBlock` line of `size`: the font's line spacing, which Avalonia's layout rounds up to a whole pixel (13px
-/// Segoe UI lines are 18 high, not 17.3).
-fn line(size: f32, cx: &App) -> Pixels {
-    px((size * Theme::get(cx).line_height).ceil())
+/// A `TextBlock` line of `size`: the font's line spacing, which Avalonia's layout rounds up to whole device pixels
+/// (13px Segoe UI lines are 18 high at 100%, not 17.3; a 15px heading is 23 device pixels at 125%, not the 24 of 20
+/// rounded first, #1116).
+fn line(size: f32) -> Pixels {
+    px(sharex_ui::form::text_block_line_scaled(size))
 }
 
 /// `{0:0} ms`.
@@ -556,7 +559,7 @@ fn milliseconds(value: f64) -> String {
 
 /// `Border.tool-panel`: the panel background, a 1px border and radius 4 (padding is set by each panel).
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0))
 }
 
 /// `TextBlock.metric-label`: normal weight, secondary text.
@@ -574,7 +577,7 @@ fn metric_card(label: &'static str, value: String, value_line: Pixels, p: &Palet
     div()
         .flex_1()
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(6.0))
         .px(px(14.0))
@@ -592,10 +595,14 @@ fn section_heading(icon_key: &'static str, text: &'static str, text_line: Pixels
         .flex_1()
         .flex()
         .items_center()
-        .gap(px(8.0))
         // The icon takes the window's 14px font size (the buttons' icons take their 13px).
-        .child(icon(icon_key, 14.0, p.accent_icon))
-        .child(div().text_size(px(15.0)).line_height(text_line).text_color(hsla(p.text)).child(text))
+        .child(sharex_ui::fields::icon_label_sized(
+            14.0,
+            f32::from(text_line),
+            8.0,
+            |size| icon(icon_key, size, p.accent_icon),
+            div().text_size(px(15.0)).line_height(text_line).text_color(hsla(p.text)).child(text),
+        ))
 }
 
 /// A `Button` (height 40, padding 10,6, 13px normal) with an icon and its label 7 apart.
@@ -606,12 +613,10 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .py(px(6.0))
         .flex()
         .items_center()
-        .gap(px(7.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
         .when(enabled, |d| d.cursor_pointer())
-        .child(sharex_ui::controls::button_icon(icon_key, 13.0, false, enabled, p))
-        .child(label)
+        .child(sharex_ui::fields::icon_label(7.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p), sharex_ui::rounded_text::rounded_text(label)))
 }
 
 /// `NetworkMonitorChart.Render`. Its colours are fixed, not the theme's.
@@ -690,7 +695,7 @@ fn stroke(points: &[Point<Pixels>], color: Hsla, window: &mut Window) {
 }
 
 fn text_run(text: &str, family: &'static str, color: Hsla) -> gpui::TextRun {
-    gpui::TextRun { len: text.len(), font: gpui::font(family), color, background_color: None, underline: None, strikethrough: None }
+    gpui::TextRun { len: text.len(), font: sharex_ui::fonts::font(family), color, background_color: None, underline: None, strikethrough: None }
 }
 
 fn paint_text(text: &str, origin: Point<Pixels>, size: f32, color: Hsla, family: &'static str, window: &mut Window, cx: &mut App) {
@@ -713,6 +718,7 @@ fn grow(mut panel: gpui::Div, factor: f32) -> gpui::Div {
 
 impl Render for NetworkMonitorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         div()
@@ -721,9 +727,9 @@ impl Render for NetworkMonitorWindow {
             .map(sharex_ui::focus::tab_navigation)
             .capture_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
-            .line_height(line(13.0, cx))
+            .line_height(line(13.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
@@ -736,7 +742,7 @@ impl Render for NetworkMonitorWindow {
                     .flex_col()
                     .gap(px(12.0))
                     .child(self.header(&p, window, cx))
-                    .child(self.cards(&p, cx))
+                    .child(self.cards(&p))
                     .child(self.history(&p, window, cx))
                     .child(self.events(&p, cx)),
             )

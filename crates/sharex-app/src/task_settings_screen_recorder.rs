@@ -15,6 +15,7 @@ use sharex_l10n::{main as m, tr, Key};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::form::{combo_box, combo_list, compact_button};
 use sharex_ui::settings::{Card, Page, Row};
+use sharex_ui::tooltip::TooltipExt as _;
 use sharex_ui::{hsla, Theme};
 use std::rc::Rc;
 
@@ -326,8 +327,9 @@ fn target_hotkey_index(t: Target) -> Option<usize> {
 }
 
 /// Opens FFmpeg screen recording options for `t` (`ShowScreenRecordingOptions`).
-fn open_screen_recording_options(t: Target, _window: &mut Window, cx: &mut App) {
-    crate::ffmpeg_options_window::open_for_task_settings(target_hotkey_index(t), cx);
+fn open_screen_recording_options(t: Target, window: &mut Window, cx: &mut App) {
+    let owner = sharex_ui::window_place::owner_place(window, cx);
+    crate::ffmpeg_options_window::open_for_task_settings(target_hotkey_index(t), owner, cx);
 }
 
 fn enablement(t: Target, cx: &App) -> ScreenRecorderEnablement {
@@ -564,15 +566,18 @@ fn device_combo_row(
     }))
 }
 
+/// `tip`: the button's tooltip while it returns one; it shows on the disabled button too (`BindDisabledTip`).
 fn action_button_row(
     id: &'static str,
     label: Key,
     enabled: impl Fn(&App) -> bool + 'static,
+    tip: impl Fn(&App) -> Option<SharedString> + 'static,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Row {
     let on_click = Rc::new(on_click);
     Row::Custom(Rc::new(move |_, cx| {
         let is_enabled = enabled(cx);
+        let tip = tip(cx);
         let theme = Theme::get(cx).clone();
         let on_click = on_click.clone();
         let pad = theme.density.settings_button_padding;
@@ -588,10 +593,17 @@ fn action_button_row(
                 .pl(px(pad.left))
                 .pt(px(pad.top))
                 .pr(px(pad.right))
-                .pb(px(pad.bottom)),
+                .pb(px(pad.bottom))
+                .when_some(tip, |d, tip| d.button_tip(tip)),
             )
             .into_any_element()
     }))
+}
+
+/// `BindDisabledTip(control, native, FFmpegRecorderOnly)`: why the FFmpeg recorder's controls are off while the
+/// built-in recorder is on.
+fn ffmpeg_only_tip(t: Target, cx: &App) -> Option<SharedString> {
+    t.shown(cx).capture().screen_record_use_native.then(|| tr(m::TaskSettingsWindow_FFmpegRecorderOnly).into())
 }
 
 impl Pages {
@@ -792,6 +804,7 @@ impl Pages {
             "sr-mouse-highlighter-options",
             m::TaskSettingsWindow_MouseHighlighterOptions,
             move |cx| enablement(t, cx).recording_controls,
+            |_| None,
             move |_, cx| {
                 if let Some(view) = ui_nav.read(cx).settings_view.clone() {
                     let _ = view.update(cx, |v, cx| v.select("tools-mouse-highlighter", cx));
@@ -907,6 +920,7 @@ impl Pages {
             "sr-ffmpeg-options",
             m::TaskSettingsWindow_ScreenRecordingOptionsWithEllipsis,
             move |cx| enablement(t, cx).ffmpeg_options,
+            move |cx| ffmpeg_only_tip(t, cx),
             move |window, cx| open_screen_recording_options(t, window, cx),
         );
 
@@ -919,7 +933,8 @@ impl Pages {
                     |c| c.screen_record_two_pass_encoding,
                     |c, v| c.screen_record_two_pass_encoding = v,
                     |e| e.two_pass_encoding,
-                ),
+                )
+                .tooltip_when(tr(m::TaskSettingsWindow_FFmpegRecorderOnly), move |cx| ffmpeg_only_tip(t, cx).is_some()),
                 capture_check(
                     t,
                     m::TaskSettingsWindow_AskForConfirmationWhenAborting,

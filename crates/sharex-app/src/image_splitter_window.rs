@@ -3,25 +3,26 @@
 //! its size between them, and Split image below. The splitting itself is `sharex_tools::image_splitter`, run off the UI
 //! thread; when it is done the folder of the first piece opens.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths,
+    div, prelude::FluentBuilder, px, relative, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths,
     Focusable, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollEvent, SharedString, StatefulInteractiveElement,
     Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use sharex_icons::app as i;
 use sharex_l10n::{tools as s, tr};
-use sharex_theme::{Palette, Rgba8};
+use sharex_theme::Palette;
 use sharex_tools::image_splitter::{self as splitter, MAX_GRID_COUNT, MIN_GRID_COUNT};
-use sharex_ui::controls::disabled_foreground;
-use sharex_ui::{dialog, fields, hsla, icon, Theme};
+use sharex_ui::{dialog, fields, hsla, Theme};
 use std::path::{Path, PathBuf};
 
 /// `ToolsIntegration.ShowImageSplitterWindow`: opens a new window.
 pub fn show(cx: &mut App) {
     // Width 680, MinWidth 580, `SizeToContent="Height"`, CenterScreen. The height is a first guess that
     // `dialog::size_to_content` corrects after the first layout.
-    let bounds = Bounds::centered(None, size(px(680.0), px(390.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(680.0), px(390.0)), cx);
     let title = SharedString::from(tr(s::ImageSplitterWindow_ShareX_Image_Splitter));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -151,12 +152,7 @@ impl ImageSplitterWindow {
 
     /// `BrowseImageAsync`: an image file picker (`FilePickerFileTypes.ImageAll`).
     fn browse_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(s::ImageSplitterWindow_Choose_image_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).title(tr(s::ImageSplitterWindow_Choose_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(file) = paths.into_iter().next()
@@ -172,12 +168,7 @@ impl ImageSplitterWindow {
 
     /// `BrowseOutputFolderAsync`.
     fn browse_output_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(tr(s::ImageSplitterWindow_Choose_output_folder_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().start_folder_opt(sharex_ui::open_dialog::existing_folder(&self.state.output_folder)).title(tr(s::ImageSplitterWindow_Choose_output_folder_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(folder) = paths.into_iter().next()
@@ -237,25 +228,6 @@ impl ImageSplitterWindow {
     fn numeric(&self, is_columns: bool, input: &Entity<InputState>, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, value) = if is_columns { ("split-columns", self.state.columns) } else { ("split-rows", self.state.rows) };
         let step = |delta: i64| cx.listener(move |this, _: &ClickEvent, window, cx| this.step_count(is_columns, delta, window, cx));
-        let hover = hsla(p.control_background_hover);
-        // At the minimum or maximum that spinner button is disabled: Fluent's `SystemControlBackgroundBaseLowBrush`
-        // behind a dimmed chevron (measured on the reference).
-        let base_low = hsla(if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) });
-        let spin = |suffix: &'static str, key: &'static str, last: bool, enabled: bool| {
-            div()
-                .id(SharedString::from(format!("{id}-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(enabled, |d| d.hover(move |s| s.bg(hover)))
-                .when(!enabled, |d| d.bg(base_low))
-                .child(icon(key, 24.0, if enabled { p.text } else { disabled_foreground(p) }))
-        };
         let (can_up, can_down) = (value < MAX_GRID_COUNT, value > MIN_GRID_COUNT);
         let focused = input.focus_handle(cx).contains_focused(window, cx);
         fields::text_box(p)
@@ -285,8 +257,8 @@ impl ImageSplitterWindow {
             .child(div().flex_1().min_w_0().mr(px(8.0)).relative().top(px(1.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(input).appearance(false).px_0(), tr(if is_columns { s::ImageSplitterWindow_Columns } else { s::ImageSplitterWindow_Rows })).text_center(), input)))
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", i::CHEVRON_UP, false, can_up).when(can_up, |d| d.on_click(step(1))))
-                    .child(spin("down", i::CHEVRON_DOWN, true, can_down).when(can_down, |d| d.on_click(step(-1)))),
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-up")), true, can_up, p, step(1)))
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-down")), false, can_down, p, step(-1))),
             )
     }
 
@@ -320,15 +292,10 @@ impl ImageSplitterWindow {
     }
 }
 
-/// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
-fn text_block(text: &'static str, cx: &App) -> gpui::Div {
-    let theme = Theme::get(cx);
-    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
-}
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 /// `TextBlock.section-heading`: 15px in the text color.
@@ -348,6 +315,7 @@ fn path_text(text: String, p: &Palette) -> gpui::Div {
 
 impl Render for ImageSplitterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_split = self.can_split();
@@ -361,7 +329,7 @@ impl Render for ImageSplitterWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -399,11 +367,9 @@ impl Render for ImageSplitterWindow {
                                 .py(px(6.0))
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_split, &p).rest))
-                                .child(sharex_ui::controls::button_icon(i::SPLIT, 12.0, false, can_split, &p))
-                                .child(text_block(tr(s::ImageSplitterWindow_Split_image), cx))
+                                .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::SPLIT, size, false, can_split, &p), sharex_ui::fields::button_text_block(tr(s::ImageSplitterWindow_Split_image), cx)))
                                 .when(can_split, |d| d.on_click(cx.listener(|this, _, window, cx| this.split(window, cx)))),
                         ),
                     )

@@ -9,6 +9,8 @@
 //! The reference blocks its caller in a nested dispatcher frame until the window closes; nothing the Rust callers do
 //! waits for that, so the window just opens.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::tasks::TaskItem;
 use gpui::component::input::{InputEvent, RopeExt, Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -99,7 +101,7 @@ pub fn show(report: ErrorReport, cx: &mut App) {
         log::error!("Unhandled exception:\n{}", report.message);
     }
     // Width 760, Height 560, MinWidth 620, MinHeight 440, CenterScreen.
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(760.0), px(560.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(760.0), px(560.0)), cx);
     let title = SharedString::from(tr(h::ErrorWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -209,14 +211,14 @@ impl ErrorWindow {
             .flex_1()
             .min_h_0()
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover))
             // The extra-small textarea pads its text 4 left and right, so 5 more makes the 9.
             .px(px(5.0))
             .py(px(7.0))
-            .font_family("Cascadia Mono")
+            .text_font("Cascadia Mono")
             .text_size(px(12.0))
             .text_color(hsla(p.text))
             .child(sharex_ui::text_menu::frame(true))
@@ -225,7 +227,7 @@ impl ErrorWindow {
                 // (D034).
                 sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(Textarea::new(&self.text).appearance(false).aria_label(self.report.title.clone()).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(14.0)).h_full(), &self.text)),
             )
-            .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(3.0)).border_1().border_color(hsla(p.border))))
+            .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(3.0)).scaled_border(1.0).border_color(hsla(p.border))))
     }
 
     /// The buttons row (column spacing 7): Send bug report and Open log file on the left, the others on the right.
@@ -261,6 +263,7 @@ fn compact(button: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
 
 impl Render for ErrorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         div()
@@ -269,7 +272,7 @@ impl Render for ErrorWindow {
             .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -295,7 +298,7 @@ impl Render for ErrorWindow {
                             .px(px(11.0))
                             .py(px(9.0))
                             .bg(hsla(p.background_panel))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(6.0))
                             .text_size(px(14.0))

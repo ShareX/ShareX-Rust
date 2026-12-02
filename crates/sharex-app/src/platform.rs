@@ -14,20 +14,20 @@ fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
 
 pub use sharex_ui::native::{native_handle, owner, set_owner, set_topmost, set_window_rect, window_rect, Owner};
 
-/// Shows or hides a window without closing it. Returns whether the window was visible before hiding.
-pub fn set_window_visible(window: &mut Window, visible: bool) -> bool {
+/// Shows or hides a window without closing it. Returns whether the window was visible before hiding. On Windows the
+/// window shows or hides right after the current app update (`sys::show_later`, #1039).
+pub fn set_window_visible(window: &mut Window, visible: bool, cx: &App) -> bool {
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, ShowWindow, SW_HIDE, SW_SHOW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
         let Some(h) = hwnd(window) else { return false };
-        unsafe {
-            let was_visible = IsWindowVisible(h) != 0;
-            ShowWindow(h, if visible { SW_SHOW } else { SW_HIDE });
-            was_visible
-        }
+        let was_visible = unsafe { IsWindowVisible(h) } != 0;
+        crate::sys::show_later(h as isize, if visible { crate::sys::Visibility::Shown } else { crate::sys::Visibility::Hidden }, cx);
+        was_visible
     }
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = cx;
         // Elsewhere the window is minimized instead, which also takes it out of the screenshot.
         if !visible {
             window.minimize_window();
@@ -40,22 +40,17 @@ pub fn set_window_visible(window: &mut Window, visible: bool) -> bool {
 }
 
 /// Shows a window hidden with [`set_window_visible`] again, and restores it when it is minimized
-/// (`MainWindowIntegration.Activate`).
-pub fn show_window(window: &mut Window) {
+/// (`MainWindowIntegration.Activate`). On Windows that happens right after the current app update (`sys::show_later`,
+/// #1039), before an activation asked for in the same update (GPUI's `activate_window` also waits for the update).
+pub fn show_window(window: &mut Window, cx: &App) {
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, SW_RESTORE, SW_SHOW};
         let Some(h) = hwnd(window) else { return };
-        unsafe {
-            ShowWindow(h, SW_SHOW);
-            if IsIconic(h) != 0 {
-                ShowWindow(h, SW_RESTORE);
-            }
-        }
+        crate::sys::show_later(h as isize, crate::sys::Visibility::Restored, cx);
     }
     #[cfg(not(target_os = "windows"))]
     {
-        set_window_visible(window, true);
+        set_window_visible(window, true, cx);
     }
 }
 
@@ -70,9 +65,7 @@ pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i
         use windows_sys::Win32::Graphics::Dwm::{
             DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
         };
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-SetForegroundWindow, SetWindowLongPtrW, GWL_STYLE, WS_POPUP, WS_VISIBLE,
-        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWL_STYLE, WS_POPUP, WS_VISIBLE};
         let Some(h) = hwnd(window) else { return };
         let none: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
         let corners = DWMWCP_DONOTROUND;
@@ -92,13 +85,11 @@ SetForegroundWindow, SetWindowLongPtrW, GWL_STYLE, WS_POPUP, WS_VISIBLE,
             let visible_bit = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_VISIBLE;
             SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | visible_bit) as isize);
             let rect = rect.or(have.then(|| (visible.left, visible.top, visible.right - visible.left, visible.bottom - visible.top)));
-            crate::sys::place_popup(h as isize, rect, cx);
+            // Activated with the move: an activation reports the modifier keys to GPUI, which fails inside the update.
+            crate::sys::place_popup(h as isize, rect, activate, cx);
             DwmSetWindowAttribute(h, DWMWA_NCRENDERING_POLICY as u32, &policy as *const _ as _, 4);
             DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR as u32, &none as *const u32 as _, 4);
             DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &corners as *const _ as _, 4);
-            if activate {
-                SetForegroundWindow(h);
-            }
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -159,14 +150,18 @@ unsafe extern "system" fn no_activate_proc(
 }
 
 /// Hides a window at once (Windows), before GPUI destroys it later, so a capture that starts right away does not see
-/// it. Elsewhere closing the window is enough.
+/// it. Elsewhere closing the window is enough. Only for a window that is going: hiding it inside an app update is safe
+/// with `SetWindowPos` (it never sends the `WM_SIZE` and `WM_MOVE` that the first `ShowWindow` of a window shown as a
+/// popup does, #1039), but a window still in use is hidden with [`set_window_visible`].
 pub fn hide_window_now(window: &mut Window) {
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        };
         if let Some(h) = hwnd(window) {
             unsafe {
-                ShowWindow(h, SW_HIDE);
+                SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
         }
     }
@@ -175,21 +170,21 @@ pub fn hide_window_now(window: &mut Window) {
 }
 
 /// Moves a hidden popup over `rect` (desktop pixels: x, y, width, height), shows it in front of everything and
-/// activates it.
-pub fn show_popup(window: &mut Window, rect: (i32, i32, i32, i32)) {
+/// activates it. On Windows that happens right after the current app update (`sys::show_popup_at`, #416, #1039).
+pub fn show_popup(window: &mut Window, rect: (i32, i32, i32, i32), cx: &App) {
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW};
-        let Some(h) = hwnd(window) else { return };
-        unsafe {
-            SetWindowPos(h, HWND_TOPMOST, rect.0, rect.1, rect.2, rect.3, SWP_SHOWWINDOW);
-            SetForegroundWindow(h);
-        }
+        let native = native_handle(window);
+        cx.foreground_executor()
+            .spawn(async move {
+                crate::sys::show_popup_at(native, Some(rect), true);
+            })
+            .detach();
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = rect;
-        set_window_visible(window, true);
+        set_window_visible(window, true, cx);
         window.activate_window();
     }
 }

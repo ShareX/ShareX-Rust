@@ -2,6 +2,8 @@
 //! (`TaskSettingsWindow`'s `WatchFolderEditorOverlay`): Watch folders on or off for the task, and its folders added,
 //! edited and removed. Watching them is `watch_folders.rs` (WF-01).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::tooltip::TooltipExt as _;
 use super::{s, Pages, Target};
 use gpui::component::input::InputState;
 use gpui::{
@@ -123,7 +125,7 @@ fn save_editor(state: &Entity<WatchFoldersState>, t: Target, cx: &mut App) {
 /// `OnBrowseWatchFolderClick`: a folder picked from the folder picker goes into the path box.
 fn browse(state: &Entity<WatchFoldersState>, window: &mut Window, cx: &mut App) {
     let Some(path_input) = state.read(cx).editor.as_ref().map(|e| e.path.clone()) else { return };
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr(m::TaskSettingsWindow_ChooseWatchFolder).into()) });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(m::TaskSettingsWindow_ChooseWatchFolder)), cx);
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await
@@ -175,7 +177,7 @@ fn list(t: Target, state: &Entity<WatchFoldersState>, window: &mut Window, cx: &
         .track_scroll(&scroll)
         .py(px(3.0))
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(p.background_main))
         .flex()
@@ -281,6 +283,7 @@ fn editor_overlay(t: Target, state: &Entity<WatchFoldersState>, window: &mut Win
                 .child(settings_text_box_for(&gpui::Focusable::focus_handle(&path, cx), true, &p, &theme.density).flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&path), tr(m::TaskSettingsWindow_FolderPath)), &path)))
                 .child(
                     sharex_ui::a11y::name(sharex_ui::controls::button_frame("task-watch-folder-browse", &p, false, false), tr(m::TaskSettingsWindow_BrowseWithEllipsis))
+                        .button_tip(tr(m::TaskSettingsWindow_BrowseWithEllipsis))
                         .size(px(32.0))
                         .flex_none()
                         .flex()
@@ -352,7 +355,7 @@ fn editor_overlay(t: Target, state: &Entity<WatchFoldersState>, window: &mut Win
         .p(px(16.0))
         .pb(px(20.0))
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(8.0))
         .flex()

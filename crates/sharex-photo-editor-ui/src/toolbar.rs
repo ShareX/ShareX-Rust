@@ -2,11 +2,12 @@
 //! the group's tools on a right press or a press held 450 ms), Edit Toolbar, the foreground and background colours
 //! with their switch and default buttons, Quick Mask and Screen Mode.
 
+use sharex_ui::border::ScaledBorder;
 use std::time::Duration;
 
 use gpui::{
-    anchored, canvas, deferred, div, fill, point, prelude::FluentBuilder, px, size, AnyElement, AppContext, Bounds, Context, Entity, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
+    anchored, canvas, deferred, div, fill, point, prelude::FluentBuilder, px, size, AnyElement, AppContext, Bounds, Context, Entity,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_icons::photo_editor as icons;
 use sharex_l10n::{photo_editor as s, tr};
@@ -149,32 +150,6 @@ pub(crate) fn sections(firsts: &[ToolId], two_columns: bool) -> Vec<std::ops::Ra
     out
 }
 
-/// A tool's tooltip (`UpdateTip`): its name and shortcut in semibold black, then its hint in dark grey, at most 300
-/// wide.
-struct ToolTip {
-    title: String,
-    hint: String,
-}
-
-impl Render for ToolTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let style = crate::window::tooltip_style();
-        div()
-            .max_w(px(300.0))
-            .px(px(style.padding[0]))
-            .py(px(style.padding[1]))
-            .rounded(px(style.radius))
-            .border_1()
-            .border_color(hsla(style.border))
-            .bg(hsla(style.background))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(Rgba8::rgb(0x000000))).child(self.title.clone()))
-            .when(!self.hint.is_empty(), |d| d.child(div().text_color(hsla(Rgba8::rgb(0x404040))).child(self.hint.clone())))
-    }
-}
-
 /// A tool's name with its shortcut letter after it, as the tooltip shows it.
 fn tool_title(name: &str, id: ToolId) -> String {
     match sharex_photo_editor::tools::shortcut(id) {
@@ -275,6 +250,7 @@ impl PhotoEditorWindow {
         let title = tool_title(name, current);
         let hint = group.hint.to_owned();
         let open = self.toolbar.flyout.as_ref().filter(|(i, _)| *i == index).map(|(_, m)| m.clone());
+        let anchor = sharex_ui::tooltip::TipAnchor::default();
         let mark = several.then(|| {
             // "M3 0 H4 V4 H0 V3 H1 V2 H2 V1 H3 Z", 3 in from the bottom right.
             canvas(
@@ -302,7 +278,12 @@ impl PhotoEditorWindow {
             .justify_center()
             .when(checked, |d| d.bg(hsla(c::SELECTED)))
             .when(!checked, |d| d.hover(|s| s.bg(hsla(c::HOVER))))
-            .when(!crate::window::bar_tips_hidden(), |d| d.tooltip(move |_, cx| cx.new(|_| ToolTip { title: title.clone(), hint: hint.clone() }).into()))
+            // `UpdateTip`: the name and shortcut over the hint, `Placement="Right"`, after Avalonia's delay.
+            .when(!crate::window::bar_tips_hidden(), |d| {
+                let (title, hint, style) = (SharedString::from(title), SharedString::from(hint), crate::window::tooltip_style());
+                d.tooltip(sharex_ui::tooltip::right_of(&anchor, move |_, cx| sharex_ui::tooltip::titled_body(title.clone(), hint.clone(), &style, cx)))
+                    .tooltip_show_delay(sharex_ui::tooltip::SHOW_DELAY)
+            })
             .on_click(cx.listener(move |v, _, window, cx| {
                 v.toolbar.hold = None;
                 if v.toolbar.flyout.is_none() {
@@ -324,7 +305,8 @@ impl PhotoEditorWindow {
             // The button has the pointer from the press on (C# captures it), so a release anywhere stops the hold.
             .on_mouse_up_out(MouseButton::Left, cx.listener(|v, _, _, _| v.toolbar.hold = None))
             .child(icon(tool_icon(current), 20.0, c::TEXT))
-            .children(mark);
+            .children(mark)
+            .child(anchor.tracker());
         div()
             .relative()
             .w(px(CELL.0))
@@ -496,11 +478,11 @@ fn tool_flyout_look(cx: &gpui::App) -> std::rc::Rc<sharex_ui::flyout::MenuLook> 
 /// `CreateSwatch`: the colour (22 square, opaque) in a white 1px border inside a dark 1px outline.
 fn swatch(id: &'static str, color: Rgba8, tip: String) -> gpui::Stateful<gpui::Div> {
     sharex_ui::a11y::button(div().id(id), tip.clone())
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(SWATCH_OUTLINE))
         .cursor_pointer()
         .bar_tip(tip)
-        .child(div().border_1().border_color(hsla(Rgba8::rgb(0xFFFFFF))).child(div().size(px(22.0)).bg(hsla(color))))
+        .child(div().scaled_border(1.0).border_color(hsla(Rgba8::rgb(0xFFFFFF))).child(div().size(px(22.0)).bg(hsla(color))))
 }
 
 /// `CreateWidgetButton`: just the glyph, no chrome (`Button.swatch-icon`).

@@ -12,9 +12,11 @@
 //! once, compact spacing included. Start with the system reads and changes the system's startup entry at once
 //! (`crate::startup`), as the Integration page does.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::{
-    div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity,
+    div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, ClickEvent, Context, Entity,
     FocusHandle, FontWeight, ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
     RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription, TextAlign, TitlebarOptions, Window,
     WindowBounds, WindowOptions,
@@ -271,7 +273,7 @@ pub(crate) fn language_mark(language: SupportedLanguage, p: &Palette, window: &W
                     .rounded(px(2.0))
                     .overflow_hidden()
                     .child(img(ImageSource::Render(image)).w(px(16.0)).h(px(12.0)))
-                    .child(div().absolute().inset_0().rounded(px(2.0)).border_1().border_color(hsla(Rgba8::argb(0x26000000)))),
+                    .child(div().absolute().inset_0().rounded(px(2.0)).scaled_border(1.0).border_color(hsla(Rgba8::argb(0x26000000)))),
             )
             .into_any_element(),
         None => mark.into_any_element(),
@@ -301,7 +303,7 @@ pub fn show(on_closed: impl FnOnce(&mut App) + 'static, cx: &mut App) {
     log::info!("Start screen opening.");
     let on_closed: Rc<RefCell<Option<OnClosed>>> = Rc::new(RefCell::new(Some(Box::new(on_closed))));
     // `Width="700"`; the height follows the content once it is laid out.
-    let bounds = Bounds::centered(None, size(px(WIDTH), px(680.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(WIDTH), px(INITIAL_HEIGHT)), cx);
     let title = SharedString::from(tr(m::StartScreen_Welcome));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -343,6 +345,7 @@ fn close(on_closed: &Rc<RefCell<Option<OnClosed>>>, cx: &mut App) {
 }
 
 const WIDTH: f32 = 700.0;
+const INITIAL_HEIGHT: f32 = 680.0;
 /// `StackPanel Margin="32,24,32,0"` (32 at the top in the C# window): the content is 636px wide.
 const CONTENT_WIDTH: f32 = WIDTH - 64.0;
 /// The theme previews are drawn at 140px wide (186 in the C# window), keeping the 186:84 picture's shape.
@@ -350,6 +353,8 @@ const MINI_W: f32 = 140.0;
 const MINI_H: f32 = MINI_W * 84.0 / 186.0;
 /// The logo beside the title (72px above it in the C# window).
 const LOGO: f32 = 40.0;
+const SETTING_ROW_HEIGHT: f32 = 48.0;
+const GET_STARTED_HEIGHT: f32 = 36.0;
 /// The drop-down glyph's height: its path is 2010 x 1095 units, drawn 12px wide.
 const GLYPH_H: f32 = 12.0 * 1095.0 / 2010.0;
 /// The accent popup's height with the color picker in it, for choosing its side (measured: 386px).
@@ -573,8 +578,8 @@ impl StartScreen {
         div()
             .bg(hsla(p.background_panel))
             .rounded(px(10.0))
-            .when(!selected, |d| d.border_1().border_color(hsla(p.border)))
-            .when(selected, |d| d.border(px(2.0)).border_color(hsla(p.accent_border)).m(px(-1.0)))
+            .when(!selected, |d| d.scaled_border(1.0).border_color(hsla(p.border)))
+            .when(selected, |d| d.scaled_border(2.0).border_color(hsla(p.accent_border)).m(px(-sharex_ui::layout_round::round(1.0, sharex_ui::border::scale()))))
             .group_hover(group, move |s| s.bg(hover))
     }
 
@@ -626,7 +631,7 @@ impl StartScreen {
                     .group(group.clone())
                     .size(px(34.0))
                     .rounded(px(17.0))
-                    .border(px(2.0))
+                    .scaled_border(2.0)
                     .border_color(if is_selected { hsla(p.text) } else { gpui::transparent_black() })
                     .when(!is_selected && can_edit, |d| d.group_hover(group, move |s| s.border_color(control_border)))
                     .flex()
@@ -683,7 +688,7 @@ impl StartScreen {
                             .id("start-accent-popup")
                             .occlude()
                             .bg(hsla(p.background_panel))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(8.0))
                             .p(px(4.0))
@@ -862,7 +867,7 @@ impl StartScreen {
             .w(px(200.0))
             .h(px(34.0))
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .when(!self.language_open, |d| d.hover(move |s| s.bg(hover)))
@@ -961,7 +966,7 @@ impl StartScreen {
         }
         list.vertical_scroll_bar_inside_border(&keys.scroll, 1.0, _cx)
             .w_full()
-            .font_family(Theme::get(_cx).font_family)
+            .text_font(Theme::get(_cx).font_family)
             .text_size(px(13.0))
             .line_height(px((13.0 * Theme::get(_cx).line_height).ceil()))
             .font_weight(FontWeight::SEMIBOLD)
@@ -969,7 +974,7 @@ impl StartScreen {
             .overflow_y_scroll()
             .py(px(4.0))
             .bg(hsla(p.background_menu))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(6.0))
             .shadow(vec![gpui::BoxShadow {
@@ -986,7 +991,7 @@ impl StartScreen {
     /// control, 12 apart.
     fn setting_row(icon_key: &'static str, title: SharedString, control: AnyElement, lh: f32, p: &Palette) -> gpui::Div {
         div()
-            .min_h(px(48.0))
+            .min_h(px(SETTING_ROW_HEIGHT))
             .mx(px(16.0))
             .flex()
             .items_center()
@@ -1019,7 +1024,7 @@ impl StartScreen {
         div()
             .mt(px(20.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(10.0))
             .flex()
@@ -1033,6 +1038,7 @@ impl StartScreen {
 
 impl Render for StartScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let logo = self.logo(window);
@@ -1101,7 +1107,7 @@ impl Render for StartScreen {
             ).absolute().inset_0())
             .child(text_block(12.0, lh).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::StartScreen_SettingsNote)))
             .child(
-                primary_button("start-get-started", tr(m::StartScreen_GetStarted), 8.0, 36.0, 24.0, 8.0, &p)
+                primary_button("start-get-started", tr(m::StartScreen_GetStarted), 8.0, GET_STARTED_HEIGHT, 24.0, 8.0, &p)
                     .on_click(cx.listener(|this, _, window, cx| this.get_started(window, cx)))
                     // The footer is the `DockPanel`'s first child, so Get started is the first tab stop.
                     .tab_index(-1),
@@ -1115,7 +1121,7 @@ impl Render for StartScreen {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -1162,7 +1168,7 @@ fn accent_popup_beside(above: f32, below: f32, height: f32) -> Option<f32> {
 /// `form::check_box` and an 8px gap.
 fn check_box(label: &'static str, checked: bool, lh: f32, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
-    let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
+    let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).scaled_border(1.0).flex().items_center().justify_center();
     boxed = if checked {
         boxed.bg(accent_gradient(p)).border_color(hsla(p.accent_border)).child(icon(i::CHECK, 14.0, p.accent_foreground))
     } else {
@@ -1377,5 +1383,22 @@ mod tests {
             let button = at(60, 55);
             assert!(button[2] > 0xD0 && button[0] < 0x20, "{choice:?} button {button:?}");
         }
+    }
+
+    #[test]
+    fn start_screen_fits_1080p_at_125_percent() {
+        // Deliberate sizing from #324 (D109): 700px wide, 680px initial height (fits to 658px on layout),
+        // 40px logo, 140px theme previews (keeping 186:84 aspect), 48px rows, and 36px Get started button.
+        assert_eq!((WIDTH, INITIAL_HEIGHT, LOGO, MINI_W, SETTING_ROW_HEIGHT, GET_STARTED_HEIGHT), (700.0, 680.0, 40.0, 140.0, 48.0, 36.0));
+        assert!((MINI_H - MINI_W * 84.0 / 186.0).abs() < 0.01);
+        const {
+            assert!(LOGO < 72.0 && MINI_W < 186.0 && GET_STARTED_HEIGHT < 40.0);
+            assert!(INITIAL_HEIGHT < 851.0, "must stay shorter than C#'s 851px height");
+        }
+        let scale = 1.25f32;
+        let work_height_px = 1080.0 - 48.0;
+        let window_frame_px = 39.0;
+        assert!(INITIAL_HEIGHT * scale + window_frame_px <= work_height_px, "initial height {INITIAL_HEIGHT} overflows 1080p at 125%");
+        assert!(851.0 * scale + window_frame_px > work_height_px, "C#'s 851px window exceeds 1080p at 125%");
     }
 }

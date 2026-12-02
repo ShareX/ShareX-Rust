@@ -3,6 +3,7 @@
 
 pub mod a11y;
 pub mod auto_complete;
+pub mod border;
 pub mod code_menu;
 pub mod color_picker;
 pub mod combo;
@@ -21,6 +22,7 @@ pub mod focus;
 pub mod form;
 pub mod list_item;
 pub mod numeric;
+pub mod open_dialog;
 pub mod progress;
 pub mod settings;
 mod settings_nav;
@@ -28,6 +30,8 @@ pub mod size_to_content;
 pub mod slider;
 pub mod tool_grid;
 pub mod hairline;
+pub mod layout_round;
+pub mod line_text;
 pub mod icon;
 pub mod menu;
 pub mod message_box;
@@ -36,10 +40,13 @@ pub mod save_dialog;
 pub mod scroll_bar;
 pub mod selectable_text;
 pub mod text_area;
+pub mod text_links;
 pub mod text_menu;
+pub mod text_selection;
 pub mod tooltip;
 pub mod vector;
 pub mod wheel;
+pub mod window_place;
 mod sys;
 
 pub use sys::{application, file_thumbnail, native, set_min_size, FILE_THUMBNAILS};
@@ -105,6 +112,7 @@ impl Theme {
         focus::init(cx);
         date_picker::init(cx);
         cx.set_global(Theme::new(kind));
+        text_selection::init(cx);
     }
 }
 
@@ -114,10 +122,79 @@ pub fn pointer_left_window(window: &gpui::Window) -> bool {
     sys::pointer_left_window(window)
 }
 
-/// The bundled fonts.
+/// The bundled fonts, and the one way ShareX picks a font for GPUI to shape text with.
+///
+/// The reference shapes every text with HarfBuzz, which kerns by default. GPUI's DirectWrite backend gives each run its
+/// own list of OpenType features (`liga`, `clig` and `calt`), and DirectWrite applies no `kern` unless the list has it,
+/// so text on Windows comes out a little wider than the reference's: "Screen recording (GIF)..." in Inter 13 is 150.28
+/// unkerned and 149.61 kerned, as in the reference, which puts the Capture menu at 279 instead of 278 (#1089).
+/// CoreText and cosmic-text kern by default, so asking for `kern` there changes nothing.
+///
+/// So text is set in a font family only through [`fonts::TextFont::text_font`], a hand-built [`gpui::Font`] comes
+/// from [`fonts::font`], and a width measured before a window shapes the text comes from [`fonts::Shaper`] (`tests/kerning_guard.rs`
+/// keeps it so).
 pub mod fonts {
-    use gpui::App;
+    use gpui::{App, Font, FontFeatures, SharedString, Styled, TextRun, WindowTextSystem};
     use std::borrow::Cow;
+    use std::sync::{Arc, LazyLock};
+
+    static FEATURES: LazyLock<FontFeatures> = LazyLock::new(|| FontFeatures(Arc::new(vec![("kern".into(), 1)])));
+
+    /// The OpenType features text is shaped with: kerning on, as HarfBuzz shapes it.
+    pub fn features() -> FontFeatures {
+        FEATURES.clone()
+    }
+
+    /// `features` with `kern` turned on and the rest kept.
+    pub fn kerned(features: &FontFeatures) -> FontFeatures {
+        if features.0.iter().any(|(tag, value)| tag == "kern" && *value == 1) {
+            return features.clone();
+        }
+        let mut list: Vec<(String, u32)> = features.0.iter().filter(|(tag, _)| tag != "kern").cloned().collect();
+        list.push(("kern".into(), 1));
+        FontFeatures(Arc::new(list))
+    }
+
+    /// `family` at the normal weight, with the [`features`] text is shaped with: the font of a `TextRun` or a
+    /// measurement. Set the weight or style with struct update syntax (`Font { weight, ..fonts::font(family) }`).
+    pub fn font(family: impl Into<SharedString>) -> Font {
+        Font { features: features(), ..gpui::font(family) }
+    }
+
+    /// Sets an element's font family as ShareX sets every one: with the [`features`] text is shaped with, which the
+    /// element's text inherits along with the family.
+    pub trait TextFont: Styled + Sized {
+        fn text_font(self, family: impl Into<SharedString>) -> Self {
+            self.font_family(family).font_features(features())
+        }
+    }
+
+    impl<E: Styled> TextFont for E {}
+
+    /// Lines shaped as a window shapes them (kerned), for a size measured before the text is in a window, such as a
+    /// menu's before it opens. A glyph's advance is the same with or without a window; only shaping kerns.
+    pub struct Shaper(WindowTextSystem);
+
+    impl Shaper {
+        pub fn new(cx: &App) -> Self {
+            Shaper(WindowTextSystem::new(cx.text_system().clone()))
+        }
+
+        /// The width of one line of `text` in `font` at `size` (any line breaks are measured as spaces).
+        pub fn width(&self, text: &str, font: &Font, size: f32) -> f32 {
+            line_width(&self.0, text, font, size)
+        }
+    }
+
+    /// The width of one line of `text` in `font` at `size` as `system` shapes it (line breaks as spaces).
+    pub fn line_width(system: &WindowTextSystem, text: &str, font: &Font, size: f32) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let text: SharedString = if text.contains(['\n', '\r']) { text.replace(['\r', '\n'], " ").into() } else { SharedString::from(text.to_owned()) };
+        let run = TextRun { len: text.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        f32::from(system.layout_line(text, gpui::px(size), &[run], None).width)
+    }
 
     /// Inter as `Avalonia.Fonts.Inter` 12.1.6 ships it (the reference's default font, version 3.019), under the SIL
     /// Open Font License (`assets/fonts/Inter-LICENSE.txt`). The reference reaches the Regular, SemiBold and Bold
@@ -159,7 +236,7 @@ fn default_font_family() -> &'static str {
 /// Text drawn like Avalonia's `ContentPresenter` and `TextPresenter` draw it: in Inter with Inter's line spacing
 /// (text boxes and the string content of buttons, check boxes and combo boxes).
 pub fn content_text<E: gpui::Styled>(element: E) -> E {
-    element.font_family(fonts::INTER).line_height(gpui::relative(fonts::INTER_LINE_HEIGHT))
+    fonts::TextFont::text_font(element, fonts::INTER).line_height(gpui::relative(fonts::INTER_LINE_HEIGHT))
 }
 
 /// Converts a theme color to a GPUI color.

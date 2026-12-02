@@ -2,6 +2,7 @@
 //! height 40, 1px border, corner radius 4, `Control.Background`, `Control.Background.Hover` while hovered,
 //! the accent gradient when active, and 35% opacity when disabled.
 
+use crate::border::ScaledBorder;
 use crate::{accent_gradient, hsla, icon, tooltip::TooltipExt, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
@@ -119,7 +120,7 @@ impl RenderOnce for IconButton {
                     .group(BUTTON_GROUP)
                     .flex_none()
                     .rounded(px(radius))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(gpui::transparent_black())
                     .when(self.disabled, |d| d.opacity(0.35))
                     .when(!self.disabled, move |d| d.hover(move |s| s.bg(hover).border_color(border)));
@@ -128,18 +129,32 @@ impl RenderOnce for IconButton {
             None => button_frame(self.id, &p, self.active, self.disabled),
         };
         let frame = crate::a11y::name(frame, name);
+        // A `Width`/`Height` and the `IconPresenter`'s `FontSize` box are desired sizes, which Avalonia rounds up to
+        // device pixels: a 34px button is 43 at 125% (#1116), and the icon fills its box (13 is 17 at 125%, #1103).
+        let scale = crate::border::scale();
+        let round_up = |v: f32| crate::layout_round::round_up(v, scale);
+        let (w, h, slot) = (round_up(self.size), round_up(self.height.unwrap_or(self.size)), round_up(self.icon_size));
+        // Centred the Avalonia way ([`crate::layout_round::content_offset`], no padding inside the 1px border): at 150% a
+        // 24 device pixel icon in a 51 pixel button is 14 from its edge, where GPUI's flex centring puts it at 13.
+        let border = crate::border::width_at(1.0, scale);
+        let at = |outer: f32| crate::layout_round::content_offset(outer, slot, border, scale) - border;
         let mut el = frame
-            .w(px(self.size))
-            .h(px(self.height.unwrap_or(self.size)))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(button_icon(self.icon, self.icon_size, self.active, !self.disabled, &p))
+            .w(px(w))
+            .h(px(h))
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(at(w)))
+                    .top(px(at(h)))
+                    .child(button_icon(self.icon, slot, self.active, !self.disabled, &p)),
+            )
             // As in `DropdownButton`: toolbars of icon buttons open popups that note the press that closed them.
             .child(crate::dismiss::release_watcher());
-        // A disabled control shows no tooltip (`ToolTip.ShowOnDisabled` is off) but keeps its help text.
+        // A disabled control shows no tooltip (`ToolTip.ShowOnDisabled` is off) but keeps its help text. Its text is
+        // Regular, as on the C# app's `Button`.
         if let Some(text) = tooltip {
-            el = if self.disabled { crate::a11y::help_text(el, text) } else { el.tip(text) };
+            el = if self.disabled { crate::a11y::help_text(el, text) } else { el.button_tip(text) };
         }
         if !self.disabled {
             if let Some(f) = self.on_click {
@@ -284,11 +299,14 @@ pub fn button_frame_with(id: impl Into<ElementId>, p: &sharex_theme::Palette, ac
         .role(gpui::Role::Button)
         .flex_none()
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border));
     let base = if active { base.bg(accent_gradient(p)) } else { base.bg(hsla(p.control_background)) };
+    // Disabled, Fluent's `ButtonBorderBrushDisabled` (transparent) outranks ShareX's border, which its `Button` style
+    // sets without a trigger; a `.primary` button's accent border is class-triggered and stays (`text_button_frame`).
+    // Measured on the C# Hash checker's disabled Check button (#1112): no border in either theme.
     let base = base
-        .when(disabled, |d| d.opacity(0.35))
+        .when(disabled, |d| d.border_color(gpui::transparent_black()).opacity(0.35))
         .when(!active && !disabled && hoverable, move |d| d.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)));
     crate::focus::tab_stop(base, !disabled, p)
 }

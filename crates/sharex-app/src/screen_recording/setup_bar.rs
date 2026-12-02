@@ -1,5 +1,7 @@
 //! Pre-recording floating setup toolbar (`ScreenRecorderBarWindow.axaml(.cs)` & `ScreenRecorderBarSettings.cs`).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::region_border::{BorderAccent, RegionOutlineWindow};
 use crate::actions_toolbar::{self, Rect, Screen};
@@ -379,8 +381,7 @@ pub fn start_delay_label(delay: f32) -> String {
     } else if (delay - 5.0).abs() < 0.001 {
         tr(m::ScreenRecorderBar_StartDelay_5Seconds).to_string()
     } else {
-        let formatted = format!("{delay:.2}");
-        let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+        let trimmed = sharex_core::locale::decimal_up_to(f64::from(delay), 2);
         format!("{trimmed} {}", tr(m::AutoCaptureWindow_Seconds))
     }
 }
@@ -1012,7 +1013,7 @@ impl ScreenRecorderBarWindow {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .border_1()
+            .scaled_border(1.0)
             .when(split_left, |d| d.rounded_l(px(5.0)))
             .when(!split_left, |d| d.rounded(px(5.0)))
             .when(checked && enabled, |d| {
@@ -1029,7 +1030,9 @@ impl ScreenRecorderBarWindow {
             })
             .when(enabled, |d| d.cursor_pointer())
             .text_color(hsla(fg))
-            .tip(tooltip_text.clone())
+            // Start delay and the sources: `TwoLineToolTip`, centred. The cursor and highlighter's one line is the same
+            // either way. None on a disabled toggle (a missing source that is off), which keeps it as its help text.
+            .map(|d| if enabled { d.centered_tip(tooltip_text.clone()) } else { sharex_ui::a11y::help_text(d, tooltip_text.clone()) })
             .child(icon(glyph, 16.0, fg));
 
         if show_labels {
@@ -1067,14 +1070,14 @@ impl ScreenRecorderBarWindow {
             .items_center()
             .justify_center()
             .rounded_r(px(5.0))
-            .border_t_1()
-            .border_b_1()
-            .border_r_1()
+            .scaled_border_t(1.0)
+            .scaled_border_b(1.0)
+            .scaled_border_r(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover_bg))
             .cursor_pointer()
-            .tip(tip.clone())
+            .button_tip(tip.clone())
             .child(icon(i::CHEVRON_DOWN, 14.0, p.text))
     }
 
@@ -1126,7 +1129,7 @@ impl ScreenRecorderBarWindow {
                 .p(px(4.0))
                 .rounded(px(6.0))
                 .bg(hsla(p.background_menu))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border));
             for (idx, choice) in choices.iter().enumerate() {
                 let id_val = choice.id.clone();
@@ -1166,7 +1169,7 @@ impl ScreenRecorderBarWindow {
             .flex()
             .items_center()
             .justify_center()
-            .tip(tr(m::ScreenRecorderBar_RefreshDevices))
+            .button_tip(tr(m::ScreenRecorderBar_RefreshDevices))
             .child(icon(i::REFRESH, 15.0, p.text))
             .on_click(cx.listener(|this, _, window, cx| this.refresh_sources(window, cx)));
 
@@ -1584,7 +1587,7 @@ impl ScreenRecorderBarWindow {
                     .child(self.stepper_row(
                         "sr-bar-dur-secs",
                         tr(m::TaskSettingsWindow_DurationSeconds),
-                        format!("{:.1}", capture.screen_record_duration),
+                        sharex_core::locale::decimal(f64::from(capture.screen_record_duration), 1),
                         capture.screen_record_fixed_duration,
                         p,
                         cx.listener(|this, _, _, cx| {
@@ -1700,7 +1703,7 @@ impl ScreenRecorderBarWindow {
             .px(px(8.0))
             .py(px(4.0))
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .cursor_pointer()
             .text_size(px(12.0))
             .when(selected, |d| {
@@ -1758,7 +1761,7 @@ impl ScreenRecorderBarWindow {
                     .h(px(28.0))
                     .px(px(8.0))
                     .rounded(px(4.0))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .bg(hsla(if enabled {
                         p.control_background
@@ -1785,7 +1788,8 @@ impl ScreenRecorderBarWindow {
 }
 
 impl Render for ScreenRecorderBarWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let capture = self.draft.borrow().capture.clone();
@@ -1816,7 +1820,7 @@ impl Render for ScreenRecorderBarWindow {
             .mx(px(3.0))
             .rounded(px(5.0))
             .bg(hsla(RECORD_BG))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(RECORD_BG))
             .flex()
             .items_center()
@@ -1829,7 +1833,7 @@ impl Render for ScreenRecorderBarWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.request_record(window, cx)))
             })
             .when(!can_record, |d| d.opacity(0.35))
-            .tip(tr(m::ScreenRecorderBar_Record))
+            .button_tip_if_enabled(can_record, tr(m::ScreenRecorderBar_Record))
             .child(icon(i::CIRCLE, 16.0, Rgba8::WHITE))
             .when(show_labels, |d| {
                 d.child(div().whitespace_nowrap().child(tr(m::ScreenRecorderBar_Record)))
@@ -2021,7 +2025,7 @@ impl Render for ScreenRecorderBarWindow {
             .px(px(10.0))
             .mx(px(3.0))
             .rounded(px(5.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover_bg))
@@ -2030,7 +2034,7 @@ impl Render for ScreenRecorderBarWindow {
             .items_center()
             .gap(px(6.0))
             .text_color(hsla(p.text))
-            .tip(tr(m::ScreenRecorderBar_Options))
+            .button_tip(tr(m::ScreenRecorderBar_Options))
             .child(icon(i::SETTINGS, 16.0, p.text))
             .when(show_labels, |d| {
                 d.child(div().whitespace_nowrap().child(tr(m::ScreenRecorderBar_Options)))
@@ -2050,7 +2054,7 @@ impl Render for ScreenRecorderBarWindow {
             .justify_center()
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
-            .tip(tr(m::TaskSettingsWindow_Cancel))
+            .button_tip(tr(m::TaskSettingsWindow_Cancel))
             .child(icon(i::CLOSE, 16.0, p.text))
             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)));
 
@@ -2068,7 +2072,7 @@ impl Render for ScreenRecorderBarWindow {
             .id("screen-recorder-bar")
             .track_focus(&self.focus)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .text_color(hsla(p.text))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
@@ -2087,7 +2091,7 @@ impl Render for ScreenRecorderBarWindow {
             .p(px(2.0))
             .rounded(px(8.0))
             .bg(hsla(p.background_toolbar))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .flex()
             .flex_col()
@@ -2139,7 +2143,7 @@ impl Render for ScreenRecorderBarWindow {
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
-                .tip(tr(m::ActionsToolbarWindow_Close))
+                .button_tip(tr(m::ActionsToolbarWindow_Close))
                 .child(icon(i::CLOSE, 15.0, p.text))
                 .on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx)));
 
@@ -2156,7 +2160,7 @@ impl Render for ScreenRecorderBarWindow {
                     .p(px(12.0))
                     .rounded(px(6.0))
                     .bg(hsla(p.background_panel))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .flex()
                     .flex_col()
@@ -2288,6 +2292,7 @@ mod tests {
     fn start_delay_labels_cover_1_to_5_and_custom() {
         assert!(!start_delay_label(1.0).is_empty());
         assert!(!start_delay_label(5.0).is_empty());
-        assert!(start_delay_label(2.5).starts_with("2.5 "));
+        let sep = sharex_core::locale::decimal_separator();
+        assert!(start_delay_label(2.5).starts_with(&format!("2{sep}5 ")));
     }
 }

@@ -8,6 +8,8 @@
 //! new window. The options are the task's capture settings (`CaptureSettingsReference.ScrollingCaptureOptions`),
 //! written back when OK closes the Options overlay.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::screen_recording::{BorderAccent, RegionOutlineWindow};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -60,7 +62,7 @@ pub fn start_stop(task: TaskSettings, cx: &mut App) {
         return;
     }
     // Width 900, Height 650, MinWidth 620, MinHeight 440, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(650.0)), cx);
     let title = SharedString::from(tr(s::ScrollingCaptureWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -651,28 +653,20 @@ impl ScrollingCaptureWindow {
         let index = Number::ALL.iter().position(|n| *n == number).unwrap_or(0);
         let state = self.inputs[index].clone();
         let step = |up: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_number(number, up, window, cx));
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
-            div()
-                .id(SharedString::from(format!("{id}-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |s| s.bg(hover))
-                .child(icon(key, 24.0, p.text))
-        };
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let ((min, max, _), value) = (number.range(), number.get(&self.draft));
+        let (can_up, can_down) = (value < max, value > min);
         let number_box = fields::text_box(p)
             .flex_1()
             .min_w_0()
             .h(px(40.0))
             .pr(px(0.0))
             .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0(), number.label()).text_center(), &state)))
-            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, false).on_click(step(true))).child(spin("down", i::CHEVRON_DOWN, true).on_click(step(false))));
+            .child(
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-up")), true, can_up, p, step(true)))
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-down")), false, can_down, p, step(false))),
+            );
         div().flex_1().min_w_0().flex().child(number_box).into_any_element()
     }
 
@@ -750,7 +744,7 @@ impl ScrollingCaptureWindow {
                     .max_h(px(620.0))
                     .p(px(18.0))
                     .bg(hsla(p.background_panel))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(4.0))
                     .flex()
@@ -837,7 +831,7 @@ impl ScrollingCaptureWindow {
             .relative()
             .p(px(1.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .overflow_hidden()
@@ -849,7 +843,7 @@ impl ScrollingCaptureWindow {
 
 /// How wide `text` is in the theme's 13px font at Normal weight, rounded up.
 fn text_width(text: &str, window: &Window, cx: &App) -> f32 {
-    let font = gpui::Font { weight: FontWeight::NORMAL, ..gpui::font(Theme::get(cx).font_family) };
+    let font = gpui::Font { weight: FontWeight::NORMAL, ..sharex_ui::fonts::font(Theme::get(cx).font_family) };
     let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().layout_line(text, px(13.0), &[run], None).width).ceil()
 }
@@ -858,19 +852,18 @@ fn text_width(text: &str, window: &Window, cx: &App) -> f32 {
 /// `FontSize` (13) and the text is Normal (`Button TextBlock`).
 fn compact_button(id: &'static str, key: &'static str, label: &'static str, enabled: bool, font: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
     sharex_ui::a11y::name(dialog::button_for(id, ButtonContent::TextBlock, enabled, p), label)
-        .min_h(px(34.0))
-        .h(px(34.0))
+        .min_h(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale())))
+        .h(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale())))
         .py(px(4.0))
-        .gap(px(7.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest))
-        .child(button_icon(key, 13.0, false, enabled, p))
         // A `TextBlock`: ShareX's font, not the button content's.
-        .child(div().font_family(font).child(label))
+        .child(sharex_ui::fields::icon_label(7.0, |size| button_icon(key, size, false, enabled, p), div().text_font(font).child(sharex_ui::rounded_text::rounded_text(label))))
 }
 
 impl Render for ScrollingCaptureWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.capturing && !self.busy;
@@ -878,9 +871,9 @@ impl Render for ScrollingCaptureWindow {
         let toolbar = div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
@@ -917,7 +910,7 @@ impl Render for ScrollingCaptureWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

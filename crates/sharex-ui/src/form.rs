@@ -1,6 +1,7 @@
 //! Form controls in ShareX's style (`ShareX.Avalonia/Theming/ControlStyles.axaml`): check box, combo box, text box,
 //! numeric up-down and buttons.
 
+use crate::border::ScaledBorder;
 use crate::controls::{text_button_frame, ButtonContent, StateText};
 use crate::{accent_gradient, content_text, hsla, icon, Theme};
 use gpui::{
@@ -8,7 +9,7 @@ use gpui::{
     FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Style, Styled, Window,
 };
-use sharex_theme::{Palette, Rgba8, ThemeKind};
+use sharex_theme::{Palette, Rgba8};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -23,6 +24,21 @@ fn check_box_text(checked: bool, enabled: bool, p: &Palette) -> StateText {
         (false, _) => StateText { rest: p.text_disabled, hover: p.text_disabled },
         (true, true) => StateText { rest: p.text_strong, hover: p.text_strong },
         (true, false) => StateText { rest: p.text, hover: p.text_strong },
+    }
+}
+
+/// The colour of a check box's check mark, `None` while it is unchecked (Fluent's template hides `CheckGlyph`). Checked
+/// and enabled it is the accent's foreground over the accent; ShareX's style leaves the glyph to Fluent otherwise, and
+/// Fluent's `CheckBoxCheckGlyphForegroundCheckedDisabled` is white in both themes: `SystemControlHighlightAltChromeWhiteBrush`
+/// on dark, `SystemControlForegroundChromeWhiteBrush` on light, both `SystemChromeWhiteColor` (#FFFFFFFF), read from
+/// Avalonia 12.1.6's and 12.2.0's Fluent theme. Measured on the reference (Task settings > Image, #975 row 13): the
+/// mark peaks at 243 over the disabled box's 56 on dark and 250 over 174 on light. `...IndeterminateDisabled` is the
+/// same white, but no ShareX check box is three-state.
+fn check_glyph(checked: bool, enabled: bool, p: &Palette) -> Option<Rgba8> {
+    match (checked, enabled) {
+        (false, _) => None,
+        (true, true) => Some(p.accent_foreground),
+        (true, false) => Some(Rgba8::argb(0xFFFFFFFF)),
     }
 }
 
@@ -66,20 +82,14 @@ pub fn check_box_with(
 ) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
     let text = check_box_text(checked, enabled, p);
-    let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
+    let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).scaled_border(1.0).flex().items_center().justify_center();
     boxed = if checked && enabled {
-        boxed.bg(accent_gradient(p)).border_color(hsla(p.accent_border)).child(icon(sharex_icons::app::CHECK, 14.0, p.accent_foreground))
-    } else if checked {
-        // `^:disabled /template/ Border#NormalRectangle`: the disabled background, with the check still shown in
-        // Fluent's `TextOnAccentFillColorDisabled` (ShareX's style leaves the glyph alone).
-        let glyph = match p.kind {
-            ThemeKind::Dark => Rgba8::argb(0x87FFFFFF),
-            ThemeKind::Light => Rgba8::argb(0xFFFFFFFF),
-        };
-        boxed.bg(hsla(p.control_background_disabled)).border_color(hsla(p.border)).child(icon(sharex_icons::app::CHECK, 14.0, glyph))
+        boxed.bg(accent_gradient(p)).border_color(hsla(p.accent_border))
     } else {
+        // `^:disabled /template/ Border#NormalRectangle`: the disabled background, the check (if any) still shown.
         boxed.bg(hsla(if enabled { p.control_background } else { p.control_background_disabled })).border_color(hsla(p.border))
     };
+    let boxed = boxed.when_some(check_glyph(checked, enabled, p), |b, glyph| b.child(icon(sharex_icons::app::CHECK, 14.0, glyph)));
     // The label is the `CheckBox`'s string content, drawn by its `ContentPresenter` in Inter.
     content_text(crate::a11y::check_box(div().id(id), "", checked))
         .self_start()
@@ -145,7 +155,7 @@ pub fn radio_glyph(checked: bool, group: &'static str, p: &Palette) -> gpui::Div
     }
     let ring_color = if p.is_dark() { Rgba8::argb(0x99FFFFFF) } else { Rgba8::argb(0x99000000) };
     let hover_border = hsla(p.accent_border);
-    ring.border_1().border_color(hsla(ring_color)).group_hover(group, move |s| s.border_color(hover_border))
+    ring.scaled_border(1.0).border_color(hsla(ring_color)).group_hover(group, move |s| s.border_color(hover_border))
 }
 
 /// A Fluent `RadioButton` (`MinHeight` 32): the circle ([`radio_glyph`]) 8px from its content, whose text takes the
@@ -202,7 +212,7 @@ pub fn combo_box_with(
 /// `ComboBox.form-control` has: the selection in the first column, with the padding round it, and
 /// [`drop_down_glyph`] in a 32px column on the right, 10px from the box's edge. The template's grid lies over the
 /// border rather than inside it, so its columns and margins count from the outer edge: a caller that sets its own
-/// padding takes [`COMBO_BORDER`] off it (measured on the C# Destination settings: the glyph's ink at x 707..718 and
+/// padding takes [`combo_border`] off it (measured on the C# Destination settings: the glyph's ink at x 707..718 and
 /// the selection's from 487, in a box from 480 to 728).
 pub fn fluent_combo_box_with(
     id: impl Into<ElementId>,
@@ -217,7 +227,7 @@ pub fn fluent_combo_box_with(
         .relative()
         .children(leading)
         .child(div().flex_1().mr(px(DROP_DOWN_COLUMN)).whitespace_nowrap().overflow_hidden().child(text.into()))
-        .child(div().absolute().top_0().bottom_0().right(px(DROP_DOWN_GLYPH_RIGHT - COMBO_BORDER)).flex().items_center().child(drop_down_glyph(enabled, p)))
+        .child(div().absolute().top_0().bottom_0().right(px(DROP_DOWN_GLYPH_RIGHT - combo_border())).flex().items_center().child(drop_down_glyph(enabled, p)))
 }
 
 /// The closed combo box's frame: min width `min_width`, height 32, padding 8,4, the selection in SemiBold.
@@ -233,7 +243,7 @@ fn combo_frame(id: impl Into<ElementId>, enabled: bool, open: bool, min_width: f
         .items_center()
         .gap(px(8.0))
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(if enabled { p.control_background } else { p.control_background_disabled }))
         .when(enabled && !open, |d| d.hover(move |s| s.bg(hover)))
@@ -242,7 +252,13 @@ fn combo_frame(id: impl Into<ElementId>, enabled: bool, open: bool, min_width: f
 }
 
 /// A combo box's border.
-pub const COMBO_BORDER: f32 = 1.0;
+const COMBO_BORDER: f32 = 1.0;
+
+/// [`COMBO_BORDER`] as the frame's `scaled_border` lays it out at the current window's scale
+/// ([`crate::border::width_at`]): what a padding counted from the outer edge takes off.
+pub fn combo_border() -> f32 {
+    crate::border::width_at(COMBO_BORDER, crate::border::scale())
+}
 /// The width of Fluent's drop-down column (`ColumnDefinitions="*,32"`).
 const DROP_DOWN_COLUMN: f32 = 32.0;
 /// `DropDownGlyph`'s `Margin="0,0,10,0"`: its distance from the box's outer edge.
@@ -404,6 +420,19 @@ fn text_block_line(size: f32) -> f32 {
     (size * spacing - 0.001).ceil()
 }
 
+/// [`text_block_line`] at the scale of the window being drawn ([`crate::border::scale`]), rounded up to whole device
+/// pixels as Avalonia rounds a `TextBlock`'s desired height: Segoe UI 13 is 18 at 100% and 26 device pixels at 150%.
+pub fn text_block_line_scaled(size: f32) -> f32 {
+    crate::layout_round::round_up(text_block_line_exact(size), crate::border::scale())
+}
+
+/// A one-line `TextBlock`'s height of `size` px in ShareX's TextBlock font before Avalonia rounds it up: Segoe UI 14
+/// is 18.62.
+pub fn text_block_line_exact(size: f32) -> f32 {
+    let spacing = if crate::default_font_family() == "Segoe UI" { 2724.0 / 2048.0 } else { crate::fonts::INTER_LINE_HEIGHT };
+    size * spacing
+}
+
 /// The size of the text in a drop-down list (`ShareX.FontSize.Default`).
 const LIST_TEXT_SIZE: f32 = 13.0;
 
@@ -477,7 +506,7 @@ fn drop_down_list(
         .overflow_x_hidden()
         .py(px(g.padding_y))
         .bg(hsla(p.background_menu))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(list_border(p)))
         .rounded(px(6.0))
         .into_any_element()
@@ -573,7 +602,7 @@ pub fn text_box_frame(enabled: bool, p: &Palette) -> gpui::Div {
         .flex()
         .items_center()
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(if enabled { p.control_background } else { p.control_background_disabled }))
         .when(enabled, |d| d.hover(move |s| s.bg(hover)))
@@ -648,15 +677,15 @@ impl Element for FocusedBorder {
         // An absolute child is laid out inside its parent's border: grow by the frame's border, as laid out, to cover it.
         let edge = px(laid_out_border(TEXT_BOX_BORDER, window.scale_factor()));
         let bounds = Bounds::new(bounds.origin - gpui::point(edge, edge), gpui::size(bounds.size.width + edge * 2.0, bounds.size.height + edge * 2.0));
-        window.paint_quad(gpui::quad(bounds, Corners::all(px(TEXT_BOX_RADIUS)), hsla(look.background), Edges::all(px(look.border_width)), hsla(look.border), BorderStyle::Solid));
+        window.paint_quad(gpui::quad(bounds, Corners::all(px(TEXT_BOX_RADIUS)), hsla(look.background), Edges::all(px(crate::border::width_at(look.border_width, window.scale_factor()))), hsla(look.border), BorderStyle::Solid));
     }
 }
 
-/// The width, in logical pixels, GPUI lays out a `logical` border at on a display with this `scale` factor: whole
-/// device pixels, ties toward zero, at least one (`round_stroke_to_device_pixel`). A 1px border is 1 device pixel
-/// at 150%, not 1.5.
+/// The width, in logical pixels, GPUI lays out a frame's `scaled_border(logical)` at on a display with this `scale`
+/// factor: whole device pixels, rounded as Avalonia rounds a `BorderThickness` ([`crate::border::width_at`]). A 1px
+/// border is 2 device pixels at 150%.
 pub(crate) fn laid_out_border(logical: f32, scale: f32) -> f32 {
-    (logical * scale - 0.5).ceil().max(1.0) / scale
+    crate::border::width_at(logical, scale)
 }
 
 /// The border and corner radius of a [`text_box_frame`].
@@ -773,7 +802,7 @@ impl Element for EditComboFrame {
         let p = &self.palette;
         let look = edit_combo_look(self.focus.is_focused(window), hovered.1, hovered.0, p);
         let radius = Corners::all(px(TEXT_BOX_RADIUS));
-        window.paint_quad(gpui::quad(combo.bounds, radius, hsla(look.background), Edges::all(px(TEXT_BOX_BORDER)), hsla(p.border), BorderStyle::Solid));
+        window.paint_quad(gpui::quad(combo.bounds, radius, hsla(look.background), Edges::all(px(laid_out_border(TEXT_BOX_BORDER, window.scale_factor()))), hsla(p.border), BorderStyle::Solid));
         if let Some(fill) = look.text_part {
             window.paint_quad(gpui::quad(part.bounds, radius, hsla(fill), Edges::default(), gpui::transparent_black(), BorderStyle::Solid));
         }
@@ -867,17 +896,31 @@ pub fn number_box_spin(
     d: &sharex_theme::Density,
 ) -> gpui::Div {
     let look = number_spinner_look(enabled, p);
-    let off = number_spinner_look(false, p);
     let (up_on, down_on) = (enabled && spin.0, enabled && spin.1);
-    let hover = hsla(p.control_background_hover);
     // ShareX's `NumericUpDown /template/ TextBox` style takes the `TextBox`'s padding away, so the value is centred
     // between the border and the spinner, not inside `ControlPadding` (measured on the C# Destination settings, 256 in
     // ImageShack's thumbnail width: x 502..521 in a text part from 481 to 540).
     let frame = settings_text_box(enabled, p, d).w(px(width)).h(px(d.settings_number_box_height)).pl(px(0.0)).pr(px(0.0));
-    // Without its border the box keeps the text where the border left it.
-    let frame = if look.text_border { frame } else { frame.border_0().pl(px(TEXT_BOX_BORDER)) };
-    let button = |suffix: &str, up: bool, on: bool| {
-        let look = if on { &look } else { &off };
+    // The value's line is a pixel lower than GPUI centres it: Avalonia centres the 32px `TextBox` in the box on whole
+    // pixels and its 17px line in that, 7.5px down, which layout rounding makes 8, so the line's top is 12px into the
+    // 40px box and its baseline at 25.6, drawn at 26; GPUI centres the input's 20px line at 10, baseline 25.1, drawn at
+    // 25 (#975 row 12: the reference's "3" at y 336..347 in a box at 321..360, ours at 335..346). Two pixels of padding
+    // above move GPUI's centre down one.
+    let text = div().flex_1().pt(px(2.0)).when(!enabled, |t| t.capture_any_mouse_down(|_, _, cx| cx.stop_propagation()));
+    let spinner = crate::text_menu::keeps_press(div().h_full().flex());
+    if look.text_border {
+        let up_button = spin_button(SharedString::from(format!("{id}-up")), true, up_on, p, up);
+        let down_button = spin_button(SharedString::from(format!("{id}-down")), false, down_on, p, down);
+        return frame.child(text.child(input)).child(spinner.child(up_button).child(down_button));
+    }
+    // Disabled, the box has neither border nor fill of its own: the text part is a rounded box of the disabled fill
+    // as wide as the enabled box's text part and its left border, and the spinner's buttons draw their own borders
+    // (measured on the C# Task settings > Image, #975 row 14: the text part 479..540 with 4px corners over the card's
+    // background, the spinner's top and bottom border from 540, its fill from 541).
+    let frame = frame.border_0().bg(gpui::transparent_black());
+    // The frame's border as laid out at the window's scale, for the disabled spinner's own edge.
+    let border = crate::border::width_at(TEXT_BOX_BORDER, crate::border::scale());
+    let button = |suffix: &str, up: bool| {
         div()
             .id(SharedString::from(format!("{id}-{suffix}")))
             .h_full()
@@ -887,25 +930,52 @@ pub fn number_box_spin(
             .when_some(look.fill, |b, fill| b.bg(hsla(fill)))
             .child(spinner_glyph(up, look.glyph))
     };
-    let (up_button, down_button) = if look.text_border {
-        // The 16px chevron is centred in the 33px after the button's left border, 8.5px in, which Avalonia's layout
-        // rounding puts at 9 (measured: 10px from the border's left edge) and GPUI's at 8: start it a pixel in.
-        (
-            button("up", true, up_on).w(px(34.0)).pl(px(1.0)).border_l_1().border_color(hsla(p.border)),
-            button("down", false, down_on).w(px(34.0)).pl(px(1.0)).border_l_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
-        )
-    } else {
-        // The frame has no border here: the buttons draw the spinner's own on the top, right and bottom. The chevrons
-        // start a pixel in, as above, so they stay where the enabled box has them.
-        (
-            button("up", true, false).w(px(34.0 - TEXT_BOX_BORDER)).pl(px(1.0)).border_t_1().border_b_1().border_color(hsla(p.border)),
-            button("down", false, false).w(px(34.0 + TEXT_BOX_BORDER)).pl(px(1.0)).border_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
-        )
-    };
-    let up_button = up_button.when(up_on, |b| b.hover(move |s| s.bg(hover)).on_click(up));
-    let down_button = down_button.when(down_on, |b| b.hover(move |s| s.bg(hover)).on_click(down));
-    let text = div().flex_1().when(!enabled, |t| t.capture_any_mouse_down(|_, _, cx| cx.stop_propagation()));
-    frame.child(text.child(input)).child(crate::text_menu::keeps_press(div().h_full().flex()).child(up_button).child(down_button))
+    // The frame has no border here: the buttons draw the spinner's own on the top, right and bottom. The chevrons
+    // start a pixel in, as in [`spin_button`], so they stay where the enabled box has them.
+    let up_button = button("up", true).w(px(34.0 - border)).pl(px(1.0)).scaled_border_t(1.0).scaled_border_b(1.0).border_color(hsla(p.border));
+    let down_button = button("down", false).w(px(34.0 + border)).pl(px(1.0)).scaled_border(1.0).border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0));
+    // The spinner starts a pixel left of the up button, under the text part's last column, with only its top and
+    // bottom border there: the text part's rounded corners show the background between them. The buttons' fill lies
+    // over the box's disabled fill (96 on dark), which the frame no longer draws.
+    let text = text.h_full().flex().flex_col().justify_center().rounded(px(4.0)).bg(hsla(p.control_background_disabled));
+    let edge = div().w(px(border)).h_full().flex_none().scaled_border_t(1.0).scaled_border_b(1.0).border_color(hsla(p.border));
+    let buttons = div().h_full().flex().rounded_tr(px(4.0)).rounded_br(px(4.0)).bg(hsla(p.control_background_disabled)).child(up_button).child(down_button);
+    frame.child(text.child(input)).child(spinner.ml(px(-border)).child(edge).child(buttons))
+}
+
+/// One of a `NumericUpDown`'s two spinner buttons (Fluent's `ButtonSpinner` `RepeatButton`s) in an enabled box's frame:
+/// 34px wide behind a 1px left border in [`Palette::border`], the down button (`up` false) with the box's rounded right
+/// corners, and Fluent's 16x8 chevron ([`spinner_glyph`]). `on` is whether it steps: false at its end of the range,
+/// while the box's text isn't a number it takes (`SetValidSpinDirection`) or when the box is disabled. An enabled
+/// button shows the box's fill with a `RepeatButtonForeground` chevron and Fluent's pointer-over fill, and runs `click`;
+/// one that isn't is filled and dimmed as [`number_spinner_look`] draws a disabled box's buttons and takes no press.
+/// Put both in a [`crate::text_menu::keeps_press`] row at the frame's right end, the frame without right padding.
+pub fn spin_button(
+    id: impl Into<gpui::ElementId>,
+    up: bool,
+    on: bool,
+    p: &Palette,
+    click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let look = number_spinner_look(on, p);
+    let hover = hsla(p.control_background_hover);
+    // The 16px chevron is centred in the 33px after the button's left border, 8.5px in, which Avalonia's layout
+    // rounding puts at 9 (measured: 10px from the border's left edge) and GPUI's at 8: start it a pixel in.
+    div()
+        .id(id)
+        .w(px(34.0))
+        .h_full()
+        .flex_none()
+        .pl(px(1.0))
+        .scaled_border_l(1.0)
+        .border_color(hsla(p.border))
+        .when(!up, |b| b.rounded_tr(px(4.0)).rounded_br(px(4.0)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when_some(look.fill, |b, fill| b.bg(hsla(fill)))
+        .child(spinner_glyph(up, look.glyph))
+        .when(on, |b| b.hover(move |s| s.bg(hover)).on_click(click))
 }
 
 /// Fluent's `ButtonSpinnerIncreaseButtonIcon` (`M0,9 L10,0 20,9 19,10 10,2 1,10 z`) and its decrease twin.
@@ -1006,7 +1076,8 @@ pub fn toggle_switch(
             content_text(div().mb(px(6.0)).flex())
                 .child(crate::rounded_text::rounded_text(header).report_hit_bounds(header_hit.clone())),
         )
-        .child(div().h(px(SWITCH_PILL.1 + 2.0 * SWITCH_ROW_MARGIN)).flex().items_center().child(pill))
+        // The pill under the template's 6px row, rounded on its own, as [`switch`] places it (#1087).
+        .child(div().h(px(SWITCH_PILL.1 + 2.0 * SWITCH_ROW_MARGIN)).child(pill.mt(px(crate::layout_round::round(SWITCH_ROW_MARGIN, crate::border::scale())))))
         // After the header and the pill, whose hitboxes and text it needs, and over the control's own hitbox.
         .child(SwitchDeadZones { header: header_hit })
         // The header takes the pointer too, so pointing at it or pressing it shows the switch's looks.
@@ -1161,7 +1232,7 @@ fn switch_track(on: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Di
         TrackFill::Color(c) => track.bg(hsla(c)),
     };
     let track = match rest.border {
-        Some(c) => track.border_1().border_color(hsla(c)),
+        Some(c) => track.scaled_border(1.0).border_color(hsla(c)),
         None => track,
     };
     let (over, pressed) = (switch_look(on, enabled, SwitchPointer::Over, p), switch_look(on, enabled, SwitchPointer::Pressed, p));
@@ -1270,6 +1341,7 @@ const KNOB_TRAVEL: f32 = 20.0;
 /// The knob (`SwitchKnobOn` and `SwitchKnobOff`, 10x10 ellipses in the middle of the 20x20 `PART_MovingKnobs`) and
 /// its distance from the pill's left and top edges at rest off.
 const KNOB_SIZE: f32 = 10.0;
+#[cfg(test)]
 const KNOB_INSET: f32 = (SWITCH_PILL.1 - KNOB_SIZE) / 2.0;
 /// `KnobsPanel_PointerMoved`: a press on the knob becomes a drag once the pointer is more than this far to either side.
 const KNOB_DRAG_THRESHOLD: f32 = 3.0;
@@ -1279,11 +1351,18 @@ fn knob_rest(on: bool) -> f32 {
     if on { KNOB_TRAVEL } else { 0.0 }
 }
 
-/// Whether a press at `point`, from the pill's top left, is on the knob at `left`. `PART_MovingKnobs` has no
-/// background, so only its ellipses take the pointer: a press on the track beside the knob is a plain click.
+/// [`on_knob_at`] at 100%.
+#[cfg(test)]
 fn on_knob(left: f32, point: (f32, f32)) -> bool {
-    let r = KNOB_SIZE / 2.0;
-    let (dx, dy) = (point.0 - (KNOB_INSET + left + r), point.1 - (KNOB_INSET + r));
+    on_knob_at(left, point, KNOB_INSET, KNOB_SIZE)
+}
+
+/// Whether a press at `point`, from the pill's top left, is on the knob at `left`, `size` across and `inset` from the
+/// pill's top and left edges as it is painted at the window's scale. `PART_MovingKnobs` has no background, so only its
+/// ellipses take the pointer: a press on the track beside the knob is a plain click.
+fn on_knob_at(left: f32, point: (f32, f32), inset: f32, size: f32) -> bool {
+    let r = size / 2.0;
+    let (dx, dy) = (point.0 - (inset + left + r), point.1 - (inset + r));
     dx * dx + dy * dy <= r * r
 }
 
@@ -1498,10 +1577,15 @@ impl Element for SwitchKnob {
         if sliding {
             window.request_animation_frame();
         }
-        let knob = Bounds::new(pill.origin + gpui::point(px(KNOB_INSET + left), px(KNOB_INSET)), gpui::size(px(KNOB_SIZE), px(KNOB_SIZE)));
-        // `PART_MovingKnobs`, the 20x20 square around the knob: [`on_knob`] decides the circle, edge included, which a
+        // Avalonia rounds the knob's size up to device pixels and centres it in the pill halves to even: 13 device pixels
+        // 6 in at 125%, 15 pixels 8 in at 150% (7.5), where a 10px knob 5px in fell a pixel high there (#1087).
+        let scale = window.scale_factor();
+        let knob_size = crate::layout_round::round_up(KNOB_SIZE, scale);
+        let inset = crate::layout_round::center(SWITCH_PILL.1, knob_size, scale);
+        let knob = Bounds::new(pill.origin + gpui::point(px(inset + left), px(inset)), gpui::size(px(knob_size), px(knob_size)));
+        // `PART_MovingKnobs`, the 20x20 square around the knob: [`on_knob_at`] decides the circle, edge included, which a
         // 10x10 hitbox would leave out at its right and bottom (a hitbox holds its origin but not its far edges). It
-        // stays where a press would start ([`on_knob`] tests the knob at rest) while the knob slides.
+        // stays where a press would start ([`on_knob_at`] tests the knob at rest) while the knob slides.
         let hit_left = if state.read(cx).press.is_some() { left } else { knob_rest(on) };
         let panel = Bounds::new(pill.origin + gpui::point(px(hit_left), px(0.0)), gpui::size(px(SWITCH_PILL.1), px(SWITCH_PILL.1)));
         let hitbox = (enabled && self.drag.is_some()).then(|| window.insert_hitbox(panel, HitboxBehavior::Normal));
@@ -1509,10 +1593,12 @@ impl Element for SwitchKnob {
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), frame: &mut KnobFrame, window: &mut Window, _: &mut App) {
-        window.paint_quad(gpui::fill(frame.knob, hsla(self.color)).corner_radii(Corners::all(px(KNOB_SIZE / 2.0))));
+        window.paint_quad(gpui::fill(frame.knob, hsla(self.color)).corner_radii(Corners::all(frame.knob.size.height / 2.0)));
         let (Some(hitbox), Some((toggle, clicks))) = (frame.hitbox.clone(), self.drag.clone()) else { return };
         let on = self.on;
         let origin = frame.pill.origin;
+        // The knob as painted at this scale ([`KnobFrame::knob`]), for where a press starts a drag.
+        let (inset, size) = (f32::from(frame.knob.origin.y - origin.y), f32::from(frame.knob.size.height));
         window.on_mouse_event({
             let (state, clicks) = (frame.state.clone(), clicks.clone());
             move |e: &MouseDownEvent, phase, window, cx| {
@@ -1530,7 +1616,7 @@ impl Element for SwitchKnob {
                     return;
                 }
                 let at = e.position - origin;
-                if on_knob(knob_rest(on), (f32::from(at.x), f32::from(at.y))) {
+                if on_knob_at(knob_rest(on), (f32::from(at.x), f32::from(at.y)), inset, size) {
                     // The switch still takes the press as a click would (focus, and the click if it doesn't become a drag).
                     state.update(cx, |s, _| s.press = Some((KnobPress::new(on, f32::from(e.position.x)), e.clone())));
                 }
@@ -1666,20 +1752,30 @@ fn switch_with(
     let (_, top, empty_width, area_height) = layout.area;
     let toggle: SwitchToggle = Rc::new(on_click);
     let clicks = Rc::new(SwitchClicks::default());
+    // The pill is in the template Grid's middle row, under a 6px row that Avalonia rounds on its own (halves to even):
+    // 8 device pixels down at 125%, 9 at 150%, where centring it in the 22px area under its 5px margin gave 7 and 8
+    // (#1087). The area keeps its own rounded margin.
+    let scale = crate::border::scale();
+    let pill_top = crate::layout_round::round(SWITCH_ROW_MARGIN, scale) - crate::layout_round::round(top, scale);
+    let pill = div()
+        .flex_none()
+        .h(px(area_height))
+        .mr(px(SWITCH_CONTENT_GAP))
+        .child(drag_pill(on, enabled, p, toggle.clone(), clicks.clone()).mt(px(pill_top)));
     let area = crate::a11y::switch(div().id(id), name, on)
         .flex_none()
         .h(px(area_height))
         .flex()
         .items_center()
         .group(SWITCH_GROUP)
-        .child(drag_pill(on, enabled, p, toggle.clone(), clicks.clone()).mr(px(SWITCH_CONTENT_GAP)))
+        .child(pill)
         .map(|d| match content {
             Some(content) => d.child(content),
             None => d.w(px(empty_width)),
         })
         .when(enabled, |d| d.cursor_pointer().on_click(click_unless_dragged(toggle, clicks)))
         .map(|d| crate::focus::tab_stop(d, enabled, p));
-    div().flex_none().h(px(layout.size.1)).py(px(top)).flex().child(area)
+    div().flex_none().h(px(layout.size.1)).pt(px(crate::layout_round::round(top, scale))).flex().child(area)
 }
 
 /// A `*,Auto` row of normal text and a `ToggleSwitch` with empty On and Off content on the right (`<Grid
@@ -1700,6 +1796,35 @@ pub fn switch_row(
         .items_center()
         .child(div().flex_1().font_weight(FontWeight::NORMAL).child(label.clone()))
         .child(switch(id, label, on, enabled, p, on_click))
+}
+
+/// [`switch_row`] in a row `row` high (a `MinHeight` rounded up to device pixels), with the text (one line of
+/// `text_size`) and the switch each centred in it as Avalonia centres them, halves to even in its own arithmetic
+/// ([`crate::layout_round::center`]): at 125% the 40 device pixel switch goes 1 pixel down a 43 pixel row, where GPUI's
+/// flex centring left it at the top (OCR's options, #1087).
+#[allow(clippy::too_many_arguments)]
+pub fn switch_row_in(
+    row: f32,
+    text_size: f32,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    enabled: bool,
+    p: &Palette,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Div {
+    let label: SharedString = label.into();
+    let scale = crate::border::scale();
+    let line = text_block_line_scaled(text_size);
+    let switch_height = crate::layout_round::round_up(switch_layout(0.0).size.1, scale);
+    let center = |child: f32| px(crate::layout_round::center(row, child, scale));
+    div()
+        .flex()
+        .items_start()
+        .h(px(row))
+        // `TextTrimming="CharacterEllipsis"`: one line, cut with an ellipsis.
+        .child(div().flex_1().min_w_0().h(px(line)).mt(center(line)).font_weight(FontWeight::NORMAL).truncate().child(label.clone()))
+        .child(switch(id, label, on, enabled, p, on_click).mt(center(switch_height)))
 }
 
 #[cfg(test)]
@@ -1723,9 +1848,10 @@ mod tests {
 
     #[test]
     fn the_focused_border_covers_the_frames_border_as_gpui_lays_it_out() {
-        // GPUI snaps a 1px border to whole device pixels, ties toward zero: 1 at 100%, 125% and 150%, 2 at 200%,
-        // 2 at 250%. The focused border grows by that much, so it covers the frame's edge and no more.
-        for (scale, device) in [(1.0, 1.0), (1.25, 1.0), (1.5, 1.0), (2.0, 2.0), (2.5, 2.0), (3.0, 3.0)] {
+        // The frame's `scaled_border(1.0)` is whole device pixels, halves to even as Avalonia rounds it: 1 at 100% and
+        // 125%, 2 at 150%, 175%, 200% and 250%. The focused border grows by that much, so it covers the frame's edge
+        // and no more.
+        for (scale, device) in [(1.0, 1.0), (1.25, 1.0), (1.5, 2.0), (1.75, 2.0), (2.0, 2.0), (2.5, 2.0), (3.0, 3.0)] {
             assert!((laid_out_border(1.0, scale) * scale - device).abs() < 1e-5, "{scale}");
         }
     }
@@ -1819,6 +1945,17 @@ mod tests {
         // Light: the same brushes over black.
         let light = number_spinner_look(false, &Palette::light());
         assert_eq!((light.fill.map(|f| (f.r, f.a)), light.glyph), (Some((0, 0x33)), Palette::light().text_disabled));
+    }
+
+    #[test]
+    fn a_check_mark_is_fluents_white_when_disabled_in_both_themes() {
+        for p in [Palette::dark(), Palette::light()] {
+            assert_eq!(check_glyph(false, true, &p), None);
+            assert_eq!(check_glyph(false, false, &p), None);
+            assert_eq!(check_glyph(true, true, &p), Some(p.accent_foreground));
+            // #975 row 13: it was #87FFFFFF on dark, 155 over 56 where the reference draws 243.
+            assert_eq!(check_glyph(true, false, &p), Some(Rgba8::argb(0xFFFFFFFF)));
+        }
     }
 
     #[test]
@@ -1989,6 +2126,9 @@ mod tests {
     fn only_a_press_on_the_knob_starts_a_drag() {
         // The knob is a 10px circle; a press on the track beside it is a click, however far it then moves: off,
         // pressed 3px right of the knob and dragged left, it turns on when released over the switch.
+        // At 125% the knob is painted 13 device pixels across, 6 in: a press at (8, 17) device pixels is on it.
+        assert!(on_knob_at(0.0, (8.0 / 1.25, 17.0 / 1.25), 6.0 / 1.25, 13.0 / 1.25));
+        assert!(!on_knob(0.0, (8.0 / 1.25, 17.0 / 1.25)));
         assert!(on_knob(0.0, (15.0, 10.0)));
         assert!(on_knob(0.0, (10.0, 5.0)));
         assert!(!on_knob(0.0, (18.0, 10.0)));

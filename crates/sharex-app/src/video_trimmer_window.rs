@@ -8,6 +8,7 @@
 //! Space plays or pauses, comma and period step a frame.
 
 use sharex_ui::tooltip::TooltipExt as _;
+use sharex_ui::fonts::TextFont as _;
 use crate::trimmer_timeline::{self, Cell, Drag, TimelineHost, TimelineModel, CELLS};
 use crate::video_thumbnailer_window::{heading, row_label, tool_panel};
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -34,7 +35,7 @@ const POLL: Duration = Duration::from_millis(8);
 /// `TaskHelpers.OpenVideoTrimmer(taskSettings, inputFilePath)`: a new window, loading `file` when given.
 pub fn show(file: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
     // Width 900, Height 720, MinWidth 760, MinHeight 620, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(720.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(720.0)), cx);
     let title = SharedString::from(tr(t::VideoTrimmer_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -404,7 +405,7 @@ impl VideoTrimmerWindow {
         if !self.can_browse() {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::VideoTrimmer_Open).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::trimmer_video_types()).title(tr(t::VideoTrimmer_Open)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             if let Some(path) = paths.into_iter().next() {
@@ -593,7 +594,7 @@ impl VideoTrimmerWindow {
             .w(px(40.0))
             .flex_none()
             .child(button_icon(key, 13.0, false, enabled, p))
-            .tip(tip)
+            .button_tip_if_enabled(enabled, tip)
     }
 
     fn time_field(&self, state: &Entity<InputState>, name: &'static str, enabled: bool, p: &Palette) -> AnyElement {
@@ -622,7 +623,7 @@ impl VideoTrimmerWindow {
             .when(!enabled, |d| d.opacity(0.5))
             .child(sharex_ui::form::radio_glyph(checked, "vtr-mode", p))
             .child(label)
-            .tip(hint)
+            .tip_if_enabled(enabled, hint)
             .when(enabled, |d| {
                 d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     this.precise = precise;
@@ -659,6 +660,7 @@ impl TimelineHost for VideoTrimmerWindow {
 
 impl Render for VideoTrimmerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         self.poll(window, cx);
         self.drawn = self.player.as_ref().map_or(0, Player::version);
         let theme = Theme::get(cx).clone();
@@ -674,14 +676,17 @@ impl Render for VideoTrimmerWindow {
             .flex_none()
             .gap(px(8.0))
             .child(button_icon(i::FOLDER_OPEN, 13.0, false, can_browse, &p))
-            .child(div().font_family(theme.font_family).child(open_label))
+            .child(div().text_font(theme.font_family).child(open_label))
             .when(can_browse, |d| d.on_click(cx.listener(|this, _, w, cx| this.browse(w, cx))));
         let video_panel = tool_panel(&p)
             .flex()
             .items_center()
             .gap(px(12.0))
             .child(heading(tr(t::VideoThumbnailerWindow_Video), &p).flex_none())
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(path_text))
+            .child(
+                // `ToolTip.Tip="{Binding InputFilePath}"`: the whole path, once a file is open.
+                div().id("vtr-path").flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).when_some(self.input.as_ref(), |d, path| d.tip(path.display().to_string())).child(path_text),
+            )
             .child(open);
 
         // The preview.
@@ -826,7 +831,7 @@ impl Render for VideoTrimmerWindow {
             .flex_none()
             .gap(px(8.0))
             .child(button_icon(if self.exporting { i::CLOSE } else { i::SCISSORS }, 13.0, false, primary_enabled, &p))
-            .child(div().font_family(theme.font_family).child(primary_label))
+            .child(div().text_font(theme.font_family).child(primary_label))
             .when(primary_enabled, |d| {
                 d.on_click(cx.listener(|this, _, w, cx| {
                     if this.exporting {
@@ -858,7 +863,7 @@ impl Render for VideoTrimmerWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

@@ -486,7 +486,7 @@ impl PixelEditorWindow {
     /// spacing, frame duration and whether to skip empty cells; Import opens the frames as a new sprite with the
     /// sheet's colours as its palette when it has 256 or fewer.
     pub(crate) fn import_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_open_paths(false, window, cx, |v, paths, window, cx| {
+        self.pick_open_paths(s::Command_ImportSheet, false, crate::file_pickers::image_types(), window, cx, |v, paths, window, cx| {
             if let Some(path) = paths.into_iter().next() {
                 v.import_sheet_dialog(path, window, cx);
             }

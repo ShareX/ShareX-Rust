@@ -2,6 +2,7 @@
 //! the key combination pressed in it; a gesture moves away from any other command that had it; Use Defaults; OK
 //! keeps the gestures that differ from the defaults.
 
+use sharex_ui::border::ScaledBorder;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -251,12 +252,13 @@ impl ShortcutsView {
 
 impl Render for ShortcutsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
         let term = self.filter.read(cx).value().to_string();
         let filter_focused = gpui::Focusable::focus_handle(self.filter.read(cx), cx).is_focused(window);
         let field = |focused: bool| {
             div().h(px(22.0)).rounded(px(2.0)).bg(hsla(c::FIELD)).text_color(hsla(c::TEXT)).flex().items_center().map(move |d| {
-                if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)) }
+                if focused { d.scaled_border(2.0).border_color(hsla(accent)).px(px(4.0)) } else { d.scaled_border(1.0).border_color(hsla(c::FIELD_BORDER)).px(px(5.0)) }
             })
         };
         let search = field(filter_focused).w_full().flex_none().child(sharex_ui::text_menu::input(

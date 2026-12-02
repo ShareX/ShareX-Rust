@@ -1,6 +1,7 @@
 //! The Shortcuts dialog (`ShortcutsDialog`): every tool and command with its shortcut; the commands' can be changed,
 //! and Reset puts them all back. OK keeps those that differ from the standard ones and parse.
 
+use sharex_ui::border::ScaledBorder;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -149,6 +150,7 @@ impl ShortcutsView {
 
 impl Render for ShortcutsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
         let rows: Vec<AnyElement> = self
             .rows
@@ -167,7 +169,7 @@ impl Render for ShortcutsView {
                         .text_color(hsla(c::TEXT))
                         .flex()
                         .items_center()
-                        .map(|d| if focused { d.border_2().border_color(hsla(accent)).px(px(4.0)) } else { d.border_1().border_color(hsla(c::FIELD_BORDER)).px(px(5.0)) })
+                        .map(|d| if focused { d.scaled_border(2.0).border_color(hsla(accent)).px(px(4.0)) } else { d.scaled_border(1.0).border_color(hsla(c::FIELD_BORDER)).px(px(5.0)) })
                         .child(sharex_ui::text_menu::input(
                             gpui::component::Sizable::with_size(sharex_ui::fields::input(input), gpui::component::Size::XSmall).h(px(16.0)),
                             input,

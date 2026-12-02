@@ -11,10 +11,14 @@
 //! | [`wayland::wlr_screencopy`] | `wlr-screencopy-unstable-v1` | Sway, Hyprland, river, labwc, Wayfire |
 //! | [`wayland::hyprland_ipc`] | Hyprland's IPC socket, for the pointer position only | Hyprland |
 //! | [`wayland::kwin`] | `org.kde.KWin.ScreenShot2` | KDE Plasma, outside a sandbox |
+//! | [`wayland::xdg_output`] | the registry check that keeps xcap's libwayshot from panicking | Wayland |
 //! | [`wayland::portal`] | xdg-desktop-portal ScreenCast and Screenshot | every desktop, the universal fallback |
 //!
 //! Rule: a module is named after a protocol or an interface, never after a distribution. A compositor gets its own
 //! module only when it has an interface nobody else has, as KDE does.
+//!
+//! `wallpaper.rs` here, the desktop wallpaper for the editor's background, is declared in `sys/mod.rs` instead, so its
+//! parsers are built and tested on every system.
 
 pub(crate) mod wayland;
 pub(crate) mod x11;
@@ -23,6 +27,16 @@ use crate::{DirectCapture, MonitorInfo};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
+
+/// Why xcap's monitor calls would panic in this session ([`wayland::xdg_output`]), or `None` when they are safe.
+pub(crate) fn xcap_unsupported() -> Option<String> {
+    wayland::xdg_output::xcap_unsupported()
+}
+
+/// [`wayland::xdg_output::fallback_monitors`]: `wl_output` monitor info when xcap would panic, `None` otherwise.
+pub(crate) fn fallback_monitors() -> Option<anyhow::Result<Vec<MonitorInfo>>> {
+    wayland::xdg_output::fallback_monitors()
+}
 
 /// The monitors' pixels without xcap (wlr-screencopy), with the pointer read from Hyprland meanwhile. `None` when
 /// this session cannot (not Wayland, no screencopy, the outputs do not fit xcap's monitors, or

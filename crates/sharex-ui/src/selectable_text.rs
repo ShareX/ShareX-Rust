@@ -22,6 +22,7 @@
 
 use crate::{
     focus,
+    line_text::{LineText, LineTextLayout},
     hsla,
     flyout::{FlyoutEntry, FlyoutMenu},
     Theme,
@@ -29,7 +30,7 @@ use crate::{
 use gpui::{
     div, point, prelude::FluentBuilder, px, App, AppContext, ClipboardItem, Bounds, Context, CursorStyle, Div, DispatchPhase, Entity, MouseDownEvent, WeakEntity, FocusHandle, HighlightStyle,
     InteractiveElement, KeyDownEvent, Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, TextLayout, Window,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
 };
 use std::{ops::Range, rc::Rc};
 
@@ -474,66 +475,77 @@ pub fn outward(left: f32, top: f32, right: f32, bottom: f32) -> (f32, f32, f32, 
 
 /// The rectangles the selected bytes `range` cover (`TextLayout.HitTestTextRange`): one per row they touch, from the
 /// first selected character to the end of the last, `height` tall from the row's top. A row's line break is not drawn.
-fn selection_rects(layout: &TextLayout, range: Range<usize>, height: f32) -> Vec<Bounds<Pixels>> {
-    let bounds = layout.bounds();
-    let line_height = layout.line_height();
-    let mut rects = Vec::new();
-    let mut top = bounds.top();
-    let mut line_start = 0;
-    for line in layout.line_layouts() {
-        let unwrapped = &line.unwrapped_layout;
-        let mut rows = vec![0];
-        rows.extend(line.wrap_boundaries.iter().map(|b| unwrapped.runs[b.run_ix].glyphs[b.glyph_ix].index));
-        for (r, &row_start) in rows.iter().enumerate() {
-            let row_end = rows.get(r + 1).copied().unwrap_or(line.len());
-            let start = range.start.max(line_start + row_start);
-            let end = range.end.min(line_start + row_end);
-            if start < end {
-                let origin = unwrapped.x_for_index(row_start);
-                let left = bounds.left() + unwrapped.x_for_index(start - line_start) - origin;
-                let right = bounds.left() + unwrapped.x_for_index(end - line_start) - origin;
-                let y = top + line_height * r as f32;
-                let (l, t, r, b) = outward(f32::from(left), f32::from(y), f32::from(right), f32::from(y) + height);
-                rects.push(Bounds::from_corners(point(px(l), px(t)), point(px(r), px(b))));
+fn selection_rects(layout: &LineTextLayout, range: Range<usize>, height: f32) -> Vec<Bounds<Pixels>> {
+    layout
+        .with(|bounds, line_height, lines| {
+            let mut rects = Vec::new();
+            let mut top = bounds.top();
+            let mut line_start = 0;
+            for line in lines {
+                let unwrapped = &line.unwrapped_layout;
+                let mut rows = vec![0];
+                rows.extend(line.wrap_boundaries.iter().map(|b| unwrapped.runs[b.run_ix].glyphs[b.glyph_ix].index));
+                for (r, &row_start) in rows.iter().enumerate() {
+                    let row_end = rows.get(r + 1).copied().unwrap_or(line.len());
+                    let start = range.start.max(line_start + row_start);
+                    let end = range.end.min(line_start + row_end);
+                    if start < end {
+                        let origin = unwrapped.x_for_index(row_start);
+                        let left = bounds.left() + unwrapped.x_for_index(start - line_start) - origin;
+                        let right = bounds.left() + unwrapped.x_for_index(end - line_start) - origin;
+                        let y = top + px(crate::line_text::row_top(r, f32::from(line_height)));
+                        let (l, t, r, b) = outward(f32::from(left), f32::from(y), f32::from(right), f32::from(y) + height);
+                        rects.push(Bounds::from_corners(point(px(l), px(t)), point(px(r), px(b))));
+                    }
+                }
+                top += line.size(line_height).height;
+                line_start += line.len() + 1;
             }
-        }
-        top += line.size(line_height).height;
-        line_start += line.len() + 1;
-    }
-    rects
+            rects
+        })
+        .unwrap_or_default()
 }
 
 /// The byte index of the character boundary nearest to `position` (`TextLayout.HitTestPoint`): on the line under it,
 /// the first line above the text and the last one below it.
-fn index_at(layout: &TextLayout, position: Point<Pixels>) -> usize {
-    let bounds = layout.bounds();
-    let line_height = layout.line_height();
-    let lines = layout.line_layouts();
-    let mut top = bounds.top();
-    let mut start = 0;
-    for (i, line) in lines.iter().enumerate() {
-        let height = line.size(line_height).height;
-        if position.y < top + height || i + 1 == lines.len() {
-            let y = (position.y - top).min(height - px(0.5)).max(px(0.0));
-            let index = match line.closest_index_for_position(point(position.x - bounds.left(), y), line_height) {
-                Ok(i) | Err(i) => i,
-            };
-            return start + index.min(line.len());
-        }
-        top += height;
-        start += line.len() + 1;
-    }
-    0
+fn index_at(layout: &LineTextLayout, position: Point<Pixels>) -> usize {
+    layout
+        .with(|bounds, line_height, lines| {
+            let mut top = bounds.top();
+            let mut start = 0;
+            for (i, line) in lines.iter().enumerate() {
+                let height = line.size(line_height).height;
+                if position.y < top + height || i + 1 == lines.len() {
+                    let y = (position.y - top).min(height - px(0.5)).max(px(0.0));
+                    let index = match line.closest_index_for_position(point(position.x - bounds.left(), y), line_height) {
+                        Ok(i) | Err(i) => i,
+                    };
+                    return start + index.min(line.len());
+                }
+                top += height;
+                start += line.len() + 1;
+            }
+            0
+        })
+        .unwrap_or(0)
 }
 
 /// A `SelectableTextBlock` showing `text`, kept across frames under `id` (unique in its view). Style it as the label
 /// it replaces (size, line height, weight, colour, flex); the text wraps as that label's did.
 pub fn selectable_text(id: impl Into<SharedString>, text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-    build(id.into(), text.into(), None, window, cx)
+    build(id.into(), text.into(), None, false, window, cx)
 }
 
-/// A [`selectable_text`] that also runs `on_click` when a single left click is released on it without having selected
-/// anything, so dragging over it still selects. For a value drawn as a link: the Metadata window's URLs (D041).
+/// A [`selectable_text`] whose lines are the line height apart without rounding it to device pixels, as Avalonia's
+/// `TextLayout` places them ([`crate::line_text`]), and whose height is rounded up once. For a `TextBlock` with the
+/// font's own line spacing (no `LineHeight`), such as the message box's text.
+pub fn selectable_text_exact_lines(id: impl Into<SharedString>, text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    build(id.into(), text.into(), None, true, window, cx)
+}
+
+/// A [`selectable_text_exact_lines`] that also runs `on_click` when a single left click is released on it without having
+/// selected anything, so dragging over it still selects. For a value drawn as a link: the Metadata window's URLs (D041),
+/// a `SelectableTextBlock` with the font's own line spacing.
 pub fn selectable_link(
     id: impl Into<SharedString>,
     text: impl Into<SharedString>,
@@ -541,7 +553,7 @@ pub fn selectable_link(
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    build(id.into(), text.into(), Some(Rc::new(on_click)), window, cx)
+    build(id.into(), text.into(), Some(Rc::new(on_click)), true, window, cx)
 }
 
 /// Whether a left release runs the click action: the press was a plain single click and nothing is selected.
@@ -552,7 +564,7 @@ pub fn runs_click(plain_click: bool, selection: &Selection) -> bool {
 /// What a link does on a plain click.
 type ClickAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
-fn build(id: SharedString, text: SharedString, on_click: Option<ClickAction>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+fn build(id: SharedString, text: SharedString, on_click: Option<ClickAction>, exact: bool, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let state = window.use_keyed_state(SharedString::from(format!("{id}-selection")), cx, SelectableTextState::new);
     let focused = state.read(cx).focus.is_focused(window);
     state.update(cx, |s, _| {
@@ -567,7 +579,7 @@ fn build(id: SharedString, text: SharedString, on_click: Option<ClickAction>, wi
     };
 
     // The selected text in `SelectionForegroundBrush`; its background is painted under the text, below.
-    let mut styled = StyledText::new(text.clone());
+    let mut styled = LineText::new(text.clone()).exact(exact);
     if !range.is_empty() {
         let highlight = HighlightStyle { color: Some(hsla(p.accent_foreground)), ..Default::default() };
         styled = styled.with_highlights([(range.clone(), highlight)]);
@@ -579,10 +591,11 @@ fn build(id: SharedString, text: SharedString, on_click: Option<ClickAction>, wi
         gpui::canvas(
             |_, _, _| {},
             move |_, _, window, _| {
-                // Avalonia rounds a TextBlock line up to whole pixels (Segoe UI 13px: 17.3 to 18), where GPUI rounds
-                // it to the nearest, so a row's rectangle is as tall as the C# one.
+                // A row's rectangle is a TextBlock line tall, rounded outward to whole pixels: Segoe UI 13px's 17.3 to
+                // 18, where `StyledText` rounds the line to the nearest (17).
                 let style = window.text_style();
-                let height = f32::from(style.line_height.to_pixels(style.font_size, window.rem_size())).ceil();
+                let height = f32::from(style.line_height.to_pixels(style.font_size, window.rem_size()));
+                let height = if exact { height } else { height.ceil() };
                 for rect in selection_rects(&layout, range, height) {
                     window.paint_quad(gpui::fill(rect, brush));
                 }

@@ -3,10 +3,12 @@
 //! their colors and release crosshairs, the circle or the ripple settings, and Auto activate. Every change is stored
 //! at once and reaches a running highlighter (`RefreshOptions`).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FontWeight, InteractiveElement,
+    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use sharex_core::drawing::DColor;
@@ -14,7 +16,11 @@ use sharex_core::settings::{MouseHighlightMode, MouseHighlighterOptions};
 use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// `ColorView IsAlphaEnabled="True" IsAlphaVisible="True"` in the `Button`'s `Flyout`
+/// (`MouseHighlighterSettingsControl.cs:137`, `:152`); it has no screen color picker.
+const COLOR_PICKER: ColorPickerKind = ColorPickerKind::FlyoutView;
 use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::numeric::{Decimal, NumberBox};
 use sharex_ui::{combo, fields, form, hsla, icon, Theme};
@@ -245,8 +251,7 @@ impl MouseHighlighterSettings {
             cx.notify();
             return;
         }
-        // `ColorView IsAlphaEnabled="True" IsAlphaVisible="True"`, which has no screen color picker.
-        let picker = cx.new(|cx| ColorPicker::new(target.get(&(self.get)(cx)), window, cx).without_eyedropper());
+        let picker = cx.new(|cx| ColorPicker::new(target.get(&(self.get)(cx)), window, cx).kind(COLOR_PICKER));
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, _, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 this.change(|o| target.set(o, c), cx);
@@ -264,7 +269,7 @@ impl MouseHighlighterSettings {
             .h(px(40.0))
             .flex()
             .items_center()
-            .child(div().w(px(28.0)).h(px(20.0)).border_1().border_color(hsla(Rgba8::rgb(0x808080))).bg(hsla(color)))
+            .child(div().w(px(28.0)).h(px(20.0)).scaled_border(1.0).border_color(hsla(Rgba8::rgb(0x808080))).bg(hsla(color)))
             .when(enabled, |d| d.on_click(cx.listener(move |this, e, window, cx| this.toggle_picker(target, e, window, cx))));
         let mut el = div().relative().flex().child(button);
         if let Some(open) = self.picker.as_ref().filter(|o| o.target == target) {
@@ -291,7 +296,7 @@ impl MouseHighlighterSettings {
                                 .id(SharedString::from(format!("{}-popup", target.key())))
                                 .occlude()
                                 .bg(hsla(p.control_background))
-                                .border_1()
+                                .scaled_border(1.0)
                                 .border_color(hsla(p.border))
                                 .rounded(px(4.0))
                                 .p(px(8.0))
@@ -324,7 +329,7 @@ impl MouseHighlighterSettings {
         // `CheckBox` hands its content (measured on the C# page of a hotkey that takes the default tools settings: 216
         // dark, where a check box with a string label greys to 124). A plain `CheckBox` has no margin.
         let font = Theme::get(cx).font_family;
-        let label_el = div().font_family(font).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(label);
+        let label_el = div().text_font(font).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(label);
         sharex_ui::a11y::name(
             form::check_box_with(id, label_el, value, enabled, p, move |on, _, cx| {
                 let _ = view.update(cx, |this, cx| this.change(|o| f(o, on), cx));
@@ -388,8 +393,8 @@ impl MouseHighlighterSettings {
         let trigger = sharex_ui::a11y::name(form::fluent_combo_box_with("mh-mode", None, text, 0.0, enabled, self.mode_open, p), tr(t::MouseHighlighter_Mode))
             .w_full()
             .h(px(CONTROL_HEIGHT))
-            .pl(px(COMBO_PADDING - form::COMBO_BORDER))
-            .pr(px(COMBO_PADDING - form::COMBO_BORDER))
+            .pl(px(COMBO_PADDING - form::combo_border()))
+            .pr(px(COMBO_PADDING - form::combo_border()))
             .when(enabled, |d| {
                 d.on_click(cx.listener(|this, e, _, cx| {
                     if sharex_ui::dismiss::just_closed("mh-mode", e) {
@@ -442,6 +447,7 @@ fn clamp(o: &mut MouseHighlighterOptions) {
 
 impl Render for MouseHighlighterSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let p = Theme::get(cx).palette.clone();
         // The boxes show the options as `Validate` leaves them, as when the control was made.
         let mut o = (self.get)(cx);
@@ -563,7 +569,8 @@ pub struct MouseHighlighterWindow {
 }
 
 impl Render for MouseHighlighterWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let active = crate::mouse_highlighter::is_active(cx);
@@ -576,7 +583,7 @@ impl Render for MouseHighlighterWindow {
         }));
         let tip = div()
             .p(px(12.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(6.0))
             .bg(hsla(p.background_panel))
@@ -587,7 +594,7 @@ impl Render for MouseHighlighterWindow {
             .id("mouse-highlighter-window")
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -613,7 +620,7 @@ pub fn show(cx: &mut App) {
         return;
     }
     // Width 620, Height 690, MinWidth 520, MinHeight 460, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(620.0), px(690.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(620.0), px(690.0)), cx);
     let title = SharedString::from(format!("ShareX - {}", tr(t::MouseHighlighter_Title)));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -642,6 +649,11 @@ pub fn show(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_picker_has_alpha_and_no_eyedropper() {
+        assert!(COLOR_PICKER.has_alpha() && !COLOR_PICKER.has_eyedropper() && COLOR_PICKER.in_button_flyout());
+    }
 
     #[test]
     fn numbers_keep_their_ranges_and_formats() {

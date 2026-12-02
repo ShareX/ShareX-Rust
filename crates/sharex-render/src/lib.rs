@@ -1,7 +1,8 @@
 //! CPU rendering of annotations with tiny-skia.
 //!
 //! The same code renders the live editor view (a viewport of the image at the current zoom) and exports
-//! (the whole image at 1:1), so what the user sees is what gets saved.
+//! (the whole image at 1:1), so what the user sees is what gets saved. On screen, large image fills run on the render
+//! thread pool, which can put a scaled image a level apart in a few pixels; exports are drawn in one piece.
 
 pub mod emoji;
 pub mod background;
@@ -10,6 +11,8 @@ pub mod scan;
 pub mod shapes;
 pub mod sk_canvas;
 pub mod sk_path;
+pub mod sk_shader;
+pub mod sk_stroke;
 mod sys;
 pub mod text;
 
@@ -63,7 +66,42 @@ pub struct Renderer {
     interacting: Option<Uuid>,
     /// Whole-image effect copies for dragging (`CreateInteractionCacheBitmap`), newest last.
     interaction: Vec<(EffectKey, Arc<Pixmap>)>,
+    /// Drawing for an export (`flatten`): every fill in one piece. On screen, large image fills run in bands on the
+    /// render thread pool, which can put a scaled image a level apart in a few pixels.
+    exact: bool,
+    /// Text laid out as glyph outlines, newest last, so text that is only moved, recolored or scrolled is not laid out
+    /// again.
+    outlines: Vec<(OutlineKey, Arc<text::TextOutline>)>,
+    /// Strokes made into paths to fill, newest last, by the path, the stroke and the transform's scale and rotation, so
+    /// a shape or text drawn again while the view scrolls isn't stroked again.
+    strokes: Vec<(StrokeKey, Arc<StrokeOutline>)>,
 }
+
+/// What a [`StrokeOutline`] depends on: the path, the stroke and the transform's `[sx, kx, ky, sy]`.
+struct StrokeKey {
+    path: Path,
+    stroke: tiny_skia::Stroke,
+    linear: [u32; 4],
+}
+
+/// How many stroke outlines are kept.
+const STROKES: usize = 32;
+
+/// What a text outline depends on.
+#[derive(Clone, PartialEq)]
+struct OutlineKey {
+    text: String,
+    family: String,
+    /// Font size and wrap width bits.
+    size: u32,
+    max_width: Option<u32>,
+    bold: bool,
+    italic: bool,
+    align: text::LineAlign,
+}
+
+/// How many text outlines are kept.
+const OUTLINES: usize = 64;
 
 /// The settings that make an effect's whole-image copy (`GetInteractionCacheKey`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -89,6 +127,31 @@ impl EffectKey {
 
 /// How many whole-image effect copies are kept: each is as large as the image.
 const INTERACTION_COPIES: usize = 3;
+
+/// The whole image with the effect `key` applied, as drawn while the effect is dragged (`CreateInteractionCacheBitmap`).
+/// A spotlight's surroundings start from `blurred`, the image already blurred by its blur, when given. It holds no
+/// renderer, so it can be made on another thread.
+pub fn effect_copy(source: &Pixmap, key: EffectKey, blurred: Option<&Pixmap>) -> Pixmap {
+    match key {
+        EffectKey::Blur(sigma) => gaussian_blur(source, sigma as f32 / 100.0),
+        EffectKey::Pixelate(amount) => pixelate(source, amount as f32 / 100.0),
+        EffectKey::Highlight(color) => highlight(source, color),
+        EffectKey::SpotlightOutside { blur, darken } => {
+            let mut p = match blurred {
+                Some(b) => b.clone(),
+                None if blur > 0 => gaussian_blur(source, blur as f32 / 100.0),
+                None => source.clone(),
+            };
+            p.fill_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, p.width() as f32, p.height() as f32).unwrap(), &solid(Rgba8::BLACK.with_alpha(darken)), Transform::identity(), None);
+            p
+        }
+    }
+}
+
+/// The key of a whole-image blur by `sigma`.
+fn blur_key(sigma: f32) -> u32 {
+    (sigma * 100.0) as u32
+}
 
 /// Where and how to draw.
 #[derive(Clone, Copy, Debug)]
@@ -155,14 +218,73 @@ impl Renderer {
         Some(p)
     }
 
+    /// `text` in `style` laid out as glyph outlines, wrapped at `max_width`: cached, as laying out a line of text takes
+    /// about as long as filling it (0.45 ms for 43 characters at 48 px, measured).
+    fn outline(&mut self, text: &str, style: &sharex_annotate::TextStyle, max_width: Option<f32>, align: text::LineAlign) -> Arc<text::TextOutline> {
+        let key = OutlineKey {
+            text: text.to_string(),
+            family: style.font_family.clone(),
+            size: style.font_size.to_bits(),
+            max_width: max_width.map(f32::to_bits),
+            bold: style.bold,
+            italic: style.italic,
+            align,
+        };
+        if let Some(i) = self.outlines.iter().position(|(k, _)| *k == key) {
+            let entry = self.outlines.remove(i);
+            let outline = entry.1.clone();
+            self.outlines.push(entry);
+            return outline;
+        }
+        let outline = Arc::new(text::engine().lock().unwrap().outline(&text_spec(text, style), max_width, align));
+        if self.outlines.len() >= OUTLINES {
+            self.outlines.remove(0);
+        }
+        self.outlines.push((key, outline.clone()));
+        outline
+    }
+
+    /// The stroke of `path` drawn through `transform`, from the cache when it was made before.
+    fn stroke_outline(&mut self, path: &Path, stroke: &tiny_skia::Stroke, transform: Transform) -> Arc<StrokeOutline> {
+        let linear = [transform.sx, transform.kx, transform.ky, transform.sy].map(f32::to_bits);
+        if let Some(i) = self.strokes.iter().position(|(k, _)| k.linear == linear && k.stroke == *stroke && k.path == *path) {
+            let entry = self.strokes.remove(i);
+            let outline = entry.1.clone();
+            self.strokes.push(entry);
+            return outline;
+        }
+        let outline = Arc::new(StrokeOutline::new(path, stroke, transform));
+        if self.strokes.len() >= STROKES {
+            self.strokes.remove(0);
+        }
+        self.strokes.push((StrokeKey { path: path.clone(), stroke: stroke.clone(), linear }, outline.clone()));
+        outline
+    }
+
     pub fn set_interacting(&mut self, id: Option<Uuid>) {
         self.interacting = id;
     }
 
-    /// The whole image with an effect applied, cached by its settings (`CreateInteractionCacheBitmap`).
-    pub fn effect_copy(&mut self, document: &Document, key: EffectKey) -> Arc<Pixmap> {
-        let source = self.source(&document.image);
-        self.effect_copy_of(&source, key)
+    /// Whether the whole-image copy for `key` is cached, so dragging that effect draws from it without making it.
+    pub fn has_effect_copy(&self, key: EffectKey) -> bool {
+        self.interaction.iter().any(|(k, _)| *k == key)
+    }
+
+    /// The whole image blurred for a spotlight's `blur` (x100), if it was drawn at rest already.
+    pub fn cached_spotlight_blur(&self, blur: u32) -> Option<Arc<Pixmap>> {
+        self.blurred.get(&blur_key(blur as f32 / 100.0)).cloned()
+    }
+
+    /// Hands over a whole-image copy made elsewhere (on a background thread) from `source`. It is dropped when the
+    /// image changed since.
+    pub fn add_effect_copy(&mut self, source: &Arc<Pixmap>, key: EffectKey, copy: Arc<Pixmap>) {
+        if !self.source.as_ref().is_some_and(|(_, p)| Arc::ptr_eq(p, source)) || self.has_effect_copy(key) {
+            return;
+        }
+        if self.interaction.len() >= INTERACTION_COPIES {
+            self.interaction.remove(0);
+        }
+        self.interaction.push((key, copy));
     }
 
     fn effect_copy_of(&mut self, source: &Arc<Pixmap>, key: EffectKey) -> Arc<Pixmap> {
@@ -173,16 +295,11 @@ impl Renderer {
             self.interaction.push(entry);
             return copy;
         }
-        let copy = Arc::new(match key {
-            EffectKey::Blur(sigma) => gaussian_blur(&source, sigma as f32 / 100.0),
-            EffectKey::Pixelate(amount) => pixelate(&source, amount as f32 / 100.0),
-            EffectKey::Highlight(color) => highlight(&source, color),
-            EffectKey::SpotlightOutside { blur, darken } => {
-                let mut p = if blur > 0 { self.blurred(&source, blur as f32 / 100.0).as_ref().clone() } else { source.as_ref().clone() };
-                p.fill_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, p.width() as f32, p.height() as f32).unwrap(), &solid(Rgba8::BLACK.with_alpha(darken)), Transform::identity(), None);
-                p
-            }
-        });
+        let blurred = match key {
+            EffectKey::SpotlightOutside { blur, .. } if blur > 0 => Some(self.blurred(&source, blur as f32 / 100.0)),
+            _ => None,
+        };
+        let copy = Arc::new(effect_copy(&source, key, blurred.as_deref()));
         if self.interaction.len() >= INTERACTION_COPIES {
             self.interaction.remove(0);
         }
@@ -193,7 +310,7 @@ impl Renderer {
     /// The whole image blurred (the spotlight's surroundings). Only the latest strength is kept: each copy is as large as
     /// the image.
     fn blurred(&mut self, source: &Arc<Pixmap>, sigma: f32) -> Arc<Pixmap> {
-        let key = (sigma * 100.0) as u32;
+        let key = blur_key(sigma);
         if !self.blurred.contains_key(&key) {
             self.blurred.clear();
         }
@@ -313,7 +430,7 @@ impl Renderer {
                 let ellipse = matches!(a.kind, Kind::Blur { ellipse: true, .. } | Kind::Pixelate { ellipse: true, .. });
                 let copy = self.effect_copy_of(source, key);
                 if let Some(path) = region_path(rect, ellipse) {
-                    fill_pattern(target, &path, &copy, view.transform, transform);
+                    fill_image(target, &path, transform, &copy, FilterQuality::Nearest, view.transform, self.exact);
                 }
                 return;
             }
@@ -329,7 +446,7 @@ impl Renderer {
                 if let Some(region) = self.region(a, source, area, |p| gaussian_blur(p, sigma)) {
                     if let Some(path) = region_path(rect, *ellipse) {
                         let offset = view.transform.pre_translate(region.1.x as f32, region.1.y as f32);
-                        fill_pattern(target, &path, &region.0, offset, transform);
+                        fill_image(target, &path, transform, &region.0, FilterQuality::Nearest, offset, self.exact);
                     }
                 }
             }
@@ -338,7 +455,7 @@ impl Renderer {
                 if let Some(region) = self.region(a, source, rect.round_out(), |p| pixelate(p, amount)) {
                     if let Some(path) = region_path(rect, *ellipse) {
                         let offset = view.transform.pre_translate(region.1.x as f32, region.1.y as f32);
-                        fill_pattern(target, &path, &region.0, offset, transform);
+                        fill_image(target, &path, transform, &region.0, FilterQuality::Nearest, offset, self.exact);
                     }
                 }
             }
@@ -347,7 +464,7 @@ impl Renderer {
                 if let Some(region) = self.region(a, source, rect.round_out(), |p| highlight(p, fill)) {
                     if let Some(path) = region_path(rect, false) {
                         let offset = view.transform.pre_translate(region.1.x as f32, region.1.y as f32);
-                        fill_pattern(target, &path, &region.0, offset, transform);
+                        fill_image(target, &path, transform, &region.0, FilterQuality::Nearest, offset, self.exact);
                     }
                 }
             }
@@ -357,20 +474,9 @@ impl Renderer {
                 let c = rect.center();
                 let pattern_transform = view.transform.pre_concat(Transform::from_row(zoom, 0.0, 0.0, zoom, c.x - c.x * zoom, c.y - c.y * zoom));
                 if let Some(path) = region_path(rect, *ellipse) {
-                    if self.interacting == Some(a.id) {
-                        // While dragged: bilinear, as bicubic costs about three times as much per pixel, on the thread
-                        // pool.
-                        if let Some(device) = path.transform(transform) {
-                            fill_pattern_in_bands(target, &device, source, FilterQuality::Bilinear, pattern_transform);
-                        }
-                    } else {
-                        let paint = Paint {
-                            shader: Pattern::new(source.as_ref().as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, local_shader(transform, pattern_transform)),
-                            anti_alias: true,
-                            ..Default::default()
-                        };
-                        target.fill_path(&path, &paint, FillRule::Winding, transform, None);
-                    }
+                    // While dragged bilinear, as bicubic costs about three times as much per pixel.
+                    let quality = if self.interacting == Some(a.id) { FilterQuality::Bilinear } else { FilterQuality::Bicubic };
+                    fill_image(target, &path, transform, source, quality, pattern_transform, self.exact);
                 }
                 if a.stroke_color.a > 0 && a.stroke_width > 0.0 {
                     let w = a.stroke_width;
@@ -433,21 +539,21 @@ impl Renderer {
                 engine.draw(target, &spec, text.color, p.0, p.1, view.scale);
             }
             Kind::SpeechBalloon { text, style, corner_radius, tail_enabled, .. } => {
-                use sharex_annotate::balloon::{tail_from_center, MIN_BODY_SIZE, TEXT_PADDING};
+                use sharex_annotate::balloon::tail_from_center;
                 // Drawn at least 20 x 20; the tail is the annotation's (`SpeechBalloonControl.Render`).
-                let body = Rect::from_xywh(rect.left, rect.top, rect.width().max(MIN_BODY_SIZE), rect.height().max(MIN_BODY_SIZE));
+                let body = balloon_body(a);
                 let tail = if *tail_enabled { a.balloon_tail().and_then(|tip| tail_from_center(rect, tip)) } else { None };
                 let Some(path) = shapes::balloon_path(body, *corner_radius, tail) else { return };
+                // Avalonia's default pen: miter joins up to 10, flat caps.
+                let stroke = tiny_skia::Stroke { width: a.stroke_width, miter_limit: 10.0, ..Default::default() };
+                let outline = (a.stroke_width > 0.0).then(|| self.stroke_outline(&path, &stroke, transform));
                 let draw_body = |t: &mut Pixmap, offset: Transform, c: Option<Rgba8>| {
                     t.fill_path(&path, &solid(c.unwrap_or(a.fill_color)), FillRule::Winding, offset, None);
-                    if a.stroke_width > 0.0 {
-                        // Avalonia's default pen: miter joins up to 10, flat caps.
-                        let stroke = tiny_skia::Stroke { width: a.stroke_width, miter_limit: 10.0, ..Default::default() };
-                        t.stroke_path(&path, &solid(c.unwrap_or(a.stroke_color)), &stroke, offset, None);
+                    if let Some(outline) = &outline {
+                        outline.draw(t, &path, &stroke, &solid(c.unwrap_or(a.stroke_color)), offset, None);
                     }
                 };
                 if let Some(shadow) = a.shadow {
-                    let stroke = tiny_skia::Stroke { width: a.stroke_width, miter_limit: 10.0, ..Default::default() };
                     let bounds = outset(path.bounds(), stroke_reach(&stroke));
                     draw_shadow(target, view, &shadow, bounds, rotation, |t, offset| draw_body(t, offset.pre_concat(rotation), Some(Rgba8::BLACK)));
                 }
@@ -456,12 +562,10 @@ impl Renderer {
                     return;
                 }
                 // Wrapped inside the padding, centered vertically but kept inside the padding (not clipped).
-                let max_width = (body.width() - 2.0 * TEXT_PADDING).max(0.0);
-                let outline = text::engine().lock().unwrap().outline(&text_spec(text, style), (max_width > 0.0).then_some(max_width), line_align(style.alignment));
-                let Some(glyphs) = outline.path else { return };
-                let mut y = TEXT_PADDING.max((body.height() - outline.height) / 2.0);
-                y = y.min(body.height() - outline.height - TEXT_PADDING);
-                if let Some(glyphs) = glyphs.transform(Transform::from_translate(body.left + TEXT_PADDING, body.top + y)) {
+                let outline = self.outline(text, style, balloon_wrap_width(body), line_align(style.alignment));
+                let Some(glyphs) = outline.path.clone() else { return };
+                let origin = balloon_text_origin(body, outline.height);
+                if let Some(glyphs) = glyphs.transform(Transform::from_translate(origin.x, origin.y)) {
                     target.fill_path(&glyphs, &solid(style.color), FillRule::Winding, transform, None);
                 }
             }
@@ -469,20 +573,19 @@ impl Renderer {
                 if text.is_empty() {
                     return;
                 }
-                let layout = text_layout(a, text, style);
-                let Some((path, clip)) = layout else { return };
+                let Some((path, clip)) = self.text_layout(a, text, style) else { return };
+                let stroke = tiny_skia::Stroke { width: a.stroke_width, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+                let outline = (a.stroke_width > 0.0).then(|| self.stroke_outline(&path, &stroke, transform));
                 let draw_text = |t: &mut Pixmap, offset: Transform, stroke_c: Rgba8, fill_c: Rgba8| {
                     let mask = clip_mask(t, &clip, offset);
-                    if a.stroke_width > 0.0 && stroke_c.a > 0 {
-                        let stroke = tiny_skia::Stroke { width: a.stroke_width, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
-                        t.stroke_path(&path, &solid(stroke_c), &stroke, offset, mask.as_ref());
+                    if let Some(outline) = outline.as_ref().filter(|_| stroke_c.a > 0) {
+                        outline.draw(t, &path, &stroke, &solid(stroke_c), offset, mask.as_ref());
                     }
                     if fill_c.a > 0 {
                         t.fill_path(&path, &solid(fill_c), FillRule::Winding, offset, mask.as_ref());
                     }
                 };
                 if let Some(shadow) = a.shadow {
-                    let stroke = tiny_skia::Stroke { width: a.stroke_width, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
                     let bounds = outset(path.bounds(), stroke_reach(&stroke));
                     draw_shadow(target, view, &shadow, bounds, rotation, |t, offset| draw_text(t, offset.pre_concat(rotation), Rgba8::BLACK, Rgba8::BLACK));
                 }
@@ -497,7 +600,7 @@ impl Renderer {
                         Arc::new(pixmap_from_rgba(image.width().max(1), image.height().max(1), image.0.as_raw()).unwrap_or_else(|| Pixmap::new(1, 1).unwrap()))
                     })
                     .clone();
-                draw_stretched(target, &pixmap, rect, transform);
+                draw_stretched(target, &pixmap, rect, transform, self.exact);
             }
             // Drawn at the size it is shown into a square centered in the rectangle, so it is never stretched.
             Kind::Emoji { unicode, .. } => {
@@ -506,19 +609,23 @@ impl Renderer {
                 let square = Rect::new(c.x - side / 2.0, c.y - side / 2.0, c.x + side / 2.0, c.y + side / 2.0);
                 let size = (side * view.scale).ceil().max(1.0) as u32;
                 let Some(pixmap) = self.emoji_pixmap(unicode, size, view.scale, self.interacting == Some(a.id)) else { return };
-                draw_stretched(target, &pixmap, square, transform);
+                draw_stretched(target, &pixmap, square, transform, self.exact);
             }
             Kind::Spotlight { .. } => {}
             _ => {
                 let Some((figures, pen)) = outline(a) else { return };
+                let stroke = pen.to_stroke();
+                // Stroked once for the shadow and the shape, and kept for the next frames.
+                let outlines: Vec<Option<Arc<StrokeOutline>>> =
+                    if pen.width > 0.0 { figures.iter().map(|f| Some(self.stroke_outline(&f.path, &stroke, transform))).collect() } else { Vec::new() };
                 if let (Some(shadow), Some(bounds)) = (a.shadow, figures_bounds(&figures)) {
-                    let bounds = outset(bounds, stroke_reach(&pen.to_stroke()));
+                    let bounds = outset(bounds, stroke_reach(&stroke));
                     draw_shadow(target, view, &shadow, bounds, rotation, |t, offset| {
                         let offset = offset.pre_concat(rotation);
-                        paint_figures(t, &figures, &pen, Rgba8::BLACK, filled_color(a).map(|_| Rgba8::BLACK), offset)
+                        paint_figures(t, &figures, &outlines, &stroke, Rgba8::BLACK, filled_color(a).map(|_| Rgba8::BLACK), offset)
                     });
                 }
-                paint_figures(target, &figures, &pen, a.stroke_color, filled_color(a), transform);
+                paint_figures(target, &figures, &outlines, &stroke, a.stroke_color, filled_color(a), transform);
             }
         }
     }
@@ -527,7 +634,9 @@ impl Renderer {
     pub fn flatten(&mut self, document: &Document, step_radius: &dyn Fn(&Annotation) -> f32) -> RgbaImage {
         let source = self.source(&document.image);
         let mut target = (*source).clone();
+        let exact = std::mem::replace(&mut self.exact, true);
         self.draw(&mut target, document, &document.annotations, View::identity(), step_radius);
+        self.exact = exact;
         RgbaImage::from_raw(target.width(), target.height(), effects::rgba_from_pixmap(&target)).unwrap()
     }
 
@@ -569,16 +678,11 @@ fn nearest_emoji(cache: &HashMap<(String, u32), Arc<Pixmap>>, unicode: &str, siz
 }
 
 /// Draws `pixmap` stretched over `rect` (`Image` with `Stretch.Fill`).
-fn draw_stretched(target: &mut Pixmap, pixmap: &Pixmap, rect: Rect, transform: Transform) {
+fn draw_stretched(target: &mut Pixmap, pixmap: &Pixmap, rect: Rect, transform: Transform, exact: bool) {
     let (sx, sy) = (rect.width() / pixmap.width() as f32, rect.height() / pixmap.height() as f32);
     if let Some(path) = region_path(rect, false) {
         let pattern = transform.pre_concat(Transform::from_row(sx, 0.0, 0.0, sy, rect.left, rect.top));
-        let paint = Paint {
-            shader: Pattern::new(pixmap.as_ref(), SpreadMode::Pad, image_filter(&pattern), 1.0, local_shader(transform, pattern)),
-            anti_alias: true,
-            ..Default::default()
-        };
-        target.fill_path(&path, &paint, FillRule::Winding, transform, None);
+        fill_image(target, &path, transform, pixmap, image_filter(&pattern), pattern, exact);
     }
 }
 trait ApplyPoint {
@@ -601,25 +705,91 @@ fn filled_color(a: &Annotation) -> Option<Rgba8> {
     }
 }
 
-fn paint_figures(target: &mut Pixmap, figures: &[Figure], pen: &shapes::Pen, stroke: Rgba8, fill: Option<Rgba8>, transform: Transform) {
+/// Fills the filled figures with `fill` and strokes all of them with `color`, from `outlines` (one per figure) when
+/// they were made, else each stroke on its own.
+fn paint_figures(target: &mut Pixmap, figures: &[Figure], outlines: &[Option<Arc<StrokeOutline>>], stroke: &tiny_skia::Stroke, color: Rgba8, fill: Option<Rgba8>, transform: Transform) {
     if let Some(fill) = fill {
         let paint = solid(fill);
         for f in figures.iter().filter(|f| f.filled) {
             target.fill_path(&f.path, &paint, FillRule::Winding, transform, None);
         }
     }
-    if stroke.a > 0 && pen.width > 0.0 {
-        let paint = solid(stroke);
-        let s = pen.to_stroke();
-        for f in figures {
-            target.stroke_path(&f.path, &paint, &s, transform, None);
+    if color.a > 0 && stroke.width > 0.0 {
+        let paint = solid(color);
+        for (i, f) in figures.iter().enumerate() {
+            match outlines.get(i).and_then(Option::as_ref) {
+                Some(outline) => outline.draw(target, &f.path, stroke, &paint, transform, None),
+                None => target.stroke_path(&f.path, &paint, stroke, transform, None),
+            }
         }
     }
 }
 
-fn fill_pattern(target: &mut Pixmap, path: &Path, pixmap: &Pixmap, pattern_transform: Transform, path_transform: Transform) {
+/// A stroke turned into the path tiny-skia's `stroke_path` fills (dashed, then stroked at the resolution of the
+/// transform's scale), so a shape and its shadow, whose transforms differ only by an offset, stroke it once, and a
+/// frame that draws it again takes it from the cache. Filling it draws exactly what `stroke_path` draws; stroking
+/// takes most of the time of drawing outlined text (43 characters at 48 px, 8 px outline: 0.75 of 1 ms, measured). A stroke under a pixel wide is drawn as a hairline, which isn't a fill, so
+/// it stays a stroke.
+enum StrokeOutline {
+    Fill(Path),
+    Stroke,
+}
+
+impl StrokeOutline {
+    fn new(path: &Path, stroke: &tiny_skia::Stroke, transform: Transform) -> Self {
+        // tiny-skia's `treat_as_hairline`: both unit vectors of the stroke's width under the transform at most a pixel
+        // long, measured with its `fast_len`.
+        let fast_len = |x: f32, y: f32| {
+            let (x, y) = (x.abs(), y.abs());
+            x.max(y) + x.min(y) * 0.5
+        };
+        let w = stroke.width;
+        let t = transform;
+        let hairline = w == 0.0 || (fast_len(w * t.sx, w * t.ky) <= 1.0 && fast_len(w * t.kx, w * t.sy) <= 1.0);
+        if hairline {
+            return Self::Stroke;
+        }
+        let res_scale = tiny_skia::PathStroker::compute_resolution_scale(&transform);
+        let dashed;
+        let path = match &stroke.dash {
+            Some(dash) => match path.dash(dash, res_scale) {
+                Some(p) => {
+                    dashed = p;
+                    &dashed
+                }
+                None => return Self::Stroke,
+            },
+            None => path,
+        };
+        path.stroke(stroke, res_scale).map_or(Self::Stroke, Self::Fill)
+    }
+
+    /// Draws the stroke of `path`; `transform` must have the same scale and rotation as the one it was made for.
+    fn draw(&self, target: &mut Pixmap, path: &Path, stroke: &tiny_skia::Stroke, paint: &Paint, transform: Transform, mask: Option<&Mask>) {
+        match self {
+            Self::Fill(outline) => target.fill_path(outline, paint, FillRule::Winding, transform, mask),
+            Self::Stroke => target.stroke_path(path, paint, stroke, transform, mask),
+        }
+    }
+}
+
+/// Fills `path`, drawn through `path_transform`, with `image` placed by the target pixel transform `device`. On screen
+/// (not `exact`) a fill of at least [`effects::POOLED_PIXELS`] runs in bands on the render thread pool
+/// ([`fill_pattern_in_bands`]); exports and smaller fills are one fill.
+fn fill_image(target: &mut Pixmap, path: &Path, path_transform: Transform, image: &Pixmap, quality: FilterQuality, device: Transform, exact: bool) {
+    let visible = |b: tiny_skia::Rect| {
+        let (w, h) = (b.right().min(target.width() as f32) - b.left().max(0.0), b.bottom().min(target.height() as f32) - b.top().max(0.0));
+        if w > 0.0 && h > 0.0 { (w * h) as usize } else { 0 }
+    };
+    if !exact
+        && path.bounds().transform(path_transform).is_some_and(|b| visible(b) >= effects::POOLED_PIXELS)
+        && let Some(device_path) = path.clone().transform(path_transform)
+    {
+        fill_pattern_in_bands(target, &device_path, image, quality, device);
+        return;
+    }
     let paint = Paint {
-        shader: Pattern::new(pixmap.as_ref(), SpreadMode::Pad, FilterQuality::Nearest, 1.0, local_shader(path_transform, pattern_transform)),
+        shader: Pattern::new(image.as_ref(), SpreadMode::Pad, quality, 1.0, local_shader(path_transform, device)),
         anti_alias: true,
         ..Default::default()
     };
@@ -926,6 +1096,134 @@ mod tests {
     }
 
     #[test]
+    fn stroke_outlines_draw_what_stroke_path_draws() {
+        let rect = Rect::new(20.5, 30.25, 260.0, 190.75);
+        let glyphs = text::engine()
+            .lock()
+            .unwrap()
+            .outline(&text::TextSpec { text: "Stroke 8", family: "Segoe UI", size: 48.0, bold: true, italic: false }, None, text::LineAlign::Left)
+            .path
+            .unwrap()
+            .transform(Transform::from_translate(30.0, 40.0))
+            .unwrap();
+        let paths = [shapes::rounded_rect(rect, 6.0).unwrap(), shapes::ellipse(rect).unwrap(), glyphs];
+        let dashed = tiny_skia::Stroke { width: 4.0, dash: tiny_skia::StrokeDash::new(vec![8.0, 4.0], 0.0), ..Default::default() };
+        let strokes = [
+            tiny_skia::Stroke { width: 4.0, miter_limit: 10.0, ..Default::default() },
+            tiny_skia::Stroke { width: 8.0, line_join: tiny_skia::LineJoin::Round, ..Default::default() },
+            dashed,
+            // Hairlines at 100%, not at 150%.
+            tiny_skia::Stroke { width: 0.8, ..Default::default() },
+        ];
+        let transforms = [
+            Transform::identity(),
+            Transform::from_row(1.5, 0.0, 0.0, 1.5, -7.3, 4.6),
+            Transform::from_row(0.75, 0.0, 0.0, 0.75, 12.25, 30.5).pre_concat(Transform::from_rotate_at(30.0, 140.0, 110.0)),
+        ];
+        let paint = solid(Rgba8::argb(0xc0ff2040));
+        for path in &paths {
+            for stroke in &strokes {
+                for t in transforms {
+                    let mut expected = Pixmap::new(420, 320).unwrap();
+                    expected.stroke_path(path, &paint, stroke, t, None);
+                    let mut drawn = Pixmap::new(420, 320).unwrap();
+                    // Made for the transform without its offset, as for a shadow.
+                    StrokeOutline::new(path, stroke, t.post_translate(3.0, -5.0)).draw(&mut drawn, path, stroke, &paint, t, None);
+                    assert!(expected.data() == drawn.data(), "{stroke:?} through {t:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn text_is_drawn_as_without_the_caches() {
+        // Text laid out and stroked once, from the caches, against laying out and stroking every time: in a box larger
+        // than the text and in one that cuts it, turned or not, at 100% and zoomed, with and without an outline.
+        let document = Document::new(RgbaImage::new(500, 400));
+        let style = sharex_annotate::TextStyle {
+            color: Rgba8::argb(0xffffffff),
+            font_family: "Segoe UI".into(),
+            font_size: 40.0,
+            bold: true,
+            italic: false,
+            alignment: sharex_annotate::TextAlignment::Center,
+        };
+        let text = "Cached text";
+        let views = [View::identity(), View::new(1.5, 10.3, 7.6)];
+        let mut r = Renderer::new();
+        for (w, h) in [(320.0, 120.0), (150.0, 40.0)] {
+            for rotation in [0.0, 25.0] {
+                for stroke_width in [0.0, 6.0] {
+                    for view in views {
+                        let mut a = Annotation::new(EditorTool::Text, Kind::Text { text: text.into(), style: style.clone() }, Point::new(60.0, 80.0));
+                        a.end = Point::new(60.0 + w, 80.0 + h);
+                        a.rotation = rotation;
+                        a.stroke_width = stroke_width;
+                        a.stroke_color = Rgba8::argb(0xff2050e0);
+                        let mut drawn = Pixmap::new(800, 640).unwrap();
+                        // Twice, the second from the caches.
+                        r.draw(&mut drawn, &document, [&a], view, &|_| 0.0);
+                        drawn.fill(Color::TRANSPARENT);
+                        r.draw(&mut drawn, &document, [&a], view, &|_| 0.0);
+
+                        let mut expected = Pixmap::new(800, 640).unwrap();
+                        let c = a.rect().center();
+                        let transform = view.transform.pre_concat(if rotation != 0.0 { Transform::from_rotate_at(rotation, c.x, c.y) } else { Transform::identity() });
+                        let (path, clip) = text_layout_with(&a, |max_width| Arc::new(text::engine().lock().unwrap().outline(&text_spec(text, &style), max_width, line_align(style.alignment)))).unwrap();
+                        let mask = clip_mask(&expected, &clip, transform);
+                        if stroke_width > 0.0 {
+                            let stroke = tiny_skia::Stroke { width: stroke_width, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+                            expected.stroke_path(&path, &solid(a.stroke_color), &stroke, transform, mask.as_ref());
+                        }
+                        expected.fill_path(&path, &solid(style.color), FillRule::Winding, transform, mask.as_ref());
+                        assert!(expected.data() == drawn.data(), "{w} x {h}, rotated {rotation}, outline {stroke_width}, {view:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn banded_image_fills_on_screen_stay_close_to_one_fill() {
+        // An effect's processed region (sharp 8 px cells, as a pixelate makes) and an image, filled through views at
+        // 100%, zoomed with fractional offsets and out, as on screen (in bands) and as exported (one fill).
+        let cells = RgbaImage::from_fn(900, 700, |x, y| {
+            let (cx, cy) = (x / 8, y / 8);
+            image::Rgba([(cx * 53 % 256) as u8, (cy * 97 % 256) as u8, ((cx ^ cy) * 31 % 256) as u8, 255])
+        });
+        let source = effects::pixmap_from_rgba(900, 700, cells.as_raw()).unwrap();
+        let rect = Rect::new(60.5, 40.25, 840.0, 660.75);
+        let views = [
+            Transform::identity(),
+            Transform::from_translate(-7.0, 3.0),
+            Transform::from_row(1.5, 0.0, 0.0, 1.5, -7.3, -4.6),
+            Transform::from_row(2.0, 0.0, 0.0, 2.0, -100.5, -60.25),
+            Transform::from_row(0.75, 0.0, 0.0, 0.75, 12.25, 30.5),
+            Transform::from_row(1.25, 0.0, 0.0, 1.25, -3.0, 2.0),
+        ];
+        for view in views {
+            for ellipse in [false, true] {
+                for (quality, offset) in [(FilterQuality::Nearest, (40.0, 30.0)), (FilterQuality::Bilinear, (0.0, 0.0))] {
+                    let path = region_path(rect, ellipse).unwrap();
+                    let device = view.pre_translate(offset.0, offset.1);
+                    let mut exact = Pixmap::new(1100, 900).unwrap();
+                    exact.fill(Color::WHITE);
+                    let mut banded = exact.clone();
+                    fill_image(&mut exact, &path, view, &source, quality, device, true);
+                    fill_image(&mut banded, &path, view, &source, quality, device, false);
+                    let channels = |p: &tiny_skia::PremultipliedColorU8| [p.red(), p.green(), p.blue(), p.alpha()];
+                    let diffs: Vec<u8> = exact.pixels().iter().zip(banded.pixels()).map(|(x, y)| channels(x).iter().zip(channels(y)).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0)).collect();
+                    let (apart, differ) = (diffs.iter().max().copied().unwrap_or(0), diffs.iter().filter(|&&d| d > 0).count());
+                    // Measured: effects (nearest) the same in every pixel; scaled images (bilinear) up to 12K of 990K
+                    // pixels a level apart, none at 100% or 200%.
+                    let limit = if quality == FilterQuality::Nearest { 0 } else { 1 };
+                    assert!(apart <= limit, "view {view:?}, ellipse {ellipse}, {quality:?}: {differ} pixels up to {apart} levels apart");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn banded_spotlights_match_the_whole_target() {
         // Large enough to draw in bands on the thread pool: two overlapping spotlights, one an ellipse, at 100% with and
         // without a whole-pixel offset, zoomed in and out with fractional offsets, with and without blur.
@@ -1090,17 +1388,116 @@ fn text_spec<'a>(text: &'a str, style: &'a sharex_annotate::TextStyle) -> text::
     text::TextSpec { text, family: &style.font_family, size: style.font_size, bold: style.bold, italic: style.italic }
 }
 
-/// The text outline placed in its annotation as `OutlinedTextControl.Render` places it, and the clip rectangle.
-fn text_layout(a: &Annotation, text: &str, style: &sharex_annotate::TextStyle) -> Option<(Path, Rect)> {
+impl Renderer {
+    /// The text outline placed in its annotation as `OutlinedTextControl.Render` places it, and the clip rectangle.
+    fn text_layout(&mut self, a: &Annotation, text: &str, style: &sharex_annotate::TextStyle) -> Option<(Path, Rect)> {
+        text_layout_with(a, |max_width| self.outline(text, style, max_width, line_align(style.alignment)))
+    }
+}
+
+fn text_layout_with(a: &Annotation, outline: impl FnOnce(Option<f32>) -> Arc<text::TextOutline>) -> Option<(Path, Rect)> {
+    let outline = outline(text_wrap_width(a));
+    let path = outline.path.clone()?;
+    let origin = text_origin(a, outline.height);
+    let path = path.transform(Transform::from_translate(origin.x, origin.y))?;
+    Some((path, text_bounds(a)))
+}
+
+/// The width a text annotation's text wraps at, inside its padding.
+fn text_wrap_width(a: &Annotation) -> Option<f32> {
+    let max_width = (text_bounds(a).width() - 2.0 * (TEXT_PADDING + a.stroke_width)).max(0.0);
+    (max_width > 0.0).then_some(max_width)
+}
+
+/// Where a text annotation's laid-out text `height` tall goes: centered vertically, kept inside the padding.
+fn text_origin(a: &Annotation, height: f32) -> Point {
     let bounds = text_bounds(a);
     let pad = TEXT_PADDING + a.stroke_width;
-    let max_width = (bounds.width() - 2.0 * pad).max(0.0);
-    let outline = text::engine().lock().unwrap().outline(&text_spec(text, style), (max_width > 0.0).then_some(max_width), line_align(style.alignment));
-    let path = outline.path?;
-    let mut y = pad.max((bounds.height() - outline.height) / 2.0);
-    y = y.min(pad.max(bounds.height() - outline.height - pad));
-    let path = path.transform(Transform::from_translate(bounds.left + pad, bounds.top + y))?;
-    Some((path, bounds))
+    let mut y = pad.max((bounds.height() - height) / 2.0);
+    y = y.min(pad.max(bounds.height() - height - pad));
+    Point::new(bounds.left + pad, bounds.top + y)
+}
+
+/// A speech balloon's body: drawn at least 20 x 20.
+fn balloon_body(a: &Annotation) -> Rect {
+    let rect = a.rect();
+    let min = sharex_annotate::balloon::MIN_BODY_SIZE;
+    Rect::from_xywh(rect.left, rect.top, rect.width().max(min), rect.height().max(min))
+}
+
+/// The width a speech balloon's text wraps at, inside its padding.
+fn balloon_wrap_width(body: Rect) -> Option<f32> {
+    let max_width = (body.width() - 2.0 * sharex_annotate::balloon::TEXT_PADDING).max(0.0);
+    (max_width > 0.0).then_some(max_width)
+}
+
+/// Where a speech balloon's laid-out text `height` tall goes: centered vertically but kept inside the padding (not
+/// clipped).
+fn balloon_text_origin(body: Rect, height: f32) -> Point {
+    let pad = sharex_annotate::balloon::TEXT_PADDING;
+    let mut y = pad.max((body.height() - height) / 2.0);
+    y = y.min(body.height() - height - pad);
+    Point::new(body.left + pad, body.top + y)
+}
+
+/// The text of a text annotation or speech balloon laid out for a caret, placed where it is drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextCaret {
+    pub layout: text::CaretLayout,
+    /// The layout box's top-left in image pixels, before the annotation's rotation.
+    pub origin: Point,
+    /// The annotation's rotation in degrees about `center`.
+    pub rotation: f32,
+    pub center: Point,
+    /// The box the text is placed in, before the rotation: a text's bounds, a speech balloon's body.
+    pub frame: Rect,
+    /// The width the text wraps at.
+    pub wrap_width: Option<f32>,
+}
+
+impl TextCaret {
+    fn rotation(&self) -> Transform {
+        if self.rotation != 0.0 {
+            Transform::from_rotate_at(self.rotation, self.center.x, self.center.y)
+        } else {
+            Transform::identity()
+        }
+    }
+
+    /// The image point of layout box point (`x`, `y`).
+    pub fn to_image(&self, x: f32, y: f32) -> Point {
+        let mut p = [tiny_skia::Point::from_xy(self.origin.x + x, self.origin.y + y)];
+        self.rotation().map_points(&mut p);
+        Point::new(p[0].x, p[0].y)
+    }
+
+    /// The layout box point of image point `p`.
+    pub fn to_layout(&self, p: Point) -> (f32, f32) {
+        let mut q = [tiny_skia::Point::from_xy(p.x, p.y)];
+        if let Some(inverse) = self.rotation().invert() {
+            inverse.map_points(&mut q);
+        }
+        (q[0].x - self.origin.x, q[0].y - self.origin.y)
+    }
+}
+
+/// The caret layout of a text annotation's or speech balloon's text, laid out and placed as it is drawn, so a caret and
+/// a selection can be shown over the drawn text while it is typed.
+pub fn text_caret(a: &Annotation) -> Option<TextCaret> {
+    let (text, style, max_width, body) = match &a.kind {
+        Kind::Text { text, style } => (text, style, text_wrap_width(a), None),
+        Kind::SpeechBalloon { text, style, .. } => {
+            let body = balloon_body(a);
+            (text, style, balloon_wrap_width(body), Some(body))
+        }
+        _ => return None,
+    };
+    let layout = text::engine().lock().unwrap_or_else(|e| e.into_inner()).caret_layout(&text_spec(text, style), max_width, line_align(style.alignment));
+    let (origin, frame) = match body {
+        Some(body) => (balloon_text_origin(body, layout.height), body),
+        None => (text_origin(a, layout.height), text_bounds(a)),
+    };
+    Some(TextCaret { layout, origin, rotation: a.rotation, center: a.rect().center(), frame, wrap_width: max_width })
 }
 
 /// The natural size of a text annotation's text box (`OutlinedTextControl.MeasureNaturalSize`).
@@ -1131,14 +1528,11 @@ fn image_filter(t: &Transform) -> FilterQuality {
     }
 }
 
-/// tiny-skia applies a fill's transform to its shader too, so a pattern that should land at `device` (its transform
-/// to device pixels) is given relative to the path: `path_transform⁻¹ · device`. Without this the view's offset and
-/// zoom were applied twice, which moved images and effect regions whenever the view was not the identity.
 /// Fills `path` (target pixels) with `image` through the target pixel transform `shader`, in bands of rows on the render
 /// thread pool, each band moved up by its first row. A curve cut at a band's edge would be divided differently and
 /// antialiased tens of levels apart there, so the path's coverage is filled once as a mask over the target, and each
 /// band fills its rows of it. Rounding the pattern's transform per band can still put a zoomed pattern a level apart in
-/// a few pixels (`banded_pattern_fills_are_at_most_a_level_apart`): for drawing while dragged, not for what is saved.
+/// a few pixels (`banded_pattern_fills_are_at_most_a_level_apart`): for the screen, not for exports.
 fn fill_pattern_in_bands(target: &mut Pixmap, path: &Path, image: &Pixmap, quality: FilterQuality, shader: Transform) {
     let b = path.bounds();
     let (w, h) = (target.width(), target.height());
@@ -1172,6 +1566,9 @@ fn fill_pattern_in_bands(target: &mut Pixmap, path: &Path, image: &Pixmap, quali
     });
 }
 
+/// tiny-skia applies a fill's transform to its shader too, so a pattern that should land at `device` (its transform
+/// to device pixels) is given relative to the path: `path_transform⁻¹ · device`. Without this the view's offset and
+/// zoom were applied twice, which moved images and effect regions whenever the view was not the identity.
 fn local_shader(path_transform: Transform, device: Transform) -> Transform {
     path_transform.invert().map_or(device, |inverse| inverse.pre_concat(device))
 }
@@ -1267,5 +1664,98 @@ mod emoji_cache_tests {
         // The exact size once the drag ends.
         let p = r.emoji_pixmap("1f600", 300, 1.0, false);
         assert!(p.is_none() || p.unwrap().width() == 300);
+    }
+}
+
+#[cfg(test)]
+mod caret_tests {
+    use super::*;
+    use sharex_annotate::{EditorTool, TextAlignment, TextStyle};
+
+    fn text(s: &str, alignment: TextAlignment) -> Annotation {
+        let style = TextStyle { color: Rgba8::WHITE, font_family: "Segoe UI".into(), font_size: 30.0, bold: false, italic: false, alignment };
+        let (w, h) = text_natural_size(s, &style, 4.0);
+        let mut a = Annotation::new(EditorTool::Text, Kind::Text { text: s.into(), style }, Point::new(40.0, 50.0));
+        a.end = Point::new(40.0 + w.max(10.0), 50.0 + h.max(10.0));
+        a.stroke_width = 4.0;
+        a
+    }
+
+    #[test]
+    fn the_caret_is_placed_on_the_drawn_text() {
+        let a = text("Hello\nworld", TextAlignment::Left);
+        let caret = text_caret(&a).unwrap();
+        let lines = &caret.layout.lines;
+        assert_eq!(lines.iter().map(|l| (l.start, l.end)).collect::<Vec<_>>(), vec![(0, 5), (6, 11)]);
+        assert_eq!(caret.layout.caret(0).0, 0.0);
+        assert!(caret.layout.caret(5).0 > caret.layout.caret(1).0);
+        assert_eq!(caret.layout.caret(6).1, lines[1].top);
+        // The drawn glyphs are in the caret layout's box.
+        let Kind::Text { text: s, style } = &a.kind else { unreachable!() };
+        let (path, _) = text_layout_with(&a, |w| Arc::new(text::engine().lock().unwrap().outline(&text_spec(s, style), w, line_align(style.alignment)))).unwrap();
+        let b = path.bounds();
+        assert!(b.left() >= caret.origin.x - 1.0 && b.left() < caret.origin.x + 10.0, "{b:?} {:?}", caret.origin);
+        assert!(b.top() >= caret.origin.y && b.bottom() <= caret.origin.y + caret.layout.height, "{b:?} {:?}", caret.origin);
+        // Every caret stop is found again where it is shown.
+        for l in lines {
+            for &(offset, x) in &l.stops {
+                assert_eq!(caret.layout.hit(x + 0.1, l.top + l.height / 2.0), offset);
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_line_and_no_text_have_a_line_for_the_caret() {
+        let a = text("ab\n", TextAlignment::Left);
+        let caret = text_caret(&a).unwrap();
+        let line = 30.0 * text::LINE_HEIGHT;
+        assert_eq!(caret.layout.lines.len(), 2);
+        assert_eq!(caret.layout.height, 2.0 * line);
+        assert_eq!(caret.layout.caret(3), (0.0, line, line));
+        // A started line makes the text's box a line taller, before anything is typed on it.
+        let Kind::Text { style, .. } = &a.kind else { unreachable!() };
+        assert_eq!(text_natural_size("ab\n", style, 4.0).1 - text_natural_size("ab", style, 4.0).1, line);
+        // The text stays at the top of its box, where it was.
+        assert_eq!(caret.origin.y, text_caret(&text("ab", TextAlignment::Left)).unwrap().origin.y);
+        let caret = text_caret(&text("", TextAlignment::Center)).unwrap();
+        assert_eq!(caret.layout.lines.len(), 1);
+        assert_eq!(caret.layout.caret(0).1, 0.0);
+    }
+
+    #[test]
+    fn a_selection_covers_its_lines_and_selected_empty_lines() {
+        let caret = text_caret(&text("ab\n\ncd", TextAlignment::Left)).unwrap();
+        let rects = caret.layout.selection(0..6);
+        assert_eq!(rects.len(), 3);
+        assert!(rects.iter().all(|r| r.2 > r.0));
+        assert!(caret.layout.selection(1..1).is_empty());
+        // Only "b": one rectangle, from the caret after "a" to the caret after "b".
+        assert_eq!(caret.layout.selection(1..2), vec![(caret.layout.caret(1).0, 0.0, caret.layout.caret(2).0, 30.0 * text::LINE_HEIGHT)]);
+    }
+
+    #[test]
+    fn a_click_past_a_wrapped_line_stays_on_it() {
+        let mut a = Annotation::new(EditorTool::SpeechBalloon, Kind::SpeechBalloon {
+            text: "aaaaaaaaaaaaaaaa".into(),
+            style: TextStyle { color: Rgba8::WHITE, font_family: "Segoe UI".into(), font_size: 30.0, bold: false, italic: false, alignment: TextAlignment::Left },
+            corner_radius: 0.0, tail: None, tail_placed: false, tail_enabled: false, auto_size: false,
+        }, Point::new(0.0, 0.0));
+        a.end = Point::new(120.0, 300.0);
+        let caret = text_caret(&a).unwrap();
+        let lines = &caret.layout.lines;
+        assert!(lines.len() > 1 && lines[1].start == lines[0].end, "{lines:?}");
+        let hit = caret.layout.hit(1000.0, lines[0].top + 1.0);
+        assert!(hit < lines[0].end);
+        assert_eq!(caret.layout.line_of(hit), 0);
+    }
+
+    #[test]
+    fn centered_lines_and_turned_text_map_both_ways() {
+        let mut a = text("a\nlonger line", TextAlignment::Center);
+        assert!(text_caret(&a).unwrap().layout.caret(0).0 > 0.0);
+        a.rotation = 30.0;
+        let caret = text_caret(&a).unwrap();
+        let (x, y) = caret.to_layout(caret.to_image(12.0, 7.0));
+        assert!((x - 12.0).abs() < 1e-3 && (y - 7.0).abs() < 1e-3);
     }
 }

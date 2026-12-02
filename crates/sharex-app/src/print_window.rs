@@ -4,18 +4,21 @@
 //! The Print window: a heading band with the printer tile, then a panel with the margin (a number box, 0 to 1000) and
 //! the four placement options ("Allow image to enlarge" and "Center image position" only with "Auto scale image"),
 //! and Preview, Print ("Print..." when the system's print dialog follows) and Cancel. 470 wide, sized to its content,
-//! not resizable, centred. Each change is stored at once (the reference edits the settings object itself). Print
-//! closes the window and prints; Enter prints, Escape cancels.
+//! not resizable, centred on its visible owner as a modal dialog (`ShowDialog(owner)`, `CenterOwner`), or on the
+//! screen without one (`CenterScreen`). Each change is stored at once (the reference edits the settings object itself).
+//! Print closes the window and prints; Enter prints, Escape cancels.
 //!
 //! The preview: the page as it will print (on the default printer's sheet, or 8.5 x 11 inches without a printer) on a
 //! dim gray background, under a row with the page arrows, the page number, Print and Close. 850 by 900, at least 400
 //! by 300.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::print::{render_image_page, PrintSettings};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    canvas, div, prelude::FluentBuilder, Focusable, px, size, App, AppContext, Bounds, ClickEvent, Context, Corners, Entity, FocusHandle, FontWeight,
+    canvas, div, prelude::FluentBuilder, Focusable, px, size, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Corners, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, RenderImage, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window,
 };
@@ -23,8 +26,9 @@ use image::RgbaImage;
 use sharex_icons::app as i;
 use sharex_l10n::{helpers as h, tr};
 use sharex_theme::{Palette, Rgba8};
-use sharex_ui::controls::{disabled_foreground, ButtonContent};
+use sharex_ui::controls::ButtonContent;
 use sharex_ui::size_to_content::{fit_window, measure, Fit, Placement};
+use sharex_ui::window_place::OwnerPlace;
 use sharex_ui::{hsla, icon, Theme};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -39,24 +43,171 @@ pub fn parse_margin(text: &str) -> Option<i32> {
     (value.is_finite() && (f64::from(MIN_MARGIN)..=f64::from(MAX_MARGIN)).contains(&value)).then_some(value as i32)
 }
 
-/// `PrintWindowIntegration.Show`: the Print window for `image`; with `preview_only` its Print button is off.
-pub fn show(image: Arc<RgbaImage>, settings: PrintSettings, preview_only: bool, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(470.0), px(330.0)), cx);
+/// The window a Print window is the modal dialog of (`ShowDialog(owner)`), with what placing it over the owner needs.
+struct Owner {
+    /// The owner's rectangle and display ([`sharex_ui::window_place::owner_place`]).
+    place: OwnerPlace,
+    native: isize,
+    platform: Option<crate::platform::Owner>,
+}
+
+/// Counts how many Print windows currently hold a given owner disabled, so two Print windows over the same owner
+/// keep it disabled until the last one closes.
+#[derive(Default)]
+struct OwnerLocks(Vec<(isize, usize)>);
+
+impl OwnerLocks {
+    fn acquire(&mut self, native: isize, set_enabled: impl FnOnce(isize, bool)) {
+        if native == 0 {
+            return;
+        }
+        if let Some((_, count)) = self.0.iter_mut().find(|(h, _)| *h == native) {
+            *count += 1;
+        } else {
+            self.0.push((native, 1));
+            set_enabled(native, false);
+        }
+    }
+
+    fn release(&mut self, native: isize, set_enabled: impl FnOnce(isize, bool)) {
+        if native == 0 {
+            return;
+        }
+        if let Some(pos) = self.0.iter().position(|(h, _)| *h == native) {
+            self.0[pos].1 -= 1;
+            if self.0[pos].1 == 0 {
+                self.0.swap_remove(pos);
+                set_enabled(native, true);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static OWNER_LOCKS: RefCell<OwnerLocks> = RefCell::new(OwnerLocks::default());
+}
+
+/// Keeps the owner disabled while the Print window is open (`ShowDialog` disables its owner; elsewhere than Windows
+/// the owner ignores input itself) and gives its input back once, whichever way the window closes: Cancel, Escape, the
+/// caption's close button, Print, or the window going away.
+pub(crate) struct OwnerLock {
+    native: isize,
+    held: Cell<bool>,
+}
+
+impl OwnerLock {
+    fn new(native: isize) -> Rc<Self> {
+        Rc::new(Self { native, held: Cell::new(false) })
+    }
+
+    /// Disables the owner, once the Print window is open.
+    fn hold(&self) {
+        if !self.held.replace(true) {
+            OWNER_LOCKS.with(|locks| {
+                locks.borrow_mut().acquire(self.native, |h, on| {
+                    sharex_ui::native::set_window_enabled(h, on);
+                });
+            });
+        }
+    }
+
+    /// The owner takes input again before the Print window goes, so Windows activates it. Returns whether this lock
+    /// was held.
+    fn release(&self) -> bool {
+        let was_held = self.held.replace(false);
+        if was_held {
+            OWNER_LOCKS.with(|locks| {
+                locks.borrow_mut().release(self.native, |h, on| {
+                    sharex_ui::native::set_window_enabled(h, on);
+                });
+            });
+        }
+        was_held
+    }
+}
+
+impl Drop for OwnerLock {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// `CenterOwner` over a visible owner, else `CenterScreen` (`owner is { IsVisible: true }` in
+/// `PrintWindowIntegration.ShowCore`).
+fn placement(owner: Option<&OwnerPlace>) -> Placement {
+    match owner {
+        Some((rect, _)) => Placement::CenterOwner(*rect),
+        None => Placement::CenterScreen,
+    }
+}
+
+/// The owner as a Print window's owner: only while it is shown (a main window hidden in the tray, or closed, is none).
+fn visible_owner(handle: AnyWindowHandle, cx: &mut App) -> Option<Owner> {
+    handle
+        .update(cx, |_, window, cx| {
+            let native = crate::platform::native_handle(window);
+            crate::sys::is_visible(native).then(|| Owner {
+                place: sharex_ui::window_place::owner_place(window, cx),
+                native,
+                platform: crate::platform::owner(window),
+            })
+        })
+        .ok()
+        .flatten()
+}
+
+/// `PrintWindowIntegration.Show(image, settings, previewOnly, owner)`: the Print window for `image`; with
+/// `preview_only` its Print button is off. With a visible `owner` it is the owner's modal dialog, centred on it
+/// (`ShowDialog(owner)`, `CenterOwner`: the task's Print has the main window, [`crate::main_window::handle`];
+/// Application settings' Image print settings has the Application settings window); without one it is centred on the
+/// screen (`CenterScreen`). It opens after the current update, so that a caller inside the owner's own update (a
+/// button's click) still gets it as the owner.
+pub fn show(image: Arc<RgbaImage>, settings: PrintSettings, preview_only: bool, owner: Option<AnyWindowHandle>, cx: &mut App) {
+    cx.defer(move |cx| {
+        let owner = owner.and_then(|handle| visible_owner(handle, cx));
+        open(image, settings, preview_only, owner, cx);
+    });
+}
+
+fn open(image: Arc<RgbaImage>, settings: PrintSettings, preview_only: bool, owner: Option<Owner>, cx: &mut App) {
+    let place = owner.as_ref().map(|o| o.place);
+    let (owner_rect, display) = place.unwrap_or((None, None));
+    let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, size(px(470.0), px(330.0)), cx);
+    let placement = placement(place.as_ref());
     let title = SharedString::from(tr(h::PrintWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         is_resizable: false,
+        display_id: display,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
+    let lock = owner.as_ref().map(|o| OwnerLock::new(o.native));
+    let (view_lock, closing_lock) = (lock.clone(), lock.clone());
+    let platform_owner = owner.as_ref().and_then(|o| o.platform);
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        if let Some(platform_owner) = platform_owner {
+            crate::platform::set_owner(window, platform_owner);
+        }
+        // The caption's close button too.
+        window.on_window_should_close(cx, move |_, _| {
+            if let Some(lock) = &closing_lock {
+                lock.release();
+            }
+            true
+        });
         window.activate_window();
-        cx.new(|cx| PrintWindow::new(image, settings, preview_only, window, cx))
+        cx.new(|cx| PrintWindow::new(image, settings, preview_only, placement, view_lock, window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the Print window failed: {e:#}");
+    match opened {
+        Ok(_) => {
+            if let Some(lock) = &lock {
+                lock.hold();
+            }
+        }
+        Err(e) => log::error!("opening the Print window failed: {e:#}"),
     }
 }
 
@@ -64,6 +215,9 @@ pub struct PrintWindow {
     image: Arc<RgbaImage>,
     settings: PrintSettings,
     preview_only: bool,
+    placement: Placement,
+    /// Keeps the owner disabled while this window is open.
+    owner_lock: Option<Rc<OwnerLock>>,
     /// The print dialog is open.
     printing: bool,
     margin: Entity<InputState>,
@@ -74,7 +228,15 @@ pub struct PrintWindow {
 }
 
 impl PrintWindow {
-    fn new(image: Arc<RgbaImage>, settings: PrintSettings, preview_only: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        image: Arc<RgbaImage>,
+        settings: PrintSettings,
+        preview_only: bool,
+        placement: Placement,
+        owner_lock: Option<Rc<OwnerLock>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let margin = cx.new(|cx| InputState::new(window, cx).default_value(settings.margin.to_string()));
         let subscription = cx.subscribe_in(&margin, window, |this: &mut Self, input, e: &InputEvent, window, cx| match e {
             // `OnMarginChanged`: a valid number takes effect as it is typed.
@@ -92,7 +254,7 @@ impl PrintWindow {
             }
             _ => {}
         });
-        Self { image, settings, preview_only, printing: false, margin, focus: sharex_ui::focus::initial_focus(window, cx), fit: Rc::default(), height: Rc::default(), _subscription: subscription }
+        Self { image, settings, preview_only, placement, owner_lock, printing: false, margin, focus: sharex_ui::focus::initial_focus(window, cx), fit: Rc::default(), height: Rc::default(), _subscription: subscription }
     }
 
     fn store(&self, cx: &mut App) {
@@ -118,17 +280,30 @@ impl PrintWindow {
         let native = crate::platform::native_handle(window);
         sharex_ui::native::set_window_enabled(native, false);
         let handle = window.window_handle();
+        let owner_lock = self.owner_lock.clone();
         cx.defer(move |cx| {
             crate::print::print_then(image, settings, (native != 0).then_some(native), move |cx| {
                 sharex_ui::native::set_window_enabled(native, true);
+                // The owner takes input again before this window goes.
+                if let Some(lock) = &owner_lock {
+                    lock.release();
+                }
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
             }, cx)
         });
     }
 
+    /// Closes the window, the owner taking input again first.
+    fn close(&self, window: &mut Window) {
+        if let Some(lock) = &self.owner_lock {
+            lock.release();
+        }
+        window.remove_window();
+    }
+
     /// `OnPreviewClick`.
-    fn preview(&mut self, cx: &mut Context<Self>) {
-        show_preview(self.image.clone(), self.settings.clone(), cx);
+    fn preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        show_preview(self.image.clone(), self.settings.clone(), sharex_ui::window_place::owner_place(window, cx), cx);
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -138,7 +313,9 @@ impl PrintWindow {
                 cx.stop_propagation();
             }
             "escape" => {
-                window.remove_window();
+                if !self.printing {
+                    self.close(window);
+                }
                 cx.stop_propagation();
             }
             _ => {}
@@ -169,24 +346,7 @@ impl PrintWindow {
     /// The `NumericUpDown` (130 x 34, the number centred) with its two spinner buttons.
     fn margin_box(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let value = self.settings.margin;
-        let hover = hsla(p.control_background_hover);
-        let base_low = hsla(if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) });
         let step = |delta: i32| cx.listener(move |this, _: &ClickEvent, window, cx| this.step_margin(delta, window, cx));
-        let spin = |suffix: &'static str, key: &'static str, last: bool, enabled: bool| {
-            div()
-                .id(SharedString::from(format!("print-margin-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(enabled, |d| d.hover(move |s| s.bg(hover)))
-                .when(!enabled, |d| d.bg(base_low))
-                .child(icon(key, 24.0, if enabled { p.text } else { disabled_foreground(p) }))
-        };
         let (can_up, can_down) = (value < MAX_MARGIN, value > MIN_MARGIN);
         let focused = self.margin.read(cx).focus_handle(cx).contains_focused(window, cx);
         sharex_ui::fields::text_box(p)
@@ -212,7 +372,11 @@ impl PrintWindow {
                 }))
             })
             .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.margin).appearance(false).px_0(), tr(h::PrintWindow_Margin)).text_center(), &self.margin)))
-            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, false, can_up).when(can_up, |d| d.on_click(step(1)))).child(spin("down", i::CHEVRON_DOWN, true, can_down).when(can_down, |d| d.on_click(step(-1)))))
+            .child(
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
+                    .child(sharex_ui::form::spin_button("print-margin-up", true, can_up, p, step(1)))
+                    .child(sharex_ui::form::spin_button("print-margin-down", false, can_down, p, step(-1))),
+            )
     }
 
     /// A `CheckBox.print-option` (Regular, margin 0,1), indented 24 for the options under "Auto scale image".
@@ -237,6 +401,7 @@ fn compact(id: &'static str, label: SharedString, content: ButtonContent, enable
 
 impl Render for PrintWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let s = self.settings.clone();
@@ -257,7 +422,7 @@ impl Render for PrintWindow {
             .px(px(14.0))
             .py(px(12.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(6.0))
             .flex()
@@ -274,12 +439,13 @@ impl Render for PrintWindow {
             .mb(px(18.0))
             .flex()
             .gap(px(7.0))
-            .child(compact("print-preview", tr(h::PrintWindow_Preview).into(), ButtonContent::Text, true, &p).on_click(cx.listener(|this, _, _, cx| this.preview(cx))))
+            .child(compact("print-preview", tr(h::PrintWindow_Preview).into(), ButtonContent::Text, true, &p).on_click(cx.listener(|this, _, window, cx| this.preview(window, cx))))
             .child(div().flex_1())
             .child(compact("print-print", print_label, ButtonContent::Primary, !self.preview_only, &p).when(!self.preview_only, |d| d.on_click(cx.listener(|this, _, window, cx| this.print(window, cx)))))
-            .child(compact("print-cancel", tr(h::MyMessageBox_MyMessageBox_Cancel).into(), ButtonContent::Text, true, &p).on_click(|_, window, _| window.remove_window()));
+            .child(compact("print-cancel", tr(h::MyMessageBox_MyMessageBox_Cancel).into(), ButtonContent::Text, true, &p).on_click(cx.listener(|this, _, window, _| this.close(window))));
 
         let height = self.height.clone();
+        let placement = self.placement;
         let fit = self.fit.clone();
         div()
             .id("print-window")
@@ -287,7 +453,7 @@ impl Render for PrintWindow {
             .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -308,7 +474,7 @@ impl Render for PrintWindow {
                                 let h = height.get();
                                 let fit = fit.clone();
                                 if h > 0.0 && fit.borrow().needs(h, window) {
-                                    window.on_next_frame(move |window, cx| fit_window(&fit, h, Placement::CenterScreen, window, cx));
+                                    window.on_next_frame(move |window, cx| fit_window(&fit, h, placement, window, cx));
                                 }
                             },
                             |_, _, _, _| {},
@@ -321,7 +487,7 @@ impl Render for PrintWindow {
 }
 
 /// `PrintHelper.ShowPreview`: the page on the default printer's sheet.
-pub fn show_preview(image: Arc<RgbaImage>, settings: PrintSettings, cx: &mut App) {
+pub fn show_preview(image: Arc<RgbaImage>, settings: PrintSettings, owner: sharex_ui::window_place::OwnerPlace, cx: &mut App) {
     let page = crate::sys::print::default_page_size().unwrap_or((850, 1100));
     let rendered = render_image_page(&image, page, &settings);
     let (pw, ph) = (rendered.width(), rendered.height());
@@ -330,12 +496,14 @@ pub fn show_preview(image: Arc<RgbaImage>, settings: PrintSettings, cx: &mut App
         px.0.swap(0, 2);
     }
     let render = Arc::new(RenderImage::new([image::Frame::new(bgra)]));
-    let bounds = Bounds::centered(None, size(px(850.0), px(900.0)), cx);
+    // `CenterOwner` over the Print window, the active window when Preview is clicked (`DesktopServices.GetWindow`).
+    let bounds = sharex_ui::window_place::centered_on_owner(owner.0, owner.1, size(px(850.0), px(900.0)), cx);
     let title = SharedString::from(tr(h::PrintWindow_Preview).trim_end_matches('.').to_string());
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(400.0), px(300.0))),
+        display_id: owner.1,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
@@ -356,7 +524,8 @@ pub struct PrintPreview {
 }
 
 impl Render for PrintPreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let button = |id: &'static str, label: SharedString, enabled: bool| {
@@ -389,7 +558,7 @@ impl Render for PrintPreview {
         .size_full();
         div()
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
@@ -404,6 +573,59 @@ impl Render for PrintPreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_visible_owner_centres_it_and_no_owner_centres_on_the_screen() {
+        let owner: OwnerPlace = (Some((100, 50, 800, 600)), None);
+        assert!(matches!(placement(Some(&owner)), Placement::CenterOwner(Some((100, 50, 800, 600)))));
+        // An owner whose rectangle isn't known (Linux, macOS) is still the owner.
+        assert!(matches!(placement(Some(&(None, None))), Placement::CenterOwner(None)));
+        assert!(matches!(placement(None), Placement::CenterScreen));
+    }
+
+    #[test]
+    fn the_owner_is_released_once_however_the_window_closes() {
+        let lock = OwnerLock::new(0);
+        // Not held until the window is open: a failed open leaves the owner alone.
+        assert!(!lock.release());
+        lock.hold();
+        lock.hold();
+        assert!(lock.release());
+        // Cancel, then the window going away.
+        assert!(!lock.release());
+        lock.hold();
+        let closing = lock.clone();
+        drop(lock);
+        assert!(closing.release());
+    }
+
+    #[test]
+    fn stacked_print_windows_keep_their_shared_owner_disabled_until_the_last_closes() {
+        let mut locks = OwnerLocks::default();
+        let mut events = Vec::new();
+        // Zero handle is a no-op.
+        locks.acquire(0, |h, on| events.push((h, on)));
+        locks.release(0, |h, on| events.push((h, on)));
+        assert!(events.is_empty());
+
+        // First dialog disables the owner; second keeps it disabled; another owner is independent.
+        locks.acquire(100, |h, on| events.push((h, on)));
+        locks.acquire(100, |h, on| events.push((h, on)));
+        locks.acquire(200, |h, on| events.push((h, on)));
+        assert_eq!(events, vec![(100, false), (200, false)]);
+
+        // First dialog closes: owner 100 stays disabled until the second closes.
+        locks.release(100, |h, on| events.push((h, on)));
+        assert_eq!(events, vec![(100, false), (200, false)]);
+
+        locks.release(200, |h, on| events.push((h, on)));
+        locks.release(100, |h, on| events.push((h, on)));
+        assert_eq!(events, vec![(100, false), (200, false), (200, true), (100, true)]);
+
+        // Extra release is a no-op.
+        locks.release(100, |h, on| events.push((h, on)));
+        assert_eq!(events.len(), 4);
+    }
 
     #[test]
     fn the_margin_box_takes_whole_numbers_from_0_to_1000() {

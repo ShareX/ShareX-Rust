@@ -10,11 +10,13 @@ pub(crate) use task_list::size_string;
 pub(crate) mod task_menu;
 pub(crate) mod thumbnails;
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::menus::{self, NavAction};
 use crate::state::AppState;
 use gpui::{
-    canvas, div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, DispatchPhase, DragMoveEvent, Entity, ExternalPaths, FontWeight, Global,
+    canvas, div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Context, DispatchPhase, DragMoveEvent, Entity, ExternalPaths, FontWeight, Global,
     ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
     Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle,
     WindowOptions,
@@ -92,6 +94,8 @@ pub struct MainWindow {
     combine: combine::CombineDrag,
     title_icon: Option<Arc<RenderImage>>,
     topmost: bool,
+    /// The window's `MinHeight`: the height that fits the navigation when it was last set ([`fitting_height`]).
+    min_height: f32,
 }
 
 /// `ApplicationInfo.Title` with "Rust" after the name, so the port is easy to tell from the C# ShareX:
@@ -109,75 +113,111 @@ pub(crate) fn title_for(portable: bool) -> String {
     t
 }
 
-/// The navigation panel height: the panel's top margin, the buttons and the 5px separators
-/// (`ConfigureWindowHeightFromNavigation`), with the sidebar spacing `d`.
-fn navigation_height(d: &sharex_theme::Density, cx: &App) -> f32 {
+/// The navigation panel's parts: its margins, the buttons and the 5px separators, with the sidebar spacing `d`.
+fn navigation_parts(d: &sharex_theme::Density, cx: &App) -> f32 {
     let n = menus::navigation(cx).len();
-    // The reference window is 8px taller than the sum of its parts; matched by measurement.
-    d.nav_panel_margin.top + d.nav_panel_margin.bottom + n as f32 * d.nav_button_height + 4.0 * 5.0 + 8.0
+    d.nav_panel_margin.top + d.nav_panel_margin.bottom + n as f32 * d.nav_button_height + 4.0 * 5.0
+}
+
+/// `ConfigureWindowHeightFromNavigation` at `scale`, for navigation parts `parts` pixels high: the navigation's
+/// measured height up to a whole pixel, the title bar and the 1px frame above and below, as a client area that
+/// Avalonia truncates to whole device pixels. The reference's measure comes out 7 device pixels taller than the parts
+/// (`7 / scale`): matched by measurement, the window is 703, 702, 701 and 700 pixels high at 100%, 125%, 150% and 175%
+/// (575 down to 572 with the compact sidebar), where the parts are 656 (528).
+fn reference_height(parts: f32, scale: f32) -> f32 {
+    let navigation = (parts + 7.0 / scale).ceil();
+    let device = (navigation + TITLE_BAR_HEIGHT + 2.0) * scale;
+    // `(int)` of the device height; the epsilon keeps a whole product (700 x 1.75) whole through `f32` noise.
+    (device + 1e-3).floor() / scale
 }
 
 /// `MinWidth` of the main window.
 const MIN_WIDTH: f32 = 760.0;
 
-/// The window's content height that fits the navigation (its `MinHeight`).
-fn fitting_height(d: &sharex_theme::Density, cx: &App) -> f32 {
-    navigation_height(d, cx) + TITLE_BAR_HEIGHT + 2.0
+/// The window's content height that fits the navigation (its `MinHeight`) on a display at `scale`.
+fn fitting_height(d: &sharex_theme::Density, scale: f32, cx: &App) -> f32 {
+    reference_height(navigation_parts(d, cx), scale)
 }
 
 /// `MainWindow.OnSpacingChanged`: a window sized to fit the navigation follows the sidebar spacing, and one now
 /// shorter than the navigation grows to fit it (its `MinHeight` rises).
 pub fn spacing_changed(old: &sharex_theme::Density, cx: &mut App) {
     let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else { return };
-    let (before, after) = (fitting_height(old, cx), fitting_height(&Theme::get(cx).density, cx));
-    if before == after {
-        return;
-    }
-    let _ = handle.update(cx, |_, window, _| {
+    let _ = handle.update(cx, |this, window, cx| {
+        let scale = window.scale_factor();
+        if fitting_height(old, scale, cx) == fitting_height(&Theme::get(cx).density, scale, cx) {
+            return;
+        }
+        let after = fitting_height(&Theme::get(cx).density, scale, cx);
         let viewport = window.viewport_size();
         let height = f32::from(viewport.height);
+        // `Math.Abs(Height - MinHeight) < 1`: against the minimum it was given, whatever scale that was at.
+        let fits_navigation = (height - this.min_height).abs() < 1.0;
         // `MinHeight` follows the spacing too; before the resize, which the old minimum would clamp.
+        this.min_height = after;
         sharex_ui::set_min_size(window, MIN_WIDTH, after);
-        if !window.is_maximized() && ((height - before).abs() < 1.0 || height < after) {
+        if !window.is_maximized() && (fits_navigation || height < after) {
             window.resize(size(viewport.width, px(after)));
         }
     });
 }
 
 /// A navigation button (`Button.nav-button` with `MainWindow.CreateNavigationContent`): the accent icon in a 20px
-/// column, the label, and a chevron for sections that open a menu. Sizes follow the sidebar spacing.
-pub(crate) fn nav_button(id: impl Into<gpui::ElementId>, label: &'static str, icon_key: &'static str, is_menu: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
+/// column, the label, and a chevron for sections that open a menu. Sizes follow the sidebar spacing; the height is
+/// rounded up to device pixels at `scale`, as Avalonia rounds the button's `Height` (38 at 125%, not 37.5).
+pub(crate) fn nav_button(id: impl Into<gpui::ElementId>, label: &'static str, icon_key: &'static str, is_menu: bool, scale: f32, cx: &App) -> gpui::Stateful<gpui::Div> {
     let theme = Theme::get(cx);
     let (p, d) = (&theme.palette, &theme.density);
+    use sharex_ui::layout_round::{center, round, round_up};
     let hover = hsla(p.control_background_hover);
+    let height = round_up(d.nav_button_height, scale);
+    let (top, bottom) = (round(d.nav_button_padding.top, scale), round(d.nav_button_padding.bottom, scale));
+    // The content `Grid` (the 16px icon and the label's `TextBlock` line, each rounded up to device pixels) centred in
+    // the button as Avalonia centres it, then each of them centred in the grid: at 150% the grid is 7 device pixels
+    // below the padding and the icon 1 more, where GPUI's flex centring puts the label at 6 and the icon at 7.
+    let icon_size = round_up(16.0, scale);
+    let line = round_up(13.0 * theme.line_height, scale);
+    let grid = icon_size.max(line);
+    let grid_top = center(height - top - bottom, grid, scale);
+    let icon_top = grid_top + center(grid, icon_size, scale);
+    let label_top = grid_top + center(grid, line, scale);
+    let chevron_size = round_up(14.0, scale);
+    let chevron_top = grid_top + center(grid, chevron_size, scale);
     // A `Button` named after its label, as the C# navigation buttons are, also for the entries that open a menu.
     sharex_ui::a11y::button(div().id(id), label)
         .relative()
-        .h(px(d.nav_button_height))
+        .h(px(height))
         .pl(px(d.nav_button_padding.left))
         .pr(px(d.nav_button_padding.right))
-        .pt(px(d.nav_button_padding.top))
-        .pb(px(d.nav_button_padding.bottom))
+        .pt(px(top))
+        .pb(px(bottom))
         .rounded(px(4.0))
         .flex()
         .items_center()
         .hover(move |s| s.bg(hover))
-        .child(div().w(px(20.0)).flex().items_center().justify_center().child(icon(icon_key, 16.0, p.accent_icon)))
+        .child(div().w(px(20.0)).h(px(icon_size)).self_start().mt(px(icon_top)).flex().items_center().justify_center().child(icon(icon_key, 16.0, p.accent_icon)))
         .child(
             div()
                 .flex_1()
+                .self_start()
+                .mt(px(label_top))
+                .h(px(line))
                 .ml(px(d.nav_label_margin.left))
                 .mr(px(d.nav_label_margin.right))
                 .whitespace_nowrap()
                 .text_color(hsla(p.text_secondary))
                 .child(label),
         )
-        .when(is_menu, |d| d.child(div().ml(px(5.0)).opacity(0.7).child(icon(i::CHEVRON_RIGHT, 14.0, p.accent_icon))))
+        .when(is_menu, |d| {
+            d.child(div().ml(px(5.0)).h(px(chevron_size)).self_start().mt(px(chevron_top)).flex().items_center().opacity(0.7).child(icon(i::CHEVRON_RIGHT, 14.0, p.accent_icon)))
+        })
 }
 
-/// The navigation separator (`Separator`, margin 5,2).
-pub(crate) fn nav_separator(cx: &App) -> gpui::Div {
-    div().mx(px(5.0)).my(px(2.0)).h(px(1.0)).bg(hsla(Theme::get(cx).palette.separator))
+/// The navigation separator (`Separator`, margin 5,2, 1px high), its lengths rounded to device pixels at `scale` as
+/// Avalonia rounds them: at 125% and 150% the line is 2 device pixels (#1080).
+pub(crate) fn nav_separator(scale: f32, cx: &App) -> gpui::Div {
+    use sharex_ui::layout_round::{round, round_up};
+    div().mx(px(round(5.0, scale))).my(px(round(2.0, scale))).h(px(round_up(1.0, scale))).bg(hsla(Theme::get(cx).palette.separator))
 }
 
 pub fn open(cx: &mut App) -> anyhow::Result<()> {
@@ -189,8 +229,10 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     }
     // A silent start has no window to observe the system's colors with until now.
     crate::theme::system_colors_changed(cx);
-    let height = fitting_height(&Theme::get(cx).density, cx);
-    let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(height)), cx);
+    // At the scale of the display it opens on, where that is known before it opens; at 100% otherwise.
+    let scale = sharex_ui::window_place::display_scale(None, cx).unwrap_or(1.0);
+    let height = fitting_height(&Theme::get(cx).density, scale, cx);
+    let bounds = sharex_ui::window_place::centered_with_own_title_bar(None, size(px(WINDOW_WIDTH), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(crate::progress_ui::shown_title(cx).into()), appears_transparent: true, traffic_light_position: None }),
@@ -227,6 +269,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 combine: Default::default(),
                 title_icon: None,
                 topmost: false,
+                min_height: height,
             }
         })
     })?;
@@ -240,7 +283,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
 /// whether the window goes.
 fn closing(window: &mut Window, cx: &mut App) -> bool {
     if crate::tray::is_active(cx) {
-        crate::platform::set_window_visible(window, false);
+        crate::platform::set_window_visible(window, false, cx);
         let state = AppState::get_mut(cx);
         if state.config.first_time_minimize_to_tray {
             state.config.first_time_minimize_to_tray = false;
@@ -291,6 +334,13 @@ pub fn refresh(cx: &mut App) {
     }
 }
 
+/// The pixel density to keep fallback thumbnails at: the main window's when higher, and at least 200% so a window
+/// opened later or moved to a high-DPI monitor stays sharp (`AnimatedImagePreview` uses `2x` for the same reason).
+pub(crate) fn thumbnail_scale(cx: &mut App) -> f32 {
+    let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle);
+    handle.and_then(|h| h.update(cx, |_, window, _| window.scale_factor()).ok()).unwrap_or(2.0).max(2.0)
+}
+
 /// Sets the main window's title, in its title bar and for the system (`MainWindow.SetTitle`).
 pub fn set_title(text: &str, cx: &mut App) {
     if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
@@ -310,6 +360,11 @@ pub fn visible_display(cx: &mut App) -> Option<gpui::DisplayId> {
         .update(cx, |_, window, cx| crate::sys::is_visible(crate::platform::native_handle(window)).then(|| window.display(cx).map(|d| d.id())).flatten())
         .ok()
         .flatten()
+}
+
+/// The main window, while it is open (even hidden in the tray), as the owner of a window shown over it.
+pub fn handle(cx: &App) -> Option<gpui::AnyWindowHandle> {
+    cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle).map(Into::into)
 }
 
 /// The main window's native handle (`TaskbarManager.MainWindowHandle`), while it is open, even hidden in the tray.
@@ -347,8 +402,8 @@ pub fn show_message(text: &str, cx: &mut App) {
 /// none (`MainWindowIntegration.Activate`). A second launch of ShareX does this in the running instance.
 pub fn show(cx: &mut App) -> anyhow::Result<()> {
     if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
-        let shown = handle.update(cx, |_, window, _| {
-            crate::platform::show_window(window);
+        let shown = handle.update(cx, |_, window, cx| {
+            crate::platform::show_window(window, cx);
             window.activate_window();
         });
         if shown.is_ok() {
@@ -361,7 +416,7 @@ pub fn show(cx: &mut App) -> anyhow::Result<()> {
 /// Hides the main window while capturing (`CaptureBase` with `autoHideForm`); returns whether it was visible.
 pub fn hide_for_capture(cx: &mut App) -> bool {
     let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else { return false };
-    let hidden = handle.update(cx, |_, window, _| crate::platform::set_window_visible(window, false)).unwrap_or(false);
+    let hidden = handle.update(cx, |_, window, cx| crate::platform::set_window_visible(window, false, cx)).unwrap_or(false);
     if hidden {
         cx.global_mut::<MainWindowGlobal>().hidden_for_capture = true;
     }
@@ -376,8 +431,8 @@ pub fn restore_after_capture(cx: &mut App) {
     let handle = g.handle;
     cx.global_mut::<MainWindowGlobal>().hidden_for_capture = false;
     if let Some(handle) = handle {
-        let _ = handle.update(cx, |_, window, _| {
-            crate::platform::set_window_visible(window, true);
+        let _ = handle.update(cx, |_, window, cx| {
+            crate::platform::set_window_visible(window, true, cx);
         });
     }
 }
@@ -414,9 +469,14 @@ impl MainWindow {
         let p = Theme::get(cx).palette.clone();
         let maximized = window.is_maximized();
         let is_dark = p.is_dark();
+        // `Height="38"` on the bar and `Width="46" Height="38"` on its buttons, rounded up to device pixels as Avalonia
+        // rounds a size (48 and 58 at 125%, where GPUI would cut them to 47 and 57).
+        let scale = window.scale_factor();
+        let bar_height = sharex_ui::layout_round::round_up(TITLE_BAR_HEIGHT, scale);
+        let caption_width = sharex_ui::layout_round::round_up(46.0, scale);
         // Each is a `Button` named as the C# app names it (`AutomationProperties.Name`).
         let caption = |id: &'static str, name: &'static str, area: Option<WindowControlArea>| {
-            let mut b = sharex_ui::a11y::button(div().id(id).group(sharex_ui::controls::BUTTON_GROUP), name).w(px(46.0)).h(px(TITLE_BAR_HEIGHT)).flex().items_center().justify_center();
+            let mut b = sharex_ui::a11y::button(div().id(id).group(sharex_ui::controls::BUTTON_GROUP), name).w(px(caption_width)).h(px(bar_height)).flex().items_center().justify_center();
             if let Some(a) = area {
                 b = b.window_control_area(a);
             }
@@ -426,12 +486,12 @@ impl MainWindow {
         let show_caption_buttons = !cfg!(target_os = "macos");
         div()
             .id("title-bar")
-            .h(px(TITLE_BAR_HEIGHT))
+            .h(px(bar_height))
             .flex_none()
             .flex()
             .items_center()
             .bg(hsla(p.background_toolbar))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.separator))
             .child(
                 // Only the icon and title area drags the window; a drag area under the buttons would take their clicks.
@@ -452,7 +512,7 @@ impl MainWindow {
             .child(
                 // `ToolTip.Tip="{Binding ThemeToggleText}"`: the only caption button with a tooltip.
                 caption("theme-toggle", tr(if is_dark { m::ApplicationSettingsWindow_Dark } else { m::ApplicationSettingsWindow_Light }), None)
-                    .tip(tr(if is_dark { m::ApplicationSettingsWindow_Dark } else { m::ApplicationSettingsWindow_Light }))
+                    .button_tip(tr(if is_dark { m::ApplicationSettingsWindow_Dark } else { m::ApplicationSettingsWindow_Light }))
                     .hover(move |s| s.bg(hover))
                     .child(sharex_ui::controls::button_icon(if is_dark { i::CAPTION_MOON } else { i::CAPTION_SUN }, 16.0, false, true, &p))
                     .on_click(cx.listener(|_, _, _, cx| crate::theme::toggle(cx))),
@@ -493,25 +553,26 @@ impl MainWindow {
             })
     }
 
-    fn navigation(&mut self, scroll: gpui::ScrollHandle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn navigation(&mut self, scroll: gpui::ScrollHandle, scale: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::get(cx);
         let (p, d) = (theme.palette.clone(), theme.density.clone());
         let sections = menus::navigation(cx);
-        // `ShareX.Density.Nav.PanelMargin`.
+        // `ShareX.Density.Nav.PanelMargin`, rounded to device pixels as Avalonia rounds a margin.
+        let round = |v: f32| px(sharex_ui::layout_round::round(v, scale));
         let mut panel = div()
             .flex()
             .flex_col()
-            .pl(px(d.nav_panel_margin.left))
-            .pt(px(d.nav_panel_margin.top))
-            .pr(px(d.nav_panel_margin.right))
-            .pb(px(d.nav_panel_margin.bottom));
+            .pl(round(d.nav_panel_margin.left))
+            .pt(round(d.nav_panel_margin.top))
+            .pr(round(d.nav_panel_margin.right))
+            .pb(round(d.nav_panel_margin.bottom));
         for (index, section) in sections.into_iter().enumerate() {
             if matches!(index, 4 | 7 | 12 | 16) {
-                panel = panel.child(nav_separator(cx));
+                panel = panel.child(nav_separator(scale, cx));
             }
             let is_menu = matches!(section.action, NavAction::Menu(_) | NavAction::Grid(_));
             let p = Theme::get(cx).palette.clone();
-            let mut button = sharex_ui::focus::tab_stop(nav_button(("nav", index), section.label, section.icon, is_menu, cx), true, &p);
+            let mut button = sharex_ui::focus::tab_stop(nav_button(("nav", index), section.label, section.icon, is_menu, scale, cx), true, &p);
             match section.action {
                 NavAction::Command(run) => {
                     button = button.on_click(cx.listener(move |v, _, _, cx| {
@@ -548,7 +609,7 @@ impl MainWindow {
             .min_w(px(d.nav_min_width))
             .h_full()
             .bg(hsla(p.background_toolbar))
-            .border_r_1()
+            .scaled_border_r(1.0)
             .border_color(hsla(p.border))
             .overflow_y_scroll()
             .track_scroll(&scroll)
@@ -562,7 +623,7 @@ impl MainWindow {
         let p = Theme::get(cx).palette.clone();
         let state = AppState::get(cx);
         // The hotkey column is as wide as the widest hotkey (`SharedSizeGroup="HotkeyTipHotkey"`), at least 155px.
-        let font = gpui::Font { family: monospace_font().into(), weight: FontWeight::SEMIBOLD, ..gpui::font(monospace_font()) };
+        let font = gpui::Font { family: monospace_font().into(), weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(monospace_font()) };
         let hotkey_width = state
             .hotkeys
             .hotkeys
@@ -575,11 +636,11 @@ impl MainWindow {
             })
             .fold(155.0f32, f32::max);
         let mut rows = div().flex().flex_col();
-        for h in state.hotkeys.hotkeys.iter().filter(|h| h.hotkey_info.is_valid()) {
+        for (n, h) in state.hotkeys.hotkeys.iter().filter(|h| h.hotkey_info.is_valid()).enumerate() {
             let registered = crate::hotkeys::is_registered(&h.hotkey_info, cx);
             rows = rows.child(
                 div()
-                    .border_t_1()
+                    .scaled_border_t(1.0)
                     .border_color(hsla(p.border))
                     .px(px(6.0))
                     .py(px(8.0))
@@ -599,12 +660,13 @@ impl MainWindow {
                     .child(
                         div()
                             .w(px(hotkey_width))
-                            .font_family(monospace_font())
+                            .text_font(monospace_font())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(p.text_secondary))
                             .child(h.hotkey_info.display()),
                     )
-                    .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(p.text_secondary)).child(h.task_settings.display_name())),
+                    // `ToolTip.Tip="{Binding Description}"`, cut with an ellipsis (`TextTrimming="CharacterEllipsis"`).
+                    .child(div().id(("hotkey-tip-description", n)).flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(hsla(p.text_secondary)).tip(h.task_settings.display_name()).child(h.task_settings.display_name())),
             );
         }
         div().size_full().p(px(28.0)).flex().items_center().justify_center().child(
@@ -613,7 +675,7 @@ impl MainWindow {
                 .max_w(px(530.0))
                 .max_h(px(430.0))
                 .bg(hsla(p.background_panel))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .rounded(px(8.0))
                 .p(px(18.0))
@@ -652,7 +714,7 @@ impl MainWindow {
                     .w(px(440.0))
                     .p(px(32.0))
                     .bg(hsla(p.background_panel))
-                    .border_2()
+                    .scaled_border(2.0)
                     .border_color(hsla(p.accent_border))
                     .rounded(px(12.0))
                     .flex()
@@ -796,25 +858,26 @@ impl MainWindow {
 }
 
 /// `UploadManager.DragDropUpload` for files and folders dropped on the main window, with the default task settings. It
-/// runs after the drop event: the multi-upload confirmation opens its prompt in the active window, which GPUI cannot
+/// runs after the drop event: the multi-upload confirmation opens its prompt over this window, which GPUI cannot
 /// update while it is dispatching that window's event.
-fn upload_dropped(paths: &ExternalPaths, cx: &mut App) {
+fn upload_dropped(paths: &ExternalPaths, owner: gpui::AnyWindowHandle, cx: &mut App) {
     let files = paths.paths().to_vec();
     if files.is_empty() {
         return;
     }
     cx.defer(move |cx| {
         let task = AppState::get(cx).default_task_settings();
-        crate::upload_jobs::upload_files(files, task, cx);
+        crate::upload_jobs::upload_files_over(files, task, Some(owner), cx);
     });
 }
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let title_bar = self.title_bar(window, cx);
-        let navigation = self.navigation(sharex_ui::focus::keyed_scroll("navigation", window, cx), cx);
+        let navigation = self.navigation(sharex_ui::focus::keyed_scroll("navigation", window, cx), window.scale_factor(), cx);
         if is_list_view(cx) {
             self.release_thumbnails();
         } else {
@@ -843,12 +906,12 @@ impl Render for MainWindow {
             .relative()
             .flex()
             .flex_col()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             // A list column being resized follows every pointer move and release the window gets, wherever the pointer
             // is, as the `Thumb` that captures the pointer does. Registered on every frame, so the press that starts a
@@ -882,7 +945,7 @@ impl Render for MainWindow {
                 .absolute()
                 .inset_0(),
             )
-            .child(div().h(px(1.0)).flex_none().bg(hsla(p.border)))
+            // The title bar sits right inside the frame's 1px border (`Border#WindowFrame`), as in the reference.
             .child(title_bar)
             // `DragDrop.AllowDrop` is on the whole window, title bar included. Drag moves reach this listener whatever
             // the last input was, so the overlay follows them rather than GPUI's hover state.
@@ -915,7 +978,7 @@ impl Render for MainWindow {
             .on_drop(cx.listener(|v, paths: &ExternalPaths, window, cx| {
                 v.dragged_files = None;
                 if !window.has_active_prompt() && !selection::own_file_drag(window) {
-                    upload_dropped(paths, cx);
+                    upload_dropped(paths, window.window_handle(), cx);
                 }
                 cx.notify();
             }))
@@ -939,7 +1002,7 @@ impl Render for MainWindow {
                 cx.listener(|v, _, window, cx| {
                     if let Some(paths) = v.dragged_files.take() {
                         if cx.stop_active_drag(window) && !window.has_active_prompt() {
-                            upload_dropped(&paths, cx);
+                            upload_dropped(&paths, window.window_handle(), cx);
                             cx.stop_propagation();
                         }
                         cx.notify();
@@ -987,7 +1050,7 @@ impl Render for MainWindow {
                 div().absolute().bottom(px(20.0)).left_0().right_0().flex().justify_center().child(
                     div()
                         .bg(hsla(p.background_popup))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(p.border))
                         .rounded(px(8.0))
                         .px(px(14.0))
@@ -1066,5 +1129,20 @@ mod icon_tests {
         // Between frames the next larger one is scaled down; past the largest it is scaled up.
         assert_eq!(app_icon_rgba(20).unwrap().dimensions(), (20, 20));
         assert_eq!(app_icon_rgba(300).unwrap().dimensions(), (300, 300));
+    }
+}
+
+#[cfg(test)]
+mod height_tests {
+    use super::reference_height;
+
+    #[test]
+    fn the_window_height_follows_the_reference_measure_at_each_scale() {
+        // Client heights the C# window opens at (Tesseract, `SHAREX_DEBUG_SCALE_FACTOR`), default and compact sidebar.
+        for (parts, expected) in [(656.0, [703, 877, 1051, 1225]), (528.0, [575, 717, 859, 1001])] {
+            for (scale, device) in [1.0, 1.25, 1.5, 1.75].into_iter().zip(expected) {
+                assert_eq!((reference_height(parts, scale) * scale).round() as i32, device, "{parts} at {scale}");
+            }
+        }
     }
 }

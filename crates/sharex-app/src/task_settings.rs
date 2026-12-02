@@ -4,6 +4,7 @@
 #[path = "task_settings_screen_recorder.rs"]
 mod screen_recorder;
 
+use sharex_ui::border::ScaledBorder;
 use crate::destination_menu_model::{destinations_overridden, set_destinations_overridden};
 use crate::menus::{destination_entries, DestinationBinding, DestinationTarget};
 use crate::state::AppState;
@@ -616,7 +617,8 @@ impl Pages {
                         NumberSpec::int(0.0, 100.0),
                         own,
                     )
-                    .tooltip(tr(m::TaskSettingsWindow_WebPCompressionEffortHint)),
+                    // Built on render, so its card's condition is given here: no tip while the section is inherited.
+                    .tooltip_while_enabled(tr(m::TaskSettingsWindow_WebPCompressionEffortHint), own),
             });
         }
 
@@ -925,7 +927,8 @@ impl Pages {
                         self.combo(m::TaskSettingsWindow_MiddleClick, r("RegionCaptureActionMiddleClick"), "RegionCaptureAction", ACTIONS, g),
                         self.combo(m::TaskSettingsWindow_Mouse4Click, r("RegionCaptureActionX1Click"), "RegionCaptureAction", ACTIONS, g),
                         self.combo(m::TaskSettingsWindow_Mouse5Click, r("RegionCaptureActionX2Click"), "RegionCaptureAction", ACTIONS, g),
-                        self.combo(m::TaskSettingsWindow_MouseWheel, r("MagnifierScrollAction"), "RegionCaptureMagnifierScrollAction", &["Resize", "Zoom"], g),
+                        self.combo(m::TaskSettingsWindow_MouseWheel, r("MagnifierScrollAction"), "RegionCaptureMagnifierScrollAction", &["Resize", "Zoom"], g)
+                            .tooltip(tr(m::TaskSettingsWindow_MouseWheelTooltip)),
                     ],
                 ),
                 Card::new(
@@ -1064,7 +1067,7 @@ impl Pages {
                 .track_scroll(&scroll)
                 .p(px(4.0))
                 .rounded(px(4.0))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .bg(hsla(if enabled { p.background_main } else { p.control_background_disabled }))
                 .when(!enabled, |d| d.opacity(0.6))
@@ -1503,13 +1506,8 @@ impl Pages {
                 t.set(path, value, cx);
             });
             let control = number_control(&ui, key, tr(label), spec.enabled(is_enabled), get, set, window, cx);
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().w(px(210.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(tr(label)))
-                .child(control)
-                .into_any_element()
+            // A tooltip the row has shows over the label's text and the box only.
+            sharex_ui::settings::labeled_row(tr(label), 210.0, hsla(fg), control.into_any_element(), false)
         }))
         .search_text([tr(label)])
     }
@@ -1742,7 +1740,7 @@ fn screenshots_folder_enabled(task: &TaskSettings) -> bool {
 /// opens over the settings window, the active window when the button is clicked. A folder picked goes in the box; a
 /// cancelled picker changes nothing.
 fn browse_screenshots_folder(t: Target, cx: &mut App) {
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr(m::TaskSettingsWindow_ChooseScreenshotsFolder).into()) });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(m::TaskSettingsWindow_ChooseScreenshotsFolder)), cx);
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await
             && let Some(path) = paths.into_iter().next()
@@ -1756,10 +1754,9 @@ fn browse_screenshots_folder(t: Target, cx: &mut App) {
     .detach();
 }
 
-/// "..." of a custom sound: picks the WAV file (`PickFileAsync(ChooseAudioFile, WaveAudio, "*.wav")`; GPUI's file
-/// dialog has no file type filter).
+/// "..." of a custom sound: picks the WAV file (`PickFileAsync(ChooseAudioFile, WaveAudio, "*.wav")`).
 fn browse_sound(t: Target, file_path: &'static str, cx: &mut App) {
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(m::TaskSettingsWindow_ChooseAudioFile).into()) });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::wave_types()).title(tr(m::TaskSettingsWindow_ChooseAudioFile)), cx);
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await
             && let Some(path) = paths.into_iter().next()
