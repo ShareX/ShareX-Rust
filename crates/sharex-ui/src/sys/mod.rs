@@ -18,6 +18,8 @@ mod windows_save;
 mod windows_open;
 #[cfg(windows)]
 mod windows_place;
+#[cfg(windows)]
+mod windows_scale;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux_portal;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -280,9 +282,13 @@ fn opaque_rgba(mut bgra: Vec<u8>, width: u32, height: u32) -> Option<image::Rgba
 /// ([`crate::cursor::CustomCursor`]) where views ask for `CursorStyle::Crosshair`, `OpenHand` or `ClosedHand`: GPUI
 /// draws the system cross there and the arrow for both hands. macOS, X11 and Wayland keep GPUI's themed cursors of
 /// those names; GPUI has no custom cursor images there.
+///
+/// In a debug build on Windows, `SHAREX_DEBUG_SCALE_FACTOR` first makes the process see its displays at another scale
+/// (`windows_scale`), for comparing windows with the C# app at 125% or 150%.
 pub fn application() -> gpui::Application {
     #[cfg(windows)]
     {
+        windows_scale::install_from_env();
         windows::application()
     }
     #[cfg(not(windows))]
