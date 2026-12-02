@@ -37,6 +37,13 @@ static class Part18
     public static void Write(string output, bool required)
     {
         string dir = Path.Combine(output, "heif");
+        if (!Directory.Exists(dir))
+        {
+            string none = $"no HEIF test files in {dir}: they are committed in crates/sharex-photo-editor/tests/golden/heif";
+            if (required) throw new DirectoryNotFoundException(none);
+            Console.WriteLine($"heif.txt and heif.bin left as they are: {none}");
+            return;
+        }
         string scratch = Path.Combine(Path.GetTempPath(), "photo-editor-parity-heif");
         Directory.CreateDirectory(scratch);
         List<string> files = Directory.GetFiles(dir).Where(f => !f.EndsWith(".png")).Order(StringComparer.Ordinal).ToList();

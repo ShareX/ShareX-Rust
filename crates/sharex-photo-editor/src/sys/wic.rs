@@ -43,8 +43,11 @@ pub(crate) fn decode_heif(bytes: &[u8], max_bytes: u64) -> Option<SystemImage> {
         let (mut width, mut height) = (0, 0);
         frame.GetSize(&mut width, &mut height).ok()?;
         // tiny-skia's limit on a row, the decode limit on the whole image, and WIC's own: its buffer size is a `u32`.
+        if width == 0 || height == 0 || width > i32::MAX as u32 / 4 {
+            return None;
+        }
         let total = u64::from(width) * u64::from(height) * 4;
-        if width == 0 || height == 0 || width > i32::MAX as u32 / 4 || total > max_bytes || u32::try_from(total).is_err() {
+        if total > max_bytes || u32::try_from(total).is_err() {
             return None;
         }
         let source = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &frame).ok()?;
