@@ -25,6 +25,7 @@ x11rb::atom_manager! {
         _NET_SUPPORTED,
         _NET_FRAME_EXTENTS,
         _NET_REQUEST_FRAME_EXTENTS,
+        _NET_ACTIVE_WINDOW,
         _NET_WM_STATE,
         _NET_WM_STATE_ABOVE,
         _NET_WM_STATE_SKIP_TASKBAR,
@@ -47,6 +48,8 @@ struct X {
     /// The windows made frameless ([`make_frameless`]): they have no frame even before the window manager has read
     /// that, which it may do after it framed them as it mapped them.
     frameless: Mutex<HashSet<u32>>,
+    /// The windows [`set_topmost`] last kept above the others.
+    above: Mutex<HashSet<u32>>,
 }
 
 /// The connection, made on first use; `None` when the X server can't be reached.
@@ -59,7 +62,7 @@ fn x() -> Option<&'static X> {
             let atoms = Atoms::new(&conn)?.reply()?;
             let supported = conn.get_property(false, root, atoms._NET_SUPPORTED, AtomEnum::ATOM, 0, 1024)?.reply()?;
             let estimates_frames = supported.value32().is_some_and(|mut v| v.any(|a| a == atoms._NET_REQUEST_FRAME_EXTENTS));
-            Ok(X { conn, root, atoms, estimates_frames, frames_asked: Mutex::new(HashSet::new()), frameless: Mutex::new(HashSet::new()) })
+            Ok(X { conn, root, atoms, estimates_frames, frames_asked: Mutex::new(HashSet::new()), frameless: Mutex::new(HashSet::new()), above: Mutex::new(HashSet::new()) })
         };
         connect().map_err(|e| log::warn!("X11 window operations are off: {e:#}")).ok()
     })
@@ -207,6 +210,11 @@ fn wm_state(x: &X, id: u32) -> Option<u32> {
     reply.value32()?.next()
 }
 
+/// Whether a window manager has put the window in a frame of its own (its parent isn't the root any more).
+fn reparented(x: &X, id: u32) -> bool {
+    x.conn.query_tree(id).ok().and_then(|c| c.reply().ok()).is_some_and(|tree| tree.parent != x.root)
+}
+
 /// Waits up to `limit` for `done`.
 fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let until = Instant::now() + limit;
@@ -231,21 +239,22 @@ fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 /// (openbox) just shows it again. A window no window manager takes in within 100 ms is left as GPUI mapped it. Returns
 /// whether the window was mapped again.
 fn retake(x: &X, id: u32) -> bool {
-    // The window manager may still be on GPUI's map: waited for, briefly.
-    if !wait_for(Duration::from_millis(100), || wm_has_window(wm_state(x, id))) {
+    // The window manager may still be on GPUI's map: waited for, briefly. A reparenting one that has the window may not
+    // have set `WM_STATE` (i3 sets it only when it shows the window, not behind a fullscreen one), so a window it has
+    // put in its frame counts too.
+    let managed = || wm_has_window(wm_state(x, id)) || reparented(x, id);
+    if !wait_for(Duration::from_millis(100), managed) {
         log::debug!("X window {id:#x} isn't managed yet; its size hints are read when it is");
         return false;
     }
     // The window manager takes `_NET_WM_STATE` away from a withdrawn window (the EWMH asks it to; openbox does), so the
-    // states ShareX gave it (above, off the taskbar and pager) are put back before it is mapped again.
-    let ours = [x.atoms._NET_WM_STATE_ABOVE, x.atoms._NET_WM_STATE_SKIP_TASKBAR, x.atoms._NET_WM_STATE_SKIP_PAGER];
-    let states: Vec<u32> = x
-        .conn
-        .get_property(false, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 64)
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .and_then(|r| r.value32().map(|v| v.filter(|s| ours.contains(s)).collect()))
-        .unwrap_or_default();
+    // states ShareX asked for are put back before it is mapped again: a frameless window is off the taskbar and the
+    // pager, and above the others while `set_topmost` says so. They aren't read back from the window, which may not
+    // show a state the window manager hasn't handled yet.
+    let mut states = vec![x.atoms._NET_WM_STATE_SKIP_TASKBAR, x.atoms._NET_WM_STATE_SKIP_PAGER];
+    if x.above.lock().is_ok_and(|above| above.contains(&id)) {
+        states.push(x.atoms._NET_WM_STATE_ABOVE);
+    }
     let unmapped = UnmapNotifyEvent { response_type: UNMAP_NOTIFY_EVENT, sequence: 0, event: x.root, window: id, from_configure: false };
     let sent = x.conn.unmap_window(id).is_ok()
         && x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, unmapped).is_ok()
@@ -254,9 +263,17 @@ fn retake(x: &X, id: u32) -> bool {
         log::warn!("withdrawing X window {id:#x} failed");
         return false;
     }
-    let withdrawn = wait_for(Duration::from_millis(200), || !wm_has_window(wm_state(x, id)));
+    let withdrawn = wait_for(Duration::from_millis(200), || !managed());
     let restored = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, &states).is_ok();
-    if !restored || x.conn.map_window(id).is_err() || x.conn.flush().is_err() {
+    // A window mapped the second time isn't given the keyboard as a new one is (openbox keeps it where it was), so the
+    // window asks for it, as GPUI's `activate` does (an application's request, at the current time), and as the pin
+    // does on Windows when it opens.
+    let activate = ClientMessageEvent::new(32, id, x.atoms._NET_ACTIVE_WINDOW, [1, 0, 0, 0, 0]);
+    if !restored
+        || x.conn.map_window(id).is_err()
+        || x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, activate).is_err()
+        || x.conn.flush().is_err()
+    {
         log::warn!("mapping X window {id:#x} again failed");
         return false;
     }
@@ -304,6 +321,9 @@ fn has_state(x: &X, id: u32, state: u32) -> bool {
 /// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. Returns whether the window is an X window.
 pub fn set_topmost(window: &Window, topmost: bool) -> bool {
     let Some((x, id)) = target(window) else { return false };
+    if let Ok(mut above) = x.above.lock() {
+        if topmost { above.insert(id) } else { above.remove(&id) };
+    }
     if !change_state(x, id, topmost, [x.atoms._NET_WM_STATE_ABOVE, 0]) {
         log::warn!("keeping X window {id:#x} on top failed");
     }
