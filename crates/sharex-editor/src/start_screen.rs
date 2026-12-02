@@ -10,6 +10,9 @@ use sharex_ui::{hsla, icon};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// The URL box's placeholder (`PlaceholderText`, not translated in the C# view either).
+const URL_PLACEHOLDER: &str = "https://example.com/image.png";
+
 /// Downloads a URL for "Load image from URL". The host provides it, so the editor itself has no HTTP client (Region
 /// Capture, which uses this crate, must not depend on one).
 pub type FetchUrl = Arc<dyn Fn(&str) -> anyhow::Result<Vec<u8>> + Send + Sync>;
@@ -83,7 +86,7 @@ impl EditorView {
     /// Load image from URL: shows the URL box, filled with a URL from the clipboard (`PrepareStartScreenUrlInputAsync`).
     fn start_show_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let clip = arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok().filter(|t| is_web_url(t)).map(|t| t.trim().to_string()).unwrap_or_default();
-        let state = cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/image.png").default_value(clip));
+        let state = cx.new(|cx| InputState::new(window, cx).default_value(clip));
         state.update(cx, |st, cx| st.focus(window, cx));
         if let Some(s) = self.start_screen_mut() {
             s.url = Some(state);
@@ -198,7 +201,12 @@ impl EditorView {
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(url, cx), !loading, p).child(sharex_ui::text_menu::input(Input::new(url).appearance(false).px_0(), url)))
+                    .child(
+                        sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(url, cx), !loading, p)
+                            .relative()
+                            .child(sharex_ui::text_menu::input(Input::new(url).appearance(false).px_0(), url))
+                            .children(sharex_ui::fields::watermark(url, URL_PLACEHOLDER, 8.0, cx)),
+                    )
                     .when(loading, |d| d.child(div().h(px(4.0)).rounded(px(2.0)).bg(sharex_ui::accent_gradient(p))))
                     .child(
                         div()

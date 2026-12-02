@@ -219,7 +219,7 @@ pub(crate) struct ShortcutsView {
 
 impl ShortcutsView {
     fn new(edits: Rc<RefCell<Edits>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr(s::ShortcutsDialog_SearchCommands)));
+        let filter = cx.new(|cx| InputState::new(window, cx));
         let subscription = cx.subscribe_in(&filter, window, |_, _, e: &InputEvent, _, cx| {
             if let InputEvent::Change = e {
                 cx.notify();
@@ -261,10 +261,17 @@ impl Render for ShortcutsView {
                 if focused { d.scaled_border(2.0).border_color(hsla(accent)).px(px(4.0)) } else { d.scaled_border(1.0).border_color(hsla(c::FIELD_BORDER)).px(px(5.0)) }
             })
         };
-        let search = field(filter_focused).w_full().flex_none().child(sharex_ui::text_menu::input(
-            gpui::component::Sizable::with_size(sharex_ui::fields::input(&self.filter), gpui::component::Size::XSmall).h(px(16.0)),
-            &self.filter,
-        ));
+        // Its placeholder starts where the text does: the border and the 5px padding (4px and the 2px focus border).
+        let inset = if filter_focused { 4.0 } else { 5.0 };
+        let search = field(filter_focused)
+            .relative()
+            .w_full()
+            .flex_none()
+            .child(sharex_ui::text_menu::input(
+                gpui::component::Sizable::with_size(sharex_ui::fields::input(&self.filter), gpui::component::Size::XSmall).h(px(16.0)),
+                &self.filter,
+            ))
+            .children(crate::controls::watermark(&self.filter, tr(s::ShortcutsDialog_SearchCommands), inset, cx));
         let edits = self.edits.borrow().clone();
         let mut rows = Vec::new();
         for command in ordered().into_iter().filter(|c| shown(c, &term)) {
@@ -282,7 +289,7 @@ impl Render for ShortcutsView {
                 .on_key_down(cx.listener(move |v, e: &KeyDownEvent, _, cx| v.key_down(&id, e, cx)))
                 // The list's scroll viewer brings the box with the keyboard into view.
                 .child(sharex_ui::focus::reveal(&focus))
-                .child(if text.is_empty() { div().text_color(hsla(sharex_theme::Rgba8::rgb(0x676767))).child("none") } else { div().whitespace_nowrap().overflow_hidden().child(text) });
+                .child(if text.is_empty() { div().text_color(hsla(c::PLACEHOLDER)).child("none") } else { div().whitespace_nowrap().overflow_hidden().child(text) });
             let name = format!("{}  ({})", command.text.replace("...", ""), command.id);
             rows.push(div().flex().items_center().gap(px(0.0)).child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(name)).child(gesture).into_any_element());
         }

@@ -234,7 +234,7 @@ impl PixelEditorWindow {
             });
             return;
         }
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder(tr(s::CommandPalette_Placeholder)));
+        let query = cx.new(|cx| InputState::new(window, cx));
         let subscription = cx.subscribe_in(&query, window, |v, _, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::Change) {
                 v.filter_palette(cx);
@@ -438,13 +438,16 @@ impl PixelEditorWindow {
             }))
             .child(
                 // The editor theme's `TextBox` (FontSize 14, Padding 8,6, MinHeight 32), its outline the accent while
-                // it has the keyboard.
-                sharex_photo_editor_ui::controls::field(&query.read(cx).focus_handle(cx), window, cx).min_h(px(32.0)).px(px(3.0)).child(
-                    sharex_ui::text_menu::input(
+                // it has the keyboard. Its placeholder is the theme's 12px one, where the text starts (#1135).
+                sharex_photo_editor_ui::controls::field(&query.read(cx).focus_handle(cx), window, cx)
+                    .relative()
+                    .min_h(px(32.0))
+                    .px(px(3.0))
+                    .child(sharex_ui::text_menu::input(
                         sharex_ui::a11y::text_input(Input::new(&query).appearance(false).text_size(px(14.0)).px(px(5.0)).h(px(30.0)), tr(s::CommandPalette_Placeholder)),
                         &query,
-                    ),
-                ),
+                    ))
+                    .children(sharex_photo_editor_ui::controls::watermark(&query, tr(s::CommandPalette_Placeholder), 8.0, cx)),
             )
             .when(empty, |d| d.child(div().mx(px(8.0)).my(px(10.0)).text_color(hsla(c::TEXT_DIM)).child(tr(s::CommandPalette_NoResults))))
             .when(!empty, |d| {
