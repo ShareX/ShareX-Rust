@@ -12,6 +12,8 @@ mod helpers;
 mod manipulations;
 pub mod skia;
 
+pub use helpers::premultiplied_round_trip;
+
 pub use manipulations::{
     auto_crop, crop, flip, resize_canvas, resize_image, resize_smooth, resize_target_size, rotate, rotate_180, rotate_90_clockwise,
     rotate_90_counter_clockwise, ResizeAnchor,
@@ -389,6 +391,13 @@ impl EffectDefinition {
     pub fn apply(&self, source: &RgbaImage, values: &Values) -> RgbaImage {
         if source.width() == 0 || source.height() == 0 || !std::ptr::eq(values.params, self.params) {
             return source.clone();
+        }
+        // The Image Editor's bitmaps are premultiplied, so a translucent pixel's colour reaches the effect as it reads
+        // back from that (`SKBitmap.Pixels`), which can be a level off what was decoded.
+        if !helpers::straight_store() {
+            if let Some(held) = helpers::premultiplied_round_trip(source) {
+                return (self.apply)(&held, values);
+            }
         }
         (self.apply)(source, values)
     }
