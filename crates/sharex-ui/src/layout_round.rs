@@ -162,7 +162,7 @@ impl Measured {
                         wrapper = wrapper.mt(gpui::px(gap));
                         // Only a row the Grid made taller gets a height of its own (never at 100%), at least the
                         // track, so a child that grew since it was measured isn't cut until the probe's next frame.
-                        if tracks[i] > sizes[i] {
+                        if (tracks[i] - sizes[i]) * scale > 0.5 {
                             inner = inner.mt(gpui::px(center(tracks[i], sizes[i], scale)));
                             wrapper = wrapper.min_h(gpui::px(tracks[i]));
                         }

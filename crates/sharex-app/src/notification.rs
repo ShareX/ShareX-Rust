@@ -1873,7 +1873,8 @@ impl NotificationWindow {
                 div()
                     .flex_none()
                     .mt(px(center(icon_box)))
-                    .size(px(ICON_BOX))
+                    // Rounded up as Avalonia rounds its size: 43 device pixels at 125%, where GPUI made 42.5 into 42.
+                    .size(px(icon_box))
                     .rounded(px(9.0))
                     .bg(sharex_ui::accent_gradient(p))
                     .flex()
