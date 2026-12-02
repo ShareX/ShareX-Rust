@@ -58,8 +58,6 @@ effect/marble_border/alternate 1 10
 effect/matrix_digital_rain/defaults 1 20
 effect/matrix_digital_rain/alternate 1 65
 effect/mosaic_tile_border/alternate 1 20
-effect/neon_edge_glow/defaults 48 43
-effect/neon_edge_glow/alternate 31 611
 effect/neon_glow_border/defaults 4 4582
 effect/neon_glow_border/alternate 5 7162
 effect/ornate_scroll_border/defaults 1 18

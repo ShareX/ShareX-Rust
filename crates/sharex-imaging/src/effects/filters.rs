@@ -6939,17 +6939,11 @@ fn neon_edge_glow(source: &RgbaImage, v: &Values) -> RgbaImage {
     let glow_intensity = v.f32("glow_intensity").clamp(0.0, 250.0) / 100.0;
     let base_dim = v.f32("base_dim").clamp(0.0, 100.0) / 100.0;
     let neon = v.color("neon_color");
-    let s = Src::new(source);
-    let (w, h) = (s.w, s.h);
+    // `source.Pixels`, as the premultiplied bitmap hands them out.
+    let src_px = pixels(source);
+    let (w, h) = (source.width() as usize, source.height() as usize);
     let neon_alpha = neon[3] as f32 / 255.0;
-    let luma: Vec<i32> = s
-        .px
-        .iter()
-        .map(|&c| {
-            let c = skia_px(c);
-            ((c[0] as i32 * 77 + c[1] as i32 * 150 + c[2] as i32 * 29) >> 8) & 0xFF
-        })
-        .collect();
+    let luma: Vec<i32> = src_px.iter().map(|&c| ((c[0] as i32 * 77 + c[1] as i32 * 150 + c[2] as i32 * 29) >> 8) & 0xFF).collect();
     let core = par_rows(w, h, |y, row| {
         let (r0, r1, r2) = (y.saturating_sub(1) * w, y * w, (y + 1).min(h - 1) * w);
         for (x, out) in row.iter_mut().enumerate() {
@@ -6961,7 +6955,7 @@ fn neon_edge_glow(source: &RgbaImage, v: &Values) -> RgbaImage {
             let gy = (-p00 - 2 * p01 - p02) + (p20 + 2 * p21 + p22);
             let magnitude = ((gx * gx + gy * gy) as f32).sqrt() * edge_strength;
             let mask = edge_mask(magnitude, threshold) * neon_alpha;
-            let src = skia_px(s.at(x, y));
+            let src = src_px[y * w + x];
             *out = [to_byte(neon[0] as f32 * mask), to_byte(neon[1] as f32 * mask), to_byte(neon[2] as f32 * mask), to_byte(src[3] as f32 * mask)];
         }
     });
@@ -6972,7 +6966,7 @@ fn neon_edge_glow(source: &RgbaImage, v: &Values) -> RgbaImage {
     let g = Src::new(&glow);
     par_rows(w, h, |y, row| {
         for (x, out) in row.iter_mut().enumerate() {
-            let src = skia_px(s.at(x, y));
+            let src = src_px[y * w + x];
             // The core is read from the pixel array as written; the glow from the blurred bitmap, as Skia stores it.
             let k = c.at(x, y);
             let gl = skia_px(g.at(x, y));
