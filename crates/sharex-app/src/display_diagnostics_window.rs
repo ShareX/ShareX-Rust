@@ -693,12 +693,13 @@ impl Render for DisplayDiagnosticsWindow {
                         div()
                             .flex()
                             .items_center()
-                            .line_height(px(18.0))
+                            .line_height(px(sharex_ui::form::text_block_line_scaled(13.0)))
                             .when(!self.status_visible, |d| d.opacity(0.0))
                             // `ColumnDefinitions="Auto,*" ColumnSpacing="7"`: the icon's box and the spacing as a
-                            // `StackPanel` lays them out.
-                            .child(sharex_ui::fields::icon_slot(13.0, sharex_ui::form::text_block_line_scaled(13.0), |size| icon(i::CIRCLE_CHECK, size, p.status_success)))
-                            .child(div().flex_none().w(px(sharex_ui::fields::icon_spacing(13.0, 7.0))))
+                            // `StackPanel` lays them out. The icon sits in a `Grid` under the `Window`, not in a
+                            // `Button`, so it takes the window's 14px font size (Fluent's `Window` style).
+                            .child(sharex_ui::fields::icon_slot(14.0, sharex_ui::form::text_block_line_scaled(13.0), |size| icon(i::CIRCLE_CHECK, size, p.status_success)))
+                            .child(div().flex_none().w(px(sharex_ui::fields::icon_spacing(14.0, 7.0))))
                             .child(
                                 div()
                                     .flex_1()
