@@ -1433,6 +1433,7 @@ mod tests {
         let path = dir.join("UploadersConfig.json");
         let mut cfg = UploadersConfig::default();
         cfg.mega_password = "the password".into();
+        cfg.ftp_account_list.push(crate::ftp::FtpAccount::default());
         cfg.ftp_account_list[0].password = Some("the ftp password".into());
         cfg.save(&path, None).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
