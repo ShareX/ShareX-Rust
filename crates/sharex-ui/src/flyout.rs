@@ -977,8 +977,14 @@ impl FlyoutMenu {
         Style { full: self.full, plain_separators: self.plain_separators, menu_flyout: self.menu_flyout, look: self.look.as_deref().map(LookSizes::of) }
     }
 
-    /// This menu's size, measured with the theme's font (the look's, with one).
+    /// This menu's size, measured with the theme's font (the look's, with one), at the scale of the window that
+    /// rendered last ([`FlyoutMenu::size_at`]).
     pub fn size(&self, cx: &App) -> gpui::Size<Pixels> {
+        self.size_at(crate::border::scale(), cx)
+    }
+
+    /// This menu's size at `scale`: for a menu that opens in a window of its own on a monitor of that scale.
+    pub fn size_at(&self, scale: f32, cx: &App) -> gpui::Size<Pixels> {
         match &self.look {
             // Once drawn, the size it was laid out at (the bounds are inside the 1px border, as `scaled_border` lays it
             // out).
@@ -987,7 +993,7 @@ impl FlyoutMenu {
                 self.bounds.get().map(|b| b.size + gpui::size(border, border)).expect("checked")
             }
             Some(look) => measure_look(&(self.source)(cx), look, None, cx),
-            None => measure_menu(&(self.source)(cx), self.style(), self.trim_toggle, cx),
+            None => measure_menu(&(self.source)(cx), self.style(), self.trim_toggle, scale, cx),
         }
     }
 
@@ -1057,7 +1063,7 @@ impl Render for FlyoutMenu {
         let any_icons = has_icons(&entries);
         let gesture_width = match &look {
             Some(l) => look_gesture_width(&entries, l, Some(window), cx),
-            None => gesture_column_width(&entries, full, cx),
+            None => gesture_column_width(&entries, full, Some(window), cx),
         };
 
         // The scroll buttons: the items with the 4px scroller margins, and the room the menu has for them within its
@@ -1258,7 +1264,7 @@ impl Render for FlyoutMenu {
                     let bounds_store = self.row_bounds.clone();
                     let mut wrapper = div()
                         .relative()
-                        .when(self.menu_flyout, |d| d.mx(px(FLYOUT_ITEM_MARGIN.0)).my(px(FLYOUT_ITEM_MARGIN.1)))
+                        .when(self.menu_flyout, |d| d.mx(sep_x(FLYOUT_ITEM_MARGIN.0)).my(px(FLYOUT_ITEM_MARGIN.1)))
                         .child(row)
                         .child(
                         gpui::canvas(
@@ -1718,32 +1724,34 @@ fn device_list_height(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::D
 }
 
 
-/// The width of the menu's input gesture column: its widest gesture.
-fn gesture_column_width(entries: &[FlyoutEntry], full: bool, cx: &App) -> f32 {
+/// The width of the menu's input gesture column: its widest gesture, shaped in `window` when there is one.
+fn gesture_column_width(entries: &[FlyoutEntry], full: bool, window: Option<&Window>, cx: &App) -> f32 {
     let theme = Theme::get(cx);
-    let shaper = crate::fonts::Shaper::new(cx);
     let font = gpui::Font { weight: if full { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }, ..crate::fonts::font(theme.font_family) };
-    entries
-        .iter()
-        .filter_map(|e| match e {
-            FlyoutEntry::Item(i) => i.gesture.as_ref(),
-            FlyoutEntry::Separator => None,
-        })
-        .map(|g| shaper.width(g, &font, 13.0))
-        .fold(0.0, f32::max)
+    let gestures = entries.iter().filter_map(|e| match e {
+        FlyoutEntry::Item(i) => i.gesture.as_ref(),
+        FlyoutEntry::Separator => None,
+    });
+    match window {
+        Some(window) => gestures.map(|g| crate::fonts::line_width(window.text_system(), g, &font, 13.0)).fold(0.0, f32::max),
+        None if gestures.clone().next().is_none() => 0.0,
+        None => {
+            let shaper = crate::fonts::Shaper::new(cx);
+            gestures.map(|g| shaper.width(g, &font, 13.0)).fold(0.0, f32::max)
+        }
+    }
 }
 
 /// The size a menu takes, measured with the theme's font: the widest item and the height of all rows.
 pub fn measure(entries: &[FlyoutEntry], full: bool, trim_toggle: bool, cx: &App) -> gpui::Size<gpui::Pixels> {
-    measure_menu(entries, Style { full, ..Style::default() }, trim_toggle, cx)
+    measure_menu(entries, Style { full, ..Style::default() }, trim_toggle, crate::border::scale(), cx)
 }
 
-fn measure_menu(entries: &[FlyoutEntry], style: Style, trim_toggle: bool, cx: &App) -> gpui::Size<gpui::Pixels> {
+fn measure_menu(entries: &[FlyoutEntry], style: Style, trim_toggle: bool, scale: f32, cx: &App) -> gpui::Size<gpui::Pixels> {
     let full = style.full;
     let theme = Theme::get(cx);
     let d = &theme.density;
-    // Each text column and side of the padding rounded at the window's scale ([`menu_width`]).
-    let scale = crate::border::scale();
+    // Each text column and side of the padding rounded at `scale` ([`menu_width`]).
     let text = |w: f32| crate::layout_round::round_up(w, scale);
     // Shaped as the menu's window will shape them (kerned, #1089), before it exists.
     let shaper = crate::fonts::Shaper::new(cx);
@@ -1765,7 +1773,7 @@ fn measure_menu(entries: &[FlyoutEntry], style: Style, trim_toggle: bool, cx: &A
             FlyoutEntry::Separator => None,
         })
         .fold(0.0f32, f32::max);
-    let content = header + text(gesture_column_width(entries, full, cx));
+    let content = header + text(gesture_column_width(entries, full, None, cx));
     let padding = if full { 24.0 } else { d.menu_item_padding.left + d.menu_item_padding.right };
     let column = 16.0 + d.menu_icon_margin.right;
     let toggle = if (!full && !trim_toggle) || any_toggles { column } else { 0.0 };

@@ -1,7 +1,7 @@
 //! Every text GPUI shapes is kerned, as the reference's HarfBuzz shapes it (#1089): GPUI's DirectWrite backend applies
 //! `kern` only when the font's features ask for it. So in a crate that draws with GPUI, a font family is set only through
 //! `sharex_ui::fonts::TextFont::text_font` (which sets the features with it), a `gpui::Font` is built only from
-//! `sharex_ui::fonts::font` or the inherited text style, and a width is never added up from glyph advances, which
+//! `sharex_ui::fonts::font` (a view's render runs before its root's text style applies), and a width is never added up from glyph advances, which
 //! can't kern (`sharex_ui::fonts::Shaper` shapes before a window exists).
 
 use std::path::{Path, PathBuf};
@@ -12,10 +12,11 @@ const SKIPPED_CRATES: &[(&str, &str)] = &[
     ("sharex-region", "Region Capture is Jaex's; listed on #1089 for him"),
 ];
 
-/// Files allowed a pattern, each with why: the file (relative to `crates/`), the pattern and why.
+/// Lines allowed a pattern: the file (relative to `crates/`), the pattern and a piece of the line, which are the helpers
+/// themselves.
 const ALLOWED: &[(&str, &str, &str)] = &[
-    ("sharex-ui/src/lib.rs", ".font_family(", "`TextFont::text_font` itself"),
-    ("sharex-ui/src/lib.rs", "gpui::font(", "`fonts::font` itself"),
+    ("sharex-ui/src/lib.rs", ".font_family(", "self.font_family(family).font_features(features())"),
+    ("sharex-ui/src/lib.rs", "gpui::font(", "Font { features: features(), ..gpui::font(family) }"),
 ];
 
 const PATTERNS: &[(&str, &str)] = &[
@@ -69,15 +70,15 @@ fn text_is_shaped_with_the_kerned_features_everywhere() {
                 continue;
             }
             for (pattern, fix) in PATTERNS {
-                if line.contains(pattern) && !ALLOWED.iter().any(|(f, p, _)| *f == rel && p == pattern) {
+                if line.contains(pattern) && !ALLOWED.iter().any(|(f, p, l)| *f == rel && p == pattern && line.contains(l)) {
                     found.push(format!("{rel}:{}: `{pattern}`: {fix}", number + 1));
                 }
             }
             // A hand-built font takes the rest of its fields, the features among them, from a kerned font.
             if (line.contains("gpui::Font {") || line.contains(" Font {")) && !line.contains("fn ") && !line.contains("struct ") {
-                let kerned = ["fonts::font(", "text_style().font()", "features: features()"].iter().any(|k| line.contains(k));
+                let kerned = ["fonts::font(", "features: features()"].iter().any(|k| line.contains(k));
                 if !kerned {
-                    found.push(format!("{rel}:{}: a `Font` not built from `sharex_ui::fonts::font` or the text style", number + 1));
+                    found.push(format!("{rel}:{}: a `Font` not built from `sharex_ui::fonts::font`", number + 1));
                 }
             }
         }

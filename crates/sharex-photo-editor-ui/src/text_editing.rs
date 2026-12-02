@@ -189,7 +189,7 @@ impl PhotoEditorWindow {
         // Unwrapped inline text: the box is as wide as its longest line (`TextBox` sizes to its text), with room for its
         // border and caret (measured: 7 more than the text).
         let width = place.width.unwrap_or_else(|| {
-            let font = gpui::Font { family: text.font_family.clone().into(), weight: if bold { gpui::FontWeight::BOLD } else { gpui::FontWeight::NORMAL }, style: if italic { gpui::FontStyle::Italic } else { gpui::FontStyle::Normal }, ..window.text_style().font() };
+            let font = gpui::Font { weight: if bold { gpui::FontWeight::BOLD } else { gpui::FontWeight::NORMAL }, style: if italic { gpui::FontStyle::Italic } else { gpui::FontStyle::Normal }, ..sharex_ui::fonts::font(text.font_family.clone()) };
             let widest = value
                 .split('\n')
                 .map(|line| {

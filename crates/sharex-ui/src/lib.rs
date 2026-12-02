@@ -235,7 +235,7 @@ fn default_font_family() -> &'static str {
 /// Text drawn like Avalonia's `ContentPresenter` and `TextPresenter` draw it: in Inter with Inter's line spacing
 /// (text boxes and the string content of buttons, check boxes and combo boxes).
 pub fn content_text<E: gpui::Styled>(element: E) -> E {
-    element.font_family(fonts::INTER).line_height(gpui::relative(fonts::INTER_LINE_HEIGHT))
+    fonts::TextFont::text_font(element, fonts::INTER).line_height(gpui::relative(fonts::INTER_LINE_HEIGHT))
 }
 
 /// Converts a theme color to a GPUI color.

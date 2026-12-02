@@ -200,6 +200,8 @@ fn place(menu: &Entity<FlyoutMenu>, size: gpui::Size<Pixels>, anchor: gpui::Poin
     let screen = crate::actions_toolbar::screen_at(&screens, cursor)?;
     let device = |v: Pixels| (f32::from(v) * screen.scale).round() as i32;
     let work = (screen.work.x, screen.work.y, screen.work.width, screen.work.height);
+    // As wide as the menu lays out on that monitor, whatever the scale of the window that rendered last.
+    let size = gpui::size(menu.read(cx).size_at(screen.scale, cx).width, size.height);
     // The window's own size places it, so it slides into the work area exactly.
     let (width, height) = window_size(size, menu.read(cx).device_height(screen.scale, cx), screen.scale, screen.work.height);
     let (x, y) = menu_origin(cursor, (width, height), (device(anchor.x), device(anchor.y)), work);
