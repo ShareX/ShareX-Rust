@@ -463,6 +463,8 @@ impl Render for QrCodeWindow {
             .id("qr-code-window")
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
+            // Ctrl down or up redraws, so the content box's links show the hand wherever the focus is.
+            .on_modifiers_changed(|_, window, _| window.refresh())
             .size_full()
             .text_font(theme.font_family)
             .text_size(px(13.0))

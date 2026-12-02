@@ -8,8 +8,7 @@ use gpui::component::input::{TextDecoration, TextareaState};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, px, App, ElementId, Entity, EntityId, EntityInputHandler as _, Global, HighlightStyle, Hsla, InteractiveElement, IntoElement,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled,
-    UnderlineStyle, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled, UnderlineStyle, Window,
 };
 use std::collections::HashSet;
 use std::ops::Range;
@@ -135,17 +134,22 @@ fn utf16_to_byte(text: &str, utf16: usize) -> usize {
     text.len()
 }
 
-/// Where the pointer is over a box [`ctrl_click`] wraps and whether Ctrl is down.
+/// Where the pointer is over a box [`ctrl_click`] wraps, and whether the hand shows.
 #[derive(Default)]
 struct Pointer {
     at: Option<Point<Pixels>>,
-    ctrl: bool,
     over_link: bool,
 }
 
 /// `TextBoxLinkHighlighter`'s pointer side around a text area's element `content`: while Ctrl is held with the pointer
 /// over a link in `state`, the pointer is the hand, and a left press opens the link (`open` with its URL) instead of
 /// placing the caret. Elsewhere, and without Ctrl, the box takes the pointer as usual.
+///
+/// Whether the hand shows is worked out again on every frame, from the pointer's last place, Ctrl as the window has it
+/// and the text as the box laid it out last, so it follows a scroll and the text changing under a still pointer. A
+/// change of Ctrl alone reaches only the elements on the focus path: have the window's root refresh on
+/// `on_modifiers_changed`, as Avalonia's highlighter sees the key wherever the focus is. The press doesn't depend on
+/// the hand: a Ctrl+press on a link opens it even before a frame showed the hand.
 pub fn ctrl_click(
     id: impl Into<ElementId>,
     state: &Entity<TextareaState>,
@@ -157,65 +161,65 @@ pub fn ctrl_click(
     let id = id.into();
     let pointer = window.use_keyed_state(id.clone(), cx, |_, _| Pointer::default());
     let over_link = pointer.read(cx).over_link;
-    let update = {
-        let (pointer, state) = (pointer.clone(), state.clone());
-        move |at: Option<Point<Pixels>>, ctrl: Option<bool>, window: &mut Window, cx: &mut App| {
-            let (at, ctrl) = {
-                let p = pointer.read(cx);
-                (at.or(p.at), ctrl.unwrap_or(p.ctrl))
-            };
-            let over_link = ctrl && at.is_some_and(|at| link_at(&state, at, window, cx).is_some());
-            pointer.update(cx, |p, cx| {
-                p.at = at;
-                p.ctrl = ctrl;
-                if p.over_link != over_link {
-                    p.over_link = over_link;
-                    cx.notify();
-                }
-            });
-        }
-    };
-    let update = std::rc::Rc::new(update);
-    let open = std::rc::Rc::new(open);
     div()
         .id(id)
         .relative()
         .size_full()
         .child(content)
         .on_mouse_move({
-            let update = update.clone();
-            move |e: &MouseMoveEvent, window, cx| update(Some(e.position), Some(e.modifiers.control), window, cx)
-        })
-        .on_modifiers_changed({
-            let update = update.clone();
-            move |e: &ModifiersChangedEvent, window, cx| update(None, Some(e.modifiers.control), window, cx)
-        })
-        .on_hover({
             let pointer = pointer.clone();
-            move |hovered: &bool, _, cx| {
-                if !*hovered {
-                    pointer.update(cx, |p, cx| {
-                        p.at = None;
-                        if std::mem::take(&mut p.over_link) {
-                            cx.notify();
-                        }
-                    });
+            move |e: &MouseMoveEvent, window, cx| {
+                let showing = pointer.update(cx, |p, _| {
+                    p.at = Some(e.position);
+                    p.over_link
+                });
+                // Only a frame with Ctrl down, or one that takes the hand away, can change it.
+                if e.modifiers.control || showing {
+                    window.refresh();
                 }
             }
         })
-        .when(over_link, |d| {
-            let state = state.clone();
-            d.child(
-                div().absolute().inset_0().cursor_pointer().on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
-                    if e.modifiers.control
-                        && let Some(link) = link_at(&state, e.position, window, cx)
-                    {
-                        cx.stop_propagation();
-                        open(&link.url, window, cx);
-                    }
-                }),
-            )
+        .on_hover({
+            let pointer = pointer.clone();
+            move |hovered: &bool, window, cx| {
+                if !*hovered {
+                    pointer.update(cx, |p, _| p.at = None);
+                    window.refresh();
+                }
+            }
         })
+        // `OnTargetPointerPressed` (tunnelling, so the text box doesn't place its caret).
+        .capture_any_mouse_down({
+            let state = state.clone();
+            move |e: &MouseDownEvent, window, cx| {
+                if e.button == MouseButton::Left
+                    && e.modifiers.control
+                    && let Some(link) = link_at(&state, e.position, window, cx)
+                {
+                    cx.stop_propagation();
+                    open(&link.url, window, cx);
+                }
+            }
+        })
+        // After the box has painted, so its layout is this frame's: whether the hand should show.
+        .child({
+            let (pointer, state) = (pointer.clone(), state.clone());
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, _, window, cx| {
+                    let at = pointer.read(cx).at;
+                    let over = window.modifiers().control && at.is_some_and(|at| link_at(&state, at, window, cx).is_some());
+                    if over != over_link {
+                        pointer.update(cx, |p, _| p.over_link = over);
+                        // Not during this draw: on the next frame.
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                },
+            )
+            .absolute()
+            .size_0()
+        })
+        .when(over_link, |d| d.child(div().absolute().inset_0().cursor_pointer()))
 }
 
 #[cfg(test)]
