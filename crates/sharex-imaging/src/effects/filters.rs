@@ -2257,6 +2257,7 @@ fn anime_speed_lines(source: &RgbaImage, v: &Values) -> RgbaImage {
 // Art deco border
 
 fn art_deco_border(source: &RgbaImage, v: &Values) -> RgbaImage {
+    use sharex_render::sk_path::SkPath;
     let border = clamp_i(v.int("border_size"), 20, 300);
     let spacing = v.f32("fan_spacing").clamp(30.0, 200.0);
     let rays = clamp_i(v.int("fan_rays"), 3, 12);
@@ -2264,26 +2265,27 @@ fn art_deco_border(source: &RgbaImage, v: &Values) -> RgbaImage {
     let accent = v.color("accent_color");
     let (sw, sh) = (source.width() as i32, source.height() as i32);
     let (nw, nh) = (sw + border * 2, sh + border * 2);
-    let mut canvas = filled_pixmap(nw as u32, nh as u32, bg);
+    // `new SKBitmap(w, h, source.ColorType, source.AlphaType)`.
+    let mut canvas = new_canvas(nw as u32, nh as u32);
+    canvas.clear(bg);
     let accent_fill = [accent[0], accent[1], accent[2], 40];
     let b = border as f32;
     let (fw, fh) = (nw as f32, nh as f32);
     let radius = b * 0.65;
+    let stroke = |width: f32| Stroke { width, ..Default::default() };
 
-    let fan = |canvas: &mut Pixmap, cx: f32, cy: f32, angle0: f32, arc_start: f32| {
-        let mut pb = PathBuilder::new();
+    // `DrawFanRow` and `DrawFanColumn`: the rays from the centre, then the half circle's arc.
+    let fan = |canvas: &mut sharex_render::sk_canvas::Canvas, cx: f32, cy: f32, angle0: f32, arc_start: f32| {
+        let mut path = SkPath::new();
         for i in 0..=rays {
             let a = angle0 + PI * i as f32 / rays as f32;
-            pb.move_to(cx, cy);
-            pb.line_to(cx + a.cos() * radius, cy + a.sin() * radius);
+            path.move_to(cx, cy);
+            path.line_to(cx + a.cos() * radius, cy + a.sin() * radius);
         }
-        arc_to(&mut pb, cx, cy, radius, radius, arc_start, 180.0, true);
-        if let Some(path) = pb.finish() {
-            fill(canvas, &path, accent_fill);
-            stroke_path_color(canvas, &path, accent, 1.5);
-        }
+        path.add_arc(cx - radius, cy - radius, cx + radius, cy + radius, arc_start, 180.0);
+        canvas.fill_path(&path, FillRule::Winding, accent_fill, true);
+        canvas.stroke_path(&path, &stroke(1.5), accent, true);
     };
-    // Fans along the top and bottom edges.
     for (cy, flip) in [(b * 0.5, false), (fh - b * 0.5, true)] {
         let mut cx = b;
         while cx <= fw - b {
@@ -2291,7 +2293,6 @@ fn art_deco_border(source: &RgbaImage, v: &Values) -> RgbaImage {
             cx += spacing;
         }
     }
-    // Along the left and right edges.
     for (cx, flip) in [(b * 0.5, false), (fw - b * 0.5, true)] {
         let mut cy = b;
         while cy <= fh - b {
@@ -2300,69 +2301,31 @@ fn art_deco_border(source: &RgbaImage, v: &Values) -> RgbaImage {
         }
     }
 
-    stroke_rect_color(&mut canvas, 2.0, 2.0, fw - 4.0, fh - 4.0, accent, 2.0);
-    stroke_rect_color(&mut canvas, 6.0, 6.0, fw - 12.0, fh - 12.0, accent, 2.0);
-    stroke_rect_color(&mut canvas, b - 2.0, b - 2.0, sw as f32 + 4.0, sh as f32 + 4.0, accent, 2.0);
+    canvas_stroke_rect(&mut canvas, 2.0, 2.0, fw - 4.0, fh - 4.0, 2.0, accent);
+    canvas_stroke_rect(&mut canvas, 6.0, 6.0, fw - 12.0, fh - 12.0, 2.0, accent);
+    canvas_stroke_rect(&mut canvas, b - 2.0, b - 2.0, sw as f32 + 4.0, sh as f32 + 4.0, 2.0, accent);
     if v.bool("inner_lines") {
         let thin = [accent[0], accent[1], accent[2], 100];
         let inset = b * 0.25;
-        stroke_rect_color(&mut canvas, inset, inset, fw - inset * 2.0, fh - inset * 2.0, thin, 1.0);
+        canvas_stroke_rect(&mut canvas, inset, inset, fw - inset * 2.0, fh - inset * 2.0, 1.0, thin);
         let inset2 = b * 0.75;
-        stroke_rect_color(&mut canvas, inset2, inset2, fw - inset2 * 2.0, fh - inset2 * 2.0, thin, 1.0);
+        canvas_stroke_rect(&mut canvas, inset2, inset2, fw - inset2 * 2.0, fh - inset2 * 2.0, 1.0, thin);
     }
     let size = b * 0.3;
     for (cx, cy) in [(4.0, 4.0), (fw - 4.0, 4.0), (4.0, fh - 4.0), (fw - 4.0, fh - 4.0)] {
-        let mut pb = PathBuilder::new();
-        pb.move_to(cx, cy - size);
-        pb.line_to(cx + size, cy);
-        pb.line_to(cx, cy + size);
-        pb.line_to(cx - size, cy);
-        pb.close();
-        if let Some(path) = pb.finish() {
-            stroke_path_color(&mut canvas, &path, accent, 1.5);
-        }
+        let mut path = SkPath::new();
+        path.move_to(cx, cy - size);
+        path.line_to(cx + size, cy);
+        path.line_to(cx, cy + size);
+        path.line_to(cx - size, cy);
+        path.close();
+        canvas.stroke_path(&path, &stroke(1.5), accent, true);
     }
-    draw_bitmap(&mut canvas, source, border, border);
-    from_pixmap(&canvas)
+    canvas.draw_image(border, border, source.width(), &skia_pixels(source), straight_store());
+    from_canvas(&canvas)
 }
 
-/// `SKPath.ArcTo(oval, startAngle, sweepAngle, forceMoveTo)` (and `AddArc`, which forces the move) on the ellipse
-/// centered at (`cx`, `cy`), in cubic segments of at most 90 degrees.
-fn arc_to(pb: &mut tiny_skia::PathBuilder, cx: f32, cy: f32, rx: f32, ry: f32, start_deg: f32, sweep_deg: f32, force_move: bool) {
-    let start = start_deg.to_radians();
-    let sweep = sweep_deg.to_radians();
-    let (sx, sy) = (cx + rx * start.cos(), cy + ry * start.sin());
-    if force_move || pb.is_empty() {
-        pb.move_to(sx, sy);
-    } else {
-        pb.line_to(sx, sy);
-    }
-    if sweep == 0.0 {
-        return;
-    }
-    let segments = (sweep.abs() / std::f32::consts::FRAC_PI_2).ceil().max(1.0) as i32;
-    let step = sweep / segments as f32;
-    let k = 4.0 / 3.0 * (step / 4.0).tan();
-    let mut a = start;
-    for _ in 0..segments {
-        let b = a + step;
-        let (ca, sa, cb, sb) = (a.cos(), a.sin(), b.cos(), b.sin());
-        pb.cubic_to(
-            cx + rx * (ca - k * sa),
-            cy + ry * (sa + k * ca),
-            cx + rx * (cb + k * sb),
-            cy + ry * (sb - k * cb),
-            cx + rx * cb,
-            cy + ry * sb,
-        );
-        a = b;
-    }
-}
 
-/// `SKCanvas.DrawPath` with a fill paint (`SKPathFillType.Winding`).
-fn fill(pixmap: &mut tiny_skia::Pixmap, path: &tiny_skia::Path, color: Px) {
-    pixmap.fill_path(path, &paint(color), tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // ASCII art

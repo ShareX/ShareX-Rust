@@ -14,8 +14,6 @@ effect/gradient_overlay/alternate 1 621
 effect/text_watermark/defaults 157 217
 effect/ascii_art/defaults 43 317
 effect/ascii_art/alternate 67 246
-effect/art_deco_border/defaults 19 711
-effect/art_deco_border/alternate 20 1899
 effect/bloom/defaults 1 55
 effect/bloom/alternate 2 166
 effect/blur/alternate 1 53
@@ -26,8 +24,7 @@ effect/celtic_knot_border/alternate 15 6259
 effect/chain_link_border/defaults 11 160
 effect/chain_link_border/alternate 7 1616
 effect/chrome_metallic_border/defaults 1 88
-effect/circuit_board_border/defaults 5 18
-effect/circuit_board_border/alternate 4 31
+effect/circuit_board_border/defaults 1 1
 effect/color_halftone/defaults 1 18
 effect/color_halftone/alternate 1 15
 effect/crimson_border/defaults 2 1825
