@@ -858,7 +858,9 @@ impl SettingsView {
                     // outside the settings (the startup entry).
                     window.refresh();
                 })
-                .min_h(px(d.settings_check_box_min_height))
+                // `MinHeight` and `Margin="0,1"`, rounded to device pixels as Avalonia rounds them (#1080).
+                .min_h(px(crate::layout_round::round_up(d.settings_check_box_min_height, window.scale_factor())))
+                .my(px(crate::layout_round::round(1.0, window.scale_factor())))
                 .into_any_element()
             }
             Row::Combo { label, options, get, set, enabled, min_width, leading } => {
@@ -1611,8 +1613,8 @@ impl Render for SettingsView {
                     .child(
                         div()
                             .text_size(px(d.settings_page_title_font_size))
-                            // Avalonia rounds a TextBlock's line height up to whole pixels (19px: 25.3 -> 26).
-                            .line_height(px((d.settings_page_title_font_size * theme.line_height).ceil()))
+                            // Avalonia rounds a TextBlock's line height up to whole device pixels (19px: 25.3 -> 26).
+                            .line_height(px(crate::layout_round::round_up(d.settings_page_title_font_size * theme.line_height, window.scale_factor())))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(p.accent_text))
                             .child(page.title.clone()),
@@ -1639,7 +1641,7 @@ impl Render for SettingsView {
                 let mut body = div().flex().flex_col().gap(px(card.spacing));
                 if let Some(t) = &card.title {
                     let size = d.settings_section_title_font_size;
-                    body = body.child(section_title(t.clone(), &p).mt(px(self.section_title_top)).text_size(px(size)).line_height(px((size * theme.line_height).ceil())));
+                    body = body.child(section_title(t.clone(), &p).mt(px(self.section_title_top)).text_size(px(size)).line_height(px(crate::layout_round::round_up(size * theme.line_height, window.scale_factor()))));
                 }
                 for (ri, row) in card.rows.iter().enumerate() {
                     let key = format!("{}-{ci}-{ri}", page.id);
@@ -1837,11 +1839,7 @@ fn reveal_on_focus(had_focus: bool, has_focus: bool, pending: bool, focused: Opt
     (has_focus && !had_focus && !pending).then(|| focused.unwrap_or(selected))
 }
 
-/// `v` rounded to whole device pixels at `scale` device pixels a pixel, as Avalonia's layout rounding does
-/// (`Math.Round`: halves to even).
-fn layout_round(v: f32, scale: f32) -> f32 {
-    (v * scale).round_ties_even() / scale
-}
+use crate::layout_round::round as layout_round;
 
 /// The height of a row label, a 13px `TextBlock` in a font whose lines are `line_height` times its size: Avalonia rounds
 /// a `TextBlock`'s line up to whole pixels.
