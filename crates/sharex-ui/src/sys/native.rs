@@ -348,16 +348,6 @@ pub fn placed_owner(window: &Window) -> Option<Owner> {
     owner(window)
 }
 
-/// Takes back a move started with GPUI's `start_window_move` when ShareX sees the button go up after it
-/// (`_NET_WM_MOVERESIZE_CANCEL` on X11): the window manager got the request after the release, and would otherwise move
-/// the window with the pointer until the next click. Elsewhere it does nothing.
-pub fn cancel_window_move(window: &mut Window) {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    super::x11::cancel_move(window);
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    let _ = window;
-}
-
 /// The pointer's position in desktop pixels where the app reads it here: X11. `None` elsewhere (Windows asks
 /// `GetCursorPos` in the app).
 pub fn pointer_position() -> Option<(i32, i32)> {

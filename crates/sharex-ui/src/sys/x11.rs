@@ -24,7 +24,6 @@ x11rb::atom_manager! {
         _NET_SUPPORTED,
         _NET_FRAME_EXTENTS,
         _NET_REQUEST_FRAME_EXTENTS,
-        _NET_WM_MOVERESIZE,
         _NET_WM_STATE,
         _NET_WM_STATE_ABOVE,
         _NET_WM_STATE_SKIP_TASKBAR,
@@ -247,19 +246,6 @@ pub fn make_frameless(window: &Window) -> bool {
     let listed = change_state(x, id, true, [x.atoms._NET_WM_STATE_SKIP_TASKBAR, x.atoms._NET_WM_STATE_SKIP_PAGER]);
     if !framed || !listed {
         log::warn!("making X window {id:#x} frameless failed");
-    }
-    true
-}
-
-/// Cancels a move asked for with `_NET_WM_MOVERESIZE` (`_NET_WM_MOVERESIZE_CANCEL`, 11). Returns whether the window is
-/// an X window.
-pub fn cancel_move(window: &Window) -> bool {
-    let Some((x, id)) = target(window) else { return false };
-    // x, y, direction, button (1: left), source (1: an application).
-    let message = ClientMessageEvent::new(32, id, x.atoms._NET_WM_MOVERESIZE, [0, 0, 11, 1, 1]);
-    let sent = x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, message).is_ok();
-    if !sent || x.conn.flush().is_err() {
-        log::warn!("cancelling the move of X window {id:#x} failed");
     }
     true
 }
