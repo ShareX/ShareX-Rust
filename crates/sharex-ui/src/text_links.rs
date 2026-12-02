@@ -246,4 +246,21 @@ mod tests {
         // Byte ranges stay on character boundaries around non-ASCII text.
         assert_eq!(found("é https://ü.example ö"), vec![("https://ü.example", "https://ü.example".into())]);
     }
+
+    #[test]
+    fn hit_offsets_and_underlines_line_up_with_the_links() {
+        // The kit hit tests in UTF-16; `é` and `😀` take one and two units but two and four bytes.
+        let text = "é😀 https://a.example";
+        assert_eq!(utf16_to_byte(text, 0), 0);
+        assert_eq!(utf16_to_byte(text, 1), 2);
+        assert_eq!(utf16_to_byte(text, 3), 6);
+        assert_eq!(utf16_to_byte(text, 4), 7);
+        assert_eq!(utf16_to_byte(text, 99), text.len());
+        let colour = gpui::blue();
+        let lines = underlines(text, colour);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].range, 7..text.len());
+        assert_eq!(lines[0].style.color, None, "the text keeps its own colour");
+        assert_eq!(lines[0].style.underline, Some(UnderlineStyle { thickness: px(1.0), color: Some(colour), wavy: false }));
+    }
 }
