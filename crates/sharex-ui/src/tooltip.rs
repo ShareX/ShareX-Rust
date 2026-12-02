@@ -86,7 +86,9 @@ pub fn measure_styled(text: &SharedString, style: &TooltipStyle, window: &mut Wi
     let font = gpui::Font { weight: style.weight, ..gpui::font(theme.font_family) };
     let run = gpui::TextRun { len: text.len(), font, color: hsla(style.foreground), background_color: None, underline: None, strikethrough: None };
     let width = f32::from(window.text_system().shape_line(text.clone(), px(style.text_size), &[run], None).width).ceil();
-    let (pad_x, pad_y) = (style.padding[0] + style.padding[2] + 2.0, style.padding[1] + style.padding[3] + 2.0);
+    // The 1px border on each side, as `scaled_border` lays it out.
+    let border = 2.0 * crate::border::width_at(1.0, window.scale_factor());
+    let (pad_x, pad_y) = (style.padding[0] + style.padding[2] + border, style.padding[1] + style.padding[3] + border);
     ((width + pad_x).min(style.max_width), (style.text_size * theme.line_height).ceil() + pad_y)
 }
 
@@ -308,7 +310,7 @@ pub fn titled_body(title: SharedString, hint: SharedString, style: &TooltipStyle
 fn wrapped_text_width(text: &SharedString, style: &TooltipStyle, window: &mut Window, cx: &App) -> Option<f32> {
     let theme = Theme::get(cx);
     let font = gpui::Font { weight: style.weight, ..gpui::font(theme.font_family) };
-    let room = px((style.max_width - (style.padding[0] + style.padding[2] + 2.0)).max(0.0));
+    let room = px((style.max_width - (style.padding[0] + style.padding[2] + 2.0 * crate::border::width_at(1.0, window.scale_factor()))).max(0.0));
     let run = gpui::TextRun { len: text.len(), font, color: hsla(style.foreground), background_color: None, underline: None, strikethrough: None };
     // Wrapped as GPUI's text element wraps it, so the rows are the ones it draws. A row ends where the next starts,
     // at the first glyph after the space it breaks at, so its width takes in that space.

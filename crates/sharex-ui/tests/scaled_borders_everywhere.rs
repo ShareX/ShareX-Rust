@@ -5,12 +5,17 @@
 //! build that frame are at that window's scale.
 //!
 //! Jaex's crates (`sharex-editor`, `sharex-annotate`, `sharex-region`, `sharex-capture`, `sharex-render`) are their own
-//! area and aren't scanned (#1080).
+//! area: their border widths aren't scanned (#1080), but the views in `sharex-editor` and `sharex-region` build
+//! `sharex_ui` controls, so they record their window's scale too.
 
 use std::path::{Path, PathBuf};
 
 /// The crates scanned, under `crates/`.
 const CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "sharex-pixel-editor-ui", "sharex-photo-editor-ui"];
+
+/// The crates whose views must record their window's scale: [`CRATES`] and the ones that only use `sharex_ui`'s
+/// bordered controls.
+const VIEW_CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "sharex-pixel-editor-ui", "sharex-photo-editor-ui", "sharex-editor", "sharex-region"];
 
 /// Fixed border widths left as they are, each with why: the file (relative to `crates/`), the call as written, and the
 /// reason.
@@ -55,12 +60,13 @@ fn fixed_borders(line: &str) -> Vec<String> {
                 found.push(format!("{call}{digits}()"));
             }
         }
-        let call = format!(".border{side}(px(");
+        let call = format!(".border{side}(");
         for (at, _) in line.match_indices(&call) {
             let rest = &line[at + call.len()..];
+            let Some(rest) = rest.strip_prefix("px(").or_else(|| rest.strip_prefix("gpui::px(")) else { continue };
             let literal: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
             if !literal.is_empty() && rest[literal.len()..].starts_with("))") && !literal.trim_matches(['0', '.']).is_empty() {
-                found.push(format!("{call}{literal}))"));
+                found.push(format!(".border{side}(px({literal}))"));
             }
         }
     }
@@ -71,10 +77,10 @@ fn crates_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
 
-fn files() -> Vec<(String, String)> {
+fn files(crates: &[&str]) -> Vec<(String, String)> {
     let root = crates_dir();
     let mut out = Vec::new();
-    for krate in CRATES {
+    for krate in crates {
         let mut files = Vec::new();
         rust_files(&root.join(krate).join("src"), &mut files);
         for f in files {
@@ -88,7 +94,7 @@ fn files() -> Vec<(String, String)> {
 #[test]
 fn no_fixed_border_widths() {
     let mut bad = Vec::new();
-    for (rel, text) in files() {
+    for (rel, text) in files(CRATES) {
         for (n, line) in code_lines(&text).into_iter().enumerate() {
             for call in fixed_borders(line) {
                 if !ALLOWED.iter().any(|(f, c, _)| *f == rel && *c == call) {
@@ -103,7 +109,7 @@ fn no_fixed_border_widths() {
 #[test]
 fn every_view_records_its_windows_scale() {
     let (mut bad, mut views) = (Vec::new(), 0);
-    for (rel, text) in files() {
+    for (rel, text) in files(VIEW_CRATES) {
         let code = code_lines(&text).join("\n");
         let mut from = 0;
         while let Some(at) = code[from..].find("impl").map(|i| from + i) {
@@ -118,7 +124,7 @@ fn every_view_records_its_windows_scale() {
             let body = code[render..].find('{').map_or(code.len(), |i| render + i + 1);
             let first = code[body..].trim_start();
             if !(first.starts_with("crate::border::set_scale(") || first.starts_with("sharex_ui::border::set_scale(")) {
-                let line = code[..render].lines().count() + 1;
+                let line = code[..render].bytes().filter(|&b| b == b'\n').count() + 1;
                 bad.push(format!("{rel}:{line}"));
             }
         }
@@ -131,6 +137,6 @@ fn every_view_records_its_windows_scale() {
 #[test]
 fn the_scan_finds_fixed_widths() {
     assert_eq!(fixed_borders("div().border_1().border_t_2()"), [".border_1()", ".border_t_2()"]);
-    assert_eq!(fixed_borders("d.border(px(2.0)).border_b(px(1.))"), [".border(px(2.0))", ".border_b(px(1.))"]);
+    assert_eq!(fixed_borders("d.border(px(2.0)).border_b(gpui::px(1.))"), [".border(px(2.0))", ".border_b(px(1.))"]);
     assert!(fixed_borders("d.border_0().border(px(0.0)).border(px(width)).scaled_border(1.0).border_color(c)").is_empty());
 }

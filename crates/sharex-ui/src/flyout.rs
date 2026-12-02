@@ -979,8 +979,12 @@ impl FlyoutMenu {
     /// This menu's size, measured with the theme's font (the look's, with one).
     pub fn size(&self, cx: &App) -> gpui::Size<Pixels> {
         match &self.look {
-            // Once drawn, the size it was laid out at (the bounds are inside the 1px border).
-            Some(_) if self.bounds.get().is_some() => self.bounds.get().map(|b| b.size + gpui::size(px(2.0), px(2.0))).expect("checked"),
+            // Once drawn, the size it was laid out at (the bounds are inside the 1px border, as `scaled_border` lays it
+            // out).
+            Some(_) if self.bounds.get().is_some() => {
+                let border = px(2.0 * crate::border::width_at(1.0, crate::border::scale()));
+                self.bounds.get().map(|b| b.size + gpui::size(border, border)).expect("checked")
+            }
             Some(look) => measure_look(&(self.source)(cx), look, None, cx),
             None => measure_menu(&(self.source)(cx), self.style(), self.trim_toggle, cx),
         }
@@ -1062,7 +1066,7 @@ impl Render for FlyoutMenu {
         // A separator's line as drawn below (rounded up to device pixels), so the sums match what is laid out.
         let heights: Vec<f32> = entries.iter().map(|e| entry_height_with(e, style, &d, crate::layout_round::round_up(1.0, window.scale_factor()), &|v| v)).collect();
         let extent = 8.0 + heights.iter().sum::<f32>();
-        let area = f32::from(self.max_height(window.viewport_size().height)) - 2.0 - presenter.top - presenter.bottom;
+        let area = f32::from(self.max_height(window.viewport_size().height)) - 2.0 * crate::border::width_at(1.0, window.scale_factor()) - presenter.top - presenter.bottom;
         let laid_out_max = (self.scroll.bounds().size.height > px(0.0)).then(|| f32::from(self.scroll.max_offset().y));
         // In a window sized to it, the list and the room for it in device pixels, which is how the window was sized:
         // the logical sums above can be off by a pixel or two at a fractional scale, either way.

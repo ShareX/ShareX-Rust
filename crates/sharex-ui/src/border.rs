@@ -39,14 +39,15 @@ pub fn width_at(value: f32, scale: f32) -> f32 {
     crate::layout_round::round(value, scale)
 }
 
-/// [`width_at`] at the current window's [`scale`], for a border painted by hand (`paint_quad`).
-pub fn width(value: f32) -> Pixels {
+/// [`width_at`] at the current window's [`scale`], for [`ScaledBorder`]. Code that has the `Window` (a `paint_quad`,
+/// an event handler) takes `width_at(value, window.scale_factor())` instead.
+fn width(value: f32) -> Pixels {
     px(width_at(value, scale()))
 }
 
 /// Borders whose widths round as Avalonia's do, in place of GPUI's `border_1()`, `border_t_1()` and the like.
 pub trait ScaledBorder: Styled + Sized {
-    /// All four sides `value` logical pixels wide, rounded at the window's scale ([`width`]).
+    /// All four sides `value` logical pixels wide, rounded at the window's scale ([`width_at`], at [`scale`]).
     fn scaled_border(self, value: f32) -> Self {
         self.border(width(value))
     }

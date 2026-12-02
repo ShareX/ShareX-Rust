@@ -452,7 +452,7 @@ fn handle_key(e: &KeyDownEvent, state: &Entity<ComboState>, keys: &ComboKeys, wi
             cx.notify();
         }),
         Action::Page(down) => state.update(cx, |s, cx| {
-            page(&s.scroll, down);
+            page(&s.scroll, down, window.scale_factor());
             cx.notify();
         }),
         Action::Tab { back } => tab(back, keys, window, cx),
@@ -463,9 +463,10 @@ fn handle_key(e: &KeyDownEvent, state: &Entity<ComboState>, keys: &ComboKeys, wi
 /// The border of a [`crate::form::combo_list`], inside which its `ScrollViewer` pages.
 const LIST_BORDER: f32 = 1.0;
 
-/// Scrolls an open list a page down or up (`ScrollViewer.PageDown`), leaving its highlight where it is.
-pub(crate) fn page(scroll: &ScrollHandle, down: bool) {
-    let page = scroll.bounds().size.height - px(2.0 * crate::border::width_at(LIST_BORDER, crate::border::scale()));
+/// Scrolls an open list a page down or up (`ScrollViewer.PageDown`), leaving its highlight where it is, in a window
+/// at `scale`.
+pub(crate) fn page(scroll: &ScrollHandle, down: bool, scale: f32) {
+    let page = scroll.bounds().size.height - px(2.0 * crate::border::width_at(LIST_BORDER, scale));
     let y = page_offset(scroll.offset().y, scroll.max_offset().y, page, down);
     scroll.set_offset(gpui::point(scroll.offset().x, y));
 }
