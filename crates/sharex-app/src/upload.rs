@@ -284,6 +284,13 @@ fn stop_before_upload(item_id: u64, cx: &mut App) {
     crate::tasks::task_completed(cx);
 }
 
+/// Whether a task of `job` already had `AutoClearClipboard` applied before its jobs ran
+/// ([`crate::tasks::auto_clear_clipboard`]): a capture (`TaskJob::Job`, its after capture tasks) and a file upload with
+/// "Use after capture tasks during file upload" (its file jobs).
+fn cleared_before_jobs(job: TaskJob, task: &TaskSettings) -> bool {
+    job == TaskJob::Job || (job == TaskJob::FileUpload && task.advanced().use_after_capture_tasks_during_file_upload)
+}
+
 /// `MaxUploadFailRetry` as a number of extra tries: none when it is 0 or less.
 fn retry_count(setting: i32) -> u32 {
     u32::try_from(setting).unwrap_or(0)
@@ -449,12 +456,10 @@ fn begin(
     let after = task.after_upload_job;
     let advanced = task.advanced();
     let general = task.general();
-    // `DoThreadJob`: `AutoClearClipboard` empties the clipboard as an upload task starts (`IsUploadJob`).
-    if advanced.auto_clear_clipboard
-        && !download_only
-        && let Err(e) = sharex_core::clipboard::clear()
-    {
-        log::warn!("clearing the clipboard failed: {e:#}");
+    // `DoThreadJob`: `AutoClearClipboard` empties the clipboard as an upload task starts (`IsUploadJob`). A task that
+    // ran its after capture or file jobs first cleared it before them, so what they copied stays.
+    if !download_only && !cleared_before_jobs(task_job, &task) {
+        crate::tasks::auto_clear_clipboard(&task);
     }
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
     let secrets = AppState::get(cx).secrets.clone();
@@ -919,6 +924,20 @@ mod tests {
         // A task that does not upload.
         assert!(!shows_after_upload_window(on, TaskJob::Download, true));
         assert!(!shows_after_upload_window(AfterUploadTasks::None, TaskJob::FileUpload, true));
+    }
+
+    #[test]
+    fn the_clipboard_is_cleared_before_the_jobs_that_copy_to_it() {
+        // A capture and a file upload with its file jobs clear it before those jobs; the rest as the upload starts.
+        let mut task = TaskSettings::default();
+        task.advanced_settings.get_or_insert_default().use_after_capture_tasks_during_file_upload = false;
+        assert!(cleared_before_jobs(TaskJob::Job, &task));
+        for job in [TaskJob::FileUpload, TaskJob::TextUpload, TaskJob::DownloadUpload, TaskJob::ShortenURL, TaskJob::ShareURL] {
+            assert!(!cleared_before_jobs(job, &task), "{job:?}");
+        }
+        task.advanced_settings.get_or_insert_default().use_after_capture_tasks_during_file_upload = true;
+        assert!(cleared_before_jobs(TaskJob::FileUpload, &task));
+        assert!(!cleared_before_jobs(TaskJob::TextUpload, &task));
     }
 
     #[test]
