@@ -289,8 +289,11 @@ pub fn button_frame_with(id: impl Into<ElementId>, p: &sharex_theme::Palette, ac
         .scaled_border(1.0)
         .border_color(hsla(p.border));
     let base = if active { base.bg(accent_gradient(p)) } else { base.bg(hsla(p.control_background)) };
+    // Disabled, Fluent's `ButtonBorderBrushDisabled` (transparent) outranks ShareX's border, which its `Button` style
+    // sets without a trigger; a `.primary` button's accent border is class-triggered and stays (`text_button_frame`).
+    // Measured on the C# Hash checker's disabled Check button (#1112): no border in either theme.
     let base = base
-        .when(disabled, |d| d.opacity(0.35))
+        .when(disabled, |d| d.border_color(gpui::transparent_black()).opacity(0.35))
         .when(!active && !disabled && hoverable, move |d| d.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)));
     crate::focus::tab_stop(base, !disabled, p)
 }
