@@ -537,9 +537,9 @@ impl Renderer {
                 engine.draw(target, &spec, text.color, p.0, p.1, view.scale);
             }
             Kind::SpeechBalloon { text, style, corner_radius, tail_enabled, .. } => {
-                use sharex_annotate::balloon::{tail_from_center, MIN_BODY_SIZE, TEXT_PADDING};
+                use sharex_annotate::balloon::tail_from_center;
                 // Drawn at least 20 x 20; the tail is the annotation's (`SpeechBalloonControl.Render`).
-                let body = Rect::from_xywh(rect.left, rect.top, rect.width().max(MIN_BODY_SIZE), rect.height().max(MIN_BODY_SIZE));
+                let body = balloon_body(a);
                 let tail = if *tail_enabled { a.balloon_tail().and_then(|tip| tail_from_center(rect, tip)) } else { None };
                 let Some(path) = shapes::balloon_path(body, *corner_radius, tail) else { return };
                 // Avalonia's default pen: miter joins up to 10, flat caps.
@@ -560,12 +560,10 @@ impl Renderer {
                     return;
                 }
                 // Wrapped inside the padding, centered vertically but kept inside the padding (not clipped).
-                let max_width = (body.width() - 2.0 * TEXT_PADDING).max(0.0);
-                let outline = self.outline(text, style, (max_width > 0.0).then_some(max_width), line_align(style.alignment));
+                let outline = self.outline(text, style, balloon_wrap_width(body), line_align(style.alignment));
                 let Some(glyphs) = outline.path.clone() else { return };
-                let mut y = TEXT_PADDING.max((body.height() - outline.height) / 2.0);
-                y = y.min(body.height() - outline.height - TEXT_PADDING);
-                if let Some(glyphs) = glyphs.transform(Transform::from_translate(body.left + TEXT_PADDING, body.top + y)) {
+                let origin = balloon_text_origin(body, outline.height);
+                if let Some(glyphs) = glyphs.transform(Transform::from_translate(origin.x, origin.y)) {
                     target.fill_path(&glyphs, &solid(style.color), FillRule::Winding, transform, None);
                 }
             }
@@ -1396,15 +1394,108 @@ impl Renderer {
 }
 
 fn text_layout_with(a: &Annotation, outline: impl FnOnce(Option<f32>) -> Arc<text::TextOutline>) -> Option<(Path, Rect)> {
+    let outline = outline(text_wrap_width(a));
+    let path = outline.path.clone()?;
+    let origin = text_origin(a, outline.height);
+    let path = path.transform(Transform::from_translate(origin.x, origin.y))?;
+    Some((path, text_bounds(a)))
+}
+
+/// The width a text annotation's text wraps at, inside its padding.
+fn text_wrap_width(a: &Annotation) -> Option<f32> {
+    let max_width = (text_bounds(a).width() - 2.0 * (TEXT_PADDING + a.stroke_width)).max(0.0);
+    (max_width > 0.0).then_some(max_width)
+}
+
+/// Where a text annotation's laid-out text `height` tall goes: centered vertically, kept inside the padding.
+fn text_origin(a: &Annotation, height: f32) -> Point {
     let bounds = text_bounds(a);
     let pad = TEXT_PADDING + a.stroke_width;
-    let max_width = (bounds.width() - 2.0 * pad).max(0.0);
-    let outline = outline((max_width > 0.0).then_some(max_width));
-    let path = outline.path.clone()?;
-    let mut y = pad.max((bounds.height() - outline.height) / 2.0);
-    y = y.min(pad.max(bounds.height() - outline.height - pad));
-    let path = path.transform(Transform::from_translate(bounds.left + pad, bounds.top + y))?;
-    Some((path, bounds))
+    let mut y = pad.max((bounds.height() - height) / 2.0);
+    y = y.min(pad.max(bounds.height() - height - pad));
+    Point::new(bounds.left + pad, bounds.top + y)
+}
+
+/// A speech balloon's body: drawn at least 20 x 20.
+fn balloon_body(a: &Annotation) -> Rect {
+    let rect = a.rect();
+    let min = sharex_annotate::balloon::MIN_BODY_SIZE;
+    Rect::from_xywh(rect.left, rect.top, rect.width().max(min), rect.height().max(min))
+}
+
+/// The width a speech balloon's text wraps at, inside its padding.
+fn balloon_wrap_width(body: Rect) -> Option<f32> {
+    let max_width = (body.width() - 2.0 * sharex_annotate::balloon::TEXT_PADDING).max(0.0);
+    (max_width > 0.0).then_some(max_width)
+}
+
+/// Where a speech balloon's laid-out text `height` tall goes: centered vertically but kept inside the padding (not
+/// clipped).
+fn balloon_text_origin(body: Rect, height: f32) -> Point {
+    let pad = sharex_annotate::balloon::TEXT_PADDING;
+    let mut y = pad.max((body.height() - height) / 2.0);
+    y = y.min(body.height() - height - pad);
+    Point::new(body.left + pad, body.top + y)
+}
+
+/// The text of a text annotation or speech balloon laid out for a caret, placed where it is drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextCaret {
+    pub layout: text::CaretLayout,
+    /// The layout box's top-left in image pixels, before the annotation's rotation.
+    pub origin: Point,
+    /// The annotation's rotation in degrees about `center`.
+    pub rotation: f32,
+    pub center: Point,
+    /// The box the text is placed in, before the rotation: a text's bounds, a speech balloon's body.
+    pub frame: Rect,
+    /// The width the text wraps at.
+    pub wrap_width: Option<f32>,
+}
+
+impl TextCaret {
+    fn rotation(&self) -> Transform {
+        if self.rotation != 0.0 {
+            Transform::from_rotate_at(self.rotation, self.center.x, self.center.y)
+        } else {
+            Transform::identity()
+        }
+    }
+
+    /// The image point of layout box point (`x`, `y`).
+    pub fn to_image(&self, x: f32, y: f32) -> Point {
+        let mut p = [tiny_skia::Point::from_xy(self.origin.x + x, self.origin.y + y)];
+        self.rotation().map_points(&mut p);
+        Point::new(p[0].x, p[0].y)
+    }
+
+    /// The layout box point of image point `p`.
+    pub fn to_layout(&self, p: Point) -> (f32, f32) {
+        let mut q = [tiny_skia::Point::from_xy(p.x, p.y)];
+        if let Some(inverse) = self.rotation().invert() {
+            inverse.map_points(&mut q);
+        }
+        (q[0].x - self.origin.x, q[0].y - self.origin.y)
+    }
+}
+
+/// The caret layout of a text annotation's or speech balloon's text, laid out and placed as it is drawn, so a caret and
+/// a selection can be shown over the drawn text while it is typed.
+pub fn text_caret(a: &Annotation) -> Option<TextCaret> {
+    let (text, style, max_width, body) = match &a.kind {
+        Kind::Text { text, style } => (text, style, text_wrap_width(a), None),
+        Kind::SpeechBalloon { text, style, .. } => {
+            let body = balloon_body(a);
+            (text, style, balloon_wrap_width(body), Some(body))
+        }
+        _ => return None,
+    };
+    let layout = text::engine().lock().unwrap_or_else(|e| e.into_inner()).caret_layout(&text_spec(text, style), max_width, line_align(style.alignment));
+    let (origin, frame) = match body {
+        Some(body) => (balloon_text_origin(body, layout.height), body),
+        None => (text_origin(a, layout.height), text_bounds(a)),
+    };
+    Some(TextCaret { layout, origin, rotation: a.rotation, center: a.rect().center(), frame, wrap_width: max_width })
 }
 
 /// The natural size of a text annotation's text box (`OutlinedTextControl.MeasureNaturalSize`).
@@ -1571,5 +1662,92 @@ mod emoji_cache_tests {
         // The exact size once the drag ends.
         let p = r.emoji_pixmap("1f600", 300, 1.0, false);
         assert!(p.is_none() || p.unwrap().width() == 300);
+    }
+}
+
+#[cfg(test)]
+mod caret_tests {
+    use super::*;
+    use sharex_annotate::{EditorTool, TextAlignment, TextStyle};
+
+    fn text(s: &str, alignment: TextAlignment) -> Annotation {
+        let style = TextStyle { color: Rgba8::WHITE, font_family: "Segoe UI".into(), font_size: 30.0, bold: false, italic: false, alignment };
+        let (w, h) = text_natural_size(s, &style, 4.0);
+        let mut a = Annotation::new(EditorTool::Text, Kind::Text { text: s.into(), style }, Point::new(40.0, 50.0));
+        a.end = Point::new(40.0 + w.max(10.0), 50.0 + h.max(10.0));
+        a.stroke_width = 4.0;
+        a
+    }
+
+    #[test]
+    fn the_caret_is_placed_on_the_drawn_text() {
+        let a = text("Hello\nworld", TextAlignment::Left);
+        let caret = text_caret(&a).unwrap();
+        let lines = &caret.layout.lines;
+        assert_eq!(lines.iter().map(|l| (l.start, l.end)).collect::<Vec<_>>(), vec![(0, 5), (6, 11)]);
+        assert_eq!(caret.layout.caret(0).0, 0.0);
+        assert!(caret.layout.caret(5).0 > caret.layout.caret(1).0);
+        assert_eq!(caret.layout.caret(6).1, lines[1].top);
+        // The drawn glyphs are in the caret layout's box.
+        let Kind::Text { text: s, style } = &a.kind else { unreachable!() };
+        let (path, _) = text_layout_with(&a, |w| Arc::new(text::engine().lock().unwrap().outline(&text_spec(s, style), w, line_align(style.alignment)))).unwrap();
+        let b = path.bounds();
+        assert!(b.left() >= caret.origin.x - 1.0 && b.left() < caret.origin.x + 10.0, "{b:?} {:?}", caret.origin);
+        assert!(b.top() >= caret.origin.y && b.bottom() <= caret.origin.y + caret.layout.height, "{b:?} {:?}", caret.origin);
+        // Every caret stop is found again where it is shown.
+        for l in lines {
+            for &(offset, x) in &l.stops {
+                assert_eq!(caret.layout.hit(x + 0.1, l.top + l.height / 2.0), offset);
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_line_and_no_text_have_a_line_for_the_caret() {
+        let caret = text_caret(&text("ab\n", TextAlignment::Left)).unwrap();
+        let line = 30.0 * text::LINE_HEIGHT;
+        assert_eq!(caret.layout.lines.len(), 2);
+        assert_eq!(caret.layout.height, line);
+        assert_eq!(caret.layout.caret(3), (0.0, line, line));
+        let caret = text_caret(&text("", TextAlignment::Center)).unwrap();
+        assert_eq!(caret.layout.lines.len(), 1);
+        assert_eq!(caret.layout.caret(0).1, 0.0);
+    }
+
+    #[test]
+    fn a_selection_covers_its_lines_and_selected_empty_lines() {
+        let caret = text_caret(&text("ab\n\ncd", TextAlignment::Left)).unwrap();
+        let rects = caret.layout.selection(0..6);
+        assert_eq!(rects.len(), 3);
+        assert!(rects.iter().all(|r| r.2 > r.0));
+        assert!(caret.layout.selection(1..1).is_empty());
+        // Only "b": one rectangle, from the caret after "a" to the caret after "b".
+        assert_eq!(caret.layout.selection(1..2), vec![(caret.layout.caret(1).0, 0.0, caret.layout.caret(2).0, 30.0 * text::LINE_HEIGHT)]);
+    }
+
+    #[test]
+    fn a_click_past_a_wrapped_line_stays_on_it() {
+        let mut a = Annotation::new(EditorTool::SpeechBalloon, Kind::SpeechBalloon {
+            text: "aaaaaaaaaaaaaaaa".into(),
+            style: TextStyle { color: Rgba8::WHITE, font_family: "Segoe UI".into(), font_size: 30.0, bold: false, italic: false, alignment: TextAlignment::Left },
+            corner_radius: 0.0, tail: None, tail_placed: false, tail_enabled: false, auto_size: false,
+        }, Point::new(0.0, 0.0));
+        a.end = Point::new(120.0, 300.0);
+        let caret = text_caret(&a).unwrap();
+        let lines = &caret.layout.lines;
+        assert!(lines.len() > 1 && lines[1].start == lines[0].end, "{lines:?}");
+        let hit = caret.layout.hit(1000.0, lines[0].top + 1.0);
+        assert!(hit < lines[0].end);
+        assert_eq!(caret.layout.line_of(hit), 0);
+    }
+
+    #[test]
+    fn centered_lines_and_turned_text_map_both_ways() {
+        let mut a = text("a\nlonger line", TextAlignment::Center);
+        assert!(text_caret(&a).unwrap().layout.caret(0).0 > 0.0);
+        a.rotation = 30.0;
+        let caret = text_caret(&a).unwrap();
+        let (x, y) = caret.to_layout(caret.to_image(12.0, 7.0));
+        assert!((x - 12.0).abs() < 1e-3 && (y - 7.0).abs() < 1e-3);
     }
 }
