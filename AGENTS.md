@@ -99,6 +99,12 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
     - If no copy is deployed on that machine, say so and ask where it should go before installing one. Never overwrite
       the C# ShareX.
     - Say in your reply which path you overwrote and that the new build is the one running.
+12. **Pragmatic parity** (Michael, 2 Dec 2026). Do not impose unrealistic constraints or churn working Rust code to match
+    byte-identical C# formatting when the Rust output is valid and functionally equivalent (for example, XML escaping
+    `&quot;` vs literal `"` in S3 payloads). Compare structured payloads (XML, JSON, multipart, headers) semantically in
+    tests rather than rewriting working code to copy C# serialization quirks. Do not revert or reshape working Rust code
+    just to match older planning notes in `sharex-planning`; ask first when planning conflicts with working code. Getting
+    the feature working cleanly and tested on `rust` counts as done.
 
 ## 3. Who owns what (proposal, to confirm)
 
