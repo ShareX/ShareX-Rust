@@ -4,7 +4,7 @@
 //! capture that no hotkey started logs nothing. When the variable is not set, every function only reads a cached
 //! flag.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -12,6 +12,8 @@ static ENABLED: OnceLock<bool> = OnceLock::new();
 static START: Mutex<Option<Instant>> = Mutex::new(None);
 /// Overlay windows whose first frame is still to come.
 static FRAMES_LEFT: AtomicUsize = AtomicUsize::new(0);
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+static PROCESS_REPORTED: AtomicBool = AtomicBool::new(false);
 
 /// Whether `SHAREX_PROFILE_STARTUP` is set to something other than `0` or empty.
 pub fn enabled() -> bool {
@@ -23,11 +25,26 @@ pub fn start(step: &str) {
     if !enabled() {
         return;
     }
+    let now = Instant::now();
     if let Ok(mut start) = START.lock() {
-        *start = Some(Instant::now());
+        *start = Some(now);
     }
     FRAMES_LEFT.store(0, Ordering::Release);
+    // A launch that starts a capture (`sharex -RectangleRegion` with no ShareX running): the process start counts too.
+    if let Some(process) = PROCESS_START.get()
+        && !PROCESS_REPORTED.swap(true, Ordering::AcqRel)
+    {
+        log::info!("startup: {:>8.1} ms process started", -(now.duration_since(*process).as_secs_f64() * 1000.0));
+    }
     log::info!("startup: {:>8.1} ms {step}", 0.0);
+}
+
+/// Called first in `main`: the first [`start`] also logs how long before it the process started (as a negative time).
+pub fn process_started() {
+    let now = Instant::now();
+    if enabled() {
+        let _ = PROCESS_START.set(now);
+    }
 }
 
 /// Logs the time since [`start`] with `step`; nothing before the clock started.

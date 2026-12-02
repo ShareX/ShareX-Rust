@@ -8612,6 +8612,7 @@ dependencies = [
  "serde_json",
  "sharex-annotate",
  "sharex-app",
+ "sharex-capture",
  "sharex-core",
  "sharex-editor",
  "sharex-imaging",
