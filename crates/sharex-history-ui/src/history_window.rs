@@ -1202,9 +1202,16 @@ impl HistoryView {
     }
 
     fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = Theme::get(cx).palette.clone();
+        let theme = Theme::get(cx);
+        let p = theme.palette.clone();
         let fill = self.columns.fill_column();
-        let mut cells = div().relative().h(px(18.0)).w(px(width));
+        // A `TextBlock` line of the 13px text, and the `Padding="10,8"` around it, rounded to device pixels as Avalonia
+        // rounds them at the window's scale: the line is 18, 22 and 26 device pixels at 100%, 125% and 150%, where a
+        // fixed 18 would be 27 at 150% (#1086).
+        let scale = sharex_ui::border::scale();
+        let line = sharex_ui::layout_round::round_up(13.0 * theme.line_height, scale);
+        let pad = |v: f32| px(sharex_ui::layout_round::round(v, scale));
+        let mut cells = div().relative().h(px(line)).w(px(width));
         for (column, x, w) in self.columns.arrange(width) {
             if column == HistoryColumn::Icon {
                 continue;
@@ -1247,8 +1254,8 @@ impl HistoryView {
         }
         div()
             .id("history-header")
-            .px(px(10.0))
-            .py(px(8.0))
+            .px(pad(10.0))
+            .py(pad(8.0))
             .bg(hsla(p.control_background))
             .scaled_border_b(1.0)
             .border_color(hsla(p.border))

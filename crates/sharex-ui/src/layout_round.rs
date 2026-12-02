@@ -63,9 +63,22 @@ pub fn stack(sizes: &[f32], spacing: f32, scale: f32) -> (Vec<f32>, f32) {
     (gaps, extent.max(end) / scale)
 }
 
+/// Where a child `child` long goes when centred in `space` (`VerticalAlignment.Center` and the like), both whole device
+/// pixels at `scale`, as `Layoutable.ArrangeCore` places it: half the difference in logical pixels, rounded to the
+/// nearest device pixel, halves to even. Avalonia does that in `double`s on lengths it has already rounded (`device /
+/// scale`), and their noise decides an exact half: at 150% a 26 device pixel line in 39 is (26 - 17.333333333333332) / 2
+/// = 4.333333333333334, which is 6.500000000000001 device pixels and goes to 7, while 24 in 26 is 0.999999999999999 and
+/// goes to 1. This repeats that arithmetic. GPUI's flex centring rounds its own way, a pixel off in such cases.
+pub fn center(space: f32, child: f32, scale: f32) -> f32 {
+    let s = f64::from(scale);
+    let logical = |v: f32| (f64::from(v) * s).round() / s;
+    let offset = (logical(space) - logical(child)) / 2.0;
+    ((offset * s).round_ties_even() / s) as f32
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{margin_at, round, round_up, stack};
+    use super::{center, margin_at, round, round_up, stack};
 
     #[test]
     fn a_margin_rounds_with_its_slot_start() {
@@ -90,6 +103,24 @@ mod tests {
         assert_eq!(device(stack(&[150.0, 26.0 / 1.5], 3.0, 1.5), 1.5), (vec![5.0], 256.0));
         // At 100% nothing changes.
         assert_eq!(stack(&[18.0, 150.0], 3.0, 1.0), (vec![3.0], 171.0));
+    }
+
+    #[test]
+    fn centring_follows_avalonias_double_arithmetic() {
+        let dp = |v: f32, s: f32| (v * s).round();
+        // A navigation button's content at 150%, as measured on the reference: the 26 device pixel line in 39 goes to 7
+        // (6.500000000000001), the 16px icon (24) in that line's 26 to 1 (0.999999999999999), and a 14px chevron (21)
+        // to 2 (2.499999999999999).
+        assert_eq!(dp(center(26.0, 26.0 / 1.5, 1.5), 1.5), 7.0);
+        assert_eq!(dp(center(26.0 / 1.5, 16.0, 1.5), 1.5), 1.0);
+        assert_eq!(dp(center(26.0 / 1.5, 14.0, 1.5), 1.5), 2.0);
+        // At 125%: 22 in 34 to 6 (5.999999999999999), 20 in 22 to 1; at 100% whole offsets stay.
+        assert_eq!(dp(center(34.0 / 1.25, 22.0 / 1.25, 1.25), 1.25), 6.0);
+        assert_eq!(dp(center(22.0 / 1.25, 16.0, 1.25), 1.25), 1.0);
+        assert_eq!(center(26.0, 18.0, 1.0), 4.0);
+        // An exact half still goes to even: 3 in 6 at 100% is 1.5, to 2; 3 in 8 is 2.5, to 2.
+        assert_eq!(center(6.0, 3.0, 1.0), 2.0);
+        assert_eq!(center(8.0, 3.0, 1.0), 2.0);
     }
 
     #[test]
