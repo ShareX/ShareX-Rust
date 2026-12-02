@@ -379,8 +379,7 @@ pub fn start_delay_label(delay: f32) -> String {
     } else if (delay - 5.0).abs() < 0.001 {
         tr(m::ScreenRecorderBar_StartDelay_5Seconds).to_string()
     } else {
-        let formatted = format!("{delay:.2}");
-        let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+        let trimmed = sharex_core::locale::decimal_up_to(f64::from(delay), 2);
         format!("{trimmed} {}", tr(m::AutoCaptureWindow_Seconds))
     }
 }
@@ -1584,7 +1583,7 @@ impl ScreenRecorderBarWindow {
                     .child(self.stepper_row(
                         "sr-bar-dur-secs",
                         tr(m::TaskSettingsWindow_DurationSeconds),
-                        format!("{:.1}", capture.screen_record_duration),
+                        sharex_core::locale::decimal(f64::from(capture.screen_record_duration), 1),
                         capture.screen_record_fixed_duration,
                         p,
                         cx.listener(|this, _, _, cx| {
@@ -2288,6 +2287,7 @@ mod tests {
     fn start_delay_labels_cover_1_to_5_and_custom() {
         assert!(!start_delay_label(1.0).is_empty());
         assert!(!start_delay_label(5.0).is_empty());
-        assert!(start_delay_label(2.5).starts_with("2.5 "));
+        let sep = sharex_core::locale::decimal_separator();
+        assert!(start_delay_label(2.5).starts_with(&format!("2{sep}5 ")));
     }
 }

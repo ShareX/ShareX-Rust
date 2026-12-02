@@ -234,6 +234,99 @@ pub fn is_file_not_found(error: &std::io::Error) -> bool {
     cfg!(windows) && error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND)
 }
 
+/// A regional format the system knows for the user (`CultureInfo.CurrentCulture`, which .NET takes from the system
+/// on every platform). Patterns are in .NET/Win32 picture syntax (`dd/MM/yyyy`, `h:mm:ss tt`); day indexes start on
+/// Monday (0 to 6) and month indexes on January (0 to 11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LocaleItem {
+    /// `NumberDecimalSeparator`.
+    DecimalSeparator,
+    /// `NumberGroupSeparator`.
+    GroupSeparator,
+    /// `ShortDatePattern`.
+    ShortDatePattern,
+    /// `LongDatePattern`.
+    LongDatePattern,
+    /// `LongTimePattern`.
+    LongTimePattern,
+    /// `AMDesignator`.
+    AmDesignator,
+    /// `PMDesignator`.
+    PmDesignator,
+    /// `DayNames`, from Monday.
+    DayName(u8),
+    /// `AbbreviatedDayNames`, from Monday.
+    AbbreviatedDayName(u8),
+    /// `MonthNames`, from January.
+    MonthName(u8),
+    /// `AbbreviatedMonthNames`, from January.
+    AbbreviatedMonthName(u8),
+}
+
+/// The user's regional `item`: `GetLocaleInfoEx` on Windows, the POSIX locale of the environment (`LC_ALL`,
+/// `LC_NUMERIC`, `LC_TIME`, `LANG`) on Linux and macOS. `None` where the system has none, or the locale is POSIX's
+/// `C`, so the caller falls back to its invariant format.
+pub(crate) fn locale_info(item: LocaleItem) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::locale_info(item)
+    }
+    #[cfg(unix)]
+    {
+        unix::locale_info(item)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = item;
+        None
+    }
+}
+
+/// The first day of the week of the user's region (`DateTimeFormat.FirstDayOfWeek`), or `None` when the system
+/// does not say.
+pub(crate) fn first_day_of_week() -> Option<chrono::Weekday> {
+    #[cfg(windows)]
+    {
+        windows::first_day_of_week()
+    }
+    #[cfg(unix)]
+    {
+        unix::first_day_of_week()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        None
+    }
+}
+
+/// The system's own date formatter: on Windows `GetDateFormatEx` with the short date, or with `picture` when there
+/// is one. `None` elsewhere, where the caller formats the [`LocaleItem::ShortDatePattern`] itself.
+pub(crate) fn format_date(date: &chrono::NaiveDate, picture: Option<&str>) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::format_date(date, picture)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (date, picture);
+        None
+    }
+}
+
+/// The system's own time formatter: on Windows `GetTimeFormatEx`, with or without the seconds. `None` elsewhere,
+/// where the caller formats the [`LocaleItem::LongTimePattern`] itself.
+pub(crate) fn format_time(time: &chrono::NaiveTime, seconds: bool) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::format_time(time, seconds)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (time, seconds);
+        None
+    }
+}
+
 /// The order of `GetSystemOptionString`: the machine's value, and the user's only when the machine has none. An
 /// empty machine value counts as a value.
 #[cfg_attr(not(windows), allow(dead_code))]
