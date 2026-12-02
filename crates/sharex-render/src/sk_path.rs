@@ -34,6 +34,126 @@ fn pt(x: f32, y: f32) -> Point {
     Point::from_xy(x, y)
 }
 
+/// `SK_ScalarNearlyZero`.
+const NEARLY_ZERO: f32 = 1.0 / 4096.0;
+
+/// An affine `SkMatrix`: `x' = x * sx + y * kx + tx`, `y' = x * ky + y * sy + ty`.
+#[derive(Clone, Copy, Debug)]
+struct Affine {
+    sx: f32,
+    kx: f32,
+    tx: f32,
+    ky: f32,
+    sy: f32,
+    ty: f32,
+}
+
+impl Affine {
+    /// `SkMatrix::setConcat(a, b)` without perspective: `a * b`, each sum of two products in doubles (`muladdmul`).
+    fn concat(a: &Affine, b: &Affine) -> Affine {
+        let mam = |p: f32, q: f32, r: f32, s: f32| (p as f64 * q as f64 + r as f64 * s as f64) as f32;
+        Affine {
+            sx: mam(a.sx, b.sx, a.kx, b.ky),
+            kx: mam(a.sx, b.kx, a.kx, b.sy),
+            tx: mam(a.sx, b.tx, a.kx, b.ty) + a.tx,
+            ky: mam(a.ky, b.sx, a.sy, b.ky),
+            sy: mam(a.ky, b.kx, a.sy, b.sy),
+            ty: mam(a.ky, b.tx, a.sy, b.ty) + a.ty,
+        }
+    }
+
+    /// `SkMatrix::Affine_vpts` for one point.
+    fn map(&self, p: Point) -> Point {
+        pt(p.x * self.sx + p.y * self.kx + self.tx, p.y * self.sy + p.x * self.ky + self.ty)
+    }
+}
+
+#[cfg(test)]
+mod arc_tests {
+    use super::*;
+
+    #[test]
+    fn a_half_circle_arc_is_two_quarter_conics() {
+        let mut p = SkPath::new();
+        p.add_arc(0.0, 0.0, 20.0, 20.0, 180.0, 180.0);
+        assert_eq!(p.verbs.len(), 3);
+        assert_eq!(p.verbs[0], Verb::Move(pt(0.0, 10.0)));
+        let Verb::Conic(c, e, w) = p.verbs[1] else { panic!("a conic") };
+        assert_eq!((c, w), (pt(0.0, 0.0), ROOT2_OVER2));
+        assert!((e.x - 10.0).abs() < 1e-4 && e.y.abs() < 1e-4);
+        let Verb::Conic(_, e, _) = p.verbs[2] else { panic!("a conic") };
+        assert!((e.x - 20.0).abs() < 1e-4 && (e.y - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_short_arc_is_one_conic_and_a_full_turn_the_oval() {
+        let mut p = SkPath::new();
+        p.add_arc(0.0, 0.0, 20.0, 20.0, 0.0, 45.0);
+        assert_eq!(p.verbs.len(), 2);
+        let Verb::Conic(_, _, w) = p.verbs[1] else { panic!("a conic") };
+        assert!((w - (22.5f32).to_radians().cos()).abs() < 1e-6);
+        let mut full = SkPath::new();
+        full.add_arc(0.0, 0.0, 20.0, 20.0, 0.0, 360.0);
+        let mut oval = SkPath::new();
+        oval.add_oval(0.0, 0.0, 20.0, 20.0, 1);
+        assert_eq!(full, oval);
+        // An arc after a point lines to its start unless it is already there.
+        let mut p = SkPath::new();
+        p.move_to(5.0, 5.0);
+        p.arc_to(0.0, 0.0, 20.0, 20.0, 0.0, 90.0, false);
+        assert_eq!(p.verbs[1], Verb::Line(pt(20.0, 10.0)));
+    }
+}
+
+/// `SkConic::BuildUnitArc`: the arc from the unit vector `start` to `stop` (counter-clockwise when `ccw`) as up to
+/// five conics, mapped through `user`; none when the vectors coincide.
+fn build_unit_arc(start: Point, stop: Point, ccw: bool, user: &Affine) -> Vec<([Point; 3], f32)> {
+    let x = start.x * stop.x + start.y * stop.y;
+    let mut y = start.x * stop.y - start.y * stop.x;
+    let abs_y = y.abs();
+    if abs_y <= NEARLY_ZERO && x > 0.0 && ((y >= 0.0 && !ccw) || (y <= 0.0 && ccw)) {
+        return Vec::new();
+    }
+    if ccw {
+        y = -y;
+    }
+    let quadrant = if y == 0.0 {
+        2
+    } else if x == 0.0 {
+        if y > 0.0 { 1 } else { 3 }
+    } else {
+        (if y < 0.0 { 2 } else { 0 }) + if (x < 0.0) != (y < 0.0) { 1 } else { 0 }
+    };
+    const Q: [(f32, f32); 8] = [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0)];
+    let q = |i: usize| pt(Q[i % 8].0, Q[i % 8].1);
+    let mut out: Vec<([Point; 3], f32)> = (0..quadrant).map(|i| ([q(i * 2), q(i * 2 + 1), q(i * 2 + 2)], ROOT2_OVER2)).collect();
+    let last_q = q(quadrant * 2);
+    let dot = last_q.x * x + last_q.y * y;
+    if dot < 1.0 {
+        let (ox, oy) = (last_q.x + x, last_q.y + y);
+        let cos_half = ((1.0 + dot) / 2.0).sqrt();
+        // `SkPoint::setLength(1 / cos)`, in doubles.
+        let length = 1.0 / cos_half;
+        let dmag = ((ox as f64) * (ox as f64) + (oy as f64) * (oy as f64)).sqrt();
+        let dscale = length as f64 / dmag;
+        let (ox, oy) = ((ox as f64 * dscale) as f32, (oy as f64 * dscale) as f32);
+        let off = if ox.is_finite() && oy.is_finite() && !(ox == 0.0 && oy == 0.0) { pt(ox, oy) } else { pt(0.0, 0.0) };
+        // `EqualsWithinTolerance`: only when equal.
+        if off != last_q {
+            out.push(([last_q, off, pt(x, y)], cos_half));
+        }
+    }
+    let mut m = Affine { sx: start.x, kx: -start.y, tx: 0.0, ky: start.y, sy: start.x, ty: 0.0 };
+    if ccw {
+        m = Affine::concat(&m, &Affine { sx: 1.0, kx: 0.0, tx: 0.0, ky: 0.0, sy: -1.0, ty: 0.0 });
+    }
+    let m = Affine::concat(user, &m);
+    for (p, _) in &mut out {
+        *p = p.map(|v| m.map(v));
+    }
+    out
+}
+
 /// `sk_float_midpoint`: the midpoint in doubles.
 fn midpoint(a: f32, b: f32) -> f32 {
     ((a as f64 + b as f64) * 0.5) as f32
@@ -140,6 +260,94 @@ impl SkPath {
             self.conic_to(c.x, c.y, p.x, p.y, ROOT2_OVER2);
         }
         self.close();
+    }
+
+    /// `addArc(oval, startAngle, sweepAngle)` (`SKPath.AddArc`), angles in degrees: a sweep of a full turn or more
+    /// from a multiple of 90 degrees is the oval (clockwise only here), else `arcTo` with a forced move.
+    pub fn add_arc(&mut self, l: f32, t: f32, r: f32, b: f32, start: f32, sweep: f32) {
+        if !(l < r && t < b) || sweep == 0.0 {
+            return;
+        }
+        if sweep >= 360.0 {
+            let over90 = start / 90.0;
+            let over90_i = (over90 + 0.5).floor();
+            if (over90 - over90_i).abs() <= NEARLY_ZERO {
+                let index = (over90_i + 1.0) % 4.0;
+                let index = if index < 0.0 { index + 4.0 } else { index };
+                self.add_oval(l, t, r, b, index as usize);
+                return;
+            }
+        }
+        self.arc_to(l, t, r, b, start, sweep, true);
+    }
+
+    /// `arcTo(oval, startAngle, sweepAngle, forceMoveTo)` (`SKPath.ArcTo`), angles in degrees: the arc as conics of
+    /// at most a quarter turn each (`SkConic::BuildUnitArc`), started with a move when forced (or on an empty path),
+    /// else a line unless the last point is already there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc_to(&mut self, l: f32, t: f32, r: f32, b: f32, start: f32, sweep: f32, force_move: bool) {
+        let (w, h) = (r - l, b - t);
+        if w < 0.0 || h < 0.0 {
+            return;
+        }
+        let start = start % 360.0;
+        let force_move = force_move || self.verbs.is_empty();
+        let add_pt = |path: &mut SkPath, p: Point| {
+            if force_move {
+                path.move_to(p.x, p.y);
+            } else if !path.last_point().is_some_and(|q| (q.x - p.x).abs() <= NEARLY_ZERO && (q.y - p.y).abs() <= NEARLY_ZERO) {
+                path.line_to(p.x, p.y);
+            }
+        };
+        // `arc_is_lone_point`.
+        if sweep == 0.0 && (start == 0.0 || start == 360.0) {
+            add_pt(self, pt(r, midpoint(t, b)));
+            return;
+        }
+        if w == 0.0 && h == 0.0 {
+            add_pt(self, pt(r, t));
+            return;
+        }
+        // `angles_to_unit_vectors`.
+        let snap = |v: f32| if v.abs() <= 1.0 / 65536.0 { 0.0 } else { v };
+        let to_rad = |deg: f32| deg * (std::f32::consts::PI / 180.0);
+        let start_rad = to_rad(start);
+        let mut stop_rad = to_rad(start + sweep);
+        let start_v = pt(snap(start_rad.cos()), snap(start_rad.sin()));
+        let mut stop_v = pt(snap(stop_rad.cos()), snap(stop_rad.sin()));
+        if start_v == stop_v && sweep.abs() < 360.0 && sweep.abs() > 359.0 {
+            let delta = (1.0f32 / 512.0).copysign(sweep);
+            while start_v == stop_v {
+                stop_rad -= delta;
+                stop_v = pt(snap(stop_rad.cos()), snap(stop_rad.sin()));
+            }
+        }
+        let ccw = sweep <= 0.0;
+        if start_v == stop_v {
+            let end = to_rad(start + sweep);
+            add_pt(self, pt(midpoint(l, r) + w / 2.0 * end.cos(), midpoint(t, b) + h / 2.0 * end.sin()));
+            return;
+        }
+        // `build_arc_conics`: the unit arc scaled to the oval and moved to its centre.
+        let user = Affine { sx: w * 0.5, kx: 0.0, tx: midpoint(l, r), ky: 0.0, sy: h * 0.5, ty: midpoint(t, b) };
+        let conics = build_unit_arc(start_v, stop_v, ccw, &user);
+        match conics.first() {
+            Some(first) => {
+                add_pt(self, first.0[0]);
+                for (p, w) in &conics {
+                    self.conic_to(p[1].x, p[1].y, p[2].x, p[2].y, *w);
+                }
+            }
+            None => add_pt(self, user.map(stop_v)),
+        }
+    }
+
+    /// The last point the path stores.
+    fn last_point(&self) -> Option<Point> {
+        self.verbs.iter().rev().find_map(|v| match *v {
+            Verb::Move(p) | Verb::Line(p) | Verb::Quad(_, p) | Verb::Conic(_, p, _) | Verb::Cubic(_, _, p) => Some(p),
+            Verb::Close => None,
+        })
     }
 
     /// `addCircle(x, y, r, kCW)` (`SKPath.AddCircle`, `SKCanvas.DrawCircle`): the oval from 1, nothing for a radius

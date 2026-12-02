@@ -731,6 +731,20 @@ impl Canvas {
         self.apply(&writes, color, through_aa_clip);
     }
 
+    /// `SKCanvas.Clear(color)`: every pixel set to `color` (straight), whatever the clip. Skia draws it through the
+    /// raster pipeline's uniform colour: premultiplied in floats and stored as `(v * 255 + 0.5)` truncated, or the
+    /// colour itself on an unpremultiplied bitmap.
+    pub fn clear(&mut self, color: [u8; 4]) {
+        let px = if self.unpremul {
+            color
+        } else {
+            let a = color[3] as f32 * (1.0 / 255.0);
+            let pm = |c: u8| ((c as f32 * (1.0 / 255.0)) * a * 255.0 + 0.5) as u8;
+            [pm(color[0]), pm(color[1]), pm(color[2]), color[3]]
+        };
+        self.pixels.fill(px);
+    }
+
     /// `SKCanvas.DrawRect(rect, paint)` with an antialiased stroke paint of `width` (more than 0) and miter joins,
     /// under a matrix that keeps rectangles rectangles: `SkScan::AntiFrameRect` (`SkScan_Antihair.cpp`), the outer
     /// hull's partial pixels, the frame's whole ones and the inner hull's, in 24.8 fixed point.
