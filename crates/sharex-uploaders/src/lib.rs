@@ -36,6 +36,7 @@ pub mod services;
 pub mod sftp;
 pub mod shorteners;
 pub mod sys;
+pub mod system_proxy;
 pub mod text_hosts;
 pub mod url;
 pub mod youtube;

@@ -50,6 +50,20 @@ pub fn os_random(buf: &mut [u8]) -> std::io::Result<()> {
     }
 }
 
+/// The proxy the operating system's settings give for the request URL `target`, as `http://host:port`, or none to go
+/// direct: on Windows the user's Internet Options (auto-detection, setup script, manual proxy and bypass list), read
+/// through WinHTTP as .NET reads them for the C# app. Elsewhere none: .NET reads the environment variables there,
+/// which the caller already did (on macOS .NET also reads the system configuration; not done yet, #136).
+pub fn system_proxy(target: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    return windows::system_proxy(target);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = target;
+        None
+    }
+}
+
 /// Restricts `path` to owner-only read/write permissions (`0600`) on Unix platforms.
 pub fn set_owner_only_permissions(path: &Path) -> std::io::Result<()> {
     sharex_core::sys::set_owner_only_permissions(path)

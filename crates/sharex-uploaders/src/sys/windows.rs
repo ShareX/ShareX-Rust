@@ -1,4 +1,5 @@
-//! Windows CSPRNG (`BCryptGenRandom`), Windows Credential Manager (`advapi32`) and DPAPI (`crypt32`).
+//! Windows CSPRNG (`BCryptGenRandom`), Windows Credential Manager (`advapi32`), DPAPI (`crypt32`) and the user's
+//! proxy settings (`winhttp`).
 
 use super::OsSecretError;
 use std::ffi::c_void;
@@ -49,6 +50,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn GetLastError() -> u32;
     fn LocalFree(mem: *mut c_void) -> *mut c_void;
+    fn GlobalFree(mem: *mut c_void) -> *mut c_void;
 }
 
 /// `CRYPT_INTEGER_BLOB` (`DATA_BLOB`).
@@ -244,4 +246,195 @@ pub fn secret_delete(service: &str, account: &str) -> Result<(), OsSecretError> 
         return Err(OsSecretError::Backend(format!("CredDeleteW failed (Win32 error {err})")));
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The system proxy, as .NET's `HttpWindowsProxy` reads it for the C# app's automatic proxy method.
+
+/// `WINHTTP_CURRENT_USER_IE_PROXY_CONFIG`.
+#[repr(C)]
+struct IeProxyConfig {
+    auto_detect: i32,
+    auto_config_url: *mut u16,
+    proxy: *mut u16,
+    proxy_bypass: *mut u16,
+}
+
+/// `WINHTTP_AUTOPROXY_OPTIONS`.
+#[repr(C)]
+struct AutoProxyOptions {
+    flags: u32,
+    auto_detect_flags: u32,
+    auto_config_url: *const u16,
+    reserved1: *mut c_void,
+    reserved2: u32,
+    auto_logon_if_challenged: i32,
+}
+
+/// `WINHTTP_PROXY_INFO`.
+#[repr(C)]
+struct ProxyInfo {
+    access_type: u32,
+    proxy: *mut u16,
+    proxy_bypass: *mut u16,
+}
+
+const WINHTTP_ACCESS_TYPE_NO_PROXY: u32 = 1;
+const WINHTTP_ACCESS_TYPE_NAMED_PROXY: u32 = 3;
+const WINHTTP_AUTOPROXY_AUTO_DETECT: u32 = 0x1;
+const WINHTTP_AUTOPROXY_CONFIG_URL: u32 = 0x2;
+const WINHTTP_AUTO_DETECT_TYPE_DHCP: u32 = 0x1;
+const WINHTTP_AUTO_DETECT_TYPE_DNS_A: u32 = 0x2;
+const ERROR_WINHTTP_LOGIN_FAILURE: u32 = 12015;
+const ERROR_WINHTTP_AUTODETECTION_FAILED: u32 = 12180;
+
+#[link(name = "winhttp")]
+unsafe extern "system" {
+    fn WinHttpGetIEProxyConfigForCurrentUser(config: *mut IeProxyConfig) -> i32;
+    fn WinHttpOpen(agent: *const u16, access_type: u32, proxy: *const u16, bypass: *const u16, flags: u32) -> *mut c_void;
+    fn WinHttpGetProxyForUrl(session: *mut c_void, url: *const u16, options: *mut AutoProxyOptions, info: *mut ProxyInfo) -> i32;
+}
+
+/// Reads a string WinHTTP allocated, and frees it with `GlobalFree`.
+fn take_global_string(p: *mut u16) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    let mut len = 0;
+    while unsafe { *p.add(len) } != 0 {
+        len += 1;
+    }
+    let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, len) });
+    unsafe { GlobalFree(p.cast()) };
+    Some(s)
+}
+
+/// The user's Internet Options proxy settings (`WinInetProxyHelper`), or none when WinHTTP can't read them.
+fn internet_proxy_config() -> Option<crate::system_proxy::InternetProxyConfig> {
+    let mut raw = IeProxyConfig { auto_detect: 0, auto_config_url: ptr::null_mut(), proxy: ptr::null_mut(), proxy_bypass: ptr::null_mut() };
+    if unsafe { WinHttpGetIEProxyConfigForCurrentUser(&mut raw) } == 0 {
+        return None;
+    }
+    Some(crate::system_proxy::InternetProxyConfig {
+        auto_detect: raw.auto_detect != 0,
+        auto_config_url: take_global_string(raw.auto_config_url),
+        proxy: take_global_string(raw.proxy),
+        bypass: take_global_string(raw.proxy_bypass),
+    })
+}
+
+/// The WinHTTP session the auto settings are evaluated in, opened once, so WinHTTP keeps its cache of the detected
+/// script between requests. Held as an address: the handle is only passed back to WinHTTP, which is thread-safe.
+fn proxy_session() -> Option<*mut c_void> {
+    static SESSION: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let handle = *SESSION.get_or_init(|| {
+        let agent = wide("ShareX");
+        unsafe { WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_NO_PROXY, ptr::null(), ptr::null(), 0) as usize }
+    });
+    (handle != 0).then_some(handle as *mut c_void)
+}
+
+/// When auto-detection last failed: .NET doesn't try it again for two minutes (`RecentAutoDetectionInterval`), as
+/// each attempt can take seconds.
+static AUTO_DETECT_FAILED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// What the auto settings say for `target` (`WinInetProxyHelper.GetProxyForUrl`): `Some(None)` to go direct,
+/// `Some(Some(list))` for a proxy list, `None` when they gave no answer (no script, or it failed).
+fn auto_proxy_for(config: &crate::system_proxy::InternetProxyConfig, target: &str) -> Option<Option<String>> {
+    let session = proxy_session()?;
+    let config_url = config.auto_config_url.as_deref().filter(|u| !u.is_empty()).map(wide);
+    let mut flags = 0;
+    if config_url.is_some() {
+        flags |= WINHTTP_AUTOPROXY_CONFIG_URL;
+    }
+    let recently_failed = AUTO_DETECT_FAILED.lock().ok().and_then(|t| *t).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(120));
+    if config.auto_detect && !recently_failed {
+        flags |= WINHTTP_AUTOPROXY_AUTO_DETECT;
+    }
+    if flags == 0 {
+        return None;
+    }
+    let url = wide(target);
+    // First without sending the user's credentials to the script's server, then with them if it asks.
+    for auto_logon in [0, 1] {
+        let mut options = AutoProxyOptions {
+            flags,
+            auto_detect_flags: if flags & WINHTTP_AUTOPROXY_AUTO_DETECT != 0 { WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A } else { 0 },
+            auto_config_url: config_url.as_ref().map_or(ptr::null(), |u| u.as_ptr()),
+            reserved1: ptr::null_mut(),
+            reserved2: 0,
+            auto_logon_if_challenged: auto_logon,
+        };
+        let mut info = ProxyInfo { access_type: 0, proxy: ptr::null_mut(), proxy_bypass: ptr::null_mut() };
+        if unsafe { WinHttpGetProxyForUrl(session, url.as_ptr(), &mut options, &mut info) } != 0 {
+            let proxy = take_global_string(info.proxy);
+            let _ = take_global_string(info.proxy_bypass);
+            return Some(if info.access_type == WINHTTP_ACCESS_TYPE_NAMED_PROXY { proxy.filter(|p| !p.trim().is_empty()) } else { None });
+        }
+        let err = unsafe { GetLastError() };
+        if err == ERROR_WINHTTP_AUTODETECTION_FAILED
+            && flags & WINHTTP_AUTOPROXY_AUTO_DETECT != 0
+            && let Ok(mut failed) = AUTO_DETECT_FAILED.lock()
+        {
+            *failed = Some(std::time::Instant::now());
+        }
+        if err != ERROR_WINHTTP_LOGIN_FAILURE {
+            break;
+        }
+    }
+    None
+}
+
+/// The proxy the user's Internet Options give for `target` (`HttpWindowsProxy.GetProxy`), as `http://host:port`, or
+/// none to go direct: the auto settings (detection, then the setup script) first, then, when they give no answer,
+/// the manual proxy and its bypass list.
+pub fn system_proxy(target: &str) -> Option<String> {
+    let config = internet_proxy_config()?;
+    if config.auto_settings_used()
+        && let Some(answer) = auto_proxy_for(&config, target)
+    {
+        let https = target.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"));
+        let (insecure, secure) = crate::system_proxy::parse_proxy_list(&answer?);
+        return if https { secure } else { insecure };
+    }
+    config.manual_proxy_for(target)
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+    use crate::system_proxy::InternetProxyConfig;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn reads_the_internet_options() {
+        assert!(internet_proxy_config().is_some(), "WinHTTP reads the current user's settings");
+        // Whatever this machine's settings are, the answer is a proxy URL or direct.
+        if let Some(p) = system_proxy("https://example.com/") {
+            assert!(p.starts_with("http://"), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_setup_script_picks_the_proxy_per_url() {
+        // A PAC script served from a local socket, as a setup script URL in Internet Options names it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let script = "function FindProxyForURL(url, host) { if (host == \"direct.example\") return \"DIRECT\"; return \"PROXY pac-proxy.example:3128\"; }";
+            // WinHTTP may fetch the script more than once (once per evaluation, or again with credentials).
+            listener.set_nonblocking(false).unwrap();
+            for stream in listener.incoming().take(4) {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{script}", script.len());
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        let config = InternetProxyConfig { auto_config_url: Some(format!("http://127.0.0.1:{port}/proxy.pac")), ..Default::default() };
+        assert_eq!(auto_proxy_for(&config, "https://upload.example/x"), Some(Some("pac-proxy.example:3128".to_string())));
+        assert_eq!(auto_proxy_for(&config, "https://direct.example/x"), Some(None));
+        drop(server);
+    }
 }
