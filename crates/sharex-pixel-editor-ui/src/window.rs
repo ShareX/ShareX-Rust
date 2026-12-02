@@ -92,6 +92,8 @@ pub struct PixelEditorWindow {
     pub(crate) menu_bar: crate::menus::MenuBarState,
     /// What the editor last put on the clipboard (`EditorCommands._clipboard`).
     pub(crate) clipboard: Option<crate::clipboard::Copied>,
+    /// The number of the last clipboard paste or New from Clipboard; an older one still reading is dropped.
+    pub(crate) clipboard_request: u64,
     /// The command palette while it is open.
     pub(crate) palette: Option<crate::command_palette::Palette>,
     /// Work running behind the busy layer (`RunBusyAsync`).
@@ -264,6 +266,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             toolbar: Default::default(),
             menu_bar: crate::menus::MenuBarState::new(cx),
             clipboard: None,
+            clipboard_request: 0,
             palette: None,
             busy: Default::default(),
             recovery,
