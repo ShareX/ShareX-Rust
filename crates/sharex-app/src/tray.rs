@@ -236,7 +236,7 @@ fn on_event(event: TrayIconEvent, cx: &mut App) {
             TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => click(cx),
             TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, position, ref id, .. } => {
                 if let Some(menu) = cx.try_global::<ToolMenus>().and_then(|m| m.0.get(&id.0).cloned()) {
-                    crate::tray_menu::show_context_menu(Some((position.x as i32, position.y as i32)), None, move |cx| menu(cx), cx);
+                    crate::tray_menu::show_tray_icon_menu((position.x as i32, position.y as i32), move |cx| menu(cx), cx);
                 }
             }
             _ => {}
@@ -779,8 +779,8 @@ impl ToolTrayIcon {
         }
     }
 
-    /// Builds the menu again after what it shows changed. Windows and macOS build it each time it opens; a
-    /// StatusNotifierItem host reads the menu ShareX last sent.
+    /// Builds the menu again after what it shows changed. On Windows and macOS an open menu is drawn again (it reads
+    /// its entries as it draws); a StatusNotifierItem host reads the menu ShareX last sent.
     pub fn refresh_menu(&self, cx: &mut App) {
         #[cfg(all(unix, not(target_os = "macos")))]
         {
@@ -788,8 +788,8 @@ impl ToolTrayIcon {
             let nodes = linux::tool_menu(self.id, menu(cx), cx);
             linux::update_tool(&self.handle, &self.latest, |l| l.menu = nodes, cx);
         }
-        #[cfg(not(all(unix, not(target_os = "macos"))))]
-        let _ = cx;
+        #[cfg(any(windows, target_os = "macos"))]
+        crate::tray_menu::refresh(cx);
     }
 }
 

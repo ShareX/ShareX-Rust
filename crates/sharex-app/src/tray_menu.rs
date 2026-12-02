@@ -150,6 +150,27 @@ pub fn show_context_menu(
     }
 }
 
+/// Opens a tray icon's own `NativeMenu` at a desktop pixel position, as Avalonia's Windows tray shows it: a
+/// `MenuFlyoutPresenter` ([`FlyoutMenu::menu_flyout`]) in a popup at the pointer. It closes like the tray menu.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn show_tray_icon_menu(physical: (i32, i32), source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, cx: &mut App) {
+    let menu = cx.new(|_| FlyoutMenu::menu_flyout("tray-icon-menu", source, |_, cx| close(cx)).to_window_edges());
+    if let Some(place) = place_at(physical) {
+        open_menu(place, menu, cx);
+    }
+}
+
+/// Draws the open menu again, after what its entries show changed.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn refresh(cx: &mut App) {
+    if !is_open(cx) {
+        return;
+    }
+    if let Some(handle) = cx.default_global::<TrayMenuGlobal>().window {
+        let _ = handle.update(cx, |_, _, cx| cx.notify());
+    }
+}
+
 /// Where the menu window goes: its logical bounds, the menu position in them, and the monitor in desktop pixels.
 type MenuPlace = (Bounds<Pixels>, Point<Pixels>, Option<crate::sys::DesktopRect>);
 

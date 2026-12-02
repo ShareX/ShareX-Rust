@@ -919,7 +919,13 @@ fn tray_menu_entries(tray: &RecordTray, handle: WindowHandle<ScreenRecordWindow>
         .into_iter()
         .map(|(item, command)| {
             FlyoutEntry::item(item.label.clone(), item.icon, move |cx| {
-                let _ = handle.update(cx, |view, window, cx| view.run_tray_command(command, window, cx));
+                let _ = handle.update(cx, |view, window, cx| {
+                    // A menu that stayed open while the state moved on runs only what is enabled now.
+                    let enabled = view.tray_state.items().iter().any(|(item, c)| *c == command && item.enabled);
+                    if enabled {
+                        view.run_tray_command(command, window, cx);
+                    }
+                });
             })
             .enabled(item.enabled)
         })
