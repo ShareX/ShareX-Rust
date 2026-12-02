@@ -285,8 +285,8 @@ impl QrCodeWindow {
                 .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(!up, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                // At its limit the `RepeatButton` is disabled: #585858 (measured).
-                .when(if up { self.size >= 2048 } else { self.size == 0 }, |d| d.bg(hsla(Rgba8::rgb(0x585858))))
+                // At its limit the `RepeatButton` is disabled: Fluent's base colour at 0x33 over the box.
+                .when(if up { self.size >= 2048 } else { self.size == 0 }, |d| d.bg(hsla(p.repeat_button_disabled_over(p.control_background))))
                 .flex()
                 .items_center()
                 .justify_center()
