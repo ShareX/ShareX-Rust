@@ -194,6 +194,39 @@ pub fn to_pixmap(image: &RgbaImage) -> Pixmap {
     pixmap
 }
 
+/// `image` as a premultiplied `SKBitmap` holds it and `SKBitmap.Pixels` reads it back, when it has a translucent
+/// pixel (none when every pixel is opaque or transparent, which the round trip leaves alone): each colour premultiplied
+/// as Skia rounds it (`SkMulDiv255Round`), then unpremultiplied by the raster pipeline (`unpremul`, `store_8888`).
+/// A fully transparent pixel loses its colour.
+pub fn premultiplied_round_trip(image: &RgbaImage) -> Option<RgbaImage> {
+    if !image.pixels().any(|p| p.0[3] != 0 && p.0[3] != 255) {
+        return None;
+    }
+    let mut out = image.clone();
+    for p in out.pixels_mut() {
+        p.0 = premultiplied_round_trip_px(p.0);
+    }
+    Some(out)
+}
+
+/// One pixel of [`premultiplied_round_trip`].
+pub fn premultiplied_round_trip_px(c: Px) -> Px {
+    const INV_255: f32 = 1.0 / 255.0;
+    match c[3] {
+        0 => TRANSPARENT,
+        255 => c,
+        a => {
+            let scale = 1.0 / (a as f32 * INV_255);
+            let ch = |v: u8| {
+                let prod = v as u32 * a as u32 + 128;
+                let pm = (prod + (prod >> 8)) >> 8;
+                ((pm as f32 * INV_255 * scale).clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
+            };
+            [ch(c[0]), ch(c[1]), ch(c[2]), a]
+        }
+    }
+}
+
 /// A straight-alpha copy of a tiny-skia pixmap.
 pub fn from_pixmap(pixmap: &Pixmap) -> RgbaImage {
     let px = pixmap
@@ -557,6 +590,20 @@ pub fn screen(base: f32, blend: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translucent_colours_read_back_as_skia_holds_them() {
+        // Measured: SkiaSharp decodes these PNG colours premultiplied and `SKBitmap.Pixels` reads them back so.
+        assert_eq!(premultiplied_round_trip_px([234, 215, 69, 128]), [233, 215, 70, 128]);
+        assert_eq!(premultiplied_round_trip_px([240, 253, 65, 128]), [239, 253, 66, 128]);
+        assert_eq!(premultiplied_round_trip_px([1, 2, 3, 0]), TRANSPARENT);
+        assert_eq!(premultiplied_round_trip_px([1, 2, 3, 255]), [1, 2, 3, 255]);
+        let opaque = RgbaImage::from_pixel(2, 2, image::Rgba([9, 8, 7, 255]));
+        assert!(premultiplied_round_trip(&opaque).is_none(), "an opaque image is left as it is");
+        let image = RgbaImage::from_fn(2, 1, |x, _| image::Rgba(if x == 0 { [234, 215, 69, 128] } else { [9, 8, 7, 255] }));
+        let held = premultiplied_round_trip(&image).expect("a translucent pixel");
+        assert_eq!((held.get_pixel(0, 0).0, held.get_pixel(1, 0).0), ([233, 215, 70, 128], [9, 8, 7, 255]));
+    }
 
     #[test]
     fn hash_and_noise_match_the_csharp_helper() {

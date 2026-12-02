@@ -11125,12 +11125,14 @@ mod tests {
     #[test]
     fn effects_without_strength_return_the_source() {
         let src = sample(16, 12);
-        assert_eq!(run("hologram_scan", &src, &[("scanline_strength", Value::Number(0.0)), ("glitch_amount", Value::Number(0.0)), ("chroma_shift", Value::Number(0.0)), ("glow_amount", Value::Number(0.0))]), src);
-        assert_eq!(run("holographic_foil_shimmer", &src, &[("intensity", Value::Number(0.0))]), src);
-        assert_eq!(run("motion_blur", &src, &[("distance", Value::Number(1.0))]), src);
-        assert_eq!(run("light_leak", &src, &[("intensity", Value::Number(0.0))]), src);
-        assert_eq!(run("inner_shadow", &src, &[("opacity", Value::Number(0.0))]), src);
-        assert_eq!(run("night_vision", &src, &[("intensity", Value::Number(0.0))]), src);
+        // As C#'s `source.Copy()` of a premultiplied bitmap hands it back.
+        let held = premultiplied_round_trip(&src).unwrap_or_else(|| src.clone());
+        assert_eq!(run("hologram_scan", &src, &[("scanline_strength", Value::Number(0.0)), ("glitch_amount", Value::Number(0.0)), ("chroma_shift", Value::Number(0.0)), ("glow_amount", Value::Number(0.0))]), held);
+        assert_eq!(run("holographic_foil_shimmer", &src, &[("intensity", Value::Number(0.0))]), held);
+        assert_eq!(run("motion_blur", &src, &[("distance", Value::Number(1.0))]), held);
+        assert_eq!(run("light_leak", &src, &[("intensity", Value::Number(0.0))]), held);
+        assert_eq!(run("inner_shadow", &src, &[("opacity", Value::Number(0.0))]), held);
+        assert_eq!(run("night_vision", &src, &[("intensity", Value::Number(0.0))]), held);
     }
 
     #[test]
