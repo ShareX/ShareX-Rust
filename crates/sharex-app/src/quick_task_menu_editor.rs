@@ -228,7 +228,7 @@ impl QuickTaskMenuEditor {
 
     /// A task's check box changed: the editor's tasks change, and the menu text's placeholder (drawn from them at each
     /// render, as a `fields::watermark`) follows.
-    fn set_tasks(&mut self, change: impl FnOnce(&mut ItemEditor), _window: &mut Window, cx: &mut Context<Self>) {
+    fn set_tasks(&mut self, change: impl FnOnce(&mut ItemEditor), cx: &mut Context<Self>) {
         let Some(editor) = &mut self.editor else { return };
         change(editor);
         cx.notify();
@@ -384,8 +384,8 @@ impl QuickTaskMenuEditor {
             .map(|(n, (flag, _))| {
                 let (flag, view) = (*flag, cx.entity());
                 // `CheckBox.task-option`: margin 0,1.
-                sharex_ui::form::check_box(("quick-task-capture", n), after_capture_task_description(flag), editor.capture.contains(flag), true, &p, move |on, window, cx| {
-                    view.update(cx, |v, cx| v.set_tasks(|e| e.capture.set(flag, on), window, cx));
+                sharex_ui::form::check_box(("quick-task-capture", n), after_capture_task_description(flag), editor.capture.contains(flag), true, &p, move |on, _, cx| {
+                    view.update(cx, |v, cx| v.set_tasks(|e| e.capture.set(flag, on), cx));
                 })
             })
             .collect();
@@ -394,8 +394,8 @@ impl QuickTaskMenuEditor {
             .enumerate()
             .map(|(n, (flag, _))| {
                 let (flag, view) = (*flag, cx.entity());
-                sharex_ui::form::check_box(("quick-task-upload", n), after_upload_task_description(flag), editor.upload.contains(flag), true, &p, move |on, window, cx| {
-                    view.update(cx, |v, cx| v.set_tasks(|e| e.upload.set(flag, on), window, cx));
+                sharex_ui::form::check_box(("quick-task-upload", n), after_upload_task_description(flag), editor.upload.contains(flag), true, &p, move |on, _, cx| {
+                    view.update(cx, |v, cx| v.set_tasks(|e| e.upload.set(flag, on), cx));
                 })
             })
             .collect();
