@@ -11,6 +11,7 @@ pub mod scan;
 pub mod shapes;
 pub mod sk_canvas;
 pub mod sk_path;
+pub mod sk_shader;
 pub mod sk_stroke;
 mod sys;
 pub mod text;
