@@ -832,13 +832,15 @@ pub struct TooltipWindow {
 }
 
 impl Render for TooltipWindow {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         div().size_full().children(self.content.clone())
     }
 }
 
 impl Render for ActionsToolbarWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let config = &AppState::get(cx).config;

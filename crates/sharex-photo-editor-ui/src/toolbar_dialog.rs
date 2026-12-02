@@ -2,6 +2,7 @@
 //! selected and moved (its group up or down, earlier in its group, into its own group, into the group above) or
 //! hidden; hidden tools listed to restore; the defaults back; Done saves the layout and rebuilds the toolbar.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -137,7 +138,8 @@ impl ToolbarView {
 }
 
 impl Render for ToolbarView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let edit = self.edit.borrow().clone();
         let mut toolbar = Vec::new();
         for (g, group) in edit.groups.iter().enumerate() {
@@ -154,7 +156,7 @@ impl Render for ToolbarView {
                 })
                 .collect();
             // `Border { BorderBrush = Gray, BorderThickness = 0,0,0,1, Padding = 2 }` round a wrap panel.
-            toolbar.push(div().border_b_1().border_color(hsla(sharex_theme::Rgba8::rgb(0x808080))).p(px(2.0)).flex().flex_wrap().children(buttons).into_any_element());
+            toolbar.push(div().scaled_border_b(1.0).border_color(hsla(sharex_theme::Rgba8::rgb(0x808080))).p(px(2.0)).flex().flex_wrap().children(buttons).into_any_element());
         }
         let extra: Vec<_> = edit
             .hidden

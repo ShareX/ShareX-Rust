@@ -2,6 +2,7 @@
 //! Open..., Copy all and Strip metadata... above the metadata, grouped into cards and filtered by the search box, and
 //! the confirmation that strips the file. Reading and stripping are `sharex_tools::metadata`, run off the UI thread.
 
+use sharex_ui::border::ScaledBorder;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::component::progress::Progress;
 use gpui::{
@@ -568,7 +569,7 @@ fn group_card(index: usize, group: &MetadataGroup, p: &Palette, window: &mut Win
         .child(section_heading(group.name.clone(), p).flex_1().min_w_0())
         // `StringFormat={}{0} tags`: not localized, and "1 tags" for one.
         .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(format!("{} tags", entries.len())));
-    let mut card = div().flex().flex_col().border_1().border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().child(header);
+    let mut card = div().flex().flex_col().scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().child(header);
     for (ei, e) in entries.iter().enumerate() {
         card = card.child(entry_row(index, ei, e, p, window, cx));
     }
@@ -625,7 +626,7 @@ fn text_block(text: &'static str, cx: &App) -> gpui::Div {
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 /// `TextBlock.section-heading`: 15px in the text color.
@@ -640,6 +641,7 @@ fn path_text(text: String, p: &Palette) -> gpui::Div {
 
 impl Render for MetadataWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         if !self.started {
             self.start(window, cx);
         }

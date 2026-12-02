@@ -1,6 +1,7 @@
 //! `ToolbarControl`: the vertical toolbar with the tool groups (a flyout of the group's tools on a right press or a
 //! held press), one or two columns, and the foreground and background colours with their switch and default buttons.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -365,13 +366,13 @@ fn swatch(id: &'static str, color: u32, tip: String) -> gpui::Stateful<gpui::Div
     .inset_0();
     let rgba = Rgba8::argb(color);
     sharex_ui::a11y::button(div().id(id), tip.clone())
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(SWATCH_OUTLINE))
         .cursor_pointer()
         .tip_styled(tip, chrome::tooltip_style())
         .child(
             div()
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(Rgba8::rgb(0xFFFFFF)))
                 .child(div().relative().size(px(22.0)).child(checker).child(div().absolute().inset_0().bg(hsla(rgba)))),
         )

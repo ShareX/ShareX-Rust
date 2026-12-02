@@ -1,6 +1,7 @@
 //! The History window (`HistoryWindow.axaml`): a toolbar (search, Advanced, Favorites, Stats, Import, Settings),
 //! the item list with configurable columns, and the preview pane (with the advanced filters above it).
 
+use sharex_ui::border::ScaledBorder;
 use crate::columns::{ColumnLayout, HistoryColumn, MIN_COLUMN_WIDTH};
 use crate::dialogs::Modal;
 use crate::widgets::{by_value, checkered, combo, empty_state, toolbar_button, watermark};
@@ -1137,9 +1138,9 @@ impl HistoryView {
         div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
@@ -1249,7 +1250,7 @@ impl HistoryView {
             .px(px(10.0))
             .py(px(8.0))
             .bg(hsla(p.control_background))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(p.text_secondary))
@@ -1364,7 +1365,7 @@ impl HistoryView {
             .flex_col()
             .overflow_hidden()
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .child(self.header(width, cx))
@@ -1495,7 +1496,7 @@ impl HistoryView {
         };
         div()
             .p(px(12.0))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .flex()
             .flex_col()
@@ -1680,7 +1681,7 @@ impl HistoryView {
                 .inset_0()
                 .overflow_hidden()
                 .rounded(px(4.0))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .cursor_pointer()
                 .child(checkered(p.checker_base, p.checker_alt))
@@ -1717,6 +1718,7 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         for img in self.stale_images.drain(..) {
             let _ = window.drop_image(img);
         }

@@ -4,6 +4,7 @@
 //! `sharex_background_remover`, off the UI thread; the options are the task's tools settings
 //! (`ToolsSettingsReference.BackgroundRemoverOptions`), saved as they change.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::comparison_slider::{ComparisonSlider, SliderImage};
 use crate::state::AppState;
@@ -585,7 +586,7 @@ fn icon_text_button(id: &'static str, key: &'static str, label: &'static str, en
 }
 
 fn panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0))
 }
 
 /// The guide button's pulse: 1.2 s from 40% to full and back.
@@ -597,6 +598,7 @@ fn pulse(elapsed: f32) -> f32 {
 
 impl Render for BackgroundRemoverWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.processing;
@@ -656,7 +658,7 @@ impl Render for BackgroundRemoverWindow {
                     .max_w(px(640.0))
                     .cursor(CursorStyle::PointingHand)
                     .bg(hsla(p.background_popup))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(8.0))
                     .px(px(14.0))

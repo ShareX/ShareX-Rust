@@ -8,6 +8,7 @@
 //! Screen readers see a `Menu` of `MenuItem`s named after their headers, a submenu's item expanded while it is open
 //! ([`crate::a11y::MenuItemA11y`]).
 
+use crate::border::ScaledBorder;
 use crate::{accent_gradient, hsla, icon, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
@@ -182,7 +183,7 @@ impl RenderOnce for Menu {
             .text_size(px(14.0))
             .line_height(px(18.0))
             .bg(hsla(p.background_menu))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(chrome.border))
             .rounded(px(chrome.radius))
             .map(|m| crate::flyout::thickness_padding(m, padding))

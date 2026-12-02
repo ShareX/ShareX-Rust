@@ -5,6 +5,7 @@
 //! A left click on the pattern or Space shows or hides the panel, a right click or Escape closes the window, Left and
 //! Right change the mode, and in Motion the mouse wheel changes the speed by 50 px/s.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::{
     canvas, div, fill, point, prelude::FluentBuilder, px, relative, size, AnyElement, App, AppContext, Bounds, Context, Corners, Entity,
@@ -460,7 +461,7 @@ impl MonitorTestWindow {
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .child(div().flex_none().size(px(24.0)).rounded(px(4.0)).border_1().border_color(hsla(p.border)).bg(hsla(rgba8([color[0], color[1], color[2], color[3]]))))
+                .child(div().flex_none().size(px(24.0)).rounded(px(4.0)).scaled_border(1.0).border_color(hsla(p.border)).bg(hsla(rgba8([color[0], color[1], color[2], color[3]]))))
                 .child(div().font_weight(FontWeight::NORMAL).child(mt::hex(color)))
                 .on_click(cx.listener(move |this, _, window, cx| this.toggle_picker(target, window, cx))),
         );
@@ -471,7 +472,7 @@ impl MonitorTestWindow {
                 // `Placement="Bottom"`, kept inside the window as a flyout is (as in the Image converter).
                 div().absolute().top(px(44.0)).left_0().child(
                     gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
-                        div().id(SharedString::from(format!("{}-popup", target.id()))).occlude().bg(hsla(p.control_background)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
+                        div().id(SharedString::from(format!("{}-popup", target.id()))).occlude().bg(hsla(p.control_background)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
                     ))
                     .with_priority(3),
                 ),
@@ -625,7 +626,7 @@ impl MonitorTestWindow {
             .occlude()
             .w(px(PANEL_WIDTH))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .p(px(16.0))
@@ -657,7 +658,7 @@ impl MonitorTestWindow {
                     .child(mode_button("monitor-mode-pattern", Mode::Pattern, i::GRID, tr(s::MonitorTestWindow_Pattern), cx))
                     .child(mode_button("monitor-mode-motion", Mode::Motion, i::MOVE_HORIZONTAL, tr(s::MonitorTestWindow_Motion), cx)),
             )
-            .child(div().border_t_1().border_color(hsla(p.border)).pt(px(12.0)).child(self.settings(p, window, cx)))
+            .child(div().scaled_border_t(1.0).border_color(hsla(p.border)).pt(px(12.0)).child(self.settings(p, window, cx)))
             // The panel keeps its clicks and the wheel from the pattern (`OnControlsPointer*`); a press here also ends a
             // press that began on the pattern, so its release does not act.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.surface_press = None))
@@ -713,6 +714,7 @@ fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
 
 impl Render for MonitorTestWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let scale = window.scale_factor();

@@ -525,6 +525,7 @@ fn missing_key(missing: ai::MissingKey) -> &'static str {
 
 impl Render for OptionsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.busy;

@@ -12,6 +12,7 @@
 //! once, compact spacing included. Start with the system reads and changes the system's startup entry at once
 //! (`crate::startup`), as the Integration page does.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::{
     div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, ClickEvent, Context, Entity,
@@ -271,7 +272,7 @@ pub(crate) fn language_mark(language: SupportedLanguage, p: &Palette, window: &W
                     .rounded(px(2.0))
                     .overflow_hidden()
                     .child(img(ImageSource::Render(image)).w(px(16.0)).h(px(12.0)))
-                    .child(div().absolute().inset_0().rounded(px(2.0)).border_1().border_color(hsla(Rgba8::argb(0x26000000)))),
+                    .child(div().absolute().inset_0().rounded(px(2.0)).scaled_border(1.0).border_color(hsla(Rgba8::argb(0x26000000)))),
             )
             .into_any_element(),
         None => mark.into_any_element(),
@@ -573,8 +574,8 @@ impl StartScreen {
         div()
             .bg(hsla(p.background_panel))
             .rounded(px(10.0))
-            .when(!selected, |d| d.border_1().border_color(hsla(p.border)))
-            .when(selected, |d| d.border(px(2.0)).border_color(hsla(p.accent_border)).m(px(-1.0)))
+            .when(!selected, |d| d.scaled_border(1.0).border_color(hsla(p.border)))
+            .when(selected, |d| d.scaled_border(2.0).border_color(hsla(p.accent_border)).m(px(-sharex_ui::layout_round::round(1.0, sharex_ui::border::scale()))))
             .group_hover(group, move |s| s.bg(hover))
     }
 
@@ -626,7 +627,7 @@ impl StartScreen {
                     .group(group.clone())
                     .size(px(34.0))
                     .rounded(px(17.0))
-                    .border(px(2.0))
+                    .scaled_border(2.0)
                     .border_color(if is_selected { hsla(p.text) } else { gpui::transparent_black() })
                     .when(!is_selected && can_edit, |d| d.group_hover(group, move |s| s.border_color(control_border)))
                     .flex()
@@ -683,7 +684,7 @@ impl StartScreen {
                             .id("start-accent-popup")
                             .occlude()
                             .bg(hsla(p.background_panel))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(8.0))
                             .p(px(4.0))
@@ -862,7 +863,7 @@ impl StartScreen {
             .w(px(200.0))
             .h(px(34.0))
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .when(!self.language_open, |d| d.hover(move |s| s.bg(hover)))
@@ -969,7 +970,7 @@ impl StartScreen {
             .overflow_y_scroll()
             .py(px(4.0))
             .bg(hsla(p.background_menu))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(6.0))
             .shadow(vec![gpui::BoxShadow {
@@ -1019,7 +1020,7 @@ impl StartScreen {
         div()
             .mt(px(20.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(10.0))
             .flex()
@@ -1033,6 +1034,7 @@ impl StartScreen {
 
 impl Render for StartScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let logo = self.logo(window);
@@ -1162,7 +1164,7 @@ fn accent_popup_beside(above: f32, below: f32, height: f32) -> Option<f32> {
 /// `form::check_box` and an 8px gap.
 fn check_box(label: &'static str, checked: bool, lh: f32, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
-    let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
+    let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).scaled_border(1.0).flex().items_center().justify_center();
     boxed = if checked {
         boxed.bg(accent_gradient(p)).border_color(hsla(p.accent_border)).child(icon(i::CHECK, 14.0, p.accent_foreground))
     } else {

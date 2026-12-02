@@ -1,6 +1,7 @@
 //! The Application settings window's Clipboard formats page (`clipboard-formats` in
 //! `ApplicationSettingsWindow.axaml`) and its editor (`ClipboardFormatEditorOverlay`).
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -326,7 +327,7 @@ impl ClipboardFormatsPage {
                     .on_key_down(cx.listener(Self::on_list_key))
                     .min_h(px(260.0))
                     .bg(hsla(p.background_main))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(4.0))
                     .child(rows),
@@ -381,7 +382,7 @@ impl ClipboardFormatsPage {
             .max_h(px(560.0))
             .p(px(16.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(8.0))
             .flex()
@@ -482,6 +483,7 @@ impl ClipboardFormatsPage {
 
 impl Render for ClipboardFormatsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         // The formats can change outside this view (Reset, Import); keep the selection on a format.
         if self.selected.is_some() && self.selection(cx).is_none() {
             let count = Self::formats(cx).len();

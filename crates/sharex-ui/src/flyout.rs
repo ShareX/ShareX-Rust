@@ -22,6 +22,7 @@
 mod nav;
 mod scroll;
 
+use crate::border::ScaledBorder;
 use crate::scroll_bar::ScrollBarExt as _;
 use crate::tool_grid::{ToolGrid, ToolGridSource};
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
@@ -978,8 +979,12 @@ impl FlyoutMenu {
     /// This menu's size, measured with the theme's font (the look's, with one).
     pub fn size(&self, cx: &App) -> gpui::Size<Pixels> {
         match &self.look {
-            // Once drawn, the size it was laid out at (the bounds are inside the 1px border).
-            Some(_) if self.bounds.get().is_some() => self.bounds.get().map(|b| b.size + gpui::size(px(2.0), px(2.0))).expect("checked"),
+            // Once drawn, the size it was laid out at (the bounds are inside the 1px border, as `scaled_border` lays it
+            // out).
+            Some(_) if self.bounds.get().is_some() => {
+                let border = px(2.0 * crate::border::width_at(1.0, crate::border::scale()));
+                self.bounds.get().map(|b| b.size + gpui::size(border, border)).expect("checked")
+            }
             Some(look) => measure_look(&(self.source)(cx), look, None, cx),
             None => measure_menu(&(self.source)(cx), self.style(), self.trim_toggle, cx),
         }
@@ -1019,6 +1024,7 @@ use gpui::AppContext as _;
 
 impl Render for FlyoutMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let d = theme.density.clone();
@@ -1060,7 +1066,7 @@ impl Render for FlyoutMenu {
         // A separator's line as drawn below (rounded up to device pixels), so the sums match what is laid out.
         let heights: Vec<f32> = entries.iter().map(|e| entry_height_with(e, style, &d, crate::layout_round::round_up(1.0, window.scale_factor()), &|v| v)).collect();
         let extent = 8.0 + heights.iter().sum::<f32>();
-        let area = f32::from(self.max_height(window.viewport_size().height)) - 2.0 - presenter.top - presenter.bottom;
+        let area = f32::from(self.max_height(window.viewport_size().height)) - 2.0 * crate::border::width_at(1.0, window.scale_factor()) - presenter.top - presenter.bottom;
         let laid_out_max = (self.scroll.bounds().size.height > px(0.0)).then(|| f32::from(self.scroll.max_offset().y));
         // In a window sized to it, the list and the room for it in device pixels, which is how the window was sized:
         // the logical sums above can be off by a pixel or two at a fractional scale, either way.
@@ -1309,7 +1315,7 @@ impl Render for FlyoutMenu {
             .line_height(gpui::relative(look.as_ref().map_or(theme.line_height, |l| l.line_height)))
             .bg(hsla(look.as_ref().map_or(p.background_menu, |l| l.background)))
             .when_some(look.as_ref().map(|l| l.min_width).filter(|&w| w > 0.0), |d, w| d.min_w(px(w)))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(chrome.border))
             .rounded(px(chrome.radius))
             .map(|m| thickness_padding(m, presenter))
@@ -1671,7 +1677,7 @@ fn entry_height_with(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Densit
 }
 
 /// A menu's height in device pixels as GPUI lays it out at `scale`: GPUI rounds every authored length to whole device
-/// pixels on its own (half toward zero; a border to at least one), so this is the sum of the rounded lengths, which
+/// pixels on its own (half toward zero; the border is `scaled_border`'s), so this is the sum of the rounded lengths, which
 /// at a fractional scale can differ from the rounded sum by a pixel or two.
 fn device_height(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
     device_frame_height(style, d, scale) + device_list_height(entries, style, d, scale)
@@ -1686,7 +1692,7 @@ fn device_len(v: f32, scale: f32) -> f32 {
 /// The border and the presenter's padding, top and bottom, in device pixels ([`device_height`]).
 fn device_frame_height(style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
     let padding = style.padding(d);
-    2.0 * device_len(1.0, scale).max(1.0) + device_len(padding.top, scale) + device_len(padding.bottom, scale)
+    2.0 * (crate::border::width_at(1.0, scale) * scale).round() + device_len(padding.top, scale) + device_len(padding.bottom, scale)
 }
 
 /// For a menu that is its own window, `viewport` tall at `scale`: the list's height and the room the window leaves
@@ -1962,12 +1968,13 @@ mod tests {
         // At 100% it is the logical height.
         let logical = 2.0 + d.menu_padding.top + d.menu_padding.bottom + 8.0 + 2.0 * d.menu_item_height + 1.0;
         assert_eq!(device_height(&entries, style, &d, 1.0), logical);
-        // At 150%, each length on its own: the 1px border is 1.5 and rounds toward zero to 1, so the sum of the rounded
-        // lengths is less than the rounded sum. The separator's line is authored rounded up, as Avalonia rounds it: 2.
+        // At 150%, each length on its own, rounded toward zero; the 1px border is authored as Avalonia rounds a
+        // `BorderThickness` (`scaled_border`: 1.5 to 2) and the separator's line rounded up as Avalonia rounds a size: 2.
+        // So the sum of the rounded lengths differs from the rounded sum.
         let len = |v: f32| ((v * 1.5).abs() - 0.5).ceil();
-        let expected = 2.0 + len(d.menu_padding.top) + len(d.menu_padding.bottom) + 2.0 * 6.0 + 2.0 * len(d.menu_item_height) + 2.0;
+        let expected = 2.0 * 2.0 + len(d.menu_padding.top) + len(d.menu_padding.bottom) + 2.0 * 6.0 + 2.0 * len(d.menu_item_height) + 2.0;
         assert_eq!(device_height(&entries, style, &d, 1.5), expected);
-        assert!(expected < (logical * 1.5).round());
+        assert_ne!(expected, (logical * 1.5).round());
     }
 
     #[test]

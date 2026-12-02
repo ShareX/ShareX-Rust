@@ -2,6 +2,7 @@
 //! for pixel at 100%. Drag to move, wheel to scale, Ctrl+wheel for opacity, double click to shrink to a preview,
 //! middle click to reset, right click to close; arrow keys move it, Ctrl+C copies it, and a toolbar shows on hover.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::{
     div, img, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, CursorStyle, FocusHandle,
@@ -450,7 +451,7 @@ impl PinnedImage {
                     .id("pin-toolbar-panel")
                     .p(px(4.0))
                     .bg(hsla(p.background_panel))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(4.0))
                     .cursor(CursorStyle::Arrow)
@@ -491,6 +492,7 @@ fn icon_button(id: &'static str, icon_key: &'static str, tip: &'static str, p: &
 
 impl Render for PinnedImage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         // `OnScalingChanged`: keep the image pixel for pixel on a monitor with another scale. Windows also gives the
         // window its own size for the new scale, sometimes after ours, so whenever the window is not the size the
         // image needs, it is sized again right after this frame.
@@ -758,7 +760,8 @@ impl StartupWindow {
 }
 
 impl Render for StartupWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let busy = self.busy;
@@ -791,7 +794,7 @@ impl Render for StartupWindow {
                             .mb(px(12.0))
                             .p(px(12.0))
                             .bg(hsla(p.background_panel))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(4.0))
                             .flex()

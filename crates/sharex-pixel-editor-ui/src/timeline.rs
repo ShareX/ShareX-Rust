@@ -3,6 +3,7 @@
 //! names on the left; and the playback timer (`PixelEditorWindow.Editing`'s `StartPlayback`, `AdvancePlayback`).
 //! Pressing and dragging in the grid comes with the next part of #125.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -604,7 +605,7 @@ impl PixelEditorWindow {
                         LayerKind::Group(_) => marks.push(bar_rect(3.0, middle - 0.5, cell - 7.0, 1.0, EMPTY)),
                     }
                     if active_row && f == active_frame {
-                        marks.push(div().absolute().inset_0().border_2().border_color(hsla(accent_border)).into_any_element());
+                        marks.push(div().absolute().inset_0().scaled_border(2.0).border_color(hsla(accent_border)).into_any_element());
                     }
                     cell_el = cell_el.children(marks);
                     cels.push(cell_el.into_any_element());
@@ -622,7 +623,7 @@ impl PixelEditorWindow {
                     parts.push(bar_rect(24.0, middle - 1.0, 8.0, 6.0, c::TEXT));
                     parts.push(div().absolute().left(px(28.0 - 3.0)).top(px(middle - 1.5 - 3.7)).w(px(6.0)).h(px(7.4)).rounded_full().border(px(1.4)).border_color(hsla(c::TEXT)).into_any_element());
                 } else {
-                    parts.push(div().absolute().left(px(24.0)).top(px(middle - 1.0)).w(px(8.0)).h(px(6.0)).border_1().border_color(hsla(EMPTY)).into_any_element());
+                    parts.push(div().absolute().left(px(24.0)).top(px(middle - 1.0)).w(px(8.0)).h(px(6.0)).scaled_border(1.0).border_color(hsla(EMPTY)).into_any_element());
                 }
                 let indent = 42.0 + sprite.depth(id) as f32 * 10.0;
                 let label = match &layer.kind {
@@ -663,7 +664,7 @@ impl PixelEditorWindow {
                         .w(px(count * cell - 1.0))
                         .h(px(cell - 1.0))
                         .bg(hsla(accent).opacity(0.25))
-                        .border_2()
+                        .scaled_border(2.0)
                         .border_color(hsla(if valid { accent_border } else { INDIAN_RED }))
                         .into_any_element(),
                 );

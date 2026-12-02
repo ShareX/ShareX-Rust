@@ -17,6 +17,7 @@
 //! in its masked box and, for a test, in memory only. A sealed one (shown as the marker) is read back from the secret
 //! store the way an upload reads it, on the test's own thread.
 
+use sharex_ui::border::ScaledBorder;
 use crate::destination_form::{FormField, format_label};
 use crate::destination_settings_form_view::{RowControl, SettingsForm};
 use gpui::component::input::{Input, InputState};
@@ -568,7 +569,7 @@ fn card(title: &str, p: &Palette) -> gpui::Div {
         .gap(px(4.0))
         .p(px(12.0))
         .rounded(px(6.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(p.background_main))
         .child(

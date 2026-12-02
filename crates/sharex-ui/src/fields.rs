@@ -1,5 +1,6 @@
 //! Form pieces of ShareX's tool windows: text boxes, combo boxes, buttons, empty states and the checkered background.
 
+use crate::border::ScaledBorder;
 use gpui::{
     div, fill, point, prelude::FluentBuilder, px, size, App, Bounds, ElementId, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, Styled, Window,
@@ -80,7 +81,7 @@ pub fn text_box_with(enabled: bool, p: &Palette) -> gpui::Div {
         .flex()
         .items_center()
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(if enabled { p.control_background } else { p.control_background_disabled }))
         .when(enabled, |d| d.hover(move |s| s.bg(hover)))
@@ -109,7 +110,7 @@ pub fn edit_combo_box(focus: &gpui::FocusHandle, p: &Palette) -> gpui::Div {
         .items_center()
         .rounded(px(4.0))
         // Laid out as the text box's 1px border; the frame element paints it.
-        .border_1()
+        .scaled_border(1.0)
         .border_color(gpui::transparent_black())
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(p.text))
@@ -174,7 +175,7 @@ pub fn combo(id: impl Into<ElementId>, text: Option<SharedString>, placeholder: 
         .flex()
         .items_center()
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(if enabled { p.control_background } else { p.control_background_disabled }))
         .when(enabled, |d| d.hover(move |s| s.bg(hover)).cursor_pointer())

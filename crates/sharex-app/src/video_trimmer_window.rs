@@ -659,6 +659,7 @@ impl TimelineHost for VideoTrimmerWindow {
 
 impl Render for VideoTrimmerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         self.poll(window, cx);
         self.drawn = self.player.as_ref().map_or(0, Player::version);
         let theme = Theme::get(cx).clone();

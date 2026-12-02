@@ -1,6 +1,7 @@
 //! Form controls in ShareX's style (`ShareX.Avalonia/Theming/ControlStyles.axaml`): check box, combo box, text box,
 //! numeric up-down and buttons.
 
+use crate::border::ScaledBorder;
 use crate::controls::{text_button_frame, ButtonContent, StateText};
 use crate::{accent_gradient, content_text, hsla, icon, Theme};
 use gpui::{
@@ -81,7 +82,7 @@ pub fn check_box_with(
 ) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
     let text = check_box_text(checked, enabled, p);
-    let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).border_1().flex().items_center().justify_center();
+    let mut boxed = div().size(px(20.0)).flex_none().rounded(px(4.0)).scaled_border(1.0).flex().items_center().justify_center();
     boxed = if checked && enabled {
         boxed.bg(accent_gradient(p)).border_color(hsla(p.accent_border))
     } else {
@@ -154,7 +155,7 @@ pub fn radio_glyph(checked: bool, group: &'static str, p: &Palette) -> gpui::Div
     }
     let ring_color = if p.is_dark() { Rgba8::argb(0x99FFFFFF) } else { Rgba8::argb(0x99000000) };
     let hover_border = hsla(p.accent_border);
-    ring.border_1().border_color(hsla(ring_color)).group_hover(group, move |s| s.border_color(hover_border))
+    ring.scaled_border(1.0).border_color(hsla(ring_color)).group_hover(group, move |s| s.border_color(hover_border))
 }
 
 /// A Fluent `RadioButton` (`MinHeight` 32): the circle ([`radio_glyph`]) 8px from its content, whose text takes the
@@ -211,7 +212,7 @@ pub fn combo_box_with(
 /// `ComboBox.form-control` has: the selection in the first column, with the padding round it, and
 /// [`drop_down_glyph`] in a 32px column on the right, 10px from the box's edge. The template's grid lies over the
 /// border rather than inside it, so its columns and margins count from the outer edge: a caller that sets its own
-/// padding takes [`COMBO_BORDER`] off it (measured on the C# Destination settings: the glyph's ink at x 707..718 and
+/// padding takes [`combo_border`] off it (measured on the C# Destination settings: the glyph's ink at x 707..718 and
 /// the selection's from 487, in a box from 480 to 728).
 pub fn fluent_combo_box_with(
     id: impl Into<ElementId>,
@@ -226,7 +227,7 @@ pub fn fluent_combo_box_with(
         .relative()
         .children(leading)
         .child(div().flex_1().mr(px(DROP_DOWN_COLUMN)).whitespace_nowrap().overflow_hidden().child(text.into()))
-        .child(div().absolute().top_0().bottom_0().right(px(DROP_DOWN_GLYPH_RIGHT - COMBO_BORDER)).flex().items_center().child(drop_down_glyph(enabled, p)))
+        .child(div().absolute().top_0().bottom_0().right(px(DROP_DOWN_GLYPH_RIGHT - combo_border())).flex().items_center().child(drop_down_glyph(enabled, p)))
 }
 
 /// The closed combo box's frame: min width `min_width`, height 32, padding 8,4, the selection in SemiBold.
@@ -242,7 +243,7 @@ fn combo_frame(id: impl Into<ElementId>, enabled: bool, open: bool, min_width: f
         .items_center()
         .gap(px(8.0))
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(if enabled { p.control_background } else { p.control_background_disabled }))
         .when(enabled && !open, |d| d.hover(move |s| s.bg(hover)))
@@ -251,7 +252,13 @@ fn combo_frame(id: impl Into<ElementId>, enabled: bool, open: bool, min_width: f
 }
 
 /// A combo box's border.
-pub const COMBO_BORDER: f32 = 1.0;
+const COMBO_BORDER: f32 = 1.0;
+
+/// [`COMBO_BORDER`] as the frame's `scaled_border` lays it out at the current window's scale
+/// ([`crate::border::width_at`]): what a padding counted from the outer edge takes off.
+pub fn combo_border() -> f32 {
+    crate::border::width_at(COMBO_BORDER, crate::border::scale())
+}
 /// The width of Fluent's drop-down column (`ColumnDefinitions="*,32"`).
 const DROP_DOWN_COLUMN: f32 = 32.0;
 /// `DropDownGlyph`'s `Margin="0,0,10,0"`: its distance from the box's outer edge.
@@ -486,7 +493,7 @@ fn drop_down_list(
         .overflow_x_hidden()
         .py(px(g.padding_y))
         .bg(hsla(p.background_menu))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(list_border(p)))
         .rounded(px(6.0))
         .into_any_element()
@@ -582,7 +589,7 @@ pub fn text_box_frame(enabled: bool, p: &Palette) -> gpui::Div {
         .flex()
         .items_center()
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(if enabled { p.control_background } else { p.control_background_disabled }))
         .when(enabled, |d| d.hover(move |s| s.bg(hover)))
@@ -657,15 +664,15 @@ impl Element for FocusedBorder {
         // An absolute child is laid out inside its parent's border: grow by the frame's border, as laid out, to cover it.
         let edge = px(laid_out_border(TEXT_BOX_BORDER, window.scale_factor()));
         let bounds = Bounds::new(bounds.origin - gpui::point(edge, edge), gpui::size(bounds.size.width + edge * 2.0, bounds.size.height + edge * 2.0));
-        window.paint_quad(gpui::quad(bounds, Corners::all(px(TEXT_BOX_RADIUS)), hsla(look.background), Edges::all(px(look.border_width)), hsla(look.border), BorderStyle::Solid));
+        window.paint_quad(gpui::quad(bounds, Corners::all(px(TEXT_BOX_RADIUS)), hsla(look.background), Edges::all(px(crate::border::width_at(look.border_width, window.scale_factor()))), hsla(look.border), BorderStyle::Solid));
     }
 }
 
-/// The width, in logical pixels, GPUI lays out a `logical` border at on a display with this `scale` factor: whole
-/// device pixels, ties toward zero, at least one (`round_stroke_to_device_pixel`). A 1px border is 1 device pixel
-/// at 150%, not 1.5.
+/// The width, in logical pixels, GPUI lays out a frame's `scaled_border(logical)` at on a display with this `scale`
+/// factor: whole device pixels, rounded as Avalonia rounds a `BorderThickness` ([`crate::border::width_at`]). A 1px
+/// border is 2 device pixels at 150%.
 pub(crate) fn laid_out_border(logical: f32, scale: f32) -> f32 {
-    (logical * scale - 0.5).ceil().max(1.0) / scale
+    crate::border::width_at(logical, scale)
 }
 
 /// The border and corner radius of a [`text_box_frame`].
@@ -782,7 +789,7 @@ impl Element for EditComboFrame {
         let p = &self.palette;
         let look = edit_combo_look(self.focus.is_focused(window), hovered.1, hovered.0, p);
         let radius = Corners::all(px(TEXT_BOX_RADIUS));
-        window.paint_quad(gpui::quad(combo.bounds, radius, hsla(look.background), Edges::all(px(TEXT_BOX_BORDER)), hsla(p.border), BorderStyle::Solid));
+        window.paint_quad(gpui::quad(combo.bounds, radius, hsla(look.background), Edges::all(px(laid_out_border(TEXT_BOX_BORDER, window.scale_factor()))), hsla(p.border), BorderStyle::Solid));
         if let Some(fill) = look.text_part {
             window.paint_quad(gpui::quad(part.bounds, radius, hsla(fill), Edges::default(), gpui::transparent_black(), BorderStyle::Solid));
         }
@@ -899,19 +906,21 @@ pub fn number_box_spin(
             .when_some(look.fill, |b, fill| b.bg(hsla(fill)))
             .child(spinner_glyph(up, look.glyph))
     };
+    // The frame's border as laid out at the window's scale, for the disabled spinner's own edge.
+    let border = crate::border::width_at(TEXT_BOX_BORDER, crate::border::scale());
     let (up_button, down_button) = if look.text_border {
         // The 16px chevron is centred in the 33px after the button's left border, 8.5px in, which Avalonia's layout
         // rounding puts at 9 (measured: 10px from the border's left edge) and GPUI's at 8: start it a pixel in.
         (
-            button("up", true, up_on).w(px(34.0)).pl(px(1.0)).border_l_1().border_color(hsla(p.border)),
-            button("down", false, down_on).w(px(34.0)).pl(px(1.0)).border_l_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
+            button("up", true, up_on).w(px(34.0)).pl(px(1.0)).scaled_border_l(1.0).border_color(hsla(p.border)),
+            button("down", false, down_on).w(px(34.0)).pl(px(1.0)).scaled_border_l(1.0).border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
         )
     } else {
         // The frame has no border here: the buttons draw the spinner's own on the top, right and bottom. The chevrons
         // start a pixel in, as above, so they stay where the enabled box has them.
         (
-            button("up", true, false).w(px(34.0 - TEXT_BOX_BORDER)).pl(px(1.0)).border_t_1().border_b_1().border_color(hsla(p.border)),
-            button("down", false, false).w(px(34.0 + TEXT_BOX_BORDER)).pl(px(1.0)).border_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
+            button("up", true, false).w(px(34.0 - border)).pl(px(1.0)).scaled_border_t(1.0).scaled_border_b(1.0).border_color(hsla(p.border)),
+            button("down", false, false).w(px(34.0 + border)).pl(px(1.0)).scaled_border(1.0).border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
         )
     };
     let up_button = up_button.when(up_on, |b| b.hover(move |s| s.bg(hover)).on_click(up));
@@ -930,9 +939,9 @@ pub fn number_box_spin(
     // bottom border there: the text part's rounded corners show the background between them. The buttons' fill lies
     // over the box's disabled fill (96 on dark), which the frame no longer draws.
     let text = text.h_full().flex().flex_col().justify_center().rounded(px(4.0)).bg(hsla(p.control_background_disabled));
-    let edge = div().w(px(TEXT_BOX_BORDER)).h_full().flex_none().border_t_1().border_b_1().border_color(hsla(p.border));
+    let edge = div().w(px(border)).h_full().flex_none().scaled_border_t(1.0).scaled_border_b(1.0).border_color(hsla(p.border));
     let buttons = div().h_full().flex().rounded_tr(px(4.0)).rounded_br(px(4.0)).bg(hsla(p.control_background_disabled)).child(up_button).child(down_button);
-    frame.child(text.child(input)).child(spinner.ml(px(-TEXT_BOX_BORDER)).child(edge).child(buttons))
+    frame.child(text.child(input)).child(spinner.ml(px(-border)).child(edge).child(buttons))
 }
 
 /// Fluent's `ButtonSpinnerIncreaseButtonIcon` (`M0,9 L10,0 20,9 19,10 10,2 1,10 z`) and its decrease twin.
@@ -1188,7 +1197,7 @@ fn switch_track(on: bool, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Di
         TrackFill::Color(c) => track.bg(hsla(c)),
     };
     let track = match rest.border {
-        Some(c) => track.border_1().border_color(hsla(c)),
+        Some(c) => track.scaled_border(1.0).border_color(hsla(c)),
         None => track,
     };
     let (over, pressed) = (switch_look(on, enabled, SwitchPointer::Over, p), switch_look(on, enabled, SwitchPointer::Pressed, p));
@@ -1750,9 +1759,10 @@ mod tests {
 
     #[test]
     fn the_focused_border_covers_the_frames_border_as_gpui_lays_it_out() {
-        // GPUI snaps a 1px border to whole device pixels, ties toward zero: 1 at 100%, 125% and 150%, 2 at 200%,
-        // 2 at 250%. The focused border grows by that much, so it covers the frame's edge and no more.
-        for (scale, device) in [(1.0, 1.0), (1.25, 1.0), (1.5, 1.0), (2.0, 2.0), (2.5, 2.0), (3.0, 3.0)] {
+        // The frame's `scaled_border(1.0)` is whole device pixels, halves to even as Avalonia rounds it: 1 at 100% and
+        // 125%, 2 at 150%, 175%, 200% and 250%. The focused border grows by that much, so it covers the frame's edge
+        // and no more.
+        for (scale, device) in [(1.0, 1.0), (1.25, 1.0), (1.5, 2.0), (1.75, 2.0), (2.0, 2.0), (2.5, 2.0), (3.0, 3.0)] {
             assert!((laid_out_border(1.0, scale) * scale - device).abs() < 1e-5, "{scale}");
         }
     }

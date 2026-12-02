@@ -383,6 +383,7 @@ impl QualityForm {
 
 impl Render for QualityForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let value = self.quality.get();
         let (q, input, view) = (self.quality.clone(), self.input.clone(), cx.entity().downgrade());
         let slider = crate::controls::slider("pe-quality", &self.slider_focus, &self.slider, value as f32, 1.0, 100.0, move |v, window, cx| {

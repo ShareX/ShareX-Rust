@@ -4,6 +4,7 @@
 //! and picking from the screen or the clipboard. The logic is `sharex_tools::color_picker` and
 //! `sharex_imaging::color_convert`.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -610,7 +611,7 @@ impl ColorPickerWindow {
             .flex()
             .items_center()
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover))
@@ -688,7 +689,7 @@ impl ColorPickerWindow {
                 .inset_0(),
             )
             .when_some(color, |d, c| d.child(div().absolute().inset_0().rounded(px(4.0)).bg(hsla(rgba8(c)))))
-            .child(div().absolute().inset_0().rounded(px(4.0)).border_1().border_color(hsla(p.border)))
+            .child(div().absolute().inset_0().rounded(px(4.0)).scaled_border(1.0).border_color(hsla(p.border)))
             .when(id == "color-previous", |d| {
                 d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.swap_previous(window, cx)))
             });
@@ -768,11 +769,12 @@ const ROW_GAP: f32 = 10.0;
 
 /// `Border.tool-panel`.
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 impl Render for ColorPickerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
 

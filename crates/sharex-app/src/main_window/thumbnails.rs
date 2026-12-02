@@ -6,6 +6,7 @@
 //! the pointer is over its thumbnail. A video file shows the system's thumbnail of it with a play icon over it, on
 //! Windows, where the shell makes one.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::selection::NavKey;
 use super::MainWindow;
@@ -829,7 +830,7 @@ impl MainWindow {
             .relative()
             .m(px(CARD_MARGIN))
             .p(px(CARD_PADDING))
-            .border_1()
+            .scaled_border(1.0)
             .rounded(px(6.0))
             // `Border.thumbnail-card.selected` and `:pointerover`.
             .bg(hsla(if selected { p.control_background_hover } else { p.control_background }))
@@ -902,7 +903,7 @@ pub(super) fn focus_brushes(p: &sharex_theme::Palette) -> (Rgba8, Rgba8) {
 /// brush and square corners (GPUI paints a border over the children), and this ring, inside it, draws the rest.
 fn focus_adorner(p: &sharex_theme::Palette) -> impl IntoElement {
     let (primary, secondary) = focus_brushes(p);
-    div().absolute().inset_0().border_1().border_color(hsla(primary)).child(div().size_full().border_1().border_color(hsla(secondary)))
+    div().absolute().inset_0().scaled_border(1.0).border_color(hsla(primary)).child(div().size_full().scaled_border(1.0).border_color(hsla(secondary)))
 }
 
 /// Where a `size` image goes in a `space` box: centred, and placed on whole device pixels as Avalonia's layout

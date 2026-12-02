@@ -2,6 +2,7 @@
 //! (`TextUploadWindow`) and the clipboard content viewer (`ClipboardUploadWindow`). They share one layout: a
 //! toolbar-colored header with an icon tile, a card holding the input or preview, and Cancel and the action button.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::component::Sizable as _;
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
@@ -399,7 +400,7 @@ impl UploadDialog {
                     .flex()
                     .items_center()
                     .rounded(px(4.0))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .bg(hsla(p.control_background))
                     .hover(move |s| s.bg(hover))
@@ -430,7 +431,7 @@ impl UploadDialog {
                     .flex_1()
                     .min_w_0()
                     .rounded(px(4.0))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .bg(hsla(p.control_background))
                     .hover(move |s| s.bg(hover))
@@ -565,7 +566,7 @@ fn error_text(p: &Palette) -> Rgba8 {
 /// The card around the dialog content (`Border.input-card` and its siblings): margin 18,14, `Background.Panel`,
 /// 1px border, radius 6.
 fn card(p: &Palette) -> gpui::Div {
-    div().relative().mx(px(18.0)).my(px(14.0)).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0))
+    div().relative().mx(px(18.0)).my(px(14.0)).bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 /// `Button.compact`: at least `min_width` wide, padding 14,5, 40px tall like ShareX's buttons; the primary one is
@@ -588,6 +589,7 @@ fn dialog_button(id: &'static str, label: &'static str, min_width: f32, primary:
 
 impl Render for UploadDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx);
         let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
         let body = match self.kind {
@@ -1303,7 +1305,7 @@ impl PromptDialog {
                         .flex()
                         .items_center()
                         .rounded(px(4.0))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(p.border))
                         .bg(hsla(p.control_background))
                         .hover(move |s| s.bg(hover))
@@ -1438,7 +1440,7 @@ impl PromptDialog {
                         .flex_1()
                         .min_w_0()
                         .rounded(px(4.0))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(p.border))
                         .bg(hsla(p.control_background))
                         .child(sharex_ui::text_menu::frame(true))
@@ -1462,7 +1464,7 @@ impl PromptDialog {
                         .flex()
                         .items_center()
                         .rounded(px(4.0))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(p.border))
                         .bg(hsla(p.control_background))
                         .hover(move |s| s.bg(hover))
@@ -1475,7 +1477,7 @@ impl PromptDialog {
                     .flex_1()
                     .min_h_0()
                     .bg(hsla(p.background_panel))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(8.0))
                     .p(px(16.0))
@@ -1514,7 +1516,7 @@ impl PromptDialog {
                                     .min_h_0()
                                     .min_w_0()
                                     .rounded(px(4.0))
-                                    .border_1()
+                                    .scaled_border(1.0)
                                     .border_color(hsla(p.border))
                                     .bg(hsla(p.control_background))
                                     .hover(move |s| s.bg(hover))
@@ -1580,6 +1582,7 @@ impl PromptDialog {
 
 impl Render for PromptDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx);
         let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
         let is_email = matches!(self.body, PromptBody::Email { .. });

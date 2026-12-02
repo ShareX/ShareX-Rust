@@ -2,6 +2,7 @@
 //! and its stops (colour, location, delete), Add Stop; used by the Gradient tool's Edit button and Layer > New Fill
 //! Layer > Gradient.
 
+use sharex_ui::border::ScaledBorder;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -136,7 +137,7 @@ impl GradientEditorView {
             .track_focus(&self.list_focus)
             .relative()
             .h(px(120.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(c::FIELD_BORDER))
             .bg(hsla(c::DEEP))
             .on_key_down(cx.listener(move |v, e: &gpui::KeyDownEvent, window, cx| {
@@ -154,7 +155,7 @@ impl GradientEditorView {
     /// The preview (`Border` 36 high, a gray outline, the stops across its width).
     fn preview(&self) -> impl IntoElement + use<> {
         let gradient = self.gradient.borrow().clone();
-        div().h(px(36.0)).border_1().border_color(hsla(GRAY)).child(
+        div().h(px(36.0)).scaled_border(1.0).border_color(hsla(GRAY)).child(
             canvas(
                 |_, _, _| (),
                 move |b, _, window, _| {
@@ -188,7 +189,7 @@ impl GradientEditorView {
         let mut rows = Vec::new();
         for (i, stop) in stops.iter().enumerate() {
             let (gradient, view, editor) = (self.gradient.clone(), cx.entity().downgrade(), self.editor);
-            let swatch = div().w(px(28.0)).h(px(18.0)).border_1().border_color(hsla(GRAY)).bg(hsla(color8(stop.color)));
+            let swatch = div().w(px(28.0)).h(px(18.0)).scaled_border(1.0).border_color(hsla(GRAY)).bg(hsla(color8(stop.color)));
             let (color_focus, delete_focus) = self.stop_focus[i].clone();
             let color = controls::button_frame(SharedString::from(format!("pe-gradient-stop-color-{i}")), tr(s::GradientEditorDialog_StopColor), None)
                 .track_focus(&color_focus)
@@ -253,6 +254,7 @@ impl GradientEditorView {
 
 impl Render for GradientEditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let list = self.preset_list(cx);
         let rows = self.stop_rows(window, cx);
         let gradient = self.gradient.clone();

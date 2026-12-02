@@ -10,6 +10,7 @@
 //! caller waits for the answer without blocking the app: the reference pushes a dispatcher frame or blocks the task's
 //! worker thread, here the caller awaits [`ask`].
 
+use sharex_ui::border::ScaledBorder;
 use gpui::{
     div, prelude::FluentBuilder, px, App, AppContext, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -182,7 +183,8 @@ fn compact(id: &'static str, label: &'static str, primary: bool, p: &sharex_them
 }
 
 impl Render for UploadConfirmationWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let lh = theme.line_height;
@@ -198,7 +200,7 @@ impl Render for UploadConfirmationWindow {
         let card = div()
             .p(px(14.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(8.0))
             .flex()

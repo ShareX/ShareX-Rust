@@ -2,6 +2,7 @@
 //! value square, hue and alpha bars and a hex box, the two targets that choose which one is edited, the values, and
 //! the recently painted colours.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -301,7 +302,7 @@ impl PixelEditorWindow {
                 .flex_none()
                 .w(px(26.0))
                 .h(px(22.0))
-                .border_2()
+                .scaled_border(2.0)
                 .border_color(hsla(if edited { Rgba8::rgb(0xFFFFFF) } else { c::GUTTER }))
                 .cursor_pointer()
                 .tip_styled(tip, chrome::tooltip_style())

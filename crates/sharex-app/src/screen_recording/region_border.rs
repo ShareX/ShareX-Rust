@@ -322,7 +322,8 @@ impl RegionOutlineWindow {
 }
 
 impl Render for RegionOutlineWindow {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         if let Some(rect) = self.overlay_rect {
             div().relative().size_full().child(
                 div()

@@ -5,6 +5,7 @@
 
 mod preview;
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -817,7 +818,7 @@ fn text_icon_button(id: &'static str, key: &'static str, label: &'static str, en
 }
 
 fn sheet(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(10.0)).overflow_hidden()
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(10.0)).overflow_hidden()
 }
 
 fn section_heading(text: &'static str, p: &Palette) -> gpui::Div {
@@ -973,7 +974,7 @@ impl OcrWindow {
                     .p(px(4.0))
                     .rounded(px(22.0))
                     .bg(hsla(p.background_popup))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .shadow(vec![BoxShadow { color: hsla(Rgba8::argb(0x60000000)), offset: point(px(0.0), px(10.0)), blur_radius: px(28.0), spread_radius: px(-8.0), inset: false }])
                     .child(toolbar_button("ocr-select-region", i::CROP, tr(t::OCRWindow_Select_region), idle, p).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.select_region(w, cx)))))
@@ -1070,7 +1071,7 @@ impl OcrWindow {
             form::switch_row(id, label, on, enabled, p, cx.listener(move |this, _, w, cx| f(this, w, cx))).min_h(px(34.0))
         };
         let options = div()
-            .border_t_1()
+            .scaled_border_t(1.0)
             .border_color(hsla(p.separator))
             .pt(px(10.0))
             .pb(px(6.0))
@@ -1223,7 +1224,7 @@ fn tooltip_bubble(text: String, p: &Palette) -> gpui::Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
         .bg(hsla(p.background_popup))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(4.0))
         .pl(px(8.0))
@@ -1236,6 +1237,7 @@ fn tooltip_bubble(text: String, p: &Palette) -> gpui::Div {
 
 impl Render for OcrWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         // The normal bounds, saved as the window closes.

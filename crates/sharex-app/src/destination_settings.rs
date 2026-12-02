@@ -12,6 +12,7 @@
 #[path = "destination_providers.rs"]
 mod providers;
 
+use sharex_ui::border::ScaledBorder;
 use crate::destination_accounts::{self as accounts, Pending};
 use crate::destination_pages::{self as pages, Accounts, Editor, Kind, Section, Step};
 use crate::state::AppState;
@@ -378,7 +379,7 @@ pub(crate) fn settings_list_box(
         .overflow_y_scroll()
         .track_scroll(&scroll)
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(p.background_main))
         .flex()
@@ -704,8 +705,8 @@ pub(crate) fn custom_combo_row(
         )
         .map(|el| sharex_ui::a11y::name(el, a11y_label.clone()))
         .h(px(d.settings_control_min_height))
-        .pl(px(d.settings_control_padding.left - sharex_ui::form::COMBO_BORDER))
-        .pr(px(d.settings_control_padding.right - sharex_ui::form::COMBO_BORDER))
+        .pl(px(d.settings_control_padding.left - sharex_ui::form::combo_border()))
+        .pr(px(d.settings_control_padding.right - sharex_ui::form::combo_border()))
         .on_click(move |e, _, cx| {
             if sharex_ui::dismiss::just_closed(&dismiss_click, e) {
                 return;
@@ -1001,7 +1002,8 @@ impl gpui::Focusable for DestinationSettingsRoot {
 }
 
 impl gpui::Render for DestinationSettingsRoot {
-    fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         div()
             .size_full()
             .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {

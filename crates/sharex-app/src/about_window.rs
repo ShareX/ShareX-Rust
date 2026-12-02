@@ -6,6 +6,7 @@
 //! is checked when the window opens: "Checking for updates...", then "ShareX is up to date.", "Update check failed." or
 //! a button that opens the update window (`update_check`).
 
+use sharex_ui::border::ScaledBorder;
 use gpui::{
     div, img, prelude::FluentBuilder, px, size, App, AppContext, Context, FocusHandle, FontWeight, Global,
     ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, RenderImage, SharedString,
@@ -198,7 +199,7 @@ impl AboutWindow {
                             .text_size(px(LINK_FONT_SIZE))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(hsla(p.link))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(gpui::transparent_black())
                             .underline()
                             .cursor_pointer()
@@ -316,7 +317,7 @@ impl AboutWindow {
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(link_color)
                                 // The Fluent `HyperlinkButton` keeps its 1px transparent border and underlines its text.
-                                .border(px(round(1.0, scale)))
+                                .scaled_border(1.0)
                                 .border_color(gpui::transparent_black())
                                 .underline()
                                 .cursor_pointer()
@@ -354,6 +355,7 @@ const LINK_FONT_SIZE: f32 = 14.0;
 
 impl Render for AboutWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let logo = self.logo(window);
         let theme = Theme::get(cx).clone();
         let p = &theme.palette;

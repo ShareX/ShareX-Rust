@@ -1,5 +1,6 @@
 //! Pre-recording floating setup toolbar (`ScreenRecorderBarWindow.axaml(.cs)` & `ScreenRecorderBarSettings.cs`).
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::region_border::{BorderAccent, RegionOutlineWindow};
 use crate::actions_toolbar::{self, Rect, Screen};
@@ -1011,7 +1012,7 @@ impl ScreenRecorderBarWindow {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .border_1()
+            .scaled_border(1.0)
             .when(split_left, |d| d.rounded_l(px(5.0)))
             .when(!split_left, |d| d.rounded(px(5.0)))
             .when(checked && enabled, |d| {
@@ -1066,9 +1067,9 @@ impl ScreenRecorderBarWindow {
             .items_center()
             .justify_center()
             .rounded_r(px(5.0))
-            .border_t_1()
-            .border_b_1()
-            .border_r_1()
+            .scaled_border_t(1.0)
+            .scaled_border_b(1.0)
+            .scaled_border_r(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover_bg))
@@ -1125,7 +1126,7 @@ impl ScreenRecorderBarWindow {
                 .p(px(4.0))
                 .rounded(px(6.0))
                 .bg(hsla(p.background_menu))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border));
             for (idx, choice) in choices.iter().enumerate() {
                 let id_val = choice.id.clone();
@@ -1699,7 +1700,7 @@ impl ScreenRecorderBarWindow {
             .px(px(8.0))
             .py(px(4.0))
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .cursor_pointer()
             .text_size(px(12.0))
             .when(selected, |d| {
@@ -1757,7 +1758,7 @@ impl ScreenRecorderBarWindow {
                     .h(px(28.0))
                     .px(px(8.0))
                     .rounded(px(4.0))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .bg(hsla(if enabled {
                         p.control_background
@@ -1784,7 +1785,8 @@ impl ScreenRecorderBarWindow {
 }
 
 impl Render for ScreenRecorderBarWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let capture = self.draft.borrow().capture.clone();
@@ -1815,7 +1817,7 @@ impl Render for ScreenRecorderBarWindow {
             .mx(px(3.0))
             .rounded(px(5.0))
             .bg(hsla(RECORD_BG))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(RECORD_BG))
             .flex()
             .items_center()
@@ -2020,7 +2022,7 @@ impl Render for ScreenRecorderBarWindow {
             .px(px(10.0))
             .mx(px(3.0))
             .rounded(px(5.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover_bg))
@@ -2086,7 +2088,7 @@ impl Render for ScreenRecorderBarWindow {
             .p(px(2.0))
             .rounded(px(8.0))
             .bg(hsla(p.background_toolbar))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .flex()
             .flex_col()
@@ -2155,7 +2157,7 @@ impl Render for ScreenRecorderBarWindow {
                     .p(px(12.0))
                     .rounded(px(6.0))
                     .bg(hsla(p.background_panel))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .flex()
                     .flex_col()

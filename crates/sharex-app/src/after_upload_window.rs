@@ -8,6 +8,7 @@
 //!
 //! A left press on the preview shows its image in the image viewer (`ImageViewerWindowIntegration.ShowImage`).
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::tasks::TaskItem;
 use gpui::{
@@ -717,7 +718,7 @@ impl AfterUploadWindow {
 
 /// `Border.panel-card`: the panel background, a 1px border and radius 6.
 fn panel_card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 /// `Stretch="Uniform"`: the largest rectangle with the image's aspect ratio inside `area`, centred.
@@ -733,6 +734,7 @@ pub fn uniform(area: Bounds<Pixels>, width: f32, height: f32) -> Bounds<Pixels> 
 
 impl Render for AfterUploadWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let format_count = self.formats.len();
         let formats_pointer = sharex_ui::list_item::pointer("after-upload-formats", |k| k.parse::<usize>().is_ok_and(|i| i < format_count), window, cx);
         let theme = Theme::get(cx).clone();

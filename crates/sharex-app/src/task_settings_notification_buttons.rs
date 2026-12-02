@@ -5,6 +5,7 @@
 //! arrows move it. Save stores the list (`GeneralSettings.ToastWindowButtons`); Cancel, Escape or a click beside the
 //! editor drop the changes.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::{Pages, Target};
 use gpui::{
@@ -289,7 +290,7 @@ fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &
         .overflow_y_scroll()
         .track_scroll(&scroll)
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(p.background_main))
         .flex()
@@ -356,7 +357,7 @@ fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &
         // The buttons end 22 above the bottom edge (measured).
         .pb(px(20.0))
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(8.0))
         .flex()

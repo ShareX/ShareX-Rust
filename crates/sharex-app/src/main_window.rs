@@ -10,6 +10,7 @@ pub(crate) use task_list::size_string;
 pub(crate) mod task_menu;
 pub(crate) mod thumbnails;
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::menus::{self, NavAction};
 use crate::state::AppState;
@@ -446,7 +447,7 @@ impl MainWindow {
             .flex()
             .items_center()
             .bg(hsla(p.background_toolbar))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.separator))
             .child(
                 // Only the icon and title area drags the window; a drag area under the buttons would take their clicks.
@@ -564,7 +565,7 @@ impl MainWindow {
             .min_w(px(d.nav_min_width))
             .h_full()
             .bg(hsla(p.background_toolbar))
-            .border_r_1()
+            .scaled_border_r(1.0)
             .border_color(hsla(p.border))
             .overflow_y_scroll()
             .track_scroll(&scroll)
@@ -595,7 +596,7 @@ impl MainWindow {
             let registered = crate::hotkeys::is_registered(&h.hotkey_info, cx);
             rows = rows.child(
                 div()
-                    .border_t_1()
+                    .scaled_border_t(1.0)
                     .border_color(hsla(p.border))
                     .px(px(6.0))
                     .py(px(8.0))
@@ -629,7 +630,7 @@ impl MainWindow {
                 .max_w(px(530.0))
                 .max_h(px(430.0))
                 .bg(hsla(p.background_panel))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .rounded(px(8.0))
                 .p(px(18.0))
@@ -668,7 +669,7 @@ impl MainWindow {
                     .w(px(440.0))
                     .p(px(32.0))
                     .bg(hsla(p.background_panel))
-                    .border_2()
+                    .scaled_border(2.0)
                     .border_color(hsla(p.accent_border))
                     .rounded(px(12.0))
                     .flex()
@@ -827,6 +828,7 @@ fn upload_dropped(paths: &ExternalPaths, cx: &mut App) {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let title_bar = self.title_bar(window, cx);
@@ -864,7 +866,7 @@ impl Render for MainWindow {
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             // A list column being resized follows every pointer move and release the window gets, wherever the pointer
             // is, as the `Thumb` that captures the pointer does. Registered on every frame, so the press that starts a
@@ -1003,7 +1005,7 @@ impl Render for MainWindow {
                 div().absolute().bottom(px(20.0)).left_0().right_0().flex().justify_center().child(
                     div()
                         .bg(hsla(p.background_popup))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(p.border))
                         .rounded(px(8.0))
                         .px(px(14.0))

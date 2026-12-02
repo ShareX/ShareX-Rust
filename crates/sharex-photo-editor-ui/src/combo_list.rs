@@ -1,5 +1,6 @@
 //! A `ComboBox` in the editor's look with its list: the Layers panel's blend combo and the options bar's combos.
 
+use sharex_ui::border::ScaledBorder;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -164,7 +165,7 @@ pub(crate) fn combo<V: 'static>(spec: Combo, width: Rc<Cell<f32>>, set_open: Set
                         .occlude()
                         .min_w(px(list_width))
                         .rounded(px(3.0))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(c::GUTTER))
                         .bg(hsla(c::MENU))
                         .text_size(px(12.0))

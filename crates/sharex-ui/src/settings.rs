@@ -4,6 +4,7 @@
 //! `TaskSettingsPageBuilder`. Margins, paddings, control heights and title sizes are the
 //! `ShareX.Density.Settings.*` values of `Theme::density`, so they follow the Settings windows spacing slider.
 
+use crate::border::ScaledBorder;
 use crate::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::combo::{self, ComboKeys};
 use crate::escape::Escape;
@@ -900,8 +901,8 @@ impl SettingsView {
                 let trigger = crate::form::fluent_combo_box_with(SharedString::from(format!("{key}-box")), shown, text, *min_width, enabled, open, &p)
                     .map(|t| crate::a11y::name(t, row.control_name()))
                     .h(px(control_h))
-                    .pl(px(d.settings_control_padding.left - crate::form::COMBO_BORDER))
-                    .pr(px(d.settings_control_padding.right - crate::form::COMBO_BORDER))
+                    .pl(px(d.settings_control_padding.left - crate::form::combo_border()))
+                    .pr(px(d.settings_control_padding.right - crate::form::combo_border()))
                     .when(enabled, |d| {
                     d.on_click(cx.listener(move |v, _, _, cx| {
                         v.open_combo = if v.open_combo.as_deref() == Some(k.as_str()) { None } else { Some(k.clone()) };
@@ -1207,7 +1208,7 @@ impl SettingsView {
                                         .id(SharedString::from(format!("{key}-color-popup")))
                                         .occlude()
                                         .bg(hsla(p.background_panel))
-                                        .border_1()
+                                        .scaled_border(1.0)
                                         .border_color(hsla(p.border))
                                         .rounded(px(8.0))
                                         .p(px(4.0))
@@ -1324,6 +1325,7 @@ impl Focusable for SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let d = self.density.clone().unwrap_or_else(|| theme.density.clone());
@@ -1490,7 +1492,7 @@ impl Render for SettingsView {
                     // Selected, the fill is outlined inside in `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`, which
                     // shows when the fill is close to the background). A child rather than a border, so the focus ring
                     // drawn after it covers it, as Avalonia's adorner covers the item: GPUI paints a border over children.
-                    .when(selected, |d| d.child(div().absolute().inset_0().rounded(px(4.0)).border_1().border_color(hsla(p.accent_border))))
+                    .when(selected, |d| d.child(div().absolute().inset_0().rounded(px(4.0)).scaled_border(1.0).border_color(hsla(p.accent_border))))
                     .when(is_parent, |d| {
                         let view = cx.entity().downgrade();
                         let toggle = cx.entity().downgrade();
@@ -1573,7 +1575,7 @@ impl Render for SettingsView {
             .h_full()
             .p(px(8.0))
             .bg(hsla(p.background_toolbar))
-            .border_r_1()
+            .scaled_border_r(1.0)
             .border_color(hsla(p.border))
             .flex()
             .flex_col()
@@ -1658,9 +1660,9 @@ impl Render for SettingsView {
                 content = content.child(if card.bare {
                     div().mb(px(8.0)).child(body)
                 } else if card.override_card {
-                    div().mb(px(8.0)).px(px(12.0)).py(px(8.0)).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.accent_border)).rounded(px(6.0)).child(body)
+                    div().mb(px(8.0)).px(px(12.0)).py(px(8.0)).bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.accent_border)).rounded(px(6.0)).child(body)
                 } else {
-                    crate::flyout::thickness_padding(div().mb(px(d.settings_card_margin.bottom)), d.settings_card_padding).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).child(body)
+                    crate::flyout::thickness_padding(div().mb(px(d.settings_card_margin.bottom)), d.settings_card_padding).bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0)).child(body)
                 });
             }
         }
@@ -1762,7 +1764,7 @@ fn status_banner(text: String, busy: Option<std::time::Duration>, p: &sharex_the
         .px(px(12.0))
         .py(px(8.0))
         .bg(hsla(p.control_background))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(5.0))
         .font_weight(FontWeight::NORMAL)

@@ -9,6 +9,7 @@
 //! All changes persist immediately to the sidecar `FileTypeRoutes.json` through [`sharex_uploaders::RouteStore`]
 //! under its cross-process lock, leaving legacy `UploadersConfig.json` strictly untouched.
 
+use sharex_ui::border::ScaledBorder;
 use crate::destination_ftp_view::{self as ftp_view, FtpCombo, FtpHooks, TestRequest, TestUi};
 use crate::destination_s3_view::{self as s3_view, S3Combo, S3Hooks};
 use crate::destination_settings_form_view::SettingsForm;
@@ -1281,7 +1282,7 @@ impl DestinationSettingsWindow {
 // --- Shared visual helpers (matching CustomUploaderSettings Fluent style) ---
 
 fn card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0)).flex().flex_col()
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0)).flex().flex_col()
 }
 
 fn card_title(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
@@ -1321,7 +1322,7 @@ fn badge(text: impl Into<SharedString>, accent: bool, p: &Palette) -> gpui::Div 
         .px(px(7.0))
         .py(px(2.0))
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(if accent { p.accent_border } else { p.border }))
         .when(accent, |d| d.bg(accent_gradient(p)))
         .when(!accent, |d| d.bg(hsla(p.background_toolbar)))
@@ -1441,7 +1442,7 @@ impl DestinationSettingsWindow {
                     .py(px(7.0))
                     .rounded(px(4.0))
                     .bg(hsla(p.background_main))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .flex()
                     .items_center()
@@ -1737,7 +1738,7 @@ impl DestinationSettingsWindow {
                     .py(px(7.0))
                     .rounded(px(4.0))
                     .bg(hsla(p.background_main))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .flex()
                     .items_center()
@@ -1820,7 +1821,7 @@ impl DestinationSettingsWindow {
                     .py(px(6.0))
                     .rounded(px(4.0))
                     .bg(hsla(p.background_main))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .flex()
                     .items_center()
@@ -2309,7 +2310,7 @@ impl DestinationSettingsWindow {
                     .p(px(8.0))
                     .rounded(px(4.0))
                     .bg(hsla(p.background_main))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .text_size(px(12.0))
                     .font_weight(FontWeight::NORMAL)
@@ -2324,6 +2325,7 @@ impl DestinationSettingsWindow {
 
 impl Render for DestinationSettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let (font_family, line_height, p) = {
             let theme = Theme::get(cx);
             (theme.font_family, theme.line_height, theme.palette.clone())
@@ -2454,7 +2456,7 @@ impl Render for DestinationSettingsWindow {
             .child(body)
             .child(
                 div()
-                    .border_t_1()
+                    .scaled_border_t(1.0)
                     .border_color(hsla(p.border))
                     .pt(px(8.0))
                     .flex()

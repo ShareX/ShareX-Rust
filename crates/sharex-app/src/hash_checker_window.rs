@@ -3,6 +3,7 @@
 //! (`ToolsIntegration.ShowHashCheckerWindow`); a file passed in is checked as soon as it opens. The hashing is
 //! `sharex_tools::hash_checker`, run off the UI thread.
 
+use sharex_ui::border::ScaledBorder;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     div, prelude::FluentBuilder, px, size, App, AppContext, Context, Entity, ExternalPaths, FocusHandle, FontWeight,
@@ -352,11 +353,12 @@ fn heading(text: &'static str, p: &Palette) -> gpui::Div {
 
 /// `Border.tool-panel`.
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 impl Render for HashCheckerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.working;

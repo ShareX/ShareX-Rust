@@ -12,6 +12,7 @@
 //! dim gray background, under a row with the page arrows, the page number, Print and Close. 850 by 900, at least 400
 //! by 300.
 
+use sharex_ui::border::ScaledBorder;
 use crate::print::{render_image_page, PrintSettings};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -352,7 +353,7 @@ impl PrintWindow {
                 .id(SharedString::from(format!("print-margin-{suffix}")))
                 .w(px(34.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                 .flex()
@@ -412,6 +413,7 @@ fn compact(id: &'static str, label: SharedString, content: ButtonContent, enable
 
 impl Render for PrintWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let s = self.settings.clone();
@@ -432,7 +434,7 @@ impl Render for PrintWindow {
             .px(px(14.0))
             .py(px(12.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(6.0))
             .flex()
@@ -534,7 +536,8 @@ pub struct PrintPreview {
 }
 
 impl Render for PrintPreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let button = |id: &'static str, label: SharedString, enabled: bool| {

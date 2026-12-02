@@ -675,7 +675,8 @@ impl ScrollBar {
         self
     }
 
-    /// Puts the bar inside a viewer's border `width` wide, as the template puts the `ScrollViewer` inside the `Border`.
+    /// Puts the bar inside a viewer's border `width` wide (its `scaled_border(width)`), as the template puts the
+    /// `ScrollViewer` inside the `Border`.
     pub fn inside_border(mut self, width: f32) -> Self {
         self.border = width;
         self
@@ -897,7 +898,7 @@ impl Element for ScrollBar {
         });
         // The viewer's own prepaint, which runs before its children's and before a later sibling's, has just set
         // these for this frame.
-        let b = px(self.border);
+        let b = px(crate::border::width_at(self.border, window.scale_factor()));
         let viewport = self.handle.viewport_bounds();
         let viewport = Bounds::new(viewport.origin + point(b, b), size((viewport.size.width - b * 2.0).max(px(0.0)), (viewport.size.height - b * 2.0).max(px(0.0))));
         let content = self.handle.content_size();
@@ -1469,9 +1470,9 @@ fn device_px(logical: f32, scale: f32) -> f32 {
     (v.abs() - 0.5).ceil().copysign(v)
 }
 
-/// GPUI's rounding of a border to device pixels (`round_stroke_to_device_pixel`: at least one).
+/// A viewer's `scaled_border(logical)` in device pixels ([`crate::border::width_at`]).
 fn device_stroke(logical: f32, scale: f32) -> f32 {
-    if logical == 0.0 { 0.0 } else { device_px(logical.max(0.0), scale).max(1.0) }
+    if logical == 0.0 { 0.0 } else { (crate::border::width_at(logical.max(0.0), scale) * scale).round() }
 }
 
 /// The inset from the viewer's padding edge, in logical px, that puts the anchor twice the border above the first row

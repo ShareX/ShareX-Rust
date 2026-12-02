@@ -1,6 +1,7 @@
 //! `CommandPalette`: a search box over every command, tool and recent file, so anything can be run by typing part of
 //! its name. The entries and their ranking are plain data ([`entries`], [`filter`]); the box is drawn over the window.
 
+use sharex_ui::border::ScaledBorder;
 use std::path::PathBuf;
 
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -414,7 +415,7 @@ impl PixelEditorWindow {
             .mt(px(pm::PALETTE_TOP))
             .p(px(6.0))
             .rounded(px(6.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(c::DIVIDER))
             .bg(hsla(c::CHROME))
             .shadow(vec![gpui::BoxShadow { color: hsla(pc::PALETTE_SHADOW), offset: gpui::point(px(0.0), px(10.0)), blur_radius: px(28.0), spread_radius: px(0.0), inset: false }])
