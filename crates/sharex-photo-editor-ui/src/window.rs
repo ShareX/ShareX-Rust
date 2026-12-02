@@ -996,12 +996,6 @@ pub fn access_text(text: &str) -> (String, Option<usize>) {
     (shown, key)
 }
 
-/// .NET's `Math.Round`: halves go to the even neighbour.
-fn round_half_even(v: f32) -> f32 {
-    let r = v.round();
-    if (v - v.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - v.signum() } else { r }
-}
-
 /// The toolbar's width (`ApplyColumns`): two 34px columns plus 8, or one column wide enough for the color widget.
 fn toolbar_width(two_columns: bool) -> f32 {
     const COLOR_WIDGET_WIDTH: f32 = 46.0;
@@ -1780,14 +1774,6 @@ mod tests {
     fn toolbar_width_follows_the_columns() {
         assert_eq!(super::toolbar_width(true), 76.0);
         assert_eq!(super::toolbar_width(false), 48.0);
-    }
-
-    #[test]
-    fn halves_round_to_even() {
-        assert_eq!(super::round_half_even(3.5), 4.0);
-        assert_eq!(super::round_half_even(2.5), 2.0);
-        assert_eq!(super::round_half_even(2.4), 2.0);
-        assert_eq!(super::round_half_even(-1.5), -2.0);
     }
 
     #[test]
