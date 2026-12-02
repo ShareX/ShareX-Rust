@@ -916,6 +916,12 @@ fn dense(state: &Entity<InputState>, mark: Option<&'static str>, name: &'static 
         .child(div().flex_1().relative().child(text_box).children(mark.and_then(|m| watermark(state, m, 0.0, cx))))
 }
 
+/// A `Button.compact`'s `StackPanel Orientation="Horizontal" Spacing="6"` holding an `IconPresenter FontSize="15"` and
+/// a `TextBlock` (New, Import, Test URL syntax): [`sharex_ui::fields::icon_label_sized`].
+fn icon_label_15(icon: impl FnOnce(f32) -> sharex_ui::Icon, label: &'static str) -> gpui::Div {
+    sharex_ui::fields::icon_label_sized(15.0, sharex_ui::form::text_block_line_scaled(sharex_ui::fields::BUTTON_FONT_SIZE), 6.0, icon, sharex_ui::rounded_text::rounded_text(label))
+}
+
 /// `Button.compact` (height 30, padding 10,4) holding `content`, its text in the colour of each state.
 fn compact(id: impl Into<gpui::ElementId>, content: ButtonContent, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     sharex_ui::content_text(text_button_frame(id, content, enabled, p))
@@ -1042,8 +1048,8 @@ impl CustomUploaderSettings {
                 div()
                     .flex()
                     .gap(px(5.0))
-                    .child(sharex_ui::a11y::name(compact("new", ButtonContent::Primary, true, &p), tr(m::CustomUploaderSettingsWindow_New)).flex_1().h(px(40.0)).child(icon(i::PLUS, 15.0, p.accent_foreground)).child(tr(m::CustomUploaderSettingsWindow_New)).on_click(cx.listener(|this, _, w, cx| this.new_uploader(w, cx))))
-                    .child(sharex_ui::a11y::name(compact("import", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_Import)).flex_1().h(px(40.0)).child(button_icon(i::DOWNLOAD, 15.0, false, true, &p)).child(tr(m::CustomUploaderSettingsWindow_Import)).on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
+                    .child(sharex_ui::a11y::name(compact("new", ButtonContent::Primary, true, &p), tr(m::CustomUploaderSettingsWindow_New)).flex_1().h(px(40.0)).child(icon_label_15(|size| icon(i::PLUS, size, p.accent_foreground), tr(m::CustomUploaderSettingsWindow_New))).on_click(cx.listener(|this, _, w, cx| this.new_uploader(w, cx))))
+                    .child(sharex_ui::a11y::name(compact("import", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_Import)).flex_1().h(px(40.0)).child(icon_label_15(|size| button_icon(i::DOWNLOAD, size, false, true, &p), tr(m::CustomUploaderSettingsWindow_Import))).on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
             )
             .child(if filtered.is_empty() { div().flex_1().relative().child(empty_state(i::SEARCH, 24.0, p.text_secondary, empty_text, &p).px(px(16.0)).text_size(px(12.0)).text_center()).into_any_element() } else { list.vertical_scroll_bar(&scroll, cx).into_any_element() })
             .child(
@@ -1356,7 +1362,7 @@ impl CustomUploaderSettings {
                     card(&p).gap(px(5.0)).child(card_title(label, &p)).child(self.syntax_dense(state, None, label, target, &p, cx))
                 };
                 let result_card = row(tr(m::CustomUploaderSettingsWindow_ResultURL), &f.url, SyntaxTarget::ResultUrl).child(
-                    div().flex().justify_end().child(sharex_ui::a11y::name(compact("syntax-test", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).h(px(36.0)).child(button_icon(i::FLASK, 14.0, false, true, &p)).child(tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).on_click(syntax_test_click)),
+                    div().flex().justify_end().child(sharex_ui::a11y::name(compact("syntax-test", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).h(px(36.0)).child(icon_label_15(|size| button_icon(i::FLASK, size, false, true, &p), tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton))).on_click(syntax_test_click)),
                 );
                 let thumb_card = row(tr(m::CustomUploaderSettingsWindow_ThumbnailURL), &f.thumbnail_url, SyntaxTarget::ThumbnailUrl);
                 let del_card = row(tr(m::CustomUploaderSettingsWindow_DeletionURL), &f.deletion_url, SyntaxTarget::DeletionUrl);
