@@ -1704,11 +1704,17 @@ mod caret_tests {
 
     #[test]
     fn a_new_line_and_no_text_have_a_line_for_the_caret() {
-        let caret = text_caret(&text("ab\n", TextAlignment::Left)).unwrap();
+        let a = text("ab\n", TextAlignment::Left);
+        let caret = text_caret(&a).unwrap();
         let line = 30.0 * text::LINE_HEIGHT;
         assert_eq!(caret.layout.lines.len(), 2);
-        assert_eq!(caret.layout.height, line);
+        assert_eq!(caret.layout.height, 2.0 * line);
         assert_eq!(caret.layout.caret(3), (0.0, line, line));
+        // A started line makes the text's box a line taller, before anything is typed on it.
+        let Kind::Text { style, .. } = &a.kind else { unreachable!() };
+        assert_eq!(text_natural_size("ab\n", style, 4.0).1 - text_natural_size("ab", style, 4.0).1, line);
+        // The text stays at the top of its box, where it was.
+        assert_eq!(caret.origin.y, text_caret(&text("ab", TextAlignment::Left)).unwrap().origin.y);
         let caret = text_caret(&text("", TextAlignment::Center)).unwrap();
         assert_eq!(caret.layout.lines.len(), 1);
         assert_eq!(caret.layout.caret(0).1, 0.0);
