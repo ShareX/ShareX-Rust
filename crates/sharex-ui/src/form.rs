@@ -252,7 +252,7 @@ fn combo_frame(id: impl Into<ElementId>, enabled: bool, open: bool, min_width: f
 }
 
 /// A combo box's border.
-pub const COMBO_BORDER: f32 = 1.0;
+const COMBO_BORDER: f32 = 1.0;
 
 /// [`COMBO_BORDER`] as the frame's `scaled_border` lays it out at the current window's scale
 /// ([`crate::border::width_at`]): what a padding counted from the outer edge takes off.
