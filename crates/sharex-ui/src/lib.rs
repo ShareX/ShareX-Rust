@@ -129,8 +129,8 @@ pub fn pointer_left_window(window: &gpui::Window) -> bool {
 /// unkerned and 149.61 kerned, as in the reference, which puts the Capture menu at 279 instead of 278 (#1089).
 /// CoreText and cosmic-text kern by default, so asking for `kern` there changes nothing.
 ///
-/// So text is set in a font family only through [`TextFont::text_font`], a hand-built [`gpui::Font`] comes from
-/// [`font`], and a width measured before a window shapes the text comes from [`Shaper`] (`tests/kerning_guard.rs`
+/// So text is set in a font family only through [`fonts::TextFont::text_font`], a hand-built [`gpui::Font`] comes
+/// from [`fonts::font`], and a width measured before a window shapes the text comes from [`fonts::Shaper`] (`tests/kerning_guard.rs`
 /// keeps it so).
 pub mod fonts {
     use gpui::{App, Font, FontFeatures, SharedString, Styled, TextRun, WindowTextSystem};

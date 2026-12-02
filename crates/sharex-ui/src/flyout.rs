@@ -983,7 +983,8 @@ impl FlyoutMenu {
         self.size_at(crate::border::scale(), cx)
     }
 
-    /// This menu's size at `scale`: for a menu that opens in a window of its own on a monitor of that scale.
+    /// This menu's size at `scale`: for a menu that opens in a window of its own on a monitor of that scale. A menu
+    /// with its own look ([`MenuLook`]) is measured as before, whatever the scale.
     pub fn size_at(&self, scale: f32, cx: &App) -> gpui::Size<Pixels> {
         match &self.look {
             // Once drawn, the size it was laid out at (the bounds are inside the 1px border, as `scaled_border` lays it
