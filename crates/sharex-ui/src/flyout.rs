@@ -1057,7 +1057,8 @@ impl Render for FlyoutMenu {
         // maximum height (below), less its border and padding.
         let style = self.style();
         let presenter = style.padding(&d);
-        let heights: Vec<f32> = entries.iter().map(|e| entry_height(e, style, &d)).collect();
+        // A separator's line as drawn below (rounded up to device pixels), so the sums match what is laid out.
+        let heights: Vec<f32> = entries.iter().map(|e| entry_height_with(e, style, &d, crate::layout_round::round_up(1.0, window.scale_factor()), &|v| v)).collect();
         let extent = 8.0 + heights.iter().sum::<f32>();
         let area = f32::from(self.max_height(window.viewport_size().height)) - 2.0 - presenter.top - presenter.bottom;
         let laid_out_max = (self.scroll.bounds().size.height > px(0.0)).then(|| f32::from(self.scroll.max_offset().y));
