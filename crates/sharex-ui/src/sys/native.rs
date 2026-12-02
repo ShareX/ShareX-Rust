@@ -277,6 +277,24 @@ pub fn frameless_kind() -> gpui::WindowKind {
     }
 }
 
+/// The kind of window for a modal dialog of the window that has the keyboard (Avalonia's `ShowDialog(owner)`), opened
+/// from that window, such as a pinned image's options: GPUI's dialog on X11, a normal window elsewhere.
+/// - X11: GPUI maps a window before the app can set anything on it, so a tiling window manager (i3) has already tiled a
+///   normal window by the time [`set_owner`] makes it transient (#1184). A dialog is transient for the window with the
+///   keyboard, of type `_NET_WM_WINDOW_TYPE_DIALOG` and `_NET_WM_STATE_MODAL` before its map, which every window
+///   manager floats above its owner, and GPUI keeps the owner's input from the app while it is open, as `ShowDialog` does.
+/// - Wayland: a normal toplevel for now. GPUI's dialog there would be a child of the window with the keyboard, modal
+///   through `xdg_dialog_v1`, which hasn't been tried on a compositor yet (D120).
+/// - Windows and macOS: a normal window, which [`set_owner`] makes the owner's. GPUI's dialog there is another window
+///   style (on Windows a popup without a taskbar button that disables the thread's active window; on macOS a panel).
+pub fn owned_dialog_kind() -> gpui::WindowKind {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::x11::x11_session() {
+        return gpui::WindowKind::Dialog;
+    }
+    gpui::WindowKind::Normal
+}
+
 /// Makes a window of [`frameless_kind`] frameless and keeps it off the taskbar, and above the others with `topmost`, on
 /// X11, where it is a normal window the window manager would frame and list. Elsewhere it already is all that (on
 /// Windows `make_menu_popup` in the app takes its frame), and this does nothing.

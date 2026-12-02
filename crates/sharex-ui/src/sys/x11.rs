@@ -70,7 +70,7 @@ fn x() -> Option<&'static X> {
 }
 
 /// Whether GPUI runs on X11 here: it takes Wayland when the session names a Wayland display.
-fn x11_session() -> bool {
+pub(crate) fn x11_session() -> bool {
     is_x11_session(std::env::var_os("DISPLAY").as_deref(), std::env::var_os("WAYLAND_DISPLAY").as_deref())
 }
 
@@ -98,8 +98,10 @@ fn target(window: &Window) -> Option<(&'static X, u32)> {
 
 /// `_NET_FRAME_EXTENTS` (left, right, top, bottom): the frame the window manager put around a window. A window it
 /// hasn't framed yet (one that just opened) is asked for with `_NET_REQUEST_FRAME_EXTENTS`, which the window manager
-/// answers with the frame it will give it, waited for up to 100 ms, once per window. An override-redirect window and a
-/// frameless one have no frame.
+/// answers with the frame it will give it, waited for up to 100 ms, once per window. A window manager that doesn't
+/// answer that (i3) sets the property as it takes the window in, which GPUI's map has already started: that is waited
+/// for instead, so a window placed as it opens isn't put a frame off where it was asked to be (#1184). An
+/// override-redirect window and a frameless one have no frame.
 fn frame_extents(x: &X, id: u32) -> (i32, i32, i32, i32) {
     if x.frameless.lock().is_ok_and(|f| f.contains(&id)) {
         return (0, 0, 0, 0);
@@ -114,12 +116,14 @@ fn frame_extents(x: &X, id: u32) -> (i32, i32, i32, i32) {
     }
     let override_redirect = x.conn.get_window_attributes(id).ok().and_then(|c| c.reply().ok()).is_none_or(|a| a.override_redirect);
     let first = x.frames_asked.lock().map(|mut asked| asked.insert(id)).unwrap_or(false);
-    if override_redirect || !x.estimates_frames || !first {
+    if override_redirect || !first {
         return (0, 0, 0, 0);
     }
-    let ask = ClientMessageEvent::new(32, id, x.atoms._NET_REQUEST_FRAME_EXTENTS, [0u32; 5]);
-    if x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ask).is_err() || x.conn.flush().is_err() {
-        return (0, 0, 0, 0);
+    if x.estimates_frames {
+        let ask = ClientMessageEvent::new(32, id, x.atoms._NET_REQUEST_FRAME_EXTENTS, [0u32; 5]);
+        if x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ask).is_err() || x.conn.flush().is_err() {
+            return (0, 0, 0, 0);
+        }
     }
     let until = Instant::now() + Duration::from_millis(100);
     while Instant::now() < until {
@@ -149,10 +153,12 @@ pub fn window_rect(window: &Window) -> Option<Rect> {
 }
 
 fn rect_of(x: &X, id: u32) -> Option<Rect> {
+    // The frame first: waiting for it lets the window manager finish taking the window in, which may resize it.
+    let extents = frame_extents(x, id);
     let geometry = x.conn.get_geometry(id).ok()?.reply().ok()?;
     let at = x.conn.translate_coordinates(id, x.root, 0, 0).ok()?.reply().ok()?;
     let client = (at.dst_x as i32, at.dst_y as i32, geometry.width as i32, geometry.height as i32);
-    Some(outer_rect(client, frame_extents(x, id)))
+    Some(outer_rect(client, extents))
 }
 
 /// Moves and sizes the window so its outer rectangle is `rect` (desktop pixels). Its size hints say the place and size
@@ -186,11 +192,28 @@ pub fn set_window_rect(window: &Window, rect: Rect) -> bool {
     if frameless && !was_fixed && retake(x, id) && (x.conn.configure_window(id, &configure).is_err() || x.conn.flush().is_err()) {
         log::warn!("moving X window {id:#x} failed");
     }
-    let until = Instant::now() + Duration::from_millis(50);
-    while rect_of(x, id).is_some_and(|now| now != rect) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(1));
+    let arrived = || wait_for(Duration::from_millis(50), || rect_of(x, id).is_none_or(|now| now == rect));
+    if !arrived()
+        && let Some(now) = rect_of(x, id)
+        && let Some((dx, dy)) = client_placed_at_request(rect, now, frame_extents(x, id))
+    {
+        // The window manager put the client where the frame was asked to go, a frame's width off (i3 does that for a
+        // floating window, whatever its gravity), so the options window sat 18 px above the pin's centre (#1184).
+        let again = ConfigureWindowAux::new().x(cx + dx).y(cy + dy);
+        if x.conn.configure_window(id, &again).is_err() || x.conn.flush().is_err() {
+            log::warn!("moving X window {id:#x} failed");
+        } else {
+            arrived();
+        }
     }
     true
+}
+
+/// When a window asked to have its outer rectangle at `asked` ended up at `got` with the frame `(left, right, top,
+/// bottom)` around it, whether the window manager put its client area, not its frame, where the frame was asked to go
+/// (it ignored the `NorthWest` gravity): the offset to add to the client's request so the frame gets there.
+pub(crate) fn client_placed_at_request(asked: Rect, got: Rect, (left, _, top, _): (i32, i32, i32, i32)) -> Option<(i32, i32)> {
+    ((left, top) != (0, 0) && got == (asked.0 - left, asked.1 - top, asked.2, asked.3)).then_some((left, top))
 }
 
 /// Whether size hints with this minimum and maximum make a window's size fixed (min = max), which is what makes a
@@ -482,5 +505,20 @@ mod tests {
         assert_eq!(client_request((5, 6, 7, 8), (0, 0, 0, 0)), (5, 6, 7, 8));
         // Never smaller than a pixel.
         assert_eq!(client_request((0, 0, 1, 1), frame), (0, 0, 1, 1));
+    }
+
+    #[test]
+    fn a_client_put_where_its_frame_was_asked_to_go_is_moved_by_the_frame() {
+        // i3's floating frame: 2 px sides and bottom, an 18 px title. Asked for the frame at 616,218, it put the client
+        // there and the frame at 614,200 (#1184).
+        let i3 = (2, 2, 18, 2);
+        let asked = (616, 218, 764, 580);
+        assert_eq!(client_placed_at_request(asked, (614, 200, 764, 580), i3), Some((2, 18)));
+        // Where it was asked to go, or anywhere else (moved onto the screen, still on its way): nothing to correct.
+        assert_eq!(client_placed_at_request(asked, asked, i3), None);
+        assert_eq!(client_placed_at_request(asked, (600, 200, 764, 580), i3), None);
+        assert_eq!(client_placed_at_request(asked, (614, 200, 760, 560), i3), None);
+        // A window without a frame can't be off by one.
+        assert_eq!(client_placed_at_request(asked, asked, (0, 0, 0, 0)), None);
     }
 }
