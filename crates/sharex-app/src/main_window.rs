@@ -1073,7 +1073,7 @@ impl Render for MainWindow {
 }
 
 /// `ShareX.FontFamily.Monospace`.
-fn monospace_font() -> &'static str {
+pub(crate) fn monospace_font() -> &'static str {
     if cfg!(target_os = "windows") {
         "Cascadia Mono"
     } else if cfg!(target_os = "macos") {
