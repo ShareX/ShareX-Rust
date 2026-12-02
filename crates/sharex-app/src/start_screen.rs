@@ -346,8 +346,6 @@ fn close(on_closed: &Rc<RefCell<Option<OnClosed>>>, cx: &mut App) {
 
 const WIDTH: f32 = 700.0;
 const INITIAL_HEIGHT: f32 = 680.0;
-#[cfg(test)]
-const FITTED_HEIGHT: f32 = 658.0;
 /// `StackPanel Margin="32,24,32,0"` (32 at the top in the C# window): the content is 636px wide.
 const CONTENT_WIDTH: f32 = WIDTH - 64.0;
 /// The theme previews are drawn at 140px wide (186 in the C# window), keeping the 186:84 picture's shape.
@@ -1389,16 +1387,16 @@ mod tests {
 
     #[test]
     fn start_screen_fits_1080p_at_125_percent() {
-        // Deliberate sizing from #324 (D109): 700x658 fitted client area (initial 680), 40px logo,
-        // 140px theme previews, 48px rows, and 36px Get started fit 1920x1080 at 125% scaling with taskbar room.
-        assert_eq!((WIDTH, LOGO, MINI_W, SETTING_ROW_HEIGHT, GET_STARTED_HEIGHT), (700.0, 40.0, 140.0, 48.0, 36.0));
+        // Deliberate sizing from #324 (D109): 700px wide, 680px initial height (fits to 658px on layout),
+        // 40px logo, 140px theme previews (keeping 186:84 aspect), 48px rows, and 36px Get started button.
+        assert_eq!((WIDTH, INITIAL_HEIGHT, LOGO, MINI_W, SETTING_ROW_HEIGHT, GET_STARTED_HEIGHT), (700.0, 680.0, 40.0, 140.0, 48.0, 36.0));
+        assert!((MINI_H - MINI_W * 84.0 / 186.0).abs() < 0.01);
+        assert!(LOGO < 72.0 && MINI_W < 186.0 && GET_STARTED_HEIGHT < 40.0);
         let scale = 1.25f32;
         let work_height_px = 1080.0 - 48.0;
         let window_frame_px = 39.0;
-        for height in [FITTED_HEIGHT, INITIAL_HEIGHT] {
-            assert!(height < 851.0, "must stay shorter than C#'s 851px height: {height}");
-            assert!(height * scale + window_frame_px <= work_height_px, "height {height} overflows 1080p at 125%");
-        }
+        assert!(INITIAL_HEIGHT < 851.0, "must stay shorter than C#'s 851px height: {INITIAL_HEIGHT}");
+        assert!(INITIAL_HEIGHT * scale + window_frame_px <= work_height_px, "initial height {INITIAL_HEIGHT} overflows 1080p at 125%");
         assert!(851.0 * scale + window_frame_px > work_height_px, "C#'s 851px window exceeds 1080p at 125%");
     }
 }
