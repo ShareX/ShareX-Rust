@@ -13,7 +13,11 @@ use sharex_core::image_effects::{self as fx, Font, Gradient, GradientMode, Gradi
 use sharex_icons::app as i;
 use sharex_l10n::{image_effects as s, tr};
 use sharex_theme::{Palette, Rgba8};
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// The color buttons' picker: `ColorView IsAlphaVisible="True"` in a `Button.Flyout`
+/// (`ImageEffectOptionsPanel.axaml.cs:310`, `GradientOptionsPanel.axaml.cs:85`). `ColorView` has no eyedropper.
+const COLOR_PICKER: ColorPickerKind = ColorPickerKind::FlyoutView;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, form::combo_list_weighted, hsla, icon};
@@ -281,9 +285,7 @@ impl ImageEffectsWindow {
             cx.notify();
             return;
         }
-        // `ColorView IsAlphaVisible="True"`.
-        // In a `Button.Flyout` (ImageEffectOptionsPanel.axaml.cs:317, GradientOptionsPanel.axaml.cs:101).
-        let picker = cx.new(|cx| ColorPicker::new(self.picked_color(row, stop), window, cx).in_button_flyout());
+        let picker = cx.new(|cx| ColorPicker::new(self.picked_color(row, stop), window, cx).kind(COLOR_PICKER));
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 let Some(prop) = this.editors.get(row).map(|e| e.prop) else { return };
@@ -826,6 +828,12 @@ fn popup(key: &str, content: AnyElement, p: &Palette) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_picker_has_alpha_and_no_eyedropper() {
+        // #1069: `ColorView` has no eyedropper, and this window ignores `PickFromScreen`.
+        assert!(COLOR_PICKER.has_alpha() && !COLOR_PICKER.has_eyedropper() && COLOR_PICKER.in_button_flyout());
+    }
 
     #[test]
     fn floats_show_up_to_three_decimals() {

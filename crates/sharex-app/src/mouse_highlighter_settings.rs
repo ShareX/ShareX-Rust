@@ -14,7 +14,11 @@ use sharex_core::settings::{MouseHighlightMode, MouseHighlighterOptions};
 use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// `ColorView IsAlphaEnabled="True" IsAlphaVisible="True"` in the `Button`'s `Flyout`
+/// (`MouseHighlighterSettingsControl.cs:137`, `:152`); it has no screen color picker.
+const COLOR_PICKER: ColorPickerKind = ColorPickerKind::FlyoutView;
 use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::numeric::{Decimal, NumberBox};
 use sharex_ui::{combo, fields, form, hsla, icon, Theme};
@@ -245,9 +249,7 @@ impl MouseHighlighterSettings {
             cx.notify();
             return;
         }
-        // `ColorView IsAlphaEnabled="True" IsAlphaVisible="True"`, which has no screen color picker.
-        // In the `Button`'s `Flyout` (MouseHighlighterSettingsControl.cs:139, :154).
-        let picker = cx.new(|cx| ColorPicker::new(target.get(&(self.get)(cx)), window, cx).without_eyedropper().in_button_flyout());
+        let picker = cx.new(|cx| ColorPicker::new(target.get(&(self.get)(cx)), window, cx).kind(COLOR_PICKER));
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, _, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 this.change(|o| target.set(o, c), cx);
@@ -643,6 +645,11 @@ pub fn show(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_picker_has_alpha_and_no_eyedropper() {
+        assert!(COLOR_PICKER.has_alpha() && !COLOR_PICKER.has_eyedropper() && COLOR_PICKER.in_button_flyout());
+    }
 
     #[test]
     fn numbers_keep_their_ranges_and_formats() {

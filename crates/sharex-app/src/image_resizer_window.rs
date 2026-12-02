@@ -16,7 +16,11 @@ use sharex_icons::app as i;
 use sharex_l10n::{tools as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::image_resizer::{self as resizer, ImageResizeMode, ImageResizeOutputFormat};
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// The background color's picker: Avalonia's `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
+/// (`ImageResizerWindow.axaml:152`).
+const BACKGROUND_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
@@ -567,7 +571,7 @@ impl ImageResizerWindow {
             cx.notify();
             return;
         }
-        let picker = cx.new(|cx| ColorPicker::new(self.background, window, cx));
+        let picker = cx.new(|cx| ColorPicker::new(self.background, window, cx).kind(BACKGROUND_PICKER));
         let subscription = cx.subscribe_in(&picker, window, |this: &mut Self, _, e: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 // `IsAlphaEnabled="False"`: the color is always opaque.
@@ -1111,6 +1115,12 @@ impl Render for ImageResizerWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_picker_has_no_alpha_and_no_eyedropper() {
+        // #1069: the C# `ColorPicker` is `IsAlphaEnabled="False" IsAlphaVisible="False"`.
+        assert!(!BACKGROUND_PICKER.has_alpha() && !BACKGROUND_PICKER.has_eyedropper());
+    }
 
     fn temp_files(names: &[&str]) -> (PathBuf, Vec<PathBuf>) {
         let dir = std::env::temp_dir().join(format!("sharex-image-resizer-{}-{}", std::process::id(), names.join("-")));
