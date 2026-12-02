@@ -268,7 +268,7 @@ impl Render for ShortcutsView {
             .w_full()
             .flex_none()
             .child(sharex_ui::text_menu::input(
-                gpui::component::Sizable::with_size(sharex_ui::fields::input(&self.filter), gpui::component::Size::XSmall).h(px(16.0)),
+                sharex_ui::a11y::text_input(gpui::component::Sizable::with_size(sharex_ui::fields::input(&self.filter), gpui::component::Size::XSmall).h(px(16.0)), tr(s::ShortcutsDialog_SearchCommands)),
                 &self.filter,
             ))
             .children(crate::controls::watermark(&self.filter, tr(s::ShortcutsDialog_SearchCommands), inset, cx));

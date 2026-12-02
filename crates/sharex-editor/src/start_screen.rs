@@ -204,7 +204,7 @@ impl EditorView {
                     .child(
                         sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(url, cx), !loading, p)
                             .relative()
-                            .child(sharex_ui::text_menu::input(Input::new(url).appearance(false).px_0(), url))
+                            .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(url).appearance(false).px_0(), URL_PLACEHOLDER), url))
                             .children(sharex_ui::fields::watermark(url, URL_PLACEHOLDER, 8.0, cx)),
                     )
                     .when(loading, |d| d.child(div().h(px(4.0)).rounded(px(2.0)).bg(sharex_ui::accent_gradient(p))))

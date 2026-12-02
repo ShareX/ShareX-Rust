@@ -246,7 +246,7 @@ impl Render for EmojiPicker {
         let search = sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&self.search, cx), true, &p)
             .relative()
             .flex_1()
-            .child(sharex_ui::text_menu::input(Input::new(&self.search).appearance(false).px_0(), &self.search))
+            .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.search).appearance(false).px_0(), placeholder.clone()), &self.search))
             .children(sharex_ui::fields::watermark(&self.search, placeholder, 8.0, cx));
 
         let empty = self.results.is_empty();

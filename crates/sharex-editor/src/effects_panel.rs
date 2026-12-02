@@ -632,7 +632,7 @@ impl EditorView {
                 .flex_none()
                 .mx(px(16.0))
                 .mt(px(16.0))
-                .child(sharex_ui::text_menu::input(Input::new(&state).appearance(false).px_0(), &state))
+                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0(), placeholder.clone()), &state))
                 .children(sharex_ui::fields::watermark(&state, placeholder, 8.0, cx))
         });
 

@@ -141,7 +141,7 @@ impl Render for FontFamilyPicker {
                     .rounded(px(4.0))
                     .flex()
                     .items_center()
-                    .child(sharex_ui::text_menu::input(Input::new(&self.search).appearance(false).px_0(), &self.search))
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.search).appearance(false).px_0(), tr(s::FontFamilyPickerDropdown_SearchfontsEllipsis)), &self.search))
                     .children(sharex_ui::fields::watermark(&self.search, tr(s::FontFamilyPickerDropdown_SearchfontsEllipsis), 8.0, cx)),
             )
             .when(self.matches.is_empty(), |d| {
