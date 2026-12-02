@@ -121,6 +121,25 @@ mod tests {
     }
 
     #[test]
+    fn names_of_icon_only_buttons_are_english_and_fall_back() {
+        let _guard = LANG_LOCK.lock().unwrap();
+        let names = [
+            (main::AccessibleName_Accept, "Accept"),
+            (main::AccessibleName_Dismiss, "Dismiss"),
+            (main::AccessibleName_Remove, "Remove"),
+            (main::AccessibleName_Increase, "Increase"),
+            (main::AccessibleName_Decrease, "Decrease"),
+        ];
+        for language in ["en", "de-DE"] {
+            set_language(language);
+            for (key, english) in names {
+                assert_eq!(tr(key), english, "{language}");
+            }
+        }
+        set_language("en");
+    }
+
+    #[test]
     fn lookup_by_name_and_enum_description() {
         let _guard = LANG_LOCK.lock().unwrap();
         set_language("en");
