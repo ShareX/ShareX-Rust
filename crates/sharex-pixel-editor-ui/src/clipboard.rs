@@ -16,39 +16,74 @@ pub(crate) struct Copied {
     image: PixelBuffer,
     origin: PointI,
     signature: Option<(i32, i32, u32)>,
+    /// Which copy's signature is still being read off the UI thread (`0`: none); a paste waits for it.
+    reading: u64,
 }
+
+thread_local! {
+    /// The number of the last copy, so a signature read for an earlier one is dropped.
+    static COPIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The longest a paste waits for the signature of the copy before it: the read is of our own clipboard contents, so
+/// it takes milliseconds, and a stuck one must not hold the paste for good.
+const SIGNATURE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A clipboard image's signature: its size and its middle pixel.
 fn signature(image: &PixelBuffer) -> (i32, i32, u32) {
     (image.width(), image.height(), image.get(image.width() / 2, image.height() / 2))
 }
 
-/// The image on the system clipboard, as straight ARGB (`ClipboardHelpers.TryGetImage`), or `None` without one:
-/// - its bitmap, read through the backend `sharex_core::clipboard` writes with (arboard), so a copy's signature and the
-///   paste see the same thing;
-/// - else a bitmap in a format arboard can't read (it takes only PNG on Linux), as GPUI decodes it;
-/// - else the first image file of its file list (arboard's, which X11 and Wayland have; then GPUI's).
-fn system_image(cx: &gpui::App) -> Option<PixelBuffer> {
-    let mut clipboard = arboard::Clipboard::new().ok();
-    if let Some(i) = clipboard.as_mut().and_then(|c| c.get_image().ok()) {
-        return image::RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()).map(|i| from_rgba(&i));
-    }
+/// What GPUI's clipboard read held that an image can come from: the bytes of each image entry and the paths of its file
+/// list. GPUI reads the clipboard on the UI thread only, so this is taken there and decoded off it.
+struct GpuiClipboard {
+    images: Vec<Vec<u8>>,
+    files: Vec<std::path::PathBuf>,
+}
+
+fn read_gpui_clipboard(cx: &gpui::App) -> GpuiClipboard {
     let item = cx.read_from_clipboard();
     let entries = item.as_ref().map_or(&[][..], |i| i.entries());
-    if let Some(image) = entries.iter().find_map(|e| match e {
-        ClipboardEntry::Image(image) => image::load_from_memory(&image.bytes).ok(),
-        _ => None,
-    }) {
+    GpuiClipboard {
+        images: entries.iter().filter_map(|e| if let ClipboardEntry::Image(image) = e { Some(image.bytes.clone()) } else { None }).collect(),
+        files: entries.iter().find_map(|e| if let ClipboardEntry::ExternalPaths(paths) = e { Some(paths.paths().to_vec()) } else { None }).unwrap_or_default(),
+    }
+}
+
+/// The image on arboard's clipboard, as straight ARGB: its bitmap, read through the backend `sharex_core::clipboard`
+/// writes with, so a copy's signature and the paste see the same thing. It blocks while the clipboard's owner
+/// transfers the data, so it runs off the UI thread.
+fn arboard_image() -> Option<PixelBuffer> {
+    let i = arboard::Clipboard::new().ok()?.get_image().ok()?;
+    image::RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()).map(|i| from_rgba(&i))
+}
+
+/// The rest of the system clipboard's image once arboard's bitmap was none, off the UI thread (it opens and decodes
+/// files):
+/// - a bitmap in a format arboard can't read (it takes only PNG on Linux), as GPUI decodes it;
+/// - else the first image file of its file list (arboard's, which X11 and Wayland have; then GPUI's);
+/// - else on Wayland an image offered by MIME type that neither reads (a JPEG or WebP beside text, #883).
+fn other_system_image(gpui: GpuiClipboard) -> Option<PixelBuffer> {
+    if let Some(image) = gpui.images.iter().find_map(|bytes| image::load_from_memory(bytes).ok()) {
         return Some(from_rgba(&image.to_rgba8()));
     }
-    let files = clipboard.as_mut().and_then(|c| c.get().file_list().ok()).filter(|f| !f.is_empty()).or_else(|| {
-        entries.iter().find_map(|e| match e {
-            ClipboardEntry::ExternalPaths(paths) => Some(paths.paths().to_vec()),
-            _ => None,
-        })
-    })?;
-    let file = files.into_iter().find(|p| sharex_core::files::is_image_file(p))?;
-    image::open(&file).ok().map(|i| from_rgba(&i.to_rgba8()))
+    let files = arboard::Clipboard::new().ok().and_then(|mut c| c.get().file_list().ok()).filter(|f| !f.is_empty()).or_else(|| Some(gpui.files).filter(|f| !f.is_empty()));
+    let from_file = files.and_then(|files| files.into_iter().find(|p| sharex_core::files::is_image_file(p))).and_then(|file| image::open(file).ok()).map(|i| from_rgba(&i.to_rgba8()));
+    from_file.or_else(|| sharex_core::clipboard::read_image_by_mime().map(|i| from_rgba(&i)))
+}
+
+/// The image on the system clipboard, as straight ARGB (`ClipboardHelpers.TryGetImage`), or `None` without one. The
+/// transfer, the file open and the decoding run on background threads; only GPUI's own read, which it allows on the UI
+/// thread alone, is taken there, and only when arboard's bitmap was none.
+fn read_system_image(cx: &mut gpui::App) -> gpui::Task<Option<PixelBuffer>> {
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        if let Some(image) = executor.spawn(async { arboard_image() }).await {
+            return Some(image);
+        }
+        let gpui = cx.update(|cx| read_gpui_clipboard(cx));
+        executor.spawn(async move { other_system_image(gpui) }).await
+    })
 }
 
 /// Straight ARGB from RGBA; a fully transparent pixel has no colour (it came through a premultiplied bitmap in C#).
@@ -97,14 +132,28 @@ impl PixelEditorWindow {
                 }
             }
         }
-        let signature = match sharex_core::clipboard::copy_image(&to_rgba(&copy)) {
-            Ok(()) => system_image(cx).as_ref().map(signature),
-            Err(e) => {
-                log::warn!("Pixel editor: copying to the clipboard failed: {e:#}");
-                None
-            }
-        };
-        self.clipboard = Some(Copied { image: copy, origin: PointI::new(area.left, area.top), signature });
+        // The signature is read off the UI thread; a paste waits for it.
+        let copied = sharex_core::clipboard::copy_image(&to_rgba(&copy));
+        if let Err(e) = &copied {
+            log::warn!("Pixel editor: copying to the clipboard failed: {e:#}");
+        }
+        let number = COPIES.get() + 1;
+        COPIES.set(number);
+        let reading = if copied.is_ok() { number } else { 0 };
+        self.clipboard = Some(Copied { image: copy, origin: PointI::new(area.left, area.top), signature: None, reading });
+        if reading != 0 {
+            let read = read_system_image(cx);
+            cx.spawn(async move |this, cx| {
+                let signature = read.await.as_ref().map(signature);
+                let _ = this.update(cx, |this, _| {
+                    if let Some(copied) = this.clipboard.as_mut().filter(|c| c.reading == reading) {
+                        copied.signature = signature;
+                        copied.reading = 0;
+                    }
+                });
+            })
+            .detach();
+        }
         if cut {
             sharex_pixel_editor::commands::clear(&mut self.editor, tr(s::Command_Cut));
         } else {
@@ -115,8 +164,24 @@ impl PixelEditorWindow {
     /// `Paste`: the editor's own copy while the system clipboard still holds it (exact pixels, back where they came
     /// from when they fit), else the system clipboard's image centred; as moved pixels on the active layer, or on a new
     /// layer (`new_layer`, or when the active layer isn't a pixel layer). Without a sprite it opens as a new one.
+    ///
+    /// The clipboard is read on background threads; the paste then applies on the UI thread, unless the window is gone.
     pub(crate) fn paste(&mut self, new_layer: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let system = system_image(cx);
+        let read = read_system_image(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            // The signature of the copy before this paste, which the paste compares the clipboard's image with.
+            let started = std::time::Instant::now();
+            while this.read_with(cx, |this, _| this.clipboard.as_ref().is_some_and(|c| c.reading != 0)).unwrap_or(false) && started.elapsed() < SIGNATURE_WAIT {
+                cx.background_executor().timer(std::time::Duration::from_millis(10)).await;
+            }
+            let system = read.await;
+            let _ = this.update_in(cx, |this, window, cx| this.paste_image(system, new_layer, window, cx));
+        })
+        .detach();
+    }
+
+    /// [`paste`](Self::paste) once the system clipboard's image (if any) is read.
+    fn paste_image(&mut self, system: Option<PixelBuffer>, new_layer: bool, window: &mut Window, cx: &mut Context<Self>) {
         let own = self.clipboard.as_ref().filter(|c| system.as_ref().is_none_or(|s| c.signature == Some(signature(s))));
         let (image, origin) = match (own, system) {
             (Some(own), _) => (own.image.clone(), Some(own.origin)),
@@ -141,12 +206,18 @@ impl PixelEditorWindow {
         self.after_tool(cx);
     }
 
-    /// `NewFromClipboard`: the system clipboard's image as a new sprite, or a message when it has none.
+    /// `NewFromClipboard`: the system clipboard's image as a new sprite, or a message when it has none. The clipboard
+    /// is read on background threads; the sprite opens on the UI thread, unless the window is gone.
     pub(crate) fn new_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match system_image(cx) {
-            Some(image) => self.open_clipboard_image(image, window, cx),
-            None => self.show_message(tr(s::Message_ClipboardEmpty).to_owned(), window, cx),
-        }
+        let read = read_system_image(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let image = read.await;
+            let _ = this.update_in(cx, |this, window, cx| match image {
+                Some(image) => this.open_clipboard_image(image, window, cx),
+                None => this.show_message(tr(s::Message_ClipboardEmpty).to_owned(), window, cx),
+            });
+        })
+        .detach();
     }
 
     /// `OpenBitmap`: an image as a new sprite titled "Clipboard", changed; too large an image is refused.

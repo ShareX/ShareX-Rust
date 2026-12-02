@@ -61,3 +61,46 @@ pub fn copy_image_from_file(path: &Path) -> anyhow::Result<()> {
 pub fn copy_text_from_file(path: &Path) -> anyhow::Result<()> {
     copy_text(&std::fs::read_to_string(path)?)
 }
+
+/// The image formats the clipboard is read in by MIME type, best first: arboard reads only PNG, so a JPEG or WebP
+/// offer needs its own read.
+const IMAGE_MIME_TYPES: [&str; 3] = ["image/png", "image/jpeg", "image/webp"];
+
+/// The MIME type to read an image from among the `offered` ones: PNG, else JPEG, else WebP; `None` when the offer has
+/// no image in one of those (matched without regard to case, as MIME types are).
+pub fn pick_image_mime<I, S>(offered: I) -> Option<&'static str>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let offered: Vec<String> = offered.into_iter().map(|m| m.as_ref().trim().to_ascii_lowercase()).collect();
+    IMAGE_MIME_TYPES.into_iter().find(|wanted| offered.iter().any(|m| m == wanted))
+}
+
+/// The clipboard's image, read by its image MIME type where the platform's clipboard offers one arboard cannot read
+/// (a JPEG or WebP beside text, with no PNG or file list). Wayland only, through the data-control protocol; `None`
+/// elsewhere, without the protocol, or without such an image. It blocks while the clipboard's owner writes the data,
+/// so call it off the UI thread.
+pub fn read_image_by_mime() -> Option<image::RgbaImage> {
+    let bytes = crate::sys::read_clipboard_image_bytes()?;
+    image::load_from_memory(&bytes).ok().map(|i| i.to_rgba8())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_image_mime_is_png_then_jpeg_then_webp() {
+        assert_eq!(pick_image_mime(["text/plain;charset=utf-8", "image/webp", "image/jpeg", "image/png"]), Some("image/png"));
+        assert_eq!(pick_image_mime(["text/plain", "image/webp", "image/jpeg"]), Some("image/jpeg"));
+        assert_eq!(pick_image_mime(["UTF8_STRING", "image/webp"]), Some("image/webp"));
+        assert_eq!(pick_image_mime(["IMAGE/JPEG "]), Some("image/jpeg"));
+    }
+
+    #[test]
+    fn an_offer_without_those_images_has_none() {
+        assert_eq!(pick_image_mime(Vec::<String>::new()), None);
+        assert_eq!(pick_image_mime(["text/plain", "text/uri-list", "image/gif", "image/bmp"]), None);
+    }
+}

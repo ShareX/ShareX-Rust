@@ -8736,6 +8736,7 @@ dependencies = [
  "sharex-l10n",
  "uuid",
  "windows-sys 0.61.2",
+ "wl-clipboard-rs",
  "zip",
 ]
 

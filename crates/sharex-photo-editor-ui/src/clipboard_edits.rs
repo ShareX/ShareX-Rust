@@ -23,13 +23,21 @@ struct Clip {
     image: Option<Pixmap>,
     origin: PointI,
     layers: Option<Vec<Layer>>,
-    /// The system clipboard's image signature right after the copy; 0 when it couldn't be read.
+    /// The system clipboard's image signature right after the copy; 0 when it couldn't be read, or isn't yet.
     signature: u64,
+    /// Which copy's signature is still being read off the UI thread (`0`: none); a paste waits for it.
+    reading: u64,
 }
 
 thread_local! {
     static CLIP: RefCell<Clip> = RefCell::new(Clip::default());
+    /// The number of the last copy, so a signature read for an earlier one is dropped.
+    static COPIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
+
+/// The longest a paste waits for the signature of the copy before it: the read is of our own clipboard contents, so
+/// it takes milliseconds, and a stuck one must not hold the paste for good.
+const SIGNATURE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `ClipboardSignature`'s parts: the size and the middle pixel.
 pub(crate) fn signature(width: u32, height: u32, middle: [u8; 4]) -> u64 {
@@ -39,10 +47,28 @@ pub(crate) fn signature(width: u32, height: u32, middle: [u8; 4]) -> u64 {
     h.finish().max(1)
 }
 
-/// The system clipboard's image (straight RGBA), if it holds one (`TryGetClipboardImage`).
+/// The system clipboard's image (straight RGBA), if it holds one (`TryGetClipboardImage`): arboard's, else on Wayland
+/// the one in a format arboard can't read. It blocks while the clipboard's owner transfers the data (a Wayland owner
+/// that keeps the pipe open stalls it), so it runs off the UI thread ([`read_system_image`]).
 fn system_image() -> Option<image::RgbaImage> {
-    let image = arboard::Clipboard::new().ok()?.get_image().ok()?;
-    image::RgbaImage::from_raw(image.width as u32, image.height as u32, image.bytes.into_owned())
+    arboard::Clipboard::new()
+        .ok()
+        .and_then(|mut c| c.get_image().ok())
+        .and_then(|i| image::RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()))
+        .or_else(sharex_core::clipboard::read_image_by_mime)
+}
+
+/// [`system_image`] on a background thread: the UI thread applies the result when it is awaited.
+pub(crate) fn read_system_image(cx: &gpui::App) -> gpui::Task<Option<image::RgbaImage>> {
+    cx.background_executor().spawn(async { system_image() })
+}
+
+/// Waits until the signature of the last copy is read (see [`Clip::reading`]), for at most [`SIGNATURE_WAIT`].
+async fn signature_settled(executor: &gpui::BackgroundExecutor) {
+    let started = std::time::Instant::now();
+    while CLIP.with(|c| c.borrow().reading != 0) && started.elapsed() < SIGNATURE_WAIT {
+        executor.timer(std::time::Duration::from_millis(10)).await;
+    }
 }
 
 fn image_signature(image: &image::RgbaImage) -> u64 {
@@ -124,15 +150,31 @@ impl PhotoEditorWindow {
                 None => surface::crop(raster.surface.pixmap(), RectI::from_xywh(bounds.left - raster.offset.x, bounds.top - raster.offset.y, bounds.width(), bounds.height())),
             }
         };
-        // `ClipboardHelpers.CopyImage`, then the signature of what the system now holds (0 when that failed).
-        let signature = match sharex_core::clipboard::copy_image(&to_image(&copy)) {
-            Ok(()) => system_image().map_or(0, |image| image_signature(&image)),
-            Err(e) => {
-                log::warn!("Photo editor: copying to the clipboard failed: {e:#}");
-                0
-            }
-        };
-        CLIP.with(|c| *c.borrow_mut() = Clip { image: Some(copy), origin: PointI::new(bounds.left, bounds.top), layers, signature });
+        // `ClipboardHelpers.CopyImage`, then the signature of what the system now holds (0 when that failed), read
+        // off the UI thread: a paste waits for it.
+        let copied = sharex_core::clipboard::copy_image(&to_image(&copy));
+        if let Err(e) = &copied {
+            log::warn!("Photo editor: copying to the clipboard failed: {e:#}");
+        }
+        let number = COPIES.get() + 1;
+        COPIES.set(number);
+        let reading = if copied.is_ok() { number } else { 0 };
+        CLIP.with(|c| *c.borrow_mut() = Clip { image: Some(copy), origin: PointI::new(bounds.left, bounds.top), layers, signature: 0, reading });
+        if reading != 0 {
+            let read = read_system_image(cx);
+            // Not tied to this window: the copy stands after the window closes, and so does its signature.
+            cx.spawn(async move |_, _| {
+                let signature = read.await.map_or(0, |image| image_signature(&image));
+                CLIP.with(|c| {
+                    let mut c = c.borrow_mut();
+                    if c.reading == reading {
+                        c.signature = signature;
+                        c.reading = 0;
+                    }
+                });
+            })
+            .detach();
+        }
         if cut {
             self.clear("edit.cut", window, cx);
         }
@@ -141,8 +183,20 @@ impl PhotoEditorWindow {
     /// `Paste`: the editor's copy while the system clipboard still holds it (with its layers then), else the system's
     /// image; as a new document when none is open, as layers, into a frame, or as a new pixel layer centred on the
     /// selection or canvas (or where it was copied from, in place), masked by the selection for Paste Into.
+    ///
+    /// The clipboard is read on a background thread; the paste then applies on the UI thread, unless the window is gone.
     pub(crate) fn paste(&mut self, in_place: bool, into: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let system = system_image();
+        let read = read_system_image(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            signature_settled(cx.background_executor()).await;
+            let system = read.await;
+            let _ = this.update_in(cx, |this, window, cx| this.paste_image(system, in_place, into, window, cx));
+        })
+        .detach();
+    }
+
+    /// [`paste`](Self::paste) once the system clipboard's image (if any) is read.
+    fn paste_image(&mut self, system: Option<image::RgbaImage>, in_place: bool, into: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ours = CLIP.with(|c| {
             let c = c.borrow();
             let still_ours = c.image.is_some() && system.as_ref().is_none_or(|s| image_signature(s) == c.signature);
