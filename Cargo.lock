@@ -8723,6 +8723,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "async-channel",
  "chrono",
  "chrono-tz",
  "dirs 6.0.0",

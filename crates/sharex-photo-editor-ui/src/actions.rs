@@ -550,12 +550,19 @@ impl PhotoEditorWindow {
     /// `NewFromClipboard`: the clipboard's image as a new document titled "Clipboard", or a message when it has none.
     /// The clipboard is read on a background thread; the document opens on the UI thread, unless the window is gone.
     fn new_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let read = crate::clipboard_edits::read_system_image(cx);
+        // It lands only if no newer paste or New from Clipboard began meanwhile.
+        self.clipboard_request += 1;
+        let request = self.clipboard_request;
         cx.spawn_in(window, async move |this, cx| {
-            let image = read.await;
-            let _ = this.update_in(cx, |this, window, cx| match image {
-                Some(image) => this.open_image(image, Some(tr(s::EditorCommands_Clipboard).to_string()), window, cx),
-                None => this.show_message(tr(s::EditorCommands_ClipboardHasNoImage).to_string(), window, cx),
+            let image = crate::clipboard_edits::read_system_image().await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !sharex_core::clipboard_read::is_current(request, this.clipboard_request, &(), &()) {
+                    return;
+                }
+                match image {
+                    Some(image) => this.open_image(image, Some(tr(s::EditorCommands_Clipboard).to_string()), window, cx),
+                    None => this.show_message(tr(s::EditorCommands_ClipboardHasNoImage).to_string(), window, cx),
+                }
             });
         })
         .detach();

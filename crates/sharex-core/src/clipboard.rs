@@ -80,10 +80,10 @@ where
 /// The clipboard's image, read by its image MIME type where the platform's clipboard offers one arboard cannot read
 /// (a JPEG or WebP beside text, with no PNG or file list). Wayland only, through the data-control protocol; `None`
 /// elsewhere, without the protocol, or without such an image. It blocks while the clipboard's owner writes the data,
-/// so call it off the UI thread.
+/// so call it through [`crate::clipboard_read::read_bounded`], off the UI thread.
 pub fn read_image_by_mime() -> Option<image::RgbaImage> {
     let bytes = crate::sys::read_clipboard_image_bytes()?;
-    image::load_from_memory(&bytes).ok().map(|i| i.to_rgba8())
+    crate::clipboard_read::decode_limited(&bytes)
 }
 
 #[cfg(test)]
