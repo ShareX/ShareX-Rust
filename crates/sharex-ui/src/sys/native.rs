@@ -375,7 +375,7 @@ pub fn pointer_and_left_button() -> Option<((i32, i32), bool)> {
 }
 
 /// Moves a window ShareX places itself to `origin` (desktop pixels, its frame's top left) for one step of a drag: on
-/// X11 a bare move request, waited for briefly, which leaves the size and the hints alone; elsewhere
+/// X11 a bare move request, not waited for, which leaves the size and the hints alone; elsewhere
 /// [`set_placed_window_rect`] at its present size. End a drag with [`set_placed_window_rect`], which waits for the
 /// window to get there.
 pub fn move_placed_window(window: &mut Window, origin: (i32, i32), cx: &mut App) {

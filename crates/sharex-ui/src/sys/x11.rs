@@ -286,19 +286,14 @@ pub fn pointer() -> Option<((i32, i32), bool)> {
     Some(((reply.root_x as i32, reply.root_y as i32), reply.mask.contains(x11rb::protocol::xproto::KeyButMask::BUTTON1)))
 }
 
-/// Moves the window's frame to `(x, y)` (desktop pixels) without changing its hints or size, for the steps of a drag:
-/// waited for up to 10 ms only (not [`set_window_rect`]'s 50), so a window manager that lags behind the pointer holds up
-/// the next step only that long. Returns whether the window is an X window.
+/// Moves the window's frame to `(x, y)` (desktop pixels) without changing its hints or size and without waiting for the
+/// window manager, for the steps of a drag, which may come faster than it follows. Returns whether the window is an X
+/// window.
 pub fn move_window(window: &Window, (left, top): (i32, i32)) -> bool {
     let Some((x, id)) = target(window) else { return false };
     // With `NorthWest` gravity the frame's top left goes where the client asks to be (ICCCM 4.1.2.3).
     if x.conn.configure_window(id, &ConfigureWindowAux::new().x(left).y(top)).is_err() || x.conn.flush().is_err() {
         log::warn!("moving X window {id:#x} failed");
-        return true;
-    }
-    let until = Instant::now() + Duration::from_millis(10);
-    while rect_of(x, id).is_some_and(|(l, t, _, _)| (l, t) != (left, top)) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(1));
     }
     true
 }

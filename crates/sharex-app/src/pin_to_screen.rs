@@ -99,8 +99,9 @@ pub fn dragged_origin(pointer: (i32, i32), grip: (i32, i32)) -> (i32, i32) {
     (pointer.0 - grip.0, pointer.1 - grip.1)
 }
 
-/// Where a dragged window ends when the button goes up at `released` on the window (window pixels) while it is at
-/// `origin`: moved by what is left between the grip and the release, so the image ends held where it was pressed.
+/// Where a dragged window that hasn't moved yet ends when the button goes up at `released` on the window (window
+/// pixels) while it is at `origin`: moved by what is left between the grip and the release, so the image ends held
+/// where it was pressed.
 pub fn released_origin(origin: (i32, i32), grip: (i32, i32), released: (i32, i32)) -> (i32, i32) {
     (origin.0 + released.0 - grip.0, origin.1 + released.1 - grip.1)
 }
@@ -424,7 +425,7 @@ impl PinnedImage {
     ///
     /// Each step follows the pointer as the X server has it now, while it still has the button down: an event can be
     /// handled after the window moved, so its own position, relative to the window, would be off by that move. Once the
-    /// button is up the release ends it ([`Self::on_any_left_up`]). The steps are bare moves, waited for briefly.
+    /// button is up the release ends it ([`Self::on_any_left_up`]). The steps are bare moves, not waited for.
     fn on_any_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.as_mut() else { return };
         if e.pressed_button != Some(MouseButton::Left) {
@@ -441,13 +442,14 @@ impl PinnedImage {
         sharex_ui::native::move_placed_window(window, origin, cx);
     }
 
-    /// X11: the left button went up anywhere in the window, which ends a drag where the release was: the window is where
-    /// the last step put it, so the release's own position on the window says what is left (a quick drag's only move may
-    /// come after it). A click that didn't move leaves the window where it is. The last move is waited for, so the arrow
-    /// keys and scaling read the window's place.
+    /// X11: the left button went up anywhere in the window, which ends a drag. One that moved ends where its last step
+    /// put it, asked for again and waited for, so the arrow keys and scaling read the window's place: the release's own
+    /// position on the window can't be trusted then, as the window manager may not have moved the window there yet when
+    /// it was made. One that didn't move (a quick drag whose only move came after the release) ends by what is left
+    /// between the grip and the release on the window, which hasn't moved; a click leaves it where it is.
     fn on_any_left_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else { return };
-        let (x, y) = released_origin(drag.origin, drag.grip, window_pixels(e.position, window.scale_factor()));
+        let (x, y) = if drag.moved { drag.origin } else { released_origin(drag.origin, drag.grip, window_pixels(e.position, window.scale_factor())) };
         if drag.moved || (x, y) != drag.origin {
             let (w, h) = self.window_size(window.scale_factor());
             crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
@@ -1003,7 +1005,7 @@ mod tests {
         assert_eq!(dragged_origin((-20, 300), (5, 5)), (-25, 295));
         // Released 3 px right of the grip with the window not moved yet (a quick drag): 3 px right.
         assert_eq!(released_origin((1389, 681), (212, 162), (215, 162)), (1392, 681));
-        // Released on the grip (a click, or a drag whose last step got there): where it is.
+        // Released on the grip (a click): where it is.
         assert_eq!(released_origin((1389, 681), (212, 162), (212, 162)), (1389, 681));
     }
 
