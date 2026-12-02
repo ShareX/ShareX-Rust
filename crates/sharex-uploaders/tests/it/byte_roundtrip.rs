@@ -96,7 +96,8 @@ fn uploaders_save_bytes(name: &str, config: &mut UploadersConfig) -> Vec<u8> {
     config.save(&path, None).unwrap();
     let bytes = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_file(&path);
-    bytes
+    // The values C# saves encrypted are encrypted again on Windows; the layout is what is compared here.
+    crate::protected::decrypted(&String::from_utf8(bytes).unwrap()).into_bytes()
 }
 
 /// The first line on which the fixture and the saved bytes differ: its 1-based number, the fixture
