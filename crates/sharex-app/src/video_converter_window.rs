@@ -433,8 +433,8 @@ impl VideoConverterWindow {
             .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().disabled(!enabled), tr(t::VideoConverterWindow_Target_bitrate)).text_center(), &state)))
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(sharex_ui::form::spin_button(SharedString::from(format!("vc-bitrate-up")), true, can_up, p, step(true)))
-                    .child(sharex_ui::form::spin_button(SharedString::from(format!("vc-bitrate-down")), false, can_down, p, step(false))),
+                    .child(sharex_ui::form::spin_button("vc-bitrate-up", true, can_up, p, step(true)))
+                    .child(sharex_ui::form::spin_button("vc-bitrate-down", false, can_down, p, step(false))),
             )
             .into_any_element()
     }

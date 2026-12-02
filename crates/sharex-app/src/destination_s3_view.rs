@@ -22,7 +22,7 @@ use sharex_theme::Palette;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::fields::by_value;
 use sharex_ui::form::{check_box, combo_box, combo_list, compact_button, text_box_frame, text_box_frame_for};
-use sharex_ui::{hsla, icon};
+use sharex_ui::hsla;
 use sharex_uploaders::config::{AmazonS3Settings, AmazonS3StorageClass};
 use sharex_uploaders::s3::{S3_ENDPOINTS, s3_endpoint_for, s3_preview_url_at};
 use std::rc::Rc;

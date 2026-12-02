@@ -608,8 +608,10 @@ impl ImageEffectsWindow {
                     let on = if up { value < NUMBER_LIMIT } else { value > -NUMBER_LIMIT };
                     sharex_ui::form::spin_button(SharedString::from(format!("effects-num-{row}-{suffix}")), up, on, p, cx.listener(move |this, _, window, cx| this.step(row, up, window, cx)))
                 };
+                // `MinHeight="40"`: a definite height, which the spinner's buttons fill.
                 fields::text_box(p)
                     .flex_1()
+                    .h(px(40.0))
                     .pr(px(0.0))
                     .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&editor.inputs[0]), name), &editor.inputs[0])))
                     .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", true)).child(spin("down", false)))

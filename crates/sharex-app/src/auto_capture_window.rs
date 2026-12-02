@@ -462,8 +462,8 @@ impl AutoCaptureWindow {
             )
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(sharex_ui::form::spin_button(SharedString::from(format!("auto-repeat-up")), true, can_up, p, step(true)))
-                    .child(sharex_ui::form::spin_button(SharedString::from(format!("auto-repeat-down")), false, can_down, p, step(false))),
+                    .child(sharex_ui::form::spin_button("auto-repeat-up", true, can_up, p, step(true)))
+                    .child(sharex_ui::form::spin_button("auto-repeat-down", false, can_down, p, step(false))),
             )
             .into_any_element()
     }

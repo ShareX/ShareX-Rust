@@ -26,7 +26,7 @@ use image::RgbaImage;
 use sharex_icons::app as i;
 use sharex_l10n::{helpers as h, tr};
 use sharex_theme::{Palette, Rgba8};
-use sharex_ui::controls::{ButtonContent};
+use sharex_ui::controls::ButtonContent;
 use sharex_ui::size_to_content::{fit_window, measure, Fit, Placement};
 use sharex_ui::window_place::OwnerPlace;
 use sharex_ui::{hsla, icon, Theme};

@@ -305,7 +305,8 @@ impl OptionsWindow {
             .items_center()
             .child(div().flex_1().min_w_0().when(field.spinner(), |d| d.mr(px(6.0))).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0(), field.label()).disabled(!enabled), &state)))
             .when(field.spinner(), |d| {
-                d.child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", true, 1)).child(spin("down", false, -1)))
+                // The spinner reaches the frame's right border.
+                d.pr(px(0.0)).child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", true, 1)).child(spin("down", false, -1)))
             })
             .when(!field.spinner(), |d| d.pr(px(8.0)))
             .into_any_element()
