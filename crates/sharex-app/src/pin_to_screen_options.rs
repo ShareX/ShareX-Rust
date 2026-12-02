@@ -159,7 +159,7 @@ pub fn centred_on(owner: (i32, i32, i32, i32), size: (i32, i32), area: Option<(i
 
 /// Opens the options window for `options`, above `owner` (the pinned image, which may be always on top) and centred on
 /// it (`CenterOwner`; `owner_rect` in desktop pixels, on the display `display`); Save hands the changed options to
-/// `on_save`.
+/// `on_save`. Returns the window, once open.
 pub fn show(
     options: PinToScreenOptions,
     owner: Option<crate::platform::Owner>,
@@ -167,7 +167,7 @@ pub fn show(
     display: Option<gpui::DisplayId>,
     on_save: impl Fn(PinToScreenOptions, &mut App) + 'static,
     cx: &mut App,
-) {
+) -> Option<gpui::AnyWindowHandle> {
     // 760x560, MinWidth 700, MinHeight 520, CenterOwner.
     let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, size(px(760.0), px(560.0)), cx);
     let title = SharedString::from(tr(t::PinToScreenOptionsWindow_ShareX_Pin_to_Screen_options));
@@ -200,9 +200,7 @@ pub fn show(
         }
         cx.new(|cx| OptionsWindow::new(options, on_save, window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the Pin to screen options failed: {e:#}");
-    }
+    opened.map(Into::into).map_err(|e| log::error!("opening the Pin to screen options failed: {e:#}")).ok()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

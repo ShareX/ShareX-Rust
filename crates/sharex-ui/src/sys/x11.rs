@@ -153,10 +153,12 @@ pub fn window_rect(window: &Window) -> Option<Rect> {
 }
 
 fn rect_of(x: &X, id: u32) -> Option<Rect> {
+    // The frame first: waiting for it lets the window manager finish taking the window in, which may resize it.
+    let extents = frame_extents(x, id);
     let geometry = x.conn.get_geometry(id).ok()?.reply().ok()?;
     let at = x.conn.translate_coordinates(id, x.root, 0, 0).ok()?.reply().ok()?;
     let client = (at.dst_x as i32, at.dst_y as i32, geometry.width as i32, geometry.height as i32);
-    Some(outer_rect(client, frame_extents(x, id)))
+    Some(outer_rect(client, extents))
 }
 
 /// Moves and sizes the window so its outer rectangle is `rect` (desktop pixels). Its size hints say the place and size

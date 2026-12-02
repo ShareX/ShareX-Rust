@@ -262,7 +262,21 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
             crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
         }
         // The root takes the focus back when a focused toolbar button goes with the toolbar, so the keys still work.
-        cx.new(|cx| PinnedImage { focus: Some(sharex_ui::focus::initial_focus(window, cx)), scaling: window.scale_factor(), ..view })
+        cx.new(|cx| {
+            // While its options are open as a modal dialog, the pin hands its activation to them, as Avalonia's
+            // `ActivateTransientChildIfNeeded` does: i3 raises a clicked pin above its dialog, which the pin's own input
+            // can't reach while the dialog is open (#1184).
+            cx.observe_window_activation(window, |this: &mut PinnedImage, window, cx| {
+                if window.is_window_active()
+                    && let Some(dialog) = this.options_dialog
+                    && dialog.update(cx, |_, window, _| window.activate_window()).is_err()
+                {
+                    this.options_dialog = None;
+                }
+            })
+            .detach();
+            PinnedImage { focus: Some(sharex_ui::focus::initial_focus(window, cx)), scaling: window.scale_factor(), ..view }
+        })
     });
     match opened {
         Ok(handle) => {
@@ -308,6 +322,8 @@ pub struct PinnedImage {
     pending: PendingPlace,
     /// Set when the window is created.
     focus: Option<FocusHandle>,
+    /// The options window, while it is open as a modal dialog (X11, [`sharex_ui::native::owned_dialog_kind`]).
+    options_dialog: Option<gpui::AnyWindowHandle>,
 }
 
 impl PinnedImage {
@@ -329,6 +345,7 @@ impl PinnedImage {
             asked: None,
             pending: PendingPlace::default(),
             focus: None,
+            options_dialog: None,
         };
         view.update_shown(scaling);
         view
@@ -446,18 +463,22 @@ impl PinnedImage {
         let owner_rect = crate::platform::placed_window_rect(window);
         let display = window.display(cx).map(|d| d.id());
         cx.defer(move |cx| {
-            crate::pin_to_screen_options::show(
+            let applied = this.clone();
+            let dialog = crate::pin_to_screen_options::show(
                 options,
                 owner,
                 owner_rect,
                 display,
                 move |options, cx| {
                     let _ = handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |view, cx| view.apply_options(options, window, cx));
+                        let _ = applied.update(cx, |view, cx| view.apply_options(options, window, cx));
                     });
                 },
                 cx,
-            )
+            );
+            if sharex_ui::native::owned_dialog_kind() == gpui::WindowKind::Dialog {
+                let _ = this.update(cx, |view, _| view.options_dialog = dialog);
+            }
         });
     }
 
