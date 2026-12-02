@@ -128,10 +128,9 @@ fn render_children(children: &[&Layer], accumulator: &mut Pixmap, context: &Rend
     }
 }
 
-/// Plain pixel layers (no mask and a mode Skia has) are drawn straight onto the accumulator, which saves a
-/// document-sized bitmap per layer (`TryDrawRasterDirect`).
+/// Plain pixel layers and unmasked/unstyled text layers (no mask, no fill opacity scaling, and a mode Skia has)
+/// are drawn straight onto the accumulator, saving a document-sized bitmap per layer (`TryDrawRasterDirect`).
 fn try_draw_raster_direct(layer: &Layer, accumulator: &mut Pixmap, context: &RenderContext) -> bool {
-    let LayerContent::Raster(raster) = &layer.content else { return false };
     if layer.active_style().is_some() || layer.mask.is_some() && layer.mask_enabled {
         return false;
     }
@@ -139,13 +138,29 @@ fn try_draw_raster_direct(layer: &Layer, accumulator: &mut Pixmap, context: &Ren
         return false;
     }
     let Some(blend) = layer.blend_mode.to_skia() else { return false };
-    let alpha = layer.opacity * layer.fill_opacity;
     let area = context.area;
-    if alpha <= 0.0 || !raster.surface_bounds().intersects_with(area) {
-        return true;
+    match &layer.content {
+        LayerContent::Raster(raster) => {
+            let alpha = layer.opacity * layer.fill_opacity;
+            if alpha <= 0.0 || !raster.surface_bounds().intersects_with(area) {
+                return true;
+            }
+            draw(accumulator, raster.surface.pixmap(), raster.offset.x - area.left, raster.offset.y - area.top, blend, paint_alpha(alpha.clamp(0.0, 1.0)));
+            true
+        }
+        LayerContent::Text(text) if layer.fill_opacity >= 1.0 => {
+            if layer.opacity <= 0.0 {
+                return true;
+            }
+            let (bounds, bitmap) = text.rendered_bitmap();
+            if !bounds.intersects_with(area) {
+                return true;
+            }
+            draw(accumulator, &bitmap, bounds.left - area.left, bounds.top - area.top, blend, paint_alpha(layer.opacity.clamp(0.0, 1.0)));
+            true
+        }
+        _ => false,
     }
-    draw(accumulator, raster.surface.pixmap(), raster.offset.x - area.left, raster.offset.y - area.top, blend, paint_alpha(alpha.clamp(0.0, 1.0)));
-    true
 }
 
 /// Layers clipped to the layer below them: each is cut to that layer's alpha and blended keeping the base's alpha
