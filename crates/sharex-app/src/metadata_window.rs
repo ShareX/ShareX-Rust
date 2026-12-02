@@ -613,10 +613,8 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .py(px(6.0))
         .flex()
         .items_center()
-        .gap(px(8.0))
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
-        .child(sharex_ui::controls::button_icon(icon_key, 14.0, false, enabled, p))
-        .child(text_block(label, cx))
+        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p), text_block(label, cx)))
 }
 
 /// A `TextBlock` inside a button's `StackPanel`: the TextBlock font, not the Inter of a button's own text.

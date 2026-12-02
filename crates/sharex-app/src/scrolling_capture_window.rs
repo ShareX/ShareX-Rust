@@ -863,12 +863,10 @@ fn compact_button(id: &'static str, key: &'static str, label: &'static str, enab
         .min_h(px(34.0))
         .h(px(34.0))
         .py(px(4.0))
-        .gap(px(7.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest))
-        .child(button_icon(key, 13.0, false, enabled, p))
         // A `TextBlock`: ShareX's font, not the button content's.
-        .child(div().text_font(font).child(label))
+        .child(sharex_ui::fields::icon_label(7.0, |size| button_icon(key, size, false, enabled, p), div().text_font(font).child(sharex_ui::rounded_text::rounded_text(label))))
 }
 
 impl Render for ScrollingCaptureWindow {
