@@ -261,6 +261,8 @@ pub struct OcrWindow {
     preview_bounds: Rc<Cell<Bounds<Pixels>>>,
     content_width: Rc<Cell<f32>>,
     result_width: f32,
+    /// The result sheet's height inside its border, for where Avalonia rounds its bottom row's margin (#1087).
+    sheet_height: sharex_ui::layout_round::Measured,
     /// A drag of the splitter: the pointer's x and the result width when it started.
     split_drag: Option<(f32, f32)>,
     last_bounds: Option<gpui::WindowBounds>,
@@ -340,6 +342,7 @@ impl OcrWindow {
             pointer: Pointer::default(),
             preview_bounds: Rc::new(Cell::new(Bounds::default())),
             content_width: Rc::new(Cell::new(0.0)),
+            sheet_height: Default::default(),
             result_width: if options.result_panel_width > 0.0 { (options.result_panel_width as f32).max(MIN_RESULT_WIDTH) } else { DEFAULT_RESULT_WIDTH },
             split_drag: None,
             last_bounds: None,
@@ -1074,7 +1077,7 @@ impl OcrWindow {
         let row = sharex_ui::layout_round::round_up(34.0, scale);
         let gaps = sharex_ui::layout_round::stack(&[row; 3], 2.0, scale).0;
         let switch = |id: &'static str, label: &'static str, on: bool, enabled: bool, f: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>| {
-            form::switch_row(id, label, on, enabled, p, cx.listener(move |this, _, w, cx| f(this, w, cx))).min_h(px(row))
+            form::switch_row_in(row, 13.0, id, label, on, enabled, p, cx.listener(move |this, _, w, cx| f(this, w, cx)))
         };
         let round = |v: f32| px(sharex_ui::layout_round::round(v, scale));
         let options = div()
@@ -1113,7 +1116,17 @@ impl OcrWindow {
             .child(button_icon(i::COPY, 13.0, true, can_use, p))
             .child(tr(t::OCRWindow_Copy_all))
             .when(can_use, |d| d.on_click(cx.listener(|this, _, _, cx| this.copy_text(this.result_text(cx)))));
+        // The bottom row (`StackPanel Margin="16,6,16,16" Spacing="16"`) measures its margins rounded on their own (6px is
+        // 8 device pixels at 125%), but Avalonia puts its content at its slot's start plus 6, rounded halves to even: 7.5
+        // past the row's top at 683 in the reference's 125% window is 690, a pixel less. The row's top is where the Grid
+        // leaves it, the sheet's height less the row's, so where the half pixel goes depends on that height.
+        let (_, bottom_extent) = sharex_ui::layout_round::stack(&[40.0, sharex_ui::layout_round::round_up(42.0, scale)], 16.0, scale);
+        let bottom_height = sharex_ui::layout_round::round(6.0, scale) + bottom_extent + sharex_ui::layout_round::round(16.0, scale);
+        let bottom_top = self.sheet_height.size(0).map(|h| h - bottom_height);
+        let bottom_margin = bottom_top.map(|t| sharex_ui::layout_round::margin_at(t, 6.0, scale)).unwrap_or(6.0);
         sheet(p)
+            .relative()
+            .child(self.sheet_height.probe(0, false))
             .w(px(self.result_width))
             .flex_none()
             .h_full()
@@ -1132,7 +1145,18 @@ impl OcrWindow {
             )
             .child(text_box)
             .child(options)
-            .child(div().pt(px(6.0)).pb(px(16.0)).px(px(16.0)).flex().flex_col().gap(px(16.0)).child(services).child(copy_all))
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(bottom_height))
+                    .pt(px(bottom_margin))
+                    .px(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .child(services)
+                    .child(copy_all),
+            )
             .into_any_element()
     }
 

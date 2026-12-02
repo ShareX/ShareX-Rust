@@ -175,6 +175,11 @@ impl Measured {
             .collect()
     }
 
+    /// Child `index`'s size as measured last frame, if it has been.
+    pub fn size(&self, index: usize) -> Option<f32> {
+        self.0.borrow().get(index).copied().filter(|s| *s >= 0.0)
+    }
+
     /// Gives child `index` a known size instead of a measured one (a fixed column), so it needs no probe.
     pub fn set(&self, index: usize, size: f32) {
         let mut sizes = self.0.borrow_mut();
