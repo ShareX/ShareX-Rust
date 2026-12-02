@@ -206,8 +206,10 @@ fn pipeline_over(d: Pm, color: [u8; 4], aa: u8) -> Pm {
 }
 
 /// The writes of `SkScan::AntiFrameRect` for the rectangle `l`, `t`, `r`, `b` stroked `width` wide, in the order
-/// Skia makes them (`antifilldot8` without the inside, `fillcheckrect`, `innerstrokedot8`).
-fn frame_rect_writes(l: f32, t: f32, r: f32, b: f32, width: f32) -> Vec<Write> {
+/// Skia makes them (`antifilldot8` without the inside, `fillcheckrect`, `innerstrokedot8`), only those on a
+/// `dw` x `dh` device.
+#[allow(clippy::too_many_arguments)]
+fn frame_rect_writes(l: f32, t: f32, r: f32, b: f32, width: f32, dw: i32, dh: i32) -> Vec<Write> {
     type FDot8 = i32;
     let to_fdot8 = |x: f32| (x * 256.0) as FDot8;
     let floor = |x: FDot8| x >> 8;
@@ -217,19 +219,23 @@ fn frame_rect_writes(l: f32, t: f32, r: f32, b: f32, width: f32) -> Vec<Write> {
     let inv_alpha_mul = |a: i32, b: i32| (a + b - mul_div255_round(a as u32, b as u32) as i32) as u8;
     let mut out = Vec::new();
     let v = |out: &mut Vec<Write>, x: i32, y: i32, h: i32, alpha: u8| {
-        for yy in y..y + h {
-            out.push(Write { x, y: yy, alpha, op: Op::V });
+        if x >= 0 && x < dw {
+            for yy in y.max(0)..(y + h).min(dh) {
+                out.push(Write { x, y: yy, alpha, op: Op::V });
+            }
         }
     };
     let run = |out: &mut Vec<Write>, x: i32, y: i32, w: i32, alpha: u8| {
-        for xx in x..x + w {
-            out.push(Write { x: xx, y, alpha, op: Op::Run });
+        if y >= 0 && y < dh {
+            for xx in x.max(0)..(x + w).min(dw) {
+                out.push(Write { x: xx, y, alpha, op: Op::Run });
+            }
         }
     };
     let rect = |out: &mut Vec<Write>, l: i32, t: i32, r: i32, b: i32| {
         if l < r && t < b {
-            for y in t..b {
-                for x in l..r {
+            for y in t.max(0)..b.min(dh) {
+                for x in l.max(0)..r.min(dw) {
                     out.push(Write { x, y, alpha: 255, op: Op::Run });
                 }
             }
@@ -383,15 +389,21 @@ fn round_to_int(x: f32) -> i32 {
     (x + 0.5).floor() as i32
 }
 
-/// `SkBlurMask::BlurRect` with the normal style: the analytic blur of the rectangle `l`, `t`, `r`, `b`, as its mask's
-/// bounds and an A8 image of them, or nothing when the blur is empty.
-fn blur_rect(sigma: f32, l: f32, t: f32, r: f32, b: f32) -> Option<(IntRect, Vec<u8>)> {
+/// The bounds of [`blur_rect`]'s mask (`SkBlurMask::BlurRect` with `kJustComputeBounds_CreateMode`).
+fn blur_rect_bounds(sigma: f32, l: f32, t: f32, r: f32, b: f32) -> Option<IntRect> {
     let profile_size = (6.0 * sigma).ceil() as i32;
     if profile_size <= 0 {
         return None;
     }
     let pad = (profile_size / 2) as f32;
-    let bounds = IntRect::from_ltrb(round_to_int(l - pad), round_to_int(t - pad), round_to_int(r + pad), round_to_int(b + pad))?;
+    IntRect::from_ltrb(round_to_int(l - pad), round_to_int(t - pad), round_to_int(r + pad), round_to_int(b + pad))
+}
+
+/// `SkBlurMask::BlurRect` with the normal style: the analytic blur of the rectangle `l`, `t`, `r`, `b`, as its mask's
+/// bounds and an A8 image of them, or nothing when the blur is empty.
+fn blur_rect(sigma: f32, l: f32, t: f32, r: f32, b: f32) -> Option<(IntRect, Vec<u8>)> {
+    let bounds = blur_rect_bounds(sigma, l, t, r, b)?;
+    let profile_size = (6.0 * sigma).ceil() as i32;
     // `ComputeBlurProfile`, pre-inverted.
     let center = profile_size >> 1;
     let invr = 1.0 / (2.0 * sigma);
@@ -437,7 +449,7 @@ impl Canvas {
             return false;
         }
         let Some(src) = IntRect::from_ltrb(l.floor() as i32, t.floor() as i32, r.ceil() as i32, b.ceil() as i32) else { return true };
-        let Some((outer, _)) = blur_rect(sigma, l, t, r, b) else { return true };
+        let Some(outer) = blur_rect_bounds(sigma, l, t, r, b) else { return true };
         let small_w = outer.width() as i32 - src.width() as i32 + 2;
         let small_h = outer.height() as i32 - src.height() as i32 + 2;
         let (cx, cy) = (small_w, small_h);
@@ -726,7 +738,7 @@ impl Canvas {
         if color[3] == 0 || self.clipped_out() || width.is_nan() || width <= 0.0 {
             return;
         }
-        let writes = frame_rect_writes(l, t, r, b, width);
+        let writes = frame_rect_writes(l, t, r, b, width, self.width as i32, self.height as i32);
         let through_aa_clip = matches!(self.clip, Clip::Aa { .. });
         self.apply(&writes, color, through_aa_clip);
     }
