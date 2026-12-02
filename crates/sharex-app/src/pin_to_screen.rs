@@ -7,7 +7,7 @@ use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::{
     div, img, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, CursorStyle, FocusHandle,
-    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
+    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
     Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations, WindowHandle,
 };
@@ -235,6 +235,8 @@ pub struct PinnedImage {
     /// The scale factor the window was last sized for.
     scaling: f32,
     hovered: bool,
+    /// Where the left button went down on the image (window pixels), while the window hasn't started moving yet.
+    move_from: Option<gpui::Point<gpui::Pixels>>,
     /// Set when the window is created.
     focus: Option<FocusHandle>,
 }
@@ -254,6 +256,7 @@ impl PinnedImage {
             shown_size: (0, 0),
             scaling,
             hovered: false,
+            move_from: None,
             focus: None,
         };
         view.update_shown(scaling);
@@ -387,13 +390,38 @@ impl PinnedImage {
             self.toggle_minimized(window, cx);
             cx.stop_propagation();
         } else {
-            // Left unhandled, so the window's drag area moves it.
-            crate::platform::begin_move_drag(window);
+            // Left unhandled, so the window's drag area moves it on Windows. Elsewhere the move starts once the pointer
+            // moves with the button held ([`Self::on_mouse_move`]).
+            self.move_from = Some(e.position);
         }
+    }
+
+    /// `BeginMoveDrag` where the window manager moves the window (Linux, macOS): asked on the first move with the left
+    /// button held rather than on the press. Asked on the press, a quick click's release can reach ShareX before the
+    /// window manager takes the pointer, which leaves openbox moving the window with the pointer and taking the keys
+    /// until the next click (#1166). The window manager keeps the pointer where it is on the window when the move starts,
+    /// so on X11 the window first follows the pointer's way from the press, and the image stays held where it was pressed.
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.move_from.take() else { return };
+        if e.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        if sharex_ui::native::wm_places_windows(window)
+            && let Some((x, y, w, h)) = crate::platform::placed_window_rect(window)
+        {
+            let scale = window.scale_factor();
+            let (dx, dy) = (f32::from(e.position.x - from.x) * scale, f32::from(e.position.y - from.y) * scale);
+            crate::platform::set_placed_window_rect(window, (x + dx.round() as i32, y + dy.round() as i32, w, h), cx);
+        }
+        crate::platform::begin_move_drag(window);
     }
 
     fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         match e.button {
+            MouseButton::Left => {
+                self.move_from = None;
+                return;
+            }
             MouseButton::Right => window.remove_window(),
             MouseButton::Middle if !self.minimized => self.reset(window, cx),
             _ => return,
@@ -549,6 +577,8 @@ impl Render for PinnedImage {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .child(

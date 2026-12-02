@@ -135,6 +135,10 @@ pub(crate) fn client_request(outer: Rect, (left, right, top, bottom): (i32, i32,
 /// The window's rectangle in desktop pixels, its frame included (as `GetWindowRect` gives it on Windows).
 pub fn window_rect(window: &Window) -> Option<Rect> {
     let (x, id) = target(window)?;
+    rect_of(x, id)
+}
+
+fn rect_of(x: &X, id: u32) -> Option<Rect> {
     let geometry = x.conn.get_geometry(id).ok()?.reply().ok()?;
     let at = x.conn.translate_coordinates(id, x.root, 0, 0).ok()?.reply().ok()?;
     let client = (at.dst_x as i32, at.dst_y as i32, geometry.width as i32, geometry.height as i32);
@@ -143,7 +147,9 @@ pub fn window_rect(window: &Window) -> Option<Rect> {
 
 /// Moves and sizes the window so its outer rectangle is `rect` (desktop pixels). Its size hints say the place and size
 /// were asked for, so a window manager that hasn't placed the window yet puts it there rather than where it would
-/// choose (ICCCM `USPosition`); one that has, moves it as asked. Returns whether the window is an X window.
+/// choose (ICCCM `USPosition`); one that has, moves it as asked. The window manager does that after this returns, so
+/// it waits for the window to get there, up to 50 ms: the next [`window_rect`] (the next arrow key, or a size the app
+/// corrects right after) would read the old place otherwise and undo the move. Returns whether the window is an X window.
 pub fn set_window_rect(window: &Window, rect: Rect) -> bool {
     let Some((x, id)) = target(window) else { return false };
     let (cx, cy, cw, ch) = client_request(rect, frame_extents(x, id));
@@ -155,6 +161,11 @@ pub fn set_window_rect(window: &Window, rect: Rect) -> bool {
         && x.conn.configure_window(id, &ConfigureWindowAux::new().x(cx).y(cy).width(cw as u32).height(ch as u32)).is_ok();
     if !sent || x.conn.flush().is_err() {
         log::warn!("moving X window {id:#x} failed");
+        return true;
+    }
+    let until = Instant::now() + Duration::from_millis(50);
+    while rect_of(x, id).is_some_and(|now| now != rect) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
     }
     true
 }
