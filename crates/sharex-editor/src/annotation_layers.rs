@@ -1,8 +1,8 @@
 //! The annotation layers of the Image Editor and Region Capture canvases.
 //!
 //! When nothing is dragged, all annotations are one CPU-rendered layer. While an annotation is drawn, moved or
-//! resized, the annotations below and above it stay as they were (two cached layers), and only the dragged one is
-//! drawn each frame:
+//! resized, or a text is typed, the annotations below and above it stay as they were (two cached layers), and only the
+//! dragged (or typed) one is drawn each frame:
 //!
 //! - A rectangular blur, pixelate or highlight, and spotlights, are painted by the GPU from a texture of the whole
 //!   image with the effect applied, cut to the shape (`CreateInteractionCacheBitmap`). The texture is made once per
@@ -420,7 +420,9 @@ impl AnnotationLayers {
 
         // A shape only pressed, not yet moved or resized, stays as drawn at rest: an effect drawn from the whole-image
         // copy would look different (a pixelate's cells start at the image's corner, not the shape's).
-        let Some(id) = editor.interacting_id().filter(|id| editor.document.find(*id).is_some() && editor.interaction_changed()) else {
+        // A text being typed is drawn on its own too, so each key draws only that text.
+        let dragged = editor.interacting_id().filter(|id| editor.document.find(*id).is_some() && editor.interaction_changed());
+        let Some(id) = dragged.or_else(|| editor.editing_text().filter(|id| editor.document.find(*id).is_some())) else {
             self.static_key = None;
             drop(&mut self.above, stale);
             if let (Some(bounds), Some(layer)) = (self.scrolled_rest(editor, target), self.below.as_mut()) {
@@ -709,6 +711,32 @@ mod tests {
         e.release(P::new(111.0, 87.0), Modifiers::default());
         layers.update(&mut r, &e, &mut EffectTextures::default(), &t, &mut Vec::new());
         assert!(layers.active.is_none() && layers.active_source.is_none());
+    }
+
+    #[test]
+    fn typing_draws_only_the_text_being_typed() {
+        let mut e = shadowed_editor();
+        draw(&mut e, EditorTool::Rectangle, P::new(10.0, 10.0), P::new(60.0, 60.0));
+        draw(&mut e, EditorTool::Text, P::new(100.0, 100.0), P::new(100.0, 100.0));
+        assert!(e.creating_text().is_some());
+        let (mut layers, mut r, t) = (AnnotationLayers::default(), Renderer::new(), target(600, 450));
+        let typed = |e: &mut Editor, s: &str| {
+            e.set_editing_text(s);
+            let a = e.document.find(e.creating_text().unwrap()).unwrap();
+            let Kind::Text { text, style } = &a.kind else { unreachable!() };
+            let size = sharex_render::text_natural_size(text, style, a.stroke_width);
+            e.size_creating_text(size);
+        };
+        typed(&mut e, "H");
+        layers.update(&mut r, &e, &mut EffectTextures::default(), &t, &mut Vec::new());
+        let below = layers.below.clone().expect("the rectangle under the text");
+        let first = layers.active.clone().expect("the text being typed");
+        typed(&mut e, "Hi");
+        let mut stale = Vec::new();
+        layers.update(&mut r, &e, &mut EffectTextures::default(), &t, &mut stale);
+        assert!(Arc::ptr_eq(&layers.below.as_ref().unwrap().image, &below.image));
+        assert!(!Arc::ptr_eq(&layers.active.as_ref().unwrap().image, &first.image));
+        assert!(stale.iter().all(|i| !Arc::ptr_eq(i, &below.image)));
     }
 
     #[test]

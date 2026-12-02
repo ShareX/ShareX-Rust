@@ -1441,6 +1441,22 @@ mod tests {
         assert!(!e.handles().is_empty());
     }
     #[test]
+    fn a_new_text_grows_with_its_text_while_typed() {
+        let mut e = editor();
+        e.set_tool(EditorTool::Text);
+        draw(&mut e, Point::new(50.0, 40.0), Point::new(20.0, 30.0));
+        let id = e.creating_text().unwrap();
+        e.set_editing_text("Hi");
+        assert!(e.size_creating_text((60.0, 50.0)).content);
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(20.0, 30.0, 80.0, 80.0));
+        assert!(!e.size_creating_text((60.0, 50.0)).any());
+        // Not an existing text being edited.
+        e.finish_text_edit("Hi", |_| (60.0, 50.0));
+        e.begin_text_edit(id);
+        assert!(!e.size_creating_text((10.0, 10.0)).any());
+    }
+
+    #[test]
     fn empty_speech_balloon_stays_and_auto_size_fits_the_text() {
         let mut e = editor();
         e.set_tool(EditorTool::SpeechBalloon);
@@ -1701,6 +1717,21 @@ impl Editor {
         }
         self.selected = Some(id);
         Changes::SELECTION
+    }
+
+    /// Sizes a new text to `(width, height)`, its text's natural size, while it is typed, so it is drawn as it will be
+    /// when committed (the creation text box grows with its text, `CreateCreationTextEditor`).
+    pub fn size_creating_text(&mut self, (width, height): (f32, f32)) -> Changes {
+        let Some(id) = self.creating_text() else { return Changes::NONE };
+        let Some(a) = self.document.find_mut(id) else { return Changes::NONE };
+        let start = Point::new(a.start.x.min(a.end.x), a.start.y.min(a.end.y));
+        let end = Point::new(start.x + width, start.y + height);
+        if a.start == start && a.end == end {
+            return Changes::NONE;
+        }
+        a.start = start;
+        a.end = end;
+        Changes::CONTENT
     }
 
     /// Updates the text while it is typed, so the annotation previews it.
