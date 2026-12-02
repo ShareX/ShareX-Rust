@@ -318,3 +318,17 @@ pub fn wheel_lines_per_notch() -> f32 {
     let ok = unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &mut lines as *mut u32 as _, 0) } != 0;
     if ok && lines > 0 { lines as f32 } else { 3.0 }
 }
+
+/// Whether the taskbar is light (`SystemUsesLightTheme`), which makes the tray's icons black (`TrayIconImage`
+/// reads the same value; a missing value counts as light, as there).
+pub fn light_taskbar() -> Option<bool> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (key, value) = (wide(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("SystemUsesLightTheme"));
+    let mut data = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let result = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut data as *mut u32).cast(), &mut size)
+    };
+    Some(result != 0 || data != 0)
+}

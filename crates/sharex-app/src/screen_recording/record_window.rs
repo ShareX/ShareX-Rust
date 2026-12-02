@@ -3,6 +3,9 @@
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
+use super::record_tray::{RecordTray, RecordTrayCommand, RecordTrayImage, PROGRESS_FILL};
+use crate::tray::ToolTrayIcon;
+use sharex_ui::flyout::FlyoutEntry;
 use super::region_border::{
     match_layer_monitor, monitor_local_border_rect, paint_dashed_rect, BorderAccent, LayerMonitor,
     BORDER_PIXELS, GOLDENROD, RECORDING_RED,
@@ -21,6 +24,7 @@ use sharex_record::PixelRect;
 use sharex_theme::Palette;
 use sharex_ui::cursor::size_all;
 use sharex_ui::{hsla, icon, Theme};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -529,6 +533,12 @@ pub struct ScreenRecordWindow {
     on_actions: SharedOnRecordActions,
     dragging: Option<DragSession>,
     focus: FocusHandle,
+    /// The recording's own tray icon (`_trayIcon`), removed with the window.
+    tray: Option<RecordTrayIcon>,
+    /// What the tray icon should show.
+    tray_state: RecordTray,
+    /// What it shows now.
+    tray_shown: Option<RecordTray>,
 }
 
 #[derive(Clone, Copy)]
@@ -616,6 +626,9 @@ impl ScreenRecordWindow {
                     on_actions: on_actions_layer,
                     dragging: None,
                     focus: cx.focus_handle(),
+                    tray: None,
+                    tray_state: RecordTray::new(),
+                    tray_shown: None,
                 };
                 let initial_tb = record_win.layer_toolbar_bounds(&lm);
                 record_win.last_input_rect = Some(initial_tb);
@@ -650,7 +663,10 @@ impl ScreenRecordWindow {
                 });
                 view
             }) {
-                Ok(handle) => return Ok(handle),
+                Ok(handle) => {
+                    show_tray(handle, cx);
+                    return Ok(handle);
+                }
                 Err(e) if crate::sys::layer_record::unsupported(&e) => {}
                 Err(e) => return Err(e),
             }
@@ -729,6 +745,9 @@ impl ScreenRecordWindow {
                     on_actions,
                     dragging: None,
                     focus,
+                    tray: None,
+                    tray_state: RecordTray::new(),
+                    tray_shown: None,
                 }
             });
 
@@ -747,6 +766,7 @@ impl ScreenRecordWindow {
             });
             view
         })?;
+        show_tray(handle, cx);
         Ok(handle)
     }
 
@@ -763,7 +783,16 @@ impl ScreenRecordWindow {
     }
 
     pub fn pause_resume(&mut self, cx: &mut Context<Self>) {
+        let before = self.state.status;
         let actions = self.state.pause_resume();
+        // The in-process pause and resume end in `UpdateUI`.
+        let after = self.state.status;
+        if before != after
+            && matches!(after, ScreenRecordingStatus::Paused | ScreenRecordingStatus::Recording)
+        {
+            self.tray_state.update_ui(after);
+            self.sync_tray(cx);
+        }
         (self.on_actions)(actions, cx);
         cx.notify();
     }
@@ -775,8 +804,22 @@ impl ScreenRecordWindow {
         cx.notify();
     }
 
+    /// `RequestAbortRecording`: asks in the toolbar first when the task settings say so.
+    pub fn request_abort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let actions = self.state.request_abort();
+        self.reconfigure_geometry(window, cx);
+        if !actions.is_empty() {
+            (self.on_actions)(actions, cx);
+        }
+        cx.notify();
+    }
+
     pub fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let actions = self.state.restart();
+        if !actions.is_empty() {
+            self.tray_state.update_ui(self.state.status);
+            self.sync_tray(cx);
+        }
         self.reconfigure_geometry(window, cx);
         (self.on_actions)(actions, cx);
         cx.notify();
@@ -789,12 +832,8 @@ impl ScreenRecordWindow {
         cx: &mut Context<Self>,
     ) {
         self.state.change_state(state, Instant::now());
-        if state == ScreenRecordState::Encoding {
-            crate::tray::set_tooltip(
-                &format!("ShareX - {}", tr(sc::ScreenRecordForm_StartRecording_Encoding___)),
-                cx,
-            );
-        }
+        self.tray_state.change_state(state, self.state.status);
+        self.sync_tray(cx);
         self.reconfigure_geometry(window, cx);
         cx.notify();
     }
@@ -806,16 +845,115 @@ impl ScreenRecordWindow {
 
     pub fn apply_encoding_progress(&mut self, progress: u8, cx: &mut Context<Self>) {
         self.state.set_encoding_progress(progress);
-        crate::tray::set_tooltip(
-            &format!(
-                "ShareX - {} {}%",
-                tr(sc::ScreenRecordForm_StartRecording_Encoding___),
-                progress.min(100)
-            ),
-            cx,
-        );
+        self.tray_state.change_progress(progress.min(100));
+        self.sync_tray(cx);
         cx.notify();
     }
+
+    /// Runs a tray menu item (`_trayStartItem.Click` and the others).
+    fn run_tray_command(&mut self, command: RecordTrayCommand, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            RecordTrayCommand::StartStop => self.start_stop(cx),
+            RecordTrayCommand::PauseResume => self.pause_resume(cx),
+            RecordTrayCommand::Restart => self.restart(window, cx),
+            RecordTrayCommand::Abort => self.request_abort(window, cx),
+        }
+    }
+
+    /// Shows what [`Self::tray_state`] says on the tray icon: what changed since it was last shown.
+    fn sync_tray(&mut self, cx: &mut Context<Self>) {
+        let Some(tray) = &self.tray else { return };
+        let shown = self.tray_shown.as_ref();
+        let wanted = &self.tray_state;
+        if shown.is_none_or(|s| s.tooltip != wanted.tooltip) {
+            tray.icon.set_tooltip(&wanted.tooltip, cx);
+        }
+        if shown.is_none_or(|s| s.image != wanted.image) {
+            if let Some((key, color)) = wanted.image.app_icon() {
+                if let Some(image) = crate::tray::app_icon_image(key, color, cx) {
+                    tray.icon.set_image(image, cx);
+                }
+            } else if let RecordTrayImage::Progress(progress) = wanted.image {
+                // Drawn off the main thread: the first text loads the system fonts.
+                let size = crate::platform::small_icon_size();
+                let image = cx.background_executor().spawn(async move {
+                    crate::tray::progress_icon(i32::from(progress), size, PROGRESS_FILL)
+                });
+                cx.spawn(async move |this, cx| {
+                    let image = image.await;
+                    let _ = this.update(cx, |this, cx| {
+                        // A newer image may have taken over meanwhile.
+                        if let (Some(tray), Some(image)) = (&this.tray, image)
+                            && this.tray_state.image == RecordTrayImage::Progress(progress)
+                        {
+                            tray.icon.set_image(image, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+        if shown.is_none_or(|s| s.items() != wanted.items()) {
+            *tray.menu.borrow_mut() = wanted.clone();
+            tray.icon.refresh_menu(cx);
+        }
+        self.tray_shown = Some(self.tray_state.clone());
+    }
+
+    /// Removes the tray icon (`Dispose`).
+    pub fn remove_tray(&mut self) {
+        self.tray = None;
+        self.tray_shown = None;
+    }
+}
+
+/// The recording's tray icon and the state its menu is built from.
+struct RecordTrayIcon {
+    icon: ToolTrayIcon,
+    menu: Rc<RefCell<RecordTray>>,
+}
+
+/// The tray menu's entries (`_trayMenu`): no separators, each item as `UpdateUI` and `SetTrayMenuEnabled` left it.
+fn tray_menu_entries(tray: &RecordTray, handle: WindowHandle<ScreenRecordWindow>) -> Vec<FlyoutEntry> {
+    tray.items()
+        .into_iter()
+        .map(|(item, command)| {
+            FlyoutEntry::item(item.label.clone(), item.icon, move |cx| {
+                let _ = handle.update(cx, |view, window, cx| {
+                    // A menu that stayed open while the state moved on runs only what is enabled now.
+                    let enabled = view.tray_state.items().iter().any(|(item, c)| *c == command && item.enabled);
+                    if enabled {
+                        view.run_tray_command(command, window, cx);
+                    }
+                });
+            })
+            .enabled(item.enabled)
+        })
+        .collect()
+}
+
+/// Shows the recording's tray icon next to ShareX's (`_trayIcon.IsVisible = true` in `ChangeState(Waiting)`). A click
+/// starts or stops the recording (`OnTrayIconMouseClick`), a right click opens its menu.
+fn show_tray(handle: WindowHandle<ScreenRecordWindow>, cx: &mut App) {
+    let _ = handle.update(cx, |view, _, cx| {
+        let wanted = view.tray_state.clone();
+        let Some(image) = wanted.image.app_icon().and_then(|(key, color)| crate::tray::app_icon_image(key, color, cx)) else {
+            return;
+        };
+        let menu_state = Rc::new(RefCell::new(wanted.clone()));
+        let shared = menu_state.clone();
+        let menu: crate::tray::ToolMenu = Rc::new(move |_| tray_menu_entries(&shared.borrow(), handle));
+        let on_click = move |cx: &mut App| {
+            let _ = handle.update(cx, |view, _, cx| view.start_stop(cx));
+        };
+        if let Some(icon) = ToolTrayIcon::with_image("screen-recording", image, &wanted.tooltip, on_click, Some(menu), cx) {
+            view.tray = Some(RecordTrayIcon { icon, menu: menu_state });
+            view.tray_shown = Some(wanted);
+        }
+    });
+}
+
+impl ScreenRecordWindow {
 
     fn reconfigure_geometry(&mut self, window: &mut Window, cx: &mut App) {
         let screens = actions_toolbar::screens();
@@ -1207,14 +1345,7 @@ impl Render for ScreenRecordWindow {
                             true,
                             &p,
                         )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let actions = this.state.request_abort();
-                            this.reconfigure_geometry(window, cx);
-                            if !actions.is_empty() {
-                                (this.on_actions)(actions, cx);
-                            }
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, window, cx| this.request_abort(window, cx))),
                     ),
             )
             .into_any_element()
