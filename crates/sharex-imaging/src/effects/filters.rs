@@ -6264,32 +6264,11 @@ fn luminance_contour_lines(source: &RgbaImage, v: &Values) -> RgbaImage {
 // ---------------------------------------------------------------------------------------------------------------------
 // macOS
 
-/// A rounded rectangle path (`SKRoundRect`), the corners quarter circles.
-fn round_rect(rect: Rect, r: f32) -> Option<tiny_skia::Path> {
-    let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
-    if r <= 0.0 {
-        return Some(tiny_skia::PathBuilder::from_rect(rect));
-    }
-    // A quarter circle as one cubic: control points at 0.5523 of the radius.
-    let k = r * (1.0 - 0.552_284_8);
-    let (l, t, rt, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
-    let mut pb = tiny_skia::PathBuilder::new();
-    pb.move_to(l + r, t);
-    pb.line_to(rt - r, t);
-    pb.cubic_to(rt - k, t, rt, t + k, rt, t + r);
-    pb.line_to(rt, b - r);
-    pb.cubic_to(rt, b - k, rt - k, b, rt - r, b);
-    pb.line_to(l + r, b);
-    pb.cubic_to(l + k, b, l, b - k, l, b - r);
-    pb.line_to(l, t + r);
-    pb.cubic_to(l, t + k, l + k, t, l + r, t);
-    pb.close();
-    pb.finish()
-}
 
 /// `MacOSWindowImageEffect.Apply`: the image in a window frame with a title bar, on a canvas grown by the padding
 /// and the shadow.
 fn macos_window(source: &RgbaImage, v: &Values) -> RgbaImage {
+    use sharex_render::sk_path::SkPath;
     const TITLE_BAR: i32 = 38;
     const BUTTON_RADIUS: f32 = 6.0;
     const BUTTON_SPACING: f32 = 20.0;
@@ -6300,36 +6279,40 @@ fn macos_window(source: &RgbaImage, v: &Values) -> RgbaImage {
     let dark = v.bool("dark_mode");
     let (ww, wh) = (source.width() as i32, TITLE_BAR + source.height() as i32);
     let (tw, th) = (ww + padding * 2 + shadow * 2, wh + padding * 2 + shadow * 2);
-    let mut canvas = Pixmap::new(tw as u32, th as u32).expect("non-empty size");
+    // `new SKBitmap(w, h)`: premultiplied whatever the source.
+    let mut canvas = sharex_render::sk_canvas::Canvas::new(tw as u32, th as u32);
     let (wx, wy) = ((padding + shadow) as f32, (padding + shadow) as f32);
-    let Some(window_rect) = Rect::from_xywh(wx, wy, ww as f32, wh as f32) else { return source.clone() };
-    let Some(window) = round_rect(window_rect, corner) else { return source.clone() };
+    let (wwf, whf) = (ww as f32, wh as f32);
+    let mut window = SkPath::new();
+    window.add_round_rect(wx, wy, wx + wwf, wy + whf, corner, corner);
     if shadow > 0 {
-        fill_blurred(&mut canvas, &window, None, [0, 0, 0, 60], shadow as f32 / 2.0);
+        // A round rectangle without radii is drawn as a rectangle (`SkCanvas::onDrawRRect`).
+        if corner > 0.0 {
+            canvas_blurred_fill(&mut canvas, &window, shadow as f32 / 2.0, [0, 0, 0, 60]);
+        } else {
+            canvas_blurred_rect(&mut canvas, wx, wy, wx + wwf, wy + whf, shadow as f32 / 2.0, [0, 0, 0, 60]);
+        }
     }
-    let mut clip = Mask::new(tw as u32, th as u32).expect("non-empty size");
-    clip.fill_path(&window, tiny_skia::FillRule::Winding, true, Transform::identity());
-    let clip = Some(&clip);
-    let id = Transform::identity();
+    let hair = Stroke { width: 1.0, ..Default::default() };
+    canvas.save();
+    canvas.clip_path(&window, FillRule::Winding);
     let (bar, bar_border) = if dark { ([56, 55, 57, 255], [45, 44, 46, 255]) } else { ([232, 232, 232, 255], [208, 208, 208, 255]) };
-    if let Some(r) = Rect::from_xywh(wx, wy, ww as f32, TITLE_BAR as f32) {
-        canvas.fill_rect(r, &paint(bar), id, clip);
-    }
+    let mut r = SkPath::new();
+    r.add_rect(wx, wy, wx + wwf, wy + TITLE_BAR as f32, 0);
+    canvas.fill_path(&r, FillRule::Winding, bar, true);
     let line_y = wy + TITLE_BAR as f32;
-    let mut pb = tiny_skia::PathBuilder::new();
-    pb.move_to(wx, line_y);
-    pb.line_to(wx + ww as f32, line_y);
-    if let Some(line) = pb.finish() {
-        canvas.stroke_path(&line, &paint(bar_border), &tiny_skia::Stroke { width: 1.0, ..Default::default() }, id, clip);
-    }
+    let mut line = SkPath::new();
+    line.move_to(wx, line_y);
+    line.line_to(wx + wwf, line_y);
+    canvas.stroke_path(&line, &hair, bar_border, true);
     let by = wy + TITLE_BAR as f32 / 2.0;
     let bx = wx + BUTTON_LEFT + BUTTON_RADIUS;
     for (i, c) in [[255u8, 95, 87, 255], [255, 189, 46, 255], [39, 201, 63, 255]].into_iter().enumerate() {
-        if let Some(circle) = circle_path(bx + BUTTON_SPACING * i as f32, by, BUTTON_RADIUS) {
-            canvas.fill_path(&circle, &paint(c), tiny_skia::FillRule::Winding, id, clip);
-            let edge = [(c[0] as f32 * 0.8) as u8, (c[1] as f32 * 0.8) as u8, (c[2] as f32 * 0.8) as u8, 200];
-            canvas.stroke_path(&circle, &paint(edge), &tiny_skia::Stroke { width: 0.5, ..Default::default() }, id, clip);
-        }
+        let mut circle = SkPath::new();
+        circle.add_circle(bx + BUTTON_SPACING * i as f32, by, BUTTON_RADIUS);
+        canvas.fill_path(&circle, FillRule::Winding, c, true);
+        let edge = [(c[0] as f32 * 0.8) as u8, (c[1] as f32 * 0.8) as u8, (c[2] as f32 * 0.8) as u8, 200];
+        canvas.stroke_path(&circle, &Stroke { width: 0.5, ..Default::default() }, edge, true);
     }
     let title = v.text("title");
     if !title.trim().is_empty() {
@@ -6339,16 +6322,21 @@ fn macos_window(source: &RgbaImage, v: &Values) -> RgbaImage {
         let width = measure_text(title, "", 13.0, false, false);
         let t = text_path(title, "", 13.0, false, false);
         if let Some(path) = &t.path {
-            let transform = Transform::from_translate(wx + ww as f32 / 2.0 - width / 2.0, text_y - t.baseline);
-            canvas.fill_path(path, &paint(text_color), tiny_skia::FillRule::Winding, transform, clip);
+            let transform = Transform::from_translate(wx + wwf / 2.0 - width / 2.0, text_y - t.baseline);
+            let mask = canvas_clip_mask(&canvas);
+            canvas_pixmap(&mut canvas).fill_path(path, &paint(text_color), FillRule::Winding, transform, mask.as_ref());
         }
     }
-    let src = to_pixmap(source);
-    let pp = tiny_skia::PixmapPaint::default();
-    canvas.draw_pixmap(wx as i32, wy as i32 + TITLE_BAR, src.as_ref(), &pp, id, clip);
+    canvas.draw_image(wx as i32, wy as i32 + TITLE_BAR, source.width(), &skia_pixels(source), straight_store());
+    canvas.restore();
     let border = if dark { [70, 70, 70, 180] } else { [180, 180, 180, 180] };
-    canvas.stroke_path(&window, &paint(border), &tiny_skia::Stroke { width: 1.0, ..Default::default() }, id, None);
-    from_pixmap(&canvas)
+    if corner > 0.0 {
+        canvas.stroke_path(&window, &hair, border, true);
+    } else {
+        // A round rectangle without radii is drawn as a rectangle (`SkDraw::drawRRect`).
+        canvas_stroke_rect(&mut canvas, wx, wy, wwf, whf, 1.0, border);
+    }
+    from_canvas(&canvas)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -7992,6 +7980,7 @@ fn pointillism(source: &RgbaImage, v: &Values) -> RgbaImage {
 // Polaroid frame
 
 fn polaroid_frame(source: &RgbaImage, v: &Values) -> RgbaImage {
+    use sharex_render::sk_path::SkPath;
     let border = v.int("border_size").clamp(5, 100);
     let bottom = v.int("bottom_size").clamp(20, 200);
     let shadow_size = v.int("shadow_size").clamp(0, 60);
@@ -8005,21 +7994,49 @@ fn polaroid_frame(source: &RgbaImage, v: &Values) -> RgbaImage {
     let rotated_height = (polaroid_width as f32 * sin + polaroid_height as f32 * cos).ceil() as i32;
     let canvas_width = rotated_width.max(polaroid_width) + shadow_size * 2 + 20;
     let canvas_height = rotated_height.max(polaroid_height) + shadow_size * 2 + 20;
-    let mut canvas = tiny_skia::Pixmap::new(canvas_width as u32, canvas_height as u32).expect("non-empty size");
+    // `new SKBitmap(w, h)`: premultiplied whatever the source.
+    let mut canvas = sharex_render::sk_canvas::Canvas::new(canvas_width as u32, canvas_height as u32);
     let (cx, cy) = (canvas_width as f32 / 2.0, canvas_height as f32 / 2.0);
     let (pw, ph) = (polaroid_width as f32, polaroid_height as f32);
-    let t = tiny_skia::Transform::from_translate(cx, cy).pre_rotate(rotation).pre_translate(-pw / 2.0, -ph / 2.0);
+    let t = Transform::from_translate(cx, cy).pre_rotate(rotation).pre_translate(-pw / 2.0, -ph / 2.0);
+    // `SkDraw::drawRect` keeps a rectangle a rectangle only while the matrix does (`rectStaysRect`); else it is a
+    // path in device space.
+    let rect_stays_rect = t.kx == 0.0 && t.ky == 0.0;
+    let rect = |x: f32, y: f32, w: f32, h: f32| {
+        let mut p = SkPath::new();
+        p.add_rect(x, y, x + w, y + h, 0);
+        p.transformed(t)
+    };
+    // A 1 px stroke of a rectangle: `SkScan::AntiFrameRect` when it stays a rectangle; under a rotation
+    // `SkDrawTreatAAStrokeAsHairline` measures the width with `fast_len`, which makes it wider than a pixel, so it is
+    // the stroked outline (the rectangle grown and shrunk by half the width) mapped to the device and filled.
+    let frame = |canvas: &mut sharex_render::sk_canvas::Canvas, x: f32, y: f32, w: f32, h: f32, color: Px| {
+        if rect_stays_rect {
+            canvas_stroke_rect(canvas, x + t.tx, y + t.ty, w, h, 1.0, color);
+        } else {
+            let mut p = SkPath::new();
+            p.add_rect(x - 0.5, y - 0.5, x + w + 0.5, y + h + 0.5, 0);
+            p.add_rect(x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5, 0);
+            canvas.fill_path(&p.transformed(t), FillRule::EvenOdd, color, true);
+        }
+    };
     if shadow_size > 0 {
-        if let Some(path) = rect_path(0.0, 0.0, pw, ph) {
-            fill_blurred_transformed(&mut canvas, &path, t, shadow_size as f32 / 2.0, [0, 0, 0, 50]);
+        let sigma = shadow_size as f32 / 2.0;
+        if rect_stays_rect {
+            canvas_blurred_rect(&mut canvas, t.tx, t.ty, t.tx + pw, t.ty + ph, sigma, [0, 0, 0, 50]);
+        } else {
+            canvas_blurred_fill(&mut canvas, &rect(0.0, 0.0, pw, ph), sigma, [0, 0, 0, 50]);
         }
     }
-    if let Some(path) = rect_path(0.0, 0.0, pw, ph) {
-        canvas.fill_path(&path, &paint(v.color("frame_color")), tiny_skia::FillRule::Winding, t, None);
+    canvas.fill_path(&rect(0.0, 0.0, pw, ph), FillRule::Winding, v.color("frame_color"), true);
+    frame(&mut canvas, 0.0, 0.0, pw, ph, [200, 198, 190, 255]);
+    let (bx, by) = (border as f32, border as f32);
+    if rect_stays_rect && (t.tx + bx).fract() == 0.0 && (t.ty + by).fract() == 0.0 {
+        canvas.draw_image((t.tx + bx) as i32, (t.ty + by) as i32, source.width(), &skia_pixels(source), straight_store());
+    } else {
+        draw_pixmap_transformed_mut(&mut canvas_pixmap(&mut canvas), &to_pixmap(source), bx, by, t);
     }
-    stroke_frame(&mut canvas, 0.0, 0.0, pw, ph, 1.0, [200, 198, 190, 255], t);
-    draw_pixmap_transformed(&mut canvas, &to_pixmap(source), border as f32, border as f32, t);
-    stroke_frame(&mut canvas, border as f32, border as f32, sw as f32, sh as f32, 1.0, [180, 175, 165, 100], t);
+    frame(&mut canvas, bx, by, sw as f32, sh as f32, [180, 175, 165, 100]);
     let caption = v.text("caption");
     if !caption.trim().is_empty() {
         let font_size = (bottom as f32 * 0.3).max(12.0);
@@ -8027,10 +8044,10 @@ fn polaroid_frame(source: &RgbaImage, v: &Values) -> RgbaImage {
         let text_x = pw / 2.0 - measure_text(caption, "Segoe Script", font_size, false, false) / 2.0;
         let text_y = (sh + border) as f32 + bottom as f32 / 2.0 + font_size / 3.0;
         if let Some(path) = &text.path {
-            canvas.fill_path(path, &paint([60, 55, 50, 255]), tiny_skia::FillRule::Winding, t.pre_translate(text_x, text_y - text.baseline), None);
+            canvas_pixmap(&mut canvas).fill_path(path, &paint([60, 55, 50, 255]), FillRule::Winding, t.pre_translate(text_x, text_y - text.baseline), None);
         }
     }
-    from_pixmap(&canvas)
+    from_canvas(&canvas)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -10349,57 +10366,8 @@ fn wind_streaks(source: &RgbaImage, v: &Values) -> RgbaImage {
 // ---------------------------------------------------------------------------------------------------------------------
 // Windows 11
 
-/// `SKRoundRect(rect, r, r)` as a path: quarter circles as cubics, a plain rectangle when `r` is 0.
-fn round_rect_xywh(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
-    let rect = Rect::from_xywh(x, y, w, h)?;
-    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
-    if r <= 0.0 {
-        return Some(PathBuilder::from_rect(rect));
-    }
-    const K: f32 = 0.552_284_8;
-    let (l, t, rr, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
-    let mut pb = PathBuilder::new();
-    pb.move_to(l + r, t);
-    pb.line_to(rr - r, t);
-    pb.cubic_to(rr - r + r * K, t, rr, t + r - r * K, rr, t + r);
-    pb.line_to(rr, b - r);
-    pb.cubic_to(rr, b - r + r * K, rr - r + r * K, b, rr - r, b);
-    pb.line_to(l + r, b);
-    pb.cubic_to(l + r - r * K, b, l, b - r + r * K, l, b - r);
-    pb.line_to(l, t + r);
-    pb.cubic_to(l, t + r - r * K, l + r - r * K, t, l + r, t);
-    pb.close();
-    pb.finish()
-}
 
-/// `canvas.DrawLine(x0, y0, x1, y1, paint)` with a stroke of `width` and `cap`.
-#[allow(clippy::too_many_arguments)]
-fn draw_line_capped(target: &mut Pixmap, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, cap: tiny_skia::LineCap, paint: &Paint, mask: Option<&Mask>) {
-    let mut pb = PathBuilder::new();
-    pb.move_to(x0, y0);
-    pb.line_to(x1, y1);
-    if let Some(path) = pb.finish() {
-        let stroke = Stroke { width, line_cap: cap, ..Default::default() };
-        target.stroke_path(&path, paint, &stroke, Transform::identity(), mask);
-    }
-}
 
-/// `canvas.DrawRect` with an antialiased stroke paint of `width` and miter joins: Skia fills the frame between the
-/// rectangle grown and shrunk by half the width (`SkScan::AntiFrameRect`), so even a 1 px stroke covers its corners
-/// (a path stroke that thin would be drawn as a hairline, without them).
-#[allow(clippy::too_many_arguments)]
-fn stroke_rect_frame(target: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, width: f32, paint: &Paint, mask: Option<&Mask>) {
-    let half = width / 2.0;
-    let Some(outer) = Rect::from_xywh(x - half, y - half, w + width, h + width) else { return };
-    let mut pb = PathBuilder::new();
-    pb.push_rect(outer);
-    if let Some(inner) = Rect::from_xywh(x + half, y + half, w - width, h - width) {
-        pb.push_rect(inner);
-    }
-    if let Some(path) = pb.finish() {
-        target.fill_path(&path, paint, tiny_skia::FillRule::EvenOdd, Transform::identity(), mask);
-    }
-}
 
 const TITLE_BAR_HEIGHT: i32 = 32;
 
@@ -10410,27 +10378,47 @@ const BUTTON_HEIGHT: f32 = 32.0;
 const WHITE: Px = [255, 255, 255, 255];
 
 fn windows11(source: &RgbaImage, v: &Values) -> RgbaImage {
+    use sharex_render::sk_path::SkPath;
     let corner = v.int("corner_radius").clamp(0, 16) as f32;
     let shadow = v.int("shadow_size").clamp(0, 60);
     let padding = v.int("padding").clamp(0, 100);
     let dark = v.bool("dark_mode");
     let (ww, wh) = (source.width() as i32, TITLE_BAR_HEIGHT + source.height() as i32);
     let (tw, th) = (ww + padding * 2 + shadow * 2, wh + padding * 2 + shadow * 2);
-    let mut canvas = Pixmap::new(tw as u32, th as u32).expect("non-empty size");
+    // `new SKBitmap(w, h)`: premultiplied whatever the source.
+    let mut canvas = sharex_render::sk_canvas::Canvas::new(tw as u32, th as u32);
     let wx = (padding + shadow) as f32;
     let wy = (padding + shadow) as f32;
     let (wwf, whf) = (ww as f32, wh as f32);
-    let Some(window) = round_rect_xywh(wx, wy, wwf, whf, corner) else { return source.clone() };
+    let mut window = SkPath::new();
+    window.add_round_rect(wx, wy, wx + wwf, wy + whf, corner, corner);
     if shadow > 0 {
-        fill_path_blurred(&mut canvas, &window, [0, 0, 0, 40], shadow as f32 / 2.5, Transform::identity());
+        // A round rectangle without radii is drawn as a rectangle (`SkCanvas::onDrawRRect`).
+        if corner > 0.0 {
+            canvas_blurred_fill(&mut canvas, &window, shadow as f32 / 2.5, [0, 0, 0, 40]);
+        } else {
+            canvas_blurred_rect(&mut canvas, wx, wy, wx + wwf, wy + whf, shadow as f32 / 2.5, [0, 0, 0, 40]);
+        }
     }
-    let mask = clip_path_mask(tw as u32, th as u32, &window);
-    let mask = mask.as_ref();
+    let rect = |x: f32, y: f32, w: f32, h: f32| {
+        let mut p = SkPath::new();
+        p.add_rect(x, y, x + w, y + h, 0);
+        p
+    };
+    let line = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        let mut p = SkPath::new();
+        p.move_to(x0, y0);
+        p.line_to(x1, y1);
+        p
+    };
+    let hair = |cap: LineCap| Stroke { width: 1.0, line_cap: cap, ..Default::default() };
+    canvas.save();
+    canvas.clip_path(&window, FillRule::Winding);
     let title_color: Px = if dark { [32, 32, 32, 255] } else { [243, 243, 243, 255] };
     let tbh = TITLE_BAR_HEIGHT as f32;
-    fill_rect_masked(&mut canvas, wx, wy, wwf, tbh, &paint(title_color), mask);
+    canvas.fill_path(&rect(wx, wy, wwf, tbh), FillRule::Winding, title_color, true);
     let border_color: Px = if dark { [50, 50, 50, 255] } else { [229, 229, 229, 255] };
-    draw_line_capped(&mut canvas, wx, wy + tbh, wx + wwf, wy + tbh, 1.0, LineCap::Butt, &paint(border_color), mask);
+    canvas.stroke_path(&line(wx, wy + tbh, wx + wwf, wy + tbh), &hair(LineCap::Butt), border_color, true);
     let icon_color: Px = if dark { [200, 200, 200, 255] } else { [90, 90, 90, 255] };
     let right = wx + wwf;
     let buttons: [(f32, Px, Px, u8); 3] = [
@@ -10439,18 +10427,15 @@ fn windows11(source: &RgbaImage, v: &Values) -> RgbaImage {
         (right - BUTTON_WIDTH * 3.0, title_color, icon_color, 2),
     ];
     for (x, bg, icon, kind) in buttons {
-        fill_rect_masked(&mut canvas, x, wy, BUTTON_WIDTH, BUTTON_HEIGHT, &paint(bg), mask);
+        canvas.fill_path(&rect(x, wy, BUTTON_WIDTH, BUTTON_HEIGHT), FillRule::Winding, bg, true);
         let (cx, cy, half) = (x + BUTTON_WIDTH / 2.0, wy + BUTTON_HEIGHT / 2.0, 5.0);
-        let p = paint(if kind == 0 { WHITE } else { icon });
         match kind {
             0 => {
-                draw_line_capped(&mut canvas, cx - half, cy - half, cx + half, cy + half, 1.0, LineCap::Round, &p, mask);
-                draw_line_capped(&mut canvas, cx + half, cy - half, cx - half, cy + half, 1.0, LineCap::Round, &p, mask);
+                canvas.stroke_path(&line(cx - half, cy - half, cx + half, cy + half), &hair(LineCap::Round), WHITE, true);
+                canvas.stroke_path(&line(cx + half, cy - half, cx - half, cy + half), &hair(LineCap::Round), WHITE, true);
             }
-            1 => {
-                stroke_rect_frame(&mut canvas, cx - half, cy - half, 10.0, 10.0, 1.0, &p, mask);
-            }
-            _ => draw_line_capped(&mut canvas, cx - half, cy, cx + half, cy, 1.0, LineCap::Round, &p, mask),
+            1 => canvas_stroke_rect(&mut canvas, cx - half, cy - half, 10.0, 10.0, 1.0, icon),
+            _ => canvas.stroke_path(&line(cx - half, cy, cx + half, cy), &hair(LineCap::Round), icon, true),
         }
     }
     let title = v.text("title");
@@ -10459,18 +10444,18 @@ fn windows11(source: &RgbaImage, v: &Values) -> RgbaImage {
         let t = text_path(title, "Segoe UI", 12.0, false, false);
         if let Some(path) = &t.path {
             let (x, y) = (wx + 12.0, wy + tbh / 2.0 + 12.0 / 3.0);
-            canvas.fill_path(path, &paint(text_color), FillRule::Winding, Transform::from_translate(x, y - t.baseline), mask);
+            let mask = canvas_clip_mask(&canvas);
+            canvas_pixmap(&mut canvas).fill_path(path, &paint(text_color), FillRule::Winding, Transform::from_translate(x, y - t.baseline), mask.as_ref());
         }
     }
-    let src = to_pixmap(source);
-    canvas.draw_pixmap(wx as i32, (wy + tbh) as i32, src.as_ref(), &PixmapPaint::default(), Transform::identity(), mask);
+    canvas.draw_image(wx as i32, (wy + tbh) as i32, source.width(), &skia_pixels(source), straight_store());
+    canvas.restore();
     let window_border: Px = if dark { [60, 60, 60, 160] } else { [200, 200, 200, 160] };
     if corner > 0.0 {
-        let stroke = tiny_skia::Stroke { width: 1.0, ..Default::default() };
-        canvas.stroke_path(&window, &paint(window_border), &stroke, Transform::identity(), None);
+        canvas.stroke_path(&window, &hair(LineCap::Butt), window_border, true);
     } else {
         // A round rectangle without radii is drawn as a rectangle (`SkDraw::drawRRect`).
-        stroke_rect_frame(&mut canvas, wx, wy, wwf, whf, 1.0, &paint(window_border), None);
+        canvas_stroke_rect(&mut canvas, wx, wy, wwf, whf, 1.0, window_border);
     }
     if !dark {
         let shader = tiny_skia::LinearGradient::new(
@@ -10480,19 +10465,18 @@ fn windows11(source: &RgbaImage, v: &Values) -> RgbaImage {
             tiny_skia::SpreadMode::Pad,
             Transform::identity(),
         );
-        if let Some(shader) = shader {
+        if let (Some(shader), Some(r)) = (shader, Rect::from_xywh(wx, wy, wwf, 2.0)) {
+            canvas.save();
+            canvas.clip_path(&window, FillRule::Winding);
+            let mask = canvas_clip_mask(&canvas);
             let p = Paint { shader, anti_alias: true, ..Default::default() };
-            fill_rect_masked(&mut canvas, wx, wy, wwf, 2.0, &p, mask);
+            canvas_pixmap(&mut canvas).fill_rect(r, &p, Transform::identity(), mask.as_ref());
+            canvas.restore();
         }
     }
-    from_pixmap(&canvas)
+    from_canvas(&canvas)
 }
 
-fn fill_rect_masked(target: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, paint: &Paint, mask: Option<&Mask>) {
-    if let Some(r) = Rect::from_xywh(x, y, w, h) {
-        target.fill_rect(r, paint, Transform::identity(), mask);
-    }
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Woodcut Print
@@ -10817,17 +10801,42 @@ fn round_stroke(width: f32) -> tiny_skia::Stroke {
     tiny_skia::Stroke { width, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() }
 }
 
-/// `SKCanvas.DrawRect(x, y, w, h, paint)` on a canvas with an antialiased stroke paint of `width` and miter joins:
-/// the frame between the rectangle grown and shrunk by half the width, as `SkScan::AntiFrameRect` covers it, filled
-/// as a path (the canvas has no `AntiFrameRect`, so its edge pixels can round one level apart).
-fn canvas_stroke_rect(canvas: &mut sharex_render::sk_canvas::Canvas, x: f32, y: f32, w: f32, h: f32, width: f32, color: Px) {
-    let r = width / 2.0;
-    let mut p = sharex_render::sk_path::SkPath::new();
-    p.add_rect(x - r, y - r, x + w + r, y + h + r, 0);
-    if w > width && h > width {
-        p.add_rect(x + r, y + r, x + w - r, y + h - r, 0);
+/// `SKCanvas.DrawPath(path, paint)` (and `DrawRoundRect`, `DrawRect`) with a fill paint whose mask filter is
+/// `SKMaskFilter.CreateBlur(Normal, sigma)`: the path's coverage, blurred, then `color` drawn through it.
+fn canvas_blurred_fill(canvas: &mut sharex_render::sk_canvas::Canvas, path: &sharex_render::sk_path::SkPath, sigma: f32, color: Px) {
+    let Some(b) = path.to_path().map(|p| p.bounds()) else { return };
+    let reach = blur_reach(sigma) as i32 + 1;
+    let (mx0, my0) = (b.left().floor() as i32 - reach, b.top().floor() as i32 - reach);
+    let (mw, mh) = ((b.right().ceil() as i32 + reach - mx0).max(1) as u32, (b.bottom().ceil() as i32 + reach - my0).max(1) as u32);
+    let mut mask = sharex_render::scan::fill_sk_path_mask(&path.translated(-mx0 as f32, -my0 as f32), FillRule::Winding, false, true, mw, mh);
+    blur_alpha(&mut mask, mw as usize, mh as usize, sigma, sigma);
+    canvas.fill_mask(mx0, my0, mw, &mask, color);
+}
+
+/// [`canvas_blurred_fill`] of the rectangle `l`, `t`, `r`, `b` (device space): Skia's analytic rectangle blur where it
+/// takes it, else the general one.
+fn canvas_blurred_rect(canvas: &mut sharex_render::sk_canvas::Canvas, l: f32, t: f32, r: f32, b: f32, sigma: f32, color: Px) {
+    if !canvas.fill_rect_blurred(l, t, r, b, sigma, color) {
+        let mut p = sharex_render::sk_path::SkPath::new();
+        p.add_rect(l, t, r, b, 0);
+        canvas_blurred_fill(canvas, &p, sigma, color);
     }
-    canvas.fill_path(&p, FillRule::EvenOdd, color, true);
+}
+
+/// The canvas's clip as a tiny-skia mask, for what is drawn on its pixels with tiny-skia ([`canvas_pixmap`]); none
+/// when the clip covers the whole canvas.
+fn canvas_clip_mask(canvas: &sharex_render::sk_canvas::Canvas) -> Option<Mask> {
+    let coverage = canvas.clip_coverage();
+    if coverage.iter().all(|&c| c == 255) {
+        return None;
+    }
+    Mask::from_vec(coverage, tiny_skia::IntSize::from_wh(canvas.width(), canvas.height())?)
+}
+
+/// `SKCanvas.DrawRect(x, y, w, h, paint)` on a canvas with an antialiased stroke paint of `width` and miter joins
+/// (`SkScan::AntiFrameRect`).
+fn canvas_stroke_rect(canvas: &mut sharex_render::sk_canvas::Canvas, x: f32, y: f32, w: f32, h: f32, width: f32, color: Px) {
+    canvas.frame_rect(x, y, x + w, y + h, width, color);
 }
 
 /// A [`Src`] over a pixel vector.
@@ -11093,6 +11102,11 @@ fn stroke_frame(canvas: &mut tiny_skia::Pixmap, x: f32, y: f32, w: f32, h: f32, 
 
 /// `SKCanvas.DrawBitmap(bitmap, x, y)` under `transform`: the default (nearest) sampling, no antialiasing.
 fn draw_pixmap_transformed(canvas: &mut tiny_skia::Pixmap, src: &tiny_skia::Pixmap, x: f32, y: f32, transform: tiny_skia::Transform) {
+    draw_pixmap_transformed_mut(&mut canvas.as_mut(), src, x, y, transform);
+}
+
+/// [`draw_pixmap_transformed`] onto a pixmap view (a canvas's pixels, [`canvas_pixmap`]).
+fn draw_pixmap_transformed_mut(canvas: &mut tiny_skia::PixmapMut, src: &tiny_skia::Pixmap, x: f32, y: f32, transform: tiny_skia::Transform) {
     let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Nearest, ..Default::default() };
     canvas.draw_pixmap(0, 0, src.as_ref(), &paint, transform.pre_translate(x, y), None);
 }

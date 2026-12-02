@@ -2,12 +2,13 @@
 //! `ScreenRecorderBarWindow`, `ScreenRecordWindow`, `RecordingRegionBorder`).
 
 pub mod manager;
+pub mod record_tray;
 pub mod record_window;
 pub mod region_border;
 pub mod setup_bar;
 
 pub use manager::{
-    abort_recording, is_recording, pause_resume_recording, recording_tray_entries,
+    abort_recording, is_recording, pause_resume_recording,
     start_stop_recording, stop_recording, RecordingSession, RecordingSessionConfig,
     RecordingSessionOutcome,
 };
