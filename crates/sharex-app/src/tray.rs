@@ -334,6 +334,8 @@ mod linux {
         id: usize,
         children: Vec<Node>,
         separator: bool,
+        /// The item's icon as PNG, empty for none.
+        icon: Vec<u8>,
     }
 
     pub struct ShareXTray {
@@ -356,7 +358,7 @@ mod linux {
         entries
             .into_iter()
             .map(|e| match e {
-                FlyoutEntry::Separator => Node { label: String::new(), enabled: false, checked: None, id: 0, children: Vec::new(), separator: true },
+                FlyoutEntry::Separator => Node { label: String::new(), enabled: false, checked: None, id: 0, children: Vec::new(), separator: true, icon: Vec::new() },
                 FlyoutEntry::Item(item) => {
                     let id = actions.len();
                     if let Some(a) = item.action.clone() {
@@ -373,7 +375,7 @@ mod linux {
                         Toggle::CheckBox(c) | Toggle::Radio(c) => Some(c),
                         Toggle::None => None,
                     };
-                    Node { label: item.label.to_string(), enabled: item.enabled, checked, id, children, separator: false }
+                    Node { label: item.label.to_string(), enabled: item.enabled, checked, id, children, separator: false, icon: Vec::new() }
                 }
             })
             .collect()
@@ -413,6 +415,7 @@ mod linux {
                     None => ksni::menu::StandardItem {
                         label: n.label.clone(),
                         enabled: n.enabled,
+                        icon_data: n.icon.clone(),
                         activate: Box::new(move |t: &mut T| t.menu_chosen(id)),
                         ..Default::default()
                     }
@@ -550,12 +553,39 @@ mod linux {
     struct ToolActions(std::collections::HashMap<&'static str, Vec<sharex_ui::flyout::Action>>);
     impl Global for ToolActions {}
 
-    /// A tool's tray menu as menu nodes; their actions are kept for when one is chosen.
+    /// A tool's tray menu as menu nodes, with their icons (the recording's `SetTrayMenuIcon`; ShareX's own tray menu
+    /// has none, as in C#'s `BuildNativeMenu`); their actions are kept for when one is chosen.
     pub fn tool_menu(id: &'static str, entries: Vec<FlyoutEntry>, cx: &mut App) -> Vec<Node> {
+        let icons: Vec<Vec<u8>> = entries
+            .iter()
+            .map(|e| match e {
+                FlyoutEntry::Item(sharex_ui::flyout::FlyoutItem { icon: sharex_ui::flyout::EntryIcon::Key(key), .. }) => {
+                    let theme = sharex_ui::Theme::get(cx);
+                    menu_icon_png(key, theme.icon_pack, theme.palette.is_dark())
+                }
+                _ => Vec::new(),
+            })
+            .collect();
         let mut actions = Vec::new();
-        let nodes = convert(entries, &mut actions, cx);
+        let mut nodes = convert(entries, &mut actions, cx);
+        for (node, icon) in nodes.iter_mut().zip(icons) {
+            node.icon = icon;
+        }
         cx.default_global::<ToolActions>().0.insert(id, actions);
         nodes
+    }
+
+    /// A menu item's icon as dbusmenu `icon-data`: the app icon at 16px, white in the dark theme and black in the light
+    /// one (`SetTrayMenuIcon`, `TrayIconImage.CreateImage`), as PNG.
+    pub(super) fn menu_icon_png(key: &str, pack: sharex_icons::IconPack, dark: bool) -> Vec<u8> {
+        let color = if dark { [255, 255, 255, 255] } else { [0, 0, 0, 255] };
+        let Some(bitmap) = sharex_icons::rasterize(key, pack, dark, color, 16) else { return Vec::new() };
+        let Some(image) = image::RgbaImage::from_raw(bitmap.width, bitmap.height, bitmap.rgba) else { return Vec::new() };
+        let mut png = std::io::Cursor::new(Vec::new());
+        match image.write_to(&mut png, image::ImageFormat::Png) {
+            Ok(()) => png.into_inner(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Changes what a tool's tray icon shows, sent off the main thread as [`set_icon`] does.
@@ -818,5 +848,16 @@ mod tests {
         // The recording's encoding fill.
         let (rgba, _, _) = progress_icon(50, (16, 16), (140, 0, 36)).unwrap();
         assert_eq!(rgba[(14 * 16 + 1) * 4..][..4], [140, 0, 36, 255]);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn tool_menu_icons_are_16px_pngs_in_the_theme_colour() {
+        for (dark, ink) in [(true, [255, 255, 255]), (false, [0, 0, 0])] {
+            let png = linux::menu_icon_png(sharex_icons::app::STOP, sharex_icons::IconPack::Modern, dark);
+            let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap().into_rgba8();
+            assert_eq!(image.dimensions(), (16, 16));
+            assert!(image.pixels().any(|p| p[3] == 255 && p.0[..3] == ink));
+        }
     }
 }
