@@ -58,9 +58,17 @@ fn the_watermark_is_the_inputs_placeholder_and_the_kit_draws_none(cx: &mut gpui:
     let (node, _) = input_node(cx, &state);
     assert_eq!(node.placeholder(), Some(HINT));
 
+    let empty_path = node.path().to_vec();
+
     // With text in the box there is no watermark, and no placeholder (AccessKit would drop it anyway).
     cx.update(|window, cx| state.update(cx, |s, cx| s.set_value("abc123", window, cx)));
     let (node, own) = input_node(cx, &state);
     assert_eq!(node.placeholder(), None);
     assert_eq!(own, "");
+    // The node keeps its identity as the box fills and empties, so a screen reader sees no focus change.
+    assert_eq!(node.path(), empty_path.as_slice(), "the same node with text in the box");
+    cx.update(|window, cx| state.update(cx, |s, cx| s.set_value("", window, cx)));
+    let (node, _) = input_node(cx, &state);
+    assert_eq!(node.placeholder(), Some(HINT));
+    assert_eq!(node.path(), empty_path.as_slice(), "the same node once the box is empty again");
 }

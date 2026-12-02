@@ -649,12 +649,15 @@ impl RenderOnce for WatermarkedInput {
             input = input.text_color(window.text_style().color);
         }
         let watermark = crate::a11y::take_watermark(self.state.entity_id()).filter(|_| self.state.read(cx).value().is_empty());
-        let Some(watermark) = watermark else {
-            return input.into_any_element();
-        };
-        self.state.update(cx, |s, cx| s.set_placeholder(watermark, window, cx));
+        // The `Input` is rendered here whether or not there is a watermark: as a component of its own it would add its
+        // own id scope, and the editor's node would change identity when the box empties or fills.
+        if let Some(watermark) = &watermark {
+            self.state.update(cx, |s, cx| s.set_placeholder(watermark.clone(), window, cx));
+        }
         let element = RenderOnce::render(input, window, cx).into_any_element();
-        self.state.update(cx, |s, cx| s.set_placeholder(SharedString::default(), window, cx));
+        if watermark.is_some() {
+            self.state.update(cx, |s, cx| s.set_placeholder(SharedString::default(), window, cx));
+        }
         element
     }
 }

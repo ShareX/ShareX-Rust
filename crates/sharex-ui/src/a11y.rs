@@ -418,8 +418,9 @@ thread_local! {
 /// Records that the text box of `state` draws `text` as its watermark in this frame. C#'s `TextBox` gives its
 /// `PlaceholderText` to UI Automation as the box's `HelpText` (measured on Avalonia 12, #1136); GPUI Kit's `Input` gives
 /// its placeholder to AccessKit, which makes it the `HelpText` while the box is empty. The watermark is drawn while the
-/// parent view renders, before the box is laid out, so [`take_watermark`] finds it when the box is.
-pub(crate) fn note_watermark(state: gpui::EntityId, text: SharedString) {
+/// parent view renders, before the box is laid out, so [`take_watermark`] finds it when the box is. A box that draws
+/// a watermark of its own instead of [`crate::fields::watermark`] calls this with it while it renders.
+pub fn note_watermark(state: gpui::EntityId, text: SharedString) {
     WATERMARKS.with(|w| w.borrow_mut().insert(state, text));
 }
 
