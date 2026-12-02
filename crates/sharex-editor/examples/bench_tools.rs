@@ -155,4 +155,34 @@ fn main() {
             println!("{:<14} {:>7} {:>9} {:>6.2} ms {:>6.2} ms {:>6.2} ms", format!("{tool:?}"), shadow, resize, moved, scroll, redraw);
         }
     }
+
+    // The frames that start dragging an effect on a 3840 x 2160 screenshot: the press, and the first move, which
+    // waited for the whole-image copy before it was made on a background thread from the press; at once, and 50 ms
+    // after the press.
+    println!();
+    println!("{:<14} {:>9} {:>11} {:>11}", "4K drag start", "press", "first move", "after 50 ms");
+    for (tool, wait) in [EditorTool::Blur, EditorTool::Pixelate, EditorTool::Highlight, EditorTool::Spotlight].into_iter().flat_map(|t| [(t, false), (t, true)]) {
+        let mut e = Editor::new(RgbaImage::from_fn(3840, 2160, |x, y| image::Rgba([(x * 7 % 256) as u8, (y * 3 % 256) as u8, ((x ^ y) % 256) as u8, 255])), EditorOptions::default());
+        let m = Modifiers::default();
+        e.set_tool(tool);
+        e.press(Point::new(300.0, 200.0), m);
+        e.drag(Point::new(1100.0, 700.0), m);
+        e.release(Point::new(1100.0, 700.0), m);
+        let t = LayerTarget { width: 3840, height: 2160, view: View::new(1.0, 0.0, 0.0), origin: point(px(0.0), px(0.0)), scale: 1.0 };
+        let (mut layers, mut r, mut textures, mut stale) = (AnnotationLayers::default(), Renderer::new(), EffectTextures::default(), Vec::new());
+        layers.update(&mut r, &e, &mut textures, &t, &mut stale);
+        let start = Instant::now();
+        e.press(Point::new(700.0, 450.0), m);
+        layers.update(&mut r, &e, &mut textures, &t, &mut stale);
+        let press = start.elapsed().as_secs_f64() * 1000.0;
+        if wait {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let start = Instant::now();
+        e.drag(Point::new(701.0, 451.0), m);
+        layers.update(&mut r, &e, &mut textures, &t, &mut stale);
+        let first = start.elapsed().as_secs_f64() * 1000.0;
+        let (now, later) = if wait { (String::new(), format!("{first:.2} ms")) } else { (format!("{first:.2} ms"), String::new()) };
+        println!("{:<14} {:>6.2} ms {:>11} {:>11}", format!("{tool:?}"), press, now, later);
+    }
 }

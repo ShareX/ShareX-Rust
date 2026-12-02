@@ -126,6 +126,31 @@ impl EffectKey {
 /// How many whole-image effect copies are kept: each is as large as the image.
 const INTERACTION_COPIES: usize = 3;
 
+/// The whole image with the effect `key` applied, as drawn while the effect is dragged (`CreateInteractionCacheBitmap`).
+/// A spotlight's surroundings start from `blurred`, the image already blurred by its blur, when given. It holds no
+/// renderer, so it can be made on another thread.
+pub fn effect_copy(source: &Pixmap, key: EffectKey, blurred: Option<&Pixmap>) -> Pixmap {
+    match key {
+        EffectKey::Blur(sigma) => gaussian_blur(source, sigma as f32 / 100.0),
+        EffectKey::Pixelate(amount) => pixelate(source, amount as f32 / 100.0),
+        EffectKey::Highlight(color) => highlight(source, color),
+        EffectKey::SpotlightOutside { blur, darken } => {
+            let mut p = match blurred {
+                Some(b) => b.clone(),
+                None if blur > 0 => gaussian_blur(source, blur as f32 / 100.0),
+                None => source.clone(),
+            };
+            p.fill_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, p.width() as f32, p.height() as f32).unwrap(), &solid(Rgba8::BLACK.with_alpha(darken)), Transform::identity(), None);
+            p
+        }
+    }
+}
+
+/// The key of a whole-image blur by `sigma`.
+fn blur_key(sigma: f32) -> u32 {
+    (sigma * 100.0) as u32
+}
+
 /// Where and how to draw.
 #[derive(Clone, Copy, Debug)]
 pub struct View {
@@ -238,10 +263,26 @@ impl Renderer {
         self.interacting = id;
     }
 
-    /// The whole image with an effect applied, cached by its settings (`CreateInteractionCacheBitmap`).
-    pub fn effect_copy(&mut self, document: &Document, key: EffectKey) -> Arc<Pixmap> {
-        let source = self.source(&document.image);
-        self.effect_copy_of(&source, key)
+    /// Whether the whole-image copy for `key` is cached, so dragging that effect draws from it without making it.
+    pub fn has_effect_copy(&self, key: EffectKey) -> bool {
+        self.interaction.iter().any(|(k, _)| *k == key)
+    }
+
+    /// The whole image blurred for a spotlight's `blur` (x100), if it was drawn at rest already.
+    pub fn cached_spotlight_blur(&self, blur: u32) -> Option<Arc<Pixmap>> {
+        self.blurred.get(&blur_key(blur as f32 / 100.0)).cloned()
+    }
+
+    /// Hands over a whole-image copy made elsewhere (on a background thread) from `source`. It is dropped when the
+    /// image changed since.
+    pub fn add_effect_copy(&mut self, source: &Arc<Pixmap>, key: EffectKey, copy: Arc<Pixmap>) {
+        if !self.source.as_ref().is_some_and(|(_, p)| Arc::ptr_eq(p, source)) || self.has_effect_copy(key) {
+            return;
+        }
+        if self.interaction.len() >= INTERACTION_COPIES {
+            self.interaction.remove(0);
+        }
+        self.interaction.push((key, copy));
     }
 
     fn effect_copy_of(&mut self, source: &Arc<Pixmap>, key: EffectKey) -> Arc<Pixmap> {
@@ -252,16 +293,11 @@ impl Renderer {
             self.interaction.push(entry);
             return copy;
         }
-        let copy = Arc::new(match key {
-            EffectKey::Blur(sigma) => gaussian_blur(&source, sigma as f32 / 100.0),
-            EffectKey::Pixelate(amount) => pixelate(&source, amount as f32 / 100.0),
-            EffectKey::Highlight(color) => highlight(&source, color),
-            EffectKey::SpotlightOutside { blur, darken } => {
-                let mut p = if blur > 0 { self.blurred(&source, blur as f32 / 100.0).as_ref().clone() } else { source.as_ref().clone() };
-                p.fill_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, p.width() as f32, p.height() as f32).unwrap(), &solid(Rgba8::BLACK.with_alpha(darken)), Transform::identity(), None);
-                p
-            }
-        });
+        let blurred = match key {
+            EffectKey::SpotlightOutside { blur, .. } if blur > 0 => Some(self.blurred(&source, blur as f32 / 100.0)),
+            _ => None,
+        };
+        let copy = Arc::new(effect_copy(&source, key, blurred.as_deref()));
         if self.interaction.len() >= INTERACTION_COPIES {
             self.interaction.remove(0);
         }
@@ -272,7 +308,7 @@ impl Renderer {
     /// The whole image blurred (the spotlight's surroundings). Only the latest strength is kept: each copy is as large as
     /// the image.
     fn blurred(&mut self, source: &Arc<Pixmap>, sigma: f32) -> Arc<Pixmap> {
-        let key = (sigma * 100.0) as u32;
+        let key = blur_key(sigma);
         if !self.blurred.contains_key(&key) {
             self.blurred.clear();
         }
