@@ -74,10 +74,21 @@ impl Measured {
     /// The gaps before children 1 to `count - 1`, [`stack`]'s for the sizes measured last frame; `spacing` itself until
     /// every child has been measured.
     pub fn gaps(&self, count: usize, spacing: f32, scale: f32) -> Vec<f32> {
+        self.gaps_and_trailing(count, spacing, scale).0
+    }
+
+    /// [`Measured::gaps`] and what the panel's rounded-up extent leaves after its last child (a device pixel or
+    /// nothing), which belongs to the panel.
+    fn gaps_and_trailing(&self, count: usize, spacing: f32, scale: f32) -> (Vec<f32>, f32) {
         let sizes = self.0.borrow();
         match sizes.get(..count) {
-            Some(sizes) if sizes.iter().all(|s| *s >= 0.0) => stack(sizes, spacing, scale).0,
-            _ => vec![spacing; count.saturating_sub(1)],
+            Some(sizes) if sizes.iter().all(|s| *s >= 0.0) => {
+                let (gaps, extent) = stack(sizes, spacing, scale);
+                let end = sizes.iter().sum::<f32>() + gaps.iter().sum::<f32>();
+                let trailing = ((extent - end) * scale).round().max(0.0) / scale;
+                (gaps, trailing)
+            }
+            _ => (vec![spacing; count.saturating_sub(1)], 0.0),
         }
     }
 
@@ -86,13 +97,16 @@ impl Measured {
     /// `align_start` (the column's `items_start`). A hidden row that keeps its spacing is an empty child.
     pub fn column(&self, children: Vec<gpui::AnyElement>, spacing: f32, align_start: bool, scale: f32) -> Vec<gpui::AnyElement> {
         use gpui::{IntoElement, ParentElement, Styled};
-        let gaps = self.gaps(children.len(), spacing, scale);
+        let count = children.len();
+        let (gaps, trailing) = self.gaps_and_trailing(count, spacing, scale);
         children
             .into_iter()
             .enumerate()
             .map(|(i, child)| {
                 let gap = if i == 0 { 0.0 } else { gaps.get(i - 1).copied().unwrap_or(spacing) };
-                let wrapper = gpui::div().relative().flex().flex_col().mt(gpui::px(gap));
+                // The panel's rounded-up extent leaves its last device pixel, if any, after the last row.
+                let after = if i + 1 == count { trailing } else { 0.0 };
+                let wrapper = gpui::div().relative().flex().flex_col().mt(gpui::px(gap)).mb(gpui::px(after));
                 let wrapper = if align_start { wrapper.items_start() } else { wrapper };
                 wrapper.child(child).child(self.probe(i, false)).into_any_element()
             })
