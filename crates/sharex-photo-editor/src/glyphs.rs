@@ -334,6 +334,28 @@ struct Strike {
     aliased: bool,
 }
 
+/// Inserts up to `cap` items into `cache`, clearing stale entries once if `cache.len() + count > cap`.
+/// Stops inserting once `cache` reaches `cap` on a new key so large batches cannot bypass the bound.
+pub(crate) fn insert_bounded<K: Eq + std::hash::Hash, V>(
+    cache: &mut HashMap<K, V>,
+    cap: usize,
+    count: usize,
+    items: impl IntoIterator<Item = (K, V)>,
+) {
+    if cap == 0 {
+        return;
+    }
+    if cache.len().saturating_add(count) > cap && !cache.is_empty() {
+        cache.clear();
+    }
+    for (key, value) in items {
+        if cache.len() >= cap && !cache.contains_key(&key) {
+            break;
+        }
+        cache.insert(key, value);
+    }
+}
+
 /// A system strike and what it gave so far: glyph masks (before the pre-blend, which the blit applies for the text
 /// colour), advances and the font metrics, as Skia's strike cache keeps them.
 struct CachedStrike {
@@ -371,14 +393,11 @@ impl CachedStrike {
         }
         if !misses.is_empty() {
             let resolved: Vec<(u16, Option<Arc<Vec<ColorLayer>>>)> = misses.into_iter().map(|g| (g, self.system.color_layers(g).map(Arc::new))).collect();
+            for (g, v) in &resolved {
+                out.insert(*g, v.clone());
+            }
             let mut colors = self.colors.lock().unwrap();
-            if colors.len() + resolved.len() >= MAX_GLYPHS_PER_STRIKE {
-                colors.clear();
-            }
-            for (g, v) in resolved {
-                colors.insert(g, v.clone());
-                out.insert(g, v);
-            }
+            insert_bounded(&mut colors, MAX_GLYPHS_PER_STRIKE, resolved.len(), resolved);
         }
         out
     }
@@ -472,14 +491,16 @@ pub(crate) fn resolve_glyph_indices(face: GlyphFace, chars: impl Iterator<Item =
     }
     if !misses.is_empty() {
         let resolved: Vec<(char, Option<u16>)> = misses.into_iter().map(|c| (c, sys::glyph_index(face, c))).collect();
-        let mut cache = glyph_cache().lock().unwrap();
-        if cache.len() + resolved.len() >= MAX_GLYPHS_PER_STRIKE * 4 {
-            cache.clear();
-        }
-        for (c, g) in resolved {
-            cache.insert((face, c), g);
+        for &(c, g) in &resolved {
             out.insert(c, g);
         }
+        let mut cache = glyph_cache().lock().unwrap();
+        insert_bounded(
+            &mut cache,
+            MAX_GLYPHS_PER_STRIKE * 4,
+            resolved.len(),
+            resolved.into_iter().map(|(c, g)| ((face, c), g)),
+        );
     }
     out
 }
@@ -607,14 +628,11 @@ impl MeasureStrike {
         }
         if !misses.is_empty() {
             let resolved: Vec<(u16, f32)> = misses.into_iter().map(|g| (g, self.cached.system.advance(g).unwrap_or(0.0))).collect();
-            let mut advances = self.cached.advances.lock().unwrap();
-            if advances.len() + resolved.len() >= MAX_GLYPHS_PER_STRIKE {
-                advances.clear();
-            }
-            for (g, a) in resolved {
-                advances.insert(g, a);
+            for &(g, a) in &resolved {
                 out.insert(g, a);
             }
+            let mut advances = self.cached.advances.lock().unwrap();
+            insert_bounded(&mut advances, MAX_GLYPHS_PER_STRIKE, resolved.len(), resolved);
         }
         out
     }
@@ -776,14 +794,16 @@ impl Strike {
                     ((glyph.0, sub.0, sub.1), full_key, made.map(Arc::new))
                 })
                 .collect();
+            for (short, _, made) in &resolved {
+                out.insert(*short, made.clone());
+            }
             let mut glyphs = self.cached.glyphs.lock().unwrap();
-            if glyphs.len() + resolved.len() >= MAX_GLYPHS_PER_STRIKE {
-                glyphs.clear();
-            }
-            for (short, full_key, made) in resolved {
-                glyphs.insert(full_key, made.clone());
-                out.insert(short, made);
-            }
+            insert_bounded(
+                &mut glyphs,
+                MAX_GLYPHS_PER_STRIKE,
+                resolved.len(),
+                resolved.into_iter().map(|(_, full_key, made)| (full_key, made)),
+            );
         }
         out
     }
@@ -1111,5 +1131,25 @@ mod tests {
         let skewed = Matrix::new([20.0, -5.0, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 1.0]);
         assert_eq!(compute_matrices(&skewed.values), Some((20.0, [1.0, 0.0, -0.25, 1.0])));
         assert_eq!(compute_matrices(&Matrix::scale(0.0, 0.0).values), None);
+    }
+
+    #[test]
+    fn insert_bounded_caps_large_batches_and_clears_when_full() {
+        let mut cache = HashMap::new();
+        insert_bounded(&mut cache, 4, 3, [(1, "a"), (2, "b"), (3, "c")]);
+        assert_eq!(cache.len(), 3);
+
+        insert_bounded(&mut cache, 4, 2, [(4, "d"), (5, "e")]);
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.get(&4), Some(&"d"));
+        assert_eq!(cache.get(&5), Some(&"e"));
+
+        insert_bounded(&mut cache, 4, 10, (100..110).map(|k| (k, "overflow")));
+        assert!(cache.len() <= 4);
+        assert_eq!(cache.len(), 4);
+
+        let mut empty = HashMap::new();
+        insert_bounded(&mut empty, 0, 2, [(1, "x"), (2, "y")]);
+        assert!(empty.is_empty());
     }
 }

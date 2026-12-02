@@ -8,7 +8,7 @@
 //! `SKFontManager.Default` where the system's font manager decides it (`crate::sys`): DirectWrite on Windows, and
 //! fontconfig on Linux.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path as FilePath;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -17,7 +17,7 @@ use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 use tiny_skia::{Path, PathBuilder, Stroke};
 
 use crate::geometry::Point;
-use crate::glyphs::{MeasureStrike, PathStrike};
+use crate::glyphs::{MeasureStrike, PathStrike, insert_bounded};
 use crate::sys::{self, GlyphFace, SystemFace};
 
 fn database() -> &'static Database {
@@ -240,6 +240,88 @@ pub struct FontMetrics {
 
 type FaceBytes = (Arc<[u8]>, u32);
 
+const MAX_FACE_CACHE_ENTRIES: usize = 64;
+const MAX_FACE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_FACE_CACHE_SINGLE_BYTES: usize = MAX_FACE_CACHE_BYTES / 2;
+const MAX_GLYPH_PATHS: usize = 2048;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum FaceSourceKey {
+    Path(String),
+    Binary { ptr: usize, len: usize },
+}
+
+/// Bounded LRU byte cache shared across faces backed by the same font file or memory buffer.
+struct FaceByteCache<K> {
+    max_entries: usize,
+    max_bytes: usize,
+    max_single_bytes: usize,
+    total_bytes: usize,
+    entries: HashMap<K, Arc<[u8]>>,
+    order: VecDeque<K>,
+}
+
+impl<K: Clone + Eq + std::hash::Hash> FaceByteCache<K> {
+    fn new(max_entries: usize, max_bytes: usize, max_single_bytes: usize) -> Self {
+        Self {
+            max_entries,
+            max_bytes,
+            max_single_bytes,
+            total_bytes: 0,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn get(&mut self, key: &K) -> Option<Arc<[u8]>> {
+        let bytes = self.entries.get(key).cloned()?;
+        self.touch(key);
+        Some(bytes)
+    }
+
+    fn touch(&mut self, key: &K) {
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+            self.order.push_back(key.clone());
+        }
+    }
+
+    fn insert(&mut self, key: K, bytes: Arc<[u8]>) -> Arc<[u8]> {
+        if let Some(existing) = self.entries.get(&key).cloned() {
+            self.touch(&key);
+            return existing;
+        }
+        let len = bytes.len();
+        if self.max_entries == 0 || len > self.max_single_bytes || len > self.max_bytes {
+            return bytes;
+        }
+        while self.entries.len() >= self.max_entries || self.total_bytes.saturating_add(len) > self.max_bytes {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.len());
+            }
+        }
+        self.total_bytes += len;
+        self.order.push_back(key.clone());
+        self.entries.insert(key, bytes.clone());
+        bytes
+    }
+}
+
+fn face_source_info(id: fontdb::ID) -> Option<(FaceSourceKey, u32)> {
+    let info = database().face(id)?;
+    let key = match &info.source {
+        Source::File(path) | Source::SharedFile(path, _) => FaceSourceKey::Path(sys::path_key(path)),
+        Source::Binary(data) => {
+            let slice = data.as_ref().as_ref();
+            FaceSourceKey::Binary { ptr: slice.as_ptr() as usize, len: slice.len() }
+        }
+    };
+    Some((key, info.index))
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct GlyphPathKey {
     face: fontdb::ID,
@@ -256,18 +338,15 @@ fn glyph_path_cache() -> &'static Mutex<HashMap<GlyphPathKey, Option<Arc<Path>>>
 }
 
 fn face_bytes(id: fontdb::ID) -> Option<FaceBytes> {
-    static CACHE: OnceLock<Mutex<HashMap<fontdb::ID, Option<FaceBytes>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    if let Some(found) = cache.lock().unwrap().get(&id) {
-        return found.clone();
+    static CACHE: OnceLock<Mutex<FaceByteCache<FaceSourceKey>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(FaceByteCache::new(MAX_FACE_CACHE_ENTRIES, MAX_FACE_CACHE_BYTES, MAX_FACE_CACHE_SINGLE_BYTES)));
+    let (source_key, index) = face_source_info(id)?;
+    if let Some(bytes) = cache.lock().unwrap().get(&source_key) {
+        return Some((bytes, index));
     }
-    let loaded = database().with_face_data(id, |data, index| (Arc::<[u8]>::from(data), index));
-    let mut guard = cache.lock().unwrap();
-    if guard.len() >= 128 {
-        guard.clear();
-    }
-    guard.insert(id, loaded.clone());
-    loaded
+    let (loaded, loaded_index) = database().with_face_data(id, |data, face_index| (Arc::<[u8]>::from(data), face_index))?;
+    let cached = cache.lock().unwrap().insert(source_key, loaded);
+    Some((cached, loaded_index))
 }
 
 impl Font {
@@ -458,14 +537,11 @@ impl Font {
                     (glyph.0, key, path)
                 })
                 .collect();
+            for (g, _, path) in &resolved {
+                out.insert(*g, path.clone());
+            }
             let mut cache = glyph_path_cache().lock().unwrap();
-            if cache.len() + resolved.len() >= 2048 {
-                cache.clear();
-            }
-            for (g, key, path) in resolved {
-                cache.insert(key, path.clone());
-                out.insert(g, path);
-            }
+            insert_bounded(&mut cache, MAX_GLYPH_PATHS, resolved.len(), resolved.into_iter().map(|(_, key, path)| (key, path)));
         }
         out
     }
@@ -1039,5 +1115,68 @@ mod tests {
         for (a, b) in via_at.iter().zip(&via_direct) {
             assert_eq!(a.bounds(), b.bounds());
         }
+    }
+
+    #[test]
+    fn face_byte_cache_shares_source_and_enforces_lru_and_byte_budget() {
+        let mut cache = FaceByteCache::new(4, 16, 10);
+        let a1: Arc<[u8]> = Arc::from([1u8; 6].as_slice());
+        let cached_a = cache.insert("a.ttc", a1.clone());
+        assert!(Arc::ptr_eq(&cached_a, &a1));
+        assert_eq!(cache.total_bytes, 6);
+
+        let a2: Arc<[u8]> = Arc::from([9u8; 6].as_slice());
+        let reused_a = cache.insert("a.ttc", a2);
+        assert!(Arc::ptr_eq(&reused_a, &cached_a));
+        assert_eq!(cache.total_bytes, 6);
+
+        let b: Arc<[u8]> = Arc::from([2u8; 6].as_slice());
+        cache.insert("b.ttf", b);
+        assert_eq!(cache.total_bytes, 12);
+
+        // Touch a.ttc so b.ttf is evicted first when inserting c.ttf pushes total past 16 bytes.
+        assert!(cache.get(&"a.ttc").is_some());
+        let c: Arc<[u8]> = Arc::from([3u8; 8].as_slice());
+        cache.insert("c.ttf", c);
+        assert!(cache.total_bytes <= 16);
+        assert_eq!(cache.total_bytes, 14);
+        assert!(cache.get(&"b.ttf").is_none());
+        assert!(cache.get(&"a.ttc").is_some());
+        assert!(cache.get(&"c.ttf").is_some());
+
+        // Single font exceeding max_single_bytes bypasses the cache without evicting existing entries.
+        let huge: Arc<[u8]> = Arc::from([4u8; 12].as_slice());
+        let returned_huge = cache.insert("huge.ttf", huge.clone());
+        assert!(Arc::ptr_eq(&returned_huge, &huge));
+        assert_eq!(cache.entries.len(), 2);
+        assert_eq!(cache.total_bytes, 14);
+    }
+
+    #[test]
+    fn face_bytes_shares_allocation_across_collection_faces() {
+        let mut by_source: HashMap<FaceSourceKey, Vec<(fontdb::ID, u32)>> = HashMap::new();
+        for face in database().faces() {
+            if let Some((key, index)) = face_source_info(face.id) {
+                by_source.entry(key).or_default().push((face.id, index));
+            }
+        }
+        if let Some(faces) = by_source.values().find(|faces| faces.len() >= 2 && faces[0].1 != faces[1].1) {
+            let (first_bytes, first_index) = face_bytes(faces[0].0).expect("first collection face bytes");
+            let (second_bytes, second_index) = face_bytes(faces[1].0).expect("second collection face bytes");
+            assert_ne!(first_index, second_index);
+            assert!(Arc::ptr_eq(&first_bytes, &second_bytes));
+        }
+    }
+
+    #[test]
+    fn cached_origin_glyph_paths_caps_large_batches_while_returning_all_glyphs() {
+        let font = Font::new(DEFAULT_FAMILY, false, false, 24.0);
+        let bold_width = font.embolden_width();
+        let batch: Vec<GlyphId> = (0..(MAX_GLYPH_PATHS as u16 + 300)).map(GlyphId).collect();
+        let resolved = font
+            .with_face(|face| font.cached_origin_glyph_paths(None, face, batch.iter().copied(), bold_width))
+            .expect("resolved glyph paths");
+        assert_eq!(resolved.len(), batch.len());
+        assert!(glyph_path_cache().lock().unwrap().len() <= MAX_GLYPH_PATHS);
     }
 }
