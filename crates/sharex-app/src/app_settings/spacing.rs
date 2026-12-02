@@ -190,13 +190,15 @@ fn preview(window: &mut Window, cx: &mut App) -> AnyElement {
 fn sidebar_preview(scale: f32, cx: &App) -> AnyElement {
     let theme = Theme::get(cx);
     let (p, d) = (theme.palette.clone(), theme.density.clone());
+    // Rounded as the main window rounds them (`MainWindow::navigation`).
+    let round = |v: f32| px(sharex_ui::layout_round::round(v, scale));
     let mut panel = div()
         .flex()
         .flex_col()
-        .pl(px(d.nav_panel_margin.left))
-        .pt(px(d.nav_panel_margin.top))
-        .pr(px(d.nav_panel_margin.right))
-        .pb(px(d.nav_panel_margin.bottom));
+        .pl(round(d.nav_panel_margin.left))
+        .pt(round(d.nav_panel_margin.top))
+        .pr(round(d.nav_panel_margin.right))
+        .pb(round(d.nav_panel_margin.bottom));
     for (index, section) in menus::navigation(cx).into_iter().take(SIDEBAR_SECTION_COUNT).enumerate() {
         if index == 4 {
             panel = panel.child(crate::main_window::nav_separator(scale, cx));

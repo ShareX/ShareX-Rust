@@ -1236,7 +1236,7 @@ impl SettingsView {
                 // The label is a `TextBlock`, which Avalonia makes a whole number of pixels high, rounded up (13px
                 // Segoe UI: 17.3 to 18). Beside a line of text rather than a taller control that is the row's height,
                 // so the row keeps it below its content, which stays where it is.
-                let line = label_line_height(Theme::get(cx).line_height);
+                let line = label_line_height(Theme::get(cx).line_height, window.scale_factor());
                 div().flex().flex_col().min_h(px(line)).child(labeled(&Some(label.clone()), build(window, cx))).into_any_element()
             }
         }
@@ -1641,7 +1641,7 @@ impl Render for SettingsView {
                 let mut body = div().flex().flex_col().gap(px(card.spacing));
                 if let Some(t) = &card.title {
                     let size = d.settings_section_title_font_size;
-                    body = body.child(section_title(t.clone(), &p).mt(px(self.section_title_top)).text_size(px(size)).line_height(px(crate::layout_round::round_up(size * theme.line_height, window.scale_factor()))));
+                    body = body.child(section_title(t.clone(), &p).mt(px(crate::layout_round::round(self.section_title_top, window.scale_factor()))).text_size(px(size)).line_height(px(crate::layout_round::round_up(size * theme.line_height, window.scale_factor()))));
                 }
                 for (ri, row) in card.rows.iter().enumerate() {
                     let key = format!("{}-{ci}-{ri}", page.id);
@@ -1842,9 +1842,9 @@ fn reveal_on_focus(had_focus: bool, has_focus: bool, pending: bool, focused: Opt
 use crate::layout_round::round as layout_round;
 
 /// The height of a row label, a 13px `TextBlock` in a font whose lines are `line_height` times its size: Avalonia rounds
-/// a `TextBlock`'s line up to whole pixels.
-fn label_line_height(line_height: f32) -> f32 {
-    (13.0 * line_height).ceil()
+/// a `TextBlock`'s line up to whole device pixels at `scale`.
+fn label_line_height(line_height: f32, scale: f32) -> f32 {
+    crate::layout_round::round_up(13.0 * line_height, scale)
 }
 
 /// The top and bottom margins of an item at `level` followed by one at `next` (`None` at the end), at `scale` device
@@ -1910,9 +1910,11 @@ mod tests {
     #[test]
     fn a_label_beside_a_line_of_text_is_as_tall_as_avalonias_rounded_text_block() {
         // Segoe UI 13px: 17.29 rounded up (the destination settings' Status rows, measured 18 in the C# app).
-        assert_eq!(label_line_height(2724.0 / 2048.0), 18.0);
+        assert_eq!(label_line_height(2724.0 / 2048.0, 1.0), 18.0);
         // Inter 13px: 15.73.
-        assert_eq!(label_line_height(1.21), 16.0);
+        assert_eq!(label_line_height(1.21, 1.0), 16.0);
+        // At 150% the Segoe UI line is 25.94 device pixels, 26 rounded up: 17.33, not 18.
+        assert_eq!(label_line_height(2724.0 / 2048.0, 1.5) * 1.5, 26.0);
     }
 
     #[test]
