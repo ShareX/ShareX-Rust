@@ -689,19 +689,11 @@ fn number_box(id: &'static str, name: &'static str, state: &Entity<InputState>, 
             this.set_input(&state, &v, window, cx);
         }
     };
-    let hover = hsla(p.control_background_hover);
-    let button = |suffix: &str, icon_key: &'static str| {
-        div()
-            .id(SharedString::from(format!("{id}-{suffix}")))
-            .w(px(34.0))
-            .h_full()
-            .scaled_border_l(1.0)
-            .border_color(hsla(p.border))
-            .flex()
-            .items_center()
-            .justify_center()
-            .hover(move |s| s.bg(hover))
-            .child(sharex_ui::icon(icon_key, 16.0, p.text))
+    // A button stops at its end of the range (`SetValidSpinDirection`); with no number in the box both step.
+    let value = state.read(cx).value().trim().parse::<i32>().ok();
+    let button = |suffix: &str, up: bool, click| {
+        let on = value.is_none_or(|v| if up { v < max } else { v > min });
+        sharex_ui::form::spin_button(SharedString::from(format!("{id}-{suffix}")), up, on, p, click)
     };
     text_box(p)
         .h(px(40.0))
@@ -709,8 +701,8 @@ fn number_box(id: &'static str, name: &'static str, state: &Entity<InputState>, 
         .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(state), name), state)))
         .child(
             sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                .child(button("up", sharex_icons::app::CHEVRON_UP).on_click(cx.listener(spin(step))))
-                .child(button("down", sharex_icons::app::CHEVRON_DOWN).on_click(cx.listener(spin(-step)))),
+                .child(button("up", true, cx.listener(spin(step))))
+                .child(button("down", false, cx.listener(spin(-step)))),
         )
         .into_any_element()
 }

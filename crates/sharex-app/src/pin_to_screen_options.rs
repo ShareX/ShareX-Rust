@@ -12,7 +12,6 @@ use gpui::{
 };
 use sharex_core::settings::task::PinToScreenOptions;
 use sharex_core::ContentAlignment;
-use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::Palette;
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
@@ -22,7 +21,7 @@ use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
 const COLOR_PICKER: ColorPickerKind = ColorPickerKind::FlyoutView;
 use sharex_ui::controls::disabled_foreground;
 use sharex_ui::combo::{self, ComboKeys};
-use sharex_ui::{dialog, fields, form, hsla, icon, Theme};
+use sharex_ui::{dialog, fields, form, hsla, Theme};
 use std::rc::Rc;
 
 /// A `NumericUpDown` of the window, with its range and format (`FormatString`).
@@ -290,21 +289,11 @@ impl OptionsWindow {
     /// A `NumericUpDown` (height 40): the number box, with the two spinner buttons side by side on the right.
     fn numeric(&self, field: Field, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let state = self.input(field).clone();
-        let fg = if enabled { p.text } else { disabled_foreground(p) };
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, delta: i32, last: bool| {
-            div()
-                .id(SharedString::from(format!("pin-{field:?}-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .scaled_border_l(1.0)
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(enabled, |d| d.hover(move |s| s.bg(hover)).on_click(cx.listener(move |this, _, window, cx| this.step(field, delta, window, cx))))
-                .child(icon(key, 24.0, fg))
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let ((min, max), value) = (field.range(), field.get(&self.options));
+        let spin = |suffix: &'static str, up: bool, delta: i32| {
+            let on = enabled && if up { value < max } else { value > min };
+            form::spin_button(SharedString::from(format!("pin-{field:?}-{suffix}")), up, on, p, cx.listener(move |this, _, window, cx| this.step(field, delta, window, cx)))
         };
         sharex_ui::focus::skip_input(&state, !enabled, cx);
         form::text_box_frame(enabled, p)
@@ -316,7 +305,8 @@ impl OptionsWindow {
             .items_center()
             .child(div().flex_1().min_w_0().when(field.spinner(), |d| d.mr(px(6.0))).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0(), field.label()).disabled(!enabled), &state)))
             .when(field.spinner(), |d| {
-                d.child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, 1, false)).child(spin("down", i::CHEVRON_DOWN, -1, true)))
+                // The spinner reaches the frame's right border.
+                d.pr(px(0.0)).child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", true, 1)).child(spin("down", false, -1)))
             })
             .when(!field.spinner(), |d| d.pr(px(8.0)))
             .into_any_element()
