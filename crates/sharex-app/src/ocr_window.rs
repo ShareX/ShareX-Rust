@@ -1067,19 +1067,24 @@ impl OcrWindow {
                         .child(div().font_weight(FontWeight::NORMAL).text_size(px(13.0)).text_center().child(self.error.clone())),
                 )
             });
+        // `MinHeight="34"` rows (42.5 device pixels at 125%, which Avalonia rounds up to 43) in a `StackPanel
+        // Spacing="2"`, whose offsets round as a whole, inside `Padding="18,10,14,6"` (#1087).
+        let scale = window.scale_factor();
+        let row = sharex_ui::layout_round::round_up(34.0, scale);
+        let gaps = sharex_ui::layout_round::stack(&[row; 3], 2.0, scale).0;
         let switch = |id: &'static str, label: &'static str, on: bool, enabled: bool, f: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>| {
-            form::switch_row(id, label, on, enabled, p, cx.listener(move |this, _, w, cx| f(this, w, cx))).min_h(px(34.0))
+            form::switch_row(id, label, on, enabled, p, cx.listener(move |this, _, w, cx| f(this, w, cx))).min_h(px(row))
         };
+        let round = |v: f32| px(sharex_ui::layout_round::round(v, scale));
         let options = div()
             .scaled_border_t(1.0)
             .border_color(hsla(p.separator))
-            .pt(px(10.0))
-            .pb(px(6.0))
-            .pl(px(18.0))
-            .pr(px(14.0))
+            .pt(round(10.0))
+            .pb(round(6.0))
+            .pl(round(18.0))
+            .pr(round(14.0))
             .flex()
             .flex_col()
-            .gap(px(2.0))
             .child(switch("ocr-single-line", tr(t::OCRWindow_Single_line), self.single_line, true, |this, w, cx| {
                 this.single_line = !this.single_line;
                 this.reformat(w, cx);
@@ -1087,12 +1092,12 @@ impl OcrWindow {
             .child(switch("ocr-separate-paragraphs", tr(t::OCRWindow_Separate_paragraphs), self.separate_paragraphs, !self.single_line, |this, w, cx| {
                 this.separate_paragraphs = !this.separate_paragraphs;
                 this.reformat(w, cx);
-            }, cx))
+            }, cx).mt(px(gaps[0])))
             .child(switch("ocr-auto-copy", tr(t::OCRWindow_Copy_recognized_text_automatically), self.auto_copy, true, |this, _, cx| {
                 this.auto_copy = !this.auto_copy;
                 this.save_options(cx);
                 cx.notify();
-            }, cx));
+            }, cx).mt(px(gaps[1])));
         let services = div()
             .flex()
             .items_center()
@@ -1101,7 +1106,8 @@ impl OcrWindow {
             .child(icon_button("ocr-open-service", i::EXTERNAL_LINK, tr(t::OCRWindow_Open_service), can_use, p).when(can_use, |d| d.on_click(cx.listener(|this, _, w, cx| this.open_service(w, cx)))))
             .child(icon_button("ocr-edit-services", i::SETTINGS, tr(t::OCRWindow_Edit_services), true, p).on_click(cx.listener(|this, _, w, cx| this.edit_services(w, cx))));
         let copy_all = sharex_ui::a11y::name(dialog::button_for("ocr-copy-all", ButtonContent::Primary, can_use, p), tr(t::OCRWindow_Copy_all))
-            .h(px(42.0))
+            // A height rounds up to device pixels (52.5 is 53 at 125%).
+            .h(px(sharex_ui::layout_round::round_up(42.0, scale)))
             .gap(px(8.0))
             .child(button_icon(i::COPY, 13.0, true, can_use, p))
             .child(tr(t::OCRWindow_Copy_all))

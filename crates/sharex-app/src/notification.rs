@@ -1358,12 +1358,23 @@ fn fallback_action(is_layer: bool, unsupported: bool) -> (bool, bool) {
     (is_layer, is_layer && unsupported)
 }
 
+/// The toast window: the card and the shadow margin around it. Avalonia rounds the margin on its own (14px is 17.5 device
+/// pixels at 125%: 18) and the card's size up, so at 125% the window is 536x130 there; at 100% the sizes are as they
+/// were (#1087).
+fn window_size(layout: &CardLayout, scale: f32) -> (f32, f32) {
+    if scale == 1.0 {
+        return (layout.width + 2.0 * SHADOW_MARGIN, layout.height + 2.0 * SHADOW_MARGIN);
+    }
+    let margin = 2.0 * sharex_ui::layout_round::round(SHADOW_MARGIN, scale);
+    (sharex_ui::layout_round::round_up(layout.width, scale) + margin, sharex_ui::layout_round::round_up(layout.height, scale) + margin)
+}
+
 fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, place: Placement, cx: &mut App) {
     // ShareX loads the new notification into the window on screen (`LoadConfig`), so one replacing another never
     // leaves the screen empty: the one on screen stays until the new window has drawn its first frame.
     let previous = cx.default_global::<NotificationGlobal>().window.take();
     let layout = card_layout(&config, |width| count_body_lines(&config.text, width, cx));
-    let window_size = (layout.width + 2.0 * SHADOW_MARGIN, layout.height + 2.0 * SHADOW_MARGIN);
+    let window_size = window_size(&layout, sharex_ui::window_place::display_scale(place.display, cx).unwrap_or(place.scale));
     // `Offset` is in device pixels, as in ShareX, while the shadow margin scales with the monitor.
     let inset = config.offset.max(0) as f32 / place.scale;
     let (x, y) = window_origin(config.placement, place.area, window_size, inset);
@@ -1961,7 +1972,7 @@ impl Render for NotificationWindow {
         div()
             .relative()
             .size_full()
-            .p(px(SHADOW_MARGIN))
+            .p(px(sharex_ui::layout_round::round(SHADOW_MARGIN, window.scale_factor())))
             .font_family(font)
             .opacity(self.opacity)
             .child(moves)
