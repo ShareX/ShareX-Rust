@@ -206,11 +206,17 @@ fn diff(a: &str, b: &str, out: Option<&str>) {
         let amp = (m as u32 * 8).min(255) as u8;
         *pd = Rgba([amp, amp, amp, 255]);
     }
-    // WHERE=<n> lists the n pixels furthest apart, with both colours (straight), to find what differs.
+    // WHERE=<n> lists the n pixels furthest apart (premultiplied), with both colours (straight), to find what differs.
     if let Some(count) = std::env::var("WHERE").ok().and_then(|s| s.parse::<usize>().ok()) {
         let mut worst: Vec<(u8, u32, u32)> = a
             .enumerate_pixels()
-            .map(|(x, y, pa)| (pa.0.iter().zip(b.get_pixel(x, y).0.iter()).map(|(p, q)| p.abs_diff(*q)).max().unwrap(), x, y))
+            .map(|(x, y, pa)| {
+                // Ranked premultiplied, as the summary compares them.
+                let pm = |p: &Rgba<u8>| [0usize, 1, 2].map(|i| ((p[i] as u32 * p[3] as u32 + 127) / 255) as u8);
+                let (qa, qb) = (pm(pa), pm(b.get_pixel(x, y)));
+                let m = (0..3).map(|i| qa[i].abs_diff(qb[i])).chain([pa[3].abs_diff(b.get_pixel(x, y)[3])]).max().unwrap();
+                (m, x, y)
+            })
             .filter(|w| w.0 > 0)
             .collect();
         worst.sort_by(|p, q| q.0.cmp(&p.0).then((p.2, p.1).cmp(&(q.2, q.1))));

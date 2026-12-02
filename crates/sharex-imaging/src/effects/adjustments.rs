@@ -973,24 +973,17 @@ fn lomo(s: &RgbaImage, v: &Values) -> RgbaImage {
     const LOMO: [f32; 20] = [1.3, 0.05, -0.05, 0.0, 0.02, -0.02, 1.1, -0.02, 0.0, 0.01, -0.05, 0.0, 0.9, 0.0, -0.02, 0.0, 0.0, 0.0, 1.0, 0.0];
     let colored = color_matrix(s, &mix_with_identity(&LOMO, k));
     // The vignette: a radial gradient from `SKColors.Transparent` (white at zero alpha) at half the radius to black at
-    // `180 * strength` alpha at the corners, interpolated unpremultiplied (so it is grayish midway), drawn source-over.
+    // `180 * strength` alpha at the corners, interpolated unpremultiplied (so it is grayish midway), drawn source-over
+    // with a paint that isn't antialiased.
     let (w, h) = (s.width() as f32, s.height() as f32);
-    let (cx, cy) = (w / 2.0, h / 2.0);
-    let radius = (w * w + h * h).sqrt() * 0.5;
-    let edge_alpha = (180.0 * k) as u8 as f32 / 255.0;
-    let src = Src::new(&colored);
-    par_rows(src.w, src.h, |y, row| {
-        let dy = (y as f32 + 0.5 - cy) / radius;
-        for (x, out) in row.iter_mut().enumerate() {
-            let dx = (x as f32 + 0.5 - cx) / radius;
-            let t = (dx * dx + dy * dy).sqrt();
-            let f = ((t - 0.5) / 0.5).clamp(0.0, 1.0);
-            let ga = edge_alpha * f;
-            let gc = (1.0 - f) * ga;
-            let d = raw_f(src.at(x, y));
-            *out = store_f([gc + d[0] * (1.0 - ga), gc + d[1] * (1.0 - ga), gc + d[2] * (1.0 - ga), ga + d[3] * (1.0 - ga)]);
-        }
-    })
+    let radius = diagonal_of(s) * 0.5;
+    let colors = [[255, 255, 255, 0], [0, 0, 0, (180.0 * k) as u8]];
+    let mut canvas = canvas_from_image(&colored);
+    let shader = sharex_render::sk_shader::Shader::radial((w / 2.0, h / 2.0), radius, &colors, Some(&[0.5, 1.0]), sharex_render::sk_shader::TileMode::Clamp);
+    if let Some(shader) = shader {
+        canvas.fill_rect_shader(0.0, 0.0, w, h, &shader, sharex_render::sk_canvas::BlendMode::SrcOver, false);
+    }
+    from_canvas(&canvas)
 }
 
 #[cfg(test)]
