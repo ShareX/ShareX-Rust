@@ -87,7 +87,7 @@ fn shape_kerned(text: &SharedString, window: &Window) -> (ShapedLine, Pixels, Pi
     (line, style.line_height_in_pixels(rem), style.line_height.to_pixels(style.font_size, rem))
 }
 
-/// `child`, one line of `text` drawn as GPUI draws text (a label), with the element `area` builds laid over the part
+/// `child`, `text` drawn as GPUI draws text (a label), with the element `area` builds laid over the part
 /// of it that takes the pointer in Avalonia, where a `TextBlock` with no background is hit only inside its glyph run's
 /// bounds: the rows of its ink ([`text_hit_rows`]) across its width as Avalonia lays it out (kerned, rounded up to
 /// device pixels), cut to the child. `area` gets that part's size, so an element with a tooltip there shows it only
@@ -105,9 +105,14 @@ pub struct OverInk {
 }
 
 /// Where `text`'s ink takes the pointer in a child laid out at `bounds` ([`over_ink`]), shaped in the current text
-/// style; the whole line box when the text system knows no glyph's bounds.
+/// style; the whole line box when the text system knows no glyph's bounds. A text GPUI wrapped onto more than one line
+/// (a long translated label in its column) takes the pointer over all of the child, which C#'s label (`NoWrap`, one
+/// line) has no equivalent of.
 fn ink_hit_bounds(text: &SharedString, bounds: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
     let (line, line_height, _) = shape_kerned(text, window);
+    if bounds.size.height > line_height * 1.5 {
+        return bounds;
+    }
     let scale = window.scale_factor();
     let line_box = f32::from(line_height).min(f32::from(bounds.size.height));
     let baseline = painted_baseline(f32::from(line_height), f32::from(line.ascent), f32::from(line.descent));
