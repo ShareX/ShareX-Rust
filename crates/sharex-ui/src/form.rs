@@ -1770,6 +1770,7 @@ pub fn switch_row(
 /// `text_size`) and the switch each centred in it as Avalonia centres them, halves to even in its own arithmetic
 /// ([`crate::layout_round::center`]): at 125% the 40 device pixel switch goes 1 pixel down a 43 pixel row, where GPUI's
 /// flex centring left it at the top (OCR's options, #1087).
+#[allow(clippy::too_many_arguments)]
 pub fn switch_row_in(
     row: f32,
     text_size: f32,
