@@ -527,17 +527,19 @@ fn wait_forwarding_events(
     };
     std::thread::scope(|scope| {
         let waiter = scope.spawn(move || recorder.wait());
-        // The runner still holds a sender, so the channel never disconnects: stop when the waiter does.
-        while !waiter.is_finished() {
+        let poll_abort = |aborted: &mut bool| {
             while let Some(Ok(cmd)) = cmd_rx.map(mpsc::Receiver::try_recv) {
-                if cmd == RunnerCommand::Abort
-                    && !aborted
-                    && let Some(handle) = &abort_handle
-                {
-                    handle.abort();
-                    aborted = true;
+                if cmd == RunnerCommand::Abort && !*aborted {
+                    *aborted = true;
+                    if let Some(handle) = &abort_handle {
+                        handle.abort();
+                    }
                 }
             }
+        };
+        // The runner still holds a sender, so the channel never disconnects: stop when the waiter does.
+        while !waiter.is_finished() {
+            poll_abort(&mut aborted);
             match cb_rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(ev) => forward_unless_aborted(ev, aborted),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -547,6 +549,7 @@ fn wait_forwarding_events(
         let result = waiter
             .join()
             .unwrap_or_else(|_| Err(anyhow::anyhow!("the recorder panicked while finishing the recording")));
+        poll_abort(&mut aborted);
         // Events sent just before wait() returned (such as the final 100%).
         while let Ok(ev) = cb_rx.try_recv() {
             forward_unless_aborted(ev, aborted);
@@ -2353,6 +2356,134 @@ mod tests {
                 "Finished",
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_abort_during_wait_without_abort_handle_discards_output() {
+        let dir = temp_dir("abort-without-handle");
+        let final_path = dir.join("clip.gif");
+        std::fs::write(&final_path, b"EXISTING").unwrap();
+
+        struct NoAbortHandleRecorder {
+            inner: FakeRecorder,
+            callbacks: RecorderCallbacks,
+            output: PathBuf,
+            abort_seen: Arc<AtomicBool>,
+        }
+        impl RecorderBackend for NoAbortHandleRecorder {
+            fn prepare(&mut self) -> anyhow::Result<()> {
+                self.inner.prepare()
+            }
+            fn start(&mut self) -> anyhow::Result<()> {
+                self.inner.start()
+            }
+            fn pause(&mut self) -> anyhow::Result<()> {
+                self.inner.pause()
+            }
+            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
+                self.inner.resume(moved)
+            }
+            fn request_stop(&self) {
+                self.inner.request_stop();
+            }
+            fn request_abort(&self) {
+                self.inner.request_abort();
+            }
+            // Deliberately keep the default `abort_handle() == None` implementation.
+            fn wait(&mut self) -> anyhow::Result<RecordingResult> {
+                self.callbacks.emit_encoding_progress(25);
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !self.abort_seen.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                // Give `wait_forwarding_events` a chance to poll `Abort`, then finish encoding normally.
+                std::thread::sleep(Duration::from_millis(40));
+                self.callbacks.emit_encoding_progress(100);
+                std::fs::write(&self.output, b"NEW_ABORTED_GIF")?;
+                Ok(RecordingResult {
+                    output_path: self.output.clone(),
+                    duration: Duration::from_millis(200),
+                    video_frames: 4,
+                    dropped_video_frames: 0,
+                    audio_discontinuities: 0,
+                    encoder: sharex_record::VideoEncoderInfo {
+                        name: "fake-no-abort-handle".into(),
+                        is_hardware_accelerated: false,
+                        is_gpu_surface_aware: false,
+                    },
+                })
+            }
+            fn is_recording(&self) -> bool {
+                self.inner.is_recording()
+            }
+            fn is_paused(&self) -> bool {
+                self.inner.is_paused()
+            }
+            fn elapsed(&self) -> Duration {
+                self.inner.elapsed()
+            }
+        }
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Stop).unwrap();
+        let abort_seen = Arc::new(AtomicBool::new(false));
+        let abort_flag = abort_seen.clone();
+
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: true,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: true,
+            use_native: true,
+        };
+        let session = RecordingSession::new(config, |opts, cbs| {
+            let output = opts.output_path.clone();
+            let inner = FakeRecorder::new(opts, cbs.clone())?;
+            Ok(Box::new(NoAbortHandleRecorder {
+                inner,
+                callbacks: cbs,
+                output,
+                abort_seen: abort_seen.clone(),
+            }))
+        });
+
+        let mut events = Vec::new();
+        let outcome = session.run(&cmd_rx, |ev| match &ev {
+            RunnerEvent::State(s) => events.push(format!("{s:?}")),
+            RunnerEvent::EncodingProgress(p) => {
+                if *p == 25 {
+                    cmd_tx.send(RunnerCommand::Abort).unwrap();
+                    abort_flag.store(true, Ordering::SeqCst);
+                }
+                events.push(format!("{p}%"));
+            }
+            RunnerEvent::Finished(o) => events.push(format!("Finished({o:?})")),
+            _ => {}
+        });
+
+        assert_eq!(outcome, RecordingSessionOutcome::Aborted);
+        assert_eq!(
+            events,
+            vec![
+                "BeforeStart",
+                "AfterStart",
+                "AfterRecordingStart",
+                "RecordingEnd",
+                "Encoding",
+                "25%",
+                "Finished(Aborted)",
+            ]
+        );
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"EXISTING");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "clip.gif")
+            .collect();
+        assert!(leftovers.is_empty(), "temp output left behind: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

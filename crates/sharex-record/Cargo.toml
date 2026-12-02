@@ -20,6 +20,10 @@ anyhow.workspace = true
 log.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+# Release-bench comparison for #719 against C#'s Deflate fastest (`CompressionLevel.Fastest`); already in `Cargo.lock`.
+flate2 = "1"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Foundation",
