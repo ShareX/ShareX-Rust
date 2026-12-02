@@ -1470,7 +1470,7 @@ impl DestinationSettingsWindow {
                             .on_click(cx.listener(move |this, _, w, cx| this.edit_extension_route(ext_edit.clone(), target_edit.clone(), w, cx))),
                     )
                     .child(
-                        compact_btn(("del-ext", idx), false, true, &p)
+                        sharex_ui::a11y::name(compact_btn(("del-ext", idx), false, true, &p), tr(m::AccessibleName_Remove))
                             .h(px(28.0))
                             .child(button_icon(i::TRASH, 13.0, false, true, &p))
                             .on_click(cx.listener(move |this, _, _, cx| this.remove_extension_route(ext_del.clone(), cx))),
@@ -1763,7 +1763,7 @@ impl DestinationSettingsWindow {
                     )
                     .child(row_combo)
                     .child(
-                        compact_btn(("remove-dest-route", idx), false, !is_other, &p)
+                        sharex_ui::a11y::name(compact_btn(("remove-dest-route", idx), false, !is_other, &p), tr(m::AccessibleName_Remove))
                             .h(px(30.0))
                             .child(button_icon(i::TRASH, 13.0, false, !is_other, &p))
                             .when(!is_other, |d| d.on_click(cx.listener(move |this, _, _, cx| this.remove_destination_route(ft_del.clone(), cx)))),
@@ -1831,7 +1831,7 @@ impl DestinationSettingsWindow {
                     .child(div().flex_1().font_weight(FontWeight::NORMAL).child(exts))
                     .child(field_label(format!("Kind: {kinds}"), &p))
                     .child(
-                        compact_btn(("del-custom-ft", idx), false, true, &p)
+                        sharex_ui::a11y::name(compact_btn(("del-custom-ft", idx), false, true, &p), tr(m::AccessibleName_Remove))
                             .h(px(28.0))
                             .child(button_icon(i::TRASH, 13.0, false, true, &p))
                             .on_click(cx.listener(move |this, _, _, cx| this.remove_custom_file_type(ct_id.clone(), cx))),

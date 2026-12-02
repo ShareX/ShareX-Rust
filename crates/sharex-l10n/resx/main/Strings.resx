@@ -144,6 +144,22 @@
   <data name="TaskSettingsWindow_ShowFPS" xml:space="preserve">
     <value>Show FPS</value>
   </data>
+  <!-- Names for icon-only buttons that the C# app leaves unnamed in its UI Automation tree (#511, DIFFERENCES.md). -->
+  <data name="AccessibleName_Accept" xml:space="preserve">
+    <value>Accept</value>
+  </data>
+  <data name="AccessibleName_Dismiss" xml:space="preserve">
+    <value>Dismiss</value>
+  </data>
+  <data name="AccessibleName_Remove" xml:space="preserve">
+    <value>Remove</value>
+  </data>
+  <data name="AccessibleName_Increase" xml:space="preserve">
+    <value>Increase</value>
+  </data>
+  <data name="AccessibleName_Decrease" xml:space="preserve">
+    <value>Decrease</value>
+  </data>
   <data name="CustomUploaderSettingsWindow_InsertSyntaxToken" xml:space="preserve">
     <value>Insert syntax token</value>
   </data>
