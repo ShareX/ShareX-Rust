@@ -4981,7 +4981,13 @@ fn glare(source: &RgbaImage, v: &Values) -> RgbaImage {
             let (ex, ey) = (cx + angle.cos() * ray_length_px, cy + angle.sin() * ray_length_px);
             if let Some(shader) = linear((cx, cy), (ex, ey), &[center, edge], None, SpreadMode::Pad) {
                 let paint = Paint { shader, anti_alias: true, blend_mode: BlendMode::Screen, ..Default::default() };
-                draw_line(&mut canvas, cx, cy, ex, ey, &stroke, &paint);
+                let mut ray = sharex_render::sk_path::SkPath::new();
+                ray.move_to(cx, cy);
+                ray.line_to(ex, ey);
+                match stroke_coverage(canvas.width(), canvas.height(), &ray, &stroke, BlendMode::Screen) {
+                    Some(mask) => fill_rect_masked(&mut canvas, &paint, &mask),
+                    None => draw_line(&mut canvas, cx, cy, ex, ey, &stroke, &paint),
+                }
             }
         }
     }
@@ -10894,6 +10900,24 @@ fn fill_rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, paint: &Paint) {
 }
 
 /// `canvas.DrawLine(x0, y0, x1, y1, paint)` with the paint's stroke.
+/// The coverage of `path` stroked with an antialiased `stroke`, as Skia draws it
+/// ([`sharex_render::sk_canvas::stroke_coverage`]), to draw a shader through with `blend`; none for a join tiny-skia
+/// alone has.
+fn stroke_coverage(w: u32, h: u32, path: &sharex_render::sk_path::SkPath, stroke: &Stroke, blend: BlendMode) -> Option<Mask> {
+    if !sharex_render::sk_stroke::supports(stroke) {
+        return None;
+    }
+    let coverage_as_alpha = matches!(blend, BlendMode::SourceOver | BlendMode::DestinationOver | BlendMode::Plus | BlendMode::Destination | BlendMode::DestinationOut | BlendMode::SourceAtop | BlendMode::Xor);
+    Mask::from_vec(sharex_render::sk_canvas::stroke_coverage(path, stroke, coverage_as_alpha, w, h), tiny_skia::IntSize::from_wh(w, h)?)
+}
+
+/// `paint` over the whole pixmap through a coverage `mask`.
+fn fill_rect_masked(pm: &mut Pixmap, paint: &Paint, mask: &Mask) {
+    if let Some(r) = Rect::from_xywh(0.0, 0.0, pm.width() as f32, pm.height() as f32) {
+        pm.fill_rect(r, paint, Transform::identity(), Some(mask));
+    }
+}
+
 fn draw_line(pm: &mut Pixmap, x0: f32, y0: f32, x1: f32, y1: f32, stroke: &Stroke, paint: &Paint) {
     let mut pb = PathBuilder::new();
     pb.move_to(x0, y0);

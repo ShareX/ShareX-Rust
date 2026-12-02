@@ -41,8 +41,8 @@ effect/frost_ice_border/defaults 1 101
 effect/gaussian_blur/defaults 1 2
 effect/gaussian_blur/alternate 1 1
 effect/ghost_trail/defaults 1 59
-effect/glare/defaults 27 308
-effect/glare/alternate 3 332
+effect/glare/defaults 4 157
+effect/glare/alternate 5 306
 effect/glow/defaults 1 652
 effect/glow/alternate 1 274
 effect/golden_border/defaults 3 1407

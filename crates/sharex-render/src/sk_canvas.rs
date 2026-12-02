@@ -204,6 +204,42 @@ fn pipeline_over(d: Pm, color: [u8; 4], aa: u8) -> Pm {
     out.map(|v| (v.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8)
 }
 
+/// The coverage, per pixel of a `width` x `height` device, of `path` stroked with an antialiased `stroke` as Skia
+/// draws it, for drawing a shader or a blend mode the canvas doesn't through it (as a mask that scales the paint).
+/// `coverage_as_alpha` is whether the paint's blend mode takes coverage as alpha
+/// (`SkBlendMode_SupportsCoverageAsAlpha`: Source Over, Dst Over, Plus and a few more; not Screen).
+/// - A stroke of width 0 or 1 (device pixels) is a hairline.
+/// - A thinner one is a hairline only with `coverage_as_alpha`, its paint alpha scaled by the width
+///   (`SkDrawBase::drawPath`); that scale is folded into the coverage here, and a pixel the hairline writes twice is
+///   covered by both. Otherwise it is stroked as it is.
+/// - A wider stroke is the outline Skia's stroker builds ([`crate::sk_stroke`]), filled.
+pub fn stroke_coverage(path: &SkPath, stroke: &tiny_skia::Stroke, coverage_as_alpha: bool, width: u32, height: u32) -> Vec<u8> {
+    if stroke.width.is_nan() || stroke.width < 0.0 || !path.is_finite() {
+        return vec![0; (width * height) as usize];
+    }
+    if stroke.width == 0.0 || stroke.width == 1.0 || (coverage_as_alpha && stroke.width < 1.0) {
+        let scale = if stroke.width == 0.0 || stroke.width == 1.0 { 256 } else { (stroke.width * 256.0) as u32 };
+        let alpha = (255 * scale) >> 8;
+        let device = IntRect::from_xywh(0, 0, width.max(1), height.max(1)).expect("size");
+        let (writes, _) = scan::hairline_writes(path, stroke.line_cap, true, width, height, device, None);
+        let mut out = vec![0u8; (width * height) as usize];
+        for wr in writes {
+            if wr.x < 0 || wr.y < 0 || wr.x >= width as i32 || wr.y >= height as i32 {
+                continue;
+            }
+            let i = (wr.y as u32 * width + wr.x as u32) as usize;
+            let a = mul_div255_round(wr.alpha as u32, alpha);
+            out[i] = (255 - mul_div255_round(255 - out[i] as u32, 255 - a)) as u8;
+        }
+        return out;
+    }
+    let outline = crate::sk_stroke::stroke_path(path, stroke, 1.0);
+    if !outline.is_finite() {
+        return vec![0; (width * height) as usize];
+    }
+    scan::fill_sk_path_mask(&outline, FillRule::Winding, false, true, width, height)
+}
+
 /// The writes of `SkScan::AntiFrameRect` for the rectangle `l`, `t`, `r`, `b` stroked `width` wide, in the order
 /// Skia makes them (`antifilldot8` without the inside, `fillcheckrect`, `innerstrokedot8`), only those on a
 /// `dw` x `dh` device.
@@ -1005,6 +1041,24 @@ mod tests {
         c.draw_image(0, 0, 8, &[[255, 0, 0, 255]; 64], false);
         assert_eq!(c.pixels()[0], [0, 0, 0, 0]);
         assert_eq!(c.pixels()[4 * 8 + 4], [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn thin_strokes_are_hairlines_only_where_coverage_is_alpha() {
+        let mut line = SkPath::new();
+        line.move_to(2.0, 5.5);
+        line.line_to(18.0, 5.5);
+        let thin = tiny_skia::Stroke { width: 0.5, ..Default::default() };
+        // A hairline: its row at the width's share of full coverage (128 of 256, so 127).
+        let hair = stroke_coverage(&line, &thin, true, 20, 10);
+        assert_eq!(hair[5 * 20 + 10], 127);
+        // Stroked as it is: half a pixel of a row.
+        let stroked = stroke_coverage(&line, &thin, false, 20, 10);
+        assert!((120..=136).contains(&stroked[5 * 20 + 10]), "{}", stroked[5 * 20 + 10]);
+        assert_eq!((hair[0], stroked[0]), (0, 0));
+        // Wide: the full row.
+        let wide = tiny_skia::Stroke { width: 3.0, ..Default::default() };
+        assert_eq!(stroke_coverage(&line, &wide, true, 20, 10)[5 * 20 + 10], 255);
     }
 
     #[test]
