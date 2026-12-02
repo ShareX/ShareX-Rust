@@ -471,19 +471,26 @@ pub fn highlight(src: &Pixmap, color: Rgba8) -> Pixmap {
 /// A straight-alpha RGBA buffer into a premultiplied pixmap.
 pub fn pixmap_from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Pixmap> {
     let mut pixmap = Pixmap::new(width, height)?;
-    for (dst, s) in pixmap.pixels_mut().iter_mut().zip(rgba.chunks_exact(4)) {
-        *dst = tiny_skia::ColorU8::from_rgba(s[0], s[1], s[2], s[3]).premultiply();
-    }
+    let w = width as usize;
+    par_rows(pixmap.pixels_mut(), w, height as usize, |y0, rows| {
+        for (dst, &[r, g, b, a]) in rows.iter_mut().zip(rgba.get(y0 * w * 4..).unwrap_or_default().as_chunks::<4>().0) {
+            *dst = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
+        }
+    });
     Some(pixmap)
 }
 
 /// A premultiplied pixmap into straight-alpha RGBA bytes.
 pub fn rgba_from_pixmap(pixmap: &Pixmap) -> Vec<u8> {
-    let mut out = Vec::with_capacity(pixmap.data().len());
-    for p in pixmap.pixels() {
-        let c = p.demultiply();
-        out.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
-    }
+    let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
+    let mut out = vec![0u8; pixmap.data().len()];
+    let pixels = pixmap.pixels();
+    par_bands(&mut out, w * 4, h, w * h, |y0, rows| {
+        for (o, p) in rows.as_chunks_mut::<4>().0.iter_mut().zip(&pixels[y0 * w..]) {
+            let c = p.demultiply();
+            *o = [c.red(), c.green(), c.blue(), c.alpha()];
+        }
+    });
     out
 }
 
