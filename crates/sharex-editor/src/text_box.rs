@@ -38,8 +38,7 @@ pub struct TextBox {
     pub id: Uuid,
     /// The hidden text area that takes the keys.
     pub state: Entity<TextareaState>,
-    /// A new text annotation (white border, grows with the text) rather than an edit of an existing one (gray border,
-    /// wraps at the annotation width).
+    /// A new text annotation (white frame) rather than an edit of an existing one (gray frame).
     pub creating: bool,
     caret: Rc<CaretState>,
     _subscriptions: [Subscription; 2],
@@ -88,9 +87,9 @@ pub trait TextBoxHost: ToolbarHost {
     fn text_changed(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 }
 
-/// The size a new text annotation takes for its text: the text's natural size, and for no text yet, one empty line,
-/// so the caret is where the first letter goes.
-fn creating_size(a: &Annotation) -> Option<(f32, f32)> {
+/// The size a text annotation being typed takes for its text, as its commit sizes it: the text's natural size, and
+/// for no text yet, one empty line, so the caret is where the first letter goes.
+fn natural_size(a: &Annotation) -> Option<(f32, f32)> {
     let Kind::Text { text, style } = &a.kind else { return None };
     if text.is_empty() {
         let pad = 2.0 * (sharex_render::TEXT_PADDING + a.stroke_width);
@@ -99,11 +98,11 @@ fn creating_size(a: &Annotation) -> Option<(f32, f32)> {
     Some(sharex_render::text_natural_size(text, style, a.stroke_width))
 }
 
-/// Puts the typed text in the annotation; a new text grows with it.
+/// Puts the typed text in the annotation; a text grows with it.
 fn typed<H: TextBoxHost>(host: &mut H, value: &str, window: &mut Window, cx: &mut Context<H>) {
     let mut changes = host.editor_mut().set_editing_text(value);
-    if let Some(size) = host.editor().creating_text().and_then(|id| host.editor().document.find(id)).and_then(creating_size) {
-        changes |= host.editor_mut().size_creating_text(size);
+    if let Some(size) = host.editor().editing_text().and_then(|id| host.editor().document.find(id)).and_then(natural_size) {
+        changes |= host.editor_mut().size_editing_text(size);
     }
     if let Some(tb) = host.text_box() {
         tb.caret.moved.set(Instant::now());
@@ -125,13 +124,13 @@ pub fn sync_text_box<H: TextBoxHost>(host: &mut H, window: &mut Window, cx: &mut
         Some(Kind::Text { text, .. }) => (text.clone(), false),
         _ => (String::new(), false),
     };
-    // A new text annotation has no text yet: it grows with the text instead of wrapping.
     let creating = !balloon && host.editor().creating_text() == Some(id);
-    if let Some(size) = creating.then(|| host.editor().document.find(id).and_then(creating_size)).flatten() {
-        let changes = host.editor_mut().size_creating_text(size);
+    // A text grows with its text instead of wrapping, as it will when committed; a speech balloon wraps in its body.
+    if let Some(size) = host.editor().document.find(id).and_then(natural_size) {
+        let changes = host.editor_mut().size_editing_text(size);
         host.apply(changes, window, cx);
     }
-    let state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(!creating).submit_on_enter(true).auto_grow(1, 1000).default_value(text));
+    let state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(balloon).submit_on_enter(true).auto_grow(1, 1000).default_value(text));
     state.update(cx, |s, _| s.set_scrollbar_renderer(Some(Rc::new(|_, _, _| gpui::Empty.into_any_element()))));
     let events = cx.subscribe_in(&state, window, |host: &mut H, state, event: &InputEvent, window, cx| match event {
         InputEvent::Change => {
@@ -147,8 +146,17 @@ pub fn sync_text_box<H: TextBoxHost>(host: &mut H, window: &mut Window, cx: &mut
         InputEvent::PressEnter { shift: false, .. } | InputEvent::Blur => commit_text_box(host, window, cx),
         _ => {}
     });
-    // The caret moved (keys, the mouse): it is painted by this view, so this view draws again.
-    let moves = cx.observe(&state, |host: &mut H, state, cx| {
+    // The caret moved (keys, the mouse): it is painted by this view, so this view draws again. Text an IME is still
+    // composing is in the text area without a change event; it is drawn too, so the caret's offsets fit the drawn text.
+    let moves = cx.observe_in(&state, window, |host: &mut H, state, window, cx| {
+        let value = state.read(cx).value();
+        let drawn = host.text_box().and_then(|tb| host.editor().document.find(tb.id)).map(|a| match &a.kind {
+            Kind::Text { text, .. } | Kind::SpeechBalloon { text, .. } => text.as_str() == value.as_ref(),
+            _ => true,
+        });
+        if drawn == Some(false) {
+            typed(host, &value, window, cx);
+        }
         let Some(tb) = host.text_box() else { return };
         let range = state.read(cx).selected_range();
         if *tb.caret.selection.borrow() != range {
@@ -219,7 +227,7 @@ pub fn text_box_element<H: TextBoxHost>(host: &H, to_window: impl Fn(sharex_anno
     let font_size = style.font_size * zoom;
     let line = font_size * sharex_render::text::LINE_HEIGHT;
     let origin = layout_to_window(0.0, 0.0);
-    let text_width = match layout.wrap_width.filter(|_| !tb.creating) {
+    let text_width = match layout.wrap_width.filter(|_| balloon) {
         Some(w) => w * zoom,
         // Room for the text system measuring the text a little wider than the renderer.
         None => layout.layout.lines.iter().flat_map(|l| l.stops.iter().map(|s| s.1)).fold(0.0f32, f32::max) * zoom + font_size * 0.25,
@@ -388,7 +396,10 @@ fn word_at(text: &str, offset: usize) -> Range<usize> {
         c if c.is_whitespace() => Class::Space,
         _ => Class::Other,
     };
-    let offset = offset.min(text.len());
+    let mut offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
     let after = text[offset..].chars().next().filter(|c| class(*c) != Class::Break);
     let Some(c) = after.or_else(|| text[..offset].chars().next_back()) else { return offset..offset };
     let k = class(c);
@@ -427,5 +438,7 @@ mod tests {
         assert_eq!(word_at(text, 17), 17..21);
         assert_eq!(word_at("", 0), 0..0);
         assert_eq!(word_at("a\n\nb", 2), 2..2);
+        // An offset inside a character is taken from its start.
+        assert_eq!(word_at("にほん abc", 1), 0..9);
     }
 }

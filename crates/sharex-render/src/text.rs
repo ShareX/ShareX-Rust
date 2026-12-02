@@ -252,11 +252,18 @@ impl CaretLayout {
         (self.x_on(i, offset), l.top, l.height)
     }
 
-    /// The byte offset nearest the layout box point (`x`, `y`).
+    /// The byte offset nearest the layout box point (`x`, `y`). Past the end of a wrapped line it is the last offset
+    /// before the wrap, as the wrap's offset shows at the start of the next line.
     pub fn hit(&self, x: f32, y: f32) -> usize {
-        let Some(last) = self.lines.last() else { return 0 };
-        let line = self.lines.iter().find(|l| y < l.top + l.height).unwrap_or(last);
-        line.stops.iter().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map_or(line.start, |s| s.0)
+        let Some(last) = self.lines.len().checked_sub(1) else { return 0 };
+        let i = self.lines.iter().position(|l| y < l.top + l.height).unwrap_or(last);
+        let line = &self.lines[i];
+        let wrapped = self.lines.get(i + 1).is_some_and(|n| n.start == line.end) && line.stops.len() > 1;
+        line.stops
+            .iter()
+            .filter(|s| !(wrapped && s.0 == line.end))
+            .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
+            .map_or(line.start, |s| s.0)
     }
 
     /// The selection of the byte range `range` as one rectangle per line, (left, top, right, bottom) in the layout box.

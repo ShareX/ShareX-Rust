@@ -725,7 +725,7 @@ mod tests {
             let a = e.document.find(e.creating_text().unwrap()).unwrap();
             let Kind::Text { text, style } = &a.kind else { unreachable!() };
             let size = sharex_render::text_natural_size(text, style, a.stroke_width);
-            e.size_creating_text(size);
+            e.size_editing_text(size);
         };
         typed(&mut e, "H");
         layers.update(&mut r, &e, &mut EffectTextures::default(), &t, &mut Vec::new());

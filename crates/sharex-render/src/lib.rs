@@ -1726,6 +1726,22 @@ mod caret_tests {
     }
 
     #[test]
+    fn a_click_past_a_wrapped_line_stays_on_it() {
+        let mut a = Annotation::new(EditorTool::SpeechBalloon, Kind::SpeechBalloon {
+            text: "aaaaaaaaaaaaaaaa".into(),
+            style: TextStyle { color: Rgba8::WHITE, font_family: "Segoe UI".into(), font_size: 30.0, bold: false, italic: false, alignment: TextAlignment::Left },
+            corner_radius: 0.0, tail: None, tail_placed: false, tail_enabled: false, auto_size: false,
+        }, Point::new(0.0, 0.0));
+        a.end = Point::new(120.0, 300.0);
+        let caret = text_caret(&a).unwrap();
+        let lines = &caret.layout.lines;
+        assert!(lines.len() > 1 && lines[1].start == lines[0].end, "{lines:?}");
+        let hit = caret.layout.hit(1000.0, lines[0].top + 1.0);
+        assert!(hit < lines[0].end);
+        assert_eq!(caret.layout.line_of(hit), 0);
+    }
+
+    #[test]
     fn centered_lines_and_turned_text_map_both_ways() {
         let mut a = text("a\nlonger line", TextAlignment::Center);
         assert!(text_caret(&a).unwrap().layout.caret(0).0 > 0.0);

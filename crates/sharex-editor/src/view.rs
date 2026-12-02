@@ -2275,12 +2275,13 @@ impl crate::text_box::TextBoxHost for EditorView {
 }
 
 impl EditorView {
-    /// While a new text is typed, the canvas grows right and down so the text stays on it (`OnLiveTextEditorBoundsChanged`).
+    /// While a text is typed, the canvas grows right and down so the text stays on it (`OnLiveTextEditorBoundsChanged`).
+    /// ShareX grows it for a new text; an edited text grows with its text here too, so it grows the canvas as well.
     pub(crate) fn live_text_expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.editor.options.auto_expand_canvas {
             return;
         }
-        let Some(id) = self.editor.creating_text() else { return };
+        let Some(id) = self.editor.editing_text() else { return };
         let Some(a) = self.editor.document.find(id) else { return };
         let sharex_annotate::Kind::Text { text, style } = &a.kind else { return };
         let (w, h) = sharex_render::text_natural_size(text, style, a.stroke_width);
