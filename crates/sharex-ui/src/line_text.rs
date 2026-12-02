@@ -12,7 +12,6 @@ use gpui::{
     App, Bounds, Element, ElementId, GlobalElementId, HighlightStyle, InspectorElementId, LayoutId, Pixels,
     SharedString, Size, Style, TextRun, TextStyle, WhiteSpace, Window, WrappedLine, px,
 };
-use smallvec::SmallVec;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 /// The height of `rows` lines `line_height` apart at `scale`: up to whole device pixels, as Avalonia rounds a
@@ -31,14 +30,14 @@ pub fn row_top(row: usize, line_height: f32) -> f32 {
 pub struct LineTextLayout(Rc<RefCell<Option<Placed>>>);
 
 struct Placed {
-    lines: SmallVec<[WrappedLine; 1]>,
+    lines: Vec<WrappedLine>,
     line_height: Pixels,
     bounds: Bounds<Pixels>,
 }
 
 /// One shaping of the text for a width, from a layout measure.
 struct Measured {
-    lines: SmallVec<[WrappedLine; 1]>,
+    lines: Vec<WrappedLine>,
     size: Size<Pixels>,
 }
 
@@ -132,7 +131,7 @@ impl Element for LineText {
             } else {
                 None
             };
-            let lines = window.text_system().shape_text(text.clone(), font_size, &runs, wrap_width, None).unwrap_or_default();
+            let lines = window.text_system().shape_text(text.clone(), font_size, &runs, wrap_width, None).map(|l| l.into_vec()).unwrap_or_default();
             // As `StyledText` measures: the widest line, then up to a whole pixel.
             let mut size = Size::<Pixels>::default();
             let mut rows = 0;
@@ -166,7 +165,7 @@ impl Element for LineText {
                 let wraps = style.white_space == WhiteSpace::Normal;
                 let runs = runs(&self.text, &style, &self.highlights);
                 let wrap_width = wraps.then_some(bounds.size.width + slack);
-                window.text_system().shape_text(self.text.clone(), font_size, &runs, wrap_width, None).unwrap_or_default()
+                window.text_system().shape_text(self.text.clone(), font_size, &runs, wrap_width, None).map(|l| l.into_vec()).unwrap_or_default()
             }
         };
         *self.layout.0.borrow_mut() = Some(Placed { lines, line_height, bounds });
