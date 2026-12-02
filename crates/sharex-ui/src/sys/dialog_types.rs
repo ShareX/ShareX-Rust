@@ -1,0 +1,125 @@
+//! The folders and file types the open and save dialogs hand the system, worked out without the system so they can be
+//! tested on any platform: an existing folder to start in ([`super::linux_save`], [`super::macos_dialogs`]), the
+//! extensions a macOS panel is limited to ([`super::macos_dialogs`]), and the extension a name typed without one gets
+//! where the system doesn't add it ([`super::linux_save`], [`super::macos_dialogs`]).
+
+use crate::open_dialog::OpenOptions;
+use crate::save_dialog::{initial_type, FileType};
+use std::path::{Path, PathBuf};
+
+/// `directory` when it is an existing folder on disk, so an empty or missing path leaves the starting folder to the
+/// system instead of failing or opening nowhere.
+#[cfg_attr(not(any(target_os = "linux", target_os = "freebsd", target_os = "macos")), allow(dead_code))]
+pub(super) fn existing_directory(directory: &Path) -> Option<&Path> {
+    directory.is_dir().then_some(directory)
+}
+
+/// `path` with `t`'s extension when it was typed without one, as the Windows dialog's default extension does.
+#[cfg_attr(not(any(target_os = "linux", target_os = "freebsd", target_os = "macos")), allow(dead_code))]
+pub(super) fn with_default_extension(path: PathBuf, t: Option<&FileType>) -> PathBuf {
+    match t.and_then(FileType::default_extension) {
+        Some(ext) if path.extension().is_none() => path.with_extension(ext),
+        _ => path,
+    }
+}
+
+/// The extensions an open panel lets the user pick, which has one list where the Windows dialog has a choice of types:
+/// every extension of every type, lower case, each once. `None` (every file) for a folder picker, a picker without
+/// types, or one that lists every file (`*`) among its types, as choosing that type in the Windows dialog shows them all.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn open_extensions(options: &OpenOptions) -> Option<Vec<String>> {
+    if options.folders || options.file_types.is_empty() || options.file_types.iter().any(|t| t.extensions.iter().any(|e| e == "*")) {
+        return None;
+    }
+    let extensions = unique(options.file_types.iter().flat_map(|t| &t.extensions));
+    (!extensions.is_empty()).then_some(extensions)
+}
+
+/// The extensions a save panel offers, the type the dialog starts on (the suggested name's, else the first) first: the
+/// panel gives a name typed without an extension the first one's, as the C# dialog's `DefaultExtension` does. Every-file
+/// types add none.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn save_extensions(types: &[FileType], suggested_name: Option<&str>) -> Vec<String> {
+    let start = initial_type(types, suggested_name);
+    let first = types.get(start).into_iter();
+    let rest = types.iter().enumerate().filter(|(i, _)| *i != start).map(|(_, t)| t);
+    unique(first.chain(rest).flat_map(|t| &t.extensions).filter(|e| *e != "*"))
+}
+
+/// macOS 15's save panel sometimes doubles the extension (`a.sql` comes back as `a.sql.s`, `a.txtx` as `a.txtx.txt`):
+/// the name without the extra one, as GPUI's own save prompt takes it off. Only asked on macOS 15 and later.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn without_doubled_extension(mut path: PathBuf) -> PathBuf {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return path };
+    if let [_, second, third] = name.split('.').collect::<Vec<_>>()[..]
+        && !third.is_empty()
+        && second.starts_with(third)
+    {
+        path.set_extension("");
+    }
+    path
+}
+
+/// Each extension once, lower case, in the order first seen.
+fn unique<'a>(extensions: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in extensions.map(|e| e.trim_start_matches('.').to_lowercase()).filter(|e| !e.is_empty()) {
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_existing_folder_is_handed_to_the_dialog() {
+        let temp = std::env::temp_dir();
+        assert_eq!(existing_directory(&temp), Some(temp.as_path()));
+        assert_eq!(existing_directory(Path::new("")), None);
+        assert_eq!(existing_directory(&temp.join("sharex-missing-dialog-folder-test")), None);
+        let with_dir = OpenOptions::file().start_folder(&temp);
+        assert_eq!(with_dir.existing_start_folder(), Some(temp.as_path()));
+        let missing = OpenOptions::file().start_folder(temp.join("sharex-missing-dialog-folder-test"));
+        assert_eq!(missing.existing_start_folder(), None);
+    }
+
+    #[test]
+    fn a_name_without_an_extension_gets_the_types() {
+        let png = FileType::new("PNG", &["png"]);
+        assert_eq!(with_default_extension(PathBuf::from("/tmp/shot"), Some(&png)), PathBuf::from("/tmp/shot.png"));
+        assert_eq!(with_default_extension(PathBuf::from("/tmp/shot.webp"), Some(&png)), PathBuf::from("/tmp/shot.webp"));
+        assert_eq!(with_default_extension(PathBuf::from("/tmp/shot"), Some(&FileType::all("All"))), PathBuf::from("/tmp/shot"));
+        assert_eq!(with_default_extension(PathBuf::from("/tmp/shot"), None), PathBuf::from("/tmp/shot"));
+    }
+
+    #[test]
+    fn an_open_panel_is_limited_to_its_types_unless_one_lists_every_file() {
+        let images = OpenOptions::file().file_types(vec![FileType::new("Images", &[".png", "JPG"]), FileType::new("JPEG", &["jpg", "jpeg"])]);
+        assert_eq!(open_extensions(&images), Some(vec!["png".to_owned(), "jpg".to_owned(), "jpeg".to_owned()]));
+        let with_all = OpenOptions::file().file_types(vec![FileType::new("Images", &["png"]), FileType::all("All")]);
+        assert_eq!(open_extensions(&with_all), None);
+        assert_eq!(open_extensions(&OpenOptions::file()), None);
+        assert_eq!(open_extensions(&OpenOptions::folder().file_types(vec![FileType::new("PNG", &["png"])])), None);
+    }
+
+    #[test]
+    fn a_save_panel_offers_the_starting_types_extension_first() {
+        let types = [FileType::new("PNG", &["png"]), FileType::new("JPEG", &["jpg", "jpeg"]), FileType::all("All files")];
+        assert_eq!(save_extensions(&types, Some("shot.png")), ["png", "jpg", "jpeg"]);
+        assert_eq!(save_extensions(&types, Some("shot.JPEG")), ["jpg", "jpeg", "png"]);
+        assert_eq!(save_extensions(&types, None), ["png", "jpg", "jpeg"]);
+        assert!(save_extensions(&[FileType::all("All")], Some("a.png")).is_empty());
+    }
+
+    #[test]
+    fn a_doubled_extension_is_taken_off() {
+        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/a.sql.s")), PathBuf::from("/tmp/a.sql"));
+        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/a.txtx.txt")), PathBuf::from("/tmp/a.txtx"));
+        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/shot.png")), PathBuf::from("/tmp/shot.png"));
+        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/shot.tar.gz")), PathBuf::from("/tmp/shot.tar.gz"));
+    }
+}
