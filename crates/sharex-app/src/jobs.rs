@@ -301,6 +301,7 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
         }
     }
     let auto_hide_notification = task.general().toast_window_auto_hide;
+    let auto_hide_icons = capture_settings.capture_auto_hide_desktop_icons;
     cx.spawn(async move |cx| {
         // Hidden from the task, not here: a menu item runs inside the main window's click, where the window cannot
         // be updated, so hiding it here did nothing.
@@ -309,11 +310,16 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
             cx.background_executor().timer(Duration::from_secs_f64(delay)).await;
         }
         // `CaptureInternalAsync`: after the delay the notification closes, so one shown meanwhile is not captured,
-        // then, with the main window hidden, 250 ms let both disappear from the screen.
+        // then, with the main window or the desktop icons hidden, 250 ms let them disappear from the screen.
         if auto_hide_notification && cx.update(crate::notification::close_active) && !hide {
             cx.background_executor().timer(NOTIFICATION_GONE).await;
         }
-        if hide {
+        // `CaptureAutoHideDesktopIcons`: hidden unless a full screen application is in front, and shown again after.
+        let icons_hidden = auto_hide_icons
+            && !sharex_tools::inspect_window::is_active_window_fullscreen()
+            && sharex_capture::desktop_icons_visible()
+            && sharex_capture::set_desktop_icons_visible(false);
+        if hide || icons_hidden {
             cx.background_executor().timer(Duration::from_millis(250)).await;
         }
         // `CaptureWindow.Execute`: a minimized window is restored and given 250 ms, an inactive one activated and
@@ -341,6 +347,10 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
                 crate::main_window::restore_after_capture(cx);
             }
         });
+        // The screen has been read by now (a region capture works on the screenshot it took as it opened).
+        if icons_hidden {
+            sharex_capture::set_desktop_icons_visible(true);
+        }
     })
     .detach();
 }
