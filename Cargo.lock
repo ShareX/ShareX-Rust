@@ -8967,6 +8967,7 @@ dependencies = [
  "ashpd 0.14.3",
  "block2 0.6.2",
  "dispatch2",
+ "flate2",
  "futures-lite",
  "gif 0.14.2",
  "image",

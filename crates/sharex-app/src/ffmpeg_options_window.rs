@@ -1135,24 +1135,11 @@ impl FfmpegOptionsWindow {
 
     fn render_numeric(&self, field: NumericField, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let state = self.numeric_input(field).clone();
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, icon_key: &'static str, dir: i32, last: bool| {
-            div()
-                .id(SharedString::from(format!("ffmpeg-{field:?}-{suffix}")))
-                .w(px(30.0))
-                .h_full()
-                .scaled_border_l(1.0)
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.step_numeric(field, dir, window, cx);
-                }))
-                .child(icon(icon_key, 18.0, p.text))
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let ((min, max), value) = (field.range(), field.get(&self.model.options));
+        let spin = |suffix: &'static str, up: bool, dir: i32| {
+            let on = if up { value < max } else { value > min };
+            form::spin_button(SharedString::from(format!("ffmpeg-{field:?}-{suffix}")), up, on, p, cx.listener(move |this, _, window, cx| this.step_numeric(field, dir, window, cx)))
         };
         form::text_box_frame(true, p)
             .w(px(160.0))
@@ -1174,8 +1161,8 @@ impl FfmpegOptionsWindow {
             )
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", i::CHEVRON_UP, 1, false))
-                    .child(spin("down", i::CHEVRON_DOWN, -1, true)),
+                    .child(spin("up", true, 1))
+                    .child(spin("down", false, -1)),
             )
             .into_any_element()
     }

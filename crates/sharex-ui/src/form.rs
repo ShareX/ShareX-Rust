@@ -896,20 +896,31 @@ pub fn number_box_spin(
     d: &sharex_theme::Density,
 ) -> gpui::Div {
     let look = number_spinner_look(enabled, p);
-    let off = number_spinner_look(false, p);
     let (up_on, down_on) = (enabled && spin.0, enabled && spin.1);
-    let hover = hsla(p.control_background_hover);
     // ShareX's `NumericUpDown /template/ TextBox` style takes the `TextBox`'s padding away, so the value is centred
     // between the border and the spinner, not inside `ControlPadding` (measured on the C# Destination settings, 256 in
     // ImageShack's thumbnail width: x 502..521 in a text part from 481 to 540).
     let frame = settings_text_box(enabled, p, d).w(px(width)).h(px(d.settings_number_box_height)).pl(px(0.0)).pr(px(0.0));
+    // The value's line is a pixel lower than GPUI centres it: Avalonia centres the 32px `TextBox` in the box on whole
+    // pixels and its 17px line in that, 7.5px down, which layout rounding makes 8, so the line's top is 12px into the
+    // 40px box and its baseline at 25.6, drawn at 26; GPUI centres the input's 20px line at 10, baseline 25.1, drawn at
+    // 25 (#975 row 12: the reference's "3" at y 336..347 in a box at 321..360, ours at 335..346). Two pixels of padding
+    // above move GPUI's centre down one.
+    let text = div().flex_1().pt(px(2.0)).when(!enabled, |t| t.capture_any_mouse_down(|_, _, cx| cx.stop_propagation()));
+    let spinner = crate::text_menu::keeps_press(div().h_full().flex());
+    if look.text_border {
+        let up_button = spin_button(SharedString::from(format!("{id}-up")), true, up_on, p, up);
+        let down_button = spin_button(SharedString::from(format!("{id}-down")), false, down_on, p, down);
+        return frame.child(text.child(input)).child(spinner.child(up_button).child(down_button));
+    }
     // Disabled, the box has neither border nor fill of its own: the text part is a rounded box of the disabled fill
     // as wide as the enabled box's text part and its left border, and the spinner's buttons draw their own borders
     // (measured on the C# Task settings > Image, #975 row 14: the text part 479..540 with 4px corners over the card's
     // background, the spinner's top and bottom border from 540, its fill from 541).
-    let frame = if look.text_border { frame } else { frame.border_0().bg(gpui::transparent_black()) };
-    let button = |suffix: &str, up: bool, on: bool| {
-        let look = if on { &look } else { &off };
+    let frame = frame.border_0().bg(gpui::transparent_black());
+    // The frame's border as laid out at the window's scale, for the disabled spinner's own edge.
+    let border = crate::border::width_at(TEXT_BOX_BORDER, crate::border::scale());
+    let button = |suffix: &str, up: bool| {
         div()
             .id(SharedString::from(format!("{id}-{suffix}")))
             .h_full()
@@ -919,35 +930,10 @@ pub fn number_box_spin(
             .when_some(look.fill, |b, fill| b.bg(hsla(fill)))
             .child(spinner_glyph(up, look.glyph))
     };
-    // The frame's border as laid out at the window's scale, for the disabled spinner's own edge.
-    let border = crate::border::width_at(TEXT_BOX_BORDER, crate::border::scale());
-    let (up_button, down_button) = if look.text_border {
-        // The 16px chevron is centred in the 33px after the button's left border, 8.5px in, which Avalonia's layout
-        // rounding puts at 9 (measured: 10px from the border's left edge) and GPUI's at 8: start it a pixel in.
-        (
-            button("up", true, up_on).w(px(34.0)).pl(px(1.0)).scaled_border_l(1.0).border_color(hsla(p.border)),
-            button("down", false, down_on).w(px(34.0)).pl(px(1.0)).scaled_border_l(1.0).border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
-        )
-    } else {
-        // The frame has no border here: the buttons draw the spinner's own on the top, right and bottom. The chevrons
-        // start a pixel in, as above, so they stay where the enabled box has them.
-        (
-            button("up", true, false).w(px(34.0 - border)).pl(px(1.0)).scaled_border_t(1.0).scaled_border_b(1.0).border_color(hsla(p.border)),
-            button("down", false, false).w(px(34.0 + border)).pl(px(1.0)).scaled_border(1.0).border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)),
-        )
-    };
-    let up_button = up_button.when(up_on, |b| b.hover(move |s| s.bg(hover)).on_click(up));
-    let down_button = down_button.when(down_on, |b| b.hover(move |s| s.bg(hover)).on_click(down));
-    // The value's line is a pixel lower than GPUI centres it: Avalonia centres the 32px `TextBox` in the box on whole
-    // pixels and its 17px line in that, 7.5px down, which layout rounding makes 8, so the line's top is 12px into the
-    // 40px box and its baseline at 25.6, drawn at 26; GPUI centres the input's 20px line at 10, baseline 25.1, drawn at
-    // 25 (#975 row 12: the reference's "3" at y 336..347 in a box at 321..360, ours at 335..346). Two pixels of padding
-    // above move GPUI's centre down one.
-    let text = div().flex_1().pt(px(2.0)).when(!enabled, |t| t.capture_any_mouse_down(|_, _, cx| cx.stop_propagation()));
-    let spinner = crate::text_menu::keeps_press(div().h_full().flex());
-    if look.text_border {
-        return frame.child(text.child(input)).child(spinner.child(up_button).child(down_button));
-    }
+    // The frame has no border here: the buttons draw the spinner's own on the top, right and bottom. The chevrons
+    // start a pixel in, as in [`spin_button`], so they stay where the enabled box has them.
+    let up_button = button("up", true).w(px(34.0 - border)).pl(px(1.0)).scaled_border_t(1.0).scaled_border_b(1.0).border_color(hsla(p.border));
+    let down_button = button("down", false).w(px(34.0 + border)).pl(px(1.0)).scaled_border(1.0).border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0));
     // The spinner starts a pixel left of the up button, under the text part's last column, with only its top and
     // bottom border there: the text part's rounded corners show the background between them. The buttons' fill lies
     // over the box's disabled fill (96 on dark), which the frame no longer draws.
@@ -955,6 +941,41 @@ pub fn number_box_spin(
     let edge = div().w(px(border)).h_full().flex_none().scaled_border_t(1.0).scaled_border_b(1.0).border_color(hsla(p.border));
     let buttons = div().h_full().flex().rounded_tr(px(4.0)).rounded_br(px(4.0)).bg(hsla(p.control_background_disabled)).child(up_button).child(down_button);
     frame.child(text.child(input)).child(spinner.ml(px(-border)).child(edge).child(buttons))
+}
+
+/// One of a `NumericUpDown`'s two spinner buttons (Fluent's `ButtonSpinner` `RepeatButton`s) in an enabled box's frame:
+/// 34px wide behind a 1px left border in [`Palette::border`], the down button (`up` false) with the box's rounded right
+/// corners, and Fluent's 16x8 chevron ([`spinner_glyph`]). `on` is whether it steps: false at its end of the range,
+/// while the box's text isn't a number it takes (`SetValidSpinDirection`) or when the box is disabled. An enabled
+/// button shows the box's fill with a `RepeatButtonForeground` chevron and Fluent's pointer-over fill, and runs `click`;
+/// one that isn't is filled and dimmed as [`number_spinner_look`] draws a disabled box's buttons and takes no press.
+/// Put both in a [`crate::text_menu::keeps_press`] row at the frame's right end, the frame without right padding.
+pub fn spin_button(
+    id: impl Into<gpui::ElementId>,
+    up: bool,
+    on: bool,
+    p: &Palette,
+    click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let look = number_spinner_look(on, p);
+    let hover = hsla(p.control_background_hover);
+    // The 16px chevron is centred in the 33px after the button's left border, 8.5px in, which Avalonia's layout
+    // rounding puts at 9 (measured: 10px from the border's left edge) and GPUI's at 8: start it a pixel in.
+    div()
+        .id(id)
+        .w(px(34.0))
+        .h_full()
+        .flex_none()
+        .pl(px(1.0))
+        .scaled_border_l(1.0)
+        .border_color(hsla(p.border))
+        .when(!up, |b| b.rounded_tr(px(4.0)).rounded_br(px(4.0)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when_some(look.fill, |b, fill| b.bg(hsla(fill)))
+        .child(spinner_glyph(up, look.glyph))
+        .when(on, |b| b.hover(move |s| s.bg(hover)).on_click(click))
 }
 
 /// Fluent's `ButtonSpinnerIncreaseButtonIcon` (`M0,9 L10,0 20,9 19,10 10,2 1,10 z`) and its decrease twin.
