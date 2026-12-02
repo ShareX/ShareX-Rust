@@ -51,8 +51,9 @@ fn the_watermark_is_the_inputs_placeholder_and_the_kit_draws_none(cx: &mut gpui:
     assert_eq!(node.label(), Some(NAME), "the box keeps its name");
     assert_eq!(node.placeholder(), Some(HINT), "the watermark is the node's placeholder");
     assert_eq!(own, "", "the state has no placeholder for the kit to draw");
-    let kit_drew_it = cx.update(|window, _| test_support::texts(window).iter().any(|t| t.text() == HINT));
-    assert!(!kit_drew_it, "the kit drew no placeholder");
+    // The kit shapes the placeholder it draws as the editor's line; an empty line has no width.
+    let drawn = cx.update(|_, cx| state.read(cx).range_to_bounds(&(0..HINT.len())).map(|b| b.size.width));
+    assert_eq!(drawn, Some(gpui::px(0.0)), "the kit drew no placeholder");
 
     // A second frame finds it again: the watermark is noted every time the box is drawn.
     let (node, _) = input_node(cx, &state);
