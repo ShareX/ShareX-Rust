@@ -1391,11 +1391,13 @@ mod tests {
         // 40px logo, 140px theme previews (keeping 186:84 aspect), 48px rows, and 36px Get started button.
         assert_eq!((WIDTH, INITIAL_HEIGHT, LOGO, MINI_W, SETTING_ROW_HEIGHT, GET_STARTED_HEIGHT), (700.0, 680.0, 40.0, 140.0, 48.0, 36.0));
         assert!((MINI_H - MINI_W * 84.0 / 186.0).abs() < 0.01);
-        assert!(LOGO < 72.0 && MINI_W < 186.0 && GET_STARTED_HEIGHT < 40.0);
+        const {
+            assert!(LOGO < 72.0 && MINI_W < 186.0 && GET_STARTED_HEIGHT < 40.0);
+            assert!(INITIAL_HEIGHT < 851.0, "must stay shorter than C#'s 851px height");
+        }
         let scale = 1.25f32;
         let work_height_px = 1080.0 - 48.0;
         let window_frame_px = 39.0;
-        assert!(INITIAL_HEIGHT < 851.0, "must stay shorter than C#'s 851px height: {INITIAL_HEIGHT}");
         assert!(INITIAL_HEIGHT * scale + window_frame_px <= work_height_px, "initial height {INITIAL_HEIGHT} overflows 1080p at 125%");
         assert!(851.0 * scale + window_frame_px > work_height_px, "C#'s 851px window exceeds 1080p at 125%");
     }
