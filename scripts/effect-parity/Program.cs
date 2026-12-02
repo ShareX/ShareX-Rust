@@ -44,6 +44,21 @@ static class Program
             File.WriteAllBytes(args[1], HairScene.Draw());
             return 0;
         }
+        if (args[0] == "pixels")
+        {
+            // The colours an effect reads from the input (`SKBitmap.Pixels` of the decoded, premultiplied bitmap), at
+            // the given x,y points: to tell the input's premultiplied round trip apart from an effect's own difference.
+            using var decoded = SKBitmap.Decode(args[1]);
+            using var copy = decoded.Copy(SKColorType.Bgra8888);
+            var px = copy.Pixels;
+            foreach (var xy in args.Skip(2))
+            {
+                var p = xy.Split(',').Select(int.Parse).ToArray();
+                var c = px[p[1] * copy.Width + p[0]];
+                Console.WriteLine($"{xy} {c.Red} {c.Green} {c.Blue} {c.Alpha} {copy.AlphaType}");
+            }
+            return 0;
+        }
         if (args[0] == "random")
         {
             var r = new Random(int.Parse(args[1]));

@@ -1113,7 +1113,13 @@ mod tests {
         config.email_password = "entered".into();
         let saved = config.as_saved().unwrap();
         assert_eq!(saved.mega_password, "$DPAPIEncrypted$AQAA");
-        assert_eq!(saved.email_password, "entered");
+        // A value entered here is saved as C# saves it: encrypted where DPAPI is (Windows), as it is elsewhere.
+        if crate::sys::HAS_DPAPI {
+            assert!(is_protected(&saved.email_password), "{}", saved.email_password);
+            assert_eq!(unprotect(&saved.email_password).as_deref(), Some("entered"));
+        } else {
+            assert_eq!(saved.email_password, "entered");
+        }
         // Nothing encrypted is left in the settings in use.
         assert_eq!(config.mega_password, "");
     }
