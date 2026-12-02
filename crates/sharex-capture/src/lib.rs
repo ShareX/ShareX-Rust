@@ -856,8 +856,9 @@ pub fn desktop_wallpaper_supported() -> bool {
     sys::desktop_wallpaper_supported()
 }
 
-/// Starts looking the wallpaper up on a thread of its own where the lookup is slow (Linux), once per process, so a
-/// wallpaper that has to be converted is ready when it is picked (`StartDesktopWallpaperPrewarm`).
+/// Starts looking the wallpaper up on a thread of its own where the lookup is slow (Linux and macOS), so a wallpaper
+/// that has to be converted is ready when it is picked (`StartDesktopWallpaperPrewarm`). There [`desktop_wallpaper`]
+/// then answers with the last lookup at once and looks up again in the background for the next call.
 pub fn prewarm_desktop_wallpaper() {
     sys::prewarm_desktop_wallpaper()
 }

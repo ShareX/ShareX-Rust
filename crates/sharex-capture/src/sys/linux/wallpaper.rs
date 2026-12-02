@@ -492,21 +492,6 @@ pub(crate) fn supported() -> bool {
     })
 }
 
-/// Looks the wallpaper up once on a thread of its own, so a JPEG XL wallpaper is already converted and the commands
-/// are warm when the Wallpaper background is picked (`PrewarmDesktopWallpaper`, `RequiresDesktopWallpaperPrewarm`).
-pub(crate) fn prewarm() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    if STARTED.set(()).is_err() {
-        return;
-    }
-    let _ = std::thread::Builder::new().name("wallpaper-prewarm".into()).spawn(|| {
-        if supported() {
-            let found = lookup();
-            log::debug!("wallpaper prewarm done: {}", if found.is_some() { "found" } else { "none" });
-        }
-    });
-}
-
 fn gsettings_get(schema: &str, key: &str) -> Option<String> {
     gsettings_value(&read_command("gsettings", &["get", schema, key])?)
 }

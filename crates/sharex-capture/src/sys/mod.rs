@@ -27,11 +27,21 @@ pub(crate) fn desktop_wallpaper() -> Option<crate::DesktopWallpaper> {
     windows::desktop_wallpaper().map(|path| crate::DesktopWallpaper { path, layout: crate::WallpaperLayout::Fill })
 }
 
+/// The last lookup, served at once on Linux and macOS, where a lookup runs the desktop's tools.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(crate) mod wallpaper_cache;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+static WALLPAPER: wallpaper_cache::Cache = wallpaper_cache::Cache::new();
+
 #[cfg(target_os = "linux")]
-pub(crate) use linux_wallpaper::lookup as desktop_wallpaper;
+pub(crate) fn desktop_wallpaper() -> Option<crate::DesktopWallpaper> {
+    WALLPAPER.get(linux_wallpaper::lookup)
+}
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos_wallpaper::lookup as desktop_wallpaper;
+pub(crate) fn desktop_wallpaper() -> Option<crate::DesktopWallpaper> {
+    WALLPAPER.get(macos_wallpaper::lookup)
+}
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 pub(crate) fn desktop_wallpaper() -> Option<crate::DesktopWallpaper> {
@@ -48,11 +58,19 @@ pub(crate) fn desktop_wallpaper_supported() -> bool {
     cfg!(any(target_os = "windows", target_os = "macos"))
 }
 
-/// Starts the wallpaper lookup ahead of time where it is slow (`RequiresDesktopWallpaperPrewarm`): Linux only.
+/// Starts the wallpaper lookup ahead of time where it is slow (`RequiresDesktopWallpaperPrewarm`), on a thread of
+/// its own, and keeps the answer for [`desktop_wallpaper`]: Linux (as ShareX does) and macOS.
 #[cfg(target_os = "linux")]
-pub(crate) use linux_wallpaper::prewarm as prewarm_desktop_wallpaper;
+pub(crate) fn prewarm_desktop_wallpaper() {
+    WALLPAPER.refresh(|| if linux_wallpaper::supported() { linux_wallpaper::lookup() } else { None });
+}
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub(crate) fn prewarm_desktop_wallpaper() {
+    WALLPAPER.refresh(macos_wallpaper::lookup);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn prewarm_desktop_wallpaper() {}
 
 /// [`linux::direct_capture`]; the other systems always capture through xcap.
