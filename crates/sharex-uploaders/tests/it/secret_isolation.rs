@@ -203,7 +203,8 @@ fn saving_the_legacy_uploaders_file_keeps_every_oauth_secret_for_csharp_sharex()
     std::fs::write(&path, json).unwrap();
     let mut cfg = UploadersConfig::load(&path, None);
     cfg.save(&path, None).unwrap();
-    let saved = std::fs::read_to_string(&path).unwrap();
+    // On Windows the secrets are saved encrypted, as C# saves them; what they hold is what C# reads back.
+    let saved = crate::protected::decrypted(&std::fs::read_to_string(&path).unwrap());
     for s in ["CSECRET-XYZ", "ACCESS-XYZ", "REFRESH-XYZ", "CONSUMER-SECRET-XYZ", "USER-SECRET-XYZ"] {
         assert!(saved.contains(s), "{s} was dropped from UploadersConfig.json");
     }
