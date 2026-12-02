@@ -68,6 +68,12 @@ pub(crate) fn key_turn(menu: bool, window_first: bool, keystroke: &gpui::Keystro
     }
 }
 
+/// Whether the menu bar is in use from the keyboard: `Menu.IsOpen`, or a header with the keyboard drawn selected (an
+/// access key that several headers share selects one without opening the menu bar).
+pub(crate) fn bar_in_use(keys: &menu_keys::MenuKeys) -> bool {
+    keys.is_open() || matches!(keys.focus(), Focus::Header(i) if keys.look(i) != Look::Normal)
+}
+
 /// Runs a command in the window after the menu's own update.
 fn run(view: &WeakEntity<PixelEditorWindow>, window: AnyWindowHandle, id: &'static str) -> impl Fn(&mut App) + 'static {
     on(view, window, Rc::new(move |v, window, cx| v.execute(id, window, cx)))
@@ -267,7 +273,7 @@ impl PixelEditorWindow {
     /// once its menu closed (an item clicked, Escape on a menu opened by a press): nothing shows then, so the window's
     /// keys work as without a menu.
     pub(crate) fn menu_in_use(&self, window: &Window) -> bool {
-        self.menu_open() || self.menu_bar.keyboard.keys.is_open() || sharex_ui::flyout::has_focus(window)
+        self.menu_open() || bar_in_use(&self.menu_bar.keyboard.keys) || sharex_ui::flyout::has_focus(window)
     }
 
     /// Tells the menu bar whether the open menu's own items have the keyboard.
@@ -485,8 +491,16 @@ mod tests {
         assert!(keys.is_open());
         let _ = keys.menu_closed();
         assert!(keys.has_keyboard() && !keys.is_open());
-        assert_eq!(key_turn(keys.is_open(), keys.has_keyboard(), &k("down")), KeyTurn::Window);
+        assert!(!super::bar_in_use(&keys));
+        assert_eq!(key_turn(super::bar_in_use(&keys), keys.has_keyboard(), &k("down")), KeyTurn::Window);
         assert_eq!(command(false, "down"), Some("layer.below"));
+
+        // An access key two headers share selects the next one without opening the menu bar (French: Alt+A for
+        // Affichage and Aide): the header shows selected, so it keeps Down, which opens its menu.
+        let mut keys = MenuKeys::new(crate::commands::MENU_HEADERS.len());
+        let (taken, _) = keys.access_key(true, false, &[7, 8]);
+        assert!(taken && !keys.is_open() && super::bar_in_use(&keys));
+        assert_eq!(key_turn(super::bar_in_use(&keys), keys.has_keyboard(), &k("down")), KeyTurn::Menu);
     }
 
     #[test]
