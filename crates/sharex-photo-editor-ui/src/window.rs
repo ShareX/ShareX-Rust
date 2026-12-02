@@ -771,7 +771,8 @@ impl PhotoEditorWindow {
         // the window's handlers to it.
         sharex_ui::a11y::menu(div().id("pe-menu-bar").track_focus(&self.menu_keys.focus))
             .flex_none()
-            .h(px(m::MENU_HEIGHT))
+            // A height rounds up to device pixels in Avalonia (32.5 is 33 at 125%, #1087); GPUI would round it down.
+            .h(px(sharex_ui::layout_round::round_up(m::MENU_HEIGHT, window.scale_factor())))
             .px(px(m::MENU_PADDING_X))
             .flex()
             .items_center()
@@ -908,7 +909,11 @@ impl PhotoEditorWindow {
 }
 
 fn status_bar(zoom: String, doc_info: String, cursor_info: String, status: String, line_height: f32) -> impl IntoElement {
-    div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(m::STATUS_HEIGHT)).bg(hsla(c::CHROME)).child(
+    // Sizes round up to device pixels as Avalonia rounds them (27.5 is 28 at 125%, #1087), and the line is centred in
+    // device pixels.
+    let scale = sharex_ui::border::scale();
+    let (height, line) = (sharex_ui::layout_round::round_up(m::STATUS_HEIGHT, scale), sharex_ui::layout_round::round_up(m::SMALL_FONT_SIZE * line_height, scale));
+    div().flex_none().mt(px(m::STATUS_MARGIN_TOP)).h(px(height)).bg(hsla(c::CHROME)).child(
         div()
             .mx(px(m::STATUS_MARGIN_X))
             .h_full()
@@ -918,8 +923,8 @@ fn status_bar(zoom: String, doc_info: String, cursor_info: String, status: Strin
             .text_size(px(m::SMALL_FONT_SIZE))
             // Avalonia rounds the 11px line (14.6px) up to 15 and centres it at 3.5px, which its layout rounding takes
             // to 4 (halves to even); GPUI would put it at 3.
-            .line_height(px((m::SMALL_FONT_SIZE * line_height).ceil()))
-            .pt(px(round_half_even((m::STATUS_HEIGHT - (m::SMALL_FONT_SIZE * line_height).ceil()) / 2.0)))
+            .line_height(px(line))
+            .pt(px(round_half_even((height - line) / 2.0 * scale) / scale))
             .text_color(hsla(c::TEXT_DIM))
             // `_zoomBox`: a 54px borderless text box.
             .child(div().flex_none().w(px(54.0)).px(px(4.0)).whitespace_nowrap().overflow_hidden().text_color(hsla(c::TEXT)).child(zoom))
@@ -1734,7 +1739,7 @@ impl Render for PhotoEditorWindow {
             .when(vis.title_bar, |d| d.child(self.title_bar(title_text, window, cx)))
             .when_some(options_bar, |d, bar| {
                 // `_optionsHost`: 38 high with padding 6,3, 2 above the canvas area.
-                d.child(div().flex_none().h(px(m::OPTIONS_HEIGHT)).mb(px(m::OPTIONS_MARGIN_BOTTOM)).px(px(6.0)).py(px(3.0)).bg(hsla(c::CHROME)).child(bar))
+                d.child(div().flex_none().h(px(sharex_ui::layout_round::round_up(m::OPTIONS_HEIGHT, window.scale_factor()))).mb(px(m::OPTIONS_MARGIN_BOTTOM)).px(px(6.0)).py(px(3.0)).bg(hsla(c::CHROME)).child(bar))
             })
             .child(body)
             // No message of its own (`SetStatus(null)`, and at the start): the active tool's hint.

@@ -257,7 +257,7 @@ impl PixelEditorWindow {
         });
         div()
             .flex_none()
-            .h(px(m::OPTIONS_HEIGHT))
+            .h(px(sharex_ui::layout_round::round_up(m::OPTIONS_HEIGHT, sharex_ui::border::scale())))
             .mb(px(m::OPTIONS_MARGIN_BOTTOM))
             .px(px(6.0))
             .py(px(3.0))

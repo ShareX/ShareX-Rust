@@ -188,7 +188,8 @@ impl PixelEditorWindow {
         // the window's handlers to it.
         sharex_ui::a11y::menu(div().id("px-menu-bar").track_focus(&self.menu_bar.keyboard.focus))
             .flex_none()
-            .h(px(m::MENU_HEIGHT))
+            // A height rounds up to device pixels in Avalonia (32.5 is 33 at 125%, #1087).
+            .h(px(sharex_ui::layout_round::round_up(m::MENU_HEIGHT, window.scale_factor())))
             .px(px(m::MENU_PADDING_X))
             .flex()
             .items_center()

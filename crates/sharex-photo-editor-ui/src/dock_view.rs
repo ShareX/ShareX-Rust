@@ -330,12 +330,16 @@ fn drag_splitter<V: DockHost>(v: &mut V, e: &MouseMoveEvent, cx: &mut Context<V>
 fn group_view<V: DockHost>(v: &mut V, index: usize, window: &mut Window, cx: &mut Context<V>) -> gpui::Div {
     let group = v.dock_ref().layout[index].clone();
     let texts = v.dock_texts();
+    // Heights round up to device pixels and paddings to the nearest (halves to even), as Avalonia rounds them: the 26px
+    // strip is 33 device pixels at 125%, where GPUI made it 32 (#1087).
+    let scale = window.scale_factor();
+    let (up, round) = (|v: f32| px(sharex_ui::layout_round::round_up(v, scale)), |v: f32| px(sharex_ui::layout_round::round(v, scale)));
     let tabs = group.panels.iter().enumerate().map(|(t, id)| {
         let selected = group.selected.as_deref() == Some(id.as_str()) && !group.collapsed;
         let (pressed, menu_id) = (id.clone(), id.clone());
         div()
             .id(("pe-dock-tab", index * 64 + t))
-            .h(px(26.0))
+            .h(up(26.0))
             .px(px(10.0))
             .flex()
             .items_center()
@@ -363,8 +367,8 @@ fn group_view<V: DockHost>(v: &mut V, index: usize, window: &mut Window, cx: &mu
     let menu_target = group.selected.clone();
     let menu_button = div()
         .id(("pe-dock-menu", index))
-        .h(px(22.0))
-        .px(px(6.0))
+        .h(up(22.0))
+        .px(round(6.0))
         .mr(px(4.0))
         .flex()
         .items_center()
@@ -377,7 +381,7 @@ fn group_view<V: DockHost>(v: &mut V, index: usize, window: &mut Window, cx: &mu
                 open_dock_menu(v, index, id.clone(), e.position(), window, cx);
             }))
         });
-    let header = div().flex_none().h(px(26.0)).bg(hsla(STRIP)).flex().items_center().child(div().flex_1().min_w_0().flex().overflow_hidden().children(tabs)).child(menu_button);
+    let header = div().flex_none().h(up(26.0)).bg(hsla(STRIP)).flex().items_center().child(div().flex_1().min_w_0().flex().overflow_hidden().children(tabs)).child(menu_button);
     let body = (!group.collapsed).then(|| group.selected.clone()).flatten().map(|id| v.panel_body(&id, window, cx));
     let mut d = div().relative().flex().flex_col().overflow_hidden().bg(hsla(c::CHROME)).child(header).children(body);
     let dock = v.dock_ref();
@@ -415,7 +419,7 @@ pub fn dock_gutter<V: DockHost>(v: &mut V, width: f32, cx: &mut Context<V>) -> A
         .id("pe-dock-gutter")
         .track_focus(&focus)
         .flex_none()
-        .w(px(sharex_theme::photo_editor::metrics::DOCK_SPLITTER_WIDTH))
+        .w(px(sharex_ui::layout_round::round_up(sharex_theme::photo_editor::metrics::DOCK_SPLITTER_WIDTH, sharex_ui::border::scale())))
         .h_full()
         .bg(hsla(c::GUTTER))
         .cursor(gpui::CursorStyle::ResizeColumn)
