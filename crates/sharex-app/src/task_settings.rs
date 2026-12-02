@@ -618,7 +618,7 @@ impl Pages {
                         own,
                     )
                     // Built on render, so its card's condition is given here: no tip while the section is inherited.
-                    .tooltip_when(tr(m::TaskSettingsWindow_WebPCompressionEffortHint), own),
+                    .tooltip_while_enabled(tr(m::TaskSettingsWindow_WebPCompressionEffortHint), own),
             });
         }
 
