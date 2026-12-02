@@ -63,6 +63,48 @@ pub fn stack(sizes: &[f32], spacing: f32, scale: f32) -> (Vec<f32>, f32) {
     (gaps, extent.max(end) / scale)
 }
 
+/// The sizes of a row's or column's children as GPUI laid them out on the last frame, for the [`stack`] gaps between
+/// them where a child's size depends on its content (a button's text). Keep one in the view, put a [`Measured::probe`]
+/// in each child and author the gaps from [`Measured::gaps`]: a child's size doesn't depend on the gaps, so the second
+/// frame has them right, and the probes ask for it.
+#[derive(Clone, Default)]
+pub struct Measured(std::rc::Rc<std::cell::RefCell<Vec<f32>>>);
+
+impl Measured {
+    /// The gaps before children 1 to `count - 1`, [`stack`]'s for the sizes measured last frame; `spacing` itself until
+    /// every child has been measured.
+    pub fn gaps(&self, count: usize, spacing: f32, scale: f32) -> Vec<f32> {
+        let sizes = self.0.borrow();
+        match sizes.get(..count) {
+            Some(sizes) if sizes.iter().all(|s| *s >= 0.0) => stack(sizes, spacing, scale).0,
+            _ => vec![spacing; count.saturating_sub(1)],
+        }
+    }
+
+    /// Records child `index`'s width (`horizontal`) or height each frame and asks for the next frame when it changed.
+    /// It fills the child, which must be `relative`.
+    pub fn probe(&self, index: usize, horizontal: bool) -> impl gpui::IntoElement {
+        use gpui::Styled;
+        let store = self.clone();
+        gpui::canvas(
+            move |bounds, window, _| {
+                let size = f32::from(if horizontal { bounds.size.width } else { bounds.size.height });
+                let mut sizes = store.0.borrow_mut();
+                if sizes.len() <= index {
+                    sizes.resize(index + 1, -1.0);
+                }
+                if (sizes[index] - size).abs() > 1e-3 {
+                    sizes[index] = size;
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{margin_at, round, round_up, stack};

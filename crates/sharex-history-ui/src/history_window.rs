@@ -92,6 +92,8 @@ pub struct HistoryView {
     pub(crate) kind: WindowSettings,
     /// The thumbnail grid of the Image history window.
     pub(crate) grid: Option<crate::image_grid::Grid>,
+    /// The toolbar's children's widths, for its `ColumnSpacing="6"` (#1087).
+    toolbar_widths: sharex_ui::layout_round::Measured,
     on_save: Rc<dyn Fn(WindowSettings, &mut App)>,
     pub(crate) services: HistoryServices,
     pub(crate) window_handle: AnyWindowHandle,
@@ -349,6 +351,7 @@ impl HistoryView {
         };
         let grid = matches!(kind, WindowSettings::Images(_)).then(crate::image_grid::Grid::default);
         let mut view = Self {
+            toolbar_widths: Default::default(),
             db_path,
             settings,
             kind,
@@ -1134,7 +1137,15 @@ impl HistoryView {
     pub(crate) fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let images = self.grid.is_some();
-        // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4; column spacing 6.
+        // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4; column spacing 6, which
+        // Avalonia rounds as each column's offset (7.5 device pixels at 125%: 320, 474.5 -> 474, ...), not each gap.
+        let widths = self.toolbar_widths.clone();
+        let gaps = widths.gaps(if images { 5 } else { 6 }, 6.0, sharex_ui::border::scale());
+        let advanced = usize::from(!images);
+        fn spaced<E: Styled + ParentElement>(d: E, column: usize, gaps: &[f32], widths: &sharex_ui::layout_round::Measured) -> E {
+            let gap = if column == 0 { 0.0 } else { gaps.get(column - 1).copied().unwrap_or(6.0) };
+            d.relative().ml(px(gap)).child(widths.probe(column, true))
+        }
         div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
@@ -1145,8 +1156,7 @@ impl HistoryView {
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
             .flex()
-            .gap(px(6.0))
-            .child(
+            .child(spaced(
                 // `AutoCompleteBox` (padding 12,7,38,7) with the search icon 12px from the right.
                 div()
                     .w(px(if images { 280.0 } else { 250.0 }))
@@ -1161,23 +1171,32 @@ impl HistoryView {
                     )
                     .child(div().absolute().right(px(12.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
                     .when(self.popup == Some(Popup::Search), |d| sharex_ui::combo::with_drop_down(d, self.search_popup(cx), 2)),
-            )
-            .when(!images, |d| d.child(
+                0,
+                &gaps,
+                &widths,
+            ))
+            .when(!images, |d| d.child(spaced(
                 toolbar_button("advanced", i::FILTER, tr(s::HistoryWindows_Advanced), self.advanced_visible, true, &p).on_click(cx.listener(|this, _, _, cx| {
                     this.advanced_visible = !this.advanced_visible;
                     this.apply_filter(cx);
                 })),
-            ))
-            .child(
+                1,
+                &gaps,
+                &widths,
+            )))
+            .child(spaced(
                 toolbar_button("favorites", i::STAR, tr(s::HistoryWindows_Favorites), self.settings.favorites, true, &p).on_click(cx.listener(|this, _, _, cx| {
                     this.settings.favorites = !this.settings.favorites;
                     this.notify_settings(cx);
                     this.apply_filter(cx);
                 })),
-            )
-            .child(toolbar_button("stats", i::BAR_CHART, tr(s::HistoryWindows_Stats), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_stats(window, cx))))
-            .child(toolbar_button("import", i::FOLDER_SEARCH, tr(s::HistoryWindows_Import), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_import(window, cx))))
-            .child(toolbar_button("settings", i::SETTINGS, tr(s::HistoryWindows_Settings), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))))
+                advanced + 1,
+                &gaps,
+                &widths,
+            ))
+            .child(spaced(toolbar_button("stats", i::BAR_CHART, tr(s::HistoryWindows_Stats), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_stats(window, cx))), advanced + 2, &gaps, &widths))
+            .child(spaced(toolbar_button("import", i::FOLDER_SEARCH, tr(s::HistoryWindows_Import), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_import(window, cx))), advanced + 3, &gaps, &widths))
+            .child(spaced(toolbar_button("settings", i::SETTINGS, tr(s::HistoryWindows_Settings), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))), advanced + 4, &gaps, &widths))
     }
 
     fn search_popup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
