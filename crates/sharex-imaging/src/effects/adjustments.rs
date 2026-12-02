@@ -976,7 +976,7 @@ fn lomo(s: &RgbaImage, v: &Values) -> RgbaImage {
     // `180 * strength` alpha at the corners, interpolated unpremultiplied (so it is grayish midway), drawn source-over
     // with a paint that isn't antialiased.
     let (w, h) = (s.width() as f32, s.height() as f32);
-    let radius = (w * w + h * h).sqrt() * 0.5;
+    let radius = diagonal_of(s) * 0.5;
     let colors = [[255, 255, 255, 0], [0, 0, 0, (180.0 * k) as u8]];
     let mut canvas = canvas_from_image(&colored);
     let shader = sharex_render::sk_shader::Shader::radial((w / 2.0, h / 2.0), radius, &colors, Some(&[0.5, 1.0]), sharex_render::sk_shader::TileMode::Clamp);

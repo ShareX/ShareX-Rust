@@ -700,7 +700,7 @@ fn gradient_overlay(source: &RgbaImage, v: &Values) -> RgbaImage {
     let (w, h) = (source.width() as f32, source.height() as f32);
     let (cx, cy) = (w / 2.0, h / 2.0);
     let rad = v.int("angle") as f32 * std::f32::consts::PI / 180.0;
-    let diagonal = (w * w + h * h).sqrt() / 2.0;
+    let diagonal = diagonal_of(source) / 2.0;
     let start = (cx - rad.cos() * diagonal, cy - rad.sin() * diagonal);
     let end = (cx + rad.cos() * diagonal, cy + rad.sin() * diagonal);
     let fade = |c: Px| with_alpha(c, (c[3] as f32 * alpha) as u8);

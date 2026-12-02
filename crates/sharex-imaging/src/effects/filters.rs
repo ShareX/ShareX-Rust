@@ -4954,7 +4954,7 @@ fn glare(source: &RgbaImage, v: &Values) -> RgbaImage {
     let (w, h) = (source.width() as f32, source.height() as f32);
     let cx = w * v.f32("position_x").clamp(0.0, 100.0) / 100.0;
     let cy = h * v.f32("position_y").clamp(0.0, 100.0) / 100.0;
-    let diagonal = (w * w + h * h).sqrt();
+    let diagonal = diagonal_of(source);
     let radius_px = diagonal * v.f32("radius").clamp(5.0, 100.0) / 200.0;
     let ray_length_px = diagonal * v.f32("ray_length").clamp(0.0, 100.0) / 200.0;
     let c = v.color("color");
@@ -9169,7 +9169,7 @@ fn stripe_overlay(source: &RgbaImage, v: &Values) -> RgbaImage {
     let mut canvas = canvas_from_image(source);
     let c = v.color("color");
     let c = with_alpha(c, (c[3] as f32 * alpha) as u8);
-    let diagonal = (w * w + h * h).sqrt();
+    let diagonal = diagonal_of(source);
     let count = (diagonal / period as f32) as i32 + 2;
     // `SKCanvas.RotateDegrees(angle, px, py)`: nothing for a whole turn, else SkiaSharp's `Translate(px, py)`,
     // `RotateDegrees(angle)` (sine and cosine snapped to 0 near it) and `Translate(-px, -py)`, the last folded into
