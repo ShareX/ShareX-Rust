@@ -221,9 +221,7 @@ impl EditorView {
         self.popup = None;
         self.effects.browser_open = true;
         // The search box starts empty and focused (`FocusSearchBox`).
-        let total = effects::catalog().len();
-        let placeholder = tr(s::EffectBrowserPanel_SearchCount).replace("{0}", &total.to_string());
-        let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let state = cx.new(|cx| InputState::new(window, cx));
         let sub = cx.subscribe_in(&state, window, |_: &mut EditorView, _, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::Change) {
                 cx.notify();
@@ -626,7 +624,16 @@ impl EditorView {
         list = list.child(div().h(px(8.0)));
 
         let search_box = search.map(|state| {
-            sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&state, cx), true, p).h(px(40.0)).flex_none().mx(px(16.0)).mt(px(16.0)).child(sharex_ui::text_menu::input(Input::new(&state).appearance(false).px_0(), &state))
+            // Its placeholder is the box's watermark (`PlaceholderText`, set to the effect count when the panel fills).
+            let placeholder = tr(s::EffectBrowserPanel_SearchCount).replace("{0}", &effects::catalog().len().to_string());
+            sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&state, cx), true, p)
+                .relative()
+                .h(px(40.0))
+                .flex_none()
+                .mx(px(16.0))
+                .mt(px(16.0))
+                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0(), placeholder.clone()), &state))
+                .children(sharex_ui::fields::watermark(&state, placeholder, 8.0, cx))
         });
 
         let panel = div()

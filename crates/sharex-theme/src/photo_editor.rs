@@ -27,6 +27,10 @@ pub mod colors {
     pub const TEXT: Rgba8 = Rgba8::rgb(0xD9D9D9);
     pub const TEXT_DIM: Rgba8 = Rgba8::rgb(0xA3A3A3);
     pub const TEXT_DISABLED: Rgba8 = Rgba8::rgb(0x6F6F6F);
+    /// A `TextBox`'s placeholder (`PART_Placeholder`): Fluent's dark `TextControlPlaceholderForeground` under the
+    /// placeholder's half opacity, over [`FIELD`]. Measured on the C# shortcuts dialog's filter and the Pixel editor's
+    /// command palette, the same in both app themes (#1135).
+    pub const PLACEHOLDER: Rgba8 = Rgba8::rgb(0x676767);
     pub const MENU: Rgba8 = Rgba8::rgb(0x2F2F2F);
 
     /// `TextBlock.header`.
