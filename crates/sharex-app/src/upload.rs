@@ -749,7 +749,7 @@ fn finish(
 
 /// Whether a finished task opens the After upload window: it has a result or an image, the task's "Show After upload
 /// window" is on and the task uploads. The toast settings (`ShowToastNotificationAfterTaskCompleted`,
-/// `DisableNotificationsOnFullscreen`) play no part (D116).
+/// `DisableNotificationsOnFullscreen`) play no part (D117).
 fn shows_after_upload_window(after: AfterUploadTasks, job: TaskJob, has_result_or_image: bool) -> bool {
     has_result_or_image && after.contains(AfterUploadTasks::ShowAfterUploadWindow) && uploads(job)
 }
@@ -815,7 +815,7 @@ mod tests {
     use super::*;
 
     /// The After upload window depends only on its own setting: not on the toast being on, nor on a full screen
-    /// application suppressing it (C# nests the window inside the toast's condition; DIFFERENCES.md D116). Runs the
+    /// application suppressing it (C# nests the window inside the toast's condition; DIFFERENCES.md D117). Runs the
     /// dispatch `finish` uses, so nesting the window in the toast again fails it, and checks the order.
     #[test]
     fn the_after_upload_window_ignores_the_toast_settings() {
