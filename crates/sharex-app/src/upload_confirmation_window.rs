@@ -13,8 +13,8 @@
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use gpui::{
-    div, prelude::FluentBuilder, px, App, AppContext, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, px, AnyWindowHandle, App, AppContext, Context, DisplayId, FocusHandle, FontWeight, Global, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, WindowBounds,
 };
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
@@ -22,6 +22,7 @@ use sharex_ui::controls::ButtonContent;
 use sharex_ui::size_to_content::{fit_window, measure, Fit, Placement};
 use sharex_ui::{hsla, icon, Theme};
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 /// Which confirmation to ask.
@@ -84,18 +85,102 @@ pub fn needs_multi_upload_confirmation(count: usize, show_multi_upload_warning: 
     count > 10 && show_multi_upload_warning
 }
 
-/// Opens the window (`…WindowIntegration.Show`). The receiver gets the answer once the window closes, however it
-/// closes; a window that can't open answers Cancel.
-pub fn ask(kind: Kind, cx: &mut App) -> async_channel::Receiver<Answer> {
-    let (reply, answer) = async_channel::bounded(1);
+/// Pure FIFO queue ensuring at most one confirmation window opens at a time.
+struct FifoQueue<T> {
+    active: bool,
+    pending: VecDeque<T>,
+}
+
+impl<T> Default for FifoQueue<T> {
+    fn default() -> Self {
+        Self { active: false, pending: VecDeque::new() }
+    }
+}
+
+impl<T> FifoQueue<T> {
+    fn enqueue(&mut self, item: T) -> Option<T> {
+        if !self.active {
+            self.active = true;
+            Some(item)
+        } else {
+            self.pending.push_back(item);
+            None
+        }
+    }
+
+    fn finish_current(&mut self) -> Option<T> {
+        if let Some(next) = self.pending.pop_front() {
+            self.active = true;
+            Some(next)
+        } else {
+            self.active = false;
+            None
+        }
+    }
+}
+
+struct PendingPrompt {
+    kind: Kind,
+    owner: Option<AnyWindowHandle>,
+    reply: async_channel::Sender<Answer>,
+}
+
+#[derive(Default)]
+struct ConfirmationQueueGlobal(FifoQueue<PendingPrompt>);
+
+impl Global for ConfirmationQueueGlobal {}
+
+struct OwnerInfo {
+    platform: Option<sharex_ui::native::Owner>,
+    rect: Option<(i32, i32, i32, i32)>,
+    display: Option<DisplayId>,
+}
+
+fn resolve_owner(owner: Option<AnyWindowHandle>, cx: &mut App) -> Option<OwnerInfo> {
+    let handle = owner?;
+    handle
+        .update(cx, |_, window, cx| OwnerInfo {
+            platform: sharex_ui::native::owner(window),
+            rect: sharex_ui::native::window_rect(window),
+            display: window.display(cx).map(|d| d.id()),
+        })
+        .ok()
+}
+
+fn placement_for_owner(owner: Option<&OwnerInfo>) -> Placement {
+    match owner {
+        Some(info) => Placement::CenterOwner(info.rect),
+        None => Placement::CenterScreen,
+    }
+}
+
+fn finish_queued_prompt(cx: &mut App) {
+    if !cx.has_global::<ConfirmationQueueGlobal>() {
+        return;
+    }
+    let next = cx.global_mut::<ConfirmationQueueGlobal>().0.finish_current();
+    if let Some(prompt) = next {
+        cx.defer(move |cx| open_prompt(prompt, cx));
+    }
+}
+
+fn open_prompt(prompt: PendingPrompt, cx: &mut App) {
+    let PendingPrompt { kind, owner, reply } = prompt;
+    let owner_info = resolve_owner(owner, cx);
+    let placement = placement_for_owner(owner_info.as_ref());
+    let display = owner_info.as_ref().and_then(|o| o.display);
+    let owner_rect = owner_info.as_ref().and_then(|o| o.rect);
+    let owner_platform = owner_info.map(|o| o.platform);
     let texts = kind.texts();
-    // `Width="440"`, `SizeToContent="Height"`, `CanResize="False"`, `CenterScreen`; the height follows the content.
-    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(440.0), px(170.0)), cx);
+    // `Width="440"`, `SizeToContent="Height"`, `CanResize="False"`, `CenterScreen` or `CenterOwner`; the height
+    // follows the content.
+    let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, gpui::size(px(440.0), px(170.0)), cx);
     let title = SharedString::from(texts.title.clone());
     let options = gpui::WindowOptions {
-        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         is_resizable: false,
+        display_id: display,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
@@ -104,16 +189,22 @@ pub fn ask(kind: Kind, cx: &mut App) -> async_channel::Receiver<Answer> {
         window.set_window_title(&title);
         // `ShowInTaskbar="False"` (Windows; a window without an owner needs a hidden one), `Topmost="True"`, and
         // `Activate()` when it opens.
-        if let Some(hidden) = sharex_ui::native::hidden_owner() {
-            sharex_ui::native::set_owner(window, hidden);
+        match owner_platform {
+            Some(Some(platform)) => sharex_ui::native::set_owner(window, platform),
+            Some(None) => {}
+            None => {
+                if let Some(hidden) = sharex_ui::native::hidden_owner() {
+                    sharex_ui::native::set_owner(window, hidden);
+                }
+            }
         }
         sharex_ui::native::hide_from_taskbar(sharex_ui::native::native_handle(window));
         crate::platform::set_topmost(window, true);
         window.activate_window();
-        let view = cx.new(|cx| UploadConfirmationWindow::new(kind, for_window, window, cx));
+        let view = cx.new(|cx| UploadConfirmationWindow::new(kind, placement, for_window, window, cx));
         let weak = view.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
-            let _ = weak.update(cx, |v, _| v.reply(false));
+            let _ = weak.update(cx, |v, cx| v.reply(false, cx));
             true
         });
         view
@@ -121,12 +212,33 @@ pub fn ask(kind: Kind, cx: &mut App) -> async_channel::Receiver<Answer> {
     if let Err(e) = opened {
         log::error!("opening the upload confirmation window failed: {e:#}");
         let _ = reply.try_send(Answer::default());
+        finish_queued_prompt(cx);
+    }
+}
+
+/// Opens the window (`…WindowIntegration.Show`) with no owner window. The receiver gets the answer once the window
+/// closes, however it closes; a window that can't open answers Cancel. Concurrent requests are serialized FIFO.
+pub fn ask(kind: Kind, cx: &mut App) -> async_channel::Receiver<Answer> {
+    ask_over(kind, None, cx)
+}
+
+/// Opens the confirmation window centered over `owner` when `Some` and still open, falling back to screen-centered
+/// with a hidden owner otherwise. Concurrent confirmation requests are serialized FIFO.
+pub fn ask_over(kind: Kind, owner: Option<AnyWindowHandle>, cx: &mut App) -> async_channel::Receiver<Answer> {
+    let (reply, answer) = async_channel::bounded(1);
+    if !cx.has_global::<ConfirmationQueueGlobal>() {
+        cx.set_global(ConfirmationQueueGlobal::default());
+    }
+    let next = cx.global_mut::<ConfirmationQueueGlobal>().0.enqueue(PendingPrompt { kind, owner, reply });
+    if let Some(prompt) = next {
+        cx.defer(move |cx| open_prompt(prompt, cx));
     }
     answer
 }
 
 pub struct UploadConfirmationWindow {
     kind: Kind,
+    placement: Placement,
     texts: Texts,
     dont_show_again: bool,
     /// Until the window is answered.
@@ -137,22 +249,23 @@ pub struct UploadConfirmationWindow {
 }
 
 impl UploadConfirmationWindow {
-    fn new(kind: Kind, reply: async_channel::Sender<Answer>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(kind: Kind, placement: Placement, reply: async_channel::Sender<Answer>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Gone without an answer (ShareX quits): Cancel.
-        cx.on_release(|v: &mut Self, _| v.reply(false)).detach();
+        cx.on_release(|v: &mut Self, cx| v.reply(false, cx)).detach();
         let focus = sharex_ui::focus::initial_focus(window, cx);
-        Self { kind, texts: kind.texts(), dont_show_again: false, reply: Some(reply), focus, fit: Rc::default(), height: Rc::default() }
+        Self { kind, placement, texts: kind.texts(), dont_show_again: false, reply: Some(reply), focus, fit: Rc::default(), height: Rc::default() }
     }
 
-    /// Hands the answer to the caller that waits, once.
-    fn reply(&mut self, confirmed: bool) {
+    /// Hands the answer to the caller that waits, once, and advances any queued confirmation prompt.
+    fn reply(&mut self, confirmed: bool, cx: &mut App) {
         if let Some(reply) = self.reply.take() {
             let _ = reply.try_send(Answer { confirmed, dont_show_again: self.dont_show_again });
+            finish_queued_prompt(cx);
         }
     }
 
-    fn close(&mut self, confirmed: bool, window: &mut Window) {
-        self.reply(confirmed);
+    fn close(&mut self, confirmed: bool, window: &mut Window, cx: &mut App) {
+        self.reply(confirmed, cx);
         window.remove_window();
     }
 
@@ -160,11 +273,11 @@ impl UploadConfirmationWindow {
         match e.keystroke.key.as_str() {
             // `IsDefault="True"` on the primary button, `IsCancel="True"` on Cancel.
             "enter" => {
-                self.close(true, window);
+                self.close(true, window, cx);
                 cx.stop_propagation();
             }
             "escape" => {
-                self.close(false, window);
+                self.close(false, window, cx);
                 cx.stop_propagation();
             }
             _ => {}
@@ -230,11 +343,12 @@ impl Render for UploadConfirmationWindow {
             .flex()
             .justify_end()
             .gap(px(7.0))
-            .child(compact("confirm", self.texts.confirm, true, &p).on_click(cx.listener(|this, _, window, _| this.close(true, window))))
-            .child(compact("cancel", self.texts.cancel, false, &p).on_click(cx.listener(|this, _, window, _| this.close(false, window))));
+            .child(compact("confirm", self.texts.confirm, true, &p).on_click(cx.listener(|this, _, window, cx| this.close(true, window, cx))))
+            .child(compact("cancel", self.texts.cancel, false, &p).on_click(cx.listener(|this, _, window, cx| this.close(false, window, cx))));
 
         let height = self.height.clone();
         let fit = self.fit.clone();
+        let placement = self.placement;
         div()
             .id("upload-confirmation-window")
             .track_focus(&self.focus)
@@ -263,7 +377,7 @@ impl Render for UploadConfirmationWindow {
                                 let h = height.get();
                                 let fit = fit.clone();
                                 if h > 0.0 && fit.borrow().needs(h, window) {
-                                    window.on_next_frame(move |window, cx| fit_window(&fit, h, Placement::CenterScreen, window, cx));
+                                    window.on_next_frame(move |window, cx| fit_window(&fit, h, placement, window, cx));
                                 }
                             },
                             |_, _, _, _| {},
@@ -301,5 +415,28 @@ mod tests {
         assert!(texts.message.contains("12"), "{}", texts.message);
         assert!(!texts.message.contains("{0}"));
         assert_eq!(Kind::LargeFile.texts().confirm, tr(m::LargeFileUploadWarningWindow_Continue));
+    }
+
+    #[test]
+    fn fifo_queue_serializes_concurrent_confirmations() {
+        let mut queue = FifoQueue::default();
+        assert_eq!(queue.enqueue((Kind::MultiUpload(12), Some("main"))), Some((Kind::MultiUpload(12), Some("main"))));
+        assert_eq!(queue.enqueue((Kind::LargeFile, Some("drop_target"))), None);
+        assert_eq!(queue.enqueue((Kind::MultiUpload(15), None)), None);
+
+        assert_eq!(queue.finish_current(), Some((Kind::LargeFile, Some("drop_target"))));
+        assert_eq!(queue.finish_current(), Some((Kind::MultiUpload(15), None)));
+        assert_eq!(queue.finish_current(), None);
+        assert_eq!(queue.enqueue((Kind::LargeFile, None)), Some((Kind::LargeFile, None)));
+    }
+
+    #[test]
+    fn placement_uses_owner_when_present_else_center_screen() {
+        let with_rect = OwnerInfo { platform: None, rect: Some((100, 50, 800, 600)), display: None };
+        assert!(matches!(placement_for_owner(Some(&with_rect)), Placement::CenterOwner(Some((100, 50, 800, 600)))));
+
+        let without_rect = OwnerInfo { platform: None, rect: None, display: None };
+        assert!(matches!(placement_for_owner(Some(&without_rect)), Placement::CenterOwner(None)));
+        assert!(matches!(placement_for_owner(None), Placement::CenterScreen));
     }
 }

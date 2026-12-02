@@ -1245,7 +1245,7 @@ impl Render for FlyoutMenu {
                         )
                         .when(any_children, |d| {
                             d.child(div().ml(px(12.0)).w(px(8.0)).flex().justify_center().children(item.children.is_some().then(|| {
-                                icon(sharex_icons::app::CHEVRON_RIGHT, 16.0, if is_selected { lit.foreground } else { fg })
+                                icon(sharex_icons::app::CHEVRON_RIGHT, 16.0, if is_selected { lit.foreground } else if item.enabled { p.submenu_chevron() } else { fg })
                             })))
                         });
                     if item.enabled {

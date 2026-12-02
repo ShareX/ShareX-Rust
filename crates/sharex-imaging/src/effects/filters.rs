@@ -4422,7 +4422,9 @@ fn dot_matrix(s: &RgbaImage, v: &Values) -> RgbaImage {
     let max_radius = size as f32 * 0.5 * dot_scale;
     let px = pixels(s);
     let (cols, rows) = (w.div_ceil(size), h.div_ceil(size));
-    let mut pm = filled_pixmap(w as u32, h as u32, v.color("paper_color"));
+    // `new SKBitmap(w, h, source.ColorType, source.AlphaType)` cleared to the paper.
+    let mut canvas = new_canvas(w as u32, h as u32);
+    canvas.clear(v.color("paper_color"));
     let color_mode = v.bool("color_mode");
     let dot_color = v.color("dot_color");
     for gy in 0..rows {
@@ -4448,10 +4450,12 @@ fn dot_matrix(s: &RgbaImage, v: &Values) -> RgbaImage {
                 continue;
             }
             let color = if color_mode { [ar, ag, ab, 255] } else { dot_color };
-            fill_circle(&mut pm, x0 as f32 + size as f32 * 0.5, y0 as f32 + size as f32 * 0.5, radius, &paint(color));
+            let mut dot = sharex_render::sk_path::SkPath::new();
+            dot.add_circle(x0 as f32 + size as f32 * 0.5, y0 as f32 + size as f32 * 0.5, radius);
+            canvas.fill_path(&dot, FillRule::Winding, color, true);
         }
     }
-    from_pixmap(&pm)
+    from_canvas(&canvas)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -4542,7 +4546,15 @@ fn embroidery(s: &RgbaImage, v: &Values) -> RgbaImage {
     let px = pixels(s);
     let levels = 2.max((colors as f32).powf(1.0 / 3.0).ceil() as i32);
     let fabric = v.color("fabric_color");
-    let mut pm = filled_pixmap(w as u32, h as u32, fabric);
+    // `new SKBitmap(w, h, source.ColorType, source.AlphaType)` cleared to the fabric.
+    let mut canvas = new_canvas(w as u32, h as u32);
+    canvas.clear(fabric);
+    let line = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        let mut p = sharex_render::sk_path::SkPath::new();
+        p.move_to(x0, y0);
+        p.line_to(x1, y1);
+        p
+    };
     let (cols, rows) = (w.div_ceil(size), h.div_ceil(size));
     let stroke_w = (size as f32 * 0.15).max(1.0);
     let stroke = Stroke { width: stroke_w, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
@@ -4563,30 +4575,29 @@ fn embroidery(s: &RgbaImage, v: &Values) -> RgbaImage {
                 continue;
             }
             let q = |sum: i64| embroidery_quantize((sum / count) as u8, levels);
-            let color = paint([q(sr), q(sg), q(sb), 255]);
+            let color = [q(sr), q(sg), q(sb), 255];
             let margin = size as f32 * 0.1;
             let (sx, sy) = (x0 as f32 + margin, y0 as f32 + margin);
             let (ex, ey) = (x1 as f32 - margin, y1 as f32 - margin);
-            draw_line(&mut pm, sx, sy, ex, ey, &stroke, &color);
-            draw_line(&mut pm, sx, ey, ex, sy, &stroke, &color);
+            canvas.stroke_path(&line(sx, sy, ex, ey), &stroke, color, true);
+            canvas.stroke_path(&line(sx, ey, ex, sy), &stroke, color, true);
         }
     }
     if v.bool("show_grid") {
         let c = |v: u8| (v as i32 - 30).clamp(0, 255) as u8;
-        let mut grid = paint([c(fabric[0]), c(fabric[1]), c(fabric[2]), 80]);
-        grid.anti_alias = false;
-        let line = Stroke { width: 1.0, ..Default::default() };
+        let grid = [c(fabric[0]), c(fabric[1]), c(fabric[2]), 80];
+        let thin = Stroke { width: 1.0, ..Default::default() };
         let (wf, hf) = (w as f32, h as f32);
         for gx in 0..=cols {
             let x = (gx * size).min(w - 1) as f32;
-            draw_line(&mut pm, x, 0.0, x, hf, &line, &grid);
+            canvas.stroke_path(&line(x, 0.0, x, hf), &thin, grid, false);
         }
         for gy in 0..=rows {
             let y = (gy * size).min(h - 1) as f32;
-            draw_line(&mut pm, 0.0, y, wf, y, &line, &grid);
+            canvas.stroke_path(&line(0.0, y, wf, y), &thin, grid, false);
         }
     }
-    from_pixmap(&pm)
+    from_canvas(&canvas)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -4598,12 +4609,14 @@ fn engraving(s: &RgbaImage, v: &Values) -> RgbaImage {
     let max_width = v.f32("line_width_max").clamp(0.1, 20.0);
     let angle = v.f32("angle") * std::f32::consts::PI / 180.0;
     let lum: Vec<f32> = pixels(s).iter().map(|c| (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0).collect();
-    let mut pm = filled_pixmap(w as u32, h as u32, v.color("paper_color"));
+    // `new SKBitmap(w, h, source.ColorType, source.AlphaType)` cleared to the paper.
+    let mut canvas = new_canvas(w as u32, h as u32);
+    canvas.clear(v.color("paper_color"));
     let (cos_a, sin_a) = (angle.cos(), angle.sin());
     let (wi, hi) = (w as i32, h as i32);
     let diagonal = (wi.wrapping_mul(wi).wrapping_add(hi.wrapping_mul(hi)) as f32).sqrt();
     let line_count = (diagonal / spacing).ceil() as i32 + 1;
-    let line_paint = paint(v.color("line_color"));
+    let line_color = v.color("line_color");
     let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
     for i in -line_count..=line_count {
         let offset = i as f32 * spacing;
@@ -4624,14 +4637,17 @@ fn engraving(s: &RgbaImage, v: &Values) -> RgbaImage {
                 let width = (1.0 - lum[sy as usize * w + sx as usize]) * max_width;
                 if width > 0.05 {
                     let stroke = Stroke { width, line_cap: LineCap::Round, ..Default::default() };
-                    draw_line(&mut pm, prev_x, prev_y, px, py, &stroke, &line_paint);
+                    let mut segment = sharex_render::sk_path::SkPath::new();
+                    segment.move_to(prev_x, prev_y);
+                    segment.line_to(px, py);
+                    canvas.stroke_path(&segment, &stroke, line_color, true);
                 }
             }
             prev_x = px;
             prev_y = py;
         }
     }
-    from_pixmap(&pm)
+    from_canvas(&canvas)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

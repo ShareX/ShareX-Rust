@@ -544,7 +544,7 @@ fn open(cx: &mut App) {
                 }
                 // Text as well as files, where the system lets ShareX read it; elsewhere GPUI's file drops below.
                 sharex_ui::drop_target::register(window, cx, move |event, cx| {
-                    let _ = h.update(cx, |view, _, cx| view.on_drop_event(event, cx));
+                    let _ = h.update(cx, |view, window, cx| view.on_drop_event(event, window, cx));
                 });
             });
         }
@@ -747,7 +747,7 @@ impl ActionsToolbarWindow {
 
     /// A drag over the bar from its drop target (`OnDragEnter`, `OnDragLeave`, `OnDrop`). While the editor is open
     /// the bar takes no drops: Windows sends none to a disabled window.
-    fn on_drop_event(&mut self, event: DropEvent, cx: &mut Context<Self>) {
+    fn on_drop_event(&mut self, event: DropEvent, window: &Window, cx: &mut Context<Self>) {
         match event {
             DropEvent::Enter(_) => {
                 if !self.drag_over && !is_modal(cx) {
@@ -767,7 +767,8 @@ impl ActionsToolbarWindow {
                 if !is_modal(cx)
                     && let Some(upload) = data.into_upload()
                 {
-                    cx.defer(move |cx| upload_drop(upload, cx));
+                    let owner = window.window_handle();
+                    cx.defer(move |cx| upload_drop(upload, owner, cx));
                 }
             }
             // The toolbar starts no file drag of its own.
@@ -884,9 +885,9 @@ fn run(job: HotkeyType, cx: &mut App) {
 }
 
 /// `UploadManager.DragDropUpload` with the default task settings.
-fn upload_drop(upload: DropUpload, cx: &mut App) {
+fn upload_drop(upload: DropUpload, owner: gpui::AnyWindowHandle, cx: &mut App) {
     let task = AppState::get(cx).default_task_settings();
-    crate::upload_jobs::drag_drop_upload(upload, task, cx);
+    crate::upload_jobs::drag_drop_upload_over(upload, task, Some(owner), cx);
 }
 
 /// A tooltip in its own window.
@@ -1049,12 +1050,13 @@ impl Render for ActionsToolbarWindow {
                     cx.notify();
                 }
             }))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drag_over = false;
                 let files: Vec<_> = paths.paths().to_vec();
                 if !files.is_empty() && !is_modal(cx) {
+                    let owner = window.window_handle();
                     // `UploadManager.DragDropUpload`, after the drop event (the upload may open a prompt).
-                    cx.defer(move |cx| upload_drop(DropUpload::Files(files), cx));
+                    cx.defer(move |cx| upload_drop(DropUpload::Files(files), owner, cx));
                 }
                 cx.notify();
             }))
