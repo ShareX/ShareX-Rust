@@ -169,7 +169,7 @@ pub fn add(item: &TaskItem, cx: &mut App) {
         thumbnail_url: item.thumbnail_url.clone().unwrap_or_default(),
         deletion_url: item.deletion_url.clone().unwrap_or_default(),
         shortened_url: item.shortened_url.clone().unwrap_or_default(),
-        time: chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.7f%:z").to_string(),
+        time: json_time(chrono::Local::now()),
     };
     if !task.text().is_empty() {
         let max = max_count(cx);
@@ -180,6 +180,16 @@ pub fn add(item: &TaskItem, cx: &mut App) {
         list.push_back(task);
     }
     store(cx);
+}
+
+/// A time as Json.NET writes a local `DateTime`: seven fraction digits (100 ns ticks), which chrono's `%.f` forms
+/// can't give, and the offset.
+fn json_time<Tz: chrono::TimeZone>(t: chrono::DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use chrono::Timelike;
+    format!("{}.{:07}{}", t.format("%Y-%m-%dT%H:%M:%S"), t.nanosecond() % 1_000_000_000 / 100, t.format("%:z"))
 }
 
 /// `Remove(WorkerTask)`: the removed tasks' entries, matched by file and URL.
@@ -264,6 +274,15 @@ mod tests {
         let long = task(&format!("C:/Shots/{}", "x".repeat(60)), "");
         assert_eq!(long.tray_menu_text(), format!("[14:05:06] ...{}", &long.file_path[long.file_path.len() - 47..]));
         assert_eq!(task("", "https://e.example/dir/file.txt").file_name(), "file.txt");
+    }
+
+    #[test]
+    fn the_time_has_json_nets_seven_fraction_digits() {
+        let t = chrono::DateTime::parse_from_rfc3339("2026-12-02T14:05:06.123456789+01:00").unwrap();
+        assert_eq!(json_time(t), "2026-12-02T14:05:06.1234567+01:00");
+        let now = json_time(chrono::Local::now());
+        assert!(chrono::DateTime::parse_from_rfc3339(&now).is_ok(), "{now}");
+        assert_eq!(now.split('.').nth(1).unwrap().chars().take_while(char::is_ascii_digit).count(), 7);
     }
 
     #[test]
