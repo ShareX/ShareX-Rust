@@ -13,10 +13,9 @@ use gpui::{
 };
 use sharex_icons::app as i;
 use sharex_l10n::{tools as s, tr};
-use sharex_theme::{Palette, Rgba8};
+use sharex_theme::Palette;
 use sharex_tools::image_splitter::{self as splitter, MAX_GRID_COUNT, MIN_GRID_COUNT};
-use sharex_ui::controls::disabled_foreground;
-use sharex_ui::{dialog, fields, hsla, icon, Theme};
+use sharex_ui::{dialog, fields, hsla, Theme};
 use std::path::{Path, PathBuf};
 
 /// `ToolsIntegration.ShowImageSplitterWindow`: opens a new window.
@@ -229,25 +228,6 @@ impl ImageSplitterWindow {
     fn numeric(&self, is_columns: bool, input: &Entity<InputState>, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, value) = if is_columns { ("split-columns", self.state.columns) } else { ("split-rows", self.state.rows) };
         let step = |delta: i64| cx.listener(move |this, _: &ClickEvent, window, cx| this.step_count(is_columns, delta, window, cx));
-        let hover = hsla(p.control_background_hover);
-        // At the minimum or maximum that spinner button is disabled: Fluent's `SystemControlBackgroundBaseLowBrush`
-        // behind a dimmed chevron (measured on the reference).
-        let base_low = hsla(if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) });
-        let spin = |suffix: &'static str, key: &'static str, last: bool, enabled: bool| {
-            div()
-                .id(SharedString::from(format!("{id}-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .scaled_border_l(1.0)
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(enabled, |d| d.hover(move |s| s.bg(hover)))
-                .when(!enabled, |d| d.bg(base_low))
-                .child(icon(key, 24.0, if enabled { p.text } else { disabled_foreground(p) }))
-        };
         let (can_up, can_down) = (value < MAX_GRID_COUNT, value > MIN_GRID_COUNT);
         let focused = input.focus_handle(cx).contains_focused(window, cx);
         fields::text_box(p)
@@ -277,8 +257,8 @@ impl ImageSplitterWindow {
             .child(div().flex_1().min_w_0().mr(px(8.0)).relative().top(px(1.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(input).appearance(false).px_0(), tr(if is_columns { s::ImageSplitterWindow_Columns } else { s::ImageSplitterWindow_Rows })).text_center(), input)))
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", i::CHEVRON_UP, false, can_up).when(can_up, |d| d.on_click(step(1))))
-                    .child(spin("down", i::CHEVRON_DOWN, true, can_down).when(can_down, |d| d.on_click(step(-1)))),
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-up")), true, can_up, p, step(1)))
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-down")), false, can_down, p, step(-1))),
             )
     }
 
