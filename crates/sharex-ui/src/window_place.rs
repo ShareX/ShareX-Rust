@@ -55,6 +55,13 @@ pub fn centered_on_owner(owner: Option<(i32, i32, i32, i32)>, display_id: Option
     }
 }
 
+/// The scale of the display `display_id` (the primary display when `None`, as [`centered`] takes it) before a window
+/// opens there, where it is known (Windows); `None` elsewhere.
+pub fn display_scale(display_id: Option<DisplayId>, cx: &App) -> Option<f32> {
+    let display = display_id.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display())?;
+    crate::sys::display_metrics(display.id(), display.visible_bounds()).map(|m| m.scale)
+}
+
 /// An owner window's rectangle (desktop pixels, where it is known) and display ([`owner_place`]).
 pub type OwnerPlace = (Option<(i32, i32, i32, i32)>, Option<DisplayId>);
 

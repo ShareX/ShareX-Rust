@@ -30,6 +30,7 @@ pub mod slider;
 pub mod tool_grid;
 pub mod hairline;
 pub mod layout_round;
+pub mod line_text;
 pub mod icon;
 pub mod menu;
 pub mod message_box;

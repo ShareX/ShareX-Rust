@@ -617,21 +617,36 @@ impl Render for HotkeySettingsWindow {
                     .child(div().flex_1().child(tr(m::HotkeySettingsWindow_Task).to_uppercase()))
                     .child(div().w(px(hotkey_column)).flex_none().whitespace_nowrap().child(heading)),
             )
-            .child(rows.child(sharex_ui::list_item::exit_tracker(&pointer)).vertical_scroll_bar(&scroll, cx))
-            .when(empty, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(8.0))
-                        .child(icon(i::KEYBOARD, 42.0, p.text_secondary))
-                        .child(tr(m::HotkeySettingsWindow_AddAHotkeyToCreateAWorkflow)),
-                )
-            });
+            // The list's `Grid.Row="1"`: the rows, and with no hotkey the empty state centred in the same cell, under
+            // the column headings rather than over the whole panel.
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(rows.child(sharex_ui::list_item::exit_tracker(&pointer)).vertical_scroll_bar(&scroll, cx))
+                    .when(empty, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(8.0))
+                                .child(icon(i::KEYBOARD, 42.0, p.text_secondary))
+                                // A `TextBlock` line is rounded up to device pixels (18, not 17, for 13px Segoe UI).
+                                .child(
+                                    div()
+                                        .line_height(px(sharex_ui::layout_round::round_up(theme.font_size * theme.line_height, window.scale_factor())))
+                                        .child(tr(m::HotkeySettingsWindow_AddAHotkeyToCreateAWorkflow)),
+                                ),
+                        )
+                    }),
+            );
 
         let entity = cx.entity();
         let entity2 = cx.entity();

@@ -186,6 +186,8 @@ impl AboutWindow {
             UpdateStatus::Failed => text(tr(m::AboutWindow_UpdateCheckFailed)).into_any_element(),
             UpdateStatus::Available(release) => {
                 let release = release.clone();
+                // The line and the 1px transparent border rounded as the section links' are ([`Self::sections_view`]).
+                let scale = window.scale_factor();
                 div()
                     .w_full()
                     .flex()
@@ -194,11 +196,11 @@ impl AboutWindow {
                         div()
                             .id("about-update-available")
                             .font_family(theme.content_font_family)
-                            .line_height(gpui::relative(theme.content_line_height))
+                            .line_height(px(sharex_ui::layout_round::round_up(LINK_FONT_SIZE * theme.content_line_height, scale)))
                             .text_size(px(LINK_FONT_SIZE))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(hsla(p.link))
-                            .border_1()
+                            .border(px(sharex_ui::layout_round::round(1.0, scale)))
                             .border_color(gpui::transparent_black())
                             .underline()
                             .cursor_pointer()
