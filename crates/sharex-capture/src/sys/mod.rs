@@ -8,6 +8,71 @@ pub(crate) mod macos;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows;
 
+/// Running a desktop's settings tools, for the wallpaper lookups.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(crate) mod process;
+/// The wallpaper lookups for Linux and macOS. Their parsers are plain text handling, so they are also built for the
+/// tests on every system.
+#[cfg(any(target_os = "linux", test))]
+#[path = "linux/wallpaper.rs"]
+pub(crate) mod linux_wallpaper;
+#[cfg(any(target_os = "macos", test))]
+#[path = "macos/wallpaper.rs"]
+pub(crate) mod macos_wallpaper;
+
+/// The desktop wallpaper's file and layout (`IDesktopWallpaperService.TryGetDesktopWallpaper`). Windows lays it out
+/// as Fill, as ShareX does there.
+#[cfg(target_os = "windows")]
+pub(crate) fn desktop_wallpaper() -> Option<crate::DesktopWallpaper> {
+    windows::desktop_wallpaper().map(|path| crate::DesktopWallpaper { path, layout: crate::WallpaperLayout::Fill })
+}
+
+/// The last lookup, served at once on Linux and macOS, where a lookup runs the desktop's tools.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(crate) mod wallpaper_cache;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+static WALLPAPER: wallpaper_cache::Cache = wallpaper_cache::Cache::new();
+
+#[cfg(target_os = "linux")]
+pub(crate) fn desktop_wallpaper() -> Option<crate::DesktopWallpaper> {
+    WALLPAPER.get(linux_wallpaper::lookup)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn desktop_wallpaper() -> Option<crate::DesktopWallpaper> {
+    WALLPAPER.get(macos_wallpaper::lookup)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+pub(crate) fn desktop_wallpaper() -> Option<crate::DesktopWallpaper> {
+    None
+}
+
+/// Whether the wallpaper can be looked up here (`IsSupported`): always on Windows and macOS, on Linux when one of the
+/// desktops' settings can be read.
+#[cfg(target_os = "linux")]
+pub(crate) use linux_wallpaper::supported as desktop_wallpaper_supported;
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn desktop_wallpaper_supported() -> bool {
+    cfg!(any(target_os = "windows", target_os = "macos"))
+}
+
+/// Starts the wallpaper lookup ahead of time where it is slow (`RequiresDesktopWallpaperPrewarm`), on a thread of
+/// its own, and keeps the answer for [`desktop_wallpaper`]: Linux (as ShareX does) and macOS.
+#[cfg(target_os = "linux")]
+pub(crate) fn prewarm_desktop_wallpaper() {
+    WALLPAPER.refresh(|| if linux_wallpaper::supported() { linux_wallpaper::lookup() } else { None });
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn prewarm_desktop_wallpaper() {
+    WALLPAPER.refresh(macos_wallpaper::lookup);
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn prewarm_desktop_wallpaper() {}
+
 /// [`linux::direct_capture`]; the other systems always capture through xcap.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn direct_capture(_monitors: &[crate::MonitorInfo]) -> Option<crate::DirectCapture> {

@@ -57,8 +57,47 @@ pub(crate) enum FrameFill {
     Color(Rgba8),
     /// From the top-left corner to the bottom-right corner.
     Gradient(Rgba8, Rgba8),
-    /// The picture's tiles (x, y, width, height in picture pixels), placed at `(x, y)` in output pixels at `scale`.
-    Picture { tiles: Vec<(u32, u32, u32, u32, Arc<RenderImage>)>, x: f32, y: f32, scale: f32 },
+    /// The picture's tiles (x, y, width, height in picture pixels), placed as `placement` says. A tiled picture
+    /// repeats every `unit` output pixels (its tiles may hold several copies of a small picture).
+    Picture { tiles: Vec<(u32, u32, u32, u32, Arc<RenderImage>)>, placement: background::PicturePlacement, unit: (u32, u32) },
+}
+
+/// The smallest side a tiled picture's GPU copy is repeated up to, so a small pattern is not thousands of draws.
+const MIN_TILE_UNIT: u32 = 256;
+
+/// `picture` repeated across and down until each side is at least [`MIN_TILE_UNIT`], for drawing it tiled on the GPU;
+/// `None` when it is that large already.
+fn tile_unit(picture: &image::RgbaImage) -> Option<image::RgbaImage> {
+    let (w, h) = (picture.width().max(1), picture.height().max(1));
+    let (nx, ny) = (MIN_TILE_UNIT.div_ceil(w), MIN_TILE_UNIT.div_ceil(h));
+    if nx <= 1 && ny <= 1 {
+        return None;
+    }
+    Some(image::RgbaImage::from_fn(picture.width() * nx, picture.height() * ny, |x, y| *picture.get_pixel(x % w, y % h)))
+}
+
+/// The output pixels a picture's copy lands on per repeat: the offsets of every copy of a `unit`-sized tiled picture
+/// that reaches into a `width` x `height` output, or the one placement when it is not tiled.
+fn repeats(width: u32, height: u32, unit: (u32, u32), tiled: bool) -> Vec<(f32, f32)> {
+    if !tiled {
+        return vec![(0.0, 0.0)];
+    }
+    let (uw, uh) = (unit.0.max(1), unit.1.max(1));
+    (0..height.div_ceil(uh)).flat_map(|j| (0..width.div_ceil(uw)).map(move |i| ((i * uw) as f32, (j * uh) as f32))).collect()
+}
+
+/// The desktop's wallpaper layout as the picture is laid out over the frame (`CreateImageBrush`): Span stretches as
+/// Stretch does.
+fn picture_layout(layout: sharex_capture::WallpaperLayout) -> background::PictureLayout {
+    use background::PictureLayout as P;
+    use sharex_capture::WallpaperLayout as W;
+    match layout {
+        W::Fill => P::Fill,
+        W::Fit => P::Fit,
+        W::Stretch | W::Span => P::Stretch,
+        W::Center => P::Center,
+        W::Tile => P::Tile,
+    }
 }
 
 /// How the canvas paints the frame. Everything is a GPU primitive (quads, the GPU's analytic box shadow, the
@@ -110,11 +149,19 @@ impl FramePaint {
                     let (from, to) = gradient_stops(self.layout.width as f32, self.layout.height as f32);
                     window.paint_quad(gpui::fill(bounds, gpui::linear_gradient(135.0, gpui::linear_color_stop(hsla(*a), from), gpui::linear_color_stop(hsla(*b), to))));
                 }
-                FrameFill::Picture { tiles, x, y, scale } => {
-                    for (tx, ty, tw, th, image) in tiles {
-                        let r = sharex_annotate::Rect::new(x + *tx as f32 * scale, y + *ty as f32 * scale, x + (tx + tw) as f32 * scale, y + (ty + th) as f32 * scale);
-                        let b = rect_bounds(o, zoom, r);
-                        let _ = window.paint_image(b, b, Corners::default(), image.clone(), 0, false);
+                FrameFill::Picture { tiles, placement: p, unit } => {
+                    let (w, h) = (self.layout.width as f32, self.layout.height as f32);
+                    for (dx, dy) in repeats(self.layout.width, self.layout.height, *unit, p.tiled) {
+                        let (x, y) = (p.x + dx, p.y + dy);
+                        for (tx, ty, tw, th, image) in tiles {
+                            let r = sharex_annotate::Rect::new(x + *tx as f32 * p.scale_x, y + *ty as f32 * p.scale_y, x + (tx + tw) as f32 * p.scale_x, y + (ty + th) as f32 * p.scale_y);
+                            // Pieces wholly outside the output are not drawn (the content mask would hide them).
+                            if r.right <= 0.0 || r.bottom <= 0.0 || r.left >= w || r.top >= h {
+                                continue;
+                            }
+                            let b = rect_bounds(o, zoom, r);
+                            let _ = window.paint_image(b, b, Corners::default(), image.clone(), 0, false);
+                        }
                     }
                 }
             }
@@ -150,6 +197,17 @@ fn rect_bounds(origin: Point<Pixels>, zoom: f32, r: sharex_annotate::Rect) -> Bo
     Bounds::from_corners(point(origin.x + px(r.left * zoom), origin.y + px(r.top * zoom)), point(origin.x + px(r.right * zoom), origin.y + px(r.bottom * zoom)))
 }
 
+/// A background picture's GPU tiles.
+struct PictureTiles {
+    /// The picture they were made from.
+    source: Arc<image::RgbaImage>,
+    /// Made for tiling: the picture repeated ([`tile_unit`]) when it is small.
+    repeated: bool,
+    /// The size of what the tiles hold, in picture pixels.
+    unit: (u32, u32),
+    tiles: Vec<(u32, u32, u32, u32, Arc<RenderImage>)>,
+}
+
 #[derive(Default)]
 pub(crate) struct BackgroundState {
     pub(crate) open: bool,
@@ -163,8 +221,12 @@ pub(crate) struct BackgroundState {
     insets: Option<(usize, (u32, u32, u32, u32))>,
     /// The loaded background picture, by path.
     picture: Option<(String, Option<Arc<image::RgbaImage>>)>,
-    /// The background picture's GPU tiles, with the picture they were made from.
-    picture_tiles: Option<(Arc<image::RgbaImage>, Vec<(u32, u32, u32, u32, Arc<RenderImage>)>)>,
+    /// The background picture's GPU tiles, with the picture they were made from, whether they hold it repeated for
+    /// tiling, and the size of the picture they hold.
+    picture_tiles: Option<PictureTiles>,
+    /// The desktop wallpaper, looked up when the panel opens or the Wallpaper mode is picked
+    /// (`ApplyWallpaperBackground`), as the lookup runs the desktop's tools on Linux and macOS.
+    wallpaper: Option<Option<sharex_capture::DesktopWallpaper>>,
     pub(crate) layers: Option<FrameLayers>,
 }
 
@@ -175,6 +237,8 @@ impl EditorView {
         b.open = !b.open;
         b.mode_open = false;
         b.picker = None;
+        // Looked up again when the frame next needs it, so a wallpaper changed meanwhile shows.
+        b.wallpaper = None;
         b.version += 1;
         self.layer_dirty = true;
         cx.notify();
@@ -213,19 +277,20 @@ impl EditorView {
         let fill = match o.background_type.as_str() {
             "Gradient" => Fill::Gradient(o.background_gradient_color1, o.background_gradient_color2),
             "Color" => Fill::Color(o.background_color),
+            // A chosen image covers the frame (`DesktopWallpaperLayout.Fill`).
             "Image" => match self.background_picture(&o.background_image_path) {
-                Some(img) => Fill::Image(img),
+                Some(img) => Fill::Image(img, background::PictureLayout::Fill),
                 None => Fill::Transparent,
             },
-            // The desktop wallpaper, laid out as ShareX reads it on Windows (`DesktopWallpaperLayout.Fill`), like an image;
-            // transparent when it cannot be found (`ApplyWallpaperBackground`).
-            "Wallpaper" => match sharex_capture::desktop_wallpaper().and_then(|p| self.background_picture(&p.to_string_lossy())) {
-                Some(img) => Fill::Image(img),
-                None => {
-                    log::debug!("cannot find the desktop wallpaper");
-                    Fill::Transparent
+            // The desktop wallpaper, laid out as the desktop lays it out (always Fill on Windows); transparent when it
+            // cannot be found (`ApplyWallpaperBackground`).
+            "Wallpaper" => {
+                let wallpaper = self.desktop_wallpaper();
+                match wallpaper.and_then(|w| self.background_picture(&w.path.to_string_lossy()).map(|img| (img, picture_layout(w.layout)))) {
+                    Some((img, layout)) => Fill::Image(img, layout),
+                    None => Fill::Transparent,
                 }
-            },
+            }
             _ => Fill::Transparent,
         };
         let smart = o.background_smart_padding && self.can_smart_pad();
@@ -239,6 +304,21 @@ impl EditorView {
             ratio: self.background.ratio.map(|(w, h)| w as f32 / h as f32),
             fill,
         })
+    }
+
+    /// The desktop wallpaper, looked up once until the panel opens again or the Wallpaper mode is picked again.
+    fn desktop_wallpaper(&mut self) -> Option<sharex_capture::DesktopWallpaper> {
+        self.background
+            .wallpaper
+            .get_or_insert_with(|| {
+                let found = sharex_capture::desktop_wallpaper();
+                match &found {
+                    Some(w) => log::info!("wallpaper background from {} with layout {:?}", w.path.display(), w.layout),
+                    None => log::warn!("cannot find the desktop wallpaper"),
+                }
+                found
+            })
+            .clone()
     }
 
     fn background_picture(&mut self, path: &str) -> Option<Arc<image::RgbaImage>> {
@@ -283,23 +363,29 @@ impl EditorView {
             Fill::Transparent => (FrameFill::None, false),
             Fill::Color(c) => (FrameFill::Color(*c), c.a == 255),
             Fill::Gradient(a, b) => (FrameFill::Gradient(*a, *b), a.a == 255 && b.a == 255),
-            Fill::Image(img) => {
-                if self.background.picture_tiles.as_ref().is_none_or(|(k, _)| !Arc::ptr_eq(k, img)) {
-                    let tiles = crate::surface::tiles(img).into_iter().map(|t| (t.x, t.y, t.width, t.height, t.image)).collect();
-                    if let Some((_, old)) = self.background.picture_tiles.replace((img.clone(), tiles)) {
-                        self.stale.extend(old.into_iter().map(|t| t.4));
+            Fill::Image(img, mode) => {
+                let tiled = *mode == background::PictureLayout::Tile;
+                if self.background.picture_tiles.as_ref().is_none_or(|t| !Arc::ptr_eq(&t.source, img) || t.repeated != tiled) {
+                    // A small tiled picture is repeated into a larger one first, so it takes few draws to cover the frame.
+                    let repeated = tiled.then(|| tile_unit(img)).flatten();
+                    let held = repeated.as_ref().unwrap_or(img);
+                    let unit = held.dimensions();
+                    let tiles = crate::surface::tiles(held).into_iter().map(|t| (t.x, t.y, t.width, t.height, t.image)).collect();
+                    if let Some(old) = self.background.picture_tiles.replace(PictureTiles { source: img.clone(), repeated: tiled, unit, tiles }) {
+                        self.stale.extend(old.tiles.into_iter().map(|t| t.4));
                     }
                 }
-                let tiles = self.background.picture_tiles.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
-                let (x, y, scale) = background::picture_cover(&layout, img.width(), img.height());
-                (FrameFill::Picture { tiles, x, y, scale }, false)
+                let (tiles, unit) = self.background.picture_tiles.as_ref().map(|t| (t.tiles.clone(), t.unit)).unwrap_or_default();
+                // Placed by the picture's own size: the tiles only repeat it.
+                let placement = background::picture_placement(&layout, img.width(), img.height(), *mode);
+                (FrameFill::Picture { tiles, placement, unit }, false)
             }
         };
         let patches = background::corner_patches(&layout, &s, Some(checker))
             .into_iter()
             .map(|c| (c.x, c.y, c.pixmap.width(), c.pixmap.height(), crate::surface::pixmap_image(&c.pixmap)))
             .collect();
-        self.release_background_images(!matches!(s.fill, Fill::Image(_)));
+        self.release_background_images(!matches!(s.fill, Fill::Image(..)));
         self.background.layers = Some(FrameLayers {
             key,
             frame: FramePaint {
@@ -321,8 +407,8 @@ impl EditorView {
             self.stale.extend(l.frame.patches.into_iter().map(|p| p.4));
         }
         if picture {
-            if let Some((_, tiles)) = self.background.picture_tiles.take() {
-                self.stale.extend(tiles.into_iter().map(|t| t.4));
+            if let Some(old) = self.background.picture_tiles.take() {
+                self.stale.extend(old.tiles.into_iter().map(|t| t.4));
             }
         }
     }
@@ -497,6 +583,8 @@ impl EditorView {
                     this.background.mode_open = false;
                     if let Some((key, _)) = self::modes().get(i) {
                         this.editor.options.background_type = key.to_string();
+                        // Picking the Wallpaper mode looks the wallpaper up again (`ApplySelectedBackgroundMode`).
+                        this.background.wallpaper = None;
                     }
                     this.background_changed(cx);
                 })
@@ -690,7 +778,29 @@ impl EditorView {
 
 #[cfg(test)]
 mod tests {
-    use super::gradient_stops;
+    use super::{gradient_stops, picture_layout, repeats, tile_unit};
+    use sharex_capture::WallpaperLayout as W;
+    use sharex_render::background::PictureLayout as P;
+
+    #[test]
+    fn wallpaper_layouts_map_to_the_brush_layouts() {
+        for (w, p) in [(W::Fill, P::Fill), (W::Fit, P::Fit), (W::Stretch, P::Stretch), (W::Span, P::Stretch), (W::Center, P::Center), (W::Tile, P::Tile)] {
+            assert_eq!(picture_layout(w), p, "{w:?}");
+        }
+    }
+
+    #[test]
+    fn a_small_tiled_picture_is_repeated_into_a_larger_unit() {
+        let small = image::RgbaImage::from_fn(100, 300, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
+        let unit = tile_unit(&small).unwrap();
+        assert_eq!(unit.dimensions(), (300, 300));
+        assert_eq!(unit.get_pixel(205, 7), small.get_pixel(5, 7));
+        assert!(tile_unit(&image::RgbaImage::new(256, 400)).is_none());
+        // Every copy that reaches into the output, from the top-left corner.
+        assert_eq!(repeats(700, 300, (300, 300), true), vec![(0.0, 0.0), (300.0, 0.0), (600.0, 0.0)]);
+        assert_eq!(repeats(600, 301, (300, 300), true).len(), 4);
+        assert_eq!(repeats(700, 300, (300, 300), false), vec![(0.0, 0.0)]);
+    }
 
     /// GPUI's linear gradient position at `(x, y)` in a `w` x `h` box (its shader), with the stops applied.
     fn gpui_t(w: f32, h: f32, x: f32, y: f32, stops: (f32, f32)) -> f32 {

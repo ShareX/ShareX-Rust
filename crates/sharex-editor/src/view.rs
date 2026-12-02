@@ -237,6 +237,8 @@ impl EditorView {
         let mut editor = Editor::new(image, options);
         editor.set_text_measure(Box::new(EngineMeasure));
         editor.set_cursor_images(Box::new(crate::cursors::cursor_image));
+        // Where the wallpaper lookup is slow (Linux), start it now so it is ready when picked (`MainViewModel`).
+        sharex_capture::prewarm_desktop_wallpaper();
         Self {
             toolbar_layout,
             editor,
