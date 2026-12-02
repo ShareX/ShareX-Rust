@@ -888,19 +888,16 @@ fn plain_button(id: &'static str, label: &'static str, enabled: bool, p: &Palett
 }
 
 /// A `Button` holding an icon and a `TextBlock` in a `StackPanel Spacing="8"`, drawn disabled when `enabled` is false.
-/// The text is the button's Inter in normal weight, as measured on the reference.
-fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Stateful<gpui::Div> {
     sharex_ui::content_text(sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, false, !enabled), label))
         .min_h(px(40.0))
         .px(px(10.0))
         .py(px(6.0))
         .flex()
         .items_center()
-        .gap(px(8.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
-        .child(sharex_ui::controls::button_icon(icon_key, 12.0, false, enabled, p))
-        .child(label)
+        .child(fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p), fields::button_text_block(label, cx)))
 }
 
 /// The empty and HTML states of the output: a 44px icon above wrapped, centred text, at most 390 wide.
@@ -953,7 +950,7 @@ impl Render for DirectoryIndexerWindow {
                     .when(!self.busy, |d| d.on_click(cx.listener(|this, _, window, cx| this.browse_folder(window, cx)))),
             )
             .child(
-                icon_button("indexer-generate", i::FOLDER_SEARCH, tr(s::DirectoryIndexerWindow_Generate_output), can_index, &p)
+                icon_button("indexer-generate", i::FOLDER_SEARCH, tr(s::DirectoryIndexerWindow_Generate_output), can_index, &p, cx)
                     .when(can_index, |d| d.on_click(cx.listener(|this, _, window, cx| this.index(window, cx)))),
             );
         let actions = div()
@@ -966,11 +963,11 @@ impl Render for DirectoryIndexerWindow {
                 }),
             )
             .child(
-                icon_button("indexer-save", i::SAVE, tr(s::DirectoryIndexerWindow_Save_as), has_source && !self.saving, &p)
+                icon_button("indexer-save", i::SAVE, tr(s::DirectoryIndexerWindow_Save_as), has_source && !self.saving, &p, cx)
                     .when(has_source && !self.saving, |d| d.on_click(cx.listener(|this, _, window, cx| this.save_as(window, cx)))),
             )
             .child(
-                icon_button("indexer-upload", i::UPLOAD, tr(s::DirectoryIndexerWindow_Upload), has_source, &p)
+                icon_button("indexer-upload", i::UPLOAD, tr(s::DirectoryIndexerWindow_Upload), has_source, &p, cx)
                     .when(has_source, |d| d.on_click(cx.listener(|this, _, window, cx| this.upload(window, cx)))),
             );
         div()

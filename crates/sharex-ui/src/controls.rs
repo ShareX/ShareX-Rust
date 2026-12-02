@@ -129,13 +129,17 @@ impl RenderOnce for IconButton {
             None => button_frame(self.id, &p, self.active, self.disabled),
         };
         let frame = crate::a11y::name(frame, name);
+        // A `Width`/`Height` and the `IconPresenter`'s `FontSize` box are desired sizes, which Avalonia rounds up to
+        // device pixels: a 34px button is 43 at 125% (#1116), and the icon fills its box (13 is 17 at 125%, #1103).
+        let scale = crate::border::scale();
+        let round_up = |v: f32| crate::layout_round::round_up(v, scale);
         let mut el = frame
-            .w(px(self.size))
-            .h(px(self.height.unwrap_or(self.size)))
+            .w(px(round_up(self.size)))
+            .h(px(round_up(self.height.unwrap_or(self.size))))
             .flex()
             .items_center()
             .justify_center()
-            .child(button_icon(self.icon, self.icon_size, self.active, !self.disabled, &p))
+            .child(button_icon(self.icon, round_up(self.icon_size), self.active, !self.disabled, &p))
             // As in `DropdownButton`: toolbars of icon buttons open popups that note the press that closed them.
             .child(crate::dismiss::release_watcher());
         // A disabled control shows no tooltip (`ToolTip.ShowOnDisabled` is off) but keeps its help text. Its text is

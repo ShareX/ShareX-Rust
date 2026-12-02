@@ -284,6 +284,7 @@ impl Render for ActionsToolbarEditor {
             })
         };
         // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4, column spacing 6.
+        let widths = window.use_keyed_state("actions-toolbar-editor-toolbar", cx, |_, _| sharex_ui::layout_round::Measured::default()).read(cx).clone();
         let toolbar = div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
@@ -295,10 +296,17 @@ impl Render for ActionsToolbarEditor {
             .rounded_br(px(4.0))
             .flex()
             .gap(px(6.0))
-            .child(add)
-            .child(self.text_button("remove", i::TRASH, tr(m::ActionsToolbarEditorWindow_Remove), selected.is_some(), cx, |v, cx| v.remove(cx)))
-            .child(square("move-up", i::CHEVRON_UP, tr(m::ActionsToolbarEditorWindow_MoveUp), can_up, -1))
-            .child(square("move-down", i::CHEVRON_DOWN, tr(m::ActionsToolbarEditorWindow_MoveDown), can_down, 1));
+            // `Grid ColumnSpacing="6"`: each column starts at the widths and spacings before it, rounded.
+            .child(div().flex().children(widths.row(
+                vec![
+                    add.into_any_element(),
+                    self.text_button("remove", i::TRASH, tr(m::ActionsToolbarEditorWindow_Remove), selected.is_some(), cx, |v, cx| v.remove(cx)).into_any_element(),
+                    square("move-up", i::CHEVRON_UP, tr(m::ActionsToolbarEditorWindow_MoveUp), can_up, -1).into_any_element(),
+                    square("move-down", i::CHEVRON_DOWN, tr(m::ActionsToolbarEditorWindow_MoveDown), can_down, 1).into_any_element(),
+                ],
+                6.0,
+                sharex_ui::border::scale(),
+            )));
 
         let hover = hsla(p.control_background_hover);
         // `ListBox ActionList`: one tab stop, the arrow keys move the selection.

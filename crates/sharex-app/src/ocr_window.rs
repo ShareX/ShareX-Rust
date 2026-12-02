@@ -783,7 +783,7 @@ impl OcrWindow {
 }
 
 /// The floating toolbar's buttons (`Border.ocr-toolbar Button`): 36 high, padding 14,0, round, no fill at rest.
-fn toolbar_button(id: &'static str, key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+fn toolbar_button(id: &'static str, key: &'static str, label: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Stateful<gpui::Div> {
     let hover = hsla(p.control_background_hover);
     let pressed = hsla(p.control_background);
     sharex_ui::a11y::name(div().id(id), label)
@@ -792,12 +792,11 @@ fn toolbar_button(id: &'static str, key: &'static str, label: &'static str, enab
         .rounded(px(18.0))
         .flex()
         .items_center()
-        .gap(px(8.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest))
         .when(enabled, |d| d.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)))
-        .child(button_icon(key, 13.0, false, enabled, p))
-        .child(label)
+        // `StackPanel Spacing="8"`: the `IconPresenter` and a `TextBlock`.
+        .child(sharex_ui::fields::icon_label(8.0, |size| button_icon(key, size, false, enabled, p), sharex_ui::fields::button_text_block(label, cx)))
 }
 
 /// A 40 wide icon button with a tooltip.
@@ -812,13 +811,11 @@ fn icon_button(id: &'static str, key: &'static str, tip: &'static str, enabled: 
         .button_tip_if_enabled(enabled, tip)
 }
 
-/// A button holding an icon and text, 8 apart.
-fn text_icon_button(id: &'static str, key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+/// A button holding an icon and a `TextBlock` (the button's 13px), in a `StackPanel Spacing="8"`.
+fn text_icon_button(id: &'static str, key: &'static str, label: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Stateful<gpui::Div> {
     sharex_ui::a11y::name(dialog::button_for(id, ButtonContent::TextBlock, enabled, p), label)
-        .gap(px(8.0))
         .text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest))
-        .child(button_icon(key, 13.0, false, enabled, p))
-        .child(div().text_size(px(12.0)).child(label))
+        .child(sharex_ui::fields::icon_label(8.0, |size| button_icon(key, size, false, enabled, p), sharex_ui::fields::button_text_block(label, cx)))
 }
 
 fn sheet(p: &Palette) -> gpui::Div {
@@ -981,8 +978,8 @@ impl OcrWindow {
                     .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .shadow(vec![BoxShadow { color: hsla(Rgba8::argb(0x60000000)), offset: point(px(0.0), px(10.0)), blur_radius: px(28.0), spread_radius: px(-8.0), inset: false }])
-                    .child(toolbar_button("ocr-select-region", i::CROP, tr(t::OCRWindow_Select_region), idle, p).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.select_region(w, cx)))))
-                    .child(toolbar_button("ocr-select-image", i::IMAGE, tr(t::OCRWindow_Select_image), idle, p).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.select_image(w, cx))))),
+                    .child(toolbar_button("ocr-select-region", i::CROP, tr(t::OCRWindow_Select_region), idle, p, cx).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.select_region(w, cx)))))
+                    .child(toolbar_button("ocr-select-image", i::IMAGE, tr(t::OCRWindow_Select_image), idle, p, cx).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.select_image(w, cx))))),
             );
         div()
             .id("ocr-canvas")
@@ -1112,9 +1109,7 @@ impl OcrWindow {
         let copy_all = sharex_ui::a11y::name(dialog::button_for("ocr-copy-all", ButtonContent::Primary, can_use, p), tr(t::OCRWindow_Copy_all))
             // A height rounds up to device pixels (52.5 is 53 at 125%).
             .h(px(sharex_ui::layout_round::round_up(42.0, scale)))
-            .gap(px(8.0))
-            .child(button_icon(i::COPY, 13.0, true, can_use, p))
-            .child(tr(t::OCRWindow_Copy_all))
+            .child(sharex_ui::fields::icon_label(8.0, |size| button_icon(i::COPY, size, true, can_use, p), sharex_ui::fields::button_text_block(tr(t::OCRWindow_Copy_all), cx)))
             .when(can_use, |d| d.on_click(cx.listener(|this, _, _, cx| this.copy_text(this.result_text(cx)))));
         // The bottom row (`StackPanel Margin="16,6,16,16" Spacing="16"`) measures its margins rounded on their own (6px is
         // 8 device pixels at 125%), but Avalonia puts its content at its slot's start plus 6, rounded halves to even: 7.5
@@ -1199,9 +1194,9 @@ impl OcrWindow {
                         div()
                             .flex()
                             .gap(px(8.0))
-                            .child(text_icon_button("ocr-new-service", i::PLUS, tr(t::OCRWindow_New), true, p).on_click(cx.listener(|this, _, w, cx| this.new_service(w, cx))))
-                            .child(text_icon_button("ocr-remove-service", i::TRASH, tr(t::OCRWindow_Remove), has_service, p).when(has_service, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove_service(w, cx)))))
-                            .child(text_icon_button("ocr-reset-services", i::RESET, tr(t::OCRWindow_Reset), true, p).on_click(cx.listener(|this, _, w, cx| this.reset_services(w, cx)))),
+                            .child(text_icon_button("ocr-new-service", i::PLUS, tr(t::OCRWindow_New), true, p, cx).on_click(cx.listener(|this, _, w, cx| this.new_service(w, cx))))
+                            .child(text_icon_button("ocr-remove-service", i::TRASH, tr(t::OCRWindow_Remove), has_service, p, cx).when(has_service, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove_service(w, cx)))))
+                            .child(text_icon_button("ocr-reset-services", i::RESET, tr(t::OCRWindow_Reset), true, p, cx).on_click(cx.listener(|this, _, w, cx| this.reset_services(w, cx)))),
                     ),
             )
             .child(div().flex().child(self.service_combo(true, p, window, cx)))

@@ -182,6 +182,23 @@ impl Measured {
             .collect()
     }
 
+    /// The children of a horizontal `StackPanel` with `Spacing`, or of a `Grid` of `Auto` columns with `ColumnSpacing`
+    /// `spacing` (`Border.docked-top-toolbar > Grid`), with the gaps Avalonia leaves ([`Measured::gaps`]), each child in a
+    /// wrapper with its gap before it and a probe of its width. At 125% a 6px spacing after buttons 104 and 109 device
+    /// pixels wide puts the next ones at 111 and 226, where a flex `gap(6)` puts them at 110 and 225 (#1116).
+    pub fn row(&self, children: Vec<gpui::AnyElement>, spacing: f32, scale: f32) -> Vec<gpui::AnyElement> {
+        use gpui::{IntoElement, ParentElement, Styled};
+        let gaps = self.gaps(children.len(), spacing, scale);
+        children
+            .into_iter()
+            .enumerate()
+            .map(|(i, child)| {
+                let gap = if i == 0 { 0.0 } else { gaps[i - 1] };
+                gpui::div().relative().flex_none().flex().ml(gpui::px(gap)).child(child).child(self.probe(i, true)).into_any_element()
+            })
+            .collect()
+    }
+
     /// Child `index`'s size as measured last frame, if it has been.
     pub fn size(&self, index: usize) -> Option<f32> {
         self.0.borrow().get(index).copied().filter(|s| *s >= 0.0)

@@ -10,7 +10,7 @@ use sharex_ui::fonts::TextFont as _;
 use crate::image_converter_window::{preview_size_text, slider_value};
 use crate::image_resizer_window::{
     image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, path_text, row_label,
-    section_heading, text_block, tool_panel, ImageList,
+    section_heading, tool_panel, ImageList,
 };
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -949,9 +949,7 @@ impl ImageWatermarkWindow {
                         .gap(px(8.0))
                         .child(
                             sharex_ui::a11y::name(dialog::button_for("watermark-add", sharex_ui::controls::ButtonContent::TextBlock, true, p), tr(s::ImageThumbnailerWindow_Add))
-                                .gap(px(8.0))
-                                .child(sharex_ui::controls::button_icon(i::PLUS, 12.0, false, true, p))
-                                .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
+                                .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::PLUS, size, false, true, p), sharex_ui::fields::button_text_block(tr(s::ImageThumbnailerWindow_Add), cx)))
                                 .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                         )
                         .child(
@@ -960,7 +958,7 @@ impl ImageWatermarkWindow {
                                 .px(px(10.0))
                                 .flex()
                                 .items_center()
-                                .child(sharex_ui::controls::button_icon(i::TRASH, 12.0, false, can_remove, p))
+                                .child(sharex_ui::fields::icon_slot(13.0, 0.0, |size| sharex_ui::controls::button_icon(i::TRASH, size, false, can_remove, p)))
                                 .when(can_remove, |d| d.on_click(cx.listener(|this, _, window, cx| this.remove(window, cx)))),
                         )
                         .child(div().flex_1().flex().justify_end().text_color(hsla(p.text_secondary)).child(image_count_text(self.list.images.len()))),
@@ -1112,11 +1110,9 @@ impl Render for ImageWatermarkWindow {
                         .py(px(6.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_apply, &p).rest))
-                        .child(sharex_ui::controls::button_icon(i::STAMP, 12.0, false, can_apply, &p))
-                        .child(text_block(tr(s::ImageWatermarkWindow_Apply_watermark), cx))
+                        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::STAMP, size, false, can_apply, &p), sharex_ui::fields::button_text_block(tr(s::ImageWatermarkWindow_Apply_watermark), cx)))
                         .when(can_apply, |d| d.on_click(cx.listener(|this, _, window, cx| this.apply(window, cx)))),
                 ),
             )

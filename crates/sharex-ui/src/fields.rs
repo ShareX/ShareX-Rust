@@ -49,6 +49,14 @@ pub fn toolbar_button(id: impl Into<ElementId>, icon_key: &'static str, label: i
         .child(icon_label(8.0, |size| button_icon(icon_key, size, active && enabled, enabled, p), crate::rounded_text::rounded_text(label)))
 }
 
+/// A `TextBlock` inside a `Button`: the `TextBlock` style's font (`ShareX.FontFamily.Default`, not the Inter of a
+/// button's own text content), Normal as `Button TextBlock` sets it (the global `TextBlock` style is SemiBold), and as
+/// wide as Avalonia lays it out ([`crate::rounded_text::rounded_text`]). Its line comes from [`icon_label`].
+pub fn button_text_block(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
+    let theme = crate::Theme::get(cx);
+    div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(crate::rounded_text::rounded_text(text))
+}
+
 /// The font size of a ShareX `Button` (`ControlStyles.axaml`), which its `IconPresenter` and `TextBlock` inherit.
 pub const BUTTON_FONT_SIZE: f32 = 13.0;
 
