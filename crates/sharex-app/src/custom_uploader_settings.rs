@@ -73,6 +73,11 @@ const OUTPUT_TOKENS: &[SyntaxToken] = &[
     SyntaxToken { token: "{base64:input}", description: m::CustomUploaderSettingsWindow_Base64Encoding },
 ];
 
+/// The `{}` button's tooltip and accessible name (a Rust-only string: C# has no such button, D112 in DIFFERENCES.md).
+fn syntax_button_label() -> &'static str {
+    tr(m::CustomUploaderSettingsWindow_InsertSyntaxToken)
+}
+
 fn syntax_tokens(set: SyntaxTokenSet) -> &'static [SyntaxToken] {
     match set {
         SyntaxTokenSet::Input => INPUT_TOKENS,
@@ -1463,11 +1468,12 @@ impl CustomUploaderSettings {
         let icon_fg = if is_open { p.accent_foreground } else { p.accent_icon };
         let chevron_fg = if is_open { p.accent_foreground } else { p.text_secondary };
         // Named after its tooltip.
-        let button = sharex_ui::a11y::name(compact(target.button_id(), if is_open { ButtonContent::Primary } else { ButtonContent::TextBlock }, true, p), "Insert syntax token")
+        let label = syntax_button_label();
+        let button = sharex_ui::a11y::name(compact(target.button_id(), if is_open { ButtonContent::Primary } else { ButtonContent::TextBlock }, true, p), label)
             .px(px(7.0))
             .gap(px(4.0))
             .cursor_pointer()
-            .button_tip("Insert syntax token")
+            .button_tip(label)
             .child(icon(i::BRACES, 14.0, icon_fg))
             .child(icon(i::CHEVRON_DOWN, 10.0, chevron_fg))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1769,6 +1775,12 @@ mod tests {
         assert_eq!(initial_selection(3, 7), Some(2), "kept in range");
         assert_eq!(initial_selection(3, -1), Some(0));
         assert_eq!(initial_selection(0, 0), None);
+    }
+
+    #[test]
+    fn the_syntax_button_takes_its_label_from_the_string_table() {
+        // English is the fallback of every language, so the key is never empty.
+        assert_eq!(syntax_button_label(), "Insert syntax token");
     }
 
     #[test]
