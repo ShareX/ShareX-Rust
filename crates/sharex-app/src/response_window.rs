@@ -708,7 +708,7 @@ fn focused_response_text(state: Entity<TextareaState>, p: &Palette) -> impl Into
         |_, _, _| {},
         move |bounds, _, window, cx| {
             let Some(look) = look.filter(|_| gpui::Focusable::focus_handle(&state, cx).is_focused(window)) else { return };
-            window.paint_quad(gpui::quad(bounds, gpui::Corners::all(px(4.0)), hsla(look.background), gpui::Edges::all(px(look.border_width)), hsla(look.border), gpui::BorderStyle::Solid));
+            window.paint_quad(gpui::quad(bounds, gpui::Corners::all(px(4.0)), hsla(look.background), gpui::Edges::all(px(sharex_ui::border::width_at(look.border_width, window.scale_factor()))), hsla(look.border), gpui::BorderStyle::Solid));
         },
     )
     .absolute()
