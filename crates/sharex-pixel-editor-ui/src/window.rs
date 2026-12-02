@@ -739,8 +739,9 @@ impl PixelEditorWindow {
         // A dock splitter with the keyboard hears only what the window leaves (`OnKeyDownTunnel` comes first: Up and
         // Down are the layer commands, the arrows the Move tool's nudges). So do the menu bar while a header has it
         // (the header is in the window, under its tunnel handler) and an open menu, context menu or flyout (its
-        // popup's keys come through the window in C#), but for the menu's navigation keys.
-        let taken = match menus::key_turn(self.menu_has_keyboard(window), self.splitter_has_keyboard(window), &e.keystroke) {
+        // popup's keys come through the window in C#), but for the navigation keys of a menu in use.
+        let window_first = self.splitter_has_keyboard(window) || self.menu_bar_has_keyboard();
+        let taken = match menus::key_turn(self.menu_in_use(window), window_first, &e.keystroke) {
             KeyTurn::Later => return,
             KeyTurn::Window => self.route_key(e, window, cx),
             // An open menu with the keyboard answers it itself (the main menu passes the header's keys on to the menu
@@ -765,7 +766,7 @@ impl PixelEditorWindow {
             return;
         }
         // An open menu, a dock splitter or the menu bar had its turn in the capture phase; what's left is theirs.
-        if self.menu_has_keyboard(window) || self.splitter_has_keyboard(window) {
+        if self.menu_in_use(window) || self.splitter_has_keyboard(window) || self.menu_bar_has_keyboard() {
             return;
         }
         if self.route_key(e, window, cx) {

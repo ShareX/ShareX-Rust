@@ -45,22 +45,23 @@ pub(crate) enum KeyTurn {
     Menu,
 }
 
-/// The turn of `keystroke` while one of the editor's menus has the keyboard (`menu`: the main menu, a context menu
-/// or a flyout open, or a header of the menu bar with the keyboard) or a splitter does.
+/// The turn of `keystroke` while one of the editor's menus is in use (`menu`: the main menu, a context menu or a
+/// flyout open, or a header of the menu bar selected from the keyboard), or while the window's handler comes first
+/// (`window_first`: a splitter has the keyboard, or a header without a menu open and without its selected look).
 ///
 /// The C# window's tunnel handler takes every key before an open menu, so Up and Down change the layer, Left and Right
 /// the frame, Home and End go to the first and last frame and Enter plays, and the menu can't be worked from the
 /// keyboard. Here the menu keeps its navigation keys (#872): Up, Down, Left, Right, Home, End, Page Up, Page Down,
 /// Enter, Escape and Space, with Shift too (the menu takes Shift+Down as Down), but not with Ctrl, Alt or the platform
 /// key, which are the window's shortcuts (Ctrl+S saves and Alt+Left moves the frame with the menu open, as in C#).
-/// Tab stays the window's, as in C# (it toggles the panels). A splitter with the keyboard still hears only what the
-/// window leaves.
-pub(crate) fn key_turn(menu: bool, splitter: bool, keystroke: &gpui::Keystroke) -> KeyTurn {
+/// Tab isn't changed here (with the main menu open it toggles the panels, as in C#). A splitter with the keyboard still
+/// hears only what the window leaves.
+pub(crate) fn key_turn(menu: bool, window_first: bool, keystroke: &gpui::Keystroke) -> KeyTurn {
     let m = &keystroke.modifiers;
     let navigation = matches!(keystroke.key.as_str(), "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" | "enter" | "escape" | "space");
     if menu && navigation && !(m.control || m.alt || m.platform) {
         KeyTurn::Menu
-    } else if menu || splitter {
+    } else if menu || window_first {
         KeyTurn::Window
     } else {
         KeyTurn::Later
@@ -261,10 +262,12 @@ impl PixelEditorWindow {
         self.menu_bar.open.is_some()
     }
 
-    /// Whether one of the editor's menus has the keyboard: the main menu open or a header with the keyboard, or a
-    /// context menu or flyout with the focus.
-    pub(crate) fn menu_has_keyboard(&self, window: &Window) -> bool {
-        self.menu_open() || self.menu_bar_has_keyboard() || sharex_ui::flyout::has_focus(window)
+    /// Whether one of the editor's menus is in use: the main menu open or the menu bar in use from the keyboard (a
+    /// header selected), or a context menu or flyout with the focus. A header can keep the keyboard without either
+    /// once its menu closed (an item clicked, Escape on a menu opened by a press): nothing shows then, so the window's
+    /// keys work as without a menu.
+    pub(crate) fn menu_in_use(&self, window: &Window) -> bool {
+        self.menu_open() || self.menu_bar.keyboard.keys.is_open() || sharex_ui::flyout::has_focus(window)
     }
 
     /// Tells the menu bar whether the open menu's own items have the keyboard.
@@ -470,6 +473,20 @@ mod tests {
         assert_eq!(key_turn(true, false, &k("ctrl-s")), KeyTurn::Window);
         assert_eq!(key_turn(true, false, &k("tab")), KeyTurn::Window);
         assert_eq!(key_turn(true, false, &k("b")), KeyTurn::Window);
+    }
+
+    #[test]
+    fn a_header_left_with_the_keyboard_after_its_menu_closed_leaves_the_keys_to_the_window() {
+        use sharex_photo_editor_ui::menu_keys::MenuKeys;
+        // A menu opened by a press on its header, closed by a click on an item: the header keeps the keyboard, but
+        // nothing shows, so the menu bar isn't in use and Down changes the layer as without a menu.
+        let mut keys = MenuKeys::new(crate::commands::MENU_HEADERS.len());
+        let _ = keys.header_pressed(0);
+        assert!(keys.is_open());
+        let _ = keys.menu_closed();
+        assert!(keys.has_keyboard() && !keys.is_open());
+        assert_eq!(key_turn(keys.is_open(), keys.has_keyboard(), &k("down")), KeyTurn::Window);
+        assert_eq!(command(false, "down"), Some("layer.below"));
     }
 
     #[test]
