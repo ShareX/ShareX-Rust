@@ -8670,6 +8670,7 @@ dependencies = [
  "sharex-l10n",
  "sharex-media",
  "sharex-ocr",
+ "sharex-photo-editor",
  "sharex-photo-editor-ui",
  "sharex-pixel-editor-ui",
  "sharex-record",

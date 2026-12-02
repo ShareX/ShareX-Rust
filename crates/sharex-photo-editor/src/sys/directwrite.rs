@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_COLOR_F, DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_METRICS, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_IMAGE_FORMATS_COLR, DWRITE_GLYPH_IMAGE_FORMATS_PNG,
+    DWRITE_FONT_METRICS, DWRITE_FONT_WEIGHT, DWRITE_GLYPH_METRICS, DWRITE_GLYPH_IMAGE_FORMATS_COLR, DWRITE_GLYPH_IMAGE_FORMATS_PNG,
     DWRITE_GLYPH_IMAGE_FORMATS_SVG, DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN,
     DWRITE_GRID_FIT_MODE, DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_GRID_FIT_MODE_ENABLED, DWRITE_MATRIX, DWRITE_MEASURING_MODE, DWRITE_MEASURING_MODE_GDI_CLASSIC,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE, DWRITE_RENDERING_MODE_ALIASED, DWRITE_RENDERING_MODE_NATURAL, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
@@ -657,7 +657,7 @@ pub(crate) fn font_files() -> Vec<PathBuf> {
 
 /// The face Skia's `onLegacyMakeTypeface` takes for a family in a weight and slant: the family found by name (ignoring
 /// case, as `FindFamilyName` does), then `GetFirstMatchingFont`. `None` when the collection has no such family.
-pub(crate) fn match_face(family: &str, bold: bool, italic: bool) -> Option<SystemFace> {
+pub(crate) fn match_face(family: &str, weight: u16, italic: bool) -> Option<SystemFace> {
     let collection = collection()?;
     let name: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
@@ -666,7 +666,8 @@ pub(crate) fn match_face(family: &str, bold: bool, italic: bool) -> Option<Syste
         if !exists.as_bool() {
             return None;
         }
-        let weight = if bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
+        // `SkFontStyle`'s weight is DirectWrite's, as `onLegacyMakeTypeface` passes it.
+        let weight = DWRITE_FONT_WEIGHT(weight as i32);
         let style = if italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL };
         let font = collection.GetFontFamily(index).ok()?.GetFirstMatchingFont(weight, DWRITE_FONT_STRETCH_NORMAL, style).ok()?;
         system_face(&font)

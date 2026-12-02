@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder};
-use tiny_skia::{FillRule, PathBuilder, Pixmap, Transform};
+use tiny_skia::{FillRule, PathBuilder, PixmapMut, Transform};
 
 use crate::color::Color;
 use crate::font::{Font, embolden};
@@ -26,7 +26,7 @@ use crate::sys::{self, ColorLayer, GlyphFace, GlyphImage, OutlineVerb, StrikeSpe
 
 /// Draws a run of `text` with its baseline origin at `origin` (in the matrix's source space), as `canvas.DrawText`
 /// draws it; with `tracking`, a character at a time as C#'s `DrawRun` draws it, each `tracking` after the last.
-pub(crate) fn draw_run(target: &mut Pixmap, font: &Font, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) {
+pub(crate) fn draw_run(target: &mut PixmapMut<'_>, font: &Font, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) {
     if ctm.has_perspective() || should_draw_as_path(font, ctm) {
         if let Some(paths) = path_strike(font)
             && draw_run_from_paths(target, font, &paths, text, origin, tracking, color, ctm)
@@ -85,7 +85,7 @@ pub(crate) fn draw_run(target: &mut Pixmap, font: &Font, text: &str, origin: Poi
 /// is aliased (`hasSomeAntiAliasing`). `false`, with nothing drawn, where Skia would clip a glyph at the perspective's
 /// horizon or the target is too large for the canvas: the caller fills the outlines as before.
 #[allow(clippy::too_many_arguments)]
-fn draw_run_from_paths(target: &mut Pixmap, font: &Font, paths: &PathStrike, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) -> bool {
+fn draw_run_from_paths(target: &mut PixmapMut<'_>, font: &Font, paths: &PathStrike, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) -> bool {
     use crate::glyph_paths::{DevicePath, MAX_DIM, PathCanvas, glyphs_dirty_bounds, m44_concat, transform};
     let (tw, th) = (target.width(), target.height());
     if tw > MAX_DIM || th > MAX_DIM {
@@ -146,7 +146,7 @@ fn draw_run_from_paths(target: &mut Pixmap, font: &Font, paths: &PathStrike, tex
             canvas.with_pixmap_in(sprite_bounds, |target| {
                 for glyph in &glyphs {
                     if let PathGlyph::Sprite(image) = glyph {
-                        blit_sprite(target, image.left - sprite_bounds.left, image.top - sprite_bounds.top, image, color.a);
+                        blit_sprite(&mut target.as_mut(), image.left - sprite_bounds.left, image.top - sprite_bounds.top, image, color.a);
                     }
                 }
             });
@@ -243,7 +243,7 @@ fn layer_bounds(paths: &LayerPaths, matrix: &Matrix) -> Option<crate::geometry::
 
 /// `Sprite_D32_S32` (`SkDraw::drawSprite`): a premultiplied image over the target at (`x`, `y`), cut to it, through
 /// `S32A_Opaque` (`s + (d * (256 - sa) >> 8)`) or, with a translucent paint, `S32A_Blend` (`SkBlendARGB32`).
-fn blit_sprite(target: &mut Pixmap, x: i32, y: i32, image: &ColorImage, alpha: u8) {
+fn blit_sprite(target: &mut PixmapMut<'_>, x: i32, y: i32, image: &ColorImage, alpha: u8) {
     let (tw, th) = (target.width() as i32, target.height() as i32);
     let (x0, y0, x1, y1) = (x.max(0), y.max(0), (x + image.width as i32).min(tw), (y + image.height as i32).min(th));
     if x0 >= x1 || y0 >= y1 || alpha == 0 {
@@ -669,7 +669,8 @@ impl Strike {
         // `computeAxisAlignmentForHText`, with `baselineSnap` on (SkFont's default): a baseline the device keeps
         // horizontal positions in subpixels along x, one it turns vertical along y, any other along both.
         const ROUND: f32 = 1.0 / 8.0;
-        let rounding = if font.aliased {
+        // Without subpixel positioning, glyphs are rounded to whole pixels on both axes (`SkGlyphPositionRoundingSpec`).
+        let rounding = if font.aliased || !font.subpixel {
             Rounding { half: (0.5, 0.5), sub_x: false, sub_y: false }
         } else if post[2] == 0.0 {
             Rounding { half: (ROUND, 0.5), sub_x: true, sub_y: false }
@@ -1045,7 +1046,7 @@ fn mul_div255_round(a: u32, b: u32) -> u32 {
 }
 
 /// The part of a mask inside the target: (first column, first row, end column, end row) in mask coordinates.
-fn clip(target: &Pixmap, x: i32, y: i32, mask: &GlyphMask) -> Option<(u32, u32, u32, u32)> {
+fn clip(target: &PixmapMut<'_>, x: i32, y: i32, mask: &GlyphMask) -> Option<(u32, u32, u32, u32)> {
     let left = (-(x as i64)).max(0);
     let top = (-(y as i64)).max(0);
     let right = (target.width() as i64 - x as i64).min(mask.width as i64);
@@ -1055,7 +1056,7 @@ fn clip(target: &Pixmap, x: i32, y: i32, mask: &GlyphMask) -> Option<(u32, u32, 
 
 /// An A8 mask through the pre-blend, blitted in the paint colour (`blit_mask_d32_a8`): `l = s*m` and
 /// `l + d*(255 - l.alpha)`, each product `(x*y + x) >> 8`, with the colour premultiplied by `SkPreMultiplyColor`.
-fn blit_a8(target: &mut Pixmap, x: i32, y: i32, mask: &GlyphMask, color: Color, table: &[u8; 256]) {
+fn blit_a8(target: &mut PixmapMut<'_>, x: i32, y: i32, mask: &GlyphMask, color: Color, table: &[u8; 256]) {
     let Some((c0, r0, c1, r1)) = clip(target, x, y, mask) else { return };
     let a = color.a as u32;
     let pm = [mul_div255_round(color.r as u32, a), mul_div255_round(color.g as u32, a), mul_div255_round(color.b as u32, a), a];
@@ -1081,7 +1082,7 @@ fn blit_a8(target: &mut Pixmap, x: i32, y: i32, mask: &GlyphMask, color: Color, 
 /// A BW mask blitted in the paint colour: the colour stored where the mask is set (`SkARGB32_BlitBW`), or blended
 /// over as `sc + d*(256 - a) >> 8` when it is translucent (`SkARGB32_BlendBW`), the colour premultiplied by
 /// `SkAlphaMul`.
-fn blit_bw(target: &mut Pixmap, x: i32, y: i32, mask: &GlyphMask, color: Color) {
+fn blit_bw(target: &mut PixmapMut<'_>, x: i32, y: i32, mask: &GlyphMask, color: Color) {
     let Some((c0, r0, c1, r1)) = clip(target, x, y, mask) else { return };
     let a = color.a as u32;
     if a == 0 {

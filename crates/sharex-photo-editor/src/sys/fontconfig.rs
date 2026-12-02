@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use fontconfig_sys::constants::{
-    FC_FAMILY, FC_FILE, FC_INDEX, FC_SLANT, FC_SLANT_ITALIC, FC_SLANT_ROMAN, FC_WEIGHT, FC_WEIGHT_BOLD, FC_WEIGHT_REGULAR, FC_WIDTH,
+    FC_FAMILY, FC_FILE, FC_INDEX, FC_SLANT, FC_SLANT_ITALIC, FC_SLANT_ROMAN, FC_WEIGHT, FC_WIDTH,
     FC_WIDTH_NORMAL,
 };
 use fontconfig_sys::{
@@ -153,10 +153,28 @@ pub(crate) fn font_files() -> Vec<PathBuf> {
     files
 }
 
-/// Skia's style for the text layer: normal or bold weight, normal width, upright or italic.
-fn add_style(pattern: *mut FcPattern, bold: bool, italic: bool) {
+/// `SkFontStyle`'s weight as fontconfig's (`skweight_to_fcweight`: `map_range` over Skia's table, linear between the
+/// named weights; 400 is regular and 700 bold).
+fn fc_weight(weight: u16) -> c_int {
+    const RANGES: [(c_int, c_int); 12] =
+        [(100, 0), (200, 40), (300, 50), (350, 55), (380, 75), (400, 80), (500, 100), (600, 180), (700, 200), (800, 205), (900, 210), (1000, 215)];
+    let w = c_int::from(weight);
+    if w <= RANGES[0].0 {
+        return RANGES[0].1;
+    }
+    for pair in RANGES.windows(2) {
+        let ((old0, new0), (old1, new1)) = (pair[0], pair[1]);
+        if w <= old1 {
+            return new0 + (new1 - new0) * (w - old0) / (old1 - old0);
+        }
+    }
+    RANGES[RANGES.len() - 1].1
+}
+
+/// Skia's style for the text layer: the weight, normal width, upright or italic.
+fn add_style(pattern: *mut FcPattern, weight: u16, italic: bool) {
     unsafe {
-        FcPatternAddInteger(pattern, FC_WEIGHT.as_ptr(), if bold { FC_WEIGHT_BOLD } else { FC_WEIGHT_REGULAR });
+        FcPatternAddInteger(pattern, FC_WEIGHT.as_ptr(), fc_weight(weight));
         FcPatternAddInteger(pattern, FC_WIDTH.as_ptr(), FC_WIDTH_NORMAL);
         FcPatternAddInteger(pattern, FC_SLANT.as_ptr(), if italic { FC_SLANT_ITALIC } else { FC_SLANT_ROMAN });
     }
@@ -253,14 +271,14 @@ fn system_face(font: *mut FcPattern) -> Option<SystemFace> {
     Some(SystemFace { path, index: face, axes, glyphs: None })
 }
 
-/// The font fontconfig gives for no family in Skia's normal or bold weight, normal width and upright or italic slant.
-pub(crate) fn default_face(bold: bool, italic: bool) -> Option<SystemFace> {
+/// The font fontconfig gives for no family in a weight, normal width and upright or italic slant.
+pub(crate) fn default_face(weight: u16, italic: bool) -> Option<SystemFace> {
     unsafe {
         let pattern = FcPatternCreate();
         if pattern.is_null() {
             return None;
         }
-        add_style(pattern, bold, italic);
+        add_style(pattern, weight, italic);
         FcConfigSubstitute(std::ptr::null_mut(), pattern, FcMatchPattern);
         FcDefaultSubstitute(pattern);
         let face = match_pattern(pattern, |_| true);
@@ -277,7 +295,7 @@ pub(crate) fn default_face(bold: bool, italic: bool) -> Option<SystemFace> {
 /// the match but `usable` turns it down (a Type 1 or bitmap font), this takes the next font fontconfig ranks for the
 /// same pattern (`FcFontSort`) that passes the same checks and is usable: on Ubuntu, Nimbus Sans Narrow's OpenType file
 /// instead of its Type 1 one. `None` when Skia wouldn't take the match, or nothing usable follows it.
-pub(crate) fn match_face(family: &str, bold: bool, italic: bool, usable: &dyn Fn(&SystemFace) -> bool) -> Option<SystemFace> {
+pub(crate) fn match_face(family: &str, weight: u16, italic: bool, usable: &dyn Fn(&SystemFace) -> bool) -> Option<SystemFace> {
     let name = CString::new(family).ok()?;
     unsafe {
         let pattern = FcPatternCreate();
@@ -285,7 +303,7 @@ pub(crate) fn match_face(family: &str, bold: bool, italic: bool, usable: &dyn Fn
             return None;
         }
         FcPatternAddString(pattern, FC_FAMILY.as_ptr(), name.as_ptr() as *const FcChar8);
-        add_style(pattern, bold, italic);
+        add_style(pattern, weight, italic);
         FcConfigSubstitute(std::ptr::null_mut(), pattern, FcMatchPattern);
         FcDefaultSubstitute(pattern);
         let wanted = strong_families(pattern);

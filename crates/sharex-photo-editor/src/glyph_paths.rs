@@ -9,7 +9,7 @@
 
 use sharex_render::sk_canvas::Canvas;
 use sharex_render::sk_path::{SkPath, Verb};
-use tiny_skia::{FillRule, Path, PathSegment, Pixmap};
+use tiny_skia::{FillRule, Path, PathSegment, Pixmap, PixmapMut};
 
 use crate::color::Color;
 use crate::geometry::{Matrix, Point, RectI};
@@ -73,17 +73,18 @@ pub(crate) fn glyphs_dirty_bounds(w: u32, h: u32, glyphs: &[PathGlyph]) -> RectI
 
 /// A pixmap as a Skia canvas for a run of glyph paths: only the dirty region's pixels go in and come back when dropped.
 pub(crate) struct PathCanvas<'a> {
-    target: &'a mut Pixmap,
+    target: &'a mut [u8],
     canvas: Canvas,
     dirty: RectI,
 }
 
 impl<'a> PathCanvas<'a> {
     /// The canvas over `target` copying only `dirty` in and out on drop.
-    pub(crate) fn new_dirty(target: &'a mut Pixmap, dirty: RectI) -> Self {
+    pub(crate) fn new_dirty(target: &'a mut PixmapMut<'_>, dirty: RectI) -> Self {
         let (w, h) = (target.width(), target.height());
+        let target = target.data_mut();
         let mut pixels = vec![[0u8; 4]; w as usize * h as usize];
-        let src_chunks = target.data().as_chunks::<4>().0;
+        let src_chunks = target.as_chunks::<4>().0;
         let stride = w as usize;
         let x0 = dirty.left as usize;
         let x1 = dirty.right as usize;
@@ -137,7 +138,7 @@ impl<'a> PathCanvas<'a> {
 impl Drop for PathCanvas<'_> {
     fn drop(&mut self) {
         let stride = self.canvas.width() as usize;
-        let dst_chunks = self.target.data_mut().as_chunks_mut::<4>().0;
+        let dst_chunks = self.target.as_chunks_mut::<4>().0;
         let src_chunks = self.canvas.pixels();
         let x0 = self.dirty.left as usize;
         let x1 = self.dirty.right as usize;
