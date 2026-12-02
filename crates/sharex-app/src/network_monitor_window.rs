@@ -594,10 +594,14 @@ fn section_heading(icon_key: &'static str, text: &'static str, text_line: Pixels
         .flex_1()
         .flex()
         .items_center()
-        .gap(px(8.0))
         // The icon takes the window's 14px font size (the buttons' icons take their 13px).
-        .child(icon(icon_key, 14.0, p.accent_icon))
-        .child(div().text_size(px(15.0)).line_height(text_line).text_color(hsla(p.text)).child(text))
+        .child(sharex_ui::fields::icon_label_sized(
+            14.0,
+            f32::from(text_line),
+            8.0,
+            |size| icon(icon_key, size, p.accent_icon),
+            div().text_size(px(15.0)).line_height(text_line).text_color(hsla(p.text)).child(text),
+        ))
 }
 
 /// A `Button` (height 40, padding 10,6, 13px normal) with an icon and its label 7 apart.
@@ -608,12 +612,10 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .py(px(6.0))
         .flex()
         .items_center()
-        .gap(px(7.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
         .when(enabled, |d| d.cursor_pointer())
-        .child(sharex_ui::controls::button_icon(icon_key, 13.0, false, enabled, p))
-        .child(label)
+        .child(sharex_ui::fields::icon_label(7.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p), sharex_ui::rounded_text::rounded_text(label)))
 }
 
 /// `NetworkMonitorChart.Render`. Its colours are fixed, not the theme's.

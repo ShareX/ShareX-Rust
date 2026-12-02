@@ -516,10 +516,12 @@ impl Render for AutoCaptureWindow {
         let select_enabled = !self.fullscreen;
         let select_label = tr(m::AutoCaptureWindow_SelectRegion);
         let select = sharex_ui::a11y::name(dialog::button_for("auto-select-region", ButtonContent::TextBlock, select_enabled, &p), select_label)
-            .gap(px(7.0))
             .text_color(hsla(button_text(ButtonContent::TextBlock, select_enabled, &p).rest))
-            .child(button_icon(i::REGION, 13.0, false, select_enabled, &p))
-            .child(div().text_font(theme.font_family).child(select_label))
+            .child(sharex_ui::fields::icon_label(
+                7.0,
+                |size| button_icon(i::REGION, size, false, select_enabled, &p),
+                div().text_font(theme.font_family).child(sharex_ui::rounded_text::rounded_text(select_label)),
+            ))
             .when(select_enabled, |d| d.on_click(cx.listener(|this, _, w, cx| this.select_region(w, cx))));
         let region_panel = tool_panel(&p)
             .flex()
@@ -574,10 +576,12 @@ impl Render for AutoCaptureWindow {
             .w(px(240.0))
             .h(px(42.0))
             .min_h(px(42.0))
-            .gap(px(8.0))
             .text_color(hsla(button_text(ButtonContent::TextBlock, has_region, &p).rest))
-            .child(button_icon(execute_icon, 13.0, false, has_region, &p))
-            .child(div().text_font(theme.font_family).child(execute_text))
+            .child(sharex_ui::fields::icon_label(
+                8.0,
+                |size| button_icon(execute_icon, size, false, has_region, &p),
+                div().text_font(theme.font_family).child(sharex_ui::rounded_text::rounded_text(execute_text)),
+            ))
             .when(has_region, |d| d.on_click(cx.listener(|this, _, w, cx| this.execute(w, cx))));
 
         // `UpdateStatus` while running, `Ready` with a gray icon after Stop, the secondary text colour before.

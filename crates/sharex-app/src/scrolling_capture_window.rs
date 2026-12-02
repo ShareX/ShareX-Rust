@@ -860,15 +860,13 @@ fn text_width(text: &str, window: &Window, cx: &App) -> f32 {
 /// `FontSize` (13) and the text is Normal (`Button TextBlock`).
 fn compact_button(id: &'static str, key: &'static str, label: &'static str, enabled: bool, font: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
     sharex_ui::a11y::name(dialog::button_for(id, ButtonContent::TextBlock, enabled, p), label)
-        .min_h(px(34.0))
-        .h(px(34.0))
+        .min_h(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale())))
+        .h(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale())))
         .py(px(4.0))
-        .gap(px(7.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest))
-        .child(button_icon(key, 13.0, false, enabled, p))
         // A `TextBlock`: ShareX's font, not the button content's.
-        .child(div().text_font(font).child(label))
+        .child(sharex_ui::fields::icon_label(7.0, |size| button_icon(key, size, false, enabled, p), div().text_font(font).child(sharex_ui::rounded_text::rounded_text(label))))
 }
 
 impl Render for ScrollingCaptureWindow {
