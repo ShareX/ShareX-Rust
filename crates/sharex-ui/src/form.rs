@@ -1320,6 +1320,7 @@ const KNOB_TRAVEL: f32 = 20.0;
 /// The knob (`SwitchKnobOn` and `SwitchKnobOff`, 10x10 ellipses in the middle of the 20x20 `PART_MovingKnobs`) and
 /// its distance from the pill's left and top edges at rest off.
 const KNOB_SIZE: f32 = 10.0;
+#[cfg(test)]
 const KNOB_INSET: f32 = (SWITCH_PILL.1 - KNOB_SIZE) / 2.0;
 /// `KnobsPanel_PointerMoved`: a press on the knob becomes a drag once the pointer is more than this far to either side.
 const KNOB_DRAG_THRESHOLD: f32 = 3.0;
@@ -1329,13 +1330,15 @@ fn knob_rest(on: bool) -> f32 {
     if on { KNOB_TRAVEL } else { 0.0 }
 }
 
-/// Whether a press at `point`, from the pill's top left, is on the knob at `left`. `PART_MovingKnobs` has no
-/// background, so only its ellipses take the pointer: a press on the track beside the knob is a plain click.
+/// [`on_knob_at`] at 100%.
+#[cfg(test)]
 fn on_knob(left: f32, point: (f32, f32)) -> bool {
     on_knob_at(left, point, KNOB_INSET, KNOB_SIZE)
 }
 
-/// [`on_knob`] for a knob `size` across, `inset` from the pill's top and left edges, as it is painted at a scale.
+/// Whether a press at `point`, from the pill's top left, is on the knob at `left`, `size` across and `inset` from the
+/// pill's top and left edges as it is painted at the window's scale. `PART_MovingKnobs` has no background, so only its
+/// ellipses take the pointer: a press on the track beside the knob is a plain click.
 fn on_knob_at(left: f32, point: (f32, f32), inset: f32, size: f32) -> bool {
     let r = size / 2.0;
     let (dx, dy) = (point.0 - (inset + left + r), point.1 - (inset + r));
@@ -1559,9 +1562,9 @@ impl Element for SwitchKnob {
         let knob_size = crate::layout_round::round_up(KNOB_SIZE, scale);
         let inset = crate::layout_round::center(SWITCH_PILL.1, knob_size, scale);
         let knob = Bounds::new(pill.origin + gpui::point(px(inset + left), px(inset)), gpui::size(px(knob_size), px(knob_size)));
-        // `PART_MovingKnobs`, the 20x20 square around the knob: [`on_knob`] decides the circle, edge included, which a
+        // `PART_MovingKnobs`, the 20x20 square around the knob: [`on_knob_at`] decides the circle, edge included, which a
         // 10x10 hitbox would leave out at its right and bottom (a hitbox holds its origin but not its far edges). It
-        // stays where a press would start ([`on_knob`] tests the knob at rest) while the knob slides.
+        // stays where a press would start ([`on_knob_at`] tests the knob at rest) while the knob slides.
         let hit_left = if state.read(cx).press.is_some() { left } else { knob_rest(on) };
         let panel = Bounds::new(pill.origin + gpui::point(px(hit_left), px(0.0)), gpui::size(px(SWITCH_PILL.1), px(SWITCH_PILL.1)));
         let hitbox = (enabled && self.drag.is_some()).then(|| window.insert_hitbox(panel, HitboxBehavior::Normal));

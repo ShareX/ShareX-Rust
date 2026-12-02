@@ -275,7 +275,8 @@ fn text_card_height_at(has_title: bool, body_lines: usize, buttons: Option<f32>,
     use sharex_ui::layout_round::{round, round_up};
     let text = text_rows(has_title, body_lines, scale).height;
     let content = text.max(round_up(ICON_BOX, scale)).min((size_height as f32).max(96.0));
-    let bottom = buttons.map(|b| b + 20.0).unwrap_or(round(TEXT_MARGIN_TOP, scale));
+    // `TextContent.Margin`'s bottom, a `Thickness` Avalonia rounds on its own: the button size + 20, or 16.
+    let bottom = round(buttons.map(|b| b + 20.0).unwrap_or(TEXT_MARGIN_TOP), scale);
     2.0 * sharex_ui::border::width_at(1.0, scale) + round(TEXT_MARGIN_TOP, scale) + content + bottom
 }
 
@@ -1919,7 +1920,7 @@ impl NotificationWindow {
             );
         // `TextContent.MaxHeight`: what does not fit is cut off at the bottom.
         let clip = div().max_h(px((c.size.1 as f32).max(96.0))).overflow_hidden().child(row);
-        div().pt(px(TEXT_MARGIN_TOP)).pb(px(bottom)).px(px(TEXT_MARGIN_X)).child(clip).into_any_element()
+        div().pt(px(TEXT_MARGIN_TOP)).pb(px(sharex_ui::layout_round::round(bottom, scale))).px(px(TEXT_MARGIN_X)).child(clip).into_any_element()
     }
 
     fn image_caption(&self, cx: &App) -> Option<AnyElement> {
