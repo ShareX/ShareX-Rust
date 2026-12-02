@@ -4,6 +4,7 @@
 //! `sharex_tools::hash_checker`, run off the UI thread.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     div, prelude::FluentBuilder, px, size, App, AppContext, Context, Entity, ExternalPaths, FocusHandle, FontWeight,
@@ -342,7 +343,7 @@ fn text_box(state: &Entity<InputState>, name: &'static str, placeholder: &'stati
     sharex_ui::focus::skip_input(state, !enabled, cx);
     let input = div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name).disabled(!enabled).readonly(readonly), state));
     frame
-        .child(if hash { input.font_family("Consolas").relative().top(px(-2.0)) } else { input })
+        .child(if hash { input.text_font("Consolas").relative().top(px(-2.0)) } else { input })
         .children(fields::watermark(state, placeholder, 8.0, cx))
 }
 
@@ -396,7 +397,7 @@ impl Render for HashCheckerWindow {
                 )
                 // Its label is a `TextBlock` (normal weight) and the box has no margin here, so the row is 32 high.
                 .my(px(0.0))
-                .font_family(theme.font_family)
+                .text_font(theme.font_family)
                 .line_height(gpui::relative(theme.line_height))),
             )
             .child(self.file_row(false, &p, cx).mt(px(10.0)))
@@ -487,7 +488,7 @@ impl Render for HashCheckerWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

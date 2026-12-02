@@ -7,6 +7,7 @@
 //! opens with an empty list and picking finds nothing.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::platform;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -665,7 +666,7 @@ fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
                 .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .rounded(px(4.0))
-                .font_family("Consolas")
+                .text_font("Consolas")
                 .text_size(px(13.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(hsla(p.text))
@@ -699,7 +700,7 @@ impl Render for InspectWindow {
             .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -814,7 +815,7 @@ impl Render for Picker {
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::NORMAL)

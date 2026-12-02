@@ -10,6 +10,7 @@
 //! under its cross-process lock, leaving legacy `UploadersConfig.json` strictly untouched.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::destination_ftp_view::{self as ftp_view, FtpCombo, FtpHooks, TestRequest, TestUi};
 use crate::destination_s3_view::{self as s3_view, S3Combo, S3Hooks};
 use crate::destination_settings_form_view::SettingsForm;
@@ -2066,7 +2067,7 @@ impl DestinationSettingsWindow {
                                 .flex_1()
                                 .min_h(px(120.0))
                                 .relative()
-                                .font_family("Cascadia Mono")
+                                .text_font("Cascadia Mono")
                                 .child(
                                     // Pinned to the box's edges: the box's own height is the text box's single-line
                                     // height, grown by flex, so a percentage height here would be one line tall.
@@ -2412,7 +2413,7 @@ impl Render for DestinationSettingsWindow {
             }))
             .size_full()
             .relative()
-            .font_family(font_family)
+            .text_font(font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(line_height))
             .font_weight(FontWeight::SEMIBOLD)

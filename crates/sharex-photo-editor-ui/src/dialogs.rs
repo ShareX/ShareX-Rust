@@ -6,6 +6,7 @@
 //! with the answer when it closes, however it closes (the window's close button and Escape cancel).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, px, AnyElement, AnyView, AnyWindowHandle, App, AppContext, Context, FocusHandle, FontWeight, Global, IntoElement, KeyDownEvent,
@@ -693,7 +694,7 @@ impl Render for DialogView {
             .when_some(self.root.clone(), |d, root| d.track_focus(&root))
             .size_full()
             .bg(hsla(c::CHROME))
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(12.0))
             .line_height(gpui::relative(line_height))
             .text_color(hsla(c::TEXT))

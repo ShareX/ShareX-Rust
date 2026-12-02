@@ -1,6 +1,7 @@
 //! Live screen recording control bar & 1px region border (`ScreenRecordWindow.axaml(.cs)`).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::record_tray::{RecordTray, RecordTrayCommand, RecordTrayImage, PROGRESS_FILL};
 use crate::tray::ToolTrayIcon;
@@ -1272,7 +1273,7 @@ impl Render for ScreenRecordWindow {
                     .child(div().size(px(8.0)).rounded_full().bg(hsla(dot_color)))
                     .child(
                         div()
-                            .font_family("Cascadia Mono")
+                            .text_font("Cascadia Mono")
                             .text_size(px(14.0))
                             .child(timer_str),
                     )
@@ -1362,7 +1363,7 @@ impl Render for ScreenRecordWindow {
             .track_focus(&self.focus)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .text_color(hsla(p.text))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {

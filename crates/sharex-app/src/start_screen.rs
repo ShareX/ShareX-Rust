@@ -13,6 +13,7 @@
 //! (`crate::startup`), as the Integration page does.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::{
     div, img, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, ClickEvent, Context, Entity,
@@ -962,7 +963,7 @@ impl StartScreen {
         }
         list.vertical_scroll_bar_inside_border(&keys.scroll, 1.0, _cx)
             .w_full()
-            .font_family(Theme::get(_cx).font_family)
+            .text_font(Theme::get(_cx).font_family)
             .text_size(px(13.0))
             .line_height(px((13.0 * Theme::get(_cx).line_height).ceil()))
             .font_weight(FontWeight::SEMIBOLD)
@@ -1117,7 +1118,7 @@ impl Render for StartScreen {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

@@ -9,6 +9,7 @@
 //! a timeout; the startup check is silent unless a newer version exists.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
     div, prelude::FluentBuilder, px, size, App, AppContext, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -484,7 +485,7 @@ impl Render for UpdateWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(font_family)
+            .text_font(font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(lh))
             .font_weight(FontWeight::SEMIBOLD)

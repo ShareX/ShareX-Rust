@@ -3,6 +3,7 @@
 //! and editable Response text with JSON and XML pretty-formatting.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::component::Sizable as _;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::{
@@ -689,7 +690,7 @@ fn editor_card(state: &Entity<TextareaState>, readonly: bool, p: &Palette) -> gp
         // The extra-small textarea pads its text 4 left and right and 0 above and below, so 7 more makes the 11.
         .px(px(7.0))
         .py(px(11.0))
-        .font_family("Cascadia Mono")
+        .text_font("Cascadia Mono")
         .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
         .child(sharex_ui::text_menu::frame(true))
@@ -749,7 +750,7 @@ impl Render for ResponseWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

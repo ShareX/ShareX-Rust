@@ -17,6 +17,7 @@
 //! the button shows was taken meanwhile (another task's window).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::component::input::InputState;
 use gpui::{
@@ -383,7 +384,7 @@ impl Render for FileExistWindow {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .font_family("Cascadia Mono")
+                    .text_font("Cascadia Mono")
                     .font_weight(FontWeight::NORMAL)
                     .tip(path_tip.clone())
                     .child(path.clone()),
@@ -419,7 +420,7 @@ impl Render for FileExistWindow {
             .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(lh))
             .font_weight(FontWeight::SEMIBOLD)

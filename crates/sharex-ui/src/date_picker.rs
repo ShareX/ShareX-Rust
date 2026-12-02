@@ -20,6 +20,7 @@
 //! with the keyboard it claims the focus, so stepping the column reads the new value.
 
 use crate::border::ScaledBorder;
+use crate::fonts::TextFont as _;
 use crate::{combo, hsla, vector::{svg_hex, vector}};
 use gpui::{
     div, prelude::FluentBuilder, px, App, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
@@ -489,7 +490,7 @@ fn flyout(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, widths: [f32
         .border_color(hsla(flyout_border(p)))
         .bg(hsla(p.background_menu))
         // The items are drawn in the window's font (measured: Segoe UI SemiBold at 13px on Windows).
-        .font_family(crate::Theme::get(cx).font_family)
+        .text_font(crate::Theme::get(cx).font_family)
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_size(px(sharex_theme::fonts::DEFAULT_SIZE))
         .child(columns)

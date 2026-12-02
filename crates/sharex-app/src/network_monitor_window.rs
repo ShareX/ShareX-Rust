@@ -4,6 +4,7 @@
 //! when it opens and stops when it closes. The logic is `sharex_tools::network_monitor`.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use chrono::{DateTime, Local};
 use gpui::{
@@ -691,7 +692,7 @@ fn stroke(points: &[Point<Pixels>], color: Hsla, window: &mut Window) {
 }
 
 fn text_run(text: &str, family: &'static str, color: Hsla) -> gpui::TextRun {
-    gpui::TextRun { len: text.len(), font: gpui::font(family), color, background_color: None, underline: None, strikethrough: None }
+    gpui::TextRun { len: text.len(), font: sharex_ui::fonts::font(family), color, background_color: None, underline: None, strikethrough: None }
 }
 
 fn paint_text(text: &str, origin: Point<Pixels>, size: f32, color: Hsla, family: &'static str, window: &mut Window, cx: &mut App) {
@@ -723,7 +724,7 @@ impl Render for NetworkMonitorWindow {
             .map(sharex_ui::focus::tab_navigation)
             .capture_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(line(13.0, cx))
             .font_weight(FontWeight::SEMIBOLD)

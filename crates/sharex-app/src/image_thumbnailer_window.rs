@@ -7,6 +7,7 @@
 //! the thumbnailer has no preview and leaves the selection alone when images are added, and clears it on Remove.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::image_resizer_window::{
     image_count_text, is_nav_modifiers, is_select_all_key, parse_dimension, path_text, row_label, section_heading,
     text_block, tool_panel,
@@ -400,7 +401,7 @@ impl ImageThumbnailerWindow {
         let state = if is_width { &self.width_input } else { &self.height_input };
         // `TextAlignment="Center"`: the input is as wide as its text (and the caret), centred in the box.
         let text = SharedString::from(state.read(cx).value().to_string());
-        let font = gpui::font(sharex_ui::fonts::INTER);
+        let font = sharex_ui::fonts::font(sharex_ui::fonts::INTER);
         let run = gpui::TextRun { len: text.len(), font, color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
         let text_width = f32::from(window.text_system().shape_line(text, px(13.0), &[run], None).width).ceil() + 2.0;
         let step = |delta: i64| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_dimension(is_width, delta, window, cx));
@@ -662,7 +663,7 @@ impl Render for ImageThumbnailerWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

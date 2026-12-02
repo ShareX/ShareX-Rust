@@ -20,6 +20,7 @@
 //! (`BetweenShowDelay`): GPUI fixes an element's delay when it is drawn and tells it nothing about other tooltips.
 
 use crate::border::ScaledBorder;
+use crate::fonts::TextFont as _;
 use crate::{hsla, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, AnyView, App, AppContext, Bounds, Context, FontWeight, IntoElement, ParentElement, Pixels,
@@ -83,7 +84,7 @@ pub fn measure(text: &SharedString, window: &mut Window, cx: &App) -> (f32, f32)
 /// [`measure`] for a box in `style`.
 pub fn measure_styled(text: &SharedString, style: &TooltipStyle, window: &mut Window, cx: &App) -> (f32, f32) {
     let theme = Theme::get(cx);
-    let font = gpui::Font { weight: style.weight, ..gpui::font(theme.font_family) };
+    let font = gpui::Font { weight: style.weight, ..crate::fonts::font(theme.font_family) };
     let run = gpui::TextRun { len: text.len(), font, color: hsla(style.foreground), background_color: None, underline: None, strikethrough: None };
     let width = f32::from(window.text_system().shape_line(text.clone(), px(style.text_size), &[run], None).width).ceil();
     // The 1px border on each side, as `scaled_border` lays it out.
@@ -279,7 +280,7 @@ pub fn titled_body(title: SharedString, hint: SharedString, style: &TooltipStyle
     let theme = Theme::get(cx);
     let line = (style.text_size * theme.line_height).ceil();
     div()
-        .font_family(theme.font_family)
+        .text_font(theme.font_family)
         .text_size(px(style.text_size))
         .line_height(px(line))
         .font_weight(style.weight)
@@ -311,7 +312,7 @@ pub fn titled_body(title: SharedString, hint: SharedString, style: &TooltipStyle
 /// compression hint, SemiBold: 315 wide, its first line 293 and 297 with the space, where ours was the 320 maximum).
 fn wrapped_text_width(text: &SharedString, style: &TooltipStyle, window: &mut Window, cx: &App) -> Option<f32> {
     let theme = Theme::get(cx);
-    let font = gpui::Font { weight: style.weight, ..gpui::font(theme.font_family) };
+    let font = gpui::Font { weight: style.weight, ..crate::fonts::font(theme.font_family) };
     let room = px((style.max_width - (style.padding[0] + style.padding[2] + 2.0 * crate::border::width_at(1.0, window.scale_factor()))).max(0.0));
     let run = gpui::TextRun { len: text.len(), font, color: hsla(style.foreground), background_color: None, underline: None, strikethrough: None };
     // Wrapped as GPUI's text element wraps it, so the rows are the ones it draws. A row ends where the next starts,
@@ -343,7 +344,7 @@ impl Render for Tooltip {
         let (line, below) = text_lines(style.text_size * theme.line_height);
         let wrapped = wrapped_text_width(&self.text, &style, window, cx);
         let boxed = div()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(style.text_size))
             .line_height(px(line))
             .font_weight(style.weight)

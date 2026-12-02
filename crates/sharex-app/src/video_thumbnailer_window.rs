@@ -5,6 +5,7 @@
 //! (`VideoThumbnailOptions`), saved as they change. Created thumbnails are uploaded with the task when Upload is on.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -678,7 +679,7 @@ impl Render for VideoThumbnailerWindow {
             .gap(px(8.0))
             .text_color(hsla(button_text(ButtonContent::TextBlock, can_start, &p).rest))
             .child(button_icon(i::IMAGES, 13.0, false, can_start, &p))
-            .child(div().font_family(theme.font_family).font_weight(FontWeight::NORMAL).child(label))
+            .child(div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(label))
             .when(can_start, |d| d.on_click(cx.listener(|this, _, _, cx| this.start(cx))));
         let track = if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) };
         let fraction = self.progress.0 as f32 / self.progress.1.max(1) as f32;
@@ -706,7 +707,7 @@ impl Render for VideoThumbnailerWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

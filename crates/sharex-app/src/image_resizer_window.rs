@@ -5,6 +5,7 @@
 //! Not ported: clicking the preview opens it in the image viewer (`OnPreviewPointerPressed`), which is TL-28.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::image_thumbnailer_window::stepped_dimension;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -592,7 +593,7 @@ impl ImageResizerWindow {
         let state = if is_width { &self.width_input } else { &self.height_input };
         // `TextAlignment="Center"`: the input is as wide as its text (and the caret), centred in the box.
         let text = SharedString::from(state.read(cx).value().to_string());
-        let font = gpui::font(sharex_ui::fonts::INTER);
+        let font = sharex_ui::fonts::font(sharex_ui::fonts::INTER);
         let run = gpui::TextRun { len: text.len(), font, color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
         let text_width = f32::from(window.text_system().shape_line(text, px(13.0), &[run], None).width).ceil() + 2.0;
         let step = |delta: i64| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_dimension(is_width, delta, window, cx));
@@ -996,7 +997,7 @@ pub(crate) fn is_nav_modifiers(modifiers: Modifiers) -> bool {
 /// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
 pub(crate) fn text_block(text: &'static str, cx: &App) -> gpui::Div {
     let theme = Theme::get(cx);
-    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
+    div().text_font(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
 }
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
@@ -1055,7 +1056,7 @@ impl Render for ImageResizerWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

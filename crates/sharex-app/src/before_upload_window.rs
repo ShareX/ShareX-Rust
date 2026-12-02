@@ -14,6 +14,7 @@
 //! destination routes (which the reference doesn't have); the one the task already had leaves them in charge. The window is 900 by 560 (at least 720 by 460), resizable, on top and centred on the screen.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Corners, Entity, FocusHandle,
@@ -610,7 +611,7 @@ impl Render for BeforeUploadWindow {
             }))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             // The window's `TextBlock`s: SemiBold in the secondary text color.

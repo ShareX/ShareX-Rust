@@ -2,6 +2,7 @@
 //! lines are written, with Loaded assemblies, Copy all, Open log file and Upload log, and the startup path below.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{RopeExt, Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -307,7 +308,7 @@ impl Render for DebugLogWindow {
             .capture_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -343,7 +344,7 @@ impl Render for DebugLogWindow {
                                     .py(px(9.0))
                                     .bg(hsla(p.control_background))
                                     .rounded(px(3.0))
-                                    .font_family("Cascadia Mono")
+                                    .text_font("Cascadia Mono")
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(hsla(p.text))

@@ -22,6 +22,7 @@
 //! - `on_closed` runs once, however the box goes, or at once when it can't open, so whatever waits on it goes on.
 
 use crate::border::ScaledBorder;
+use crate::fonts::TextFont as _;
 use crate::native;
 use crate::scroll_bar::ScrollBarExt;
 use crate::size_to_content::{fit_window, measure, Fit, Placement};
@@ -596,7 +597,7 @@ impl Render for MessageBoxView {
 
         crate::focus::tab_navigation(div().id("message-box"))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(lh))
             .text_color(hsla(p.text))

@@ -8,6 +8,7 @@
 //! Space plays or pauses, comma and period step a frame.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::trimmer_timeline::{self, Cell, Drag, TimelineHost, TimelineModel};
 use crate::video_thumbnailer_window::{heading, row_label, tool_panel};
 use crate::video_trimmer_window::VideoTrimmerWindow;
@@ -931,7 +932,7 @@ impl Render for GifTrimmerWindow {
             .flex_none()
             .gap(px(8.0))
             .child(button_icon(i::FOLDER_OPEN, 13.0, false, can_browse, &p))
-            .child(div().font_family(theme.font_family).child(open_label))
+            .child(div().text_font(theme.font_family).child(open_label))
             .when(can_browse, |d| d.on_click(cx.listener(|this, _, w, cx| this.browse(w, cx))));
         let gif_panel = tool_panel(&p)
             .flex()
@@ -1087,7 +1088,7 @@ impl Render for GifTrimmerWindow {
             .flex_none()
             .gap(px(8.0))
             .child(button_icon(if self.exporting { i::CLOSE } else { i::SCISSORS }, 13.0, false, primary_enabled, &p))
-            .child(div().font_family(theme.font_family).child(primary_label))
+            .child(div().text_font(theme.font_family).child(primary_label))
             .when(primary_enabled, |d| {
                 d.on_click(cx.listener(|this, _, w, cx| {
                     if this.exporting {
@@ -1122,7 +1123,7 @@ impl Render for GifTrimmerWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

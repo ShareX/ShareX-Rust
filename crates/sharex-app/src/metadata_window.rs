@@ -3,6 +3,7 @@
 //! the confirmation that strips the file. Reading and stripping are `sharex_tools::metadata`, run off the UI thread.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::component::progress::Progress;
 use gpui::{
@@ -621,7 +622,7 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
 /// A `TextBlock` inside a button's `StackPanel`: the TextBlock font, not the Inter of a button's own text.
 fn text_block(text: &'static str, cx: &App) -> gpui::Div {
     let theme = Theme::get(cx);
-    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::NORMAL).child(text)
+    div().text_font(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::NORMAL).child(text)
 }
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
@@ -656,7 +657,7 @@ impl Render for MetadataWindow {
             .map(sharex_ui::focus::tab_navigation)
             .relative()
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

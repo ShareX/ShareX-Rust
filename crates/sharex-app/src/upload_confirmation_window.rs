@@ -11,6 +11,7 @@
 //! worker thread, here the caller awaits [`ask`].
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
     div, prelude::FluentBuilder, px, App, AppContext, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -240,7 +241,7 @@ impl Render for UploadConfirmationWindow {
             .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(lh))
             .font_weight(FontWeight::SEMIBOLD)

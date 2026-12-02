@@ -7,6 +7,7 @@
 //! a button that opens the update window (`update_check`).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
     div, img, prelude::FluentBuilder, px, size, App, AppContext, Context, FocusHandle, FontWeight, Global,
     ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, RenderImage, SharedString,
@@ -196,7 +197,7 @@ impl AboutWindow {
                     .child(
                         div()
                             .id("about-update-available")
-                            .font_family(theme.content_font_family)
+                            .text_font(theme.content_font_family)
                             .line_height(px(sharex_ui::layout_round::round_up(LINK_FONT_SIZE * theme.content_line_height, scale)))
                             .text_size(px(LINK_FONT_SIZE))
                             .font_weight(FontWeight::NORMAL)
@@ -313,7 +314,7 @@ impl AboutWindow {
                                 .min_w_0()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
-                                .font_family(theme.content_font_family)
+                                .text_font(theme.content_font_family)
                                 .line_height(px(round_up(LINK_FONT_SIZE * theme.content_line_height, scale)))
                                 .text_size(px(LINK_FONT_SIZE))
                                 .font_weight(FontWeight::NORMAL)
@@ -367,7 +368,7 @@ impl Render for AboutWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .flex()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

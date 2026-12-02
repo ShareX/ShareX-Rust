@@ -4,6 +4,7 @@
 //! `upload_jobs::upload_files`.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::{
     div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, ExternalPaths,
@@ -193,7 +194,7 @@ impl Render for DragDropUploadWindow {
             .border_color(hsla(p.accent_foreground))
             // `Cursor="SizeAll"`.
             .cursor(sharex_ui::cursor::size_all())
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .flex()
             .flex_col()
             .items_center()
