@@ -9,7 +9,7 @@ use super::MainWindow;
 use crate::message_box::{Buttons, DialogResult, MessageBox};
 use crate::state::AppState;
 use crate::tasks::TaskItem;
-use gpui::{App, AppContext, Context, Pixels, Point, Window};
+use gpui::{App, AppContext, Bounds, Context, IntoElement, Pixels, Point, Styled, Window, canvas, px};
 use sharex_core::destinations::{FILE_DESTINATIONS, URL_SHARING_SERVICES, URL_SHORTENERS};
 use sharex_core::external_program::ExternalProgram;
 use crate::upload_info::{is_image_url, pattern};
@@ -18,6 +18,8 @@ use sharex_core::name_parser::NameParser;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -558,15 +560,78 @@ pub(super) fn join_texts(texts: &[String]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// Whether a key opens the task menu from the keyboard: the context menu key (Shift too) or Shift+F10, the system's
+/// keys for a context menu. The C# app opens no menu from the keyboard (#444, a row in `DIFFERENCES.md`). The caller
+/// leaves out Ctrl, Alt and Cmd.
+pub(super) fn is_menu_key(key: &str, shift: bool) -> bool {
+    key == "menu" || (key == "f10" && shift)
+}
+
+/// The task the keyboard's menu opens at: the focused task while it is selected, else the last one selected. None when
+/// nothing is selected: the menu of the area beside the tasks opens then, as a right-click beside them opens it.
+pub(super) fn key_menu_task(selected: &[u64], keyboard_focus: Option<u64>) -> Option<u64> {
+    keyboard_focus.filter(|id| selected.contains(id)).or_else(|| selected.last().copied())
+}
+
+/// The part of `bounds` inside `mask` (the clip of the list it is drawn in), if any of it is on screen.
+pub(super) fn visible_part(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    let part = bounds.intersect(&mask);
+    (part.size.width > px(0.0) && part.size.height > px(0.0)).then_some(part)
+}
+
+/// Where the keyboard's menu opens for a task: its top-left at the lower-left corner of the part of the task that is on
+/// screen, so it drops down from the task as a menu from the keyboard does on Windows. (Avalonia's own keyboard
+/// placement, `PlacementMode.Bottom`, centres it under the source, which for a list row is the middle of the window.)
+pub(super) fn task_anchor(visible: Bounds<Pixels>) -> Point<Pixels> {
+    visible.bottom_left()
+}
+
+/// Where the keyboard's menu opens with no task selected: at the task area's top-left corner.
+pub(super) fn area_anchor(panel: Bounds<Pixels>) -> Point<Pixels> {
+    panel.origin
+}
+
 /// The state the menu keeps while the window is open: `UploadInfoManager`'s one `UploadInfoParser`, so `%i` keeps
-/// counting across copies.
+/// counting across copies, and where the tasks and the task area were drawn last, for the keyboard's menu.
 pub(super) struct TaskMenuState {
     parser: NameParser,
+    /// The part of each task on screen in the last frame, by task id.
+    visible: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
+    /// The task area in the last frame.
+    panel: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl Default for TaskMenuState {
     fn default() -> Self {
-        Self { parser: crate::upload_info::new_parser() }
+        Self { parser: crate::upload_info::new_parser(), visible: Rc::default(), panel: Rc::default() }
+    }
+}
+
+impl TaskMenuState {
+    /// Forgets the tasks drawn before; each one on screen records itself again as it is drawn.
+    pub(super) fn start_frame(&self) {
+        self.visible.borrow_mut().clear();
+    }
+
+    /// An element that records where task `id` is on screen this frame, clipped by the list it is in.
+    pub(super) fn task_recorder(&self, id: u64) -> impl IntoElement + use<> {
+        let visible = self.visible.clone();
+        canvas(
+            move |bounds, window, _| {
+                if let Some(part) = visible_part(bounds, window.content_mask().bounds) {
+                    visible.borrow_mut().insert(id, part);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// An element that records where the task area is this frame.
+    pub(super) fn panel_recorder(&self) -> impl IntoElement + use<> {
+        let panel = self.panel.clone();
+        canvas(move |bounds, _, _| panel.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()
     }
 }
 
@@ -663,6 +728,52 @@ impl MainWindow {
             self.open_task_menu(position, window, cx);
         }
         cx.stop_propagation();
+    }
+
+    /// The context menu key or Shift+F10 in the task area ([`is_menu_key`]): the menu a right-click opens, at the
+    /// focused task ([`key_menu_task`], [`task_anchor`]), or the area's menu at its corner with no task selected. The
+    /// menu takes the keyboard focus when it is drawn, as after a right-click.
+    pub(super) fn open_menu_from_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = key_menu_task(self.selection.selection.selected(), self.selection.keyboard_focus) else {
+            let at = self.task_menu.panel.get().map(area_anchor).unwrap_or_default();
+            self.open_task_area_menu(at, window, cx);
+            return;
+        };
+        let drawn = self.task_menu.visible.borrow().get(&id).copied();
+        if let Some(visible) = drawn {
+            self.open_task_menu(task_anchor(visible), window, cx);
+            return;
+        }
+        // Scrolled out of view: bring it in, and open the menu once a frame has drawn it there. A next-frame callback
+        // runs before that frame is drawn, so the second one runs after it.
+        let ids = Self::ordered_ids(cx);
+        if let Some(index) = ids.iter().position(|&x| x == id) {
+            if super::is_list_view(cx) {
+                self.reveal_list_task(index);
+            } else {
+                self.reveal_thumbnail_task(index);
+            }
+        }
+        cx.notify();
+        let view = cx.entity().downgrade();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                let _ = view.update(cx, |v, cx| v.open_revealed_menu(id, window, cx));
+            });
+        });
+    }
+
+    /// The second half of [`Self::open_menu_from_key`] for a task that had to be scrolled into view: unless something
+    /// else happened meanwhile (a menu opened, the selection or the focus moved), the menu opens at the task, or at
+    /// the area's corner if the task is still not on screen.
+    fn open_revealed_menu(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let still = key_menu_task(self.selection.selection.selected(), self.selection.keyboard_focus) == Some(id);
+        if !still || self.task_area_menu.is_some() || self.flyout.is_some() || !self.focus.is_focused(window) {
+            return;
+        }
+        let drawn = self.task_menu.visible.borrow().get(&id).copied();
+        let at = drawn.map(task_anchor).or_else(|| self.task_menu.panel.get().map(area_anchor)).unwrap_or_default();
+        self.open_task_menu(at, window, cx);
     }
 
     /// A key the window gets (`OnWindowKeyDown`), as [`route_key`] sends it.
@@ -1052,6 +1163,54 @@ fn flyout_entries(nodes: Vec<Node>, run: &Runner) -> Vec<FlyoutEntry> {
 mod tests {
     use super::*;
     use sharex_core::TaskStatus;
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)))
+    }
+
+    #[test]
+    fn the_context_menu_key_and_shift_f10_open_the_menu() {
+        assert!(is_menu_key("menu", false));
+        assert!(is_menu_key("menu", true));
+        assert!(is_menu_key("f10", true));
+        assert!(!is_menu_key("f10", false));
+        assert!(!is_menu_key("f9", true));
+        assert!(!is_menu_key("m", false));
+        // The modifiers that leave it alone are checked before, with the window's other keys.
+        assert_eq!(route_key("menu", false, false, false, false, false), KeyRoute::Ignore);
+    }
+
+    #[test]
+    fn the_keyboard_menu_opens_at_the_focused_task_or_beside_the_tasks() {
+        // The focused task while it is selected.
+        assert_eq!(key_menu_task(&[3, 5, 7], Some(5)), Some(5));
+        // A focus that is not selected (a press beside the tasks drops it) gives way to the last task selected.
+        assert_eq!(key_menu_task(&[3, 7], Some(5)), Some(7));
+        assert_eq!(key_menu_task(&[3, 7], None), Some(7));
+        // No task selected: the area's menu, as a right-click beside the tasks.
+        assert_eq!(key_menu_task(&[], Some(5)), None);
+        assert_eq!(key_menu_task(&[], None), None);
+        let nodes = area_menu(false, 3);
+        assert!(nodes.iter().any(|n| matches!(n, Node::Item { command: Command::SwitchView, .. })));
+    }
+
+    #[test]
+    fn the_keyboard_menu_drops_from_the_lower_left_of_the_task_on_screen() {
+        let list = rect(200.0, 100.0, 600.0, 400.0);
+        // A row that is wholly in view: its lower-left corner.
+        let row = rect(200.0, 150.0, 900.0, 22.0);
+        let part = visible_part(row, list).unwrap();
+        assert_eq!(part, rect(200.0, 150.0, 600.0, 22.0));
+        assert_eq!(task_anchor(part), gpui::point(px(200.0), px(172.0)));
+        // A card cut by the list's bottom edge: the corner of the part that shows, so the menu stays by the task.
+        let card = rect(220.0, 480.0, 180.0, 160.0);
+        assert_eq!(task_anchor(visible_part(card, list).unwrap()), gpui::point(px(220.0), px(500.0)));
+        // A task scrolled out of view has no part on screen; one that only touches the edge neither.
+        assert_eq!(visible_part(rect(220.0, 520.0, 180.0, 160.0), list), None);
+        assert_eq!(visible_part(rect(220.0, 500.0, 180.0, 160.0), list), None);
+        // With no task, the area's top-left corner.
+        assert_eq!(area_anchor(list), gpui::point(px(200.0), px(100.0)));
+    }
 
     #[test]
     fn a_task_whose_file_could_not_be_moved_stays() {

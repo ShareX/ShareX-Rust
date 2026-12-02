@@ -765,11 +765,18 @@ fn clear_tasks(cx: &mut App) {
 }
 
 impl MainWindow {
-    /// Arrow keys, Home and End with the keyboard focus in the task area (`OnThumbnailPanelKeyDown`).
-    fn task_area_key_down(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+    /// Arrow keys, Home and End with the keyboard focus in the task area (`OnThumbnailPanelKeyDown`), and the context
+    /// menu key and Shift+F10, which open the task menu (not in the C# app, #444).
+    fn task_area_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         // Cmd on macOS, as Ctrl elsewhere. An open menu takes the keys, and a dialog over the window all of them.
         if k.modifiers.control || k.modifiers.alt || k.modifiers.platform || self.task_area_menu.is_some() || crate::message_box::blocks(window.window_handle(), cx) {
+            return;
+        }
+        if task_menu::is_menu_key(&k.key, k.modifiers.shift) {
+            // Handled, so Windows doesn't also start its menu mode for F10.
+            self.open_menu_from_key(window, cx);
+            cx.stop_propagation();
             return;
         }
         let Some(key) = selection::NavKey::from_key(&k.key) else { return };
@@ -814,9 +821,11 @@ impl MainWindow {
             Some(self.thumbnail_view(window, cx).into_any_element())
         };
         let hotkeys = empty.then(|| div().absolute().inset_0().child(self.hotkey_panel(window, cx)));
+        self.task_menu.start_frame();
         sharex_ui::a11y::focus_container(div().id("task-panel"))
             .size_full()
             .relative()
+            .child(self.task_menu.panel_recorder())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.task_area_key_down(e, window, cx)))
             // `OnMainContentPointerPressed`: a press beside the tasks clears the selection.
