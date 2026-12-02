@@ -635,7 +635,7 @@ impl MainWindow {
             })
             .fold(155.0f32, f32::max);
         let mut rows = div().flex().flex_col();
-        for h in state.hotkeys.hotkeys.iter().filter(|h| h.hotkey_info.is_valid()) {
+        for (n, h) in state.hotkeys.hotkeys.iter().filter(|h| h.hotkey_info.is_valid()).enumerate() {
             let registered = crate::hotkeys::is_registered(&h.hotkey_info, cx);
             rows = rows.child(
                 div()
@@ -664,7 +664,8 @@ impl MainWindow {
                             .text_color(hsla(p.text_secondary))
                             .child(h.hotkey_info.display()),
                     )
-                    .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(p.text_secondary)).child(h.task_settings.display_name())),
+                    // `ToolTip.Tip="{Binding Description}"`, cut with an ellipsis (`TextTrimming="CharacterEllipsis"`).
+                    .child(div().id(("hotkey-tip-description", n)).flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(hsla(p.text_secondary)).tip(h.task_settings.display_name()).child(h.task_settings.display_name())),
             );
         }
         div().size_full().p(px(28.0)).flex().items_center().justify_center().child(

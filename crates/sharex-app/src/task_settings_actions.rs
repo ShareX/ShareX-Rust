@@ -272,7 +272,7 @@ fn list(t: Target, state: &Entity<ActionsState>, window: &mut Window, cx: &mut A
                     });
                 })
             })
-            .tip(tr(m::TaskSettingsWindow_EnableAction));
+            .tip_if_enabled(enabled, tr(m::TaskSettingsWindow_EnableAction));
         let select_state = state.clone();
         list = list.child(
             sharex_ui::a11y::OptionA11y::new(SharedString::from(action.name.clone()), index, is_selected, false)
@@ -438,6 +438,7 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
         .child(
             // `Button.icon-button` (measured 37 x 40).
             sharex_ui::a11y::name(sharex_ui::controls::button_frame("task-action-editor-close", &p, false, false), tr(m::TaskSettingsWindow_Close))
+                .button_tip(tr(m::TaskSettingsWindow_Close))
                 .w(px(37.0))
                 .h(px(40.0))
                 .flex()
@@ -460,6 +461,7 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
                 .child(settings_text_box_for(&gpui::Focusable::focus_handle(&path, cx), true, &p, &theme.density).flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&path), tr(m::TaskSettingsWindow_FilePath)), &path)))
                 .child(
                     sharex_ui::a11y::name(sharex_ui::controls::button_frame("task-action-browse", &p, false, false), tr(m::TaskSettingsWindow_BrowseWithEllipsis))
+                        .button_tip(tr(m::TaskSettingsWindow_BrowseWithEllipsis))
                         .size(px(32.0))
                         .flex_none()
                         .flex()

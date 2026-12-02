@@ -324,6 +324,7 @@ impl PixelEditorWindow {
                         .items_center()
                         .child(
                             controls::icon_button(("px-layer-fold", id.0 as usize), tr(s::Layers_ToggleGroup), if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }, 10.0, (22.0, 20.0), false)
+                                .tip_styled(tr(s::Layers_ToggleGroup), chrome::tooltip_style())
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     if let Some(sprite) = v.editor.sprite_mut()

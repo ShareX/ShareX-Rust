@@ -11,6 +11,8 @@ use sharex_ui::border::ScaledBorder;
 use crate::trimmer_timeline::{self, Cell, Drag, TimelineHost, TimelineModel};
 use crate::video_thumbnailer_window::{heading, row_label, tool_panel};
 use crate::video_trimmer_window::VideoTrimmerWindow;
+use sharex_ui::tooltip::TooltipExt as _;
+
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, Corners, DispatchPhase, Edges, Entity,
@@ -936,7 +938,10 @@ impl Render for GifTrimmerWindow {
             .items_center()
             .gap(px(12.0))
             .child(heading(tr(t::AnimatedGifTrimmer_Gif), &p).flex_none())
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(path_text))
+            .child(
+                // `ToolTip.Tip="{Binding InputFilePath}"`: the whole path, once a file is open.
+                div().id("gtr-path").flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).when_some(self.input.as_ref(), |d, path| d.tip(path.display().to_string())).child(path_text),
+            )
             .child(open);
 
         // The preview, on the main background.

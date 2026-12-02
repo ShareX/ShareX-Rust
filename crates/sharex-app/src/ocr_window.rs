@@ -805,7 +805,7 @@ fn icon_button(id: &'static str, key: &'static str, tip: &'static str, enabled: 
         .items_center()
         .justify_center()
         .child(button_icon(key, 13.0, false, enabled, p))
-        .button_tip(tip)
+        .button_tip_if_enabled(enabled, tip)
 }
 
 /// A button holding an icon and text, 8 apart.

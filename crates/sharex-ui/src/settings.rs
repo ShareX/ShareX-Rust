@@ -67,7 +67,9 @@ pub enum Row {
     /// A row with the text it shows that the settings search can't read from it ([`Row::search_text`]).
     Searched { texts: Vec<SharedString>, row: Box<Row> },
     /// A row with a tooltip on its label and control (`Row(label, editor, tooltip)`: `ToolTip.SetTip` on both).
-    Tip { text: SharedString, row: Box<Row> },
+    /// `when`: the tooltip shows only while it's true ([`Row::tooltip_when`]). `enabled`: whether a row built on render
+    /// is enabled, which the row can't say itself ([`Row::tooltip_while_enabled`]).
+    Tip { text: SharedString, when: Option<Get<bool>>, enabled: Option<Get<bool>>, row: Box<Row> },
     /// Anything else, built on render.
     Custom(Build),
     /// A label with anything built on render in the control column (`Row(label, control)` with a control the
@@ -207,7 +209,46 @@ impl Row {
 
     /// Shows `text` as the row's tooltip ([`Row::Tip`]).
     pub fn tooltip(self, text: impl Into<SharedString>) -> Self {
-        Row::Tip { text: text.into(), row: Box::new(self) }
+        Row::Tip { text: text.into(), when: None, enabled: None, row: Box::new(self) }
+    }
+
+    /// [`Row::tooltip`] for a row built on render ([`Row::Custom`]) that is enabled only while `enabled` is true: no
+    /// tooltip while it is off, but the text stays its help text.
+    pub fn tooltip_while_enabled(self, text: impl Into<SharedString>, enabled: impl Fn(&App) -> bool + 'static) -> Self {
+        Row::Tip { text: text.into(), when: None, enabled: Some(Rc::new(enabled)), row: Box::new(self) }
+    }
+
+    /// [`Row::tooltip`] only while `when` is true (a `ToolTip.Tip` bound to a setting, null otherwise), whether the row
+    /// is enabled or not: `BindDisabledTip` (`ToolTip.ShowOnDisabled`) uses it to say why a control is off.
+    pub fn tooltip_when(self, text: impl Into<SharedString>, when: impl Fn(&App) -> bool + 'static) -> Self {
+        Row::Tip { text: text.into(), when: Some(Rc::new(when)), enabled: None, row: Box::new(self) }
+    }
+
+    /// Whether the row's control is enabled now ([`Row::enabled_when`]). Rows built on render count as enabled.
+    fn is_enabled(&self, cx: &App) -> bool {
+        match self {
+            Row::Check { enabled, .. }
+            | Row::Combo { enabled, .. }
+            | Row::Text { enabled, .. }
+            | Row::TextArea { enabled, .. }
+            | Row::Number { enabled, .. }
+            | Row::Buttons { enabled, .. }
+            | Row::TextButtons { enabled, .. }
+            | Row::Menu { enabled, .. }
+            | Row::Color { enabled, .. } => enabled.as_ref().is_none_or(|e| e(cx)),
+            Row::Tip { enabled: Some(enabled), row, .. } => enabled(cx) && row.is_enabled(cx),
+            Row::Visible { row, .. } | Row::Searched { row, .. } | Row::Tip { row, .. } => row.is_enabled(cx),
+            _ => true,
+        }
+    }
+
+    /// Whether the row is a check box, which is only as wide as its content ([`crate::form::check_box_with`]).
+    fn is_check(&self) -> bool {
+        match self {
+            Row::Check { .. } => true,
+            Row::Visible { row, .. } | Row::Searched { row, .. } | Row::Tip { row, .. } => row.is_check(),
+            _ => false,
+        }
     }
 
     fn is_visible(&self, cx: &App) -> bool {
@@ -240,7 +281,7 @@ impl Row {
             Row::TextButtons { get, set, buttons, spacing, height, .. } => Row::TextButtons { get, set, buttons, spacing, height, enabled: e },
             Row::Visible { visible, row } => Row::Visible { visible, row: Box::new(row.with_enabled(enabled)) },
             Row::Searched { texts, row } => Row::Searched { texts, row: Box::new(row.with_enabled(enabled)) },
-            Row::Tip { text, row } => Row::Tip { text, row: Box::new(row.with_enabled(enabled)) },
+            Row::Tip { text, when, enabled: own, row } => Row::Tip { text, when, enabled: own, row: Box::new(row.with_enabled(enabled)) },
             r => r,
         }
     }
@@ -1222,14 +1263,21 @@ impl SettingsView {
                 labeled(label, wrapper.into_any_element())
             }
             Row::Visible { row, .. } | Row::Searched { row, .. } => self.row(key, row, label_width, window, cx),
-            Row::Tip { text, row } => {
-                // The row's control also takes the text as its help text.
+            this_row @ Row::Tip { text, when, row, .. } => {
+                // A bound tip is there only while its condition holds, and then on a disabled row too
+                // (`BindDisabledTip`). Otherwise a disabled row shows none (`ToolTip.ShowOnDisabled` is off: a hotkey
+                // that inherits a section disables its card) but keeps the text as its help text.
+                let set = when.as_ref().is_none_or(|when| when(cx));
+                let shown = set && (when.is_some() || this_row.is_enabled(cx));
+                // The wrapper stays while the tip is off, so the control keeps its element state when it comes and
+                // goes. It is a flex column, so a check box in it keeps its own width (a block would stretch it and its
+                // hit target), and takes the check box's width itself, so the tip shows only over it.
                 let id = SharedString::from(format!("{key}-tip"));
-                let control = crate::a11y::with_help(text.clone(), || self.row(key, row, label_width, window, cx));
+                let control = if set { crate::a11y::with_help(text.clone(), || self.row(key, row, label_width, window, cx)) } else { self.row(key, row, label_width, window, cx) };
                 use crate::tooltip::TooltipExt as _;
                 // SemiBold: the tip is on the row's label and its control, not on a `Button` (measured on the C#
                 // Task settings > Image > PNG compression level: 315 wide, where Regular is narrower).
-                div().id(id).tip(text.clone()).child(control).into_any_element()
+                div().id(id).flex().flex_col().when(row.is_check(), |d| d.self_start()).when(shown, |d| d.tip(text.clone())).child(control).into_any_element()
             }
             Row::Hint(text) => hint(text.clone(), &p).my(px(self.compact_margin)).into_any_element(),
             Row::Custom(build) => build(window, cx),
@@ -1908,6 +1956,23 @@ fn tree_chevron(color: Rgba8, expanded: bool) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_row_tooltip_sees_whether_the_row_inside_it_is_enabled(cx: &mut gpui::TestAppContext) {
+        let check = || Row::check("Check", |_| false, |_, _| {});
+        cx.update(|cx| {
+            // A card that a hotkey inherits disables its rows after their tooltips are attached.
+            let off = check().tooltip("Tip").enabled_when(|_| false);
+            assert!(!off.is_enabled(cx) && off.is_check());
+            assert!(check().tooltip("Tip").is_enabled(cx));
+            let combo = Row::combo("Combo", vec![], |_| 0, |_, _| {}).tooltip("Tip").enabled_when(|_| false);
+            assert!(!combo.is_enabled(cx) && !combo.is_check());
+            // A row built on render says through its tooltip when it is enabled.
+            let custom = || Row::Custom(Rc::new(|_, _| div().into_any_element()));
+            assert!(!custom().tooltip_while_enabled("Tip", |_| false).is_enabled(cx));
+            assert!(custom().tooltip_while_enabled("Tip", |_| true).is_enabled(cx));
+        });
+    }
 
     #[test]
     fn a_label_beside_a_line_of_text_is_as_tall_as_avalonias_rounded_text_block() {

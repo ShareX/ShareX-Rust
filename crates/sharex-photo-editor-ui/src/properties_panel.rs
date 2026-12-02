@@ -3,6 +3,7 @@
 //! shape and artboard layers come with 5c2, and adjustment layers with the adjustment editors (part 8).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -603,6 +604,7 @@ impl PhotoEditorWindow {
                     });
                 });
                 let remove = controls::icon_button(("pe-prop-filter-remove", n), tr(s::PropertiesPanel_DeleteSmartFilterTip), sharex_icons::photo_editor::CLOSE, 10.0, (20.0, 20.0), false)
+                    .tip_styled(tr(s::PropertiesPanel_DeleteSmartFilterTip), crate::window::tooltip_style())
                     .on_click(cx.listener(move |v, _, window, cx| {
                         v.commit_layer(s::PropertiesPanel_DeleteSmartFilter, move |l| {
                             if let LayerContent::SmartObject(smart) = &mut l.content

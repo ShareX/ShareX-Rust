@@ -566,7 +566,7 @@ impl StatsView {
                         let tip = SharedString::from(tr(s::StatsWindow_ShareToolTip));
                         d.child(
                             action("stats-share", i::SHARE, tr(s::StatsWindow_Share), share_disabled)
-                                .button_tip(tip.clone())
+                                .button_tip_if_enabled(!share_disabled, tip.clone())
                                 .when(!share_disabled, |d| d.on_click(cx.listener(|this, _, window, cx| this.share_page(window, cx)))),
                         )
                     }),
@@ -669,14 +669,20 @@ impl StatsView {
     }
 
     fn highlights(&self, stats: &HistoryStats, p: &Palette) -> impl IntoElement {
-        let highlight = |title: &str, value: String, note: AnyNote| {
+        // `SetNote`: the note's text is also its tooltip, none when it's empty.
+        let note_text = |id: &'static str, text: SharedString| {
+            let tip = (!text.is_empty()).then(|| text.clone());
+            hint(text, p).id(id).when_some(tip, |d, t| d.tip(t))
+        };
+        let highlight = |id: &'static str, title: &str, value: String, note: AnyNote| {
             card(p).flex_1().min_w_0().child(section_title(title, p).mb(px(3.0))).child(stat_value(value, 26.0, p)).child(match note {
-                AnyNote::Text(t) => hint(t, p).into_any_element(),
+                AnyNote::Text(t) => note_text(id, t.into()).into_any_element(),
                 AnyNote::Change(change, up, note) => div()
                     .flex()
                     .gap(px(5.0))
                     .child(hint(change, p).font_weight(FontWeight::SEMIBOLD).text_color(hsla(if up { p.status_success } else { p.status_error })))
-                    .child(hint(note, p))
+                    // The `*` column.
+                    .child(note_text(id, note.into()).flex_1().min_w_0())
                     .into_any_element(),
             })
         };
@@ -701,10 +707,10 @@ impl StatsView {
         div()
             .flex()
             .gap(px(8.0))
-            .child(highlight(tr(s::StatsWindow_Today), number(stats.today_tally.total()), AnyNote::Text(tally_summary(&stats.today_tally))))
-            .child(highlight(tr(s::StatsWindow_Past7Days), number(stats.past_7_days), week_note))
-            .child(highlight(tr(s::StatsWindow_Streak), days(stats.streak), AnyNote::Text(streak_note)))
-            .child(highlight(tr(s::StatsWindow_BusiestDay), busiest, AnyNote::Text(busiest_note)))
+            .child(highlight("stats-today-note", tr(s::StatsWindow_Today), number(stats.today_tally.total()), AnyNote::Text(tally_summary(&stats.today_tally))))
+            .child(highlight("stats-week-note", tr(s::StatsWindow_Past7Days), number(stats.past_7_days), week_note))
+            .child(highlight("stats-streak-note", tr(s::StatsWindow_Streak), days(stats.streak), AnyNote::Text(streak_note)))
+            .child(highlight("stats-busiest-note", tr(s::StatsWindow_BusiestDay), busiest, AnyNote::Text(busiest_note)))
     }
 
     fn calendar_card(&self, stats: &HistoryStats, colors: &StatsColors, width: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {

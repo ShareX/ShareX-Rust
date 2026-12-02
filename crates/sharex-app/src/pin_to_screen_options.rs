@@ -336,7 +336,7 @@ impl OptionsWindow {
             .items_center()
             .justify_center()
             .child(div().size(px(20.0)).rounded(px(3.0)).scaled_border(1.0).border_color(hsla(p.border)).bg(hsla(color)))
-            .button_tip(tip)
+            .button_tip_if_enabled(enabled, tip)
             .when(enabled, |d| d.on_click(cx.listener(move |this, e, window, cx| this.toggle_picker(target, e, window, cx))));
         let mut el = div().relative().flex_none().child(button);
         if let Some((open, picker, _)) = &self.picker

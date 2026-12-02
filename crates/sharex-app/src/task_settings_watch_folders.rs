@@ -3,6 +3,7 @@
 //! edited and removed. Watching them is `watch_folders.rs` (WF-01).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::tooltip::TooltipExt as _;
 use super::{s, Pages, Target};
 use gpui::component::input::InputState;
 use gpui::{
@@ -282,6 +283,7 @@ fn editor_overlay(t: Target, state: &Entity<WatchFoldersState>, window: &mut Win
                 .child(settings_text_box_for(&gpui::Focusable::focus_handle(&path, cx), true, &p, &theme.density).flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(frame_input(&path), tr(m::TaskSettingsWindow_FolderPath)), &path)))
                 .child(
                     sharex_ui::a11y::name(sharex_ui::controls::button_frame("task-watch-folder-browse", &p, false, false), tr(m::TaskSettingsWindow_BrowseWithEllipsis))
+                        .button_tip(tr(m::TaskSettingsWindow_BrowseWithEllipsis))
                         .size(px(32.0))
                         .flex_none()
                         .flex()
