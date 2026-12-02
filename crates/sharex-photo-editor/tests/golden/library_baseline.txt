@@ -19,10 +19,6 @@ effect/bloom/alternate 2 166
 effect/blur/alternate 1 53
 effect/border/alternate 1 519
 effect/brick_wall_border/alternate 1 50
-effect/celtic_knot_border/defaults 19 757
-effect/celtic_knot_border/alternate 15 6259
-effect/chain_link_border/defaults 11 160
-effect/chain_link_border/alternate 7 1616
 effect/chrome_metallic_border/defaults 1 88
 effect/circuit_board_border/defaults 1 1
 effect/color_halftone/defaults 1 18
@@ -66,8 +62,8 @@ effect/neon_edge_glow/defaults 48 43
 effect/neon_edge_glow/alternate 31 611
 effect/neon_glow_border/defaults 4 4582
 effect/neon_glow_border/alternate 5 7162
-effect/ornate_scroll_border/defaults 17 731
-effect/ornate_scroll_border/alternate 14 926
+effect/ornate_scroll_border/defaults 1 18
+effect/ornate_scroll_border/alternate 1 18
 effect/outline/alternate 1 38
 effect/pointillism/defaults 2 312
 effect/pointillism/alternate 2 357
@@ -87,8 +83,6 @@ effect/stained_glass_border/defaults 6 3598
 effect/stained_glass_border/alternate 2 1448
 effect/star_filter/defaults 1 4
 effect/starfield_border/defaults 2 80
-effect/stripe_overlay/defaults 14 278
-effect/stripe_overlay/alternate 7 579
 effect/unsharp_mask/defaults 2 46
 effect/wave_edge/defaults 1 2
 effect/windows11_window/defaults 1 3
