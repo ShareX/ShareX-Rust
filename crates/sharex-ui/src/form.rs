@@ -1055,7 +1055,8 @@ pub fn toggle_switch(
             content_text(div().mb(px(6.0)).flex())
                 .child(crate::rounded_text::rounded_text(header).report_hit_bounds(header_hit.clone())),
         )
-        .child(div().h(px(SWITCH_PILL.1 + 2.0 * SWITCH_ROW_MARGIN)).flex().items_center().child(pill))
+        // The pill under the template's 6px row, rounded on its own, as [`switch`] places it (#1087).
+        .child(div().h(px(SWITCH_PILL.1 + 2.0 * SWITCH_ROW_MARGIN)).child(pill.mt(px(crate::layout_round::round(SWITCH_ROW_MARGIN, crate::border::scale())))))
         // After the header and the pill, whose hitboxes and text it needs, and over the control's own hitbox.
         .child(SwitchDeadZones { header: header_hit })
         // The header takes the pointer too, so pointing at it or pressing it shows the switch's looks.
@@ -1331,8 +1332,13 @@ fn knob_rest(on: bool) -> f32 {
 /// Whether a press at `point`, from the pill's top left, is on the knob at `left`. `PART_MovingKnobs` has no
 /// background, so only its ellipses take the pointer: a press on the track beside the knob is a plain click.
 fn on_knob(left: f32, point: (f32, f32)) -> bool {
-    let r = KNOB_SIZE / 2.0;
-    let (dx, dy) = (point.0 - (KNOB_INSET + left + r), point.1 - (KNOB_INSET + r));
+    on_knob_at(left, point, KNOB_INSET, KNOB_SIZE)
+}
+
+/// [`on_knob`] for a knob `size` across, `inset` from the pill's top and left edges, as it is painted at a scale.
+fn on_knob_at(left: f32, point: (f32, f32), inset: f32, size: f32) -> bool {
+    let r = size / 2.0;
+    let (dx, dy) = (point.0 - (inset + left + r), point.1 - (inset + r));
     dx * dx + dy * dy <= r * r
 }
 
@@ -1567,6 +1573,8 @@ impl Element for SwitchKnob {
         let (Some(hitbox), Some((toggle, clicks))) = (frame.hitbox.clone(), self.drag.clone()) else { return };
         let on = self.on;
         let origin = frame.pill.origin;
+        // The knob as painted at this scale ([`KnobFrame::knob`]), for where a press starts a drag.
+        let (inset, size) = (f32::from(frame.knob.origin.y - origin.y), f32::from(frame.knob.size.height));
         window.on_mouse_event({
             let (state, clicks) = (frame.state.clone(), clicks.clone());
             move |e: &MouseDownEvent, phase, window, cx| {
@@ -1584,7 +1592,7 @@ impl Element for SwitchKnob {
                     return;
                 }
                 let at = e.position - origin;
-                if on_knob(knob_rest(on), (f32::from(at.x), f32::from(at.y))) {
+                if on_knob_at(knob_rest(on), (f32::from(at.x), f32::from(at.y)), inset, size) {
                     // The switch still takes the press as a click would (focus, and the click if it doesn't become a drag).
                     state.update(cx, |s, _| s.press = Some((KnobPress::new(on, f32::from(e.position.x)), e.clone())));
                 }
@@ -1790,7 +1798,8 @@ pub fn switch_row_in(
         .flex()
         .items_start()
         .h(px(row))
-        .child(div().flex_1().min_w_0().h(px(line)).mt(center(line)).font_weight(FontWeight::NORMAL).child(label.clone()))
+        // `TextTrimming="CharacterEllipsis"`: one line, cut with an ellipsis.
+        .child(div().flex_1().min_w_0().h(px(line)).mt(center(line)).font_weight(FontWeight::NORMAL).truncate().child(label.clone()))
         .child(switch(id, label, on, enabled, p, on_click).mt(center(switch_height)))
 }
 
@@ -2093,6 +2102,9 @@ mod tests {
     fn only_a_press_on_the_knob_starts_a_drag() {
         // The knob is a 10px circle; a press on the track beside it is a click, however far it then moves: off,
         // pressed 3px right of the knob and dragged left, it turns on when released over the switch.
+        // At 125% the knob is painted 13 device pixels across, 6 in: a press at (8, 17) device pixels is on it.
+        assert!(on_knob_at(0.0, (8.0 / 1.25, 17.0 / 1.25), 6.0 / 1.25, 13.0 / 1.25));
+        assert!(!on_knob(0.0, (8.0 / 1.25, 17.0 / 1.25)));
         assert!(on_knob(0.0, (15.0, 10.0)));
         assert!(on_knob(0.0, (10.0, 5.0)));
         assert!(!on_knob(0.0, (18.0, 10.0)));

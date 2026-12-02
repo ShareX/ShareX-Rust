@@ -1566,7 +1566,8 @@ impl NotificationWindow {
 
     /// The hover buttons' places on this card.
     fn button_bar(&self) -> ButtonBar {
-        ButtonBar::new((self.layout.width, self.layout.height), self.config.visible_buttons().len(), self.config.button_size())
+        // On the card as it is drawn at this scale ([`card_size`]), whose bottom the buttons' panel follows.
+        ButtonBar::new(card_size(&self.layout, self.layout_scale), self.config.visible_buttons().len(), self.config.button_size())
     }
 
     /// Advances the hover state, the tooltips, the duration and the fade. Returns when to check again, or `None` once
@@ -1821,7 +1822,7 @@ impl NotificationWindow {
         // Padding 8,5,8,7 and a 1px border, at most 320 wide; the line is the font's own spacing, rounded up.
         let line = (FONT_SIZE * theme.line_height).ceil();
         let size = ((text_width + 18.0).min(320.0), line + 14.0);
-        let (x, y) = tooltip_place((self.layout.width, self.layout.height), (bx, by), bar.size, size, window.scale_factor());
+        let (x, y) = tooltip_place(card_size(&self.layout, self.layout_scale), (bx, by), bar.size, size, window.scale_factor());
         Some(
             div()
                 .absolute()

@@ -80,7 +80,9 @@ pub fn grid_tracks(sizes: &[f32], available: f32, scale: f32) -> Vec<f32> {
     if total < available && !close(total, available) {
         let mut order: Vec<usize> = (0..device.len()).collect();
         // A stable sort, as .NET's insertion sort is for the few tracks a grid has.
-        order.sort_by(|a, b| (device[*a] - exact[*a]).total_cmp(&(device[*b] - exact[*b])));
+        // Lengths already on device pixels carry `f32` noise, which is no rounding error: ties stay in order.
+        let error = |i: usize| if close(device[i], exact[i]) { 0.0 } else { device[i] - exact[i] };
+        order.sort_by(|a, b| error(*a).total_cmp(&error(*b)));
         for i in order {
             if total >= available || close(total, available) {
                 break;
@@ -157,8 +159,13 @@ impl Measured {
                 match &rows {
                     Some((sizes, tracks, gaps, trailing)) => {
                         let gap = if i == 0 { 0.0 } else { gaps[i - 1] };
-                        inner = inner.mt(gpui::px(center(tracks[i], sizes[i], scale)));
-                        wrapper = wrapper.mt(gpui::px(gap)).h(gpui::px(tracks[i]));
+                        wrapper = wrapper.mt(gpui::px(gap));
+                        // Only a row the Grid made taller gets a height of its own (never at 100%), at least the
+                        // track, so a child that grew since it was measured isn't cut until the probe's next frame.
+                        if tracks[i] > sizes[i] {
+                            inner = inner.mt(gpui::px(center(tracks[i], sizes[i], scale)));
+                            wrapper = wrapper.min_h(gpui::px(tracks[i]));
+                        }
                         // The panel's extent: its last device pixel, if any, after the last row.
                         if i + 1 == count {
                             wrapper = wrapper.mb(gpui::px(*trailing));
@@ -269,6 +276,9 @@ mod tests {
         // A grid as long as its rows, or shorter, keeps them.
         assert_eq!(grid_tracks(&[18.0, 40.0], 58.0, 1.0), vec![18.0, 40.0]);
         assert_eq!(grid_tracks(&[18.0, 40.0], 50.0, 1.0), vec![18.0, 40.0]);
+        // Lengths already on device pixels tie whatever their f32 noise: 41 and 25 device pixels at 125%, one over, the
+        // first gets it.
+        assert_eq!(device(grid_tracks(&[41.0 / 1.25, 25.0 / 1.25], 67.0 / 1.25, 1.25), 1.25), vec![42.0, 25.0]);
         // Rounded down the most goes first: 20.2 rounds to 20, 10.4 to 10, 30.6 up to 31; the one pixel left goes to 10.4's.
         assert_eq!(grid_tracks(&[20.2, 10.4, 30.6], 62.0, 1.0), vec![20.0, 11.0, 31.0]);
     }
