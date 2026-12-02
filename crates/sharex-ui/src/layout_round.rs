@@ -184,8 +184,9 @@ impl Measured {
 
     /// The children of a horizontal `StackPanel` with `Spacing`, or of a `Grid` of `Auto` columns with `ColumnSpacing`
     /// `spacing` (`Border.docked-top-toolbar > Grid`), with the gaps Avalonia leaves ([`Measured::gaps`]), each child in a
-    /// wrapper with its gap before it and a probe of its width. At 125% a 6px spacing after buttons 104 and 109 device
-    /// pixels wide puts the next ones at 111 and 226, where a flex `gap(6)` puts them at 110 and 225 (#1116).
+    /// wrapper with its gap before it and a probe of its width. At 125% a 6px spacing is 7.5 device pixels: after a
+    /// button 104 device pixels wide Avalonia starts the next column at 111.5, rounded to 112, where a flex `gap(6)`
+    /// leaves 7, so every button after the first sat a pixel or two left (#1116).
     pub fn row(&self, children: Vec<gpui::AnyElement>, spacing: f32, scale: f32) -> Vec<gpui::AnyElement> {
         use gpui::{IntoElement, ParentElement, Styled};
         let gaps = self.gaps(children.len(), spacing, scale);
@@ -256,7 +257,7 @@ pub fn center(space: f32, child: f32, scale: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{center, grid_tracks, margin_at, round, round_up, stack};
+    use super::{center, grid_tracks, margin_at, round, round_up, stack, Measured};
 
     #[test]
     fn a_grid_hands_its_half_pixel_to_the_first_row() {
@@ -323,6 +324,21 @@ mod tests {
         assert_eq!(device(stack(&[150.0, 26.0 / 1.5], 3.0, 1.5), 1.5), (vec![5.0], 256.0));
         // At 100% nothing changes.
         assert_eq!(stack(&[18.0, 150.0], 3.0, 1.0), (vec![3.0], 171.0));
+    }
+
+    #[test]
+    fn measured_row_gaps_follow_the_grid_columns() {
+        // A docked toolbar at 125% (`Grid ColumnSpacing="6"`, 7.5 device pixels): buttons 104 and 109 device pixels wide,
+        // then two 34px square buttons (43). Columns at 111.5 -> 112, 228 and 278.5 -> 278: gaps 8, 7, 7, where a flex
+        // `gap(6)` gives 7 each time (#1116).
+        let widths = Measured::default();
+        for (i, w) in [104.0, 109.0, 43.0, 43.0].into_iter().enumerate() {
+            widths.set(i, w / 1.25);
+        }
+        let gaps: Vec<f32> = widths.gaps(4, 6.0, 1.25).iter().map(|g| (g * 1.25 * 1000.0).round() / 1000.0).collect();
+        assert_eq!(gaps, vec![8.0, 7.0, 7.0]);
+        // Until every child is measured, the spacing as it is.
+        assert_eq!(Measured::default().gaps(3, 6.0, 1.25), vec![6.0, 6.0]);
     }
 
     #[test]
