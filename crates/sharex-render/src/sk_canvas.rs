@@ -218,9 +218,19 @@ impl Solid {
 /// in floats: `load_8888_dst`, `premul_dst`, `srcover`, `lerp_1_float` or `lerp_u8` (both scale the coverage by
 /// 1/255), `unpremul` and `store_8888`, with the fused multiply-adds of its AVX2 code.
 fn pipeline_over(d: Pm, color: [u8; 4], aa: u8) -> Pm {
+    pipeline_over_alpha(d, color, aa, 255)
+}
+
+/// [`pipeline_over`] with a paint alpha below 255, which `scale_1_float` multiplies the premultiplied source by.
+fn pipeline_over_alpha(d: Pm, color: [u8; 4], aa: u8, paint_alpha: u8) -> Pm {
     let byte = |v: u8| v as f32 * (1.0 / 255.0);
     let sa = byte(color[3]);
-    let s = [byte(color[0]) * sa, byte(color[1]) * sa, byte(color[2]) * sa, sa];
+    let mut s = [byte(color[0]) * sa, byte(color[1]) * sa, byte(color[2]) * sa, sa];
+    if paint_alpha != 255 {
+        let pa = byte(paint_alpha);
+        s = s.map(|v| v * pa);
+    }
+    let sa = s[3];
     let da = byte(d[3]);
     let dst = [byte(d[0]) * da, byte(d[1]) * da, byte(d[2]) * da, da];
     let inv = 1.0 - sa;
@@ -1056,7 +1066,18 @@ impl Canvas {
     ///   (inexact) and the `srcover` blend (exact). On an unpremultiplied canvas the pipeline works in floats
     ///   ([`pipeline_over`]).
     pub fn draw_image(&mut self, left: i32, top: i32, width: u32, pixels: &[[u8; 4]], unpremul: bool) {
-        if width == 0 || self.clipped_out() {
+        self.draw_image_alpha(left, top, width, pixels, unpremul, 255);
+    }
+
+    /// [`Canvas::draw_image`] with a paint of `alpha` (`DrawBitmap(bitmap, left, top, paint)`).
+    ///
+    /// - A premultiplied bitmap takes the sprite blitter's `S32A_Blend_BlitRow32` (`SkBlendARGB32` with the paint's
+    ///   alpha). Under an antialiased clip the paint's alpha and the clip's coverage are merged into that blend's
+    ///   scale, which is not exact (Skia shades it through the bitmap shader there).
+    /// - An unpremultiplied one takes the raster pipeline's `scale_1_float` by the alpha after `premul`, in 16-bit
+    ///   lanes (`div255`), or in floats on an unpremultiplied canvas.
+    pub fn draw_image_alpha(&mut self, left: i32, top: i32, width: u32, pixels: &[[u8; 4]], unpremul: bool, alpha: u8) {
+        if width == 0 || alpha == 0 || self.clipped_out() {
             return;
         }
         let coverage = self.clip_coverage();
@@ -1078,10 +1099,13 @@ impl Canvas {
             }
             let dst = self.pixels[d];
             self.pixels[d] = if self.unpremul {
-                pipeline_over(dst, c, aa)
+                pipeline_over_alpha(dst, c, aa, alpha)
             } else if unpremul {
                 let a = c[3] as u32;
                 let mut s = [lowp_div255_accurate(c[0] as u32 * a), lowp_div255_accurate(c[1] as u32 * a), lowp_div255_accurate(c[2] as u32 * a), c[3]];
+                if alpha != 255 {
+                    s = s.map(|v| lowp_div255(v as u32 * alpha as u32));
+                }
                 if aa != 255 {
                     s = s.map(|v| lowp_div255(v as u32 * aa as u32));
                 }
@@ -1093,10 +1117,10 @@ impl Canvas {
             } else {
                 let a = c[3] as u32;
                 let s = [mul_div255_round(c[0] as u32, a) as u8, mul_div255_round(c[1] as u32, a) as u8, mul_div255_round(c[2] as u32, a) as u8, c[3]];
-                if aa == 255 {
+                if aa == 255 && alpha == 255 {
                     add(s, alpha_mul_q(dst, 256 - a))
                 } else {
-                    blend_argb32(s, dst, aa as u32)
+                    blend_argb32(s, dst, mul_div255_round(aa as u32, alpha as u32))
                 }
             };
         }
@@ -1368,6 +1392,21 @@ mod tests {
         c.draw_image(0, 0, 8, &[[255, 0, 0, 255]; 64], false);
         assert_eq!(c.pixels()[0], [0, 0, 0, 0]);
         assert_eq!(c.pixels()[4 * 8 + 4], [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn bitmaps_draw_with_a_paints_alpha() {
+        // Premultiplied: `SkBlendARGB32` with the alpha, `(c * (alpha + 1)) >> 8` over a transparent pixel.
+        let mut c = Canvas::new(1, 1);
+        c.draw_image_alpha(0, 0, 1, &[[200, 100, 50, 255]], false, 51);
+        assert_eq!(c.pixels()[0], [40, 20, 10, 51]);
+        // Unpremultiplied: `scale_1_float` after `premul`, dividing as `(v + 255) >> 8`.
+        let mut c = Canvas::new(1, 1);
+        c.draw_image_alpha(0, 0, 1, &[[200, 100, 50, 255]], true, 51);
+        assert_eq!(c.pixels()[0], [40, 20, 10, 51]);
+        // No alpha, no change.
+        c.draw_image_alpha(0, 0, 1, &[[0, 0, 0, 255]], false, 0);
+        assert_eq!(c.pixels()[0], [40, 20, 10, 51]);
     }
 
     #[test]
