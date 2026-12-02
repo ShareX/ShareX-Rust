@@ -1946,6 +1946,19 @@ mod tests {
     }
 
     #[test]
+    fn the_full_separators_margin_is_rounded_as_a_margin() {
+        // A `ContextMenu` separator: the 1px line and its 1px bottom margin, 2 + 2 device pixels at 150% as Avalonia
+        // rounds them (GPUI alone would give the margin 1), and 1 + 1 at 100%. The sums count what is drawn.
+        let d = sharex_theme::Density::default();
+        let full = Style { full: true, ..Style::default() };
+        let device = |scale: f32| entry_height_with(&FlyoutEntry::Separator, full, &d, scale, &|v| device_len(v, scale));
+        assert_eq!(device(1.0), 2.0);
+        assert_eq!(device(1.25), 3.0);
+        assert_eq!(device(1.5), 4.0);
+        assert!((entry_height_with(&FlyoutEntry::Separator, full, &d, 1.5, &|v| v) * 1.5 - 4.0).abs() < 1e-4);
+    }
+
+    #[test]
     fn a_menu_flyout_spaces_its_rows_as_the_csharp_scroll_bar_menu() {
         // Measured on the C# scroll bar menu: 34px items 2px from the next row, 1px separators 4px from the items, and
         // the first item 7px in from the edge (the 1px border and the 6px margin, no padding).
