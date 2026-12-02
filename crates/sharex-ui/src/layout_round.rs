@@ -44,23 +44,27 @@ pub fn margin_at(start: f32, margin: f32, scale: f32) -> f32 {
 /// rounds desired sizes up). Returns the gap to author before each child after the first, and the panel's extent: its
 /// desired size, rounded up, which can be a device pixel more than the children and the gaps.
 pub fn stack(sizes: &[f32], spacing: f32, scale: f32) -> (Vec<f32>, f32) {
-    let device: Vec<f32> = sizes.iter().map(|s| (s * scale).round()).collect();
-    let spacing = spacing * scale;
+    // As Avalonia holds them: each rounded size in logical pixels and the spacing added up in `double`s, so their noise
+    // decides an exact half (115.2 + 6 + 96 + 6 + 34.4 + 6 is 263.59999999999997, 329.49999999999994 device pixels at
+    // 125%, which rounds to 329 where the device pixel sum 329.5 would go to 330).
+    let s = f64::from(scale);
+    let device: Vec<f64> = sizes.iter().map(|v| (f64::from(*v) * s).round()).collect();
+    let spacing = f64::from(spacing);
     let mut gaps = Vec::new();
-    let (mut sum, mut end) = (0.0_f32, 0.0_f32);
+    let (mut offset, mut end) = (0.0_f64, 0.0_f64);
     for (i, size) in device.iter().enumerate() {
         if i > 0 {
-            let origin = (sum + i as f32 * spacing).round_ties_even();
-            gaps.push((origin - end) / scale);
+            offset += device[i - 1] / s + spacing;
+            let origin = (offset * s).round_ties_even();
+            gaps.push(((origin - end) / s) as f32);
             end = origin;
         }
-        sum += size;
         end += size;
     }
-    let raw = sum + device.len().saturating_sub(1) as f32 * spacing;
+    let raw = device.last().map_or(0.0, |last| (offset + last / s) * s);
     let whole = raw.round();
     let extent = if (raw - whole).abs() < 1e-3 { whole } else { raw.ceil() };
-    (gaps, extent.max(end) / scale)
+    (gaps, (extent.max(end) / s) as f32)
 }
 
 /// The sizes Avalonia's `Grid` gives its `Auto` and fixed rows (or columns) when it is arranged `available` long, the
@@ -333,6 +337,14 @@ mod tests {
         // `gap(6)` gives 7 each time (#1116).
         let widths = Measured::default();
         for (i, w) in [104.0, 109.0, 43.0, 43.0].into_iter().enumerate() {
+            widths.set(i, w / 1.25);
+        }
+        let gaps: Vec<f32> = widths.gaps(4, 6.0, 1.25).iter().map(|g| (g * 1.25 * 1000.0).round() / 1000.0).collect();
+        assert_eq!(gaps, vec![8.0, 7.0, 7.0]);
+        // Widths 144, 120 and 43: the fourth column at 263.59999999999997 logical pixels, 329.49999999999994 device
+        // pixels, so 329, not the 330 of the device pixel sum 329.5.
+        let widths = Measured::default();
+        for (i, w) in [144.0, 120.0, 43.0, 43.0].into_iter().enumerate() {
             widths.set(i, w / 1.25);
         }
         let gaps: Vec<f32> = widths.gaps(4, 6.0, 1.25).iter().map(|g| (g * 1.25 * 1000.0).round() / 1000.0).collect();

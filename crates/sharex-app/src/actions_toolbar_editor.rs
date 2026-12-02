@@ -297,9 +297,8 @@ impl Render for ActionsToolbarEditor {
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
             .flex()
-            .gap(px(6.0))
             // `Grid ColumnSpacing="6"`: each column starts at the widths and spacings before it, rounded.
-            .child(div().flex().children(widths.row(
+            .children(widths.row(
                 vec![
                     add.into_any_element(),
                     self.text_button("remove", i::TRASH, tr(m::ActionsToolbarEditorWindow_Remove), selected.is_some(), cx, |v, cx| v.remove(cx)).into_any_element(),
@@ -308,7 +307,7 @@ impl Render for ActionsToolbarEditor {
                 ],
                 6.0,
                 sharex_ui::border::scale(),
-            )));
+            ));
 
         let hover = hsla(p.control_background_hover);
         // `ListBox ActionList`: one tab stop, the arrow keys move the selection.

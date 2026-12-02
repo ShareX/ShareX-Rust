@@ -540,7 +540,7 @@ impl ImageThumbnailerWindow {
                                 .px(px(10.0))
                                 .flex()
                                 .items_center()
-                                .child(sharex_ui::fields::icon_slot(13.0, 0.0, |size| sharex_ui::controls::button_icon(i::TRASH, size, false, can_remove, p)))
+                                .child(sharex_ui::fields::icon_slot(13.0, sharex_ui::fields::button_content_height(40.0), |size| sharex_ui::controls::button_icon(i::TRASH, size, false, can_remove, p)))
                                 .when(can_remove, |d| d.on_click(cx.listener(|this, _, _, cx| this.remove(cx)))),
                         )
                         .child(div().flex_1().flex().justify_end().text_color(hsla(p.text_secondary)).child(image_count_text(self.list.images.len()))),

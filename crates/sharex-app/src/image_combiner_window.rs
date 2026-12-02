@@ -404,7 +404,7 @@ impl ImageCombinerWindow {
             .px(px(10.0))
             .flex()
             .items_center()
-            .child(sharex_ui::fields::icon_slot(13.0, 0.0, |size| sharex_ui::controls::button_icon(key, size, false, enabled, p)))
+            .child(sharex_ui::fields::icon_slot(13.0, sharex_ui::fields::button_content_height(40.0), |size| sharex_ui::controls::button_icon(key, size, false, enabled, p)))
             .when(enabled, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx))))
     }
 

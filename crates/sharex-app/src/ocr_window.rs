@@ -7,7 +7,6 @@ mod preview;
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
-use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
@@ -24,7 +23,7 @@ use sharex_ocr::{OcrResult, OcrTextRegion};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::ocr::{self as ocr, LINE_ENDING};
 use sharex_ui::combo::{self, ComboKeys};
-use sharex_ui::controls::{button_frame, button_icon, button_text, ButtonContent};
+use sharex_ui::controls::{button_icon, button_text, ButtonContent};
 use sharex_ui::{dialog, fields, form, hsla, icon, Theme};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -788,7 +787,8 @@ fn toolbar_button(id: &'static str, key: &'static str, label: &'static str, enab
     let pressed = hsla(p.control_background);
     sharex_ui::a11y::name(div().id(id), label)
         .h(px(36.0))
-        .px(px(14.0))
+        // A padding rounds halves to even on its own: 14px is 18 device pixels at 125%, where GPUI makes 17.5 into 17.
+        .px(px(sharex_ui::layout_round::round(14.0, sharex_ui::border::scale())))
         .rounded(px(18.0))
         .flex()
         .items_center()
@@ -799,16 +799,10 @@ fn toolbar_button(id: &'static str, key: &'static str, label: &'static str, enab
         .child(sharex_ui::fields::icon_label(8.0, |size| button_icon(key, size, false, enabled, p), sharex_ui::fields::button_text_block(label, cx)))
 }
 
-/// A 40 wide icon button with a tooltip.
-fn icon_button(id: &'static str, key: &'static str, tip: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
-    sharex_ui::a11y::name(button_frame(id, p, false, !enabled), tip)
-        .w(px(40.0))
-        .h(px(40.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(button_icon(key, 13.0, false, enabled, p))
-        .button_tip_if_enabled(enabled, tip)
+/// A 40 wide icon button with a tooltip (`Width="40" Padding="0"`, the button's 13px `IconPresenter`), its icon at the
+/// box's rounded size and centred as Avalonia does ([`sharex_ui::controls::IconButton`]).
+fn icon_button(id: &'static str, key: &'static str, tip: &'static str, enabled: bool) -> sharex_ui::controls::IconButton {
+    sharex_ui::controls::IconButton::new(id, key).icon_size(13.0).disabled(!enabled).tooltip(tip)
 }
 
 /// A button holding an icon and a `TextBlock` (the button's 13px), in a `StackPanel Spacing="8"`.
@@ -1104,12 +1098,17 @@ impl OcrWindow {
             .items_center()
             .gap(px(6.0))
             .child(self.service_combo(false, p, window, cx))
-            .child(icon_button("ocr-open-service", i::EXTERNAL_LINK, tr(t::OCRWindow_Open_service), can_use, p).when(can_use, |d| d.on_click(cx.listener(|this, _, w, cx| this.open_service(w, cx)))))
-            .child(icon_button("ocr-edit-services", i::SETTINGS, tr(t::OCRWindow_Edit_services), true, p).on_click(cx.listener(|this, _, w, cx| this.edit_services(w, cx))));
+            .child(icon_button("ocr-open-service", i::EXTERNAL_LINK, tr(t::OCRWindow_Open_service), can_use).on_click(cx.listener(|this, _, w, cx| this.open_service(w, cx))))
+            .child(icon_button("ocr-edit-services", i::SETTINGS, tr(t::OCRWindow_Edit_services), true).on_click(cx.listener(|this, _, w, cx| this.edit_services(w, cx))));
         let copy_all = sharex_ui::a11y::name(dialog::button_for("ocr-copy-all", ButtonContent::Primary, can_use, p), tr(t::OCRWindow_Copy_all))
             // A height rounds up to device pixels (52.5 is 53 at 125%).
             .h(px(sharex_ui::layout_round::round_up(42.0, scale)))
-            .child(sharex_ui::fields::icon_label(8.0, |size| button_icon(i::COPY, size, true, can_use, p), sharex_ui::fields::button_text_block(tr(t::OCRWindow_Copy_all), cx)))
+            // Centred in the button's content as Avalonia does: 19 device pixels down at 150%, not flex centring's 18.
+            .child(sharex_ui::fields::button_content(
+                42.0,
+                sharex_ui::form::text_block_line_scaled(sharex_ui::fields::BUTTON_FONT_SIZE),
+                sharex_ui::fields::icon_label(8.0, |size| button_icon(i::COPY, size, true, can_use, p), sharex_ui::fields::button_text_block(tr(t::OCRWindow_Copy_all), cx)),
+            ))
             .when(can_use, |d| d.on_click(cx.listener(|this, _, _, cx| this.copy_text(this.result_text(cx)))));
         // The bottom row (`StackPanel Margin="16,6,16,16" Spacing="16"`) measures its margins rounded on their own (6px is
         // 8 device pixels at 125%), but Avalonia puts its content at its slot's start plus 6, rounded halves to even: 7.5
