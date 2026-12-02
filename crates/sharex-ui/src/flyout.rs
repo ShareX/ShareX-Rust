@@ -1075,31 +1075,36 @@ impl Render for FlyoutMenu {
             self.press = None;
         }
 
+        // A separator's 1px line and side margins, rounded to device pixels as Avalonia rounds a `Separator`'s height (up)
+        // and margins (halves to even): the line is 2 device pixels at 125% and 150% (#1080).
+        let scale = window.scale_factor();
+        let sep_line = px(crate::layout_round::round_up(1.0, scale));
+        let sep_x = |v: f32| px(crate::layout_round::round(v, scale));
         let mut list = div().flex().flex_col().py(px(4.0));
         for (index, entry) in entries.into_iter().enumerate() {
             let row: AnyElement = match entry {
                 FlyoutEntry::Separator if look.is_some() => {
                     let l = look.as_ref().expect("checked");
-                    div().mx(px(l.separator_margin_x)).my(px(l.separator_margin_y)).h(px(1.0)).bg(hsla(l.separator)).into_any_element()
+                    div().mx(sep_x(l.separator_margin_x)).my(px(l.separator_margin_y)).h(sep_line).bg(hsla(l.separator)).into_any_element()
                 }
                 FlyoutEntry::Item(item) if look.is_some() => {
                     let l = look.clone().expect("checked");
                     self.look_row(item, index, &l, LookRow { selected: selected == Some(index), adorned: adorned == Some(index), keyboard: keyboard_item == Some(index), open: open_row == Some(index), any_toggles: any_look_toggles, any_icons: look_icons, any_children, gesture_width }, window, cx)
                 }
                 FlyoutEntry::Separator if self.menu_flyout => div()
-                    .mx(px(FLYOUT_SEPARATOR_MARGIN.0))
+                    .mx(sep_x(FLYOUT_SEPARATOR_MARGIN.0))
                     .my(px(FLYOUT_SEPARATOR_MARGIN.1))
-                    .h(px(1.0))
+                    .h(sep_line)
                     .bg(hsla(p.separator))
                     .into_any_element(),
-                FlyoutEntry::Separator if full => div().mb(px(1.0)).h(px(1.0)).bg(hsla(p.separator)).into_any_element(),
-                FlyoutEntry::Separator if self.plain_separators => div().h(px(1.0)).bg(hsla(p.separator)).into_any_element(),
+                FlyoutEntry::Separator if full => div().mb(px(1.0)).h(sep_line).bg(hsla(p.separator)).into_any_element(),
+                FlyoutEntry::Separator if self.plain_separators => div().h(sep_line).bg(hsla(p.separator)).into_any_element(),
                 FlyoutEntry::Separator => div()
-                    .ml(px(d.menu_separator_margin.left))
-                    .mr(px(d.menu_separator_margin.right))
+                    .ml(sep_x(d.menu_separator_margin.left))
+                    .mr(sep_x(d.menu_separator_margin.right))
                     .mt(px(d.menu_separator_margin.top))
                     .mb(px(d.menu_separator_margin.bottom))
-                    .h(px(1.0))
+                    .h(sep_line)
                     .bg(hsla(p.separator))
                     .into_any_element(),
                 FlyoutEntry::Item(item) => {
@@ -1641,22 +1646,23 @@ const FLYOUT_SEPARATOR_MARGIN: (f32, f32) = (6.0, 4.0);
 
 /// The height of a menu row: items, or separators.
 fn entry_height(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density) -> f32 {
-    entry_height_with(entry, style, d, &|v| v)
+    entry_height_with(entry, style, d, 1.0, &|v| v)
 }
 
 /// The height of a menu row with each length the row is drawn with passed through `len` (as authored in `render`).
-fn entry_height_with(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density, len: &dyn Fn(f32) -> f32) -> f32 {
+/// `line` is a separator's line as `render` authors it (1px, rounded up to device pixels at the window's scale).
+fn entry_height_with(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density, line: f32, len: &dyn Fn(f32) -> f32) -> f32 {
     if let Some(l) = style.look {
         return match entry {
-            FlyoutEntry::Separator => 2.0 * len(l.separator_margin_y) + len(1.0),
+            FlyoutEntry::Separator => 2.0 * len(l.separator_margin_y) + len(line),
             _ => len(l.item_height) + 2.0 * len(l.item_margin_y),
         };
     }
     match entry {
-        FlyoutEntry::Separator if style.menu_flyout => 2.0 * len(FLYOUT_SEPARATOR_MARGIN.1) + len(1.0),
-        FlyoutEntry::Separator if style.full => len(1.0) + len(1.0),
-        FlyoutEntry::Separator if style.plain_separators => len(1.0),
-        FlyoutEntry::Separator => len(d.menu_separator_margin.top) + len(1.0) + len(d.menu_separator_margin.bottom),
+        FlyoutEntry::Separator if style.menu_flyout => 2.0 * len(FLYOUT_SEPARATOR_MARGIN.1) + len(line),
+        FlyoutEntry::Separator if style.full => len(1.0) + len(line),
+        FlyoutEntry::Separator if style.plain_separators => len(line),
+        FlyoutEntry::Separator => len(d.menu_separator_margin.top) + len(line) + len(d.menu_separator_margin.bottom),
         _ if style.menu_flyout => len(34.0) + 2.0 * len(FLYOUT_ITEM_MARGIN.1),
         _ if style.full => len(34.0),
         _ => len(d.menu_item_height),
@@ -1692,7 +1698,8 @@ fn own_window_scroll_space(entries: &[FlyoutEntry], style: Style, d: &sharex_the
 /// The scrolling list: its 4px scroller margins and the rows, in device pixels ([`device_height`]).
 fn device_list_height(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
     let len = |v: f32| device_len(v, scale);
-    2.0 * len(4.0) + entries.iter().map(|e| entry_height_with(e, style, d, &len)).sum::<f32>()
+    let line = crate::layout_round::round_up(1.0, scale);
+    2.0 * len(4.0) + entries.iter().map(|e| entry_height_with(e, style, d, line, &len)).sum::<f32>()
 }
 
 
@@ -1954,10 +1961,10 @@ mod tests {
         // At 100% it is the logical height.
         let logical = 2.0 + d.menu_padding.top + d.menu_padding.bottom + 8.0 + 2.0 * d.menu_item_height + 1.0;
         assert_eq!(device_height(&entries, style, &d, 1.0), logical);
-        // At 150%, each length on its own: 1px border and separator are 1.5 and round toward zero to 1, so the sum of
-        // the rounded lengths is less than the rounded sum.
+        // At 150%, each length on its own: the 1px border is 1.5 and rounds toward zero to 1, so the sum of the rounded
+        // lengths is less than the rounded sum. The separator's line is authored rounded up, as Avalonia rounds it: 2.
         let len = |v: f32| ((v * 1.5).abs() - 0.5).ceil();
-        let expected = 2.0 + len(d.menu_padding.top) + len(d.menu_padding.bottom) + 2.0 * 6.0 + 2.0 * len(d.menu_item_height) + 1.0;
+        let expected = 2.0 + len(d.menu_padding.top) + len(d.menu_padding.bottom) + 2.0 * 6.0 + 2.0 * len(d.menu_item_height) + 2.0;
         assert_eq!(device_height(&entries, style, &d, 1.5), expected);
         assert!(expected < (logical * 1.5).round());
     }
