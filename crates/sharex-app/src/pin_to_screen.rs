@@ -93,6 +93,45 @@ pub fn resized_origin(old: (i32, i32, i32, i32), size: (i32, i32), keep_center: 
     if keep_center { (x + (w - size.0) / 2, y + (h - size.1) / 2) } else { (x, y) }
 }
 
+/// The rectangle (x, y, width, height, desktop pixels) a window was last asked to take, until it has it. On Windows the
+/// window is moved and sized only after the current event (`set_window_rect`), so in the meantime the window still
+/// reports its old place and size: a frame drawn then, or a second key handled before the move, would read the old
+/// rectangle and undo the move, or keep the centre of the wrong one (#1176). Like C#'s `Position` and
+/// `_windowPixelSize`, which `ResizeWindow` reads, the place asked for is where the window is from then on.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PendingPlace {
+    asked: Option<(u64, (i32, i32, i32, i32))>,
+    last: u64,
+}
+
+impl PendingPlace {
+    /// Remembers `rect` as asked for; [`Self::applied`] with the number returned clears it once the window has it.
+    pub fn ask(&mut self, rect: (i32, i32, i32, i32)) -> u64 {
+        self.last += 1;
+        self.asked = Some((self.last, rect));
+        self.last
+    }
+
+    /// The move asked for as number `id` has been made. A later one still waits.
+    pub fn applied(&mut self, id: u64) -> bool {
+        let done = self.asked.is_some_and(|(asked, _)| asked == id);
+        if done {
+            self.asked = None;
+        }
+        done
+    }
+
+    /// Whether a move is waiting: the window doesn't have the size it was asked for yet, which is no reason to ask again.
+    pub fn waiting(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Where the window is: the place asked for while it waits, otherwise what the window reports (`actual`).
+    pub fn rect(&self, actual: Option<(i32, i32, i32, i32)>) -> Option<(i32, i32, i32, i32)> {
+        self.asked.map(|(_, rect)| rect).or(actual)
+    }
+}
+
 /// Where a dragged window goes with the pointer at `pointer` (desktop pixels) so that the point `grip` of the window
 /// (window pixels, where the image was pressed) stays under it.
 pub fn dragged_origin(pointer: (i32, i32), grip: (i32, i32)) -> (i32, i32) {
@@ -265,6 +304,8 @@ pub struct PinnedImage {
     drag: Option<Drag>,
     /// X11: the size last asked for, which isn't asked for again while the window manager keeps another one.
     asked: Option<(i32, i32)>,
+    /// The place and size last asked for with [`Self::place`], until the window has them.
+    pending: PendingPlace,
     /// Set when the window is created.
     focus: Option<FocusHandle>,
 }
@@ -286,6 +327,7 @@ impl PinnedImage {
             hovered: false,
             drag: None,
             asked: None,
+            pending: PendingPlace::default(),
             focus: None,
         };
         view.update_shown(scaling);
@@ -331,10 +373,32 @@ impl PinnedImage {
         self.scaling = scaling;
         self.update_shown(scaling);
         let (w, h) = self.window_size(scaling);
-        let (x, y) = crate::platform::placed_window_rect(window).map_or((0, 0), |old| resized_origin(old, (w, h), keep_center));
+        let (x, y) = self.window_rect(window).map_or((0, 0), |old| resized_origin(old, (w, h), keep_center));
         self.asked = Some((w, h));
-        crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
+        self.place((x, y, w, h), window, cx);
         cx.notify();
+    }
+
+    /// The window's rectangle in desktop pixels: where it was last asked to go while it hasn't got there yet.
+    fn window_rect(&self, window: &Window) -> Option<(i32, i32, i32, i32)> {
+        self.pending.rect(crate::platform::placed_window_rect(window))
+    }
+
+    /// Moves and sizes the window, which on Windows happens after the current event. Until then the place asked for is
+    /// the window's ([`PendingPlace`]); the task that clears it runs after the move, as tasks on the main thread run in
+    /// the order they were spawned.
+    fn place(&mut self, rect: (i32, i32, i32, i32), window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.pending.ask(rect);
+        crate::platform::set_placed_window_rect(window, rect, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let _ = this.update(cx, |view, cx| {
+                if view.pending.applied(id) {
+                    // Checked again with the size the window has now (the size retry in `render`).
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// `ChangeScale`.
@@ -507,8 +571,8 @@ impl PinnedImage {
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         if let Some((dx, dy)) = arrow_step(k.key.as_str(), k.modifiers.shift) {
-            if let Some((x, y, w, h)) = crate::platform::placed_window_rect(window) {
-                crate::platform::set_placed_window_rect(window, (x + dx, y + dy, w, h), cx);
+            if let Some((x, y, w, h)) = self.window_rect(window) {
+                self.place((x + dx, y + dy, w, h), window, cx);
             }
             return cx.stop_propagation();
         }
@@ -598,9 +662,10 @@ impl Render for PinnedImage {
         let actual = ((f32::from(viewport.width) * scale).round() as i32, (f32::from(viewport.height) * scale).round() as i32);
         let wanted = self.window_size(scale);
         let wrong_size = (actual.0 - wanted.0).abs() > 1 || (actual.1 - wanted.1).abs() > 1;
-        // On X11 the window manager moves and sizes the window after it was asked, and may keep a size of its own: the
-        // size is asked for once, not on every frame until it changes.
-        let ask = wrong_size && !(sharex_ui::native::wm_places_windows(window) && self.asked == Some(wanted));
+        // A size already asked for that the window doesn't have yet isn't asked for again: from the old place, it would
+        // undo keeping the centre (#1176). On X11 the window manager moves and sizes the window after it was asked, and
+        // may keep a size of its own: the size is asked for once, not on every frame until it changes.
+        let ask = wrong_size && !self.pending.waiting() && !(sharex_ui::native::wm_places_windows(window) && self.asked == Some(wanted));
         if (scale - self.scaling).abs() > f32::EPSILON || ask {
             self.scaling = scale;
             cx.defer_in(window, |this, window, cx| this.resize(false, window, cx));
@@ -1001,6 +1066,49 @@ mod tests {
         assert_eq!(shadow_pixels(&options, 1.5), 15);
         let plain = PinToScreenOptions { border: false, shadow: false, ..Default::default() };
         assert_eq!((border_pixels(&plain, 2.0), shadow_pixels(&plain, 2.0)), (0, 0));
+    }
+
+    /// #1176: what the C# pin did on Windows (a 400 x 300 image with the default border and shadow, opened at 2126,1058):
+    /// +, +, - and the wheel keep its centre. Here each step reads the window before Windows has moved it.
+    #[test]
+    fn scaling_keeps_the_centre_before_the_window_moves() {
+        let mut pending = PendingPlace::default();
+        let reported = Some((2126, 1058, 424, 324));
+        let mut step = |size: (i32, i32)| {
+            let old = pending.rect(reported).unwrap();
+            let (x, y) = resized_origin(old, size, true);
+            pending.ask((x, y, size.0, size.1));
+            (x, y, size.0, size.1)
+        };
+        // Two quick + keys, then -, then the wheel twice: every step starts from the one before, not from the old place
+        // the window still reports.
+        assert_eq!(step((464, 354)), (2106, 1043, 464, 354));
+        assert_eq!(step((504, 384)), (2086, 1028, 504, 384));
+        assert_eq!(step((464, 354)), (2106, 1043, 464, 354));
+        assert_eq!(step((504, 384)), (2086, 1028, 504, 384));
+        assert_eq!(step((544, 414)), (2066, 1013, 544, 414));
+        // The size retry waits while a move is on its way.
+        assert!(pending.waiting());
+    }
+
+    #[test]
+    fn a_pending_place_clears_only_for_its_own_move() {
+        let mut pending = PendingPlace::default();
+        assert!(!pending.waiting());
+        assert_eq!(pending.rect(Some((1, 2, 3, 4))), Some((1, 2, 3, 4)));
+        assert_eq!(pending.rect(None), None);
+        let first = pending.ask((10, 10, 100, 100));
+        let second = pending.ask((5, 5, 110, 110));
+        // The first move's task runs before the second move: the second still waits.
+        assert!(!pending.applied(first));
+        assert!(pending.waiting());
+        assert_eq!(pending.rect(Some((10, 10, 100, 100))), Some((5, 5, 110, 110)));
+        assert!(pending.applied(second));
+        assert!(!pending.waiting());
+        // Then the window's own report counts again, so a scale change between monitors is sized from where Windows put
+        // the window.
+        assert_eq!(pending.rect(Some((3000, 10, 110, 110))), Some((3000, 10, 110, 110)));
+        assert!(!pending.applied(second));
     }
 
     #[test]
