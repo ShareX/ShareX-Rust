@@ -249,6 +249,11 @@ impl PixelEditorWindow {
         self.close_toolbar_flyout();
         self.options_bar.preset_menu = None;
         self.options_bar.open_combo = None;
+        // The panels' context menus too: a shortcut opens the palette from one (#872).
+        self.layers_panel.menu = None;
+        self.palette_panel.menu = None;
+        self.timeline.menu = None;
+        self.dock.menu = None;
         self.palette = Some(Palette { query: query.clone(), return_focus, entries, results: Vec::new(), selected: 0, scroll: ScrollHandle::new(), _subscription: subscription });
         self.filter_palette(cx);
         query.update(cx, |q, cx| q.focus(window, cx));
